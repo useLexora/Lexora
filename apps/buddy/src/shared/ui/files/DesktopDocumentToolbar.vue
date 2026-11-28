@@ -14,6 +14,7 @@ const mode = defineModel<FileDocumentMode | null>({ required: true })
       <strong class="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-600 text-strong">{{ name }}</strong>
       <div class="desktop-document-toolbar__actions flex items-center justify-end gap-[6px]">
         <DesktopDocumentModes v-model="mode" :modes="modes" :language="language" />
+        <span v-if="$slots.actions" class="desktop-document-toolbar__split" aria-hidden="true" />
         <slot name="actions" />
       </div>
     </div>
@@ -29,4 +30,5 @@ const mode = defineModel<FileDocumentMode | null>({ required: true })
 .desktop-document-toolbar__row, .desktop-document-toolbar__metadata { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .desktop-document-toolbar__row { flex-wrap: wrap; row-gap: 4px; }
 .desktop-document-toolbar__actions { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; }
+.desktop-document-toolbar__split { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--buddy-border-subtle); }
 </style>

@@ -507,7 +507,13 @@ export function useDesktopWorkbench(options: { buddyCatalog?: Readonly<Ref<Buddy
       }
     }
     try {
-      return ['task', 'draft'].includes(view.resource.scheme) ? await inputs.prepareClose(view) : await autoSave.prepareClose(view.resource, () => beforeFileClose(view, closing))
+      return ['task', 'draft'].includes(view.resource.scheme)
+        ? await inputs.prepareClose(view)
+        : await autoSave.prepareClose(
+            view.resource,
+            () => beforeFileClose(view, closing),
+            [...(closing ?? [])].map(id => controller.layout.views[id]?.resource).filter(value => !!value && value.scheme === 'file'),
+          )
     }
     catch (error) {
       options.onError(error)

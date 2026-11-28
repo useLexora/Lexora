@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ArrowClockwise20Regular, ArrowWrap20Regular, ChevronRight16Regular } from '@vicons/fluent'
+import { ArrowClockwise16Regular, ChevronRight16Regular } from '@vicons/fluent'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import ArrowWrapIcon from '@/shared/ui/icon/ArrowWrapIcon.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DirectoryTreeCollapsedIcon from '@/shared/ui/icon/DirectoryTreeCollapsedIcon.vue'
 import DirectoryTreeExpandedIcon from '@/shared/ui/icon/DirectoryTreeExpandedIcon.vue'
@@ -25,9 +26,9 @@ const segments = computed(() => [props.rootName, ...props.path.split('/').filter
       </div>
     </slot>
     <div class="flex flex-none gap-[4px]">
-      <DesktopContextAction :icon="ArrowClockwise20Regular" :label="t('desktop.context.refreshFiles')" @click="$emit('refresh')" />
-      <DesktopContextAction :icon="ArrowWrap20Regular" :label="t('desktop.context.wrap')" :active="wrap" @click="$emit('toggleWrap')" />
-      <DesktopContextAction :icon="treeVisible ? DirectoryTreeExpandedIcon : DirectoryTreeCollapsedIcon" :label="t(treeVisible ? 'desktop.context.hideTree' : 'desktop.context.showTree')" :active="treeVisible" @click="$emit('toggleTree')" />
+      <DesktopContextAction :icon="ArrowClockwise16Regular" :size="14" :label="t('desktop.context.refreshFiles')" @click="$emit('refresh')" />
+      <DesktopContextAction :icon="ArrowWrapIcon" :size="14" :label="t('desktop.context.wrap')" :active="wrap" @click="$emit('toggleWrap')" />
+      <DesktopContextAction :icon="treeVisible ? DirectoryTreeExpandedIcon : DirectoryTreeCollapsedIcon" :size="14" :label="t(treeVisible ? 'desktop.context.hideTree' : 'desktop.context.showTree')" :active="treeVisible" @click="$emit('toggleTree')" />
     </div>
   </div>
 </template>

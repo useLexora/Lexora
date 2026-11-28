@@ -28,7 +28,10 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
   #disposed = false
 
   constructor(readonly copies: WorkingCopyService, readonly configuration: ConfigurationService) {
-    for (const copy of copies.copies.values()) this.#entry(copy).recovered = copy.dirty
+    for (const copy of copies.copies.values()) {
+      if (copy.resource.scheme === 'file')
+        this.#entry(copy).recovered = copy.dirty
+    }
     this.#subscriptions = [
       copies.onDidChange(event => this.#changed(event)).dispose,
       configuration.onDidChangeEffective((event) => {
@@ -70,7 +73,7 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
       return copy.contentVersion > (entry?.savingVersion ?? copy.contentVersion) ? 'saving-dirty' : 'saving'
     if (copy.conflict)
       return 'conflict'
-    if (entry?.failed || copy.error === 'FILE_SAVE_FAILED')
+    if (entry?.failed || (copy.error === 'FILE_SAVE_FAILED' && copy.dirty))
       return 'failed'
     if (entry?.recovered && copy.dirty)
       return 'recovered'
@@ -82,13 +85,13 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
       return 'loading'
     if (!this.enabled)
       return 'off'
-    return entry?.task.isPending.value ? 'waiting' : 'idle'
+    return entry?.task.isPending.value && copy.dirty ? 'waiting' : 'idle'
   }
 
   /** A close plan holds this pause until it is cancelled or its cleanup completes. */
   pause(resource: ResourceRef): () => void {
     const copy = this.copies.get(resource)
-    if (!copy || this.#disposed)
+    if (!copy || this.#disposed || copy.resource.scheme !== 'file')
       return () => {}
     const entry = this.#entry(copy)
     const token = Symbol('close')
@@ -104,13 +107,25 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
     }
   }
 
-  async prepareClose(resource: ResourceRef, prepare: () => Promise<ViewCloseDecision>): Promise<ViewCloseDecision> {
-    const resume = this.pause(resource)
+  /** Pauses every batch resource before the first await so no closing file writes during another file's confirmation. */
+  async prepareClose(resource: ResourceRef, prepare: () => Promise<ViewCloseDecision>, batch: readonly ResourceRef[] = []): Promise<ViewCloseDecision> {
+    const held = new Map<string, () => void>()
+    const hold = (target: ResourceRef) => {
+      const key = resourceKey(target)
+      if (!held.has(key))
+        held.set(key, this.pause(target))
+    }
+    const releaseAll = () => {
+      for (const release of held.values()) release()
+      held.clear()
+    }
+    hold(resource)
+    for (const target of batch) hold(target)
     try {
       await this.copies.settle(value => resourceKey(value) === resourceKey(resource))
       const decision = await prepare()
       if (!decision) {
-        resume()
+        releaseAll()
         return false
       }
       const plan = decision === true ? {} : decision
@@ -121,7 +136,7 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
             plan.cancel?.()
           }
           finally {
-            resume()
+            releaseAll()
           }
         },
         complete: async (commit) => {
@@ -129,13 +144,13 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
             await plan.complete?.(commit)
           }
           finally {
-            resume()
+            releaseAll()
           }
         },
       }
     }
     catch (error) {
-      resume()
+      releaseAll()
       throw error
     }
   }
@@ -143,7 +158,7 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
   /** Explicit user action can resume recovered/failed content, never bypass guards. */
   async retry(resource: ResourceRef): Promise<void> {
     const copy = this.copies.get(resource)
-    if (!copy || this.#disposed || !this.#started)
+    if (!copy || this.#disposed || !this.#started || copy.resource.scheme !== 'file')
       return
     const entry = this.#entry(copy)
     if (copy.loading || copy.saving || copy.blocked || copy.conflict || !copy.etag || entry.pauses.size || (copy.error && copy.error !== 'FILE_SAVE_FAILED'))
@@ -206,12 +221,20 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
       if (event.kind === 'save-started')
         entry.savingVersion = event.copy.contentVersion
       if (event.kind === 'save-failed')
-        entry.failed = true
-      if (event.kind === 'saved' || event.kind === 'conflict-resolved')
+        entry.failed = event.copy.dirty
+      // Only explicit saves can succeed while recovered is held, so a successful
+      // write expresses user intent and newer edits return to normal scheduling.
+      if (event.kind === 'saved' || event.kind === 'conflict-resolved') {
         entry.failed = false
+        entry.recovered = false
+      }
       if (event.kind === 'edited' || event.kind === 'moved' || (event.kind === 'guarded' && !event.copy.blocked)) {
         entry.task.cancel()
         entry.editedAt = Date.now()
+        // A stale write failure from an earlier version must not block new
+        // content; the next attempt reports its own outcome.
+        if (event.copy.error === 'FILE_SAVE_FAILED')
+          void this.copies.clearSaveError(event.copy.resource)
       }
       if (!event.copy.dirty || event.kind === 'discarded') {
         entry.recovered = false
@@ -224,7 +247,7 @@ export class WorkingCopyAutoSave implements FileAutoSaveController {
 
   #reconcile(entry: Entry): void {
     const copy = this.#current(entry)
-    if (!copy || copy.resource.scheme !== 'file' || !this.#started || !this.enabled || !copy.dirty || copy.loading || !copy.etag || copy.blocked || copy.error || copy.conflict || entry.failed || entry.recovered || entry.pauses.size) {
+    if (!copy || copy.resource.scheme !== 'file' || !this.#started || !this.enabled || !copy.dirty || copy.loading || !copy.etag || copy.blocked || copy.conflict || entry.failed || entry.recovered || entry.pauses.size || (copy.error === 'FILE_SAVE_FAILED' && copy.dirty)) {
       entry.task.cancel()
       return
     }

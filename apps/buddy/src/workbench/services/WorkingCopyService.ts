@@ -222,6 +222,14 @@ export class WorkingCopyService {
     this.#commit('discarded', { ...copy, text: copy.baseText, contentVersion: copy.contentVersion + Number(copy.text !== copy.baseText), conflict: null, error: null })
   }
 
+  /** Clears a stale FILE_SAVE_FAILED so new edits can schedule; a retry reports its own outcome. */
+  clearSaveError(resource: ResourceRef): void {
+    const copy = this.get(resource)
+    if (this.#stopped || !copy || copy.saving || copy.error !== 'FILE_SAVE_FAILED')
+      return
+    this.#commit('edited', { ...copy, contentVersion: copy.contentVersion + 1, error: null })
+  }
+
   release(resource: ResourceRef): boolean {
     const key = resourceKey(resource)
     const copy = this.#copies.get(key)

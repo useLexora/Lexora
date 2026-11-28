@@ -23,6 +23,7 @@ vi.mock('naive-ui', async () => {
   return {
     useMessage: () => ({ success: vi.fn(), info: vi.fn(), warning: vi.fn() }),
     NButton: defineComponent({ props: ['disabled', 'loading'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled || props.loading }, slots.default?.()) }),
+    NTooltip: defineComponent({ setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]) }),
     NSwitch: defineComponent({
       props: ['value', 'disabled', 'themeOverrides'],
       emits: ['update:value'],
@@ -213,11 +214,9 @@ describe('file editor auto-save controls', () => {
     await vi.waitFor(() => expect(switches()[0]!.disabled).toBe(false))
     expect(switches().map(value => value.getAttribute('aria-checked'))).toEqual(['true', 'true'])
     const first = switches()[0]!
-    expect(document.getElementById(first.getAttribute('aria-labelledby')!)?.textContent).toBe('Auto save')
-    expect(first.previousElementSibling?.textContent).toBe('Auto save')
-    expect(first.dataset.railWidth).toBe('26px')
-    expect(first.dataset.railHeight).toBe('14px')
-    expect(first.parentElement?.title).toContain('including other Spaces')
+    expect(first.getAttribute('aria-label')).toBe('Auto save')
+    expect(first.classList.contains('is-on')).toBe(true)
+    expect(first.closest('.file-editor__auto-save')?.querySelector('.n-tooltip')?.textContent ?? document.body.textContent).toContain('including other Spaces')
     first.click()
     await nextTick()
     expect(switches().map(value => value.getAttribute('aria-checked'))).toEqual(['false', 'false'])
@@ -237,7 +236,7 @@ describe('file editor auto-save controls', () => {
     const save = vi.fn<WorkingCopyProvider['save']>(async (_, value) => ({ status: 'saved', document: value }))
     const f = await mount({ autoSave: true, visible: true, save })
     await vi.waitFor(() => expect(f.editors).toHaveLength(1))
-    const manualSave = () => [...f.element.querySelectorAll<HTMLButtonElement>('header button')].find(value => value.textContent === 'Save')!
+    const manualSave = () => [...f.element.querySelectorAll<HTMLButtonElement>('header button')].find(value => value.getAttribute('aria-label') === 'Save')!
     expect(manualSave().disabled).toBe(true)
     vi.useFakeTimers()
     try {

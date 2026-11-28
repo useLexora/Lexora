@@ -3,7 +3,7 @@ import type { Component } from 'vue'
 import { NButton, NTooltip } from 'naive-ui'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-defineProps<{ icon: Component, label: string, active?: boolean, disabled?: boolean }>()
+defineProps<{ icon: Component, label: string, size?: number, active?: boolean, disabled?: boolean }>()
 defineEmits<{ click: [] }>()
 </script>
 
@@ -12,7 +12,7 @@ defineEmits<{ click: [] }>()
     <template #trigger>
       <NButton class="context-action buddy-icon-button" :class="{ 'is-active': active }" quaternary :disabled="disabled" :aria-label="label" :aria-pressed="active" @click="$emit('click')">
         <template #icon>
-          <DesktopIcon :component="icon" />
+          <DesktopIcon :component="icon" :size="size" />
         </template>
       </NButton>
     </template>

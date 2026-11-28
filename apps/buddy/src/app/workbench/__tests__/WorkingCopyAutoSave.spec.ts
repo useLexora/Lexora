@@ -25,8 +25,6 @@ function fixture(options: { enabled?: boolean, start?: boolean } = {}) {
   const pending: Array<{ finish: () => void }> = []
   const state = { fail: false, conflict: false, defer: false }
   const save = vi.fn<WorkingCopyProvider['save']>(async (target, document): ReturnType<WorkingCopyProvider['save']> => {
-    if (state.fail)
-      throw new Error('DISK_UNAVAILABLE')
     if (state.conflict)
       return { status: 'conflict', document: { text: 'external', etag: 'external-version' } }
     if (state.defer) {
@@ -34,6 +32,8 @@ function fixture(options: { enabled?: boolean, start?: boolean } = {}) {
       pending.push({ finish: () => gate.resolve() })
       await gate.promise
     }
+    if (state.fail)
+      throw new Error('DISK_UNAVAILABLE')
     const saved = { text: document.text, etag: `saved-${save.mock.calls.length}` }
     disk.set(resourceKey(target), saved)
     return { status: 'saved', document: saved }
@@ -490,5 +490,78 @@ describe('working-copy auto save', () => {
     expect(f.save).toHaveBeenCalledTimes(1)
     expect(f.copies.dirty(r)).toBe(true)
     expect(f.copies.backups().some(backup => backup.text === 'not flushed on shutdown')).toBe(true)
+  })
+
+  it('holds the pause for every batch file while another file\'s close confirmation is open', async () => {
+    const f = fixture()
+    const a = resource('a.md')
+    const b = resource('b.md')
+    await Promise.all([f.copies.open(a), f.copies.open(b)])
+    f.copies.edit(a, 'dirty a')
+    f.copies.edit(b, 'dirty b')
+    const gate = Promise.withResolvers<void>()
+    const preparing = f.autoSave.prepareClose(a, async () => {
+      await gate.promise
+      return false
+    }, [b])
+    await tick(3000)
+    expect(f.autoSave.status(a)).toBe('paused')
+    expect(f.autoSave.status(b)).toBe('paused')
+    expect(f.save).not.toHaveBeenCalled()
+    gate.resolve()
+    expect(await preparing).toBe(false)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.copies.dirty(a)).toBe(true)
+    expect(f.copies.dirty(b)).toBe(true)
+    // Cancellation releases both pauses and normal auto save resumes.
+    await tick(1100)
+    expect(f.save).toHaveBeenCalledTimes(2)
+    expect(f.disk.get(resourceKey(a))?.text).toBe('dirty a')
+    expect(f.disk.get(resourceKey(b))?.text).toBe('dirty b')
+  })
+
+  it('resumes normal scheduling after a manual save of recovered content even when newer edits arrive during the write', async () => {
+    const f = fixture()
+    const r = resource()
+    f.copies.restore([{ key: resourceKey(r), resource: JSON.parse(JSON.stringify(r)), text: 'recovered', baseText: 'base', etag: 'initial', savedAt: '2026-10-21T00:00:00Z' }])
+    await f.copies.open(r)
+    f.state.defer = true
+    const manual = f.copies.save(r)
+    f.copies.edit(r, 'typed during save')
+    expect(f.autoSave.status(r)).toBe('saving-dirty')
+    f.state.defer = false
+    f.pending[0]!.finish()
+    await manual
+    await tick(1000)
+    expect(f.save).toHaveBeenCalledTimes(2)
+    expect(f.disk.get(resourceKey(r))?.text).toBe('typed during save')
+    expect(f.autoSave.status(r)).toBe('idle')
+  })
+
+  it('does not report a retryable failure when the edit was undone before the write failed', async () => {
+    const f = fixture()
+    const r = resource()
+    await f.copies.open(r)
+    f.state.defer = true
+    f.copies.edit(r, 'v2')
+    await tick()
+    // Undoing while the write is in flight leaves nothing to save: the failed
+    // attempt is stale, so no retryable state or extra write may appear.
+    f.copies.edit(r, 'base')
+    f.state.fail = true
+    f.pending[0]!.finish()
+    await tick()
+    expect(f.copies.dirty(r)).toBe(false)
+    expect(f.autoSave.status(r)).not.toBe('failed')
+    f.state.defer = false
+    await f.autoSave.retry(r)
+    expect(f.save).toHaveBeenCalledTimes(1)
+    // A later edit clears the stale failure and schedules normally.
+    f.copies.edit(r, 'fresh edit')
+    f.state.fail = false
+    await tick(200)
+    await tick(1100)
+    expect(f.save).toHaveBeenCalledTimes(2)
+    expect(f.disk.get(resourceKey(r))?.text).toBe('fresh edit')
   })
 })
