@@ -176,7 +176,7 @@ export class ProviderModelCatalog {
         available: this.#available(model),
         displayName: model.displayName,
         enabled: model.enabled,
-        input: [...model.input],
+        input: effectiveClassifierInput(model),
         modelId: model.modelId,
         providerId: model.providerId,
       }]
@@ -517,8 +517,14 @@ export class ProviderModelCatalog {
     if (!parsed.success)
       throw new ProviderValidationError()
     const current = this.#requireModelState(providerId, modelId)
-    if (effectiveType(current) !== 'chat')
+    const type = effectiveType(current)
+    if (type === 'classifier') {
+      if (parsed.data && Object.entries(parsed.data).some(([key, value]) => key !== 'image' && value !== undefined))
+        throw new ProviderValidationError()
+    }
+    else if (type !== 'chat') {
       throw new ProviderValidationError()
+    }
     return this.#toBuddyModel(this.#saveModel({
       ...current,
       capabilityOverrides: parsed.data && Object.values(parsed.data).some(value => value !== undefined) ? parsed.data : null,
@@ -741,9 +747,9 @@ export class ProviderModelCatalog {
         catalogMatch: model.catalogProviderId ? 'matched' : 'not_applicable',
         catalog: { source: model.catalogProviderId && model.catalogModelId ? { providerId: model.catalogProviderId, modelId: model.catalogModelId, providerName: this.#catalogMatcher.providerName(model.catalogProviderId) } : null, selection: null, candidates: [] },
         metadataKnown: true,
-        capabilities: type === 'classifier' ? classifierCapabilityList(model.input) : [],
+        capabilities: type === 'classifier' ? classifierCapabilityList(effectiveClassifierInput(model)) : [],
         fileInputMimeTypes: [],
-        capabilityOverrides: null,
+        capabilityOverrides: type === 'classifier' ? classifierImageOverride(model.capabilityOverrides) : null,
         sourceCapabilities: { image: type === 'classifier' && model.input.includes('image'), pdf: false, audio: false, video: false, reasoningOptions: ['off'] },
         reasoningOptions: [],
         contextWindow: null,
@@ -918,7 +924,7 @@ export class ProviderModelCatalog {
         output: model.cost.output,
       },
       id: model.modelId,
-      input: classifierModalities(model.input),
+      input: effectiveClassifierInput(model),
       name: model.displayName,
       provider: provider.id,
       ...(model.compat ? { compat: model.compat as ClassifierModel<'typesafe-system-one'>['compat'] } : {}),
@@ -970,4 +976,15 @@ function classifierCapabilityList(input: readonly ('text' | 'image')[]): Array<'
     ...(input.includes('text') ? ['text' as const] : []),
     ...(input.includes('image') ? ['image' as const] : []),
   ]
+}
+
+function effectiveClassifierInput(model: ProviderModelStateRecord): Array<'text' | 'image'> {
+  const modalities = classifierModalities(model.input).filter(value => value !== 'image')
+  if (model.capabilityOverrides?.image ?? model.input.includes('image'))
+    modalities.push('image')
+  return modalities.includes('text') ? modalities : ['text', ...modalities]
+}
+
+function classifierImageOverride(overrides: ProviderModelStateRecord['capabilityOverrides']): { image: boolean } | null {
+  return typeof overrides?.image === 'boolean' ? { image: overrides.image } : null
 }

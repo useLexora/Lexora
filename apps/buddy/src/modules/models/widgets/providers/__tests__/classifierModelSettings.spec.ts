@@ -134,6 +134,44 @@ describe('classifier model settings', () => {
     textOnly.unmount()
   })
 
+  it('edits image input for a decision model from its manage dialog', async () => {
+    const saved = vi.fn(async () => true)
+    const actions = parameterActions()
+    actions.saveCapabilities = saved
+    await mountDetail(model({
+      providerId: 'relay',
+      modelId: 'jev-1.13.0',
+      displayName: 'jev-1.13.0',
+      type: 'classifier',
+    }), { actions })
+    const panel = document.body.querySelector('[data-testid="classifier-image-capability"]')
+    expect(panel?.textContent).toContain('原生输入能力')
+    expect(panel?.textContent).toContain('图片 · 已关闭')
+    panel?.querySelector<HTMLButtonElement>('[aria-label="编辑"]')?.click()
+    await nextTick()
+    panel?.querySelector<HTMLElement>('.n-checkbox')?.click()
+    await nextTick()
+    clickButton(panel ?? document.body, '保存')
+    await nextTick()
+    expect(saved).toHaveBeenCalledExactlyOnceWith({ image: true })
+
+    saved.mockClear()
+    const overridden = await mountDetail(model({
+      providerId: 'relay',
+      modelId: 'jev-1.13.0',
+      displayName: 'jev-1.13.0',
+      type: 'classifier',
+      capabilityOverrides: { image: true },
+      capabilities: ['text', 'image'],
+    }), { actions })
+    const enabled = [...document.body.querySelectorAll('[data-testid="classifier-image-capability"]')].at(-1)
+    expect(enabled?.textContent).toContain('图片 · 已开启')
+    enabled?.querySelector<HTMLButtonElement>('button')?.click()
+    await nextTick()
+    expect(saved).toHaveBeenCalledExactlyOnceWith(null)
+    overridden.unmount()
+  })
+
   it('filters by decision models and shows an image-input indicator only for classifiers that accept images', async () => {
     const root = await mountProvider({
       supportsClassifierModels: true,
@@ -206,12 +244,12 @@ async function mountForm(options: { allowChat?: boolean, allowClassifier?: boole
   return root
 }
 
-async function mountDetail(value: LocalRuntimeModelOption, options: { allowClassifier?: boolean, language?: BuddyLocale } = {}) {
+async function mountDetail(value: LocalRuntimeModelOption, options: { actions?: ModelParameterActions, allowClassifier?: boolean, language?: BuddyLocale } = {}) {
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp({
     setup: () => () => h(DesktopModelDetailDialog, {
-      actions: parameterActions(),
+      actions: options.actions ?? parameterActions(),
       allowClassifier: options.allowClassifier,
       disabled: false,
       language: options.language ?? 'zh-CN',

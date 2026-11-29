@@ -297,14 +297,37 @@ describe('classifier models', () => {
     expect(service.isClassifierModelAvailable({ providerId: 'relay-jev', modelId: 'jev-latest' })).toBe(true)
     await expect(service.resolveClassifierSession({ providerId: 'relay-jev', modelId: 'jev-latest' })).resolves.toMatchObject({
       displayName: 'jev-latest',
+      input: ['text'],
       model: expect.objectContaining({
         id: 'jev-latest',
         provider: 'relay-jev',
         api: 'typesafe-system-one',
         baseUrl: 'https://relay.example/v1',
         type: 'classifier',
+        input: ['text'],
       }),
     })
+
+    const withImage = await service.setModelCapabilities('xycai-jev', 'jev-latest', { image: true })
+    expect(withImage).toMatchObject({
+      capabilities: ['text', 'image'],
+      capabilityOverrides: { image: true },
+      sourceCapabilities: expect.objectContaining({ image: false }),
+    })
+    expect(runtime.getModelOfType('classifier', 'xycai-jev', 'jev-latest')?.input).toEqual(['text', 'image'])
+    await expect(service.resolveClassifierSession({ providerId: 'xycai-jev', modelId: 'jev-latest' })).resolves.toMatchObject({
+      input: ['text', 'image'],
+      model: expect.objectContaining({ input: ['text', 'image'] }),
+    })
+    await expect(service.setModelCapabilities('xycai-jev', 'jev-latest', { pdf: true })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+
+    const restored = await service.setModelCapabilities('xycai-jev', 'jev-latest', null)
+    expect(restored).toMatchObject({
+      capabilities: ['text'],
+      capabilityOverrides: null,
+      sourceCapabilities: expect.objectContaining({ image: false }),
+    })
+    expect(runtime.getModelOfType('classifier', 'xycai-jev', 'jev-latest')?.input).toEqual(['text'])
   })
 })
 

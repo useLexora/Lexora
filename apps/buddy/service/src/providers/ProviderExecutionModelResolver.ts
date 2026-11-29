@@ -159,11 +159,16 @@ export class ProviderExecutionModelResolver {
     const selected = this.#selectedClassifier(selection)
     if (!selected)
       throw new ProviderUnavailableError()
+    const input = selected.model.input
+    const runtimeInput = selected.runtimeModel.input
+    const runtimeModel = runtimeInput.length === input.length && input.every(item => runtimeInput.includes(item))
+      ? selected.runtimeModel
+      : { ...selected.runtimeModel, input: [...input] }
     return {
-      model: selected.runtimeModel,
+      model: runtimeModel,
       runtime: this.getRuntime(),
       displayName: selected.model.displayName,
-      input: selected.model.input,
+      input,
     }
   }
 

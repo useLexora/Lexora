@@ -6,6 +6,7 @@ import { providerModelTypeSchema } from '@buddy-shared/providers/providerModelTy
 import { NButton, NCard, NModal, NSelect } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import DesktopClassifierImagePanel from '@/modules/models/widgets/providers/DesktopClassifierImagePanel.vue'
 import DesktopManualModelInfoPanel from '@/modules/models/widgets/providers/DesktopManualModelInfoPanel.vue'
 import DesktopModelCapabilitiesPanel from '@/modules/models/widgets/providers/DesktopModelCapabilitiesPanel.vue'
 import DesktopModelParametersPanel from '@/modules/models/widgets/providers/DesktopModelParametersPanel.vue'
@@ -90,6 +91,15 @@ const modelSourceSummary = computed(() => (
           <p>{{ t('desktop.providers.classifierInputs', { inputs: classifierInputSummary }) }}</p>
           <p>{{ t('desktop.providers.classifierAvailability', { status: classifierAvailability }) }}</p>
         </section>
+        <DesktopClassifierImagePanel
+          v-if="model.type === 'classifier'"
+          :actions="actions"
+          :disabled="disabled"
+          :language="language"
+          :model="model"
+          :saving="saving"
+          :show="show"
+        />
         <DesktopManualModelInfoPanel
           v-if="model.source === 'manual' && model.type === 'chat'"
           :actions="actions"

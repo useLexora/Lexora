@@ -573,7 +573,13 @@ export class ProviderService {
   async setModelCapabilities(providerId: string, modelId: string, capabilities: ModelCapabilityOverrides | null): Promise<BuddyModel> {
     return this.#operate('setModelCapabilities', async () => {
       this.#assertProviderIdle(providerId)
-      return this.#state.commit('configuration', () => this.#modelCatalog.setCapabilitiesOverride(providerId, modelId, capabilities))
+      const model = this.#state.commit('configuration', () => this.#modelCatalog.setCapabilitiesOverride(providerId, modelId, capabilities))
+      if (model.type === 'classifier') {
+        const custom = this.#configs.findById(providerId)
+        if (custom)
+          this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(custom))
+      }
+      return model
     })
   }
 
