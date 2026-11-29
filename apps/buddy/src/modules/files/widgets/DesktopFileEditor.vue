@@ -8,14 +8,14 @@ import type { ResourceRef, WorkbenchView } from '@/workbench/common/workbench'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { Save20Regular } from '@vicons/fluent'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton, NSwitch, NTooltip } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
+import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import { fileDocumentModes, resolveFileDocumentMode } from '@/shared/ui/files/fileDocumentPresentation'
-import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { observeDesktopMonacoLayout } from '@/shared/ui/monaco/desktopMonacoLayout'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
@@ -32,6 +32,7 @@ import { filePreviewRenderer } from './filePreviewRenderers'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, models: TextModelPool, editors: TextEditorPool, language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
 const { copies, controller, labels, autoSave } = useWorkbench()
+const autoSaveSwitchTheme = { railWidthSmall: '26px', railHeightSmall: '14px', buttonWidthSmall: '10px', buttonHeightSmall: '10px' }
 const autoSaveRevision = shallowRef(0)
 if (autoSave)
   onScopeDispose(autoSave.subscribe(() => autoSaveRevision.value++))
@@ -241,26 +242,19 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
       <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarTarget">
         <template #actions>
           <WorkbenchMenu target="resource.actions" :values="{ 'resource.scheme': view.resource.scheme }" :capture="captureResource" />
-          <div v-if="autoSave && mode === 'edit'" class="file-editor__auto-save">
-            <NTooltip trigger="hover" :delay="350">
-              <template #trigger>
-                <button type="button" role="switch" :aria-checked="autoSaveEnabled" :aria-label="labels.autoSave" :disabled="!copy?.etag || copy.loading" :class="{ 'is-on': autoSaveEnabled }" @click="autoSaveEnabled = !autoSaveEnabled">
-                  <span class="file-editor__auto-save-knob" />
-                </button>
-              </template>
-              {{ labels.autoSaveHint }}
-            </NTooltip>
-          </div>
-          <NTooltip v-if="mode === 'edit'" trigger="hover" :delay="350">
+          <NTooltip v-if="autoSave && mode === 'edit'" trigger="hover" :delay="350">
             <template #trigger>
-              <NButton class="file-editor__save" quaternary :aria-label="labels.save" :disabled="!canSave" @click="copies.save(view.resource)">
-                <template #icon>
-                  <DesktopIcon :component="Save20Regular" :size="14" aria-hidden="true" />
-                </template>
-              </NButton>
+              <NSwitch
+                v-model:value="autoSaveEnabled" class="min-h-[24px]" size="small" :round="false" :rubber-band="false" :theme-overrides="autoSaveSwitchTheme"
+                :aria-label="labels.autoSave" :disabled="!copy?.etag || copy.loading" :aria-disabled="!copy?.etag || copy.loading"
+              />
             </template>
-            {{ saveDirty ? labels.dirty : labels.saved }}
+            {{ labels.autoSaveHint }}
           </NTooltip>
+          <DesktopFileAction v-if="mode === 'edit'" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
+            <span v-if="canSave" class="file-editor__save-dot" aria-hidden="true" />
+          </DesktopFileAction>
+          <span v-if="mode === 'edit' && toolbarTarget" class="h-[16px] w-px flex-none bg-border" aria-hidden="true" />
         </template>
       </DesktopDocumentToolbar>
     </Teleport>
@@ -310,15 +304,16 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
 
 .file-editor__conflict, .file-editor__error { padding: 10px 14px; font-size: 12px; background: var(--buddy-state-hover); }
 .file-editor__conflict pre { max-height: 150px; overflow: auto; white-space: pre-wrap; }
-.file-editor__auto-save { display: inline-flex; flex: none; align-items: center; }
-.file-editor__auto-save button { position: relative; width: 28px; height: 14px; padding: 0; border: 0; background: var(--buddy-border-subtle); cursor: pointer; transition: background 0.15s; }
-.file-editor__auto-save button.is-on { background: var(--buddy-accent-solid); }
-.file-editor__auto-save button:disabled { opacity: 0.45; cursor: default; }
-.file-editor__auto-save-knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--buddy-surface-base); transition: left 0.15s; }
-.file-editor__auto-save button.is-on .file-editor__auto-save-knob { left: 16px; }
-.file-editor__save { width: 28px; height: 28px; position: relative; }
-.file-editor__save:not(:disabled)::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--buddy-status-warning-solid); border: 1.5px solid var(--buddy-surface-base); }
-.file-editor__save:disabled { opacity: 0.4; }
+.file-editor__save-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--buddy-status-warning-solid);
+  border: 1.5px solid var(--buddy-surface-base);
+}
 .file-editor__status { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 3px 12px; color: var(--buddy-text-secondary); border-top: 1px solid var(--buddy-border-subtle); font-size: 10px; }
 .file-editor__status span { overflow-wrap: anywhere; }
 </style>

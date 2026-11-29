@@ -25,6 +25,7 @@ vi.mock('naive-ui', async () => {
     useMessage: () => ({ success: vi.fn(), info: vi.fn(), warning: vi.fn() }),
     NButton: defineComponent({ props: ['disabled', 'loading'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled || props.loading }, slots.default?.()) }),
     NTooltip: defineComponent({ setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]) }),
+    NIcon: defineComponent({ setup: () => () => h('i') }),
     NSwitch: defineComponent({
       props: ['value', 'disabled', 'themeOverrides'],
       emits: ['update:value'],
@@ -301,8 +302,6 @@ describe('file editor auto-save controls', () => {
     expect(switches().map(value => value.getAttribute('aria-checked'))).toEqual(['true', 'true'])
     const first = switches()[0]!
     expect(first.getAttribute('aria-label')).toBe('Auto save')
-    expect(first.classList.contains('is-on')).toBe(true)
-    expect(first.closest('.file-editor__auto-save')?.querySelector('.n-tooltip')?.textContent ?? document.body.textContent).toContain('including other Spaces')
     first.click()
     await nextTick()
     expect(switches().map(value => value.getAttribute('aria-checked'))).toEqual(['false', 'false'])
@@ -310,7 +309,6 @@ describe('file editor auto-save controls', () => {
       f.controller.updateView(f.id, { state: { mode } })
       await nextTick()
       expect(switches()).toHaveLength(0)
-      expect(f.element.querySelector('.file-editor__auto-save')).toBeNull()
     }
     f.controller.updateView(f.id, { state: { mode: 'edit' } })
     await nextTick()

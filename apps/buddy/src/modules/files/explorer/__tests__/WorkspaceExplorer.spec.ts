@@ -9,9 +9,10 @@ const node: ExplorerNode = { key: 'note.md', label: 'note.md', kind: 'file' }
 
 vi.mock('../useExplorerCommands', async () => {
   const { shallowRef } = await import('vue')
+  const { explorerLabels } = await import('../explorerLabels')
   return {
     useExplorerCommands: () => ({
-      labels: shallowRef({}),
+      labels: shallowRef(explorerLabels('zh-CN')),
       busy: shallowRef(null),
       nameError: shallowRef(null),
       nameRequest: shallowRef(null),
@@ -50,6 +51,7 @@ vi.mock('naive-ui', () => ({
       ])
     },
   }),
+  NTooltip: defineComponent({ setup: (_, { slots }) => () => slots.trigger?.() }),
   NSpin: defineComponent({ render: () => null }),
   NIcon: defineComponent({ render: () => null }),
 }))
