@@ -143,7 +143,7 @@ describe('classifier model settings', () => {
         model({ providerId: 'openrouter', modelId: 'chat', displayName: 'Chat', type: 'chat', capabilities: ['text', 'image'], sourceCapabilities: { image: true, reasoningOptions: ['off'] } }),
       ],
     })
-    const tabs = [...root.querySelectorAll('[role="group"][aria-label="模型类型"] [role="button"]')].map(tab => tab.textContent?.trim())
+    const tabs = [...root.querySelectorAll('.desktop-segmented-control [role="button"]')].map(tab => tab.textContent?.trim())
     const rowByName = (name: string) => [...root.querySelectorAll('.desktop-provider-detail__model-row')].find(row => row.querySelector('strong')?.textContent?.trim() === name)
     expect(tabs).toContain('决策')
     expect(rowByName('Jev')?.querySelector('[data-testid="classifier-image-input"]')?.textContent).toContain('支持图片输入')
