@@ -152,9 +152,9 @@ export class ProviderExecutionModelResolver {
       throw new ProviderUnavailableError()
     const config = this.#configs?.findById(selection.providerId)
     if (config?.authentication !== 'none') {
-      const credentials = await this.#credentialStatus.list()
-      if (config?.credentialRef === null || !credentials.some(credential => credential.providerId === selection.providerId))
+      if (config?.credentialRef === null)
         throw new ProviderAuthenticationRequiredError()
+      await this.#credentialStatus.requireType(selection.providerId)
     }
     const selected = this.#selectedClassifier(selection)
     if (!selected)

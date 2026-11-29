@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { withTransaction } from '../transaction'
 
 const PROVIDER_MODEL_STATE_COLUMNS = [
   'provider_id',
@@ -126,24 +127,20 @@ export function completeClassifierModelTypeSchema(database: DatabaseSync): void 
   if (!row?.sql || row.sql.includes(`'classifier'`))
     return
 
-  const foreignKeys = database.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number } | undefined
-  const restoreForeignKeys = Number(foreignKeys?.foreign_keys) === 1
+  const inTransaction = database.isTransaction
+  const foreignKeys = inTransaction
+    ? undefined
+    : database.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number } | undefined
+  const restoreForeignKeys = !inTransaction && Number(foreignKeys?.foreign_keys) === 1
   if (restoreForeignKeys)
     database.exec('PRAGMA foreign_keys = OFF')
   try {
-    database.exec('BEGIN IMMEDIATE')
-    try {
+    withTransaction(database, () => {
       database.exec(CLASSIFIER_MODEL_TYPE_SCHEMA_SQL)
       const violations = database.prepare('PRAGMA foreign_key_check').all()
       if (violations.length > 0)
         throw new Error('inconsistent schema after classifier model type migration')
-      database.exec('COMMIT')
-    }
-    catch (error) {
-      if (database.isTransaction)
-        database.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
   finally {
     if (restoreForeignKeys)

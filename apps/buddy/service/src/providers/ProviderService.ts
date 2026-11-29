@@ -389,6 +389,10 @@ export class ProviderService {
     return this.#modelCatalog.list(providerId)
   }
 
+  getModelType(providerId: string, modelId: string): ProviderModelType | null {
+    return this.#modelCatalog.getModelType(providerId, modelId)
+  }
+
   isChatModelAvailable(selection: { providerId: string, modelId: string }): boolean {
     return this.executionModels.isChatModelAvailable(selection)
   }

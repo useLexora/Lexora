@@ -120,6 +120,11 @@ export class ProviderModelCatalog {
     return this.#models.list(providerId).map(model => this.#toBuddyModel(model))
   }
 
+  getModelType(providerId: string, modelId: string): ProviderModelType | null {
+    const model = this.#models.find(providerId, modelId)
+    return model ? effectiveType(model) : null
+  }
+
   getDisplayName(providerId: string, modelId: string): string | null {
     return this.#models.find(providerId, modelId)?.displayName ?? null
   }
