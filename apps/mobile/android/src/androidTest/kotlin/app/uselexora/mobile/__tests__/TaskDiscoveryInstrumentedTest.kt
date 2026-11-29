@@ -127,6 +127,45 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText(check).assertDoesNotExist()
     }
 
+    @Test fun allTasksPrioritizeLiveWorkAndKeepPreviewsSeparateFromOutcomes() {
+        val state = MobileUiState().apply {
+            tasksLoaded = true; connected = true
+            spaces = listOf(JSONObject().put("id", "s").put("name", "Fixture space"))
+        }
+        val now = java.time.Instant.now()
+        fun task(title: String, age: Long) = JSONObject().put("id", title).put("title", title).put("spaceId", "s").put("lastActivityAt", now.minusSeconds(age).toString())
+        val idle = task("Done", 0).put("previewText", "[PR #718](https://example.org/718)")
+        val failed = task("Failed", 15).put("lastRunStatus", "failed").put("previewText", "Unrelated last message")
+        val running = task("Running", 25).put("activity", "running").put("previewText", "**Checking** files").put("unread", true)
+        val answer = task("Answer", 35).put("activity", "running").put("pendingQuestionCount", 1)
+        val both = task("Both", 45).put("activity", "awaiting_approval").put("pendingQuestionCount", 1)
+        state.tasks = listOf(idle, failed, running, answer, both)
+        compose.setContent { LexoraTheme { TaskDiscoveryPage(state, state.tasks) { _, _ -> } } }
+        fun assertOrder(vararg titles: String) {
+            val offsets = titles.map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
+            assertTrue(offsets.zipWithNext().all { (above, below) -> above < below })
+        }
+        assertOrder("Answer", "Both", "Running", "Done", "Failed")
+        val approvalLabel = mobileText(R.string.task_pending_approval)
+        val answerLabel = mobileText(R.string.task_pending_answer)
+        compose.onNodeWithText("Fixture space · $approvalLabel · $answerLabel").assertIsDisplayed()
+        compose.onNodeWithText("Fixture space · Checking files").assertIsDisplayed()
+        compose.onNodeWithContentDescription(mobileText(R.string.label_in_progress)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(mobileText(R.string.label_unread)).assertIsDisplayed()
+        compose.onAllNodesWithText(mobileText(R.string.label_just_now)).assertCountEquals(2)
+        compose.onNodeWithText("Unrelated last message", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Fixture space · ${mobileText(R.string.task_last_run_failed)}").assertIsDisplayed()
+        capture("discovery-task-states.png")
+        compose.runOnIdle {
+            state.selectedSpaceId = "s"
+            state.tasks = listOf(JSONObject(answer.toString()).put("activity", "idle").put("pendingQuestionCount", 0).put("lastRunStatus", "cancelled").put("lastActivityAt", now.toString()), idle, failed, running, both)
+        }
+        assertOrder("Both", "Running", "Answer", "Done", "Failed")
+        compose.onNodeWithText("Fixture space", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(mobileText(R.string.task_last_run_stopped)).assertIsDisplayed()
+        compose.onNodeWithText("PR #718").assertIsDisplayed()
+    }
+
     @Test fun partialEmptySearchKeepsContinuationAndOfflineSearchDeclaresItsScope() {
         val state = MobileUiState().apply { connected = true; tasksLoaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
         var continued = false
