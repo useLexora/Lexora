@@ -49,7 +49,7 @@ context.subscriptions.add(
 
 工具回调的第二个参数提供 `scope`、`task`、`models`、`references`、`artifacts`、`results` 和 `signal`，按各自权限开放。不要捕获某次调用的上下文供未来任务使用。
 
-`models.generateText` 请求已配置模型，凭据留在宿主。未指定模型时继承本次调用的模型选择；请求没有隐式对话历史。读取当前任务文本需独立声明 `taskMessages`，读取引用见[引用与来源定位](./references)。
+`models.generateText` 请求已配置模型，凭据留在宿主。未指定模型时继承本次调用的模型选择；请求没有隐式对话历史。短文本任务可用 `models.generateText(request, { reasoning: 'off' })` 优先关闭思考；模型不支持关闭时用最低可用档位。`maxTokens` 限制生成预算，不是最终文本的字符数。读取当前任务文本需独立声明 `taskMessages`，读取引用见[引用与来源定位](./references)。
 
 写工具可把自己的私有文件通过 `artifacts.publish` 发布为任务产物。`results.addImage` 提供原生图片结果，不应把 base64 塞入 JSON。后台动作没有这两个结果通道。
 
