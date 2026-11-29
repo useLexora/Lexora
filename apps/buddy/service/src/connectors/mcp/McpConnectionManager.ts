@@ -239,23 +239,27 @@ export class McpConnectionManager {
 
   async callTool(id: string, binding: McpToolBinding, tool: McpCatalogTool, parameters: unknown, signal?: AbortSignal, onProgress?: (progress: Progress) => void): Promise<CallToolResult> {
     signal?.throwIfAborted()
-    this.#assertAvailable(id, binding, tool)
-    await waitForMcpOperation(this.refresh(id), signal)
-    this.#assertAvailable(id, binding, tool)
+    const revalidateTool = async () => {
+      signal?.throwIfAborted()
+      this.#assertAvailable(id, binding, tool)
+      await waitForMcpOperation(this.refresh(id), signal)
+      this.#assertAvailable(id, binding, tool)
+    }
+    await revalidateTool()
     const connection = this.#connection(this.#requireRecord(id))
     const session = await connection.session
     this.#assertAvailable(id, binding, tool)
     signal?.throwIfAborted()
     const combinedSignal = signal ? AbortSignal.any([signal, connection.controller.signal]) : connection.controller.signal
     try {
-      const result = await session.callTool(tool.name, parameters, combinedSignal, onProgress)
+      const result = await session.callTool(tool.name, parameters, combinedSignal, onProgress, tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true ? revalidateTool : undefined)
       this.setState(id, 'ready')
       return result
     }
     catch (error) {
       if (!combinedSignal.aborted) {
         const code = mcpErrorCode(error, 'MCP_TOOL_FAILED')
-        if (code !== 'MCP_TOOL_FAILED')
+        if (code !== 'MCP_TOOL_FAILED' && code !== 'MCP_TOOL_CHANGED')
           this.setState(id, code === 'MCP_AUTHENTICATION_REQUIRED' ? 'needs_auth' : 'error', code)
       }
       throw error

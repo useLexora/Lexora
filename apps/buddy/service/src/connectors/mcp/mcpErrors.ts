@@ -11,17 +11,34 @@ export class McpClientError extends Error {
   }
 }
 
-function isExpiredHttpSession(error: SdkHttpError): boolean {
-  if (error.status === 404)
-    return true
-  if (error.status !== 400 || typeof error.data.text !== 'string')
-    return false
+interface SessionErrorResponse {
+  id?: unknown
+  error: { code: unknown, message: unknown }
+}
+
+function sessionErrorResponse(error: SdkHttpError): SessionErrorResponse | undefined {
+  if (typeof error.data.text !== 'string')
+    return
   try {
     const response = JSON.parse(error.data.text)
-    return response?.jsonrpc === '2.0' && response.error?.code === -32000
-      && (response.error.message === 'Bad Request: Server not initialized' || response.error.message === 'Server not initialized')
+    if (response?.jsonrpc === '2.0' && response.error && typeof response.error === 'object' && !('result' in response))
+      return response
   }
-  catch { return false }
+  catch {}
+}
+
+function isUninitializedSession(response: SessionErrorResponse | undefined): boolean {
+  return response?.error.code === -32000
+    && (response.error.message === 'Bad Request: Server not initialized' || response.error.message === 'Server not initialized')
+}
+
+export function isMcpSessionRejection(error: unknown): boolean {
+  if (!(error instanceof SdkHttpError) || (error.status !== 400 && error.status !== 404))
+    return false
+  const response = sessionErrorResponse(error)
+  return response?.id === null && (error.status === 400
+    ? isUninitializedSession(response)
+    : response.error.code === -32001 && response.error.message === 'Session not found')
 }
 
 export function mcpErrorCode(error: unknown, fallback: ConnectorErrorCode = 'MCP_SERVER_UNAVAILABLE', hasHttpSession = false): ConnectorErrorCode {
@@ -32,7 +49,7 @@ export function mcpErrorCode(error: unknown, fallback: ConnectorErrorCode = 'MCP
   if (error instanceof UnauthorizedError)
     return 'MCP_AUTHENTICATION_REQUIRED'
   if (error instanceof SdkHttpError) {
-    if (hasHttpSession && isExpiredHttpSession(error))
+    if (hasHttpSession && (error.status === 404 || (error.status === 400 && isUninitializedSession(sessionErrorResponse(error)))))
       return 'MCP_SESSION_EXPIRED'
     if (error.status === 401)
       return 'MCP_AUTHENTICATION_REQUIRED'

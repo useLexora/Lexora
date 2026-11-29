@@ -29,14 +29,17 @@ interface HttpRpcError {
   status: number
   code: number
   message: string
+  id?: number
 }
 
-async function serverFixture(options: { modern?: boolean, oauth?: boolean, denied?: 401 | 403, toolNames?: string[], pageSize?: number, stateful?: boolean } = {}) {
+async function serverFixture(options: { modern?: boolean, oauth?: boolean, denied?: 401 | 403, toolNames?: string[], pageSize?: number, stateful?: boolean, progressAcknowledged?: Promise<void>, beforeResult?: (request: FixtureRequest) => Promise<void> | void, annotations?: { readOnlyHint?: boolean, destructiveHint?: boolean, openWorldHint?: boolean } } = {}) {
   const requests: FixtureRequest[] = []
   let reject: ((request: FixtureRequest) => HttpRpcError | undefined) | undefined
+  let interruptAfterDispatch = false
   let initialized = 0
   const registered: Record<string, unknown> = {}
-  let annotations = { readOnlyHint: true, openWorldHint: false, destructiveHint: false }
+  const progressStream = Promise.withResolvers<ServerResponse>()
+  let annotations = options.annotations ?? { readOnlyHint: true, openWorldHint: false, destructiveHint: false }
   let toolNames = options.toolNames ?? ['echo']
   let challenge = ''
   let base = ''
@@ -80,14 +83,31 @@ async function serverFixture(options: { modern?: boolean, oauth?: boolean, denie
       response.setHeader('WWW-Authenticate', `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="read"`)
       return json(response, { error: 'unauthorized' }, 401)
     }
+    if (request.method === 'GET' && options.progressAcknowledged) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.flushHeaders()
+      progressStream.resolve(response)
+      return
+    }
     if (request.method !== 'POST')
       return response.writeHead(405).end()
     const message = JSON.parse(body)
     const rpc = { method: message.method, toolName: message.params?.name, authorization: request.headers.authorization, version: request.headers['mcp-protocol-version'] as string | undefined, sessionId: request.headers['mcp-session-id'] as string | undefined }
     requests.push(rpc)
+    if (options.progressAcknowledged && rpc.method === 'tools/call') {
+      const stream = await progressStream.promise
+      const params = { progressToken: message.params._meta.progressToken, progress: 1 }
+      stream.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params })}\n\n`)
+      await options.progressAcknowledged
+    }
+    if (interruptAfterDispatch && rpc.method === 'tools/call') {
+      response.destroy()
+      return
+    }
     const error = reject?.(rpc)
     if (error)
-      return json(response, { jsonrpc: '2.0', id: null, error: { code: error.code, message: error.message } }, error.status)
+      return json(response, { jsonrpc: '2.0', id: error.id ?? null, error: { code: error.code, message: error.message } }, error.status)
+    await options.beforeResult?.(rpc)
     if (options.stateful && message.method === 'initialize')
       response.setHeader('Mcp-Session-Id', `session-${++initialized}`)
     if (message.id === undefined)
@@ -118,7 +138,22 @@ async function serverFixture(options: { modern?: boolean, oauth?: boolean, denie
   function rejectRequests(predicate?: typeof reject) {
     reject = predicate
   }
-  return { base, requests, registered, sessionIds, rejectRequests, setTools: (names: string[]) => {
+  function expireOnCall(error: HttpRpcError, onExpire?: () => void) {
+    let expired = false
+    rejectRequests((request) => {
+      if (request.sessionId !== 'session-1')
+        return
+      if (!expired && request.method === 'tools/call') {
+        expired = true
+        onExpire?.()
+      }
+      return expired ? error : undefined
+    })
+  }
+  function interruptCalls() {
+    interruptAfterDispatch = true
+  }
+  return { base, requests, registered, sessionIds, rejectRequests, expireOnCall, interruptCalls, setTools: (names: string[]) => {
     toolNames = names
   }, changeAnnotations: () => {
     annotations = { readOnlyHint: false, openWorldHint: true, destructiveHint: true }
@@ -150,7 +185,7 @@ describe('mCP HTTP session expiry', () => {
     await service.upsert({ id: 'http', name: 'HTTP', url: `${base}/mcp`, transport: 'streamable-http', enabled: true, credentialRef: null })
     await vi.waitUntil(() => service.state('http').status === 'ready')
     const tool = service.getTools().tools[0]!
-    return { service, execute: (value: string) => tool.execute(value, { value }, undefined, undefined, {} as never) }
+    return { service, tool, execute: (value: string) => tool.execute(value, { value }, undefined, undefined, {} as never) }
   }
 
   it.each([gone, uninitialized])('preserves bound tools across a server-side HTTP $status session expiry', async (error) => {
@@ -165,18 +200,137 @@ describe('mCP HTTP session expiry', () => {
     expect(service.state('http')).toMatchObject({ status: 'ready', errorCode: null })
   })
 
+  const unknownSession = { status: 404, code: -32001, message: 'Session not found' }
+  it.each([uninitialized, unknownSession])('revalidates and retries read-only calls on a rejected session (HTTP $status)', async (error) => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute } = await bindHttpTool(fixture.base)
+    fixture.expireOnCall(error)
+    const results = await Promise.all(['one', 'two'].map(execute))
+    expect(results.map(result => result.content)).toEqual(['one', 'two'].map(text => [{ type: 'text', text }]))
+    expect(fixture.sessionIds('initialize')).toEqual([undefined, undefined])
+    expect(fixture.sessionIds('tools/call').filter(id => id === 'session-2')).toHaveLength(2)
+  })
+
+  it.each([gone, { ...uninitialized, id: 1 }, { status: 502, code: -32000, message: 'Bad Gateway' }])('does not replay an ambiguous tool response $status / $message', async (error) => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute } = await bindHttpTool(fixture.base)
+    fixture.rejectRequests(request => request.method === 'tools/call' ? error : undefined)
+    expect(await execute('once')).toMatchObject({ isError: true })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+    expect(fixture.sessionIds('initialize')).toHaveLength(1)
+  })
+
+  it('leaves a failed read alone when the server still accepts the same session', async () => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute } = await bindHttpTool(fixture.base)
+    fixture.rejectRequests(request => request.method === 'tools/call' ? uninitialized : undefined)
+    expect(await execute('once')).toMatchObject({ details: { code: 'MCP_SESSION_EXPIRED' } })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+    expect(fixture.sessionIds('initialize')).toHaveLength(1)
+  })
+
+  it('does not replay a dispatched read when the response is lost', async () => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute } = await bindHttpTool(fixture.base)
+    fixture.interruptCalls()
+    expect(await execute('once')).toMatchObject({ isError: true })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+  })
+
+  it('lets an in-flight write finish while new reads reconnect', async () => {
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const fixture = await serverFixture({ stateful: true, beforeResult: (request) => {
+      if (request.toolName === 'write') {
+        started.resolve()
+        return finish.promise
+      }
+    } })
+    const client = session(fixture.base)
+    await client.listTools()
+    const write = client.callTool('write', { value: 'committed' })
+    const result = Promise.allSettled([write])
+    try {
+      await started.promise
+      fixture.rejectRequests(request => request.sessionId === 'session-1' ? uninitialized : undefined)
+      await client.listTools()
+      expect(await client.callTool('echo', { value: 'read' })).toMatchObject({ content: [{ text: 'read' }] })
+    }
+    finally {
+      finish.resolve()
+    }
+    expect(await result).toMatchObject([{ status: 'fulfilled', value: { content: [{ text: 'committed' }] } }])
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1', 'session-2'])
+  })
+
+  it('stops a read retry when the replacement session advertises a write', async () => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute, service } = await bindHttpTool(fixture.base)
+    fixture.expireOnCall(uninitialized, fixture.changeAnnotations)
+    expect(await execute('once')).toMatchObject({ details: { code: 'MCP_TOOL_CHANGED' } })
+    expect(service.state('http')).toMatchObject({ status: 'ready', errorCode: null })
+    expect(fixture.sessionIds('initialize')).toHaveLength(2)
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+  })
+
+  it('stops after the replacement session also rejects the read', async () => {
+    const fixture = await serverFixture({ stateful: true })
+    const { execute } = await bindHttpTool(fixture.base)
+    const rejectedIds = new Set<string | undefined>()
+    fixture.rejectRequests((request) => {
+      if (request.method === 'tools/call')
+        rejectedIds.add(request.sessionId)
+      return rejectedIds.has(request.sessionId) ? uninitialized : undefined
+    })
+    expect(await execute('once')).toMatchObject({ details: { code: 'MCP_SESSION_EXPIRED' } })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1', 'session-2'])
+    expect(fixture.sessionIds('initialize')).toHaveLength(2)
+  })
+
+  it('does not replay after receiving progress from the first execution', async () => {
+    const acknowledged = Promise.withResolvers<void>()
+    const fixture = await serverFixture({ stateful: true, progressAcknowledged: acknowledged.promise })
+    const { tool } = await bindHttpTool(fixture.base)
+    fixture.expireOnCall(uninitialized)
+    const result = await tool.execute('progress', { value: 'once' }, undefined, (update) => {
+      if (typeof update.details === 'object' && update.details !== null && 'progress' in update.details && update.details.progress === 1)
+        acknowledged.resolve()
+    }, {} as never)
+    expect(result).toMatchObject({ details: { code: 'MCP_SESSION_EXPIRED' } })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+    expect(fixture.sessionIds('initialize')).toHaveLength(1)
+  })
+
+  it.each([{}, { readOnlyHint: true, destructiveHint: true }])('does not retry tools with missing or contradictory safety annotations %j', async (annotations) => {
+    const fixture = await serverFixture({ stateful: true, annotations })
+    const { execute } = await bindHttpTool(fixture.base)
+    fixture.expireOnCall(uninitialized)
+    expect(await execute('once')).toMatchObject({ details: { code: 'MCP_SESSION_EXPIRED' } })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+    expect(fixture.sessionIds('initialize')).toHaveLength(1)
+  })
+
+  it('stops a cancelled call during catalog revalidation', async () => {
+    const controller = new AbortController()
+    const fixture = await serverFixture({ stateful: true })
+    const { tool } = await bindHttpTool(fixture.base)
+    let expired = false
+    fixture.rejectRequests((request) => {
+      if (request.method === 'tools/call')
+        expired = true
+      if (expired && request.method === 'tools/list')
+        controller.abort()
+      return expired && request.sessionId === 'session-1' ? uninitialized : undefined
+    })
+    await expect(tool.execute('cancel', {}, controller.signal, undefined, {} as never)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
+  })
+
   it.each([gone, uninitialized])('does not replay a write when tools/call returns HTTP $status', async (error) => {
     const fixture = await serverFixture({ stateful: true, toolNames: ['write'] })
     fixture.changeAnnotations()
     const { execute } = await bindHttpTool(fixture.base)
-    let expired = false
-    fixture.rejectRequests((request) => {
-      if (request.sessionId !== 'session-1')
-        return
-      if (request.method === 'tools/call')
-        expired = true
-      return expired ? error : undefined
-    })
+    fixture.expireOnCall(error)
     expect(await execute('first')).toMatchObject({ isError: true, details: { code: 'MCP_SESSION_EXPIRED' } })
     expect(fixture.sessionIds('tools/call')).toEqual(['session-1'])
     expect(await execute('second')).toMatchObject({ isError: false, content: [{ type: 'text', text: 'second' }] })
