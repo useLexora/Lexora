@@ -143,12 +143,13 @@ describe('classifier model settings', () => {
         model({ providerId: 'openrouter', modelId: 'chat', displayName: 'Chat', type: 'chat', capabilities: ['text', 'image'], sourceCapabilities: { image: true, reasoningOptions: ['off'] } }),
       ],
     })
-    const tabs = [...root.querySelectorAll('.desktop-provider-detail__toolbar [role="button"]')].map(tab => tab.textContent?.trim())
+    const tabs = [...root.querySelectorAll('[role="group"][aria-label="模型类型"] [role="button"]')].map(tab => tab.textContent?.trim())
+    const rowByName = (name: string) => [...root.querySelectorAll('.desktop-provider-detail__model-row')].find(row => row.querySelector('strong')?.textContent?.trim() === name)
     expect(tabs).toContain('决策')
-    expect(root.querySelector('[data-provider-model-key="10:openrouterjev"] [data-testid="classifier-image-input"]')?.textContent).toContain('支持图片输入')
-    expect(root.querySelector('[data-provider-model-key="10:openroutercleef"] [data-testid="classifier-image-input"]')).toBeNull()
-    expect(root.querySelector('[data-provider-model-key="10:openrouterchat"] [data-testid="classifier-image-input"]')).toBeNull()
-    expect(root.querySelector('[data-provider-model-key="10:openrouterjev"]')?.textContent).not.toContain('上下文')
+    expect(rowByName('Jev')?.querySelector('[data-testid="classifier-image-input"]')?.textContent).toContain('支持图片输入')
+    expect(rowByName('Clef')?.querySelector('[data-testid="classifier-image-input"]')).toBeNull()
+    expect(rowByName('Chat')?.querySelector('[data-testid="classifier-image-input"]')).toBeNull()
+    expect(rowByName('Jev')?.textContent).not.toContain('上下文')
     expect(root.querySelectorAll('[data-testid="classifier-image-input"]')).toHaveLength(1)
 
     root.querySelector<HTMLButtonElement>('.desktop-provider-detail__add-model')?.click()

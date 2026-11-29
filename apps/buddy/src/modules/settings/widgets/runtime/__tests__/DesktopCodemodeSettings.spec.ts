@@ -141,7 +141,7 @@ describe('codemode decision model setting', () => {
     expect(readyRow.textContent).not.toContain('前往模型设置')
     expect(readyRow.textContent).not.toContain('Go to Models')
     expect(ready.root.querySelector('[data-testid="codemode-classifier-empty"]')?.textContent).toContain('暂无可用的已启用决策模型')
-    expect(readyRow.querySelector('.desktop-model-picker__empty')?.textContent).toContain('暂无可用的已启用决策模型')
+    expect(readyRow.querySelector('.desktop-model-picker')?.textContent).toContain('暂无可用的已启用决策模型')
 
     const loading = await mount({
       classifier: { providerId: 'openrouter', modelId: 'jev' },
@@ -315,7 +315,7 @@ describe('codemode text model setting', () => {
     expect(readyRow.textContent).not.toContain('前往模型设置')
     expect(readyRow.textContent).not.toContain('Go to Models')
     expect(readyRow.querySelector('[data-testid="codemode-text-empty"]')?.textContent).toContain('暂无可用的已启用聊天模型')
-    expect(readyRow.querySelector('.desktop-model-picker__empty')?.textContent).toContain('暂无可用的已启用聊天模型')
+    expect(readyRow.querySelector('.desktop-model-picker')?.textContent).toContain('暂无可用的已启用聊天模型')
 
     const loading = await mount({
       textModel: { providerId: 'openrouter', modelId: 'gpt' },
