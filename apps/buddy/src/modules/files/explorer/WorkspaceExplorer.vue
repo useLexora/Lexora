@@ -9,7 +9,7 @@ import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { loadDesktopAppInfo } from '@/platform/desktop/desktopCapabilities'
 import ExplorerTree from '@/shared/ui/explorer/ExplorerTree.vue'
-import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import DesktopFileLoading from '@/shared/ui/loading/DesktopFileLoading.vue'
 import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
 import ExplorerNameDialog from './ExplorerNameDialog.vue'
@@ -106,18 +106,10 @@ async function acknowledge(operation: SpaceFileOperation) {
     <div class="explorer-toolbar">
       <span class="explorer-root min-w-0 truncate" :role="showBusy ? 'status' : undefined">{{ showBusy ? labels.busy : target.path ? target.path.split('/').slice(0, -1).join('/') || '/' : '/' }}</span>
       <NSpin v-if="showRefreshing || showBusy" :size="12" class="mr-[4px]" />
-      <button v-if="showBusy" type="button" :aria-label="labels.cancel" @click="commands.cancel()">
-        <DesktopIcon :component="Dismiss20Regular" :size="16" />
-      </button>
-      <button v-else type="button" :aria-label="labels.newFile" :disabled="!!busy" @click="commands.command('newFile', null)">
-        <DesktopIcon :component="DocumentAdd20Regular" :size="16" />
-      </button>
-      <button type="button" :aria-label="labels.newFolder" :disabled="!!busy" @click="commands.command('newFolder', null)">
-        <DesktopIcon :component="FolderAdd20Regular" :size="16" />
-      </button>
-      <button type="button" :aria-label="labels.collapse" @click="expandedKeys = []">
-        <DesktopIcon :component="SubtractSquare20Regular" :size="16" />
-      </button>
+      <DesktopFileAction v-if="showBusy" :icon="Dismiss20Regular" :label="labels.cancel" @click="commands.cancel()" />
+      <DesktopFileAction v-else :icon="DocumentAdd20Regular" :label="labels.newFile" :disabled="!!busy" @click="commands.command('newFile', null)" />
+      <DesktopFileAction :icon="FolderAdd20Regular" :label="labels.newFolder" :disabled="!!busy" @click="commands.command('newFolder', null)" />
+      <DesktopFileAction :icon="SubtractSquare20Regular" :label="labels.collapse" @click="expandedKeys = []" />
     </div>
     <div v-if="error" class="explorer-notice" role="alert">
       <span>{{ error }}</span>
@@ -144,22 +136,6 @@ async function acknowledge(operation: SpaceFileOperation) {
 .explorer-root {
   flex: 1;
   font-size: 11px;
-}
-.explorer-toolbar button {
-  display: grid;
-  place-items: center;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--buddy-icon-button-radius);
-  cursor: pointer;
-  font-size: 16px;
-}
-.explorer-toolbar button:hover {
-  background: var(--buddy-state-hover);
-  color: var(--buddy-text-primary);
 }
 .explorer-notice {
   padding: 6px 10px;
