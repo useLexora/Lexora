@@ -8,6 +8,7 @@ import {
   buildAutomationDraft,
   buildAutomationTiming,
   createAutomationEditorForm,
+  parsePinnedModelKey,
 } from '../automationEditorForm'
 
 const currentTime = Temporal.ZonedDateTime.from('2026-09-08T12:34:56+08:00[Asia/Shanghai]')
@@ -182,6 +183,15 @@ describe('automation editor form', () => {
     const form = automationEditorFormFromDefinition(draft(schedules[0]!), currentTime)
 
     expect(buildAutomationDraft({ ...form, pinnedModelKey })).toBeNull()
+  })
+
+  it('splits a pinned model on the first colon and keeps the remainder as the model id', () => {
+    expect(parsePinnedModelKey('provider-1:claude:latest')).toEqual({ providerId: 'provider-1', modelId: 'claude:latest' })
+    expect(parsePinnedModelKey(null)).toBeNull()
+    expect(parsePinnedModelKey('')).toBeNull()
+    expect(parsePinnedModelKey('provider')).toBeNull()
+    expect(parsePinnedModelKey(':model')).toBeNull()
+    expect(parsePinnedModelKey('provider:')).toEqual({ providerId: 'provider', modelId: '' })
   })
 })
 

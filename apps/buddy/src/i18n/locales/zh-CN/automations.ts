@@ -40,7 +40,9 @@ export default {
   'desktop.automations.editor.unavailableSpace': '{name}（不可用）',
   'desktop.automations.editor.unknownSpace': '不可用空间',
   'desktop.automations.editor.prompt': '提示词',
-  'desktop.automations.editor.defaultModel': '默认',
+  'desktop.automations.editor.runModel': '运行模型',
+  'desktop.automations.editor.followAssistant': '跟随对话助手',
+  'desktop.automations.editor.runModelHint': '对话助手未设置首选模型时，使用应用默认模型。',
   'desktop.automations.editor.frequency': '执行频率',
   'desktop.automations.editor.calendar': '周期',
   'desktop.automations.editor.interval': '按间隔',
@@ -88,5 +90,4 @@ export default {
   'desktop.automations.blocked.model': '固定模型已不可用，请修复模型后恢复计划。',
   'desktop.automations.editor.modelUnavailable': '已固定的模型当前不可用，请重新选择模型或使用默认模型。',
   'desktop.automations.editor.reasoningUnavailable': '当前模型不支持已保存的思考强度，请重新选择后再保存。',
-  'desktop.automations.editor.pinnedModelUnavailable': '固定模型不可用',
 } as const

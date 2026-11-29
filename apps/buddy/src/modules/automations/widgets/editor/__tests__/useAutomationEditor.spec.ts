@@ -65,9 +65,17 @@ describe('automation editor input ownership', () => {
       editor.form.name = 'Preserve this name'
       editor.form.prompt = 'Preserve this prompt'
       editor.updatePinnedModel('provider:example')
+      expect(editor.pinnedModel.value).toEqual({ providerId: 'provider', modelId: 'example', reasoning: null })
+      editor.pinnedModel.value = null
+      expect(editor.form).toMatchObject({ modelMode: 'default', pinnedModelKey: null, reasoning: null })
+      editor.pinnedModel.value = { providerId: 'provider', modelId: 'example', reasoning: null }
       editor.form.reasoning = 'high'
       await vi.advanceTimersByTimeAsync(180)
       expect(editor.canSave.value).toBe(true)
+      expect(editor.draftForSave()?.model).toEqual({ mode: 'pinned', modelId: 'example', providerId: 'provider', reasoning: 'high' })
+      editor.pinnedModel.value = { providerId: 'provider', modelId: 'example', reasoning: null }
+      expect(editor.draftForSave()?.model).toEqual({ mode: 'pinned', modelId: 'example', providerId: 'provider', reasoning: null })
+      editor.form.reasoning = 'high'
 
       props.models = [{ ...model, reasoningOptions: ['off', 'low'] }]
       props.language = 'en-US'
@@ -80,6 +88,8 @@ describe('automation editor input ownership', () => {
       props.models = []
       expect(editor.modelIssue.value).toBe('modelUnavailable')
       expect(editor.draftForSave()).toBeNull()
+      props.models = [{ ...model, available: false }, { ...model, modelId: 'enabled', enabled: true }]
+      expect(editor.availableModels.value.map(item => item.modelId)).toEqual(['enabled'])
       props.models = [model]
       expect(editor.draftForSave()).toMatchObject({ name: 'Preserve this name', prompt: 'Preserve this prompt' })
       props.busy = true

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { reactive } from 'vue'
 import { useModelPicker } from '../../widgets/model-selector/useModelPicker'
 import { groupModelOptions } from '../modelCatalog'
-import { modelKey, resolveConcreteEffort, resolveModelConfigurationIssue } from '../modelSelection'
+import { displayedPinnedReasoning, modelKey, nextPinnedModel, resolveConcreteEffort, resolveModelConfigurationIssue } from '../modelSelection'
 
 const providers = [
   { id: 'beta', displayName: 'Beta Service' },
@@ -62,6 +62,20 @@ describe('model catalog selection', () => {
     expect(resolveConcreteEffort(option, 'xhigh')).toBe('low')
     expect(resolveConcreteEffort({ ...option, reasoningOptions: ['off'] }, null)).toBe('off')
     expect(resolveConcreteEffort({ ...option, reasoningOptions: [] }, null)).toBeNull()
+  })
+
+  it('keeps an unset reasoning effort unset unless the caller resolves a concrete default', () => {
+    const option = { ...models[0]!, reasoningOptions: ['off', 'low', 'medium', 'high'] as const }
+    const current = { providerId: option.providerId, modelId: option.modelId, reasoning: 'high' as const }
+    expect(nextPinnedModel(option, { ...current, reasoning: null }, 'preserve')).toMatchObject({ reasoning: null })
+    expect(nextPinnedModel(option, current, 'preserve').reasoning).toBe('high')
+    expect(nextPinnedModel({ ...option, reasoningOptions: ['off', 'low'] }, current, 'preserve').reasoning).toBeNull()
+    expect(nextPinnedModel(option, { ...current, reasoning: null }, 'resolve').reasoning).toBe('medium')
+    expect(nextPinnedModel({ ...option, reasoningOptions: ['off', 'low'] }, current, 'resolve').reasoning).toBe('low')
+    expect(displayedPinnedReasoning(option, null)).toBe('medium')
+    expect(displayedPinnedReasoning(option, 'high')).toBe('high')
+    expect(displayedPinnedReasoning(option, 'xhigh')).toBe('xhigh')
+    expect(displayedPinnedReasoning(null, null)).toBeNull()
   })
 })
 

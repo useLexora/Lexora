@@ -1,4 +1,5 @@
 import type { AutomationEditorProps } from './typing'
+import type { PinnedModelRef } from '@/modules/models'
 import { Temporal } from '@buddy-shared/automation/temporal'
 import { computed, reactive, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -8,6 +9,7 @@ import {
   buildAutomationDraft,
   buildAutomationTiming,
   createAutomationEditorForm,
+  parsePinnedModelKey,
 } from '../../model/automationEditorForm'
 import { useAutomationSchedulePreview } from './useAutomationSchedulePreview'
 
@@ -70,9 +72,28 @@ export function useAutomationEditor(props: Readonly<AutomationEditorProps>) {
       form.reasoning = null
   }
 
+  const pinnedModel = computed<PinnedModelRef | null>({
+    get() {
+      if (form.modelMode !== 'pinned')
+        return null
+      const parsed = parsePinnedModelKey(form.pinnedModelKey)
+      return parsed ? { ...parsed, reasoning: form.reasoning } : null
+    },
+    set(value) {
+      if (!value) {
+        updatePinnedModel(null)
+        return
+      }
+      const key = modelKey(value)
+      if (form.modelMode !== 'pinned' || form.pinnedModelKey !== key)
+        updatePinnedModel(key)
+      form.reasoning = value.reasoning
+    },
+  })
+
   function draftForSave() {
     return canSave.value ? validatedDraft.value : null
   }
 
-  return { canSave, draftForSave, form, modelIssue, pageTitle, previewState, spaceOptions, updatePinnedModel }
+  return { availableModels, canSave, draftForSave, form, modelIssue, pageTitle, pinnedModel, previewState, spaceOptions, updatePinnedModel }
 }

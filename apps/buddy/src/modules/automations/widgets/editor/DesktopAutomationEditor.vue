@@ -4,6 +4,7 @@ import { NAlert, NButton, NForm, NFormItem, NInput, NScrollbar, NSpin } from 'na
 import { shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { BuddyActorSelect } from '@/modules/buddies/ui'
+import { DesktopModelSelectionFields } from '@/modules/models/ui'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopSelect from '@/shared/ui/select/DesktopSelect.vue'
 import DesktopAutomationPromptComposer from './DesktopAutomationPromptComposer.vue'
@@ -15,7 +16,7 @@ const props = defineProps<AutomationEditorProps>()
 const emit = defineEmits<AutomationEditorEmits>()
 const { t } = useBuddyI18n(() => props.language)
 const runtimeNoticeVisible = shallowRef(true)
-const { canSave, draftForSave, form, modelIssue, pageTitle, previewState, spaceOptions, updatePinnedModel } = useAutomationEditor(props)
+const { availableModels, canSave, draftForSave, form, modelIssue, pageTitle, pinnedModel, previewState, spaceOptions } = useAutomationEditor(props)
 
 function submit(): void {
   const draft = draftForSave()
@@ -102,14 +103,8 @@ function close(): void {
               <DesktopAutomationPromptComposer
                 :execution-profile="form.executionProfile"
                 :language="language"
-                :models="models"
                 :prompt="form.prompt"
-                :providers="providers"
-                :selected-effort="form.reasoning"
-                :selected-model-id="form.modelMode === 'pinned' ? form.pinnedModelKey : null"
-                @update-effort="form.reasoning = $event"
                 @update-execution-profile="form.executionProfile = $event"
-                @update-model="updatePinnedModel"
                 @update-prompt="form.prompt = $event"
               />
             </NFormItem>
@@ -117,6 +112,20 @@ function close(): void {
             <NFormItem :label="language === 'en-US' ? 'Actor' : '主角'">
               <BuddyActorSelect v-model:value="form.actorId" :disabled="busy" />
             </NFormItem>
+
+            <div class="desktop-automation-editor__model-field">
+              <DesktopModelSelectionFields
+                v-model="pinnedModel"
+                :disabled="busy"
+                :empty-label="t('desktop.automations.editor.followAssistant')"
+                :language="language"
+                :model-label="t('desktop.automations.editor.runModel')"
+                :models="availableModels"
+                :providers="providers"
+                reasoning-policy="preserve"
+              />
+              <p>{{ t('desktop.automations.editor.runModelHint') }}</p>
+            </div>
 
             <NAlert v-if="modelIssue" type="warning" :bordered="false">
               {{ t(`desktop.automations.editor.${modelIssue}`) }}
@@ -212,6 +221,18 @@ function close(): void {
 .desktop-automation-editor__space-field {
   p {
     margin: -10px 0 8px;
+    color: var(--buddy-text-muted);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+}
+
+.desktop-automation-editor__model-field {
+  display: grid;
+  gap: 4px;
+
+  p {
+    margin: 0 0 8px;
     color: var(--buddy-text-muted);
     font-size: 11px;
     line-height: 1.5;

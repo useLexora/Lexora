@@ -30,3 +30,35 @@ export function resolveModelConfigurationIssue(
     return 'service_tier_unsupported'
   return null
 }
+
+export interface PinnedModelRef {
+  providerId: string
+  modelId: string
+  reasoning: BuddyThinkingLevel | null
+}
+
+export type PinnedReasoningPolicy = 'resolve' | 'preserve'
+
+export function nextPinnedModel(
+  model: LocalRuntimeModelOption,
+  current: PinnedModelRef | null,
+  policy: PinnedReasoningPolicy,
+): PinnedModelRef {
+  const requested = current?.reasoning ?? null
+  return {
+    providerId: model.providerId,
+    modelId: model.modelId,
+    reasoning: policy === 'resolve'
+      ? resolveConcreteEffort(model, requested)
+      : model.reasoningOptions.includes(requested ?? 'off') ? requested : null,
+  }
+}
+
+export function displayedPinnedReasoning(
+  model: LocalRuntimeModelOption | null,
+  stored: BuddyThinkingLevel | null,
+): BuddyThinkingLevel | null {
+  if (stored)
+    return stored
+  return model ? resolveConcreteEffort(model, null) : null
+}

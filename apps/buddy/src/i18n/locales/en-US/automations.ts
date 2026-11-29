@@ -42,7 +42,9 @@ export default {
   'desktop.automations.editor.unavailableSpace': '{name} (unavailable)',
   'desktop.automations.editor.unknownSpace': 'Unavailable space',
   'desktop.automations.editor.prompt': 'Prompt',
-  'desktop.automations.editor.defaultModel': 'Default',
+  'desktop.automations.editor.runModel': 'Run model',
+  'desktop.automations.editor.followAssistant': 'Follow conversation assistant',
+  'desktop.automations.editor.runModelHint': 'If the conversation assistant has no preferred model, the application default model is used.',
   'desktop.automations.editor.frequency': 'Frequency',
   'desktop.automations.editor.calendar': 'Recurring',
   'desktop.automations.editor.interval': 'Interval',
@@ -90,5 +92,4 @@ export default {
   'desktop.automations.blocked.model': 'The pinned model is unavailable. Repair the model, then resume this plan.',
   'desktop.automations.editor.modelUnavailable': 'The pinned model is unavailable. Select another model or use the default model.',
   'desktop.automations.editor.reasoningUnavailable': 'The model no longer supports the saved reasoning effort. Choose a supported effort before saving.',
-  'desktop.automations.editor.pinnedModelUnavailable': 'Pinned model unavailable',
 } satisfies Record<keyof typeof zhCN, string>
