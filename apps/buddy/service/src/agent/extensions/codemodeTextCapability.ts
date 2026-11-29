@@ -1,13 +1,20 @@
-import type { AssistantMessage, Usage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, ImageContent, TextContent, Usage } from '@earendil-works/pi-ai'
 import type { AgentToolResult, ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { BuddyDocumentMimeType } from '../../../../shared/conversation/attachmentFormats'
 import type { CodemodeMode, CodemodeTextModel } from '../../../../shared/runtime/runtimePreferences'
+import type { AttachmentFileInput } from '../../attachments/AttachmentDocumentReference'
+import type { InputModel } from '../../providers/modelCapabilities'
 import type { ProviderExecutionModelResolver } from '../../providers/ProviderExecutionModelResolver'
 import type { UsageService } from '../../usage/UsageService'
 import type { BuddyCapability } from './BuddyCapability'
 import type { BuddyExtensionRunContextStore } from './BuddyExtensionRunContext'
 import type { CodemodeModelLimiter } from './codemodeModelLimiter'
+import { randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
+import { isDocumentMimeType } from '../../../../shared/conversation/attachmentFormats'
 import { DEFAULT_CODEMODE_MODEL_CONCURRENCY } from '../../../../shared/runtime/runtimePreferences'
+import { applyDocumentInputPayload } from '../../providers/documentInputPayload'
+import { supportsModelFileInput } from '../../providers/modelCapabilities'
 import { createCodemodeModelLimiter } from './codemodeModelLimiter'
 
 export const CODEMODE_TEXT_EXTENSION = 'lexora-codemode-text'
@@ -15,11 +22,40 @@ export const CODEMODE_TEXT_TOOL_NAME = 'lexora_generate_text'
 
 const UNAVAILABLE_MESSAGE = 'CodeMode text generation is not available.'
 const EMPTY_PROMPT_MESSAGE = 'prompt must not be empty.'
+const IMAGE_UNSUPPORTED_MESSAGE = 'Selected text model does not support image input.'
+const FILE_UNSUPPORTED_MESSAGE = 'Selected text model does not support this file input.'
+const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+
+const imageSchema = Type.Object({
+  type: Type.Literal('image'),
+  data: Type.String({ minLength: 1 }),
+  mimeType: Type.Union([
+    Type.Literal('image/png'),
+    Type.Literal('image/jpeg'),
+    Type.Literal('image/webp'),
+    Type.Literal('image/gif'),
+  ]),
+}, { additionalProperties: false })
+
+const fileSchema = Type.Object({
+  name: Type.String({ minLength: 1 }),
+  data: Type.String({ minLength: 1 }),
+  mimeType: Type.Union([
+    Type.Literal('application/pdf'),
+    Type.Literal('audio/wav'),
+    Type.Literal('audio/mpeg'),
+    Type.Literal('audio/mp4'),
+    Type.Literal('video/mp4'),
+    Type.Literal('video/webm'),
+  ]),
+}, { additionalProperties: false })
 
 const generateTextParameters = Type.Object({
   prompt: Type.String({ minLength: 1, description: 'Input prompt text for single-shot generation.' }),
   system: Type.Optional(Type.String({ description: 'Optional system instructions.' })),
   maxTokens: Type.Optional(Type.Integer({ minimum: 1, description: 'Optional output token limit.' })),
+  images: Type.Optional(Type.Array(imageSchema, { maxItems: 8, description: 'Images to include. Allowed only when the selected chat model supports image input.' })),
+  files: Type.Optional(Type.Array(fileSchema, { maxItems: 8, description: 'PDF, audio, or video files. Each file is allowed only when the selected chat model supports that input.' })),
   model: Type.Optional(Type.Object({
     providerId: Type.String({ minLength: 1 }),
     modelId: Type.String({ minLength: 1 }),
@@ -54,6 +90,8 @@ interface GenerateTextArgs {
   prompt: string
   system?: string
   maxTokens?: number
+  images?: ImageContent[]
+  files?: AttachmentFileInput[]
   model?: { providerId: string, modelId: string }
 }
 
@@ -117,13 +155,20 @@ export function createCodemodeTextCapability(options: CodemodeTextCapabilityOpti
       model = resolved.model.id
       if (signal?.aborted)
         return abortedResult(provider, model, signal)
+      const images = parameters.images ?? []
+      const files = parameters.files ?? []
+      const unsupported = unsupportedMedia(resolved.model, images, files)
+      if (unsupported)
+        return errorResult(provider, model, unsupported)
+      const message = userMessage(parameters.prompt, images, files)
       // Reasoning is omitted so single-shot generation stays on the non-thinking default.
       const result = await resolved.runtime.completeSimple(resolved.model, {
         ...(parameters.system !== undefined ? { systemPrompt: parameters.system } : {}),
-        messages: [{ role: 'user', content: parameters.prompt, timestamp: Date.now() }],
+        messages: [{ role: 'user', content: message.content, timestamp: Date.now() }],
       }, {
         signal,
         ...(parameters.maxTokens !== undefined ? { maxTokens: parameters.maxTokens } : {}),
+        ...(message.documents.size ? { onPayload: (payload, target) => applyDocumentInputPayload(payload, target, message.documents) } : {}),
         cacheRetention: 'none',
       })
       await recordUsage(options, toolCallId, result)
@@ -142,7 +187,7 @@ export function createCodemodeTextCapability(options: CodemodeTextCapabilityOpti
   const definition = () => ({
     name: CODEMODE_TEXT_TOOL_NAME,
     label: 'Generate text',
-    description: 'Generate text for one prompt with the configured CodeMode text model. Accepts an optional system prompt, an optional output token limit, and an optional enabled chat model override. Reasoning is not requested. The call returns structured text and does not throw when generation fails.',
+    description: 'Generate text for one prompt with the configured CodeMode text model. Accepts an optional system prompt, an optional output token limit, optional images and PDF, audio, or video files when the selected chat model supports that input, and an optional enabled chat model override. Media the model cannot accept is rejected. Reasoning is not requested. The call returns structured text and does not throw when generation fails.',
     exposure: isAvailable() ? 'codemode' as const : 'hidden' as const,
     parameters: generateTextParameters,
     outputSchema,
@@ -177,6 +222,35 @@ function invalidPrompt(prompt: unknown): string | null {
   if (typeof prompt !== 'string' || prompt.trim().length === 0)
     return EMPTY_PROMPT_MESSAGE
   return null
+}
+
+function unsupportedMedia(model: InputModel, images: readonly ImageContent[], files: readonly AttachmentFileInput[]): string | null {
+  if (images.some(image => !IMAGE_MIME_TYPES.includes(image.mimeType as typeof IMAGE_MIME_TYPES[number])))
+    return IMAGE_UNSUPPORTED_MESSAGE
+  if (images.length && !model.input?.includes('image'))
+    return IMAGE_UNSUPPORTED_MESSAGE
+  if (files.some(file => !isDocumentMimeType(file.mimeType) || !supportsModelFileInput(model, file.mimeType)))
+    return FILE_UNSUPPORTED_MESSAGE
+  return null
+}
+
+function userMessage(prompt: string, images: readonly ImageContent[], files: readonly AttachmentFileInput[]): {
+  content: string | Array<TextContent | ImageContent>
+  documents: Map<string, AttachmentFileInput>
+} {
+  if (!images.length && !files.length)
+    return { content: prompt, documents: new Map() }
+  const documents = new Map<string, AttachmentFileInput>()
+  const content: Array<TextContent | ImageContent> = [
+    { type: 'text', text: prompt },
+    ...images.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType })),
+  ]
+  for (const file of files) {
+    const token = `buddy-file:${randomUUID()}`
+    documents.set(token, { name: file.name, data: file.data, mimeType: file.mimeType as BuddyDocumentMimeType })
+    content.push({ type: 'text', text: token })
+  }
+  return { content, documents }
 }
 
 function knownStopReason(reason: AssistantMessage['stopReason']): reason is TextToolPayload['stopReason'] {

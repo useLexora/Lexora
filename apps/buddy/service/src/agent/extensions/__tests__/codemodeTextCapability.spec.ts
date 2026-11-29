@@ -59,6 +59,7 @@ function assistantResult(overrides: Partial<AssistantMessage> = {}): AssistantMe
 function createHarness(overrides: Partial<CodemodeTextCapabilityOptions> & {
   available?: Set<string>
   completeSimple?: ReturnType<typeof vi.fn>
+  sessionModel?: Record<string, unknown>
 } = {}) {
   const available = overrides.available ?? new Set(['openrouter/jev'])
   const releases: Array<() => void> = []
@@ -81,7 +82,7 @@ function createHarness(overrides: Partial<CodemodeTextCapabilityOptions> & {
     if (!available.has(`${selection.providerId}/${selection.modelId}`))
       throw Object.assign(new Error('Lexora provider is unavailable'), { code: 'PROVIDER_UNAVAILABLE' })
     return {
-      model: { provider: selection.providerId, id: selection.modelId },
+      model: overrides.sessionModel ?? { provider: selection.providerId, id: selection.modelId },
       runtime: { completeSimple },
     }
   })
@@ -237,6 +238,54 @@ describe('codemode text capability', () => {
     expect(harness.completeSimple.mock.calls[1]?.[2]).not.toHaveProperty('reasoning')
     harness.releases.at(-1)?.()
     await expect(plain).resolves.toMatchObject({ structuredContent: { text: 'hello world', stopReason: 'stop' } })
+  })
+
+  it('sends images and files only when the selected model supports them', async () => {
+    const capable = createHarness({
+      sessionModel: {
+        provider: 'openrouter',
+        id: 'jev',
+        api: 'openai-completions',
+        baseUrl: 'https://example.test/v1',
+        input: ['text', 'image'],
+        pdfInput: true,
+        audioInput: true,
+      },
+    })
+    const pending = capable.call({
+      prompt: 'Describe these.',
+      images: [{ type: 'image', data: 'abc', mimeType: 'image/png' }],
+      files: [{ name: 'page.pdf', data: 'JVBERi0=', mimeType: 'application/pdf' }],
+    })
+    await vi.waitFor(() => expect(capable.completeSimple).toHaveBeenCalledTimes(1))
+    const [, context, options] = capable.completeSimple.mock.calls[0]!
+    const content = context.messages[0].content
+    expect(content[0]).toEqual({ type: 'text', text: 'Describe these.' })
+    expect(content[1]).toEqual({ type: 'image', data: 'abc', mimeType: 'image/png' })
+    expect(content[2].text).toMatch(/^buddy-file:/)
+    const payload = {
+      messages: [{ role: 'user', content: [{ type: 'text', text: content[2].text }] }],
+    }
+    expect(await options.onPayload(payload, capable.completeSimple.mock.calls[0]![0])).toMatchObject({
+      messages: [{ content: [{ type: 'file', file: { filename: 'page.pdf' } }] }],
+    })
+    capable.releases[0]?.()
+    await expect(pending).resolves.toMatchObject({ structuredContent: { stopReason: 'stop' } })
+
+    const textOnly = createHarness()
+    await expect(textOnly.call({
+      prompt: 'Describe this.',
+      images: [{ type: 'image', data: 'abc', mimeType: 'image/png' }],
+    }, undefined, 'call-image')).resolves.toMatchObject({
+      structuredContent: { stopReason: 'error', errorMessage: 'Selected text model does not support image input.' },
+    })
+    await expect(textOnly.call({
+      prompt: 'Read this.',
+      files: [{ name: 'page.pdf', data: 'JVBERi0=', mimeType: 'application/pdf' }],
+    }, undefined, 'call-file')).resolves.toMatchObject({
+      structuredContent: { stopReason: 'error', errorMessage: 'Selected text model does not support this file input.' },
+    })
+    expect(textOnly.completeSimple).not.toHaveBeenCalled()
   })
 
   it('accepts an enabled model override and rejects a disabled one through resolveSession', async () => {
