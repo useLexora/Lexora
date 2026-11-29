@@ -20,6 +20,7 @@ export function registerDesktopContributions(controller: WorkbenchController, re
     scope.view({ id: 'tasks.editor', renderer: 'tasks.editor', locations: ['main'], label: 'Task', supports: resource => ['task', 'draft'].includes(resource.scheme), multiple: false, prepareBeforeOpen: false })
   })
   controller.registry.register('lexora.files', (scope) => {
+    scope.configuration({ id: 'files.autoSave', defaultValue: 'afterDelay', validate: value => value === 'off' || value === 'afterDelay' })
     for (const provider of builtinFileOpeningProviders)
       scope.fileOpener(provider)
     scope.cleanup(renderers.register('files.view', DesktopFileContribution))

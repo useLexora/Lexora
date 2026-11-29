@@ -76,6 +76,7 @@ async function fixture() {
     }
   })
   registerDesktopContributions(controller, new ViewRendererRegistry(), {} as WorkingCopyService, () => 'en-US')
+  expect(controller.configuration.get('files.autoSave')).toBe('afterDelay')
   const pool = new TaskWorkspacePool({ conversations: api.localChat.conversations, index: index.data, createTask }, (previous, _task, resource) => {
     for (const view of Object.values(controller.layout.views)) {
       if (resourceKey(view.resource) === resourceKey(previous))

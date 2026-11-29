@@ -46,6 +46,7 @@ import { useTaskNavigation } from './useTaskNavigation'
 import { useWorkbenchDialogs } from './useWorkbenchDialogs'
 import { WorkbenchDiagnostics } from './WorkbenchDiagnostics'
 import { WorkbenchResourceLifetime } from './WorkbenchResourceLifetime'
+import { WorkingCopyAutoSave } from './WorkingCopyAutoSave'
 
 export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: string, signal?: AbortSignal) => Promise<ClosePreparation | false>, fileOpening?: ReturnType<typeof useProvideFileOpening>, buddyCatalog?: Readonly<Ref<BuddyCatalog | null>>, api: LexoraDesktopApi, events: ApplicationEvents, stores: DesktopStores, taskIndex: TaskIndexController, router: Router, resources: () => TaskResourcePanel, onError: (error: unknown) => void }) {
   const { api, stores, router } = options
@@ -68,6 +69,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   const renderers = new ViewRendererRegistry()
   registerDesktopContributions(controller, renderers, copies, () => language.value)
   const persistence = new WorkbenchPersistence(api.workbench, controller, copies, error => backupError.value = error !== null)
+  const autoSave = new WorkingCopyAutoSave(copies, controller.configuration)
   const pool: TaskWorkspacePool = new TaskWorkspacePool({
     conversations: api.localChat.conversations,
     index: options.taskIndex.data,
@@ -381,6 +383,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     initialized.value = true
     projections.reconcile()
     await inputs.restore(restored)
+    autoSave.start()
   }
 
   async function prepareTaskDeletion(id: string): Promise<boolean> {
@@ -400,6 +403,12 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }
 
   async function beforeClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal): Promise<ViewCloseDecision> {
+    const files = [...closing ?? []].map(id => controller.layout.views[id]?.resource).filter(resource => resource?.scheme === 'file')
+    const prepare = () => prepareViewClose(view, closing, signal)
+    return view.resource.scheme === 'file' || files.length ? autoSave.prepareClose(view.resource, prepare, files) : prepare()
+  }
+
+  async function prepareViewClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal): Promise<ViewCloseDecision> {
     if (view.resource.scheme === 'task' && deletedTasks.has(view.resource.id))
       return true
     if (!await navigation.prepareClose(view))
@@ -437,6 +446,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }).dispose)
   let disposal: Promise<void> | undefined
   function dispose(): Promise<void> {
+    autoSave.dispose()
     controller.stop()
     stopFileChanges()
     for (const timer of fileRefreshTimers.values()) clearTimeout(timer)
@@ -480,7 +490,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     return saved
   }
   const selectionReferences = createDesktopSelectionReferences({ controller, pool, language, openFile: (target, current) => createFile(target, undefined, current), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
-  return { selectionReferences, api, renderers, fileOperations, fileToolbarTargets, fileView, closeContextFiles, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
+  return { selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeContextFiles, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
     return initialized.value
   }, get navigationVersion() {
     return navigation.version
