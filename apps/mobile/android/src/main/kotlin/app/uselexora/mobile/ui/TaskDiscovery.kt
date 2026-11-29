@@ -47,7 +47,9 @@ internal fun TaskDiscoveryPage(state: MobileUiState, tasks: List<JSONObject>, on
     var query by rememberSaveable { mutableStateOf("") }
     val remoteSearch = query.isNotBlank() && discovery.supported && state.connected
     val resultScope = "${discovery.archived}:${state.selectedSpaceId}"
-    val base = if (discovery.archived) discovery.archiveItems.filter { state.selectedSpaceId == null || (it.opt("spaceId") as? String).orEmpty() == state.selectedSpaceId } else tasks.filter { matchesTaskFilter(it, state.taskFilter, state.markedTaskIds) }
+    val prioritizeActive = !discovery.archived && state.taskFilter == MobileTaskFilter.All && query.isBlank()
+    val orderedTasks = remember(tasks, prioritizeActive) { if (prioritizeActive) tasks.sortedBy { taskRowState(it).priority } else tasks }
+    val base = if (discovery.archived) discovery.archiveItems.filter { state.selectedSpaceId == null || (it.opt("spaceId") as? String).orEmpty() == state.selectedSpaceId } else orderedTasks.filter { matchesTaskFilter(it, state.taskFilter, state.markedTaskIds) }
     val local = base.filter { query.isBlank() || taskTitle(it).contains(query.trim(), true) || it.optString("previewText").contains(query.trim(), true) }
     val categoryIds = base.map { it.getString("id") }.toSet()
     val searchResults = discovery.results.filter { discovery.archived || state.taskFilter == MobileTaskFilter.All || it.optString("conversationId") in categoryIds }
@@ -112,12 +114,13 @@ internal fun TaskDiscoveryPage(state: MobileUiState, tasks: List<JSONObject>, on
                     )
                 }
                 items(local, key = { it.getString("id") }) { task ->
+                    val space = if (state.selectedSpaceId == null) taskSpaceLabel(task, state.spaces) else null
                     when {
-                        discovery.archived -> TaskRow(task, state.spaces, { onAction(MobileAction.OpenArchivedTask, task) }, mobileText(R.string.mobile_restore_task)) { onAction(MobileAction.RestoreArchivedTask, task) }
-                        state.taskFilter == MobileTaskFilter.Approvals -> TaskRow(task, state.spaces, { onAction(MobileAction.OpenTask, task) }, mobileText(R.string.label_review)) { onAction(MobileAction.ReviewTaskApproval, task) }
-                        state.taskFilter == MobileTaskFilter.Questions -> TaskRow(task, state.spaces, { onAction(MobileAction.OpenTaskQuestions, task) }, mobileText(R.string.question_answers)) { onAction(MobileAction.OpenTaskQuestions, task) }
-                        state.taskFilter == MobileTaskFilter.Unread && task.optString("resultBranchId").isNotBlank() -> TaskRow(task, state.spaces, { onAction(MobileAction.OpenTask, task) }, mobileText(R.string.label_view_result)) { onAction(MobileAction.OpenTaskResult, task) }
-                        else -> TaskRow(task, state.spaces, { onAction(MobileAction.OpenTask, task) })
+                        discovery.archived -> TaskRow(task, space, { onAction(MobileAction.OpenArchivedTask, task) }, mobileText(R.string.mobile_restore_task)) { onAction(MobileAction.RestoreArchivedTask, task) }
+                        state.taskFilter == MobileTaskFilter.Approvals -> TaskRow(task, space, { onAction(MobileAction.OpenTask, task) }, mobileText(R.string.label_review)) { onAction(MobileAction.ReviewTaskApproval, task) }
+                        state.taskFilter == MobileTaskFilter.Questions -> TaskRow(task, space, { onAction(MobileAction.OpenTaskQuestions, task) }, mobileText(R.string.question_answers)) { onAction(MobileAction.OpenTaskQuestions, task) }
+                        state.taskFilter == MobileTaskFilter.Unread && task.optString("resultBranchId").isNotBlank() -> TaskRow(task, space, { onAction(MobileAction.OpenTask, task) }, mobileText(R.string.label_view_result)) { onAction(MobileAction.OpenTaskResult, task) }
+                        else -> TaskRow(task, space, { onAction(MobileAction.OpenTask, task) })
                     }
                 }
                 if (discovery.archived && discovery.archiveCursor != null) item { TextButton(onClick = { onAction(MobileAction.LoadArchives, JSONObject().put("more", true)) }, enabled = !discovery.archiveLoading) { Text(mobileText(R.string.mobile_load_more_results)) } }

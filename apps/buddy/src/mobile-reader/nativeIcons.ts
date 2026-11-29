@@ -1,5 +1,6 @@
 import type { Component } from 'vue'
-import { Add20Regular, ArrowLeft20Regular, ArrowUp20Regular, Checkmark20Regular, ChevronDown20Regular, Dismiss20Regular, HandLeft20Regular, LockClosed20Regular, LockOpen20Regular, MoreHorizontal20Regular, Search20Regular, ShieldTask20Regular } from '@vicons/fluent'
+import { readFile } from 'node:fs/promises'
+import { Add20Regular, ApprovalsApp20Regular, ArrowLeft20Regular, ArrowUp20Regular, Checkmark20Regular, ChevronDown20Regular, Dismiss20Regular, HandLeft20Regular, LockClosed20Regular, LockOpen20Regular, MoreHorizontal20Regular, Search20Regular, ShieldTask20Regular } from '@vicons/fluent'
 import { h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { buddyIconEyes, buddyIconPaths, buddyToolbarStroke } from '../shared/ui/icon/buddyIcon'
@@ -10,9 +11,13 @@ function resizeIcon(data: string) {
 }
 
 async function fluentIcon(component: Component) {
-  const svg = await renderToString(h(component))
+  return pathIcon(await renderToString(h(component)))
+}
+
+function pathIcon(svg: string) {
+  const strokeWidth = Number(svg.match(/stroke-width="([\d.]+)"/)?.[1])
   const viewBox = svg.match(/viewBox="0 0 (\d+) (\d+)"/)
-  const paths = [...svg.matchAll(/<path\s[^>]*d="([^"]+)"[^>]*>/g)].map(match => ({ data: match[1] }))
+  const paths = [...svg.matchAll(/<path\s[^>]*d="([^"]+)"[^>]*>/g)].map(match => ({ data: match[1], ...(strokeWidth ? { strokeWidth } : {}) }))
   if (!viewBox || !paths.length || /<(?:circle|rect|ellipse|polygon|polyline|line)\b/.test(svg))
     throw new Error('Native icons require a path-based SVG')
   return { width: Number(viewBox[1]), height: Number(viewBox[2]), paths }
@@ -34,6 +39,8 @@ export async function nativeIcons() {
     manualApproval: await fluentIcon(HandLeft20Regular),
     smartApproval: await fluentIcon(ShieldTask20Regular),
     fullAccess: await fluentIcon(LockOpen20Regular),
+    awaitingApproval: await fluentIcon(ApprovalsApp20Regular),
+    awaitingAnswer: pathIcon(await readFile(new URL('../shared/ui/icon/assets/message-awaiting-input.svg', import.meta.url), 'utf8')),
     partners: {
       width: 24,
       height: 24,

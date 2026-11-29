@@ -406,15 +406,13 @@ private fun SpaceRow(name: String, count: Int?, icon: ImageVector, open: () -> U
 }
 
 @Composable
-internal fun TaskRow(task: JSONObject, spaces: List<JSONObject>, onClick: () -> Unit, confirmLabel: String = mobileText(R.string.label_confirm), confirm: (() -> Unit)? = null) {
-    val activity = task.optString("activity")
-    val status = when (activity) {
-        "running" -> mobileText(R.string.label_in_progress)
-        "awaiting_approval" -> mobileText(R.string.label_needs_approval)
-        else -> when (task.optString("lastRunStatus")) { "failed" -> mobileText(R.string.label_run_failed); "cancelled" -> mobileText(R.string.label_stopped); else -> null }
-    }
-    val preview = (task.opt("previewText") as? String)?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
-    val details = listOfNotNull(taskSpaceLabel(task, spaces), if (task.optInt("pendingQuestionCount") > 0) mobileText(R.string.label_needs_an_answer) else null, status, preview).joinToString(" · ")
+internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, confirmLabel: String = mobileText(R.string.label_confirm), confirm: (() -> Unit)? = null) {
+    val state = taskRowState(task)
+    val preview = task.opt("previewText") as? String
+    val subtitle = remember(state, preview, MobileStrings.language) { state.subtitle(preview) }
+    val details = listOfNotNull(space, subtitle).joinToString(" · ")
+    val unreadLabel = mobileText(R.string.label_unread)
+    val runningLabel = mobileText(R.string.label_in_progress)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -422,12 +420,19 @@ internal fun TaskRow(task: JSONObject, spaces: List<JSONObject>, onClick: () -> 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(taskTitle(task), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (task.optBoolean("unread")) { Spacer(Modifier.width(8.dp)); Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary)) }
-                if (confirm == null) taskTime(task)?.let {
-                    Spacer(Modifier.width(10.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (task.optBoolean("unread")) { Spacer(Modifier.width(8.dp)); Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary).semantics { contentDescription = unreadLabel }) }
+                when (state) {
+                    TaskRowState.Running -> AnimatedOrbitGlyph(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.padding(start = 10.dp).size(18.dp).semantics { contentDescription = runningLabel })
+                    TaskRowState.ApprovalAndAnswer, TaskRowState.Approval, TaskRowState.Answer -> Icon(
+                        desktopSymbol(if (state == TaskRowState.Answer) DesktopSymbol.AwaitingAnswer else DesktopSymbol.AwaitingApproval),
+                        contentDescription = null, modifier = Modifier.padding(start = 10.dp).size(18.dp), tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                    TaskRowState.Failed, TaskRowState.Stopped, TaskRowState.Idle -> if (confirm == null) taskTime(task)?.let {
+                        Spacer(Modifier.width(10.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-            Text(details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (confirm != null) {
             Spacer(Modifier.width(12.dp))
@@ -630,7 +635,7 @@ internal fun ActionRow(title: String, icon: ImageVector, subtitle: String? = nul
 internal fun taskTitle(task: JSONObject) = (task.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_untitled_task)
 private fun taskSpaceId(task: JSONObject): String? = (task.opt("spaceId") as? String)?.takeIf { it.isNotEmpty() }
 private fun scopedTasks(tasks: List<JSONObject>, spaceId: String?): List<JSONObject> = if (spaceId == null) tasks else tasks.filter { taskSpaceId(it).orEmpty() == spaceId }
-private fun taskSpaceLabel(task: JSONObject, spaces: List<JSONObject>): String {
+internal fun taskSpaceLabel(task: JSONObject, spaces: List<JSONObject>): String {
     val id = taskSpaceId(task) ?: return mobileText(R.string.label_no_space)
     return spaces.firstOrNull { it.optString("id") == id }?.optString("name")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_space_task)
 }

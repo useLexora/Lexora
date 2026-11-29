@@ -223,6 +223,10 @@
     <string name="label_system">System</string>
     <string name="label_input_settings">Input settings</string>
     <string name="label_runs_stop">Runs &amp; stop</string>
+    <string name="task_pending_approval">Awaiting approval</string>
+    <string name="task_pending_answer">Awaiting answer</string>
+    <string name="task_last_run_failed">Last run failed</string>
+    <string name="task_last_run_stopped">Last run stopped</string>
     <string name="label_run_failed">Run failed</string>
     <string name="message_regenerate_reply">Regenerate this reply</string>
     <string name="message_continue_from_reply">Continue from this reply</string>

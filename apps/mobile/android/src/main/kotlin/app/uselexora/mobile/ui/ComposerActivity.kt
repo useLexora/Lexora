@@ -175,7 +175,7 @@ private fun ComposerPhaseGlyph(active: Boolean, color: Color) {
 }
 
 @Composable
-private fun AnimatedOrbitGlyph(color: Color, modifier: Modifier) {
+internal fun AnimatedOrbitGlyph(color: Color, modifier: Modifier) {
     if (!ValueAnimator.areAnimatorsEnabled()) {
         OrbitGlyph(color, progress = .3f, glow = .6f, modifier = modifier)
         return

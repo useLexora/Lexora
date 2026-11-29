@@ -222,6 +222,10 @@
     <string name="label_system">跟随系统</string>
     <string name="label_input_settings">输入设置</string>
     <string name="label_runs_stop">运行与停止</string>
+    <string name="task_pending_approval">待审批</string>
+    <string name="task_pending_answer">待回答</string>
+    <string name="task_last_run_failed">上次运行失败</string>
+    <string name="task_last_run_stopped">上次运行已停止</string>
     <string name="label_run_failed">运行失败</string>
     <string name="message_regenerate_reply">重新生成这条回复</string>
     <string name="message_continue_from_reply">从这条回复继续</string>
