@@ -1112,6 +1112,9 @@ export async function startBuddyService(
         defer(unsubscribe)
         return pool
       }),
+      classifiers: executionModels,
+      textModels: executionModels,
+      usage: usageService,
       shells: options.platform.shells,
       networkPermissions: options.platform.networkPermissions,
       imageReading,

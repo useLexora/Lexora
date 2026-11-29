@@ -199,6 +199,9 @@ export class ContextUsageSnapshotService implements ContextUsageSnapshotReader {
     })
     try {
       extensions.setCodemodeMode(runtimePreferences?.codemode ?? DEFAULT_RUNTIME_PREFERENCES.codemode)
+      extensions.setCodemodeClassifierModel(runtimePreferences?.codemodeClassifierModel ?? DEFAULT_RUNTIME_PREFERENCES.codemodeClassifierModel)
+      extensions.setCodemodeTextModel(runtimePreferences?.codemodeTextModel ?? DEFAULT_RUNTIME_PREFERENCES.codemodeTextModel)
+      extensions.setCodemodeModelConcurrency(runtimePreferences?.codemodeModelConcurrency ?? DEFAULT_RUNTIME_PREFERENCES.codemodeModelConcurrency)
       const sessionManager = conversation
         ? followup
           ? await this.#options.tree.snapshot(conversation.id, branchId, blueprint.canonicalRoot, source!.runId!, 'after', threadId!, source!.id)

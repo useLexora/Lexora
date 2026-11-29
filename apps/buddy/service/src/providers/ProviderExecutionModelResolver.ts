@@ -1,4 +1,4 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
+import type { Api, ClassifierApi, ClassifierModel, Model } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTierOption } from '../../../shared/conversation/modelSelection'
 import type { BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
@@ -28,6 +28,30 @@ export interface ResolvedProviderSessionModel {
   runtime: ModelRuntime
 }
 
+export interface ClassifierModelSelection {
+  providerId: string
+  modelId: string
+}
+
+export interface ChatModelSelection {
+  providerId: string
+  modelId: string
+}
+
+export interface ResolvedClassifierSession {
+  model: ClassifierModel<ClassifierApi>
+  runtime: ModelRuntime
+  displayName: string
+  input: readonly ('text' | 'image')[]
+}
+
+export interface EnabledClassifierModel {
+  providerId: string
+  modelId: string
+  displayName: string
+  input: readonly ('text' | 'image')[]
+}
+
 export interface ProviderExecutionModelResolverOptions {
   isPluginAvailable?: (providerId: string) => boolean
   builtins: Pick<BuiltinProviderConfigRepository, 'findById'>
@@ -36,7 +60,7 @@ export interface ProviderExecutionModelResolverOptions {
   metadata: Pick<ModelMetadataCatalog, 'getModels'>
   modelCatalog: Pick<
     ProviderModelCatalog,
-    'isEnabledAvailable' | 'resolve'
+    'getModelType' | 'isEnabledAvailable' | 'resolve' | 'listClassifierModels'
   >
   sessionRuntime?: ModelRuntime
   states: Pick<ProviderStateRepository, 'findByProviderId'>
@@ -79,13 +103,8 @@ export class ProviderExecutionModelResolver {
   }
 
   async resolveAvailable(input: ProviderExecutionModelInput): Promise<Model<Api>> {
-    const state = this.#states.findByProviderId(input.providerId)
-    if (!state?.enabled || !this.#modelCatalog.isEnabledAvailable(
-      input.providerId,
-      input.modelId,
-    )) {
+    if (!this.#enabledChat(input.providerId, input.modelId))
       throw new ProviderUnavailableError()
-    }
     input = { ...input }
     if (input.providerId.startsWith(pluginProviderPrefix)) {
       if (!this.#isPluginAvailable(input.providerId))
@@ -96,7 +115,7 @@ export class ProviderExecutionModelResolver {
         throw new ProviderAuthenticationRequiredError()
       await this.#credentialStatus.requireType(input.providerId)
     }
-    if (!this.#states.findByProviderId(input.providerId)?.enabled || !this.#modelCatalog.isEnabledAvailable(input.providerId, input.modelId))
+    if (!this.#enabledChat(input.providerId, input.modelId))
       throw new ProviderUnavailableError()
     return this.resolve(input)
   }
@@ -106,6 +125,86 @@ export class ProviderExecutionModelResolver {
       model: await this.resolveAvailable(input),
       runtime: this.getRuntime(),
     }
+  }
+
+  isChatModelAvailable(selection: ChatModelSelection): boolean {
+    if (!this.#enabledChat(selection.providerId, selection.modelId) || !this.#sessionRuntime)
+      return false
+    try {
+      this.#modelCatalog.resolve(selection.providerId, selection.modelId)
+      return true
+    }
+    catch {
+      return false
+    }
+  }
+
+  isClassifierModelAvailable(selection: ClassifierModelSelection): boolean {
+    return this.#selectedClassifier(selection) !== null && this.#authenticated(selection.providerId)
+  }
+
+  async resolveClassifierModel(selection: ClassifierModelSelection): Promise<ClassifierModel<ClassifierApi>> {
+    return (await this.resolveClassifierSession(selection)).model
+  }
+
+  async resolveClassifierSession(selection: ClassifierModelSelection): Promise<ResolvedClassifierSession> {
+    if (!this.#selectedClassifier(selection))
+      throw new ProviderUnavailableError()
+    const config = this.#configs?.findById(selection.providerId)
+    if (config?.authentication !== 'none') {
+      const credentials = await this.#credentialStatus.list()
+      if (config?.credentialRef === null || !credentials.some(credential => credential.providerId === selection.providerId))
+        throw new ProviderAuthenticationRequiredError()
+    }
+    const selected = this.#selectedClassifier(selection)
+    if (!selected)
+      throw new ProviderUnavailableError()
+    return {
+      model: selected.runtimeModel,
+      runtime: this.getRuntime(),
+      displayName: selected.model.displayName,
+      input: selected.model.input,
+    }
+  }
+
+  listEnabledClassifierModels(): readonly EnabledClassifierModel[] {
+    return this.#modelCatalog.listClassifierModels().flatMap((model) => {
+      const selection = { providerId: model.providerId, modelId: model.modelId }
+      return this.isClassifierModelAvailable(selection)
+        ? [{
+            providerId: model.providerId,
+            modelId: model.modelId,
+            displayName: model.displayName,
+            input: model.input,
+          }]
+        : []
+    })
+  }
+
+  #enabledChat(providerId: string, modelId: string): boolean {
+    return Boolean(this.#states.findByProviderId(providerId)?.enabled)
+      && this.#modelCatalog.getModelType(providerId, modelId) === 'chat'
+      && this.#modelCatalog.isEnabledAvailable(providerId, modelId)
+  }
+
+  #selectedClassifier(selection: ClassifierModelSelection) {
+    const state = this.#states.findByProviderId(selection.providerId)
+    if (!state?.enabled)
+      return null
+    const model = this.#modelCatalog.listClassifierModels().find(item => item.providerId === selection.providerId && item.modelId === selection.modelId)
+    if (!model?.enabled || !model.available)
+      return null
+    const runtimeModel = this.#sessionRuntime?.getModelOfType('classifier', selection.providerId, selection.modelId)
+    if (!runtimeModel)
+      return null
+    return { model, runtimeModel }
+  }
+
+  #authenticated(providerId: string): boolean {
+    const config = this.#configs?.findById(providerId)
+    if (config?.authentication === 'none')
+      return true
+    return this.#credentialStatus.type(providerId) !== null
   }
 
   getRuntime(): ModelRuntime {

@@ -94,6 +94,7 @@ export const customProviderInputSchema = z.object({
     'openai-completions',
     'openai-responses',
     'pi-messages',
+    'typesafe-system-one',
   ]),
   baseUrl: providerBaseUrlSchema,
   models: z.array(customProviderModelSchema).default([]),

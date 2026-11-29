@@ -66,7 +66,7 @@ export class OpenAiCompatibleModelDiscovery implements ProviderModelDiscovery {
   }
 
   supports(api: string): boolean {
-    return api === 'openai-completions' || api === 'openai-responses'
+    return api === 'openai-completions' || api === 'openai-responses' || api === 'typesafe-system-one'
   }
 
   async discover(
@@ -81,7 +81,7 @@ export class OpenAiCompatibleModelDiscovery implements ProviderModelDiscovery {
 
     const context = { ...diagnosticContext.getStore(), providerId: input.providerId, requestId: crypto.randomUUID(), component: 'runtime.providers' }
     const startedAt = performance.now()
-    const evidence: ProviderRequestDiagnostic = { operation: 'models', api: input.api === 'openai-responses' ? 'openai-responses' : 'openai-completions', responseObserved: false }
+    const evidence: ProviderRequestDiagnostic = { operation: 'models', api: input.api === 'openai-responses' ? 'openai-responses' : input.api === 'openai-completions' ? 'openai-completions' : 'other', responseObserved: false }
     let failureStage: ProviderRequestDiagnostic['failureStage'] = 'request'
     this.#record({ ...context, event: 'provider.request.started', level: 'info' })
     try {

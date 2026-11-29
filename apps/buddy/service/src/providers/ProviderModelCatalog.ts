@@ -1,4 +1,4 @@
-import type { Api, Model, Provider } from '@earendil-works/pi-ai'
+import type { Api, ClassifierApi, ClassifierModel, Model, Provider } from '@earendil-works/pi-ai'
 import type { ExtensionModel } from '../../../shared/extensions/extensionChat'
 import type { ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
 import type { ModelCatalogReference } from '../../../shared/providers/providerCatalog'
@@ -53,6 +53,7 @@ export interface ProviderRegistration {
     samplingParams?: Record<string, unknown>
     compat?: Model<Api>['compat']
   }>
+  classifierModels?: ClassifierModel<ClassifierApi>[]
   name: string
 }
 
@@ -65,6 +66,15 @@ export interface ProviderModelCatalogRuntime {
 export interface ProviderModelSummary {
   readonly enabledModelCount: number
   readonly modelCount: number
+}
+
+export interface ProviderClassifierModel {
+  readonly available: boolean
+  readonly displayName: string
+  readonly enabled: boolean
+  readonly input: readonly ('text' | 'image')[]
+  readonly modelId: string
+  readonly providerId: string
 }
 
 export interface ProviderModelCatalogOptions {
@@ -153,16 +163,40 @@ export class ProviderModelCatalog {
     return Boolean(model?.enabled && this.#available(model))
   }
 
+  listClassifierModels(): readonly ProviderClassifierModel[] {
+    return this.#models.list().flatMap((model) => {
+      if (effectiveType(model) !== 'classifier')
+        return []
+      return [{
+        available: this.#available(model),
+        displayName: model.displayName,
+        enabled: model.enabled,
+        input: [...model.input],
+        modelId: model.modelId,
+        providerId: model.providerId,
+      }]
+    })
+  }
+
   removeForProvider(providerId: string): void {
     this.#models.removeForProvider(providerId)
   }
 
   registerCustomProvider(provider: ProviderConfigRecord): void {
+    const models = this.#models.list(provider.id)
+    const isSystemOne = provider.api === 'typesafe-system-one'
     this.#modelRuntime.registerProvider(provider.id, {
       authentication: provider.authentication ?? 'api_key',
       api: provider.api,
       baseUrl: provider.baseUrl,
-      models: this.#models.list(provider.id).filter(model => effectiveType(model) === 'chat').map(model => this.#sourceModel(model)),
+      models: isSystemOne ? [] : models.filter(model => effectiveType(model) === 'chat').map(model => this.#sourceModel(model)),
+      ...(isSystemOne
+        ? {
+            classifierModels: models
+              .filter(model => effectiveType(model) === 'classifier')
+              .map(model => this.#sourceClassifierModel(provider, model)),
+          }
+        : {}),
       name: provider.displayName,
     })
   }
@@ -224,7 +258,7 @@ export class ProviderModelCatalog {
     this.#reconcileModels(providerId, observations, 'plugin-chat')
   }
 
-  reconcileBuiltinModels(providerId: string, builtinProviderId = providerId, options: { models?: readonly Model<Api>[], metadataOnly?: boolean, preserveUnchanged?: boolean } = {}): void {
+  reconcileBuiltinModels(providerId: string, builtinProviderId = providerId, options: { models?: readonly Model<Api>[], classifierModels?: readonly ClassifierModel<ClassifierApi>[], metadataOnly?: boolean, preserveUnchanged?: boolean } = {}): void {
     const runtimeModels = options.models ?? this.#modelRuntime.getModels(providerId)
     const channel = Boolean(this.#modelRuntime.getProviders().find(provider => provider.id === providerId)?.auth.oauth)
     const observations = runtimeModels.map((model) => {
@@ -247,6 +281,65 @@ export class ProviderModelCatalog {
       return { providerId, modelId: model.id, metadata: source }
     })
     this.#reconcileModels(providerId, observations, options.metadataOnly ? 'builtin-metadata' : 'builtin', options.preserveUnchanged)
+    const classifierModels = options.classifierModels
+    if (!classifierModels)
+      return
+    const now = new Date().toISOString()
+    const seenChat = new Set(runtimeModels.map(model => model.id))
+    const seenClassifiers = new Set<string>()
+    for (const model of classifierModels) {
+      if (seenChat.has(model.id))
+        continue
+      seenClassifiers.add(model.id)
+      const current = this.#models.find(providerId, model.id)
+      if (current?.source === 'manual' || (options.metadataOnly && !current))
+        continue
+      const source = createSourceMetadata({
+        type: 'classifier',
+        api: model.api,
+        catalogProviderId: null,
+        catalogModelId: null,
+        compat: (model.compat ?? null) as Model<Api>['compat'] | null,
+        cost: model.cost,
+        displayName: model.name,
+        input: classifierModalities(model.input),
+        reasoning: false,
+        samplingParams: null,
+        sourceContextWindow: null,
+        sourceMaxTokens: null,
+        thinkingLevelMap: null,
+      })
+      this.#upsertReconciled({
+        catalogSelection: null,
+        typeOverride: current?.typeOverride ?? null,
+        capabilityOverrides: current?.capabilityOverrides ?? null,
+        acknowledgedSourceRevision: current?.acknowledgedSourceRevision ?? null,
+        available: options.metadataOnly ? current!.available : true,
+        createdAt: current?.createdAt ?? now,
+        enabled: current?.enabled ?? false,
+        lastSeenAt: options.metadataOnly ? current!.lastSeenAt : now,
+        modelId: model.id,
+        overrideContextWindow: current?.overrideContextWindow ?? null,
+        overrideMaxTokens: current?.overrideMaxTokens ?? null,
+        providerId,
+        ...source,
+        sourceContextWindow: null,
+        sourceMaxTokens: null,
+        source: 'builtin',
+        sourceRevision: sourceParametersChanged(current, source)
+          ? nextSourceRevision(current?.sourceRevision, now)
+          : current?.sourceRevision ?? now,
+        updatedAt: now,
+      }, current, options.preserveUnchanged)
+    }
+    if (options.metadataOnly)
+      return
+    for (const current of this.#models.list(providerId)) {
+      if (current.source !== 'builtin' || effectiveType(current) !== 'classifier' || seenClassifiers.has(current.modelId) || seenChat.has(current.modelId))
+        continue
+      if (current.available)
+        this.#saveModel({ ...current, available: false, updatedAt: now })
+    }
   }
 
   reconcileSyncedModels(provider: ProviderConfigRecord, result: ProviderModelDiscoveryResult): void {
@@ -296,6 +389,8 @@ export class ProviderModelCatalog {
 
   upsertManualModel(provider: Pick<ProviderConfigRecord, 'id' | 'api'>, input: ProviderModelInput): BuddyModel {
     const model = providerModelInputSchema.parse(input)
+    if ((model.type === 'classifier' || provider.api === 'typesafe-system-one') && !this.#supportsOperation(provider.id, model.type))
+      throw new ProviderValidationError()
     const now = new Date().toISOString()
     const current = this.#models.find(provider.id, model.id)
     const source = createSourceMetadata({
@@ -342,6 +437,8 @@ export class ProviderModelCatalog {
     if (!providerModelTypeSchema.nullable().safeParse(type).success)
       throw new ProviderValidationError()
     const nextType = type ?? current.type ?? 'chat'
+    if ((nextType === 'classifier' || current.api === 'typesafe-system-one') && !this.#supportsOperation(providerId, nextType))
+      throw new ProviderValidationError()
     const next = this.#saveModel({
       ...current,
       typeOverride: type,
@@ -631,7 +728,7 @@ export class ProviderModelCatalog {
         id: model.modelId,
         providerId: model.providerId,
         displayName: model.displayName,
-        api: ['plugin-speech', 'plugin-image'].includes(model.api) ? model.api : type === 'image-generation' ? 'openai-images' : 'openai-audio',
+        api: ['plugin-speech', 'plugin-image'].includes(model.api) ? model.api : type === 'image-generation' ? 'openai-images' : type === 'classifier' ? model.api : 'openai-audio',
         enabled: model.enabled,
         available: this.#available(model),
         source: model.source,
@@ -639,10 +736,10 @@ export class ProviderModelCatalog {
         catalogMatch: model.catalogProviderId ? 'matched' : 'not_applicable',
         catalog: { source: model.catalogProviderId && model.catalogModelId ? { providerId: model.catalogProviderId, modelId: model.catalogModelId, providerName: this.#catalogMatcher.providerName(model.catalogProviderId) } : null, selection: null, candidates: [] },
         metadataKnown: true,
-        capabilities: [],
+        capabilities: type === 'classifier' ? classifierCapabilityList(model.input) : [],
         fileInputMimeTypes: [],
         capabilityOverrides: null,
-        sourceCapabilities: { image: false, pdf: false, audio: false, video: false, reasoningOptions: ['off'] },
+        sourceCapabilities: { image: type === 'classifier' && model.input.includes('image'), pdf: false, audio: false, video: false, reasoningOptions: ['off'] },
         reasoningOptions: [],
         contextWindow: null,
         maxTokens: null,
@@ -725,6 +822,23 @@ export class ProviderModelCatalog {
     current: ProviderModelStateRecord | null,
     serviceMetadata = this.#serviceMetadata(provider, current),
   ): ModelSourceMetadata {
+    if (provider.api === 'typesafe-system-one') {
+      return createSourceMetadata({
+        type: 'classifier',
+        api: provider.api,
+        catalogProviderId: null,
+        catalogModelId: null,
+        compat: current?.api === provider.api ? current.compat : null,
+        cost: current?.cost ?? emptyModelCost(),
+        displayName: definition.name?.trim() || current?.displayName || definition.id,
+        input: current?.api === provider.api && current.input.length ? [...current.input] : ['text'],
+        reasoning: false,
+        samplingParams: null,
+        sourceContextWindow: null,
+        sourceMaxTokens: null,
+        thinkingLevelMap: null,
+      }, serviceMetadata)
+    }
     const catalogType = this.#metadata.getMediaModels?.().find(model => model.id === definition.id && model.type && model.type !== 'chat' && model.api === 'openai-audio' && normalizeProviderBaseUrl(model.baseUrl ?? '') === normalizeProviderBaseUrl(provider.baseUrl))
     const type = serviceMetadata?.metadata.type ?? catalogType?.type ?? current?.type ?? 'chat'
     if (type !== 'chat') {
@@ -786,6 +900,26 @@ export class ProviderModelCatalog {
     return this.#models.upsert(next)
   }
 
+  #sourceClassifierModel(provider: ProviderConfigRecord, model: ProviderModelStateRecord): ClassifierModel<'typesafe-system-one'> {
+    return {
+      type: 'classifier',
+      api: 'typesafe-system-one',
+      baseUrl: provider.baseUrl,
+      contextWindow: model.sourceContextWindow ?? 64_000,
+      cost: {
+        cacheRead: model.cost.cacheRead,
+        cacheWrite: model.cost.cacheWrite,
+        input: model.cost.input,
+        output: model.cost.output,
+      },
+      id: model.modelId,
+      input: classifierModalities(model.input),
+      name: model.displayName,
+      provider: provider.id,
+      ...(model.compat ? { compat: model.compat as ClassifierModel<'typesafe-system-one'>['compat'] } : {}),
+    }
+  }
+
   #requireModelState(providerId: string, modelId: string): ProviderModelStateRecord {
     const model = this.#models.find(providerId, modelId)
     if (!model)
@@ -819,4 +953,16 @@ function hasServiceMetadata(model: ProviderModelStateRecord): boolean {
 
 function effectiveType(model: ProviderModelStateRecord): ProviderModelType {
   return model.typeOverride ?? model.type ?? 'chat'
+}
+
+function classifierModalities(input: readonly string[]): Array<'text' | 'image'> {
+  const modalities = input.filter((value): value is 'text' | 'image' => value === 'text' || value === 'image')
+  return modalities.length > 0 ? modalities : ['text']
+}
+
+function classifierCapabilityList(input: readonly ('text' | 'image')[]): Array<'text' | 'image'> {
+  return [
+    ...(input.includes('text') ? ['text' as const] : []),
+    ...(input.includes('image') ? ['image' as const] : []),
+  ]
 }

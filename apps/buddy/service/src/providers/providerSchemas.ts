@@ -19,6 +19,7 @@ export const buddyProviderSchema = z.object({
   baseUrl: z.string().nullable(),
   builtinProviderId: z.string().nullable(),
   canSyncModels: z.boolean(),
+  supportsClassifierModels: z.boolean().optional(),
   authTypes: z.array(z.enum(['api_key', 'oauth'])),
   credentialUnavailable: z.boolean(),
   storedCredentialType: z.enum(['api_key', 'oauth']).nullable(),
