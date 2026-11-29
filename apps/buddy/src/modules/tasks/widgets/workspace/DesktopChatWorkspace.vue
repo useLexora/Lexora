@@ -1,23 +1,30 @@
 <script setup lang="ts">
+import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { LocalConversationTimelineItem } from '@buddy-shared/conversation/conversationApi'
 import type { LocalConversationTreeNode } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyChatMessageListHandle } from '../transcript/chatMessageViewport'
 import type { ChatWorkspaceEmits, ChatWorkspaceProps } from './typing'
 import { readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
+import { conversationTreePreview } from '@buddy-shared/conversation/conversationTreePreview'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
-import peekingIllustrationUrl from '@/shared/branding/welcome/assets/peeking.png'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
+import { getChatMessageDisplayText } from '../../model/transcript/chatMessageContent'
 import { useConversationNodeDetail } from '../../state/conversations/useConversationNodeDetail'
 import { provideExecutionTree } from '../../state/runs/chatExecutionContext'
 import ConversationNodeDetail from '../canvas/ConversationNodeDetail.vue'
 import { useConversationDetailResize } from '../canvas/useConversationDetailResize'
+import BuddyUserQuestions from '../questions/BuddyUserQuestions.vue'
 import { useChatQuoteNavigation } from '../quotes/useChatQuoteNavigation'
 import { useTaskResultRead } from '../task-index/useTaskResultRead'
+import { useProvideChatActorMention } from '../transcript/chatActorMentionContext'
 import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
+import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
 import ChatSelectionQuoteMenu from './ChatSelectionQuoteMenu.vue'
+import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskNotices from './DesktopTaskNotices.vue'
 import { useChatWorkspace } from './useChatWorkspace'
@@ -34,6 +41,20 @@ provideChatBuddyIdentity(() => [
 ])
 const DesktopConversationCanvas = defineAsyncComponent(() => import('../canvas/DesktopConversationCanvas.vue'))
 const composerRef = useTemplateRef<InstanceType<typeof DesktopTaskComposer>>('composerRef')
+function canMentionActor(actorId: string) {
+  return props.active && props.workspace.status.runtimeState.value.status === 'ready'
+    && !props.workspace.status.isClosing.value
+    && !props.workspace.execution.isSending.value
+    && !props.workspace.execution.isMutatingBranch.value
+    && props.workspace.session.members.memberIds.value.includes(actorId)
+}
+useProvideChatActorMention({
+  canMentionActor,
+  mentionActor: (reference) => {
+    if (canMentionActor(reference.actorId))
+      composerRef.value?.mentionActor(reference)
+  },
+})
 const canvasRef = useTemplateRef<InstanceType<typeof DesktopConversationCanvas>>('canvasRef')
 const canvasVisited = shallowRef(false)
 const nodeDetail = useConversationNodeDetail({
@@ -44,6 +65,7 @@ const nodeDetail = useConversationNodeDetail({
   runEventBuckets: computed(() => props.workspace.transcript.runEventBuckets.value),
   runOutputs: computed(() => props.workspace.transcript.runOutputs.value),
   changeSets: computed(() => props.workspace.transcript.changeSets.value),
+  userQuestions: computed(() => props.workspace.questions.records.value),
 })
 const detailVisible = computed(() => props.viewMode === 'canvas' && nodeDetail.visible.value)
 const selectedNodeId = computed(() => {
@@ -56,12 +78,32 @@ const pageRef = useTemplateRef<HTMLElement>('pageRef')
 const detailResize = useConversationDetailResize(pageRef, detailVisible)
 const editingQuestion = computed(() => nodeDetail.target.value?.kind === 'question'
   && props.workspace.execution.editingMessageId.value === nodeDetail.target.value.messageId)
-const composerVisible = computed(() => !detailVisible.value || nodeDetail.target.value?.kind === 'answer' || editingQuestion.value)
+const composerVisible = computed(() => !props.workspace.session.activeConversation.value?.archivedAt && (!detailVisible.value || nodeDetail.target.value?.kind === 'answer' || editingQuestion.value))
 const followup = computed(() => {
   const target = props.workspace.composer.target.value
-  return target.kind === 'message_followup'
-    ? props.workspace.tree.data.value?.nodes.find(node => node.messageId === target.assistantMessageId) ?? null
-    : null
+  return target.kind === 'message_followup' ? target : null
+})
+const followupPreview = computed(() => {
+  const target = followup.value
+  if (!target)
+    return ''
+  const timeline: readonly LocalConversationTimelineItem[] = props.workspace.transcript.timelineItems.value
+  const message = timeline.find(item => item.kind === 'message' && item.id === target.assistantMessageId)
+  if (message?.kind === 'message') {
+    const text = getChatMessageDisplayText(message)
+    if (text.trim())
+      return conversationTreePreview(text)
+    const group = message.runId ? executionTree.groups.value.byRoot.get(message.runId) : null
+    const runIds = new Set(group?.records.map(record => record.runId) ?? [])
+    for (const item of timeline.toReversed()) {
+      if (item.kind !== 'message' || item.role !== 'assistant' || !item.runId || item.runId === message.runId || !runIds.has(item.runId))
+        continue
+      const text = getChatMessageDisplayText(item)
+      if (text.trim())
+        return conversationTreePreview(text)
+    }
+  }
+  return props.workspace.tree.data.value?.nodes.find(node => node.messageId === target.assistantMessageId)?.text ?? ''
 })
 const { t } = useBuddyI18n(() => props.workspace.language.value)
 watch(() => props.viewMode, (value) => {
@@ -70,7 +112,7 @@ watch(() => props.viewMode, (value) => {
   else nodeDetail.close()
 }, { immediate: true })
 const messageList = useTemplateRef<BuddyChatMessageListHandle>('messageList')
-const { isEmpty, isLoading, language, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
+const { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
 watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
   if (!element || loading)
     return
@@ -85,7 +127,9 @@ useTaskResultRead({
   root: pageRef,
   conversationId: computed(() => props.workspace.session.activeConversationId.value),
   marks: () => props.workspace.marks,
-  disabled: computed(() => !props.active || isLoading.value || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
+  disabled: computed(() => !props.active || isLoading.value
+    || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
+    || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
 })
 
 async function focusComposer() {
@@ -93,6 +137,31 @@ async function focusComposer() {
     nodeDetail.close()
   await nextTick()
   composerRef.value?.focus()
+}
+
+async function beginFollowup(assistantMessageId: string, branchId: string) {
+  const conversationId = props.workspace.session.activeConversationId.value
+  if (conversationId && await props.workspace.execution.beginFollowup({ kind: 'message_followup', conversationId, branchId, assistantMessageId }))
+    await focusComposer()
+}
+
+async function cancelFollowup() {
+  props.workspace.execution.cancelFollowup()
+  await focusComposer()
+}
+
+async function locateFollowup() {
+  const target = followup.value
+  if (!target)
+    return
+  if (props.viewMode === 'canvas') {
+    const node = props.workspace.tree.data.value?.nodes.find(node => node.messageId === target.assistantMessageId)
+    if (node)
+      canvasRef.value?.focusNode(node.id)
+  }
+  else {
+    await viewport.revealOutlineMessage(target.assistantMessageId)
+  }
 }
 
 async function openModelSelector() {
@@ -105,6 +174,14 @@ async function openModelSelector() {
 const quoteContextKey = computed(() => [props.workspace.session.activeConversationId.value, props.workspace.session.activeBranchId.value, props.workspace.composer.editorKey.value].join(':'))
 const quoteOwnerKey = computed(() => [quoteContextKey.value, props.viewMode, nodeDetail.visible.value, nodeDetail.target.value?.kind === 'question' ? nodeDetail.target.value.messageId : nodeDetail.target.value?.runId].join(':'))
 const quoteDisabled = computed(() => isLoading.value || props.workspace.execution.isSending.value || props.workspace.execution.isMutatingBranch.value)
+const hasQuestions = computed(() => props.workspace.questions.pending.value.length > 0 || props.workspace.questions.loadError.value)
+function openQuestionInChat() {
+  const request = props.workspace.questions.selected.value
+  if (request && !props.workspace.questions.expandedIds.value.has(request.id))
+    props.workspace.questions.toggleExpanded(request.id)
+  emit('showChat')
+}
+
 const hasNotice = computed(() => (
   !!props.workspace.status.visibleChatBlocker.value
   || !!props.workspace.status.runtimeError.value
@@ -171,12 +248,9 @@ function editDetail() {
     void editNode(node)
 }
 
-function openDetailArtifact(id: string) {
-  const artifact = nodeDetail.data.value?.outputs.flatMap(output => output.artifacts).find(artifact => artifact.artifactId === id)
+function openDetailArtifact(artifact: LocalArtifact) {
   nodeDetail.close()
-  if (artifact)
-    emit('openNodeArtifact', artifact)
-  else emit('openArtifact', id)
+  emit('openNodeArtifact', artifact)
 }
 
 function openDetailChanges(id: string) {
@@ -190,7 +264,7 @@ function openDetailChanges(id: string) {
 
 <template>
   <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
-    <section ref="pageRef" class="desktop-chat-page relative grid min-w-0 min-h-0 flex-1 grid-cols-[minmax(0,_1fr)] grid-rows-[minmax(0,_1fr)_auto] bg-reading text-reading-fg" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-question-preview': !composerVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="{ '--conversation-detail-width': `${detailResize.width.value}px` }" :data-view-mode="viewMode" data-theme-surface="layout">
+    <section ref="pageRef" class="desktop-chat-page relative grid min-w-0 min-h-0 flex-1 grid-cols-[minmax(0,_1fr)] grid-rows-[minmax(0,_1fr)_auto] bg-reading text-reading-fg" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-question-preview': !composerVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode" data-theme-surface="layout">
       <main class="desktop-chat-page__content [grid-area:content] flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
         <DesktopConversationCanvas
           v-if="canvasVisited"
@@ -218,14 +292,18 @@ function openDetailChanges(id: string) {
           ref="messageList"
           v-bind="transcriptBindings"
           :stopping-run-id="workspace.execution.stoppingRunId.value"
+          :followup-message-id="followup?.assistantMessageId"
           class="desktop-chat-page__messages"
+          @retry-question="workspace.questions.retry"
           @activate-branch="workspace.transcript.activateBranch"
           @content-resize="viewport.handleContentResize"
           @edit-user-message="workspace.execution.editUserMessage"
           @open-artifact="emit('openArtifact', $event)"
           @open-changes="emit('openChanges', $event)"
           @reader-layout-intent="viewport.handleReaderLayoutIntent"
-          @regenerate-assistant="workspace.execution.regenerateAssistant"
+          @reader-scroll-intent="viewport.handleReaderScrollIntent"
+          @regenerate-assistant="regenerateAssistant"
+          @followup-assistant="beginFollowup"
           @return-to-latest="viewport.returnToLatest"
           @select-outline-message="viewport.revealOutlineMessage"
           @scroll="(metrics, options) => viewport.handleScroll(metrics, options)"
@@ -250,7 +328,7 @@ function openDetailChanges(id: string) {
         />
       </aside>
 
-      <footer v-show="composerVisible" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible ? 'detail' : 'bottom' : 'hidden'">
+      <footer v-show="composerVisible" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 min-w-0 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible ? 'detail' : 'bottom' : 'hidden'">
         <div class="grid grid-cols-[minmax(0,_1fr)] min-w-0 w-[min(100%,_var(--buddy-chat-reading-width))] gap-[0.55rem] my-0 mx-auto">
           <DesktopTaskNotices
             :change-recovery="workspace.changeRecovery"
@@ -258,31 +336,38 @@ function openDetailChanges(id: string) {
             :language="language"
             :restoration="workspace.restoration"
             :status="workspace.status"
+            @focus-composer="focusComposer"
             @open-settings="emit('openSettings', $event)"
             @select-model="openModelSelector"
           />
-          <div v-if="followup" class="desktop-chat-page__followup flex min-w-0 items-center gap-[12px] py-[8px] px-[12px] border-1 border-solid border-accent-border rounded-[8px] bg-accent-subtle text-accent-on-surface text-[12px]" data-testid="canvas-followup-context">
-            <span>{{ t('desktop.canvas.composerTarget') }}<strong>{{ followup.text }}</strong></span>
-            <button type="button" :disabled="workspace.execution.isSending.value" @click="workspace.execution.cancelFollowup">
-              {{ t('desktop.canvas.cancelFollowup') }}
-            </button>
-          </div>
+          <DesktopFollowupContext
+            v-if="followup"
+            :language="language"
+            :preview="followupPreview"
+            :disabled="workspace.execution.isSending.value"
+            @cancel="cancelFollowup"
+            @locate="locateFollowup"
+          />
           <div class="desktop-chat-page__composer-wrapper relative w-full min-w-0">
-            <img
-              v-if="isEmpty && workspace.welcomeEnabled.value && workspace.welcomeCompanionEnabled.value && !hasNotice"
-              class="desktop-chat-companion-peeking pointer-events-none select-none relative block ml-auto mr-[1.5rem] -mb-[0.7rem] w-[5.25rem] h-[5.25rem] z-3 object-contain"
-              :src="peekingIllustrationUrl"
-              alt=""
-              draggable="false"
-            >
             <DesktopTaskComposer
               ref="composerRef"
               :composer="workspace.composer"
+              :inline-materials="(isEmpty && viewMode !== 'canvas') || hasQuestions"
+              :welcome-layout="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value"
               :skill-scope-id="workspace.session.spaceId.value"
               :focus-ready="active && composerVisible && !isLoading && workspace.status.runtimeState.value.status === 'ready'"
               :execution="workspace.execution"
               :language="language"
             >
+              <template v-if="hasQuestions" #accessory>
+                <BuddyUserQuestions class="mb-[0.55rem] max-h-[min(50cqh,calc(100cqh_-_12rem))]" :controller="workspace.questions" :language="language" :compact="viewMode === 'canvas'" @open="openQuestionInChat" />
+              </template>
+              <template #decoration>
+                <DesktopWelcomeCompanion
+                  v-if="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value && workspace.welcomeCompanionEnabled.value && !hasNotice"
+                  :image="workspace.welcomeCompanionImage.value"
+                />
+              </template>
               <template #leadingContext>
                 <slot name="composerLeadingContext" />
               </template>
@@ -332,7 +417,7 @@ function openDetailChanges(id: string) {
   .desktop-chat-page__composer-dock {
     flex: none;
     width: 100%;
-    padding-top: 1.25rem;
+    padding-top: 0.5rem;
     padding-bottom: 0;
   }
 }
@@ -357,21 +442,14 @@ function openDetailChanges(id: string) {
   border-left: 1px solid var(--buddy-border-subtle);
   padding: 8px 12px 12px;
 }
-.desktop-chat-page__followup > span { min-width: 0; flex: 1; }
-.desktop-chat-page__followup strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--buddy-text-secondary); }
-.desktop-chat-page__followup button { flex: none; border: 0; border-radius: 6px; padding: 5px 8px; background: transparent; color: var(--buddy-text-secondary); font-size: 11px; cursor: pointer; }
-.desktop-chat-page__followup button:hover { background: var(--buddy-state-hover); }
 
 @container task-pane (max-height: 620px) {
+  .desktop-chat-page {
+    --desktop-chat-composer-editor-max-height: calc(35cqh - 5rem);
+  }
+
   .desktop-chat-page.is-empty {
     padding-bottom: 2rem;
-
-    .desktop-chat-page__composer-dock {
-      padding-top: 0.85rem;
-    }
   }
-}
-.desktop-chat-page.is-empty .desktop-chat-page__composer-dock:has(.desktop-chat-companion-peeking) {
-  padding-top: 0.5rem;
 }
 </style>

@@ -11,7 +11,8 @@ export interface ExtensionConfigurationApplication {
 }
 
 export type ExtensionServiceFact
-  = | { readonly kind: 'window-styles', readonly extensionId: string }
+  = | { readonly kind: 'inference-models', readonly extensionId: string }
+    | { readonly kind: 'window-styles', readonly extensionId: string }
     | { readonly kind: 'package', readonly action: 'installed' | 'promoted' | 'uninstalled', readonly extensionId: string, readonly packageRevision?: string, readonly pendingRevision?: string }
     | { readonly kind: 'enabled', readonly extensionId: string, readonly enabled: boolean }
     | { readonly kind: 'resources-revoked', readonly extensionId: string }
@@ -20,6 +21,7 @@ export type ExtensionServiceFact
     | { readonly kind: 'view', readonly extensionId: string, readonly generation: string, readonly viewId: string, readonly status: 'opened' | 'ready' | 'failed' | 'closed' | 'cleanup-failed', readonly errorCode?: string }
     | { readonly kind: 'contributions', readonly initial: boolean, readonly descriptors: EventSnapshot<ExtensionAgentDescriptor[]> }
     | { readonly kind: 'installation-progress' }
+    | { readonly kind: 'file-associations' }
     | { readonly kind: 'diagnostic', readonly extensionId: string, readonly event: string, readonly errorCode?: string, readonly durationMs?: number, readonly diagnostic?: ExtensionDiagnostic }
 
 export type ExtensionServiceChange = ExtensionServiceFact & { readonly revision: number }

@@ -12,9 +12,13 @@ function createList() {
   const highlights: string[] = []
   const revealed: string[] = []
   const revealBehaviors: Array<ScrollBehavior | undefined> = []
-  const geometry = { anchorTop: 20 }
+  const geometry = { anchorTop: 20, replacementHeight: null as number | null }
+  const anchorKeys = new Set(['visible'])
   const handle: BuddyChatMessageListHandle = {
+    prepareTurnReplacement: () => { geometry.replacementHeight = metrics.scrollHeight },
+    finishTurnReplacement: () => { geometry.replacementHeight = null },
     captureScrollAnchor: () => ({ messageId: 'visible', messageOffsetTop: geometry.anchorTop - metrics.scrollTop, metrics: { ...metrics } }),
+    hasScrollAnchor: anchor => anchorKeys.has(anchor.rowKey ?? anchor.messageId),
     highlightMessage: id => highlights.push(id),
     readScrollMetrics: () => ({ ...metrics }),
     restoreScrollAnchor: (anchor: ChatMessageScrollAnchor) => {
@@ -32,7 +36,7 @@ function createList() {
       return { ...metrics }
     },
   }
-  return { geometry, handle, highlights, metrics, revealed, revealBehaviors }
+  return { anchorKeys, geometry, handle, highlights, metrics, revealed, revealBehaviors }
 }
 
 function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
@@ -60,7 +64,7 @@ function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
   return { options, original, scope, viewport }
 }
 
-type Invalidation = 'conversation' | 'branch' | 'list' | 'dispose'
+type Invalidation = 'conversation' | 'branch' | 'list' | 'dispose' | 'reader-layout'
 async function prependHistory(fixture: ReturnType<typeof createViewport>, height = 400) {
   fixture.options.timelineItems.value = [{ id: 'older', kind: 'message' }, ...fixture.options.timelineItems.value]
   await nextTick()
@@ -82,6 +86,9 @@ async function invalidate(fixture: ReturnType<typeof createViewport>, reason: In
     current = createList()
     fixture.options.list.value = current.handle
   }
+  else if (reason === 'reader-layout') {
+    fixture.viewport.handleReaderLayoutIntent()
+  }
   else {
     fixture.scope.stop()
   }
@@ -93,6 +100,104 @@ async function invalidate(fixture: ReturnType<typeof createViewport>, reason: In
 }
 
 describe('chat viewport operations', () => {
+  it('inherits the reader anchor across a regeneration branch and its completion', async () => {
+    const fixture = createViewport(async () => false)
+    fixture.options.hasOlderMessages.value = false
+    fixture.original.metrics.scrollTop = 200
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+    fixture.viewport.prepareTurnReplacement('visible', 'replacement')
+    fixture.options.activeBranchId.value = 'replacement'
+    fixture.original.geometry.anchorTop += 30
+    await nextTick()
+
+    expect(fixture.original.metrics.scrollTop).toBe(230)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
+    expect(fixture.viewport.isPositioning.value).toBe(false)
+    fixture.original.metrics.scrollHeight += 500
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    fixture.viewport.finishTurnReplacement()
+    expect(fixture.original.metrics.scrollTop).toBe(230)
+    expect(fixture.original.geometry.replacementHeight).toBeNull()
+  })
+
+  it('keeps following after replacement shrinkage and releases its layout on completion', async () => {
+    const fixture = createViewport(async () => false)
+    fixture.options.hasOlderMessages.value = false
+    await fixture.viewport.returnToLatest()
+    fixture.viewport.prepareTurnReplacement('visible', 'replacement')
+    fixture.options.activeBranchId.value = 'replacement'
+    fixture.original.metrics.scrollHeight = 800
+    fixture.original.metrics.scrollTop = 400
+    await nextTick()
+    expect(fixture.viewport.isPositioning.value).toBe(false)
+    fixture.original.metrics.scrollHeight = 1200
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(400)
+    fixture.original.metrics.scrollHeight = 600
+    fixture.viewport.finishTurnReplacement()
+    expect(fixture.original.metrics.scrollTop).toBe(200)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
+  })
+
+  it('discards the replacement layout and pending positioning when navigating elsewhere', async () => {
+    const fixture = createViewport(async () => false)
+    fixture.options.hasOlderMessages.value = false
+    fixture.viewport.prepareTurnReplacement('visible', 'replacement')
+    fixture.options.activeBranchId.value = 'replacement'
+    fixture.options.activeConversationId.value = 'another-conversation'
+    await nextTick()
+    expect(fixture.original.geometry.replacementHeight).toBeNull()
+    fixture.original.metrics.scrollTop = 100
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+    fixture.viewport.finishTurnReplacement()
+    expect(fixture.original.metrics.scrollTop).toBe(100)
+  })
+
+  it('leaves resize position correction to the list owner across reader, navigation and tail ownership', async () => {
+    const fixture = createViewport(async () => false)
+    fixture.options.hasOlderMessages.value = false
+    await nextTick()
+    await nextTick()
+    fixture.original.metrics.scrollTop = 200
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+
+    fixture.original.geometry.anchorTop += 30
+    fixture.original.metrics.scrollHeight += 30
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(200)
+    fixture.original.geometry.anchorTop += 240
+    fixture.original.metrics.scrollHeight += 240
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: false })
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(200)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
+
+    await fixture.viewport.revealOutlineMessage('new-target')
+    expect(fixture.original.revealBehaviors).toEqual(['smooth'])
+    expect(fixture.original.metrics.scrollTop).toBe(300)
+    fixture.original.metrics.scrollTop = 420
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: false })
+    fixture.original.geometry.anchorTop += 50
+    fixture.original.metrics.scrollHeight += 50
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(420)
+
+    fixture.original.metrics.scrollTop = 500
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+    fixture.original.geometry.anchorTop += 50
+    fixture.original.metrics.scrollHeight += 50
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(500)
+    await fixture.viewport.returnToLatest()
+    const requestedTail = fixture.original.metrics.scrollHeight - fixture.original.metrics.clientHeight
+    expect(fixture.original.metrics.scrollTop).toBe(requestedTail)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
+    fixture.original.metrics.scrollHeight += 100
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(requestedTail)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
+  })
+
   it('restores a disposed task from its lightweight anchor after loading the required history', async () => {
     const readingPositions: ChatReadingPositions = new Map()
     const first = createViewport(async () => false, { readingPositions })
@@ -106,9 +211,11 @@ describe('chat viewport operations', () => {
     const reopened = createViewport(async () => {
       loaded += 1
       await prependHistory(reopened)
+      reopened.original.anchorKeys.add('visible')
       reopened.options.timelineItems.value = [{ id: 'oldest', kind: 'message' }, ...reopened.options.timelineItems.value]
       return true
     }, { listMounted: false, readingPositions })
+    reopened.original.anchorKeys.clear()
     reopened.options.list.value = reopened.original.handle
     for (let tick = 0; tick < 10; tick += 1)
       await nextTick()
@@ -119,6 +226,83 @@ describe('chat viewport operations', () => {
     await reopened.viewport.returnToLatest()
     reopened.scope.stop()
     expect(readingPositions.get('conversation-1:branch-1')).toBeNull()
+  })
+
+  it('restores an available anchor without reloading previously visited history', async () => {
+    const readingPositions: ChatReadingPositions = new Map()
+    const first = createViewport(async () => false, { readingPositions })
+    first.options.hasOlderMessages.value = false
+    first.options.timelineItems.value = [{ id: 'oldest', kind: 'message' }, { id: 'visible', kind: 'message' }]
+    first.original.metrics.scrollTop = 200
+    first.viewport.handleScroll(first.original.metrics)
+    first.scope.stop()
+
+    const reopened = createViewport(async () => {
+      throw new Error('Available anchors do not need another page')
+    }, { readingPositions, listMounted: false })
+    reopened.options.list.value = reopened.original.handle
+    await nextTick()
+    await nextTick()
+
+    expect(reopened.original.metrics.scrollTop).toBe(200)
+    expect(reopened.options.timelineItems.value.map(item => item.id)).toEqual(['visible'])
+    expect(reopened.viewport.isRestoringPosition.value).toBe(false)
+    expect(reopened.viewport.showReturnToLatest.value).toBe(true)
+  })
+
+  it.each(['latest', 'scroll', 'layout'] as const)('keeps %s intent authoritative when cancelled recovery receives a late page and resize', async (intent) => {
+    const pending = deferred<boolean>()
+    const readingPositions: ChatReadingPositions = new Map([['conversation-1:branch-1', {
+      messageId: 'old-target',
+      messageOffsetTop: 0,
+      metrics: { clientHeight: 400, scrollHeight: 2000, scrollTop: 100 },
+    }]])
+    const fixture = createViewport(() => pending.promise, { readingPositions, listMounted: false })
+    fixture.options.list.value = fixture.original.handle
+    await nextTick()
+    await nextTick()
+    expect(fixture.viewport.isRestoringPosition.value).toBe(true)
+    expect(fixture.original.metrics.scrollTop).toBe(600)
+
+    if (intent === 'latest') {
+      await fixture.viewport.returnToLatest()
+    }
+    else {
+      if (intent === 'scroll')
+        fixture.viewport.handleReaderScrollIntent()
+      else fixture.viewport.handleReaderLayoutIntent()
+      fixture.original.metrics.scrollTop = 450
+      fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+    }
+    expect(fixture.viewport.isRestoringPosition.value).toBe(false)
+    const acceptedTop = fixture.original.metrics.scrollTop
+    fixture.original.anchorKeys.add('old-target')
+    await prependHistory(fixture)
+    pending.resolve(true)
+    await nextTick()
+    await nextTick()
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+
+    expect(fixture.original.metrics.scrollTop).toBe(acceptedTop)
+    expect(fixture.original.revealed).toEqual([])
+    expect(fixture.original.highlights).toEqual([])
+    expect(fixture.viewport.showReturnToLatest.value).toBe(intent !== 'latest')
+    expect(fixture.viewport.isRestoringPosition.value).toBe(false)
+  })
+
+  it('keeps the latest position when the saved anchor is no longer available', async () => {
+    const readingPositions: ChatReadingPositions = new Map([['conversation-1:branch-1', {
+      messageId: 'removed',
+      messageOffsetTop: 0,
+      metrics: { clientHeight: 400, scrollHeight: 2000, scrollTop: 100 },
+    }]])
+    const fixture = createViewport(async () => false, { readingPositions, listMounted: false })
+    fixture.options.list.value = fixture.original.handle
+    for (let tick = 0; tick < 6; tick += 1)
+      await nextTick()
+    expect(fixture.original.metrics.scrollTop).toBe(600)
+    expect(fixture.viewport.isRestoringPosition.value).toBe(false)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
   })
 
   it('fills an initially unscrollable transcript before revealing its latest position', async () => {
@@ -142,9 +326,13 @@ describe('chat viewport operations', () => {
     expect(fixture.viewport.showReturnToLatest.value).toBe(false)
   })
 
-  it('anchors prepended history to the latest reader position while a request is pending', async () => {
+  it('shares one pending history request without writing scroll position for prepend or resize', async () => {
     const pending = deferred<boolean>()
-    const fixture = createViewport(() => pending.promise)
+    let requests = 0
+    const fixture = createViewport(() => {
+      requests += 1
+      return pending.promise
+    })
     fixture.viewport.handleScroll(fixture.original.metrics)
     fixture.original.metrics.scrollTop = 5
     fixture.viewport.handleScroll(fixture.original.metrics)
@@ -152,14 +340,20 @@ describe('chat viewport operations', () => {
     pending.resolve(true)
     await nextTick()
 
-    expect(fixture.original.metrics.scrollTop).toBe(405)
+    expect(requests).toBe(1)
+    expect(fixture.original.metrics.scrollTop).toBe(5)
     fixture.original.geometry.anchorTop += 80
     fixture.original.metrics.scrollHeight += 80
     fixture.viewport.handleContentResize(fixture.original.metrics)
-    expect(fixture.original.metrics.scrollTop).toBe(485)
+    expect(fixture.original.metrics.scrollTop).toBe(5)
+    fixture.original.metrics.scrollHeight = 1_500
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(5)
+    expect(requests).toBe(1)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
   })
 
-  it('restores a recent task reading position before showing a remounted transcript', async () => {
+  it('restores a recent task reading position on a remounted transcript', async () => {
     const fixture = createViewport(async () => false)
     fixture.original.metrics.scrollTop = 250
     fixture.viewport.handleScroll(fixture.original.metrics)
@@ -201,24 +395,17 @@ describe('chat viewport operations', () => {
     expect(fixture.viewport.isPositioning.value).toBe(false)
   })
 
-  it('accepts an initial notification target and loads its history after the list becomes ready', async () => {
-    let pages = 0
-    const fixture = createViewport(async () => {
-      pages += 1
-      fixture.options.timelineItems.value = [{ id: 'new-target', kind: 'message' }]
-      return true
-    }, { isLoading: true, listMounted: false, revealMessageId: 'new-target' })
-    await nextTick()
-    expect(pages).toBe(0)
-    fixture.options.isLoading.value = false
-    fixture.options.list.value = fixture.original.handle
+  it('releases position recovery when a pending notification target is cleared', async () => {
+    const pending = deferred<boolean>()
+    const fixture = createViewport(() => pending.promise, { revealMessageId: 'old-target' })
+    expect(fixture.viewport.isRestoringPosition.value).toBe(true)
+    fixture.options.revealMessageId.value = null
     await nextTick()
     await nextTick()
+    expect(fixture.viewport.isRestoringPosition.value).toBe(false)
+    pending.resolve(true)
     await nextTick()
-
-    expect(pages).toBe(1)
-    expect(fixture.original.revealed).toEqual(['new-target'])
-    expect(fixture.original.metrics.scrollTop).toBe(300)
+    expect(fixture.original.revealed).toEqual([])
   })
 
   it.each(['before', 'after'] as const)('reveals a target received before the list mounts %s initial loading finishes', async (mountOrder) => {
@@ -306,7 +493,7 @@ describe('chat viewport operations', () => {
     fixture.options.revealMessageId.value = null
   })
 
-  it.each<Invalidation>(['conversation', 'branch', 'list', 'dispose'])('discards an old pagination anchor after %s invalidation', async (reason) => {
+  it.each<Invalidation>(['conversation', 'branch', 'list', 'dispose'])('does not write position when pagination settles after %s invalidation', async (reason) => {
     const pending = deferred<boolean>()
     const fixture = createViewport(() => pending.promise)
     fixture.viewport.handleScroll(fixture.original.metrics)
@@ -321,7 +508,7 @@ describe('chat viewport operations', () => {
     expect(current.metrics.scrollTop).toBe(150)
   })
 
-  it.each<Invalidation>(['conversation', 'branch', 'list', 'dispose'])('discards old outline paging, highlighting and scrolling after %s invalidation', async (reason) => {
+  it.each<Invalidation>(['conversation', 'branch', 'list', 'dispose', 'reader-layout'])('discards old outline paging, highlighting and scrolling after %s invalidation', async (reason) => {
     const pending = deferred<boolean>()
     const fixture = createViewport(() => pending.promise)
     const revealing = fixture.viewport.revealOutlineMessage('old-target')
@@ -335,28 +522,6 @@ describe('chat viewport operations', () => {
     expect(current.highlights).toEqual([])
     expect(current.revealed).toEqual([])
     expect(current.metrics.scrollTop).toBe(150)
-  })
-
-  it('restores the current history anchor once without following appended content', async () => {
-    const pending = deferred<boolean>()
-    let requests = 0
-    const fixture = createViewport(() => {
-      requests += 1
-      return pending.promise
-    })
-    fixture.viewport.handleScroll(fixture.original.metrics)
-    fixture.viewport.handleScroll(fixture.original.metrics)
-    await prependHistory(fixture)
-    pending.resolve(true)
-    await nextTick()
-    await nextTick()
-
-    expect(requests).toBe(1)
-    expect(fixture.original.metrics.scrollTop).toBe(420)
-    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
-    fixture.original.metrics.scrollHeight = 1_500
-    fixture.viewport.handleContentResize(fixture.original.metrics)
-    expect(fixture.original.metrics.scrollTop).toBe(420)
   })
 
   it('keeps only the latest outline target when two reveals wait for the same render', async () => {
@@ -405,18 +570,20 @@ describe('chat viewport operations', () => {
     expect(fixture.viewport.showReturnToLatest.value).toBe(true)
   })
 
-  it('lets returning to latest supersede a pending history anchor', async () => {
+  it('keeps explicit return-to-latest ownership without replaying late pagination or resize writes', async () => {
     const pending = deferred<boolean>()
     const fixture = createViewport(() => pending.promise)
     fixture.viewport.handleScroll(fixture.original.metrics)
     await fixture.viewport.returnToLatest()
+    expect(fixture.original.metrics.scrollTop).toBe(600)
     fixture.original.metrics.scrollHeight = 1_400
     fixture.viewport.handleContentResize(fixture.original.metrics)
     pending.resolve(true)
     await nextTick()
     await nextTick()
 
-    expect(fixture.original.metrics.scrollTop).toBe(1_000)
+    expect(fixture.original.metrics.scrollTop).toBe(600)
+    expect(fixture.original.revealed).toEqual([])
     expect(fixture.viewport.showReturnToLatest.value).toBe(false)
   })
 
@@ -431,40 +598,40 @@ describe('chat viewport operations', () => {
     expect(fixture.original.metrics.scrollTop).toBe(150)
   })
 
-  it('keeps following when shrinking content leaves nothing to scroll', async () => {
+  it.each([false, true])('restores the same content coordinate on list replacement (intermediate unmount: %s)', async (unmount) => {
     const fixture = createViewport(async () => false)
-    fixture.original.metrics.scrollTop = 500
-    fixture.viewport.handleScroll(fixture.original.metrics)
-    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
-
-    fixture.original.metrics.scrollHeight = 400
-    fixture.original.metrics.scrollTop = 0
-    fixture.viewport.handleContentResize(fixture.original.metrics)
-
-    expect(fixture.original.metrics.scrollTop).toBe(0)
-    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
-  })
-
-  it('ignores a reader layout intent while the transcript cannot scroll', async () => {
-    const fixture = createViewport(async () => false)
-    fixture.original.metrics.scrollHeight = 400
-    fixture.original.metrics.scrollTop = 0
-    fixture.viewport.handleReaderLayoutIntent()
-
-    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
-  })
-
-  it('keeps reader ownership when only the list owner is replaced', async () => {
-    const fixture = createViewport(async () => false)
-    fixture.viewport.handleReaderLayoutIntent()
+    fixture.original.metrics.scrollTop = 150
+    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: true })
+    const anchor = fixture.original.handle.captureScrollAnchor()!
+    if (unmount) {
+      fixture.options.list.value = null
+      await nextTick()
+    }
     const replacement = createList()
+    replacement.geometry.anchorTop = 400
+    replacement.metrics.scrollHeight = 1400
     replacement.metrics.scrollTop = 250
     fixture.options.list.value = replacement.handle
     await nextTick()
     fixture.viewport.handleContentResize(replacement.metrics)
 
-    expect(replacement.metrics.scrollTop).toBe(250)
+    expect(replacement.metrics.scrollTop).toBe(530)
+    expect(replacement.handle.captureScrollAnchor()?.messageOffsetTop).toBe(anchor.messageOffsetTop)
     expect(fixture.viewport.showReturnToLatest.value).toBe(true)
+  })
+
+  it('keeps reader ownership when restoring initially reports a clamped bottom position', async () => {
+    const positions: ChatReadingPositions = new Map([['conversation-1:branch-1', {
+      messageId: 'visible',
+      messageOffsetTop: -700,
+      metrics: { clientHeight: 400, scrollHeight: 2000, scrollTop: 720 },
+    }]])
+    const fixture = createViewport(async () => false, { readingPositions: positions, listMounted: false })
+    fixture.original.handle.restoreScrollAnchor = () => ({ clientHeight: 400, scrollHeight: 1000, scrollTop: 600 })
+    fixture.options.list.value = fixture.original.handle
+    await nextTick()
+    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
+    expect(fixture.viewport.isPositioning.value).toBe(false)
   })
 
   it('loads enough history to reveal the requested message and keeps following disabled', async () => {
@@ -482,21 +649,7 @@ describe('chat viewport operations', () => {
     expect(fixture.viewport.showReturnToLatest.value).toBe(true)
   })
 
-  it('lets a reader layout change cancel an outline request while history is loading', async () => {
-    const pending = deferred<boolean>()
-    const fixture = createViewport(() => pending.promise)
-    const revealing = fixture.viewport.revealOutlineMessage('old-target')
-    fixture.original.metrics.scrollTop = 250
-    fixture.viewport.handleReaderLayoutIntent()
-    fixture.options.hasOlderMessages.value = false
-    pending.resolve(true)
-    await revealing
-
-    expect(fixture.original.highlights).toEqual([])
-    expect(fixture.original.metrics.scrollTop).toBe(250)
-  })
-
-  it('releases a failed history request so the next scroll can retry and restore its anchor', async () => {
+  it('releases a failed history request so reader movement can retry without a prepend position write', async () => {
     const failed = deferred<boolean>()
     const retry = deferred<boolean>()
     let requests = 0
@@ -512,7 +665,10 @@ describe('chat viewport operations', () => {
     await nextTick()
 
     expect(requests).toBe(2)
-    expect(fixture.original.metrics.scrollTop).toBe(419)
+    expect(fixture.original.metrics.scrollTop).toBe(19)
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(19)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(true)
   })
 
   it('starts paging in the new branch without letting the old request clear its pending state', async () => {
@@ -537,10 +693,13 @@ describe('chat viewport operations', () => {
     newPage.resolve(true)
     await nextTick()
     await nextTick()
-    expect(fixture.original.metrics.scrollTop).toBe(420)
+    expect(fixture.original.metrics.scrollTop).toBe(20)
+    expect(requests).toBe(2)
+    fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(20)
   })
 
-  it('explicitly clears previous reading states and follows the tail on resetToTail', async () => {
+  it('clears previous reading states and writes the tail only for the explicit reset intent', async () => {
     const readingPositions: ChatReadingPositions = new Map()
     const fixture = createViewport(async () => false, { readingPositions })
     fixture.options.hasOlderMessages.value = false
@@ -550,34 +709,18 @@ describe('chat viewport operations', () => {
 
     fixture.viewport.resetToTail()
     expect(fixture.viewport.showReturnToLatest.value).toBe(false)
+    expect(fixture.original.metrics.scrollTop).toBe(200)
+    await nextTick()
     expect(fixture.original.metrics.scrollTop).toBe(600)
     expect(readingPositions.get('conversation-1:branch-1')).toBeNull()
 
-    // 新内容追加时保持跟随
     fixture.original.metrics.scrollHeight = 1_400
     fixture.viewport.handleContentResize(fixture.original.metrics)
+    expect(fixture.original.metrics.scrollTop).toBe(600)
+    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
+
+    fixture.viewport.resetToTail()
+    await nextTick()
     expect(fixture.original.metrics.scrollTop).toBe(1_000)
-  })
-
-  it('does not detach follow ownership on non-user scrolls caused by window or split resizing', async () => {
-    const fixture = createViewport(async () => false)
-    fixture.options.hasOlderMessages.value = false
-    // 初始处于 tail: 1000 - 400 = 600
-    fixture.original.metrics.scrollTop = 600
-    fixture.viewport.handleContentResize(fixture.original.metrics)
-    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
-
-    // 窗口或者分屏调整导致视口高度变小，且触发了非用户滚动事件
-    fixture.original.metrics.clientHeight = 300
-    fixture.original.metrics.scrollTop = 500 // 暂时未到达最新 tail (700)
-    fixture.viewport.handleScroll(fixture.original.metrics, { userInitiated: false })
-
-    // 不会被误认为用户主动脱离
-    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
-
-    // ResizeObserver 回调触发后，立即自动跟随到最新底部
-    fixture.viewport.handleContentResize(fixture.original.metrics)
-    expect(fixture.original.metrics.scrollTop).toBe(700)
-    expect(fixture.viewport.showReturnToLatest.value).toBe(false)
   })
 })

@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       workspace: ${{ steps.resolve.outputs.workspace }}
+      integration: ${{ steps.resolve.outputs.integration }}
       native: ${{ steps.resolve.outputs.native }}
       website: ${{ steps.resolve.outputs.website }}
       repository: ${{ steps.resolve.outputs.repository }}
@@ -35,6 +36,9 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
+
+      - name: Test change scope
+        run: node --test .github/scripts/__tests__/scope.spec.mjs
 
       - name: Resolve change scope
         id: resolve
@@ -108,9 +112,49 @@ jobs:
           pnpm exec eslint eslint.config.js .github/scripts packages/assets packaging infrastructure/scripts
           --ignore-pattern 'packaging/buddy/**'
 
+  windows-platform-checks:
+    name: Windows platform checks (${{ matrix.target }})
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.integration == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: windows-2025
+          - target: win32-arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .node-version
+
+      - name: Install workspace dependencies
+        uses: ./.github/actions/install-workspace-dependencies
+        with:
+          packages: '@uselexora/lexora @uselexora/lexora-buddy...'
+
+      - name: Test native command transport
+        run: pnpm --filter @uselexora/lexora-buddy test:platform nativeCommand.spec.ts
+
+      - name: Test Windows ACL denial without administrator privileges
+        timeout-minutes: 6
+        run: ./packaging/buddy/ci/test-windows-platform.ps1 -TestFiles sandboxPathPermissions.native.spec.ts
+
   workspace-checks:
     name: Workspace checks
-    needs: [scope, native-test-runtime]
+    needs: scope
     if: github.event_name == 'pull_request' && needs.scope.outputs.workspace == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -139,29 +183,64 @@ jobs:
       - name: Type-check workspace
         run: pnpm --filter @uselexora/lexora-buddy type-check
 
+      - name: Test workspace unit
+        run: pnpm --filter @uselexora/lexora-buddy test:unit
+
+  workspace-integration:
+    name: Workspace integration
+    needs: [scope, native-test-runtime]
+    if: github.event_name == 'pull_request' && needs.scope.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .node-version
+
+      - name: Install workspace dependencies
+        uses: ./.github/actions/install-workspace-dependencies
+        with:
+          packages: '@uselexora/lexora @uselexora/lexora-buddy...'
+
       - name: Download native test runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: native-test-runtime-linux
           path: ${{ runner.temp }}/buddy-test-runtime
 
+      - name: Test Electron preparation
+        run: node --test .github/scripts/__tests__/prepare-test-electron.spec.mjs
+
       - name: Prepare test tools
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tar -xf "$RUNNER_TEMP/buddy-test-runtime/buddy-test-runtime.tar" -C apps/buddy
           node packaging/buddy/release/search-tools.mjs
+          node .github/scripts/prepare-test-electron.mjs "$RUNNER_TEMP/test-electron"
+          echo "ELECTRON_OVERRIDE_DIST_PATH=$RUNNER_TEMP/test-electron" >> "$GITHUB_ENV"
           sudo apt-get install -y socat
           if sudo apparmor_status --enabled; then
             sandbox_binary="$(realpath apps/buddy/.output/build/shell-sandbox/linux-x64/bwrap)"
             printf 'abi <abi/4.0>,\nprofile lexora-buddy-test-shell "%s" flags=(unconfined) { userns, }\n' "$sandbox_binary" | sudo apparmor_parser --replace
           fi
 
-      - name: Test workspace
-        run: pnpm test
+      - name: Test workspace integration
+        run: pnpm --filter @uselexora/lexora-buddy test --project=runtime --project=platform
 
   native-test-runtime:
     name: ${{ github.event_name == 'pull_request' && 'Native test runtime' || 'Native runtime cache' }}
     needs: scope
-    if: needs.scope.outputs.workspace == 'true'
+    if: needs.scope.outputs.integration == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -207,8 +286,14 @@ jobs:
         with:
           toolchain: ${{ env.BUDDY_RUST_TOOLCHAIN }}
 
+      - name: Test release asset downloads
+        if: github.event_name == 'pull_request'
+        run: node --test packaging/buddy/release/__tests__/github-release-download.spec.mjs
+
       - name: Prepare native test programs
         if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
           sudo apt-get install -y libcap-dev meson ninja-build
@@ -311,7 +396,12 @@ jobs:
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux' && (github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true')
-        run: sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev libgtk-layer-shell-dev libxdo-dev
+        run: |
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -i '/us-east-2\.ec2\.archive\.ubuntu\.com/s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libgtk-3-dev pkg-config
 
       - name: Check Rust formatting
         if: github.event_name == 'pull_request' && matrix.target == 'linux-x64'
@@ -380,7 +470,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [scope, website-quality, repository-checks, native-test-runtime, workspace-checks, native-checks]
+    needs: [scope, website-quality, repository-checks, native-test-runtime, workspace-checks, workspace-integration, windows-platform-checks, native-checks]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -389,6 +479,9 @@ jobs:
         env:
           WORKSPACE_REQUIRED: ${{ needs.scope.outputs.workspace }}
           WORKSPACE_RESULT: ${{ needs.workspace-checks.result }}
+          INTEGRATION_REQUIRED: ${{ needs.scope.outputs.integration }}
+          INTEGRATION_RESULT: ${{ needs.workspace-integration.result }}
+          WINDOWS_PLATFORM_RESULT: ${{ needs.windows-platform-checks.result }}
           RUNTIME_RESULT: ${{ needs.native-test-runtime.result }}
           RUST_REQUIRED: ${{ needs.scope.outputs.native }}
           RUST_RESULT: ${{ needs.native-checks.result }}
@@ -416,5 +509,7 @@ jobs:
           require_success "Website quality" "$WEBSITE_REQUIRED" "$WEBSITE_RESULT"
           require_success "Repository checks" "$REPOSITORY_REQUIRED" "$REPOSITORY_RESULT"
           require_success "Workspace checks" "$WORKSPACE_REQUIRED" "$WORKSPACE_RESULT"
-          require_success "Native test runtime" "$WORKSPACE_REQUIRED" "$RUNTIME_RESULT"
+          require_success "Workspace integration" "$INTEGRATION_REQUIRED" "$INTEGRATION_RESULT"
+          require_success "Windows platform checks" "$INTEGRATION_REQUIRED" "$WINDOWS_PLATFORM_RESULT"
+          require_success "Native test runtime" "$INTEGRATION_REQUIRED" "$RUNTIME_RESULT"
           require_success "Native checks" "$RUST_REQUIRED" "$RUST_RESULT"

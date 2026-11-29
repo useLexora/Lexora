@@ -57,7 +57,7 @@ describe('browser page activity', () => {
     const fixture = setup()
     const state = fixture.host.ensureSession('conversation')
     const page = fixture.webContentsInstances[0]!
-    page.emit('did-start-loading')
+    page.emit('did-start-navigation', {}, 'https://example.com/', false, true)
     await vi.advanceTimersByTimeAsync(FREEZE_DELAY_MS)
     expect(page.lifecycleState).toBe('active')
     page.audible = true
@@ -99,15 +99,16 @@ describe('browser page activity', () => {
     })
     await vi.advanceTimersByTimeAsync(FREEZE_DELAY_MS)
     expect(page.lifecycleState).toBe('frozen')
+    await fixture.setPreferences({ freezeDelaySeconds: 1 })
     const observing = fixture.host.observe({ sessionId: state.sessionId, pageId: state.pageId })
-    await vi.advanceTimersByTimeAsync(FREEZE_DELAY_MS * 2)
+    await vi.advanceTimersByTimeAsync(2_000)
     expect(page.lifecycleState).toBe('active')
     expect(page.backgroundThrottling).toBe(false)
     reading.resolve()
     const observation = await observing
     expect(page.backgroundThrottling).toBe(true)
     expect(observation.elements.length).toBeGreaterThan(0)
-    await vi.advanceTimersByTimeAsync(FREEZE_DELAY_MS - 1)
+    await vi.advanceTimersByTimeAsync(999)
     expect(page.lifecycleState).toBe('active')
     await vi.advanceTimersByTimeAsync(1)
     expect(page.lifecycleState).toBe('frozen')

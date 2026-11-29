@@ -5,56 +5,117 @@ import { tmpdir } from 'node:os'
 import { join, normalize, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { PACKAGED_SERVICE_RESOURCES } from '../../../apps/buddy/platform/service/serviceResources.ts'
 import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/platform/identifiers.ts'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
 import { assertNativeExecutable, verifyNativeHostFiles } from './native-host.mjs'
-import { excludedPlatformResources, platformResources } from './platform-definition.mjs'
+import { desktopNativeVersions } from './native-version.mjs'
+import { platformSkills } from './platform-definition.mjs'
+import { readBuddyProductMetadata } from './release-metadata.mjs'
 import { verifySearchToolFiles } from './search-tools.mjs'
+import { checkServiceFileModes } from './service-file-modes.mjs'
 import { verifyShellSandboxFiles } from './shell-sandbox.mjs'
 import { resolveBuildTarget } from './targets.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
 
-export function verifyDesktopResources(directory, targetId) {
+export function verifyDesktopResources(directory, targetId, cwd = repoRoot, verifyRelease = verifyInstalledRelease) {
   const platform = resolveBuildTarget(targetId)
   const platformId = platform.platform
   const executablePath = join(directory, platformId === OPERATING_SYSTEM.MacOS ? 'Contents/MacOS/lexora-buddy' : platformId === OPERATING_SYSTEM.Windows ? 'Lexora Buddy.exe' : 'lexora-buddy')
   assertNativeExecutable(readFileSync(executablePath), platform, executablePath)
   const resources = join(directory, platformId === OPERATING_SYSTEM.MacOS ? 'Contents/Resources' : 'resources')
-  for (const { to: path } of platformResources(platform)) {
-    if (!existsSync(join(resources, path)))
-      throw new Error(`Desktop is missing ${path}`)
-  }
-  for (const { to: path } of excludedPlatformResources(platform)) {
+  const serviceResources = join(resources, PACKAGED_SERVICE_RESOURCES)
+  for (const path of ['native-host', 'native-image', 'search-tools', 'service/resources/skills']) {
     if (existsSync(join(resources, path)))
-      throw new Error(`Desktop must not contain ${path} on ${platformId}`)
+      throw new Error(`Desktop contains a duplicate service resource: ${path}`)
   }
-  verifyNativeHostFiles(entry => readFileSync(join(resources, entry)), platform)
-  verifySearchToolFiles(entry => readFileSync(join(resources, 'search-tools', entry)), platformId, platform.architecture, { signed: platformId === OPERATING_SYSTEM.MacOS })
+  verifyNativeHostFiles(entry => readFileSync(join(serviceResources, entry)), platform)
+  verifySearchToolFiles(entry => readFileSync(join(serviceResources, 'search-tools', entry)), platformId, platform.architecture, { signed: platformId === OPERATING_SYSTEM.MacOS })
+  const skills = platformSkills(platform)
+  for (const name of skills) {
+    if (!existsSync(join(serviceResources, 'skills', name, 'SKILL.md')))
+      throw new Error(`Desktop is missing the built-in Skill: ${name}`)
+  }
+  for (const name of readdirSync(join(serviceResources, 'skills'))) {
+    if (!skills.includes(name))
+      throw new Error(`Unexpected built-in Skill on ${platformId}: ${name}`)
+  }
   if (platformId === OPERATING_SYSTEM.Linux)
     verifyShellSandboxFiles(entry => readFileSync(join(resources, 'shell-sandbox', entry)), platform)
   else if (existsSync(join(resources, 'shell-sandbox')))
     throw new Error(`${platformId} Desktop must not contain the Linux shell sandbox`)
   if (platform.features.includes('nativePet'))
     assertNativeExecutable(readFileSync(join(resources, 'native-pet/lexora-buddy-pet')), platform, 'native pet')
-  return { executablePath, resources }
+  else if (existsSync(join(resources, 'native-pet')))
+    throw new Error(`${platformId} Desktop must not contain the native pet`)
+  if (platformId === OPERATING_SYSTEM.Linux)
+    checkServiceFileModes(join(resources, 'lexora-service'))
+  const { version, prerelease } = readBuddyProductMetadata(cwd)
+  if (!existsSync(join(resources, 'lexora-service/utility.mjs')))
+    throw new Error('Missing packaged Core utility adapter')
+  const node = join(resources, 'lexora-runtime', platformId === OPERATING_SYSTEM.Windows ? 'node.exe' : 'node')
+  const core = join(resources, 'lexora-service')
+  verifyRelease({ manifest: join(resources, 'release-set.json'), targetId: platform.id, version, node, core })
+  execFileSync(node, [join(core, 'service.mjs'), '--check-runtime'], { cwd: resources, stdio: 'pipe', timeout: 30_000 })
+  // Resolve from the shipped service, not the checkout running this verifier.
+  for (const check of ['check-codemode.mjs', 'check-image-resize.mjs'])
+    execFileSync(node, ['--no-global-search-paths', '-'], { cwd: core, input: readFileSync(new URL(check, import.meta.url)), timeout: 30_000 })
+  if (prerelease)
+    verifyDesktopNativeVersion(directory, executablePath, platformId, version)
+  return { executablePath, resources, serviceResources }
+}
+
+function verifyInstalledRelease({ manifest, targetId, version, node, core }) {
+  const release = JSON.parse(readFileSync(manifest, 'utf8'))
+  if (release.target !== targetId || release.productVersion !== version)
+    throw new Error('Release set target/version mismatch')
+  const buildId = execFileSync(node, [join(core, 'service.mjs'), '--verify-install=full'], { cwd: core, encoding: 'utf8', timeout: 120_000 }).trim()
+  if (!/^[a-f0-9]{64}$/.test(buildId) || buildId !== release.buildId)
+    throw new Error('Installed release verification returned the wrong build ID')
+}
+
+function verifyPackagedRelease({ manifest, targetId, version }) {
+  execFileSync(process.execPath, [join(repoRoot, 'packaging/buddy/release/product-release-set.mjs'), '--verify', manifest, targetId, version], { stdio: 'pipe', timeout: 120_000 })
+}
+
+function verifyDesktopNativeVersion(directory, executablePath, platform, version) {
+  const native = desktopNativeVersions(version)
+  if (platform === OPERATING_SYSTEM.MacOS) {
+    for (const [key, value] of Object.entries({ CFBundleShortVersionString: native.macos.shortVersion, CFBundleVersion: native.macos.bundleVersion })) {
+      const actual = execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, join(directory, 'Contents/Info.plist')], { encoding: 'utf8' }).trim()
+      if (actual !== value)
+        throw new Error(`macOS ${key} must be ${value}`)
+    }
+  }
+  else if (platform === OPERATING_SYSTEM.Windows) {
+    const actual = JSON.parse(execFileSync('powershell.exe', [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '$ErrorActionPreference = "Stop"; [System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:LEXORA_VERIFY_EXECUTABLE) | Select-Object FileVersion, ProductVersion | ConvertTo-Json -Compress',
+    ], { encoding: 'utf8', env: { ...process.env, LEXORA_VERIFY_EXECUTABLE: executablePath }, timeout: 30_000 }))
+    if (actual.FileVersion !== native.windows || actual.ProductVersion !== version)
+      throw new Error('Windows file/product versions do not match Buddy metadata')
+  }
 }
 
 export function verifyDesktopDirectory(directory, targetId, cwd = repoRoot) {
   const platform = resolveBuildTarget(targetId)
-  const { executablePath, resources } = verifyDesktopResources(directory, targetId)
+  const { executablePath, resources } = verifyDesktopResources(directory, targetId, cwd, verifyPackagedRelease)
   const require = createRequire(join(cwd, 'apps/buddy/package.json'))
   const builder = createRequire(require.resolve('electron-builder'))
   const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar')
   const archive = join(resources, 'app.asar')
   const entries = asar.listPackage(archive).map(entry => entry.replaceAll('\\', '/').replace(/^\//, ''))
-  for (const entry of ['main/index.js', 'main/buddy-service.js', 'preload/index.cjs', 'renderer/index.html']) {
+  for (const entry of ['main/index.js', 'preload/index.cjs', 'renderer/index.html']) {
     if (!entries.includes(`.output/build/electron/${entry}`))
       throw new Error(`Desktop archive is missing ${entry}`)
   }
-  for (const name of readdirSync(join(cwd, 'apps/buddy/resources/icons')).filter(name => name.endsWith('.png'))) {
-    const entry = `resources/icons/${name}`
+  for (const name of readdirSync(join(cwd, 'apps/buddy/resources/icons'), { recursive: true }).filter(name => name.endsWith('.png'))) {
+    const entry = `resources/icons/${name.replaceAll('\\', '/')}`
     if (!entries.includes(entry))
       throw new Error(`Desktop archive is missing ${entry}`)
     if (!asar.extractFile(archive, normalize(entry)).equals(readFileSync(join(cwd, 'apps/buddy', entry))))
@@ -124,11 +185,12 @@ export function verifyLinuxMetadata(target, content, version, buildTarget) {
     if (match)
       fields.set(match[1], [...fields.get(match[1]) ?? [], match[2].trim()])
   }
+  const native = desktopNativeVersions(version)
   const expected = deb
-    ? { Package: 'lexora-buddy', Version: version, Architecture: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'amd64' : 'arm64' }
+    ? { Package: 'lexora-buddy', Version: native.deb, Architecture: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'amd64' : 'arm64' }
     : rpm
-      ? { Package: 'lexora-buddy', Version: version, Release: '1', Architecture: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'x86_64' : 'aarch64' }
-      : { pkgname: 'lexora-buddy', pkgver: `${version}-1`, arch: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'x86_64' : 'aarch64' }
+      ? { Package: 'lexora-buddy', Version: native.rpm.version, Release: native.rpm.release, Architecture: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'x86_64' : 'aarch64' }
+      : { pkgname: 'lexora-buddy', pkgver: `${native.pacman}-1`, arch: buildTarget.architecture === CPU_ARCHITECTURE.X64 ? 'x86_64' : 'aarch64' }
   for (const [key, value] of Object.entries(expected)) {
     if (fields.get(key)?.[0] !== value)
       throw new Error(`${target} ${key} must be ${value}`)

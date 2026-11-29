@@ -1,5 +1,5 @@
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { LocalConversationTimelineItem, LocalConversationTimelinePage, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversationTimelineItem, LocalConversationTimelinePage, LocalMessage, LocalTimelineEventWindow } from '@buddy-shared/conversation/conversationApi'
 import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { LocalRun, LocalRunEvent, LocalRunOutput } from '@buddy-shared/runs/runApi'
 import type { ChatRunEventBuckets } from '../../model/runs/typing'
@@ -9,16 +9,14 @@ import {
   hasChatRunEventSequenceGap,
   mergeChatRunEventBuckets,
   mergeChatRunEvents,
-  replaceChatRunEventBuckets,
 } from '../../model/runs/chatRunEventBuckets'
 import {
-  flattenRunEventBuckets,
   isRunSignalEvent,
   mergeChangeSets,
   mergeOlderTimelineItems,
   mergeRunOutputs,
   mergeTailTimelineItems,
-  mergeTimelineEvents,
+  reconcileTimelineEventBuckets,
   timelineItemKey,
 } from '../../model/runs/chatTimelineMerge'
 
@@ -34,19 +32,38 @@ export function useChatRunProjection() {
   const changeSets = shallowRef<ReadonlyArray<LocalChangeSetSummary>>([])
   const approvals = shallowRef<ReadonlyArray<LocalApproval>>([])
   const timelineCursor = shallowRef<string | null>(null)
-  const hasOlderMessages = computed(() => timelineCursor.value !== null)
+  const hasOlderMessages = shallowRef(false)
   const knownRunIds = new Set<string>()
+  const dirtyRunIds = new Set<string>()
+  const loadedWindows = new Map<string, LocalTimelineEventWindow>()
+  function commitWindow(window: LocalTimelineEventWindow, events: readonly LocalRunEvent[], mode: 'append' | 'replace' | 'quarantined') {
+    const current = runEventBuckets.value
+    const next = new Map(current)
+    if (mode !== 'append')
+      next.delete(window.runId)
+    if (mode === 'replace') {
+      events = [...events, ...(current.get(window.runId)?.events.filter(event => event.sequence > window.throughSequence) ?? [])]
+    }
+    const reconciled = reconcileTimelineEventBuckets(next, events, [], new Set([window.runId]))
+    runEventBuckets.value = reconciled.buckets
+    runSignalEvents.value = reconciled.signals
+    loadedWindows.set(window.runId, window)
+  }
+
   let hasLoadedTimelinePage = false
+  let snapshotBoundaryKey: string | null = null
 
   function mergePage(page: LocalConversationTimelinePage) {
     upsertRuns(page.runs)
-    const events = mergeTimelineEvents(
-      flattenRunEventBuckets(runEventBuckets.value),
+    const reconciled = reconcileTimelineEventBuckets(
+      runEventBuckets.value,
       page.runEvents,
-      page.runs,
+      page.eventWindows ? [] : page.runs,
+      dirtyRunIds,
     )
-    runSignalEvents.value = events.filter(isRunSignalEvent)
-    runEventBuckets.value = replaceChatRunEventBuckets(events, runEventBuckets.value)
+    runSignalEvents.value = reconciled.signals
+    runEventBuckets.value = reconciled.buckets
+    dirtyRunIds.clear()
     runOutputs.value = mergeRunOutputs(runOutputs.value, page.outputs)
     changeSets.value = mergeChangeSets(changeSets.value, page.changeSets)
   }
@@ -55,11 +72,14 @@ export function useChatRunProjection() {
     if (!hasLoadedTimelinePage) {
       timelineItems.value = page.items
       timelineCursor.value = page.nextCursor
+      hasOlderMessages.value = page.nextCursor !== null
       hasLoadedTimelinePage = true
     }
     else {
       timelineItems.value = mergeTailTimelineItems(timelineItems.value, page.items)
     }
+    const tail = page.items.at(-1)
+    snapshotBoundaryKey = tail ? timelineItemKey(tail) : null
     mergePage(page)
     approvals.value = pendingApprovals
   }
@@ -70,6 +90,7 @@ export function useChatRunProjection() {
     timelineItems.value = mergeOlderTimelineItems(timelineItems.value, page.items)
     mergePage(page)
     timelineCursor.value = page.nextCursor
+    hasOlderMessages.value = page.nextCursor !== null
     return prepended
   }
 
@@ -78,7 +99,12 @@ export function useChatRunProjection() {
     const signals = incoming.filter(isRunSignalEvent)
     if (signals.length)
       runSignalEvents.value = mergeChatRunEvents(runSignalEvents.value, signals)
-    runEventBuckets.value = mergeChatRunEventBuckets(runEventBuckets.value, incoming)
+    const previous = runEventBuckets.value
+    runEventBuckets.value = mergeChatRunEventBuckets(previous, incoming)
+    for (const event of incoming) {
+      if (runEventBuckets.value.get(event.runId) !== previous.get(event.runId))
+        dirtyRunIds.add(event.runId)
+    }
     return sequenceGapDetected
   }
 
@@ -91,10 +117,23 @@ export function useChatRunProjection() {
     runs.value = [...byId.values()].sort((left, right) => right.startedAt.localeCompare(left.startedAt))
   }
 
-  function clear(retainedTimeline: ReadonlyArray<LocalConversationTimelineItem> = []) {
+  function upsertMessage(message: LocalMessage) {
+    timelineItems.value = mergeTailTimelineItems(timelineItems.value, [{ ...message, kind: 'message' }])
+  }
+
+  function getRefreshBoundaryKey(): string | null {
+    if (!hasLoadedTimelinePage)
+      return snapshotBoundaryKey
+    const running = timelineItems.value.find(item => item.kind === 'extension-action' && item.status === 'running')
+    return running ? timelineItemKey(running) : snapshotBoundaryKey
+  }
+
+  function clear() {
+    snapshotBoundaryKey = null
     hasLoadedTimelinePage = false
     timelineCursor.value = null
-    timelineItems.value = retainedTimeline
+    hasOlderMessages.value = false
+    timelineItems.value = []
     runs.value = []
     runSignalEvents.value = []
     runEventBuckets.value = new Map()
@@ -102,14 +141,41 @@ export function useChatRunProjection() {
     changeSets.value = []
     approvals.value = []
     knownRunIds.clear()
+    loadedWindows.clear()
+    dirtyRunIds.clear()
   }
 
   function replaceTurn(run: LocalRun, replacedMessageId: string, retainReplacedMessage: boolean) {
     const replacedIndex = timelineItems.value.findIndex(item => item.kind === 'message' && item.id === replacedMessageId)
-    const retainedTimeline = replacedIndex < 0
-      ? []
-      : timelineItems.value.slice(0, replacedIndex + (retainReplacedMessage ? 1 : 0))
-    clear(retainedTimeline)
+    if (replacedIndex < 0) {
+      clear()
+      upsertRuns([run])
+      return
+    }
+    const retainedTimeline = timelineItems.value.slice(0, replacedIndex + (retainReplacedMessage ? 1 : 0))
+    const retainedRunIds = new Set(retainedTimeline.flatMap(item => item.kind === 'message' && item.runId ? [item.runId] : []))
+    timelineItems.value = retainedTimeline
+    runs.value = runs.value.filter(run => retainedRunIds.has(run.id))
+    runSignalEvents.value = runSignalEvents.value.filter(event => retainedRunIds.has(event.runId))
+    runEventBuckets.value = new Map([...runEventBuckets.value].filter(([runId]) => retainedRunIds.has(runId)))
+    for (const runId of loadedWindows.keys()) {
+      if (!retainedRunIds.has(runId))
+        loadedWindows.delete(runId)
+    }
+    for (const runId of dirtyRunIds) {
+      if (!retainedRunIds.has(runId))
+        dirtyRunIds.delete(runId)
+    }
+    runOutputs.value = runOutputs.value.filter(output => retainedRunIds.has(output.runId))
+    changeSets.value = changeSets.value.filter(changeSet => retainedRunIds.has(changeSet.runId))
+    approvals.value = []
+    knownRunIds.clear()
+    for (const retainedRun of runs.value)
+      knownRunIds.add(retainedRun.id)
+    hasLoadedTimelinePage = false
+    timelineCursor.value = null
+    const first = retainedTimeline[0]
+    snapshotBoundaryKey = first ? timelineItemKey(first) : null
     upsertRuns([run])
   }
 
@@ -129,11 +195,15 @@ export function useChatRunProjection() {
     state,
     appendEvents,
     applySnapshot,
+    loadedWindows,
+    commitWindow,
     clear,
+    getRefreshBoundaryKey,
     hasRun: (runId: string) => knownRunIds.has(runId),
     prependPage,
     replaceTurn,
     timelineCursor,
     upsertRuns,
+    upsertMessage,
   }
 }

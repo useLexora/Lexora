@@ -1,17 +1,22 @@
 import type { BigIntStats } from 'node:fs'
-import type { ExtensionDirectoryScan, ExtensionLocalDirectory, ExtensionLocalFile } from '../../shared/extensions/extensionResources'
+import type { FileHandle } from 'node:fs/promises'
+import type { ExtensionDirectoryScan, ExtensionLocalDirectory, ExtensionLocalFile, ExtensionResourceCreate, ExtensionResourceHash } from '../../shared/extensions/extensionResources'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, opendir, realpath } from 'node:fs/promises'
+import { lstat, open, opendir, readlink, realpath } from 'node:fs/promises'
 import { basename, extname, join, relative } from 'node:path'
+import process from 'node:process'
 import { z } from 'zod'
+import { inferenceResourcePathSchema } from '../../shared/extensions/extensionInference'
 import { extensionIdSchema } from '../../shared/extensions/extensionManifest'
-import { extensionLocalDirectorySchema, extensionLocalFileSchema, extensionResourceMimeType } from '../../shared/extensions/extensionResources'
+import { EXTENSION_CREATED_FILES_LIMIT, EXTENSION_CREATED_STORAGE_LIMIT, extensionLocalDirectorySchema, extensionLocalFileSchema, extensionResourceCreateSchema, extensionResourceMimeType } from '../../shared/extensions/extensionResources'
 import { FileAssetStore } from '../filesystem/FileAssetStore'
 import { containsCanonicalPath } from '../filesystem/filePaths'
-import { fileResponse } from '../filesystem/fileResponse'
+import { assertFileSnapshot, fileResponse } from '../filesystem/fileResponse'
 import { readExtensionJson, writeExtensionJson } from './extensionFiles'
+import { ExtensionResourceUpload } from './ExtensionResourceUpload'
+import { hashResourceResponse } from './hashResourceResponse'
 
 const grantSchema = z.object({
   resource: extensionLocalFileSchema,
@@ -20,7 +25,7 @@ const grantSchema = z.object({
   directoryId: z.string().uuid().optional(),
 }).strict()
 type Grant = z.infer<typeof grantSchema>
-const ownedSchema = z.array(z.object({ resource: extensionLocalFileSchema, key: z.string().regex(/^[a-f0-9]{64}$/) }).strict())
+const ownedSchema = z.array(z.object({ resource: extensionLocalFileSchema, key: z.string().regex(/^[a-f0-9]{64}$/), generated: z.literal(true).optional() }).strict())
 type Owned = z.infer<typeof ownedSchema>
 const grantsSchema = z.array(grantSchema).max(1000)
 const directorySchema = z.object({ resource: extensionLocalDirectorySchema, path: z.string().min(1).max(32768), device: z.string(), inode: z.string() }).strict()
@@ -34,6 +39,7 @@ export class ExtensionResourceStore {
   readonly #root: string
   readonly #writes = new Map<string, Promise<unknown>>()
   readonly #imports = new Map<string, number>()
+  readonly #creating = new Map<string, Map<string, number>>()
   readonly #streams = new Map<string, Set<AbortController>>()
   constructor(root: string) { this.#root = root }
 
@@ -176,15 +182,51 @@ export class ExtensionResourceStore {
     })
   }
 
+  async hash(id: string, resourceId: string, signal: AbortSignal, allowLocal = true): Promise<ExtensionResourceHash> {
+    signal.throwIfAborted()
+    const owned = (await this.#owned(id)).find(item => item.resource.id === resourceId)
+    const response = await this.response(id, resourceId, new Request('https://resource.invalid/'), signal, allowLocal, true)
+    const result = await hashResourceResponse(response, signal)
+    signal.throwIfAborted()
+    if (owned && (result.sha256 !== owned.key || result.size !== owned.resource.size))
+      throw new Error('EXTENSION_RESOURCE_CHANGED')
+    return result
+  }
+
   async readBytes(id: string, resourceId: string, offset: number, length: number, signal: AbortSignal, allowLocal = true): Promise<{ base64: string, size: number, eof: boolean }> {
-    const url = 'https://resource.invalid/'
-    const metadata = await this.response(id, resourceId, new Request(url, { method: 'HEAD' }), signal, allowLocal)
-    const size = Number(metadata.headers.get('content-length'))
-    if (offset >= size)
-      return { base64: '', size, eof: true }
-    const response = await this.response(id, resourceId, new Request(url, { headers: { range: `bytes=${offset}-${offset + length - 1}` } }), signal, allowLocal)
-    const bytes = Buffer.from(await response.arrayBuffer())
-    return { base64: bytes.toString('base64'), size, eof: offset + bytes.length >= size }
+    signal.throwIfAborted()
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 128 * 1024)
+      throw new Error('EXTENSION_RESOURCE_RANGE_INVALID')
+    // Keep the inclusive end safe even for a valid offset at MAX_SAFE_INTEGER.
+    const end = offset + Math.min(length - 1, Number.MAX_SAFE_INTEGER - offset)
+    const response = await this.response(id, resourceId, new Request('https://resource.invalid/', { headers: { range: `bytes=${offset}-${end}` } }), signal, allowLocal)
+    try {
+      signal.throwIfAborted()
+      const range = response.headers.get('content-range') ?? ''
+      if (response.status === 416) {
+        const match = /^bytes \*\/(\d+)$/.exec(range)
+        const size = match ? Number(match[1]) : Number.NaN
+        if (!Number.isSafeInteger(size) || size < 0 || offset < size || response.headers.get('content-length') !== '0')
+          throw new Error('EXTENSION_RESOURCE_RANGE_INVALID')
+        return { base64: '', size, eof: true }
+      }
+      const match = response.status === 206 ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) : null
+      const start = match ? Number(match[1]) : Number.NaN
+      const last = match ? Number(match[2]) : Number.NaN
+      const size = match ? Number(match[3]) : Number.NaN
+      if (![start, last, size].every(Number.isSafeInteger) || start !== offset || last < start || last !== Math.min(end, size - 1) || response.headers.get('content-length') !== String(last - start + 1))
+        throw new Error('EXTENSION_RESOURCE_RANGE_INVALID')
+      // Never consume an unexpected full response or infer size from a partial Content-Length.
+      const bytes = Buffer.from(await response.arrayBuffer())
+      signal.throwIfAborted()
+      if (bytes.length !== last - start + 1)
+        throw new Error('EXTENSION_RESOURCE_RANGE_INVALID')
+      return { base64: bytes.toString('base64'), size, eof: last === size - 1 }
+    }
+    finally {
+      if (!response.bodyUsed)
+        await response.body?.cancel().catch(() => {})
+    }
   }
 
   async readText(id: string, resourceId: string, signal: AbortSignal, allowLocal = true): Promise<string> {
@@ -195,7 +237,67 @@ export class ExtensionResourceStore {
     return response.text()
   }
 
-  async import(id: string, name: string, mimeType: string, response: Response, signal: AbortSignal, assertCurrent: () => void): Promise<ExtensionLocalFile> {
+  async create(id: string, input: ExtensionResourceCreate, signal: AbortSignal, assertCurrent: () => void): Promise<ExtensionResourceUpload> {
+    const { name, mimeType, size } = extensionResourceCreateSchema.parse(input)
+    const reservation = randomUUID()
+    await this.#mutate(id, async () => {
+      signal.throwIfAborted()
+      assertCurrent()
+      const creating = this.#creating.get(id) ?? new Map<string, number>()
+      this.#assertCreationBudget(id, size, await this.#owned(id))
+      creating.set(reservation, size)
+      this.#creating.set(id, creating)
+    })
+    const upload = new ExtensionResourceUpload(size, async (body, transferSignal) => {
+      try {
+        return await this.import(id, name, mimeType, new Response(body), AbortSignal.any([signal, transferSignal]), assertCurrent, true)
+      }
+      finally {
+        await this.#mutate(id, async () => {
+          const creating = this.#creating.get(id)!
+          creating.delete(reservation)
+          if (!creating.size)
+            this.#creating.delete(id)
+        })
+      }
+    }, () => {
+      signal.throwIfAborted()
+      assertCurrent()
+    })
+    const abort = () => {
+      void upload.dispose()
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    void upload.finished.finally(() => signal.removeEventListener('abort', abort)).catch(() => {})
+    if (signal.aborted)
+      abort()
+    return upload
+  }
+
+  copy(id: string, resourceId: string, name: string | undefined, assertCurrent: () => void): Promise<ExtensionLocalFile | null> {
+    return this.#mutate(id, async () => {
+      assertCurrent()
+      const owned = await this.#owned(id)
+      const source = owned.find(item => item.resource.id === resourceId)
+      if (!source)
+        return null
+      if (source.generated)
+        this.#assertCreationBudget(id, source.resource.size, owned)
+      const resource = extensionLocalFileSchema.parse({ ...source.resource, id: randomUUID(), name: name ?? source.resource.name })
+      await writeExtensionJson(this.#ownedPath(id), [...owned, { ...source, resource }], assertCurrent)
+      return resource
+    })
+  }
+
+  #assertCreationBudget(id: string, size: number, owned: Owned): void {
+    const creating = this.#creating.get(id) ?? new Map<string, number>()
+    const generated = owned.filter(item => item.generated)
+    const reserved = [...creating.values()].reduce((sum, value) => sum + value, 0)
+    if (creating.size >= 2 || generated.length + creating.size >= EXTENSION_CREATED_FILES_LIMIT || generated.reduce((sum, item) => sum + item.resource.size, reserved + size) > EXTENSION_CREATED_STORAGE_LIMIT)
+      throw new Error('EXTENSION_RESOURCE_STORAGE_LIMIT')
+  }
+
+  async import(id: string, name: string, mimeType: string, response: Response, signal: AbortSignal, assertCurrent: () => void, generated = false): Promise<ExtensionLocalFile> {
     if (!response.ok || !response.body)
       throw new Error('EXTENSION_RESOURCE_DOWNLOAD_FAILED')
     const files = this.#files(id)
@@ -212,7 +314,7 @@ export class ExtensionResourceStore {
       return await this.#mutate(id, async () => {
         const owned = await this.#owned(id)
         const resource = { ...draft, size: asset.size }
-        await writeExtensionJson(this.#ownedPath(id), [...owned, { resource, key: asset.key }], current)
+        await writeExtensionJson(this.#ownedPath(id), [...owned, { resource, key: asset.key, ...(generated ? { generated: true } : {}) }], current)
         return resource
       })
     }
@@ -243,7 +345,7 @@ export class ExtensionResourceStore {
     })
   }
 
-  async response(id: string, resourceId: string, request: Request, lifetime: AbortSignal, allowLocal = true): Promise<Response> {
+  async response(id: string, resourceId: string, request: Request, lifetime: AbortSignal, allowLocal = true, verifySnapshot = false): Promise<Response> {
     z.string().uuid().parse(resourceId)
     const controller = new AbortController()
     const key = `${id}:${resourceId}`
@@ -260,7 +362,7 @@ export class ExtensionResourceStore {
       signal.throwIfAborted()
       const owned = (await this.#owned(id)).find(item => item.resource.id === resourceId)
       if (owned)
-        return await this.#files(id).response(owned.key, owned.resource.mimeType, request, signal, close, 'EXTENSION_RESOURCE_REVOKED')
+        return await this.#files(id).response(owned.key, owned.resource.mimeType, request, signal, close, 'EXTENSION_RESOURCE_REVOKED', verifySnapshot)
       const grant = allowLocal ? (await this.#read(id)).find(grant => grant.resource.id === resourceId) : undefined
       if (!grant || await realpath(grant.path) !== grant.path)
         throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
@@ -271,19 +373,92 @@ export class ExtensionResourceStore {
           throw new Error('EXTENSION_RESOURCE_DIRECTORY_CHANGED')
       }
       const handle = await open(grant.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      let stat: BigIntStats
       try {
-        const stat = await handle.stat({ bigint: true })
+        stat = await handle.stat({ bigint: true })
         if (!stat.isFile() || JSON.stringify(identity(stat)) !== JSON.stringify(grant.identity))
           throw new Error('EXTENSION_RESOURCE_CHANGED')
-        return await fileResponse(handle, grant.resource.size, grant.resource.mimeType, request, signal, close, 'EXTENSION_RESOURCE_REVOKED')
       }
       catch (error) {
-        await handle.close().catch(() => {})
+        await handle.close()
         throw error
       }
+      return await fileResponse(handle, grant.resource.size, grant.resource.mimeType, request, signal, close, 'EXTENSION_RESOURCE_REVOKED', verifySnapshot
+        ? async () => {
+          await assertFileSnapshot(handle, grant.path, stat)
+          if (await realpath(grant.path) !== grant.path)
+            throw new Error('EXTENSION_RESOURCE_CHANGED')
+          if (grant.directoryId)
+            await this.#assertDirectory((await this.#directories(id)).find(directory => directory.resource.id === grant.directoryId))
+        }
+        : undefined)
     }
     catch (error) {
       close()
+      throw error
+    }
+  }
+
+  async directoryReferencePath(id: string, input: { directoryId: string, path: string }): Promise<string> {
+    z.uuid().parse(input.directoryId)
+    inferenceResourcePathSchema.parse(input.path)
+    const directory = (await this.#directories(id)).find(directory => directory.resource.id === input.directoryId)
+    await this.#assertDirectory(directory)
+    const path = join(directory!.path, input.path)
+    if (await realpath(path) !== path)
+      throw new Error('EXTENSION_RESOURCE_DIRECTORY_CHANGED')
+    return path
+  }
+
+  async openDirectoryReference(id: string, input: { directoryId: string, path: string }): Promise<FileHandle> {
+    const path = await this.directoryReferencePath(id, input)
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    try {
+      if (!(await handle.stat()).isFile() || await realpath(path) !== path || (process.platform === 'linux' && await readlink(`/proc/self/fd/${handle.fd}`) !== path))
+        throw new Error('EXTENSION_RESOURCE_CHANGED')
+      if (await this.directoryReferencePath(id, input) !== path)
+        throw new Error('EXTENSION_RESOURCE_DIRECTORY_CHANGED')
+      return handle
+    }
+    catch (error) {
+      await handle.close()
+      throw error
+    }
+  }
+
+  async #referenceGrant(id: string, resourceId: string): Promise<Grant> {
+    z.uuid().parse(resourceId)
+    const grant = (await this.#read(id)).find(grant => grant.resource.id === resourceId)
+    if (!grant || await realpath(grant.path) !== grant.path)
+      throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
+    if (grant.directoryId) {
+      const directory = (await this.#directories(id)).find(directory => directory.resource.id === grant.directoryId)
+      await this.#assertDirectory(directory)
+      if (!containsCanonicalPath(directory!.path, grant.path))
+        throw new Error('EXTENSION_RESOURCE_DIRECTORY_CHANGED')
+    }
+    return grant
+  }
+
+  async referencePath(id: string, resourceId: string): Promise<string> {
+    const grant = await this.#referenceGrant(id, resourceId)
+    const stat = await lstat(grant.path, { bigint: true })
+    if (!stat.isFile() || JSON.stringify(identity(stat)) !== JSON.stringify(grant.identity))
+      throw new Error('EXTENSION_RESOURCE_CHANGED')
+    return grant.path
+  }
+
+  async openReference(id: string, resourceId: string): Promise<FileHandle> {
+    const grant = await this.#referenceGrant(id, resourceId)
+    const handle = await open(grant.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    try {
+      const stat = await handle.stat({ bigint: true })
+      if (!stat.isFile() || JSON.stringify(identity(stat)) !== JSON.stringify(grant.identity))
+        throw new Error('EXTENSION_RESOURCE_CHANGED')
+      return handle
+    }
+    catch (error) {
+      await handle.close()
       throw error
     }
   }

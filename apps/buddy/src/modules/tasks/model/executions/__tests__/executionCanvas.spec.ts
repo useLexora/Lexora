@@ -7,12 +7,14 @@ import { projectExecutionGroups, projectTaskPartners } from '../executionGroups'
 function execution(runId: string, overrides: Partial<LocalExecution> = {}): LocalExecution {
   return {
     runId,
+    threadId: `thread-${runId}`,
     rootRunId: 'root',
     parentRunId: 'root',
     buddyId: runId,
     buddyName: runId,
     ordinal: 1,
     toolCount: 0,
+    usage: null,
     kind: 'npc_child',
     phase: 'working',
     status: 'running',
@@ -38,6 +40,27 @@ const root = () => execution('root', { kind: 'root', parentRunId: null, ordinal:
 const question = { questionId: 'question', text: 'Choose a color', audience: 'user' as const, open: true, answered: false }
 
 describe('execution canvas projection', () => {
+  it('totals each run once within its root, including nested actors and private attempts', () => {
+    const usage = (inputTokens: number) => ({ inputTokens, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 })
+    const actor = execution('actor', { kind: 'actor_child', usage: usage(20) })
+    const records = [
+      { ...root(), usage: usage(10) },
+      actor,
+      execution('nested', { parentRunId: 'actor', usage: usage(30) }),
+      execution('continued', { usage: usage(40), phase: 'closed', status: 'failed' }),
+      actor,
+      execution('maintenance', { kind: 'maintenance', usage: usage(1000) }),
+      execution('next-root', { kind: 'root', rootRunId: 'next-root', parentRunId: null, usage: usage(50) }),
+      execution('next-attempt', { rootRunId: 'next-root', parentRunId: 'next-root', usage: usage(60) }),
+    ]
+    const groups = projectExecutionGroups(records)
+    expect(groups.byRoot.get('root')?.usage).toEqual({ inputTokens: 100, outputTokens: 8, cacheReadTokens: 12, cacheWriteTokens: 16 })
+    expect(groups.byRoot.get('root')?.records).toHaveLength(4)
+    expect(groups.byRoot.get('next-root')?.usage).toEqual({ inputTokens: 110, outputTokens: 4, cacheReadTokens: 6, cacheWriteTokens: 8 })
+    expect(projectExecutionGroups([root()]).byRoot.get('root')?.usage).toBeNull()
+    expect(projectExecutionGroups([{ ...root(), usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } }]).byRoot.get('root')?.usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+  })
+
   it('distinguishes public actor collaboration from private subtask work using execution kinds', () => {
     const records = [root(), execution('npc'), execution('actor', { kind: 'actor_child', ordinal: 2 }), execution('actor-again', { kind: 'actor_child', buddyId: 'actor', ordinal: 3, phase: 'closed', status: 'completed' })]
     const group = projectExecutionGroups(records).byRoot.get('root')!
@@ -99,11 +122,13 @@ describe('execution canvas projection', () => {
   it('only marks actionable user questions and approvals as needing the user', () => {
     expect(executionNeedsAttention(execution('child', { questions: [question] }))).toBe(true)
     expect(executionNeedsAttention(execution('child', { waitingFor: 'approval' }))).toBe(true)
+    expect(executionNeedsAttention(execution('child', { waitingFor: 'user_answer', canAnswer: false, questions: [] }))).toBe(true)
     for (const overrides of [
       { questions: [{ ...question, audience: 'caller' as const }] },
       { questions: [question], canAnswer: false },
       { questions: [question], stopping: true },
       { questions: [question], phase: 'closed' as const, status: 'cancelled' as const },
+      { waitingFor: 'user_answer' as const, stopping: true },
       { waitingFor: 'children' as const },
       { waitingFor: 'resource' as const },
       { cleanup: 'degraded' as const },
@@ -115,6 +140,7 @@ describe('execution canvas projection', () => {
   it('prioritizes waiting, cancellation and closing over stale tool progress', () => {
     const stale = execution('child', { phase: 'waiting', progress: { phase: 'tool_executing', toolName: 'read' } })
     expect(executionStatus(stale, 'zh-CN')).toBe('等待中')
+    expect(executionStatus({ ...stale, waitingFor: 'user_answer', questions: [] }, 'zh-CN')).toBe('等待回答')
     expect(executionStatus({ ...stale, waitingFor: 'answer', questions: [question] }, 'zh-CN')).toBe('等待回答')
     expect(executionStatus({ ...stale, stopping: true }, 'zh-CN')).toBe('正在停止')
     expect(executionPhaseLabel({ ...stale, phase: 'closing' }, 'zh-CN')).toBe('正在收尾')

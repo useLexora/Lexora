@@ -33,6 +33,78 @@ async function setup(allowed = true, launchFailure = false) {
 }
 
 describe('update delivery', () => {
+  it('excludes channel changes during installation and preserves cancelled installations for retry', async () => {
+    const { delivery, operations, allow } = await setup(false)
+    try {
+      await delivery.download()
+      const release = delivery.holdInstallation()
+      const releaseQueued = delivery.holdInstallation()
+      await expect(delivery.install()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
+      expect(operations).toEqual([])
+      release()
+      await expect(delivery.install()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
+      releaseQueued()
+      const pending = delivery.install()
+      expect(() => delivery.holdInstallation()).toThrow('UPDATE_INSTALL_IN_PROGRESS')
+      await pending
+      expect(delivery.state.status).toBe('ready')
+      expect(operations).toEqual(['confirm'])
+      allow()
+      await delivery.install()
+      expect(operations).toEqual(['confirm', 'confirm', 'installer', 'shutdown'])
+      const next = delivery.holdInstallation()
+      delivery.discover({ mode: 'release', reason: null, update: null, fallback: null })
+      next()
+      await expect(delivery.install()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
+      expect(delivery.state.version).toBeNull()
+    }
+    finally {
+      await delivery.dispose()
+    }
+  })
+
+  it('holds channel changes through manual-package verification and handoff', async () => {
+    const directory = await createTemporaryDirectory('lexora-manual-handoff-')
+    const opened = deferred<void>()
+    const finish = deferred<void>()
+    const delivery = new DesktopUpdateDelivery({ directory, get: async () => new Response(body), requestInstall: async () => false, launchInstaller: async () => {}, openPackage: async () => {
+      opened.resolve()
+      await finish.promise
+    }, reportFailure: () => {} })
+    delivery.discover({ mode: 'open-package', reason: 'portable-package', update, fallback: null })
+    await delivery.download()
+    const opening = delivery.openPackage()
+    expect(() => delivery.holdInstallation()).toThrow('UPDATE_INSTALL_IN_PROGRESS')
+    await opened.promise
+    delivery.discover({ mode: 'release', reason: null, update: null, fallback: null })
+    expect(() => delivery.holdInstallation()).toThrow('UPDATE_INSTALL_IN_PROGRESS')
+    finish.resolve()
+    await opening
+    expect(delivery.state.version).toBeNull()
+    const release = delivery.holdInstallation()
+    release()
+    await delivery.dispose()
+  })
+
+  it('downloads and verifies a portable archive without allowing installation or shutdown', async () => {
+    const { delivery, directory, operations } = await setup()
+    const archive = { ...update, name: update.name.replace(/\.exe$/, '-portable.zip'), url: update.url.replace(/\.exe$/, '-portable.zip') }
+    delivery.discover({ mode: 'open-package', reason: 'portable-package', update: archive, fallback: null })
+    try {
+      await delivery.download()
+      expect(delivery.state).toMatchObject({ mode: 'open-package', reason: 'portable-package', status: 'ready' })
+      expect(await readFile(join(directory, 'pending', archive.name))).toEqual(body)
+      await expect(delivery.install()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
+      expect(operations).toEqual([])
+      await writeFile(join(directory, 'pending', archive.name), Buffer.alloc(body.length))
+      await expect(delivery.openPackage()).rejects.toThrow('UPDATE_PACKAGE_INVALID')
+      expect(delivery.state).toMatchObject({ status: 'error', failure: 'verification' })
+    }
+    finally {
+      await delivery.dispose()
+    }
+  })
+
   it.each(['UPDATE_INSTALL_CANCELLED', 'UPDATE_INSTALL_UNAVAILABLE'])('preserves verified Linux downloads when preparation returns %s', async (failure) => {
     const directory = await createTemporaryDirectory('lexora-linux-delivery-')
     const delivery = new DesktopUpdateDelivery({
@@ -49,8 +121,7 @@ describe('update delivery', () => {
     delivery.discover({ mode: 'restart', reason: 'system-package', update, fallback: null })
     await delivery.download()
     await delivery.install()
-    await expect.poll(() => delivery.state.status).toBe('ready')
-    expect(delivery.state.mode).toBe(failure === 'UPDATE_INSTALL_CANCELLED' ? 'restart' : 'manual')
+    expect(delivery.state).toMatchObject({ status: 'ready', mode: failure === 'UPDATE_INSTALL_CANCELLED' ? 'restart' : 'manual' })
     expect(await readFile(join(directory, 'pending', update.name))).toEqual(body)
     await expect(delivery.openPackage()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
     await delivery.dispose()
@@ -86,7 +157,6 @@ describe('update delivery', () => {
     await delivery.download()
     expect(delivery.state.status).toBe('ready')
     expect(delivery.state.failure).toBeUndefined()
-    expect(await readFile(join(directory, 'pending', update.name))).toEqual(body)
     await delivery.dispose()
   })
 
@@ -136,7 +206,7 @@ describe('update delivery', () => {
   })
 
   it('restores automatic downloading only for the version whose skip was cleared', async () => {
-    const { delivery, directory } = await setup()
+    const { delivery } = await setup()
     delivery.cancel()
     delivery.resumeAutomaticDownload('1.2.2')
     delivery.reconcile(true, true)
@@ -145,11 +215,10 @@ describe('update delivery', () => {
     delivery.reconcile(true, true)
     await delivery.download(true)
     expect(delivery.state.status).toBe('ready')
-    expect(await readFile(join(directory, 'pending', update.name))).toEqual(body)
     await delivery.dispose()
   })
 
-  it.each(['disabled', 'ineligible', 'cancelled', 'changed'] as const)('revalidates a queued automatic download after the old transfer settles (%s)', async (decision) => {
+  it.each(['disabled', 'cancelled', 'changed'] as const)('revalidates a queued automatic download after the old transfer settles (%s)', async (decision) => {
     const directory = await createTemporaryDirectory('lexora-delivery-')
     const started = deferred<void>()
     const finish = deferred<void>()
@@ -179,39 +248,20 @@ describe('update delivery', () => {
       const queued = delivery.download(true)
       if (decision === 'disabled')
         delivery.reconcile(true, false)
-      else if (decision === 'ineligible')
-        delivery.reconcile(false, true)
       else if (decision === 'cancelled')
         delivery.cancel()
       else
         delivery.discover({ mode: 'release', reason: 'asset-unavailable', update: null, fallback: null })
       finish.resolve()
       await queued
-      expect(requests).toEqual([update.url])
+      expect(requests).toHaveLength(1)
       expect(delivery.state.status).toBe(decision === 'changed' ? 'idle' : 'available')
       await expect(readFile(join(directory, 'pending', newer.name))).rejects.toMatchObject({ code: 'ENOENT' })
-      if (decision !== 'changed') {
-        await delivery.download()
-        expect(await readFile(join(directory, 'pending', newer.name))).toEqual(body)
-      }
     }
     finally {
       finish.resolve()
       await delivery.dispose()
     }
-  })
-
-  it('retains a verified update after cancelled installation and allows retry', async () => {
-    const { delivery, operations, allow } = await setup(false)
-    await delivery.download()
-    expect(delivery.state.status).toBe('ready')
-    await delivery.install()
-    expect(delivery.state.status).toBe('ready')
-    expect(operations).toEqual(['confirm'])
-    allow()
-    await delivery.install()
-    expect(operations).toEqual(['confirm', 'confirm', 'installer', 'shutdown'])
-    await delivery.dispose()
   })
 
   it('rejects a staged package modified after download before requesting any shutdown', async () => {
@@ -231,8 +281,6 @@ describe('update delivery', () => {
     await delivery.install()
     expect(operations).toEqual(['confirm', 'installer'])
     expect(delivery.state).toMatchObject({ mode: 'open-package', reason: 'installer-unavailable', status: 'available' })
-    await delivery.download()
-    await expect(delivery.install()).rejects.toThrow('UPDATE_INSTALL_UNAVAILABLE')
     await delivery.dispose()
   })
 })

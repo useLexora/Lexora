@@ -23,6 +23,10 @@ name = "lexora-buddy-process-control"
 path = "src/bin/process_control.rs"
 
 [[bin]]
+name = "lexora-buddy-provider-credential"
+path = "src/bin/provider_credential.rs"
+
+[[bin]]
 name = "lexora-buddy-private-directories"
 path = "src/bin/private_directories.rs"
 
@@ -59,6 +63,14 @@ name = "bounded-file-macos"
 path = "__tests__/bounded_file_macos.rs"
 
 [[test]]
+name = "service-launcher"
+path = "__tests__/service_launcher.rs"
+
+[[test]]
+name = "process-identity-macos"
+path = "__tests__/process_identity_macos.rs"
+
+[[test]]
 name = "process-control-linux"
 path = "__tests__/process_control_linux.rs"
 
@@ -77,6 +89,10 @@ path = "__tests__/sandbox_ipc_linux.rs"
 [[test]]
 name = "installer-process-windows"
 path = "__tests__/installer_process_windows.rs"
+
+[[example]]
+name = "inference-supervisor-posix"
+path = "__tests__/inference_supervisor_posix.rs"
 
 [[example]]
 name = "sandbox-adversary"
@@ -115,6 +131,7 @@ thiserror.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 rustix = { version = "1.1", features = [ "fs" ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",
@@ -125,6 +142,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
+zeroize = "1.9"
 windows-core = "0.62"
 cap-primitives = "4"
 windows = { version = "0.62", features = [

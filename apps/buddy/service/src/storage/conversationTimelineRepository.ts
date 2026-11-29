@@ -7,10 +7,13 @@ import type {
   VisibleConversationBranchSegment,
 } from './conversationHistoryRepository'
 import type { RunStatus } from './runRecord'
+import { Buffer } from 'node:buffer'
 import { extensionActionTimelineSchema } from '../../../shared/extensions/extensionActionApi'
 
 export interface ConversationTimelineMessageRecord extends MessageRecord {
   kind: 'message'
+  inputRunId?: string
+  startedAt?: string
 }
 
 export interface ConversationTimelineCompactionRecord {
@@ -44,6 +47,7 @@ export interface ConversationTimelinePageRecord {
 }
 
 export interface ListConversationTimelinePageOptions {
+  maxContentBytes?: number
   before?: ConversationTimelineBoundaryRecord | null
   limit: number
 }
@@ -95,6 +99,39 @@ export function createConversationTimelineRepository(
   branches: ConversationBranchLineage,
 ): ConversationTimelineRepository {
   const findMessage = database.prepare('SELECT * FROM messages WHERE id = ?')
+  const findMessagePresentation = database.prepare(`
+    SELECT json_extract(events.payload_json, '$.phase') AS phase,
+      json_extract(events.payload_json, '$.stopReason') AS stopReason,
+      (
+        SELECT started.created_at FROM run_events started
+        WHERE started.run_id = publications.run_id
+          AND started.event_type = 'message.started'
+          AND started.sequence < events.sequence
+          AND json_extract(started.payload_json, '$.messageId') = publications.message_id
+          AND json_extract(started.payload_json, '$.role') = 'assistant'
+        ORDER BY started.sequence
+        LIMIT 1
+      ) AS startedAt
+    FROM conversation_publications publications
+    INNER JOIN run_events events ON events.run_id = publications.run_id
+      AND events.sequence = publications.source_sequence
+    WHERE publications.message_id = ? AND publications.run_id = ?
+      AND events.event_type IN ('message.completed', 'message.interrupted')
+      AND json_extract(events.payload_json, '$.messageId') = publications.message_id
+  `)
+
+  const findInputRuns = database.prepare(`
+    SELECT messages.id AS messageId, runs.id AS runId
+    FROM chat_queue queue
+    INNER JOIN runs ON runs.id = queue.run_id AND runs.conversation_id = queue.conversation_id
+      AND runs.branch_id = queue.branch_id AND runs.execution_kind IN ('root', 'actor_child')
+    INNER JOIN messages ON messages.id = json_extract(queue.prepared_json, '$.userMessageId')
+      AND messages.conversation_id = queue.conversation_id AND messages.branch_id = queue.branch_id
+      AND messages.role = 'user'
+    WHERE queue.conversation_id = ? AND queue.state = 'sent'
+      AND messages.id IN (SELECT value FROM json_each(?))
+  `)
+
   const findCompactionRun = database.prepare(`
     SELECT * FROM runs
     WHERE id = ? AND purpose = 'conversation.compaction'
@@ -207,10 +244,12 @@ export function createConversationTimelineRepository(
     segments: VisibleConversationBranchSegment[],
     boundary: ConversationTimelineRow | null,
     limit: number,
+    maxContentBytes?: number,
   ): ConversationTimelineRowsPage => {
     const segmentIndex = boundary
       ? segments.findIndex(segment => segment.branchId === boundary.branch_id)
       : segments.length - 1
+    let contentBytes = 0
     const descending: ConversationTimelineRow[] = []
     for (let index = segmentIndex; index >= 0 && descending.length <= limit; index -= 1) {
       const segment = segments[index]!
@@ -224,7 +263,7 @@ export function createConversationTimelineRepository(
         segment.branchId,
       ] as const
       const rows = boundary && index === segmentIndex
-        ? listTimelineForBranchBefore.all(
+        ? listTimelineForBranchBefore.iterate(
           ...common,
           boundary.occurred_at,
           boundary.occurred_at,
@@ -232,9 +271,9 @@ export function createConversationTimelineRepository(
           boundary.sort_rank,
           boundary.id,
           remaining,
-        ) as unknown as ConversationTimelineRow[]
+        ) as unknown as Iterable<ConversationTimelineRow>
         : segment.throughMessage
-          ? listTimelineForBranchThrough.all(
+          ? listTimelineForBranchThrough.iterate(
             ...common,
             segment.throughMessage.createdAt,
             segment.throughMessage.createdAt,
@@ -242,12 +281,19 @@ export function createConversationTimelineRepository(
             0,
             segment.throughMessage.id,
             remaining,
-          ) as unknown as ConversationTimelineRow[]
-          : listNewestTimelineForBranch.all(
+          ) as unknown as Iterable<ConversationTimelineRow>
+          : listNewestTimelineForBranch.iterate(
             ...common,
             remaining,
-          ) as unknown as ConversationTimelineRow[]
-      descending.push(...rows)
+          ) as unknown as Iterable<ConversationTimelineRow>
+      for (const row of rows) {
+        if (maxContentBytes !== undefined) {
+          contentBytes += Buffer.byteLength(row.content_json ?? row.action_json ?? row.compaction_payload_json ?? '')
+          if (descending.length && contentBytes > maxContentBytes)
+            return { descending, hasMore: true }
+        }
+        descending.push(row)
+      }
     }
     return {
       descending: descending.slice(0, limit),
@@ -285,19 +331,30 @@ export function createConversationTimelineRepository(
         segments,
         boundary,
         options.limit,
+        options.maxContentBytes,
       )
       let selected = initialPage.descending.reverse()
       assertTimelinePageExpansionCapacity(selected.length)
       let hasMore = initialPage.hasMore
       const segmentIndexes = new Map(segments.map((segment, index) => [segment.branchId, index]))
       const triggeringMessages = new Map<string, MessageRow>()
+      const inputRunIds = new Map<string, string>()
+      const inspectedInputs = new Set<string>()
       while (selected[0]) {
+        const inputIds = selected.filter(row => row.kind === 'message' && row.role === 'user' && !inspectedInputs.has(row.id)).map(row => row.id)
+        if (inputIds.length) {
+          for (const id of inputIds)
+            inspectedInputs.add(id)
+          for (const input of findInputRuns.all(conversationId, JSON.stringify(inputIds)) as { messageId: string, runId: string }[])
+            inputRunIds.set(input.messageId, input.runId)
+        }
         const triggeringMessage = findEarliestMissingTriggeringMessage(
           selected,
           conversationId,
           segments,
           segmentIndexes,
           triggeringMessages,
+          inputRunIds,
           findTriggeringMessageForRun,
         )
         if (!triggeringMessage)
@@ -326,7 +383,25 @@ export function createConversationTimelineRepository(
         hasMore = true
       }
       return {
-        items: selected.map(toTimelineItem),
+        items: selected.map((row) => {
+          const item = toTimelineItem(row)
+          if (item.kind === 'message' && item.role === 'user') {
+            const inputRunId = inputRunIds.get(item.id)
+            return inputRunId ? { ...item, inputRunId } : item
+          }
+          if (item.kind !== 'message' || item.role !== 'assistant' || !item.runId)
+            return item
+          const source = findMessagePresentation.get(item.id, item.runId) as { phase: unknown, stopReason: unknown, startedAt: unknown } | undefined
+          const phase = source?.phase ?? (source?.stopReason === 'tool_use' ? 'commentary' : null)
+          return {
+            ...item,
+            ...(typeof source?.startedAt === 'string' ? { startedAt: source.startedAt } : {}),
+            ...(item.content && typeof item.content === 'object' && !Array.isArray(item.content)
+              && (phase === 'commentary' || phase === 'final_answer')
+              ? { content: { ...item.content, phase } }
+              : {}),
+          }
+        }),
         nextBefore: hasMore && selected[0]
           ? toTimelineBoundary(selected[0])
           : null,
@@ -355,6 +430,7 @@ function findEarliestMissingTriggeringMessage(
   segments: VisibleConversationBranchSegment[],
   segmentIndexes: Map<string, number>,
   triggeringMessages: Map<string, MessageRow>,
+  inputRunIds: ReadonlyMap<string, string>,
   findTriggeringMessageForRun: ReturnType<DatabaseSync['prepare']>,
 ): MessageRow | null {
   const selectedMessageIds = new Set(rows.flatMap(row => (
@@ -362,14 +438,17 @@ function findEarliestMissingTriggeringMessage(
   )))
   let earliest: MessageRow | null = null
   for (const row of rows) {
-    if (row.kind !== 'message' || !row.run_id)
+    if (row.kind !== 'message')
       continue
-    let triggeringMessage = triggeringMessages.get(row.run_id)
+    const runId = row.run_id ?? inputRunIds.get(row.id)
+    if (!runId)
+      continue
+    let triggeringMessage = triggeringMessages.get(runId)
     if (!triggeringMessage) {
-      triggeringMessage = findTriggeringMessageForRun.get(row.run_id) as MessageRow | undefined
+      triggeringMessage = findTriggeringMessageForRun.get(runId) as MessageRow | undefined
       if (!triggeringMessage)
         throw new ConversationTimelineRepositoryError('run binding is invalid')
-      triggeringMessages.set(row.run_id, triggeringMessage)
+      triggeringMessages.set(runId, triggeringMessage)
     }
     assertVisibleTriggeringMessage(triggeringMessage, conversationId, segments, segmentIndexes)
     if (selectedMessageIds.has(triggeringMessage.id))

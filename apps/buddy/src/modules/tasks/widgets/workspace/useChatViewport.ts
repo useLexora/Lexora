@@ -46,17 +46,22 @@ interface ScrollOperation {
 export function useChatViewport(options: UseChatViewportOptions) {
   const scrollState = shallowRef(createChatScrollState())
   const isPositioning = shallowRef(false)
+  const isRestoringPosition = shallowRef(false)
   const showReturnToLatest = computed(() => scrollState.value.ownership === 'detached')
   const readingPositions = options.readingPositions ?? new Map<string, ChatMessageScrollAnchor | null>()
   const scopeKey = () => `${options.activeConversationId.value}:${options.activeBranchId.value}`
   let positionedScopeKey = scopeKey()
   let readingAnchor: ChatMessageScrollAnchor | null = null
   let pendingPosition: ChatMessageScrollAnchor | null = readingPositions.get(scopeKey()) ?? null
+  if (pendingPosition)
+    scrollState.value = detachChatScroll(scrollState.value)
   let operationGeneration = 0
   let pendingHistory: ScrollOperation | null = null
   let pendingPage: Promise<boolean> | null = null
   let pendingRevealMessageId: string | null = null
   let disposed = false
+  let replacementScopeKey: string | null = null
+  let replacementList: BuddyChatMessageListHandle | null = null
 
   watch(
     [
@@ -66,17 +71,43 @@ export function useChatViewport(options: UseChatViewportOptions) {
     ],
     ([conversationId, branchId], [previousConversationId, previousBranchId, previousList]) => {
       const contextChanged = conversationId !== previousConversationId || branchId !== previousBranchId
-      if (!isPositioning.value && (contextChanged || previousList))
+      if (!isPositioning.value && !isRestoringPosition.value && (contextChanged || previousList)) {
         rememberPosition(previousList)
+        if (!contextChanged)
+          pendingPosition = readingPositions.get(positionedScopeKey) ?? null
+      }
       operationGeneration += 1
+      isRestoringPosition.value = false
       pendingHistory = null
       pendingPage = null
+      if (contextChanged && replacementScopeKey === scopeKey() && replacementList === options.list.value) {
+        replacementScopeKey = null
+        pendingRevealMessageId = null
+        finishPositioning()
+        const operation = { generation: operationGeneration, list: options.list.value }
+        void nextTick(() => {
+          if (!isCurrent(operation))
+            return
+          if (readingAnchor && operation.list?.hasScrollAnchor(readingAnchor)) {
+            restoreReadingPosition()
+          }
+          else {
+            if (readingAnchor)
+              clearTurnReplacement()
+            readingAnchor = null
+            scrollState.value = createChatScrollState()
+            writeTailPosition()
+          }
+        })
+        return
+      }
+      clearTurnReplacement()
       if (contextChanged)
         pendingRevealMessageId = null
       readingAnchor = null
       if (contextChanged)
         pendingPosition = readingPositions.get(scopeKey()) ?? null
-      scrollState.value = !contextChanged && scrollState.value.ownership === 'detached'
+      scrollState.value = pendingPosition || (!contextChanged && scrollState.value.ownership === 'detached')
         ? detachChatScroll(createChatScrollState())
         : createChatScrollState()
       isPositioning.value = Boolean(conversationId && branchId)
@@ -88,35 +119,17 @@ export function useChatViewport(options: UseChatViewportOptions) {
   watch(() => options.revealMessageId.value, (messageId) => {
     operationGeneration += 1
     pendingRevealMessageId = messageId
-    if (!resumePendingReveal() && isPositioning.value)
+    if (!resumePendingReveal() && (isPositioning.value || isRestoringPosition.value))
       void scrollToTailAfterRender()
   }, { flush: 'sync', immediate: true })
   watch(() => options.isLoading.value, () => {
     if (!resumePendingReveal() && (isPositioning.value || scrollState.value.ownership === 'following'))
       void scrollToTailAfterRender()
   })
-  watch(() => options.timelineItems.value, (items, previous) => {
-    if (isPositioning.value || options.isLoading.value || scrollState.value.ownership !== 'detached')
-      return
-    const first = previous[0]
-    if (!first || items[0]?.id === first.id
-      || !items.some(item => item.id === first.id && item.kind === first.kind)) {
-      return
-    }
-    const anchor = options.list.value?.captureScrollAnchor()
-    if (!anchor)
-      return
-    const operation = { generation: operationGeneration, list: options.list.value }
-    void nextTick(() => {
-      if (!isCurrent(operation))
-        return
-      readingAnchor = anchor
-      restoreReadingPosition()
-    })
-  }, { flush: 'pre' })
   onScopeDispose(() => {
-    if (!isPositioning.value)
+    if (!isPositioning.value && !isRestoringPosition.value)
       rememberPosition(options.list.value)
+    clearTurnReplacement()
     disposed = true
     operationGeneration += 1
     pendingHistory = null
@@ -126,14 +139,46 @@ export function useChatViewport(options: UseChatViewportOptions) {
       readingPositions.clear()
   })
 
+  function prepareTurnReplacement(messageId: string, branchId: string) {
+    if (disposed)
+      return
+    finishTurnReplacement()
+    readingAnchor = scrollState.value.ownership === 'detached'
+      ? options.list.value?.captureScrollAnchor() ?? null
+      : null
+    replacementList = options.list.value
+    replacementScopeKey = `${options.activeConversationId.value}:${branchId}`
+    replacementList?.prepareTurnReplacement(messageId, !readingAnchor)
+  }
+
+  function clearTurnReplacement() {
+    replacementScopeKey = null
+    replacementList?.finishTurnReplacement()
+    replacementList = null
+  }
+
+  function finishTurnReplacement() {
+    if (!replacementList)
+      return
+    const anchor = scrollState.value.ownership === 'detached'
+      ? replacementList.captureScrollAnchor()
+      : null
+    clearTurnReplacement()
+    if (anchor) {
+      readingAnchor = anchor
+      restoreReadingPosition()
+    }
+    else {
+      writeTailPosition()
+    }
+  }
+
   function rememberPosition(list: BuddyChatMessageListHandle | null) {
     const anchor = scrollState.value.ownership === 'detached'
       ? list?.captureScrollAnchor() ?? readingAnchor
       : null
     readingPositions.delete(positionedScopeKey)
-    readingPositions.set(positionedScopeKey, anchor
-      ? { ...anchor, firstLoadedItemId: options.timelineItems.value[0]?.id }
-      : null)
+    readingPositions.set(positionedScopeKey, anchor)
     if (readingPositions.size > 20)
       readingPositions.delete(readingPositions.keys().next().value!)
   }
@@ -164,21 +209,35 @@ export function useChatViewport(options: UseChatViewportOptions) {
       && operation.list === options.list.value
   }
 
+  function finishPositioning() {
+    pendingPosition = null
+    positionedScopeKey = scopeKey()
+    isPositioning.value = false
+    isRestoringPosition.value = false
+  }
+
+  function cancelPositioning() {
+    operationGeneration += 1
+    pendingRevealMessageId = null
+    finishPositioning()
+  }
+
   function handleScroll(
     metrics: ChatMessageScrollMetrics,
     scrollOptions?: ObserveChatScrollOptions,
   ) {
-    if (disposed || isPositioning.value)
+    if (disposed || (isPositioning.value && !scrollOptions?.userInitiated))
       return
+    const unchangedProgrammaticScroll = scrollOptions?.userInitiated === false
+      && metrics.scrollTop === scrollState.value.observedTop
     const observation = observeChatScroll(scrollState.value, metrics, scrollOptions)
     scrollState.value = observation.state
-    if (observation.movedByReader) {
-      operationGeneration += 1
-      pendingRevealMessageId = null
-    }
-    readingAnchor = scrollState.value.ownership === 'detached'
-      ? options.list.value?.captureScrollAnchor() ?? null
-      : null
+    if (observation.movedByReader || (isRestoringPosition.value && scrollOptions?.userInitiated))
+      cancelPositioning()
+    if (scrollState.value.ownership !== 'detached')
+      readingAnchor = null
+    else if (!unchangedProgrammaticScroll || !readingAnchor)
+      readingAnchor = options.list.value?.captureScrollAnchor() ?? null
     if (
       metrics.scrollTop <= Math.max(64, metrics.clientHeight)
       && !options.isLoading.value
@@ -194,34 +253,45 @@ export function useChatViewport(options: UseChatViewportOptions) {
   function handleContentResize(metrics: ChatMessageScrollMetrics) {
     if (disposed || options.isLoading.value || isPositioning.value)
       return
-    scrollState.value = reconcileChatScrollOwnership(scrollState.value, metrics)
-    if (scrollState.value.ownership === 'detached')
-      restoreReadingPosition()
-    else writeTailPosition()
+    if (!replacementList)
+      scrollState.value = reconcileChatScrollOwnership(scrollState.value, metrics)
   }
 
   function restoreReadingPosition() {
     const metrics = readingAnchor && options.list.value?.restoreScrollAnchor(readingAnchor)
     if (metrics)
-      scrollState.value = recordProgrammaticChatScroll(scrollState.value, metrics)
+      scrollState.value = { observedTop: metrics.scrollTop, ownership: 'detached' }
+  }
+
+  function handleReaderScrollIntent() {
+    const replacing = replacementList !== null
+    if (disposed || (!replacing && !isPositioning.value && !isRestoringPosition.value && !pendingRevealMessageId))
+      return
+    cancelPositioning()
+    const metrics = options.list.value?.readScrollMetrics()
+    const detached = detachChatScroll(scrollState.value)
+    scrollState.value = metrics ? reconcileChatScrollOwnership(detached, metrics) : detached
+    readingAnchor = scrollState.value.ownership === 'detached'
+      ? options.list.value?.captureScrollAnchor() ?? null
+      : null
   }
 
   function handleReaderLayoutIntent() {
     if (disposed)
       return
+    finishTurnReplacement()
     const metrics = options.list.value?.readScrollMetrics()
-    if (metrics && metrics.scrollHeight <= metrics.clientHeight)
+    if (!isRestoringPosition.value && metrics && metrics.scrollHeight <= metrics.clientHeight)
       return
-    operationGeneration += 1
-    pendingRevealMessageId = null
+    cancelPositioning()
     readingAnchor = null
-    pendingPosition = null
     scrollState.value = detachChatScroll(scrollState.value)
   }
 
   function resetToTail() {
     if (disposed)
       return
+    clearTurnReplacement()
     operationGeneration += 1
     pendingRevealMessageId = null
     readingAnchor = null
@@ -232,10 +302,10 @@ export function useChatViewport(options: UseChatViewportOptions) {
     readingPositions.set(currentScope, null)
     readingPositions.set(positionedScopeKey, null)
     scrollState.value = createChatScrollState()
-    isPositioning.value = false
-    writeTailPosition()
+    finishPositioning()
+    const operation = { generation: operationGeneration, list: options.list.value }
     void nextTick(() => {
-      if (!disposed && scrollState.value.ownership === 'following')
+      if (isCurrent(operation) && scrollState.value.ownership === 'following')
         writeTailPosition()
     })
   }
@@ -243,9 +313,9 @@ export function useChatViewport(options: UseChatViewportOptions) {
   async function returnToLatest() {
     if (disposed)
       return
-    pendingRevealMessageId = null
+    cancelPositioning()
     readingAnchor = null
-    pendingPosition = null
+    readingPositions.set(scopeKey(), null)
     const operation = beginOperation()
     scrollState.value = beginReturningToChatTail(scrollState.value)
     await nextTick()
@@ -260,10 +330,15 @@ export function useChatViewport(options: UseChatViewportOptions) {
     await nextTick()
     while (isCurrent(operation) && !options.isLoading.value && options.hasOlderMessages.value) {
       const metrics = operation.list?.readScrollMetrics()
-      const historyStart = pendingPosition?.firstLoadedItemId
-      const needsHistory = historyStart && !options.timelineItems.value.some(item => item.id === historyStart)
-      if (!needsHistory && (!metrics || metrics.scrollHeight > metrics.clientHeight))
+      if (pendingPosition
+        ? operation.list?.hasScrollAnchor(pendingPosition)
+        : !metrics || metrics.scrollHeight > metrics.clientHeight) {
         break
+      }
+      isPositioning.value = false
+      isRestoringPosition.value = true
+      if (pendingPosition || scrollState.value.ownership !== 'detached')
+        writeTailPosition()
       try {
         if (!await loadOlderPage())
           break
@@ -275,17 +350,15 @@ export function useChatViewport(options: UseChatViewportOptions) {
     }
     if (!isCurrent(operation) || options.isLoading.value)
       return
-    if (pendingPosition) {
+    if (pendingPosition && operation.list?.hasScrollAnchor(pendingPosition)) {
       scrollState.value = detachChatScroll(scrollState.value)
       readingAnchor = pendingPosition
-      pendingPosition = null
       restoreReadingPosition()
     }
-    else if (scrollState.value.ownership !== 'detached') {
+    else if (pendingPosition || scrollState.value.ownership !== 'detached') {
       writeTailPosition()
     }
-    positionedScopeKey = scopeKey()
-    isPositioning.value = false
+    finishPositioning()
   }
 
   function writeTailPosition() {
@@ -338,6 +411,10 @@ export function useChatViewport(options: UseChatViewportOptions) {
     let loadedHistory = false
     try {
       while (isActive() && shouldLoadOlderMessage(messageId)) {
+        if (isPositioning.value)
+          writeTailPosition()
+        isPositioning.value = false
+        isRestoringPosition.value = true
         const loaded = await loadOlderPage()
         if (!loaded)
           break
@@ -357,9 +434,7 @@ export function useChatViewport(options: UseChatViewportOptions) {
       scrollState.value = recordProgrammaticChatScroll(scrollState.value, metrics)
       readingAnchor = operation.list?.captureScrollAnchor() ?? null
     }
-    pendingPosition = null
-    positionedScopeKey = scopeKey()
-    isPositioning.value = false
+    finishPositioning()
   }
 
   function revealOutlineMessage(messageId: string) {
@@ -378,10 +453,14 @@ export function useChatViewport(options: UseChatViewportOptions) {
   }
 
   return {
+    prepareTurnReplacement,
+    finishTurnReplacement,
     handleContentResize,
     handleReaderLayoutIntent,
+    handleReaderScrollIntent,
     handleScroll,
     isPositioning,
+    isRestoringPosition,
     resetToTail,
     revealOutlineMessage,
     revealMessage,

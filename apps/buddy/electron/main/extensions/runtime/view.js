@@ -1,9 +1,19 @@
-import { createExtensionNetworkClient, createExtensionResourceClient } from '../../../../shared/extensions/extensionResourceClient'
+import { createExtensionDataViewClient } from '../../../../shared/extensions/extensionDataViewClient'
+import { createExtensionDocumentClient } from '../../../../shared/extensions/extensionDocumentClient'
+import { waitsForExtensionIo } from '../../../../shared/extensions/extensionRequestLifecycle'
+import { createExtensionNetworkClient, createExtensionResourceClient, writeExtensionResource } from '../../../../shared/extensions/extensionResourceClient'
+import { createExtensionWorkers } from '../../../../shared/extensions/extensionWorkers'
 import { createThemeClient } from '../../../../shared/theme/themeClient'
+import { ExtensionCloseGuard } from './ExtensionCloseGuard'
+import { ExtensionReferenceReveal } from './ExtensionReferenceReveal'
 import { ExtensionViewState } from './ExtensionViewState'
 
 const token = location.hostname
+const controller = new AbortController()
+const workers = createExtensionWorkers(new URL('/__package/', location.href), controller.signal, Worker)
 const pending = new Map()
+const closeGuard = new ExtensionCloseGuard((id, allowed) => parent.postMessage({ channel: 'lexora-extension', token, closeResult: { id, allowed } }, '*'))
+const references = new ExtensionReferenceReveal((id, located) => parent.postMessage({ channel: 'lexora-extension', token, referenceResult: { id, located } }, '*'))
 const state = new ExtensionViewState(() => request('events.snapshot'))
 const events = state.events
 let overlay = false
@@ -20,7 +30,7 @@ function request(method, params = null) {
     if (pending.size >= 64)
       return reject(new Error('EXTENSION_REQUEST_LIMIT'))
     const id = crypto.randomUUID()
-    const longRunning = ['network.get', 'network.download', 'resources.importFile', 'themes.request', 'commands.execute'].includes(method)
+    const longRunning = waitsForExtensionIo(method) || ['commands.execute', 'references.add', 'references.commit'].includes(method)
     const timer = longRunning
       ? undefined
       : setTimeout(() => {
@@ -37,6 +47,22 @@ addEventListener('message', (event) => {
   const data = event.data
   if (typeof data.ping === 'string') {
     parent.postMessage({ channel: 'lexora-extension', token, pong: data.ping }, '*')
+    return
+  }
+  if (data.closeRequest && typeof data.closeRequest.id === 'string') {
+    void closeGuard.request(data.closeRequest.id)
+    return
+  }
+  if (typeof data.closeCancel === 'string') {
+    closeGuard.cancel(data.closeCancel)
+    return
+  }
+  if (data.referenceRequest) {
+    void references.reveal(data.referenceRequest.id, data.referenceRequest.input)
+    return
+  }
+  if (typeof data.referenceCancel === 'string') {
+    references.cancel(data.referenceCancel)
     return
   }
   if (data.event) {
@@ -61,19 +87,22 @@ addEventListener('keydown', (event) => {
     parent.postMessage({ channel: 'lexora-extension', token, dismiss: true }, '*')
 })
 addEventListener('pagehide', () => {
+  controller.abort()
   for (const item of pending.values()) {
     clearTimeout(item.timer)
     item.reject(new Error('EXTENSION_VIEW_CLOSED'))
   }
   pending.clear()
   state.dispose()
+  references.dispose()
+  closeGuard.dispose()
 })
 async function initialize() {
   try {
     const initial = await request('bootstrap')
     interactionId = initial.interactionId
     overlay = initial.presentation === 'decoration'
-    state.initialize({ workbench: initial.workbench, visible: initial.visible, environment: initial.environment, anchor: initial.anchor ?? null, mount: initial.mount ?? null, control: initial.control }, overlay, initial.eventCursor, !!interactionId)
+    state.initialize({ workbench: initial.workbench, visible: initial.visible, environment: initial.environment, anchor: initial.anchor ?? null, mount: initial.mount ?? null, control: initial.control, data: initial.data ?? {} }, overlay, initial.eventCursor, !!interactionId, initial.dataSources ?? [])
     if (overlay) {
       document.documentElement.style.overflow = 'hidden'
       document.body.style.overflow = 'hidden'
@@ -88,15 +117,20 @@ async function initialize() {
       document.head.append(link)
     })))
     const entry = await import(`/__package/${initial.entry}`)
-    const controller = new AbortController()
-    addEventListener('pagehide', () => controller.abort(), { once: true })
     const api = Object.freeze({
+      workers,
+      clipboard: Object.freeze({ read: () => request('clipboard.read'), write: data => request('clipboard.write', data) }),
+      setDocumentInfo: info => request('view.setDocumentInfo', info),
+      setSettingsHeaderActions: actions => request('view.setSettingsHeaderActions', actions),
+      onSettingsHeaderAction: listener => events.on('view:settings-header-action:activated', event => listener(event.data.id)),
       apiVersion: initial.apiVersion,
+      onBeforeClose: handler => closeGuard.register(handler),
       events,
       themes: createThemeClient(input => request('themes.request', input), listener => events.on('view:environment:changed', listener)),
       instanceId: initial.instanceId,
       interaction: interactionId ? Object.freeze({ id: interactionId, setRegions: regions => request('interaction.setRegions', regions), onActivate: listener => events.on('interaction:activated', ({ data }) => listener({ id: data.regionId, x: data.x, y: data.y })) }) : null,
       onMessage: listener => events.on('view:message:received', event => listener(event.data.message)),
+      data: createExtensionDataViewClient(request, events, controller.signal, initial.dataSources ?? []),
       get workbench() { return state.snapshot.workbench },
       onWorkbenchChange: listener => events.on('workbench:context:changed', event => listener(event.data.context)),
       get visible() { return state.snapshot.visible },
@@ -131,6 +165,14 @@ async function initialize() {
       setState: state => request('view.setState', state),
       setActive: active => request('view.setActive', { active }),
       setPresentation: presentation => request('view.setPresentation', presentation),
+      references: Object.freeze({
+        add: input => request('references.add', input.kind === 'resource' ? { ...input, resource: { id: input.resource.id } } : input),
+        capture: input => request('references.capture', input.kind === 'resource' ? { ...input, resource: { id: input.resource.id } } : input),
+        commit: (id, choice) => request('references.commit', { id, choice }),
+        release: id => request('references.release', { id }),
+        onReveal: handler => references.onReveal(handler),
+      }),
+      documents: createExtensionDocumentClient(request),
       resources: {
         ...createExtensionResourceClient(request),
         pickFiles: (options = {}) => request('resources.pickFiles', options),
@@ -139,25 +181,7 @@ async function initialize() {
         listDirectories: () => request('resources.listDirectories'),
         scanDirectory: (directory, options = {}) => request('resources.scanDirectory', { id: directory.id, ...options }),
         revokeDirectory: directory => request('resources.revokeDirectory', { id: directory.id }),
-        saveFile: async ({ name, data }) => {
-          const blob = data instanceof Blob ? data : new Blob([data])
-          const id = await request('resources.beginSave', { name, size: blob.size })
-          if (!id)
-            return false
-          try {
-            for (let offset = 0; offset < blob.size; offset += 96 * 1024) {
-              const bytes = new Uint8Array(await blob.slice(offset, offset + 96 * 1024).arrayBuffer())
-              const base64 = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
-              await request('resources.writeChunk', { id, offset, base64 })
-            }
-            await request('resources.commitSave', { id })
-            return true
-          }
-          catch (error) {
-            await request('resources.cancelSave', { id }).catch(() => {})
-            throw error
-          }
-        },
+        saveFile: options => writeExtensionResource(request, 'resources.beginSave', options),
       },
       openExternal: url => request('links.openExternal', { url }),
       network: createExtensionNetworkClient(request),
@@ -169,6 +193,7 @@ async function initialize() {
     await request('view.ready')
   }
   catch (error) {
+    controller.abort()
     document.querySelector('main').textContent = overlay ? '' : 'This plugin view could not be loaded.'
     void request('view.failed', { code: /^EXTENSION_[A-Z_]+$/.test(error?.message) ? error.message : 'EXTENSION_VIEW_FAILED' }).catch(() => {})
   }

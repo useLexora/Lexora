@@ -6,44 +6,56 @@ import type { BuddySessionExtensionServices } from './agent/extensions/createBud
 import type { ReusableBuddySession } from './agent/sessions/ReusableBuddySession'
 import type { AutomationClock } from './automations/AutomationScheduleEvaluator'
 import type { BuddyRuntime } from './BuddyRuntime'
+import type { TrustedCommandPrincipal } from './commands/CommandAdmissionService'
 import type { RunEventLogPort } from './events/RunEventPorts'
-import type { BuddyServiceRpcServer } from './rpc/BuddyServiceRpcServer'
-import type { BuddyServiceErrorCode } from './rpc/runtimeRequest'
+import type { RuntimePlatform } from './platform/RuntimePlatform'
+import type { ProductActorCommands as BuddyServiceCommands } from './productProtocol/ProductActorCommandScope'
+import type { ProductConnectionOptions } from './productProtocol/ProductConnection'
+import type { BuddyServiceErrorCode, RuntimeRequestRegistrar } from './rpc/runtimeRequest'
+import type { ServiceClientPeer, ServiceClientRole } from './rpc/ServiceClientConnections'
+import type { ConversationRecord } from './storage/conversationRecord'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import process from 'node:process'
 import { currentPlatform } from '../../platform/currentPlatform'
-import { resolveWindowsPowerShell } from '../../platform/windows/powerShell'
-
 import { artifactsChanged } from '../../shared/artifacts/artifactApi'
 import { automationNotifications } from '../../shared/automation/automationApi'
 import { buddiesChanged } from '../../shared/buddies/buddyApi'
 import { changesChanged } from '../../shared/changes/changeApi'
 import { connectorNotifications } from '../../shared/connectors/connectorApi'
-import { contextPanelRpc, contextPanelStateSchema } from '../../shared/context-panel/contextPanel'
 import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../shared/conversation/buddyUserContent'
+
 import { composerResourcesChanged } from '../../shared/conversation/composerApi'
 import { CONVERSATION_CHANGED, conversationTimelineChanged } from '../../shared/conversation/conversationApi'
+import { Emitter } from '../../shared/events/Emitter'
+
 import { executionsChanged } from '../../shared/executions/executionPresentationApi'
 import { extensionActionRpc } from '../../shared/extensions/extensionActionApi'
-import { extensionAgentRpc } from '../../shared/extensions/extensionAgent'
+import { imageRpc } from '../../shared/images/imagePreferences'
 import { ServiceHost } from '../../shared/lifecycle/ServiceHost'
 import { ServiceLifecycleSource } from '../../shared/lifecycle/ServiceLifecycleSource'
 import { webSettingsChanged } from '../../shared/network/webApi'
 import { notificationsChanged } from '../../shared/notifications/notificationApi'
 import { ApplicationEvents as EventPublisher } from '../../shared/observability/ApplicationEvents'
 import { observeLifecycleDiagnostics } from '../../shared/observability/lifecycleDiagnostics'
+import { resourcePrepareSchema } from '../../shared/privateNetwork/resources'
+import { ProductProtocolError } from '../../shared/productProtocol/errors'
+import { PRODUCT_LIMITS } from '../../shared/productProtocol/limits'
+import { PRODUCT_METHODS } from '../../shared/productProtocol/methods'
+import { desktopProductContentProject } from '../../shared/productProtocol/transport'
 import { promptsRpc } from '../../shared/prompts/promptApi'
-import { openExternalResultSchema } from '../../shared/runtime/credentialProtocol'
-import { runtimePreferencesRpc, runtimePreferencesSchema } from '../../shared/runtime/runtimePreferences'
-import { skillReviewRequested } from '../../shared/skills/skillApi'
+import { userQuestionsChanged } from '../../shared/questions/userQuestionApi'
+import { toPublicRunEvent } from '../../shared/runs/publicRunEvent'
+import { runNotifications } from '../../shared/runs/runApi'
+import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
 import { spaceChanged } from '../../shared/spaces/spaceApi'
 import { spaceFilesChanged } from '../../shared/spaces/spaceFileApi'
 import { PiEventBridge } from './agent/events/PiEventBridge'
 import { BuddyAgentRunner } from './agent/execution/BuddyAgentRunner'
 import { BuddyRunExecutionPlanner } from './agent/execution/BuddyRunExecutionPlanner'
 import { BuddyTurnLauncher } from './agent/execution/BuddyTurnLauncher'
+import { CodemodeWorkerPool } from './agent/execution/CodemodeWorkerPool'
 import { ExecutionComposerInputService } from './agent/execution/ExecutionComposerInputService'
 import { ExecutionCoordinator } from './agent/execution/ExecutionCoordinator'
 import { ExecutionDelegationService } from './agent/execution/ExecutionDelegationService'
@@ -51,6 +63,7 @@ import { ExecutionPresentationService } from './agent/execution/ExecutionPresent
 import { PiTurnExecutor } from './agent/execution/PiTurnExecutor'
 import { readExecutionResult } from './agent/execution/readExecutionResult'
 import { registerExecutionRpc } from './agent/execution/registerExecutionRpc'
+import { RuntimeExecutionLifecycle } from './agent/execution/RuntimeExecutionLifecycle'
 import { observeSessionResourceDiagnostics } from './agent/resources/observeSessionResourceDiagnostics'
 import { SessionResourceReconciler } from './agent/resources/SessionResourceReconciler'
 import { bindRuntimePreferences } from './agent/sessions/bindRuntimePreferences'
@@ -67,7 +80,6 @@ import { reconcileLegacyArtifactOutputs } from './artifacts/LegacyArtifactRecove
 import { registerArtifactRpc } from './artifacts/registerArtifactRpc'
 import { AttachmentService } from './attachments/AttachmentService'
 import { ComposerResourceService } from './attachments/ComposerResourceService'
-import { registerAttachmentRpc } from './attachments/registerAttachmentRpc'
 import { registerComposerResourceRpc } from './attachments/registerComposerResourceRpc'
 import { AgentTaskAutomationAction } from './automations/AgentTaskAutomationAction'
 import { AutomationChangeCoordinator } from './automations/AutomationChangeCoordinator'
@@ -79,7 +91,6 @@ import { AutomationService } from './automations/AutomationService'
 import { AutomationTurnService } from './automations/AutomationTurnService'
 import { registerAutomationRpc } from './automations/registerAutomationRpc'
 import { resolveAutomationModelSelection } from './automations/resolveAutomationModelSelection'
-import { BrowserHostClient } from './browser/BrowserHostClient'
 import { BuddiesService } from './buddies/BuddiesService'
 import { BuddyDefinitionResolver } from './buddies/BuddyDefinitionResolver'
 import { readBuddyToolOptions } from './buddies/readBuddyToolOptions'
@@ -101,8 +112,8 @@ import { QueueContinuation } from './chat/QueueContinuation'
 import { registerChatRpc } from './chat/registerChatRpc'
 import { registerComposerDraftRpc } from './chat/registerComposerDraftRpc'
 import { TurnRequestService } from './chat/TurnRequestService'
+import { createLocalCommandPrincipal } from './commands/CommandAdmissionService'
 import {
-  HostConnectorSecretStore,
   McpConnectorService,
 } from './connectors/mcp/McpConnectorService'
 import { McpSessionResourceConsumer } from './connectors/mcp/McpSessionResourceConsumer'
@@ -111,10 +122,17 @@ import { registerMcpConnectorRpc } from './connectors/mcp/registerMcpConnectorRp
 import { registerContextPanelRpc } from './context-panel/registerContextPanelRpc'
 import { ContextUsageSnapshotService } from './context/ContextUsageSnapshotService'
 import { registerContextRpc } from './context/registerContextRpc'
+import { ConversationArchiveService } from './conversations/ConversationArchiveService'
+import { ConversationCleanupService } from './conversations/ConversationCleanupService'
 import { ConversationLifecycleService } from './conversations/ConversationLifecycleService'
 import { ConversationMetadataService } from './conversations/ConversationMetadataService'
+import { ConversationMutationGuard } from './conversations/ConversationMutationGuard'
+import { ConversationPurgeService } from './conversations/ConversationPurgeService'
+import { createExtensionReferenceCapabilities } from './conversations/extensionReferenceCapabilities'
 import { createExtensionTaskCapabilities } from './conversations/extensionTaskCapabilities'
 import { ExtensionTaskContext } from './conversations/ExtensionTaskContext'
+import { registerConversationArchiveRpc } from './conversations/registerConversationArchiveRpc'
+import { registerConversationCleanupRpc } from './conversations/registerConversationCleanupRpc'
 import { registerConversationRpc } from './conversations/registerConversationRpc'
 import { registerConversationTreeRpc } from './conversations/registerConversationTreeRpc'
 import { registerTaskMarkRpc } from './conversations/registerTaskMarkRpc'
@@ -124,44 +142,70 @@ import { createBuddyCapabilityFactory } from './createBuddyCapabilityFactory'
 import { DirectoryGrantService } from './directories/DirectoryGrantService'
 import { observeRunDiagnostics } from './events/observeRunDiagnostics'
 import { RunEventCorruptionError } from './events/RunEventFailure'
+import { RunEventLog } from './events/RunEventLog'
+import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { FileResourceCoordinator } from './files/FileResourceCoordinator'
+import { LocalDocumentFileService, registerLocalDocumentRpc } from './files/LocalDocumentFileService'
 import { NativeFileEngine } from './files/NativeFileEngine'
+import { registerTaskFileRpc } from './files/registerTaskFileRpc'
+import { TaskFileAccess } from './files/TaskFileAccess'
+import { TaskFileService } from './files/TaskFileService'
 import { observeImageDiagnostics } from './images/ImageOperationLifecycle'
+import { ImageRequestStore } from './images/ImageRequestStore'
 import { ImageTransformService } from './images/ImageTransformService'
 import { OpenAiImageGenerationService } from './images/OpenAiImageGenerationService'
+import { RoutedImageGateway } from './images/RoutedImageGateway'
 import { AttentionNotificationService } from './notifications/AttentionNotificationService'
 import { NotificationProjection } from './notifications/NotificationProjection'
 import { registerNotificationRpc } from './notifications/registerNotificationRpc'
-import { NetworkPermissionsClient } from './permissions/NetworkPermissionsClient'
 import { observePetActionDiagnostics } from './pet/observePetActionDiagnostics'
 import { PetActionService } from './pet/PetActionService'
+import { RuntimePlatformLifecycle } from './platform/RuntimePlatformLifecycle'
 import { bindExtensionActions } from './plugins/bindExtensionActions'
 import { ExtensionActionService } from './plugins/ExtensionActionService'
 import { ExtensionAgentRuntime } from './plugins/ExtensionAgentRuntime'
+import { ExtensionCapabilitySync } from './plugins/ExtensionCapabilitySync'
 import { observeExtensionAgentDiagnostics } from './plugins/observeExtensionAgentDiagnostics'
 import { PluginAuthoringService } from './plugins/PluginAuthoringService'
-import { registerExtensionConditionRpc } from './plugins/registerExtensionConditionRpc'
+import { PrivateNetworkController } from './privateNetwork/PrivateNetworkController'
+import { RemoteAvatarService } from './privateNetwork/RemoteAvatarService'
+import { RemoteResourceService } from './privateNetwork/RemoteResourceService'
+import { RemoteUploadService } from './privateNetwork/RemoteUploadService'
+import { createProductCommandHandlers } from './productProtocol/createProductCommandHandlers'
+import { createProductModelQueries } from './productProtocol/createProductModelQueries'
+import { createProductSynchronization } from './productProtocol/createProductSynchronization'
+import { ProductActorCommandScope } from './productProtocol/ProductActorCommandScope'
+import { ProductConnection } from './productProtocol/ProductConnection'
+import { ProductContentReferences } from './productProtocol/ProductContentReferences'
+import { ProductQueries } from './productProtocol/ProductQueries'
+import { readProductInputDelivery } from './productProtocol/readProductInputDelivery'
+import { registerLocalProductConnection } from './productProtocol/registerLocalProductConnection'
 import { getBuiltinPromptCatalog } from './prompts/builtinPromptCatalog'
 import { createProviderService } from './providers/createProviderService'
 import { createExtensionModelCapabilities } from './providers/extensionModelCapabilities'
 import { ProviderDependents } from './providers/ProviderDependents'
-import { registerProviderRpc } from './providers/registerProviderRpc'
+import { registerProviderCatalogRpc, registerProviderRpc } from './providers/registerProviderRpc'
 import { resolveInteractiveModelSelection } from './providers/resolveInteractiveModelSelection'
+import { registerUserQuestionRpc } from './questions/registerUserQuestionRpc'
+import { UserQuestionDelivery } from './questions/UserQuestionDelivery'
+import { UserQuestionService } from './questions/UserQuestionService'
+import { candidateLegacyRegistrar, ProductCommandRequiredError } from './rpc/candidateLegacyRegistrar'
 import { BuddyServiceError, registerRuntimeRequest } from './rpc/runtimeRequest'
-
+import { ServiceClientConnections } from './rpc/ServiceClientConnections'
+import { ConversationStatusService } from './runs/ConversationStatusService'
 import { registerRunRpc } from './runs/registerRunRpc'
 import { RunContinuityService } from './runs/RunContinuityService'
 import { RunLifecycleService } from './runs/RunLifecycleService'
 import { RunRecoveryService } from './runs/RunRecoveryService'
 import { observeSandboxClient } from './sandbox/observeSandboxClient'
-import { ShellSandboxClient } from './sandbox/ShellSandboxClient'
 import { observeSkillDiagnostics, observeSkillNotifications } from './skills/observeSkillEvents'
 import {
+  registerSkillCatalogRpc,
   registerSkillServiceRpc,
   SkillService,
 } from './skills/SkillService'
 import { registerSpaceFileRpc } from './spaces/registerSpaceFileRpc'
-import { registerSpaceRpc } from './spaces/registerSpaceRpc'
+import { registerSpaceQueries, registerSpaceRpc } from './spaces/registerSpaceRpc'
 import { SpaceDependents } from './spaces/SpaceDependents'
 import { matchesSpaceExecutionContext } from './spaces/spaceExecutionContext'
 import { SpaceFileService } from './spaces/SpaceFileService'
@@ -173,21 +217,26 @@ import { createAutomationRepositories } from './storage/automationRepository'
 import { createAutomationTurnRepository } from './storage/automationTurnRepository'
 import { BuddyDataPaths } from './storage/BuddyDataPaths'
 import { createBuddyRepository } from './storage/buddyRepository'
+import { ChatControlCommandRepository } from './storage/ChatControlCommandRepository'
 import { createChatQueueRepository } from './storage/chatQueueRepository'
 import { createCommandRequestRepository } from './storage/commandRequestRepository'
-import { createComposerDraftRepository } from './storage/composerDraftRepository'
+import { createComposerDraftRepository, findPersonalComposerDraft } from './storage/composerDraftRepository'
 import { createComposerResourceRepository } from './storage/composerResourceRepository'
 import { createConnectorRepository } from './storage/connectorRepository'
+import { createConversationArchiveRepository } from './storage/conversationArchiveRepository'
 import { createConversationDeletionRepository } from './storage/conversationDeletionRepository'
 import { createConversationDirectoryGrantRepository } from './storage/conversationDirectoryGrantRepository'
 import { createConversationHistoryStore } from './storage/conversationHistoryRepository'
 import { createConversationMemberRepository } from './storage/conversationMemberRepository'
 import { createConversationRepository } from './storage/conversationRepository'
+import { createConversationStatisticsRepository } from './storage/conversationStatisticsRepository'
 import { createConversationTreeRepository } from './storage/conversationTreeRepository'
 import { createExecutionRepository } from './storage/executionRepository'
 import { createExtensionInvocationRepository } from './storage/extensionInvocationRepository'
+import { createExtensionReferenceRepository } from './storage/extensionReferenceRepository'
 import { createExtensionTaskContextRepository } from './storage/extensionTaskContextRepository'
 import { createMailboxRepository } from './storage/mailboxRepository'
+import { createManagedCapabilityRepository } from './storage/managedCapabilityRepository'
 import { createNotificationAttentionRepository } from './storage/notificationAttentionRepository'
 import { createProviderRepository } from './storage/providerRepository'
 import { createRunInputRepository } from './storage/runInputRepository'
@@ -195,9 +244,11 @@ import { createRunRepository } from './storage/runRepository'
 import { createSessionReferenceRepository } from './storage/sessionReferenceRepository'
 import { createSkillRepository } from './storage/skillRepository'
 import { createSpaceRepository } from './storage/spaceRepository'
+import { requireSqliteAuthority } from './storage/sqliteAuthority'
+import { guardStorageDatabase } from './storage/StorageIsolation'
 import { createTaskMarkRepository } from './storage/taskMarkRepository'
 import { createThreadBindingRepository } from './storage/threadBindingRepository'
-import { createTurnRequestRepository } from './storage/turnRequestRepository'
+import { afterTransactionCommit, withTransaction } from './storage/transaction'
 import { createUsageAnalyticsRepository } from './storage/usageAnalyticsRepository'
 import { createUsageRepository } from './storage/usageRepository'
 import { createWorkspaceRepository } from './storage/workspaceRepository'
@@ -205,13 +256,14 @@ import { registerUsageRpc } from './usage/registerUsageRpc'
 import { UsageService } from './usage/UsageService'
 import { observeWebDiagnostics, observeWebHostDiagnostics } from './web/observeWebDiagnostics'
 import { WebCapabilityService } from './web/WebCapabilityService'
-import { WebHostClient } from './web/WebHostClient'
 import { registerWebSettingsRpc, WebSettingsService } from './web/WebSettingsService'
 import { normalizeComposerWorkspace } from './workspace/normalizeComposerWorkspace'
 import { registerWorkspaceStateRpc } from './workspace/registerWorkspaceStateRpc'
 import { WorkspaceStateService } from './workspace/WorkspaceStateService'
 
 export interface StartBuddyServiceOptions {
+  serviceInstanceId?: string
+  productIdentity?: { serviceId: string, profileId: string }
   record?: ApplicationDiagnosticReporter
   events?: ApplicationEvents
   lifecycle?: ServiceLifecycleSource
@@ -219,30 +271,77 @@ export interface StartBuddyServiceOptions {
   buddyHome: string
   builtinSkillsDirectories?: readonly string[]
   database: DatabaseSync
-  rpc: BuddyServiceRpcServer
+  platform: RuntimePlatform
   eventLog: RunEventLogPort
 }
 
+export type { ProductActorCommands as BuddyServiceCommands } from './productProtocol/ProductActorCommandScope'
+
 export interface BuddyServiceHandle {
+  suspendPlatform: (reason?: string) => Promise<void>
+  resumePlatform: () => Promise<void>
+  assertPlatformAvailable: () => void
+
+  createLocalProductConnection: (options: Pick<ProductConnectionOptions, 'assertCurrent' | 'send' | 'close'> & { connectionId: string }) => ProductConnection
+  createProductConnection: (options: Pick<ProductConnectionOptions, 'context' | 'assertCurrent' | 'send' | 'close'> & { allowLocalEffects?: boolean, trustedPrincipal?: TrustedCommandPrincipal }) => ProductConnection
+  commands: BuddyServiceCommands | null
+  connectClient: (role: ServiceClientRole, peer: ServiceClientPeer) => () => void
+  startMaintenance: () => void
   dispose: () => Promise<void>
+  prepareIdleShutdown: () => boolean
   runtime: BuddyRuntime
 }
 
 export async function startBuddyService(
   options: StartBuddyServiceOptions,
 ): Promise<BuddyServiceHandle> {
+  if (options.database.prepare('SELECT 1 FROM sqlite_schema WHERE type = \'table\' AND name = \'storage_profile\'').get()) {
+    requireSqliteAuthority(options.database)
+    if (!options.productIdentity)
+      throw new ProductProtocolError('SERVICE_NOT_READY')
+    if (!(options.eventLog instanceof SqliteRunEventLog))
+      throw new Error('SQLite authority requires its event owner')
+  }
   const events = options.events ?? new EventPublisher()
   if (options.record)
     events.subscribe(options.record)
   const record = events.publish
   const host = new ServiceHost(options.lifecycle ?? new ServiceLifecycleSource(() => record({ event: 'observer.failed', component: 'runtime.lifecycle', level: 'warn' })))
   const stopLifecycleDiagnostics = options.lifecycle ? () => {} : observeLifecycleDiagnostics(host.lifecycle, events)
+  const storage = guardStorageDatabase(options.database)
+  const runs = createRunRepository(options.database)
+  const clients = new ServiceClientConnections(storage.assertAvailable)
+  let stopExecution: () => Promise<void> = async () => {}
+  const notify = (method: string, params: unknown) => clients.notify('product', method, params)
   try {
+    await host.start('runtime.clients', ({ defer }) => {
+      const isolation = storage.onDidIsolate(() => {
+        clients.stopAccepting()
+        void stopExecution().catch(() => record({ event: 'execution.cleanup_failed', level: 'error' }))
+      })
+      const sourceId = randomUUID()
+      let revision = 0
+      const delivery = options.eventLog.onDidCommit((event) => {
+        const value = toPublicRunEvent(event)
+        if (Buffer.byteLength(JSON.stringify(value)) <= PRODUCT_LIMITS.pageBytes) {
+          notify(runNotifications.event.method, value)
+          return
+        }
+        const run = runs.findById(event.runId)
+        if (run)
+          notify(conversationTimelineChanged.method, { sourceId, revision: ++revision, conversationId: run.conversationId, branchId: run.branchId })
+      })
+      defer(() => {
+        isolation.dispose()
+        delivery.dispose()
+        clients.dispose()
+      })
+    })
+    const platformLifecycle = new RuntimePlatformLifecycle(record)
+    const assertPlatformAvailable = () => platformLifecycle.assertAvailable()
     const paths = new BuddyDataPaths(options.buddyHome)
     const agentDirectory = join(options.buddyHome, 'agent')
     await host.step('runtime.filesystem', async () => {
-      if (currentPlatform.shell === 'powershell')
-        process.env.PI_POWERSHELL_PATH ??= await resolveWindowsPowerShell()
       await Promise.all([
         mkdir(agentDirectory, { mode: 0o700, recursive: true }),
         mkdir(paths.conversationsDirectory, { mode: 0o700, recursive: true }),
@@ -250,10 +349,44 @@ export async function startBuddyService(
       ])
     })
 
+    const actorCommandScopes = new Map<string, ProductActorCommandScope>()
+    const commandContext = options.eventLog instanceof SqliteRunEventLog
+      ? await host.start('runtime.command_admission', ({ defer }) => {
+          const sourceInstanceId = options.serviceInstanceId ?? randomUUID()
+          const principal = createLocalCommandPrincipal(options.database)
+          const identity = { ...requireSqliteAuthority(options.database), serviceInstanceId: sourceInstanceId }
+          const scope = new ProductActorCommandScope(options.database, principal, identity)
+          actorCommandScopes.set(principal.actorId, scope)
+          const repository = new ChatControlCommandRepository(options.database, sourceInstanceId)
+          defer(() => scope.dispose())
+          return { admission: scope.admission, repository, principal, writer: (options.eventLog as SqliteRunEventLog).transactionWriter, identity }
+        })
+      : null
     const spacesRepository = createSpaceRepository(options.database)
     const conversations = createConversationRepository(options.database)
     const conversationHistory = createConversationHistoryStore(options.database)
-    const runs = createRunRepository(options.database)
+    const conversationMutations = new ConversationMutationGuard()
+    const conversationAvailability = {
+      assertConversationWritable: (id: string) => {
+        commandContext?.repository.assertAccepting()
+        conversationMutations.assertWritable(id)
+        const conversation = conversations.findById(id)
+        if (conversation?.archivedAt || conversation?.deletedAt)
+          throw new BuddyServiceError('CONVERSATION_BUSY')
+        options.eventLog.assertConversationWritable(id)
+      },
+      assertRunExecutable: (id: string) => {
+        const run = runs.findById(id)
+        if (run) {
+          conversationMutations.assertWritable(run.conversationId)
+          const conversation = conversations.findById(run.conversationId)
+          if (conversation?.archivedAt || conversation?.deletedAt)
+            throw new BuddyServiceError('CONVERSATION_BUSY')
+        }
+        options.eventLog.assertRunExecutable(id)
+      },
+    }
+    const chatQueue = createChatQueueRepository(options.database)
     const executionRecords = createExecutionRepository(options.database)
     const threads = createThreadBindingRepository(options.database)
     const treeRepository = createConversationTreeRepository(options.database)
@@ -264,7 +397,7 @@ export async function startBuddyService(
     const conversationDirectoryGrants = createConversationDirectoryGrantRepository(options.database)
     const taskMarkRepository = createTaskMarkRepository(options.database)
     const taskMarks = await host.start('runtime.task_marks', ({ defer }) => {
-      const service = new TaskMarkService(taskMarkRepository, () => record({ event: 'observer.failed', component: 'runtime.task_marks', level: 'warn' }))
+      const service = new TaskMarkService(taskMarkRepository, () => record({ event: 'observer.failed', component: 'runtime.task_marks', level: 'warn' }), commandContext ? options.database : undefined)
       const diagnostics = service.onDidCommit(event => record({
         event: `task.mark.${event.kind}`,
         level: 'info',
@@ -299,11 +432,11 @@ export async function startBuddyService(
     const usageRepository = createUsageRepository(options.database)
     const workspace = createWorkspaceRepository(options.database)
     const turnRequests = await host.start('runtime.turn_requests', ({ defer }) => {
-      const service = new TurnRequestService(createTurnRequestRepository(options.database), () => record({ event: 'observer.failed', component: 'runtime.turn_requests', level: 'warn' }), options.eventLog)
+      const service = new TurnRequestService(options.database, () => record({ event: 'observer.failed', component: 'runtime.turn_requests', level: 'warn' }), conversationAvailability, commandContext?.writer)
       const notifications = service.onDidCommit((event) => {
         const conversation = conversations.findById(event.conversationId)
         if (conversation)
-          options.rpc.notify(CONVERSATION_CHANGED, conversation)
+          notify(CONVERSATION_CHANGED, conversation)
       })
       const diagnostics = service.onDidCommit((event) => {
         for (const fact of event.facts)
@@ -316,9 +449,11 @@ export async function startBuddyService(
       })
       return service
     })
+    const managedCapabilities = createManagedCapabilityRepository(options.database)
+    managedCapabilities.suspendAll()
     const buddies = await host.start('runtime.buddies', ({ defer }) => {
       const service = new BuddiesService(createBuddyRepository(options.database), () => record({ event: 'buddies.observer.failed', level: 'warn' }))
-      const notices = service.onDidChange(event => options.rpc.notify(buddiesChanged.method, event))
+      const notices = service.onDidChange(event => notify(buddiesChanged.method, event))
       defer(() => {
         service.dispose()
         notices.dispose()
@@ -326,11 +461,12 @@ export async function startBuddyService(
       return service
     })
     const composerDrafts = createComposerDraftRepository(options.database)
+    const personalDrafts = commandContext ? { findById: (id: string) => findPersonalComposerDraft(options.database, id) } : composerDrafts
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
       const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }))
-      const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => options.rpc.notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
+      const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
       const diagnostics = service.onDidCommit(event => record({ event: `space.${event.kind.replaceAll('-', '_')}`, level: 'info', spaceId: event.spaceId, revision: event.revision, count: event.directories.length }))
       defer(async () => {
         await service.dispose()
@@ -348,7 +484,7 @@ export async function startBuddyService(
     const fileResources = new FileResourceCoordinator(fileEngine)
     const spaceFiles = await host.start('runtime.space_files', ({ defer }) => {
       const service = new SpaceFileService(spacesRepository, fileEngine)
-      const notices = service.onDidChange(event => options.rpc.notify(spaceFilesChanged.method, event))
+      const notices = service.onDidChange(event => notify(spaceFilesChanged.method, event))
       const revoked = spaceService.onDidCommit(event => service.revoke(event.revokedDirectoryIds))
       defer(() => {
         notices.dispose()
@@ -363,9 +499,12 @@ export async function startBuddyService(
     }, ['runtime.spaces', 'runtime.file_engine'])
     let runner!: BuddyAgentRunner
     let turnLauncher!: BuddyTurnLauncher
+    let questions!: UserQuestionService
+    let questionDelivery!: UserQuestionDelivery
     let delegation!: ExecutionDelegationService
     const approvalService = await host.start('runtime.approvals', ({ defer }) => {
       const service = new ApprovalService({
+        commandAdmission: commandContext ? { database: options.database, admission: commandContext.admission, events: commandContext.writer } : undefined,
         eventLog: options.eventLog,
         onExpired: async (runId) => {
           await runner.cancel(runId, 'AUTOMATION_APPROVAL_EXPIRED')
@@ -432,10 +571,13 @@ export async function startBuddyService(
     const notifyRecovery = (runId: string) => {
       const run = runs.findById(runId)
       if (run)
-        options.rpc.notify(changesChanged.method, { sourceId: recoverySourceId, revision: ++recoveryRevision, conversationId: run.conversationId, runId })
+        notify(changesChanged.method, { sourceId: recoverySourceId, revision: ++recoveryRevision, conversationId: run.conversationId, runId })
     }
     const mutations = await host.start('runtime.mutations', async ({ defer }) => {
-      const service = new MutationCoordinator({ repository: createMutationRepository(options.database), evidence: mutationEvidence, resources: fileResources })
+      const service = new MutationCoordinator({ repository: createMutationRepository(options.database), evidence: mutationEvidence, resources: fileResources, getRunTitle: (runId) => {
+        const run = runs.findById(runId)
+        return run ? conversations.findById(run.conversationId)?.title ?? undefined : undefined
+      } })
       const notices = service.onDidChange(event => notifyRecovery(event.runId))
       defer(() => notices.dispose())
       defer(() => service.dispose())
@@ -456,7 +598,7 @@ export async function startBuddyService(
       service.onDidChange(event => record({ event: `changes.${event.kind.replaceAll('-', '_')}`, level: event.errorCode ? 'warn' : 'info', producerInstanceId: event.sourceId, operationId: event.operationId, conversationId: event.conversationId, runId: event.runId, toolCallId: event.toolCallId, revision: event.revision, count: event.count, errorCode: event.errorCode }))
       service.onDidChange((event) => {
         if (event.conversationId && !event.errorCode)
-          options.rpc.notify(changesChanged.method, { sourceId: event.sourceId, revision: event.revision, conversationId: event.conversationId, runId: event.runId })
+          notify(changesChanged.method, { sourceId: event.sourceId, revision: event.revision, conversationId: event.conversationId, runId: event.runId })
       })
       defer(() => service.dispose())
       return service
@@ -486,18 +628,19 @@ export async function startBuddyService(
       usage: usageService,
     })
     const attachmentService = await host.start('runtime.attachment_storage', ({ defer }) => {
-      const service = new AttachmentService({ paths, repository: createAttachmentRepository(options.database) })
+      const service = new AttachmentService({ paths, repository: createAttachmentRepository(options.database), assertConversationWritable: conversationAvailability.assertConversationWritable })
       service.onDidChange(event => record({ event: `attachment.${event.kind.replaceAll('-', '_')}`, level: event.kind === 'cleanup-failed' ? 'warn' : 'info', operationId: event.operationId, revision: event.revision, count: event.count }))
       defer(() => service.dispose())
       return service
     })
+    const taskFileService = new TaskFileService(new TaskFileAccess({ conversations, conversationGrants: conversationDirectoryGrants, spaces: spacesRepository, paths }))
     const artifactsRepository = createArtifactRepository(options.database)
     const artifactService = await host.start('runtime.artifact_catalogue', ({ defer }) => {
       const service = new ArtifactService({ repository: artifactsRepository, onListenerError: () => record({ event: 'observer.failed', component: 'runtime.artifact_catalogue', level: 'warn' }) })
       service.onDidChange(event => record({ event: `artifact.${event.receipt.cause}.${event.kind.replaceAll('-', '_')}${event.kind === 'batch-settled' ? `.${event.receipt.outcome}.${event.receipt.stage}` : ''}`, level: event.errorCode ? 'warn' : 'info', producerInstanceId: event.sourceId, operationId: event.receipt.operationId, conversationId: event.receipt.conversationId, revision: event.revision, count: event.kind === 'file-written' ? event.receipt.written : event.receipt.artifactIds.length, errorCode: event.errorCode }))
       service.onDidChange((event) => {
         if (event.kind === 'catalogue-committed')
-          options.rpc.notify(artifactsChanged.method, { sourceId: event.sourceId, revision: event.revision, conversationId: event.receipt.conversationId })
+          notify(artifactsChanged.method, { sourceId: event.sourceId, revision: event.revision, conversationId: event.receipt.conversationId })
       })
       defer(() => service.dispose())
       return service
@@ -510,8 +653,8 @@ export async function startBuddyService(
       paths,
     }))
     const composerResourceService = await host.start('runtime.composer_resources', ({ defer }) => {
-      const service = new ComposerResourceService({ artifacts: artifactService, attachments: attachmentService, conversationGrants: conversationDirectoryGrants, conversations, drafts: composerDrafts, publications: treeRepository, paths, repository: createComposerResourceRepository(options.database), spaces: spacesRepository })
-      service.onDidChange(event => options.rpc.notify(composerResourcesChanged.method, { revision: event.revision, draftIds: [...new Set(event.resources.map(resource => resource.draftId))] }))
+      const service = new ComposerResourceService({ artifacts: artifactService, attachments: attachmentService, conversationGrants: conversationDirectoryGrants, conversations, drafts: personalDrafts, publications: treeRepository, paths, repository: createComposerResourceRepository(options.database), spaces: spacesRepository })
+      service.onDidChange(event => notify(composerResourcesChanged.method, { revision: event.revision, draftIds: [...new Set(event.resources.map(resource => resource.draftId))] }))
       service.onDidChange(event => record({ event: 'composer.resources.committed', level: 'info', operationId: event.operationId, revision: event.revision, count: event.resources.length }))
       defer(() => service.dispose())
       return service
@@ -545,7 +688,9 @@ export async function startBuddyService(
         agentDirectory,
         database: options.database,
         getActiveRuns: () => runs.listIncomplete(),
-        peer: options.rpc,
+        platform: options.platform,
+        notify,
+        notifyManagement: (method, params) => clients.notify('management', method, params),
         providers: providersRepository,
         record,
       })
@@ -553,18 +698,41 @@ export async function startBuddyService(
       return service
     })
     const executionModels = providerService.executionModels
-    const imageGenerationGateway = new OpenAiImageGenerationService({
+    const nativeImageGateway = new OpenAiImageGenerationService({
       modelRuntime: executionModels.getRuntime(),
+      resolveCredentialMetadata: providerId => providerService.getCredentialMetadata(providerId),
       resolveSourceProviderId: providerId => executionModels.resolveSourceProviderId(providerId),
     })
+    const pluginImages = await host.start('runtime.plugin_images', ({ defer }) => {
+      const gateway = options.platform.createPluginImages()
+      defer(() => gateway.dispose())
+      return gateway
+    })
+    const pluginImageBackends = options.platform.createPluginImageBackends(providerService, pluginImages)
+    const getImagePreferences = options.platform.imagePreferences
+    const imageGenerationGateway = new RoutedImageGateway({
+      native: nativeImageGateway,
+      plugins: pluginImageBackends.generation,
+      providers: providerService,
+      preferences: getImagePreferences,
+    })
+    const imageReading = options.platform.createImageReading({ plugins: pluginImageBackends.reading, providers: providerService, usage: usageService, preferences: getImagePreferences })
     const sessions = await host.start('runtime.sessions', () => new BuddySessionRegistry<ReusableBuddySession>())
     const sessionReferences = createSessionReferenceRepository(options.database)
     const conversationMetadata = await host.start('runtime.task_metadata', ({ defer }) => {
       const service = new ConversationMetadataService({
+        database: commandContext ? options.database : undefined,
         buddies,
         runInputs,
         runs,
         repository: conversations,
+        spaces: spacesRepository,
+        spaceMoves: {
+          mutations: conversationMutations,
+          hasPendingMessages: id => chatQueue.hasPending(id),
+          hasActiveExecution: id => runner.hasActiveExecution(id) || runner.hasDegradedCleanup(id),
+          validateTarget: validateSpaceMoveTarget,
+        },
         sessions: {
           invalidateConversation: id => sessions.invalidateConversationWithResult(id),
           applyPermissionSettings: conversation => sessions.applyConversationPermissions(conversation.id, conversation),
@@ -573,7 +741,7 @@ export async function startBuddyService(
         resolveModelSelection: selection => resolveInteractiveModelSelection(providerService, selection),
         onObserverError: () => record({ event: 'task.observer_failed', level: 'warn' }),
       })
-      const notification = service.onDidCommit(event => options.rpc.notify(CONVERSATION_CHANGED, event.conversation))
+      const notification = service.onDidCommit(event => notify(CONVERSATION_CHANGED, event.conversation))
       const diagnostics = service.onDidCommit(event => record({
         event: `task.${event.kind}.committed`,
         level: 'info',
@@ -588,22 +756,35 @@ export async function startBuddyService(
       return service
     })
     const extensionHistory = createExtensionTaskContextRepository(options.database, conversationHistory.lineage)
-    const extensionTaskContext = new ExtensionTaskContext(conversations, extensionHistory, runs, runInputs)
+    const extensionReferences = createExtensionReferenceRepository(options.database, conversationHistory.lineage)
+    const extensionTaskContext = new ExtensionTaskContext(conversations, extensionHistory, runs, runInputs, conversationAvailability.assertConversationWritable)
     const extensionAgent = await host.start('runtime.plugins', ({ defer }) => {
       const service = new ExtensionAgentRuntime({
-        rpc: options.rpc,
+        host: options.platform.plugins,
         createHandlers: (scope) => {
           const task = extensionTaskContext.open(scope)
           return {
             ...createExtensionTaskCapabilities(conversationMetadata, extensionHistory, task, scope),
+            ...createExtensionReferenceCapabilities(extensionReferences, task, scope),
+            ...options.platform.createExtensionResources(artifactService, task, scope),
             ...createExtensionModelCapabilities(executionModels, usageService, task),
           }
         },
         onObserverError: () => record({ event: 'plugins.observer_failed', level: 'warn' }),
       })
       const binding = service.bind()
+      const releases = new Set<Promise<void>>()
+      const terminal = options.eventLog.onDidCommit((event) => {
+        if (!['run.completed', 'run.failed', 'run.cancelled'].includes(event.type))
+          return
+        const release = service.releaseRun(event.runId).catch(() => record({ event: 'plugins.run_release_failed', level: 'warn', runId: event.runId }))
+        releases.add(release)
+        void release.finally(() => releases.delete(release))
+      })
       const diagnostics = observeExtensionAgentDiagnostics(service, record)
       defer(async () => {
+        terminal.dispose()
+        await Promise.all(releases)
         binding()
         try {
           await service.dispose()
@@ -612,14 +793,22 @@ export async function startBuddyService(
           diagnostics.dispose()
         }
       })
-      defer(options.rpc.onNotification((method) => {
-        if (method === extensionAgentRpc.changed)
-          void sessions.invalidateMode('interactive').catch(() => record({ event: 'plugins.sessions_invalidation.failed', level: 'warn', errorCode: 'EXTENSION_INVALIDATION_FAILED' }))
+      defer(options.platform.subscribeShellChanges(() => {
+        void sessions.invalidateAll().catch(() => record({ event: 'shells.sessions_invalidation.failed', level: 'warn', errorCode: 'EXTENSION_INVALIDATION_FAILED' }))
+      }))
+      defer(options.platform.plugins.subscribe(() => {
+        void sessions.invalidateMode('interactive').catch(() => record({ event: 'plugins.sessions_invalidation.failed', level: 'warn', errorCode: 'EXTENSION_INVALIDATION_FAILED' }))
       }))
       return service
     })
+    const pluginModels = await host.start('runtime.plugin_models', ({ defer }) => {
+      const registry = options.platform.createPluginModels(providerService, () => record({ event: 'plugins.models.refresh_failed', level: 'warn', errorCode: 'EXTENSION_INFERENCE_CATALOG_FAILED' }))
+      defer(() => registry.dispose())
+      void registry.refresh().catch(() => record({ event: 'plugins.models.refresh_failed', level: 'warn', errorCode: 'EXTENSION_INFERENCE_CATALOG_FAILED' }))
+      return registry
+    })
     const pluginBuilder = await host.start('runtime.plugin_authoring', ({ defer }) => {
-      const service = new PluginAuthoringService(options.rpc, () => record({ event: 'plugins.authoring.observer_failed', level: 'warn' }))
+      const service = new PluginAuthoringService(options.platform.authoring, () => record({ event: 'plugins.authoring.observer_failed', level: 'warn' }))
       const diagnostics = service.onDidChange(event => record({ event: `plugins.authoring.${event.kind.replaceAll('-', '_')}`, level: event.errorCode ? 'warn' : 'info', extensionId: event.extensionId, operationId: event.operationId, conversationId: event.conversationId, runId: event.runId, count: event.bytes, ...(event.errorCode ? { errorCode: event.errorCode } : {}) }))
       defer(async () => {
         try {
@@ -648,16 +837,13 @@ export async function startBuddyService(
     const connectorService = await host.start('runtime.connectors', ({ defer }) => {
       const service = new McpConnectorService({
         connectors: connectorsRepository,
-        openExternal: async (url) => {
-          const result = openExternalResultSchema.parse(await options.rpc.request('host.openExternal', { url }))
-          if (!result.ok)
-            throw new Error('MCP authorization page is unavailable')
-        },
+        managed: managedCapabilities,
+        openExternal: options.platform.openExternal,
         onListenerError: () => record({ event: 'connectors.observer.failed', level: 'warn', errorCode: 'MCP_OBSERVER_FAILED' }),
-        secrets: new HostConnectorSecretStore(options.rpc),
+        secrets: options.platform.connectorSecrets,
       })
       const diagnostics = observeMcpDiagnostics(service, record)
-      const notifications = observeMcpNotifications(service, event => options.rpc.notify(connectorNotifications.changed.method, event))
+      const notifications = observeMcpNotifications(service, event => notify(connectorNotifications.changed.method, event))
       defer(async () => {
         try {
           await service.close()
@@ -670,12 +856,19 @@ export async function startBuddyService(
       return service
     })
     const { skillService, sessionResources } = await host.start('runtime.skills', async ({ defer }) => {
+      const pluginSkillsChanged = new Emitter<void>(() => record({ event: 'skills.plugins.observer_failed', level: 'warn', errorCode: 'SKILL_OBSERVER_FAILED' }))
+      defer(() => pluginSkillsChanged.dispose())
+      defer(options.platform.skills.subscribe(() => pluginSkillsChanged.fire()))
       const skillService = new SkillService({
         agentDirectory,
         builtinSkillsDirectories: options.builtinSkillsDirectories,
         spaces: spacesRepository,
         repository: createSkillRepository(options.database),
         paths,
+        pluginSkills: {
+          list: options.platform.skills.list,
+          onDidChange: pluginSkillsChanged.event,
+        },
         onListenerError: () => record({ event: 'skills.observer.failed', level: 'warn', errorCode: 'SKILL_OBSERVER_FAILED' }),
       })
       const sessionResources = new SessionResourceReconciler({
@@ -685,7 +878,7 @@ export async function startBuddyService(
       })
       const resourceDiagnostics = observeSessionResourceDiagnostics(sessionResources, record)
       const skillDiagnostics = observeSkillDiagnostics(skillService, record)
-      const notifications = observeSkillNotifications(skillService, event => options.rpc.notify('skills.changed', event))
+      const notifications = observeSkillNotifications(skillService, event => notify('skills.changed', event))
       defer(async () => {
         try {
           try {
@@ -710,10 +903,42 @@ export async function startBuddyService(
       connectorService.start()
       return consumer
     })
-    const browserHost = new BrowserHostClient(options.rpc)
+    await host.start('runtime.extension_capabilities', ({ defer }) => {
+      const sync = new ExtensionCapabilitySync({
+        buddies,
+        connectors: connectorService,
+        sources: managedCapabilities,
+        descriptors: options.platform.capabilities.list,
+        report: event => record(event),
+      })
+      const binding = options.platform.capabilities.bind({
+        impact: extensionId => sync.impact(extensionId),
+        apply: (descriptors, clearExtensionId, signal) => sync.apply(descriptors, clearExtensionId, signal),
+      })
+      const refreshAvailability = () => {
+        void sync.refreshAvailability().catch(() => record({ event: 'extensions.capabilities.availability_failed', level: 'warn', errorCode: 'EXTENSION_CAPABILITY_FAILED' }))
+      }
+      const connectorChanges = connectorService.onDidChange(refreshAvailability)
+      const connectionChanges = connectorService.onDidChangeConnection((event) => {
+        if (event.type !== 'request-failure')
+          refreshAvailability()
+      })
+      defer(options.platform.capabilities.subscribe(() => {
+        void sync.schedule()
+      }))
+      defer(async () => {
+        binding()
+        connectorChanges.dispose()
+        connectionChanges.dispose()
+        await sync.dispose()
+      })
+      void sync.schedule()
+      return sync
+    }, ['runtime.buddies', 'runtime.connectors'])
+    const browserHost = options.platform.browser
     const webSettings = await host.start('runtime.web_settings', ({ defer }) => {
-      const service = new WebSettingsService(workspace, options.rpc)
-      const notifications = service.onDidChange(change => options.rpc.notify(webSettingsChanged.method, { operationId: change.operationId, revision: change.revision }))
+      const service = new WebSettingsService(workspace, options.platform.webSecrets)
+      const notifications = service.onDidChange(change => notify(webSettingsChanged.method, { operationId: change.operationId, revision: change.revision }))
       const diagnostics = service.onDidChange(change => record({ event: `web.settings.${change.kind.replaceAll('-', '_')}`, level: change.kind === 'credential-failed' ? 'warn' : 'info', operationId: change.operationId, revision: change.revision }))
       defer(async () => {
         await service.dispose()
@@ -723,7 +948,7 @@ export async function startBuddyService(
       return service
     })
     const webHost = await host.start('runtime.web_host', ({ defer }) => {
-      const client = new WebHostClient(options.rpc)
+      const client = options.platform.createWeb()
       const diagnostics = observeWebHostDiagnostics(client, record)
       defer(async () => {
         await client.dispose()
@@ -748,14 +973,23 @@ export async function startBuddyService(
     const automationClock = options.automationClock ?? systemAutomationClock
     const automationRepositories = createAutomationRepositories(options.database)
     const automationTurns = await host.start('runtime.automation_turns', ({ defer }) => {
-      const service = new AutomationTurnService(createAutomationTurnRepository(options.database), () => record({ event: 'automation.turn_observer_failed', level: 'warn' }))
+      const repository = createAutomationTurnRepository(options.database)
+      const service = new AutomationTurnService({ bind: input => withTransaction(options.database, () => {
+        commandContext?.repository.assertAccepting()
+        const binding = repository.bind(input)
+        if (commandContext && binding.kind === 'bound') {
+          options.database.prepare('UPDATE runs SET next_event_sequence = 1 WHERE id = ? AND next_event_sequence IS NULL').run(binding.run.id)
+          commandContext.writer.append({ runId: binding.run.id, type: 'run.queued', payload: { automationId: binding.occurrence.automationId, occurrenceId: binding.occurrence.id }, createdAt: input.boundAt })
+        }
+        return binding
+      }) }, () => record({ event: 'automation.turn_observer_failed', level: 'warn' }))
       const notifications = service.onDidCommit((event) => {
         for (const fact of event.facts) {
           if (fact.kind !== 'task.created')
             continue
           const conversation = conversations.findById(fact.conversationId)
           if (conversation)
-            options.rpc.notify(CONVERSATION_CHANGED, conversation)
+            notify(CONVERSATION_CHANGED, conversation)
         }
       })
       const diagnostics = service.onDidCommit((event) => {
@@ -810,7 +1044,7 @@ export async function startBuddyService(
         ),
         listModels: () => providersRepository.models.list(),
       })
-      const changed = service.onDidCommit(event => options.rpc.notify(notificationsChanged.method, { revision: event.revision }))
+      const changed = service.onDidCommit(event => notify(notificationsChanged.method, { revision: event.revision }))
       const diagnostics = service.onDidCommit(event => record({ event: `notifications.${event.reason}`, level: 'info', operationId: event.operationId, revision: event.revision, count: event.changes.length }))
       const projection = new NotificationProjection({ service, providers: providerService, automations: automationService, runs: options.eventLog, runRecords: runs, lifecycle: runLifecycleService, record })
       defer(async () => {
@@ -823,10 +1057,9 @@ export async function startBuddyService(
     })
     let automationScheduler: AutomationScheduler | null = null
     let automationDispatcher: AutomationDispatcher | null = null
-    let stopExecution: () => Promise<void> = async () => {}
     const automationChanges = await host.start('runtime.automation_changes', ({ defer }) => {
       const consumer = new AutomationChangeCoordinator({
-        notify: automationId => options.rpc.notify(automationNotifications.changed.method, { automationId }),
+        notify: automationId => notify(automationNotifications.changed.method, { automationId }),
         service: automationService,
         turns: automationTurns,
         runChanges: { eventLog: options.eventLog, lifecycle: runLifecycleService, runs },
@@ -859,7 +1092,7 @@ export async function startBuddyService(
     }, ['runtime.spaces', 'runtime.directory_grants', 'runtime.sessions'])
     let chatQueueService: ChatQueueService | undefined
     const petActions = await host.start('runtime.pet_actions', ({ defer }) => {
-      const service = new PetActionService({ eventSink: event => options.eventLog.append(event), peer: options.rpc })
+      const service = new PetActionService({ eventSink: event => options.eventLog.append(event), executeSequence: options.platform.executePetSequence })
       const diagnostics = observePetActionDiagnostics(service, record)
       defer(async () => {
         try {
@@ -872,13 +1105,24 @@ export async function startBuddyService(
       return service
     })
     const sessionExtensionServices: BuddySessionExtensionServices = {
-      networkPermissions: new NetworkPermissionsClient(options.rpc),
+      codemodeWorkers: await host.start('runtime.codemode_workers', async ({ defer }) => {
+        const pool = new CodemodeWorkerPool()
+        defer(() => pool.dispose())
+        const unsubscribe = await bindRuntimePreferences(options.platform.preferences, preferences => pool.configure(preferences))
+        defer(unsubscribe)
+        return pool
+      }),
+      shells: options.platform.shells,
+      networkPermissions: options.platform.networkPermissions,
+      imageReading,
+      getImagePreferences,
       fileResources,
+      questions: { ask: (...args) => questions.ask(...args), wait: (...args) => questions.wait(...args) },
       delegation: { pending: (...arguments_) => delegation.pending(...arguments_), execute: (...arguments_) => delegation.execute(...arguments_), assertShellExecutionAllowed: runId => delegation.assertShellExecutionAllowed(runId) },
       followUp: async (runId, signal) => { await chatQueueService?.followUp(runId, signal) },
       prepareForRun: signal => connectorService.prepareForRun(signal),
       shellSandbox: await host.start('runtime.shell_sandbox', ({ defer }) => {
-        const sandbox = new ShellSandboxClient(options.rpc)
+        const sandbox = options.platform.createSandbox()
         const diagnostics = observeSandboxClient(sandbox, record)
         const prepareSpaces = (spaceId?: string) => {
           if (currentPlatform.shell !== 'powershell')
@@ -896,10 +1140,7 @@ export async function startBuddyService(
           if (event.facets.includes('directories') && event.kind !== 'deleted')
             prepareSpaces(event.spaceId)
         })
-        const installed = options.rpc.onNotification((method) => {
-          if (method === 'host.sandbox.ready')
-            prepareSpaces()
-        })
+        const installed = options.platform.subscribeSandboxReady(() => prepareSpaces())
         prepareSpaces()
         defer(async () => {
           preparedSpaces.dispose()
@@ -911,6 +1152,7 @@ export async function startBuddyService(
       }),
       approvalService,
       attachmentService,
+      getInputProjection: (conversationId, messageId) => extensionReferences.inputProjection(conversationId, messageId),
       changeCaptureService,
       mutations,
       receiptDirectory: join(options.buddyHome, 'process-receipts'),
@@ -920,9 +1162,9 @@ export async function startBuddyService(
         buddies,
         getRunBuddyId: runId => runs.findById(runId)?.buddyId ?? null,
         record,
-        pluginAuthoring: options.rpc,
+        pluginAuthoring: options.platform.authoring,
         pluginBuilder,
-        skillAuthoring: { skills: skillService, requestReview: preview => options.rpc.notify(skillReviewRequested.method, preview) },
+        skillAuthoring: { skills: skillService, requestReview: options.platform.reviewSkill },
         pluginCapabilities: context => extensionAgent.capabilities(context),
         artifactService,
         attachmentService,
@@ -930,19 +1172,27 @@ export async function startBuddyService(
         browserHost,
         presentBrowser: async (source) => {
           try {
-            contextPanelStateSchema.parse(await options.rpc.request(contextPanelRpc.presentBrowser, source))
+            if (!options.platform.presentBrowser)
+              throw new Error('CONTEXT_PANEL_UNAVAILABLE')
+            await options.platform.presentBrowser(source)
           }
-          catch {
+          catch (error) {
             record({ event: 'context_panel.presentation.failed', level: 'warn', errorCode: 'CONTEXT_PANEL_UNAVAILABLE' })
+            throw error
           }
         },
         connectorService,
+        imageRequests: new ImageRequestStore(paths),
         imageGenerationGateway,
         imageTransformService,
         webService,
         conversations,
         publications: treeRepository,
+        executions: executionRecords,
+        runInputs,
+        runEvents: options.eventLog,
         references: sessionReferences,
+        referenceSnapshots: extensionReferences,
       }, petActions),
     }
     const conversationMembers = createConversationMemberRepository(options.database)
@@ -953,6 +1203,18 @@ export async function startBuddyService(
       spaces: spacesRepository,
       skills: skillService,
     })
+    async function validateSpaceMoveTarget(conversation: ConversationRecord, spaceId: string): Promise<void> {
+      if (!conversation.activeBranchId)
+        throw new BuddyServiceError('VALIDATION_FAILED')
+      await sessionBlueprints.createForConversation({
+        approvalPolicy: conversation.approvalPolicy,
+        branchId: conversation.activeBranchId,
+        conversationId: conversation.id,
+        executionProfile: conversation.executionProfile,
+        sessionMode: 'interactive',
+        spaceId,
+      })
+    }
     const sessionRecovery = new BuddySessionRecoveryService({
       usage: usageRepository,
       attachments: attachmentService,
@@ -995,13 +1257,22 @@ export async function startBuddyService(
     })
     const getRunPermissionCeiling = (runId: string): BuddyExecutionProfile | undefined => {
       const run = runs.findById(runId)
-      if (executionRecords.find(runId)?.fileAccessCeiling === 'read_only' || run?.actorSnapshot?.settings.limits.fileAccess === 'read_only')
+      const content = run?.triggeringMessageId ? conversationHistory.repository.findMessageById(run.triggeringMessageId)?.content : undefined
+      if (run?.executionProfile === 'read_only' && (run.executionKind !== 'root' || buddyUserMessageContentV1Schema.safeParse(content).data?.questionReply))
         return 'read_only'
-      return run?.triggeringMessageId && isReviewUserMessage(conversationHistory.repository.findMessageById(run.triggeringMessageId)?.content) ? 'read_only' : undefined
+      return isReviewUserMessage(content) ? 'read_only' : undefined
+    }
+    const getFileAccessCeiling = (runId: string): 'read_only' | undefined => {
+      return executionRecords.find(runId)?.fileAccessCeiling === 'read_only'
+        || runs.findById(runId)?.actorSnapshot?.settings.limits.fileAccess === 'read_only'
+        || getRunPermissionCeiling(runId) === 'read_only'
+        ? 'read_only'
+        : undefined
     }
     const executionCoordinator = await host.start('runtime.execution_tree', ({ defer }) => {
       const service = new ExecutionCoordinator({
         availability: options.eventLog,
+        assertRunAdmission: conversationAvailability.assertRunExecutable,
         hostShellSupervision: currentPlatform.hostShellSupervision,
         executions: executionRecords,
         mailbox: createMailboxRepository(options.database),
@@ -1010,18 +1281,28 @@ export async function startBuddyService(
         mutations,
         listIncomplete: () => runs.listIncomplete(),
         recoverQuarantinedRun: runId => runRecoveryService.recoverQuarantinedRun(runId),
-        getFileAccessCeiling: runId => getRunPermissionCeiling(runId) === 'read_only' ? 'read_only' : undefined,
+        getFileAccessCeiling,
         onObserverError: () => record({ event: 'execution.tree_observer_failed', level: 'error' }),
         readResult: runId => readExecutionResult(options.eventLog, runId),
         launchChild: id => turnLauncher.launch(id),
         stopExecution: id => runner.interruptExecution(id),
+        followUp: (runId, signal) => chatQueueService?.followUp(runId, signal) ?? Promise.resolve(false),
       })
       defer(() => service.dispose())
       return service
     })
+    questions = await host.start('runtime.user_questions', ({ defer }) => {
+      const service = new UserQuestionService({ database: options.database, executions: executionRecords, conversations, coordinator: executionCoordinator, deliver: request => questionDelivery.deliver(request) })
+      const subscription = service.onDidChange(event => notify(userQuestionsChanged.method, { conversationId: event.conversationId, branchId: event.branchId, runId: event.runId }))
+      defer(async () => {
+        subscription.dispose()
+        await service.dispose()
+      })
+      return service
+    })
     delegation = new ExecutionDelegationService({
       readResult: runId => readExecutionResult(options.eventLog, runId),
-      readToolOptions: signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal),
+      readToolOptions: signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal, sessionExtensionServices.shells),
       actorTargets: (rootRunId) => {
         const run = runs.findById(rootRunId)
         const content = run ? buddyUserMessageContentV1Schema.safeParse(conversationHistory.repository.findMessageById(run.triggeringMessageId)?.content) : null
@@ -1038,7 +1319,8 @@ export async function startBuddyService(
     const sessionFactory = await host.start('runtime.session_factory', () => {
       const service = new BuddySessionFactory({
         getRunPermissionCeiling,
-        bindPreferences: apply => bindRuntimePreferences(options.rpc, apply),
+        getFileAccessCeiling,
+        bindPreferences: apply => bindRuntimePreferences(options.platform.preferences, apply),
         tree: conversationTree,
         events,
         agentDirectory,
@@ -1052,6 +1334,7 @@ export async function startBuddyService(
     })
     const executionPresentation = await host.start('runtime.execution_presentation', ({ defer }) => {
       const service = new ExecutionPresentationService({
+        questions,
         approvals: approvalsRepository,
         conversations,
         runs,
@@ -1067,7 +1350,7 @@ export async function startBuddyService(
         stopExecution: id => runner.interruptExecution(id),
         onObserverError: () => record({ event: 'execution.presentation_observer_failed', level: 'warn' }),
       })
-      const subscription = service.onDidChange(event => options.rpc.notify(executionsChanged.method, event))
+      const subscription = service.onDidChange(event => notify(executionsChanged.method, event))
       defer(() => {
         subscription.dispose()
         service.dispose()
@@ -1083,6 +1366,7 @@ export async function startBuddyService(
     })
     runner = await host.start('runtime.execution', ({ defer }) => {
       const service = new BuddyAgentRunner({
+        assertStorageAvailable: storage.assertAvailable,
         executor: piTurnExecutor,
         executions: executionCoordinator,
         lifecycle: runLifecycleService,
@@ -1110,6 +1394,11 @@ export async function startBuddyService(
         runRecoveryService.recoverQuarantinedRun(run.id)
       })
       defer(() => quarantine.dispose())
+      const settledQuestions = service.onDidSettle((settled) => {
+        if (!settled.stopping)
+          void questions.executionSettled(settled.runId).catch(() => record({ event: 'question.delivery_failed', level: 'error' }))
+      })
+      defer(() => settledQuestions.dispose())
       const settledDiagnostics = service.onDidSettle(settled => record({
         event: 'execution.settled',
         level: settled.cleanup === 'degraded' ? 'warn' : 'info',
@@ -1118,18 +1407,12 @@ export async function startBuddyService(
         operationId: settled.executionId,
         ...(settled.cleanup === 'degraded' ? { errorCode: 'EXECUTION_CLEANUP_DEGRADED' } : {}),
       }))
-      let stopped: Promise<void> | undefined
-      stopExecution = () => stopped ??= (async () => {
-        const scanning = automationScheduler?.dispose()
-        automationDispatcher?.stop()
-        const errors: unknown[] = []
-        await scanning?.catch(error => errors.push(error))
-        await service.dispose().catch(error => errors.push(error))
-        await automationDispatcher?.dispose().catch(error => errors.push(error))
-        await automationScheduler?.settle().catch(error => errors.push(error))
-        if (errors.length)
-          throw new AggregateError(errors, 'Automation and execution cleanup failed')
-      })()
+      const executionLifecycle = new RuntimeExecutionLifecycle({
+        scheduler: () => automationScheduler,
+        dispatcher: () => automationDispatcher,
+        disposeExecutions: () => service.dispose(),
+      })
+      stopExecution = () => executionLifecycle.stop()
       defer(async () => {
         try {
           await stopExecution()
@@ -1140,10 +1423,13 @@ export async function startBuddyService(
       })
       return service
     })
+    let extensionActions: ExtensionActionService
+    const conversationPurge = new ConversationPurgeService({ database: options.database, home: paths.root, storageAuthority: commandContext ? 'sqlite' : 'legacy_jsonl' })
     const conversationLifecycle = await host.start('runtime.task_deletion', ({ defer }) => {
       const service = new ConversationLifecycleService({
         conversations,
         deletion: createConversationDeletionRepository(options.database),
+        assertWritable: id => conversationMutations.assertWritable(id),
         runner,
         cancelQueuedRuns: async (conversationId) => {
           try {
@@ -1158,12 +1444,19 @@ export async function startBuddyService(
           }
         },
         sessions: { invalidateConversation: id => sessions.invalidateConversationWithResult(id) },
+        stopWriters: async (conversationId) => {
+          chatQueue.pause(conversationId)
+          await extensionActions.cancelAndWait(conversationId)
+        },
+        purge: id => attachmentService.withStorageScope(() => options.eventLog instanceof RunEventLog
+          ? options.eventLog.withConversationPurge(id, () => conversationPurge.purge(id))
+          : conversationPurge.purge(id)),
         onObserverError: () => record({ event: 'task.deletion_observer_failed', level: 'warn' }),
       })
       const notification = service.onDidCommit((event) => {
         const conversation = conversations.findById(event.conversationId)
         if (conversation)
-          options.rpc.notify(CONVERSATION_CHANGED, conversation)
+          notify(CONVERSATION_CHANGED, conversation)
       })
       const deletionDiagnostic = service.onDidCommit((event) => {
         if (event.tombstoned)
@@ -1180,7 +1473,7 @@ export async function startBuddyService(
       })
       return service
     })
-    const extensionActions = await host.start('runtime.plugin_actions', ({ defer }) => {
+    extensionActions = await host.start('runtime.plugin_actions', ({ defer }) => {
       const service = new ExtensionActionService({
         runtime: extensionAgent,
         repository: createExtensionInvocationRepository(options.database),
@@ -1189,13 +1482,9 @@ export async function startBuddyService(
       })
       const binding = bindExtensionActions(service, { turns: turnRequests, execution: runner, metadata: conversationMetadata, deletions: conversationLifecycle, runs, events: options.eventLog })
       const diagnostics = service.onDidFail(event => record({ event: 'plugins.action.failed', level: 'warn', ...event }))
-      const notification = service.onDidChange(event => options.rpc.notify(conversationTimelineChanged.method, event))
-      const list = registerRuntimeRequest(options.rpc, extensionActionRpc.list, (_input, signal) => service.list(signal))
-      const invoke = registerRuntimeRequest(options.rpc, extensionActionRpc.invoke, (input, signal) => service.invoke(input, signal))
+      const notification = service.onDidChange(event => notify(conversationTimelineChanged.method, event))
       defer(async () => {
         binding.dispose()
-        list()
-        invoke()
         await service.dispose()
         diagnostics.dispose()
         notification.dispose()
@@ -1218,7 +1507,7 @@ export async function startBuddyService(
       return service
     })
     const executionPlanner = new BuddyRunExecutionPlanner({
-      getFileAccessCeiling: runId => getRunPermissionCeiling(runId) === 'read_only' ? 'read_only' : undefined,
+      getFileAccessCeiling,
       definitions: buddyDefinitions,
       attachments: attachmentService,
       commands: commandRequests,
@@ -1230,6 +1519,11 @@ export async function startBuddyService(
       skills: skillService,
     })
     turnLauncher = new BuddyTurnLauncher({
+      assertServiceAccepting: () => {
+        assertPlatformAvailable()
+        commandContext?.repository.assertAccepting()
+      },
+      assertStorageAvailable: storage.assertAvailable,
       executions: executionCoordinator,
       planner: executionPlanner,
       runner,
@@ -1241,11 +1535,11 @@ export async function startBuddyService(
     })
     const chatCommandService = await host.start('runtime.chat_commands', ({ defer }) => {
       const service = new ChatCommandService({
-        availability: options.eventLog,
+        availability: conversationAvailability,
         commands: commandRequests,
         conversationLifecycle,
         conversations,
-        drafts: composerDrafts,
+        drafts: personalDrafts,
         spaces: spacesRepository,
         runs,
         turnLauncher,
@@ -1296,7 +1590,7 @@ export async function startBuddyService(
           tree: conversationTree,
         }),
         composerResources: composerResourceService,
-        drafts: composerDrafts,
+        drafts: personalDrafts,
         attachments: attachmentService,
         conversationLifecycle,
         conversations,
@@ -1312,9 +1606,23 @@ export async function startBuddyService(
       defer(() => service.dispose())
       return service
     })
+    questionDelivery = new UserQuestionDelivery({ database: options.database, executions: executionRecords, mailbox: createMailboxRepository(options.database), coordinator: executionCoordinator, runner, turns: chatTurnService })
     chatQueueService = await host.start('runtime.chat-queue', async ({ defer }) => {
-      const service = new ChatQueueService({ availability: options.eventLog, queue: createChatQueueRepository(options.database), turns: chatTurnService, requests: turnRequests, launcher: turnLauncher, runner, runs, runInputs, getRunPermissionCeiling, eventLog: options.eventLog, onObserverError: () => record({ event: 'queue.observer_failed', level: 'error' }) })
+      const service = new ChatQueueService({ control: commandContext?.repository, availability: conversationAvailability, queue: chatQueue, turns: chatTurnService, requests: turnRequests, launcher: turnLauncher, runner, runs, runInputs, getRunPermissionCeiling, eventLog: options.eventLog, onObserverError: () => record({ event: 'queue.observer_failed', level: 'error' }) })
+      const sourceId = randomUUID()
+      let revision = 0
+      const notification = service.onDidChange((event) => {
+        if (event.kind === 'delivered' || event.kind === 'dispatched')
+          notify(conversationTimelineChanged.method, { sourceId, revision: ++revision, ...event.scope })
+      })
       const actionInputs = service.onDidChange((event) => {
+        if (event.kind === 'cancelled')
+          void questions.retryPending(event.scope).catch(() => record({ event: 'questions.delivery_reconcile_failed', level: 'error' }))
+        if (event.kind === 'enqueued' || event.kind === 'cancelled') {
+          const active = chatQueue.activeRun(event.scope)
+          if (active)
+            executionCoordinator.notifyQueuedInput(active.id)
+        }
         if (event.committed?.messageId && event.committed.runId)
           extensionActions.dispatch({ type: 'task:input:committed', data: { conversationId: event.scope.conversationId, branchId: event.scope.branchId, runId: event.committed.runId, messageId: event.committed.messageId, commitId: event.committed.commitId } })
       })
@@ -1332,6 +1640,7 @@ export async function startBuddyService(
           record({ event: `attachments.${committed.attachmentOwnership.kind}_bound`, level: 'info', operationId: committed.commitId, conversationId: event.scope.conversationId, count: committed.attachmentOwnership.attachmentIds.length, ...(committed.runId ? { runId: committed.runId } : {}) })
       })
       defer(async () => {
+        notification.dispose()
         actionInputs.dispose()
         const stopped = continuation.dispose()
         service.dispose()
@@ -1342,15 +1651,111 @@ export async function startBuddyService(
       await continuation.start()
       return service
     })
-    const runtime: BuddyRuntime = {
-      startTurn: input => chatTurnService.start(input),
+    const conversationArchive = await host.start('runtime.task_archive', ({ defer }) => {
+      const onError = () => record({ event: 'task.archive_failed', level: 'warn' as const })
+      const service = new ConversationArchiveService({
+        database: options.database,
+        repository: createConversationArchiveRepository(options.database),
+        conversations,
+        mutations: conversationMutations,
+        lifecycle: conversationLifecycle,
+        ...(commandContext ? { afterCommit: (publish: () => void) => afterTransactionCommit(options.database, publish, onError) } : {}),
+        onError,
+      })
+      const subscription = service.onDidChange((id) => {
+        const conversation = conversations.findById(id)
+        if (conversation)
+          notify(CONVERSATION_CHANGED, conversation)
+      })
+      defer(async () => {
+        await service.dispose()
+        subscription.dispose()
+      })
+      return service
+    })
+    const remoteUploads = commandContext
+      ? await host.start('runtime.remote_uploads', ({ defer }) => {
+          const service = new RemoteUploadService({ database: options.database, root: paths.root, instanceId: commandContext.identity.serviceInstanceId, drafts: composerDraftService })
+          defer(() => service.close())
+          return service
+        })
+      : null
+    const createActorCommands = (principal: TrustedCommandPrincipal): BuddyServiceCommands => {
+      if (!commandContext)
+        throw new ProductProtocolError('SERVICE_NOT_READY')
+      const scope = actorCommandScopes.get(principal.actorId) ?? new ProductActorCommandScope(options.database, principal, commandContext.identity)
+      actorCommandScopes.set(principal.actorId, scope)
+      const draftAccess = {
+        find: (id: string) => personalDrafts.findById(id),
+        run: <T>(id: string, operation: () => T | Promise<T>) => composerDraftService.withDraftLock(id, operation),
+        withDraftLock: <T>(id: string, operation: () => T | Promise<T>) => composerDraftService.withDraftLock(id, operation),
+        notifyCommitted: composerDraftService.notifyCommitted.bind(composerDraftService),
+      }
+      return scope.initialize({
+        runs: { turns: turnRequests, events: commandContext.writer },
+        input: { turns: chatTurnService, compact: chatCommandService, queue: chatQueueService!, assertExecutionAvailable: assertPlatformAvailable },
+        drafts: { access: draftAccess, prepareAttachments: input => attachmentService.prepareDraftCopy(input), releaseResources: draftId => composerResourceService.discard(draftId) },
+        conversations: { metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks },
+        control: { repository: commandContext.repository, queue: chatQueueService!, stopExecution: () => stopExecution() },
+        uploads: remoteUploads!,
+        questions,
+        approvals: approvalService,
+        openDesktop: options.platform.openDesktop,
+        onError: () => record({ event: 'command.dispatch_failed', level: 'error' }),
+      })
     }
+    const commands = commandContext
+      ? await host.start('runtime.input_commands', ({ defer }) => {
+          defer(async () => {
+            await Promise.all([...actorCommandScopes.values()].map(scope => scope.dispose()))
+          })
+          return createActorCommands(commandContext.principal)
+        })
+      : null
+    const runtime: BuddyRuntime = {
+      startTurn: async (input) => {
+        if (commands)
+          throw new ProductCommandRequiredError()
+        storage.assertAvailable()
+        assertPlatformAvailable()
+        commandContext?.repository.assertAccepting()
+        const result = await chatTurnService.start(input)
+        storage.assertAvailable()
+        return result
+      },
+    }
+    const statistics = await host.start('runtime.conversation_statistics', ({ defer }) => {
+      const service = new ConversationStatusService({
+        repository: createConversationStatisticsRepository(options.database),
+        runs,
+        events: options.eventLog,
+        getCacheWarmingStatus: (conversationId) => {
+          const conversation = conversations.findById(conversationId)
+          const branchId = conversation?.activeBranchId
+          return branchId ? sessions.getReady(conversationId, branchId, conversation?.buddyId)?.getCacheWarmingStatus?.() ?? null : null
+        },
+      })
+      const notices = service.onDidChange(event => notify(taskMetricsChanged.method, event))
+      const inputs = chatQueueService.onDidChange((event) => {
+        if (event.kind === 'delivered' || event.kind === 'dispatched')
+          service.notifyChanged(event.scope.conversationId)
+      })
+      const reconciled = runLifecycleService.onDidReconcile(event => service.notifyChanged(event.conversationId))
+      defer(() => {
+        reconciled.dispose()
+        inputs.dispose()
+        notices.dispose()
+        service.dispose()
+      })
+      return service
+    })
     const contextUsageService = new ContextUsageSnapshotService({
+      runs,
+      threads,
+      events: options.eventLog,
       definitions: buddyDefinitions,
       getDefaultActorId: () => buddies.defaultBuddyId,
-      getRuntimePreferences: async () => {
-        return runtimePreferencesSchema.parse(await options.rpc.request(runtimePreferencesRpc.get, {}))
-      },
+      getRuntimePreferences: options.platform.preferences.get,
       drafts: composerDrafts,
       tree: conversationTree,
       agentDirectory,
@@ -1399,135 +1804,187 @@ export async function startBuddyService(
     const scheduler = new AutomationScheduler({
       automationService,
       clock: automationClock,
+      canDispatch: () => platformLifecycle.available,
       dispatch: occurrence => dispatcher.dispatch(occurrence),
       onObserverError: () => record({ event: 'automation.scheduler_observer_failed', level: 'warn' }),
     })
     automationScheduler = scheduler
+
+    const isBusy = () => conversationLifecycle.hasPendingOperations
+      || [...actorCommandScopes.values()].some(scope => scope.hasPendingOperations)
+      || runner.hasActiveExecutions
+      || composerDraftService.hasPendingOperations
+      || chatTurnService.hasPendingOperations
+      || chatCommandService.hasPendingOperations
+      || chatQueueService!.hasPendingOperations
+      || dispatcher.hasPendingOperations
+      || runs.hasIncomplete()
+      || chatQueue.hasWaiting()
+      || approvalsRepository.listPending().some((approval) => {
+        const run = runs.findById(approval.runId)
+        return run?.status === 'queued' || run?.status === 'running'
+      })
 
     await host.step('runtime.recovery', async () => {
       await automationOccurrenceLifecycle.recoverPendingDeletions()
       await conversationLifecycle.recoverPendingDeletions()
       const count = await runRecoveryService.recoverInterruptedRuns()
       record({ event: 'runtime.runs_recovered', level: 'info', count })
-      await options.eventLog.compactTerminalRuns()
     })
 
-    await host.start('runtime.rpc', ({ defer }) => {
-      const register = (dispose: () => void) => defer(dispose)
-      register(registerExtensionConditionRpc({ rpc: options.rpc, tasks: conversations, history: extensionHistory, runs, inputs: runInputs, providers: providerService }))
-      register(
-        registerWebSettingsRpc(options.rpc, webSettings),
-      )
-      register(
+    let privateNetwork: PrivateNetworkController | null = null
+    const registerClient = await host.start('runtime.rpc', ({ defer }) => {
+      defer(() => clients.stopAccepting())
+      defer(options.platform.bindInternal({
+        attachments: attachmentService,
+        conditions: { tasks: conversations, history: extensionHistory, runs, inputs: runInputs, providers: providerService },
+        speech: { providers: providerService, workspace },
+      }))
+      defer(options.platform.subscribeWake(() => automationChanges.wakeScheduler()))
+      return (connection: RuntimeRequestRegistrar, role: ServiceClientRole) => {
+        const rpc = connection
+        const conditionalRpc = commandContext && role === 'product' ? candidateLegacyRegistrar(connection) : connection
+        if (role === 'management') {
+          privateNetwork?.register(rpc)
+          {
+            const cleanup = new ConversationCleanupService({
+              database: options.database,
+              archive: conversationArchive,
+              lifecycle: conversationLifecycle,
+              execute: async (intent) => {
+                if (!commands || !commandContext)
+                  return conversationArchive.deleteLegacyRemoved(intent)
+                const receipt = await commands.metadata.execute('conversations.deleteLegacyRemoved', {
+                  commandId: randomUUID(),
+                  dataGeneration: commandContext.identity.dataGeneration,
+                  expectedServiceInstanceId: commandContext.identity.serviceInstanceId,
+                  intent,
+                })
+                return receipt.receipt.decision === 'accepted'
+              },
+            })
+            registerConversationCleanupRpc({ rpc, cleanup })
+          }
+          if (commandContext) {
+            const references = new ProductContentReferences(options.database, commandContext.principal.actorId)
+            registerRuntimeRequest(rpc, desktopProductContentProject, input => ({ content: references.project(input.content) }))
+            registerComposerResourceRpc({ drafts: composerDraftService, rpc, service: composerResourceService })
+          }
+          registerWebSettingsRpc(rpc, webSettings)
+          registerWorkspaceStateRpc({
+            service: workspaceStateService,
+            rpc,
+          })
+          registerAutomationRpc({
+            approvals: approvalsRepository,
+            changes: automationChanges,
+            clock: automationClock,
+            lifecycle: automationOccurrenceLifecycle,
+            rpc,
+            runs,
+            service: automationService,
+          })
+          registerMcpConnectorRpc(rpc, connectorService)
+          registerSpaceRpc({
+            rpc,
+            service: spaceService,
+          })
+          registerLocalDocumentRpc(rpc, new LocalDocumentFileService(options.buddyHome, fileEngine, async (source) => {
+            const location = source.kind === 'artifact'
+              ? await artifactService.locate(source.artifactId)
+              : source.kind === 'space' ? await spaceFiles.locate(source.target) : await taskFileService.locate(source.target)
+            if (location.kind !== 'file')
+              throw new Error('FILE_PERMISSION_REVOKED')
+            return location.path
+          }))
+          registerSpaceFileRpc(rpc, spaceFiles)
+          registerProviderRpc({
+            rpc,
+            service: providerService,
+            refreshCapabilities: async () => {
+              await Promise.all([options.platform.refreshProviderSpeech({ providers: providerService, workspace }), pluginModels.refresh()])
+            },
+          })
+          registerSkillServiceRpc(rpc, skillService)
+          registerRuntimeRequest(rpc, extensionActionRpc.list, (_input, signal) => extensionActions.list(signal))
+          registerRuntimeRequest(rpc, extensionActionRpc.invoke, (input, signal) => extensionActions.invoke(input, signal))
+          return
+        }
+        registerProviderCatalogRpc({ rpc, service: providerService, refreshCapabilities: async () => {
+          await Promise.all([options.platform.refreshProviderSpeech({ providers: providerService, workspace }), pluginModels.refresh()])
+        } })
+        registerSpaceQueries({ rpc, service: spaceService })
+        registerSkillCatalogRpc(rpc, skillService)
         registerNotificationRpc({
-          rpc: options.rpc,
+          rpc,
           service: notificationService,
-        }),
-      )
-      register(
-        registerWorkspaceStateRpc({
-          service: workspaceStateService,
-          rpc: options.rpc,
-        }),
-      )
-      register(
+        })
         registerArtifactRpc({
-          rpc: options.rpc,
+          rpc,
           service: artifactService,
-        }),
-      )
-      register(
+        })
         registerChangeRpc({
           conversations,
           runs,
-          rpc: options.rpc,
+          rpc,
           service: changeCaptureService,
           recovery: mutationRecovery,
-        }),
-      )
-      register(
+        })
         registerRunRpc({
-          isBusy: () => {
-            if (runner.hasActiveExecutions)
-              return true
-            return runs.hasIncomplete()
-              || approvalsRepository.listPending().some((approval) => {
-                const run = runs.findById(approval.runId)
-                return run?.status === 'queued' || run?.status === 'running'
-              })
-          },
-          getCacheWarmingStatus: (conversationId) => {
-            const conversation = conversations.findById(conversationId)
-            const branchId = conversation?.activeBranchId
-            return branchId ? sessions.getReady(conversationId, branchId, conversation?.buddyId)?.getCacheWarmingStatus?.() ?? null : null
-          },
+          isConversationReadable: id => conversations.findById(id)?.deletedAt === null,
+          statistics,
+          isBusy,
           eventLog: options.eventLog,
           inputs: runInputs,
           repository: runs,
-          rpc: options.rpc,
-          usage: usageRepository,
-        }),
-      )
-      register(registerRuntimeRequest(options.rpc, promptsRpc.get, () => getBuiltinPromptCatalog()))
-      register(registerContextPanelRpc({ rpc: options.rpc, runs, events: options.eventLog }))
-      register(registerExecutionRpc({ rpc: options.rpc, service: executionPresentation, inputs: new ExecutionComposerInputService({ drafts: composerDraftService, conversations, executions: executionRecords, mailbox: createMailboxRepository(options.database), delivery: executionPresentation }) }))
-      register(
-        registerAttachmentRpc({
-          rpc: options.rpc,
-          service: attachmentService,
-        }),
-      )
-      register(
-        registerComposerResourceRpc({
-          drafts: composerDraftService,
-          rpc: options.rpc,
-          service: composerResourceService,
-        }),
-      )
-      register(
+          rpc,
+        })
+        registerRuntimeRequest(rpc, promptsRpc.get, () => getBuiltinPromptCatalog())
+        registerContextPanelRpc({ rpc, runs, events: options.eventLog })
+        registerUserQuestionRpc({ rpc: conditionalRpc, service: questions })
+        registerExecutionRpc({ rpc, service: executionPresentation, inputs: new ExecutionComposerInputService({ drafts: composerDraftService, conversations, executions: executionRecords, getRunPermissionCeiling, mailbox: createMailboxRepository(options.database), delivery: executionPresentation }) })
+        if (!commandContext) {
+          registerComposerResourceRpc({ drafts: composerDraftService, rpc, service: composerResourceService })
+        }
         registerComposerDraftRpc({
-          rpc: options.rpc,
+          rpc: conditionalRpc,
           service: composerDraftService,
-        }),
-      )
-      register(
+        })
         registerUsageRpc({
           analytics: createUsageAnalyticsRepository(options.database),
           repository: usageRepository,
-          rpc: options.rpc,
-        }),
-      )
-      register(
+          rpc,
+        })
         registerChatRpc({
+          attachments: attachmentService,
+          conversations,
           drafts: composerDraftService,
           commands: chatCommandService,
-          rpc: options.rpc,
+          rpc: conditionalRpc,
           runtime,
           turns: chatTurnService,
           queue: chatQueueService,
-        }),
-      )
-      register(
+        })
         registerContextRpc({
-          rpc: options.rpc,
+          rpc,
           service: contextUsageService,
-        }),
-      )
-      register(registerBuddiesRpc(options.rpc, buddies, signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal)))
-      register(registerTaskMarkRpc(options.rpc, taskMarks, taskAttention))
-      register(registerConversationTreeRpc({
-        database: options.database,
-        conversations,
-        rpc: options.rpc,
-        artifacts: artifactsRepository,
-        attachments: attachmentService,
-        changes: changeCaptureService,
-        eventLog: options.eventLog,
-        runInputs,
-        runs,
-      }))
-      register(
+        })
+        registerBuddiesRpc(rpc, buddies, signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal, sessionExtensionServices.shells))
+        registerTaskMarkRpc(conditionalRpc, taskMarks, taskAttention)
+        registerConversationTreeRpc({
+          database: options.database,
+          conversations,
+          rpc,
+          artifacts: artifactsRepository,
+          attachments: attachmentService,
+          changes: changeCaptureService,
+          eventLog: options.eventLog,
+          runInputs,
+          runs,
+        })
+        registerConversationArchiveRpc({ rpc: conditionalRpc, archive: conversationArchive, legacyWrites: !commandContext })
         registerConversationRpc({
+          database: options.database,
           artifacts: artifactsRepository,
           attachments: attachmentService,
           changes: changeCaptureService,
@@ -1539,49 +1996,24 @@ export async function startBuddyService(
           },
           eventLog: options.eventLog,
           isDeleting: conversationId => conversationLifecycle.isDeleting(conversationId),
-          rpc: options.rpc,
+          rpc: conditionalRpc,
           runInputs,
           runs,
-        }),
-      )
-      register(
+        })
         registerApprovalRpc({
+          commandService: commands ? approvalService : undefined,
           repository: approvalsRepository,
-          rpc: options.rpc,
+          rpc: conditionalRpc,
           service: approvalService,
-        }),
-      )
-      register(
-        registerAutomationRpc({
-          approvals: approvalsRepository,
-          changes: automationChanges,
-          clock: automationClock,
-          lifecycle: automationOccurrenceLifecycle,
-          rpc: options.rpc,
-          runs,
-          service: automationService,
-        }),
-      )
-      register(
-        registerMcpConnectorRpc(options.rpc, connectorService),
-      )
-      register(
-        registerSpaceRpc({
-          rpc: options.rpc,
-          service: spaceService,
-        }),
-      )
-      register(registerSpaceFileRpc(options.rpc, spaceFiles))
-      register(
-        registerProviderRpc({
-          rpc: options.rpc,
-          service: providerService,
-        }),
-      )
-      register(
-        registerSkillServiceRpc(options.rpc, skillService),
-      )
+        })
+        registerTaskFileRpc(rpc, taskFileService)
+        rpc.onRequest(imageRpc.catalog, async () => {
+          await pluginModels.refresh()
+          return { ...await imageGenerationGateway.catalog(), readingCandidates: await imageReading.candidates() }
+        })
+      }
     })
+    conversationArchive.start()
     await host.start('runtime.scheduler', ({ defer }) => {
       const diagnostics = scheduler.onDidChange(event => record({ event: `automation.scheduler.${event.state}`, level: event.state === 'degraded' ? 'warn' : 'info', count: event.activeCount, errorCode: event.errorCode }))
       defer(async () => {
@@ -1594,7 +2026,163 @@ export async function startBuddyService(
       })
       return scheduler.start()
     }, ['runtime.rpc', 'runtime.execution'])
-    return { dispose: () => host.stop().finally(stopLifecycleDiagnostics), runtime }
+    const remoteResources = commandContext
+      ? await host.start('runtime.remote_resources', ({ defer }) => {
+          const service = new RemoteResourceService({ database: options.database, root: paths.root, instanceId: commandContext.identity.serviceInstanceId, artifacts: artifactService, views: actorId => new ProductQueries(options.database, actorId, commandContext.identity.serviceInstanceId).views })
+          defer(() => service.close())
+          return service
+        })
+      : null
+    const productQueries = commandContext ? new ProductQueries(options.database, commandContext.principal.actorId, commandContext.identity.serviceInstanceId, undefined, (id, version) => remoteResources!.hasReview(commandContext.principal.actorId, id, version)) : null
+    const productSync = productQueries ? createProductSynchronization({ database: options.database, queries: productQueries, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) : null
+    const actorProductScopes = new Map<string, { commands: BuddyServiceCommands, queries: ProductQueries, sync: ReturnType<typeof createProductSynchronization> }>()
+    if (commands && productQueries && productSync)
+      actorProductScopes.set(commandContext!.principal.actorId, { commands, queries: productQueries, sync: productSync })
+    let productStopping = false
+    const productConnections = new Set<ProductConnection>()
+    const createProductConnection: BuddyServiceHandle['createProductConnection'] = (connectionOptions) => {
+      if (!commands || !commandContext)
+        throw new ProductProtocolError('SERVICE_NOT_READY')
+      const context = Object.freeze({ ...connectionOptions.context })
+      const assertOwner = () => {
+        connectionOptions.assertCurrent()
+        storage.assertAvailable()
+        commandContext.principal.assertAuthenticated()
+        if (context.profileId !== options.productIdentity!.profileId || context.serviceId !== options.productIdentity!.serviceId)
+          throw new ProductProtocolError('NOT_AUTHORIZED')
+        if (context.ownerPrincipalId !== commandContext.principal.actorId)
+          throw new ProductProtocolError('NOT_AUTHORIZED')
+        if (context.dataGeneration !== commands.identity.dataGeneration)
+          throw new ProductProtocolError('DATA_GENERATION_CHANGED')
+        if (context.serviceInstanceId !== commands.identity.serviceInstanceId)
+          throw new ProductProtocolError('SERVICE_INSTANCE_CHANGED')
+      }
+      assertOwner()
+      const principal = connectionOptions.trustedPrincipal ?? commandContext.principal
+      if (principal.actorId !== context.deviceId)
+        throw new ProductProtocolError('NOT_AUTHORIZED')
+      principal.assertAuthenticated()
+      let scope = actorProductScopes.get(principal.actorId)
+      if (!scope) {
+        const queries = new ProductQueries(options.database, principal.actorId, commandContext.identity.serviceInstanceId, undefined, (id, version) => remoteResources!.hasReview(principal.actorId, id, version))
+        scope = { commands: createActorCommands(principal), queries, sync: createProductSynchronization({ database: options.database, queries, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) }
+        actorProductScopes.set(principal.actorId, scope)
+      }
+      const actorScope = scope
+      const getFollowUpBehavior = options.platform.getFollowUpBehavior
+      const connection = new ProductConnection({
+        ...connectionOptions,
+        context,
+        assertCurrent: assertOwner,
+        sync: actorScope.sync.publisher,
+        authorizeTopic: (topic) => {
+          assertOwner()
+          actorScope.sync.authorizeTopic(topic)
+        },
+        phase: () => productStopping ? 'stopping' : 'ready',
+        handlers: {
+          'resources.prepare': { handle: input => remoteResources!.prepare(resourcePrepareSchema.parse(input), principal) },
+          ...actorScope.queries.handlers(),
+          ...(getFollowUpBehavior && { 'chat.getInputDelivery': { handle: input => readProductInputDelivery(options.database, PRODUCT_METHODS['chat.getInputDelivery'].input.parse(input), getFollowUpBehavior) } }),
+          ...createProductModelQueries(providerService, id => id ? conversationMetadata.getModelControls(id).next.modelSelection : buddies.get(buddies.defaultBuddyId).settings.model, options.platform.getDefaultPermissionMode),
+          ...createProductCommandHandlers({ commands: actorScope.commands, assertOwner, hasReview: (id, version) => remoteResources!.hasReview(principal.actorId, id, version), assertExecutionAvailable: assertPlatformAvailable, allowLocalEffects: principal.actorId === commandContext.principal.actorId && connectionOptions.allowLocalEffects, allowedActions: new Set(['compact']), resolveQuote: resourceId => actorScope.queries.resolveQuote(resourceId) }),
+        },
+        close: () => {
+          productConnections.delete(connection)
+          connectionOptions.close()
+        },
+      })
+      productConnections.add(connection)
+      return connection
+    }
+    const createLocalProductConnection: BuddyServiceHandle['createLocalProductConnection'] = (transport) => {
+      if (!commands || !commandContext || !options.productIdentity)
+        throw new ProductProtocolError('SERVICE_NOT_READY')
+      return createProductConnection({ ...transport, allowLocalEffects: true, context: { ...options.productIdentity, ...commands.identity, ownerPrincipalId: commandContext.principal.actorId, deviceId: commandContext.principal.actorId, credentialId: commandContext.principal.actorId, grantGeneration: '0', role: 'owner', connectionId: transport.connectionId, clientSessionId: randomUUID() } })
+    }
+    if (commandContext && options.productIdentity) {
+      privateNetwork = await host.start('runtime.private_network', async ({ defer }) => {
+        const avatars = new RemoteAvatarService(options.database)
+        const controller: PrivateNetworkController = new PrivateNetworkController({ database: options.database, ...options.productIdentity!, serviceInstanceId: commandContext.identity.serviceInstanceId, secrets: options.platform.privateNetworkSecrets, bytes: async (request, response, identity) => avatars.bytes(request, response, controller.auth.principal(identity)) || await remoteUploads!.bytes(request, response, controller.auth.principal(identity)) || await remoteResources!.bytes(request, response, controller.auth.principal(identity)), connect: (identity, transport) => createProductConnection({ ...transport, context: controller.auth.context(identity), assertCurrent: () => controller.auth.assertCurrent(identity), trustedPrincipal: controller.auth.principal(identity) }) })
+        defer(() => controller.close())
+        await controller.restore()
+        return controller
+      })
+    }
+    const platformRecovery = {
+      pauseContinuations: () => { for (const scope of chatQueueService!.continuationScopes()) chatQueueService!.pause(scope) },
+      incompleteRunIds: () => runs.listIncomplete().map(run => run.id),
+      cancelRun: (id: string, reason: string) => runner.cancel(id, reason),
+      suspendConnectors: () => connectorService.suspendPlatform(),
+      resumeConnectors: () => connectorService.resumePlatform(),
+      invalidateSessions: () => sessions.invalidateAll(),
+      isStopping: () => productStopping,
+    }
+    return {
+      commands,
+      createProductConnection,
+      createLocalProductConnection,
+      assertPlatformAvailable,
+      suspendPlatform: reason => platformLifecycle.suspend(platformRecovery, reason),
+      resumePlatform: () => platformLifecycle.resume(platformRecovery),
+      connectClient: (role, peer) => {
+        const disconnect = clients.connect(role, peer, registerClient)
+        if (!commands || !commandContext || role !== 'product' || !options.productIdentity)
+          return disconnect
+        try {
+          const stopProduct = registerLocalProductConnection(peer, transport => createLocalProductConnection({
+            ...transport,
+            connectionId: randomUUID(),
+            assertCurrent: () => {
+              if (peer.closed)
+                throw new ProductProtocolError('NOT_AUTHORIZED')
+            },
+          }))
+          return () => {
+            stopProduct()
+            disconnect()
+          }
+        }
+        catch (error) {
+          disconnect()
+          throw error
+        }
+      },
+      startMaintenance: () => options.eventLog.startMaintenance({ isBusy }),
+      async dispose() {
+        productStopping = true
+        for (const [actorId, scope] of actorProductScopes) {
+          scope.sync.stopping()
+          scope.sync.dispose()
+          actorCommandScopes.get(actorId)!.stopAccepting()
+        }
+        for (const connection of productConnections) connection.close()
+        for (const scope of actorCommandScopes.values()) scope.stopAccepting()
+        clients.stopAccepting()
+        try {
+          await options.eventLog.stopMaintenance()
+        }
+        finally {
+          await host.stop().finally(stopLifecycleDiagnostics)
+        }
+      },
+      prepareIdleShutdown() {
+        if (isBusy())
+          return false
+        productStopping = true
+        for (const scope of actorCommandScopes.values()) scope.stopAccepting()
+        clients.stopAccepting()
+        void options.eventLog.stopMaintenance().catch(() => record({ event: 'runtime.maintenance.stop_failed', level: 'error' }))
+        void composerDraftService.dispose()
+        void chatTurnService.dispose()
+        void chatCommandService.dispose()
+        chatQueueService!.dispose()
+        void scheduler.dispose()
+        dispatcher.stop()
+        return true
+      },
+      runtime,
+    }
   }
   catch (error) {
     try {

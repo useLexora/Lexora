@@ -1,6 +1,7 @@
-import type { DesktopTaskPinnedItem } from '@buddy-electron/shared/desktopApi'
+import type { DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
+import type { TaskActivity, TaskIndex } from '../../contracts'
 
 export type TaskIndexRow
   = | {
@@ -19,6 +20,18 @@ export type TaskIndexRow
     spaceTask?: boolean
   }
 
+export type TaskHistoryRow = TaskIndexRow | {
+  key: string
+  kind: 'section'
+  section: DesktopTaskSidebarSection
+} | {
+  key: string
+  kind: 'more'
+  spaceId: string | null
+  initialized: boolean
+  loading: boolean
+}
+
 export interface TaskIndexProjection {
   pinnedItems: DesktopTaskPinnedItem[]
   pinnedRows: TaskIndexRow[]
@@ -30,6 +43,8 @@ export type DesktopTaskPinnedDropPosition = 'after' | 'before'
 
 export function resolveTaskIndexProjection(input: {
   expandedSpaceIds: ReadonlySet<string>
+  markedTaskIds: ReadonlySet<string>
+  unreadTaskIds: ReadonlySet<string>
   pinnedItems: ReadonlyArray<DesktopTaskPinnedItem>
   spaces: ReadonlyArray<LocalSpace>
   tasks: ReadonlyArray<LocalConversationSummary>
@@ -47,6 +62,15 @@ export function resolveTaskIndexProjection(input: {
     tasks.push(task)
     tasksBySpace.set(task.spaceId, tasks)
   }
+
+  const compareTasks = (left: LocalConversationSummary, right: LocalConversationSummary) => (
+    Number(input.markedTaskIds.has(right.id)) - Number(input.markedTaskIds.has(left.id))
+    || Number(input.unreadTaskIds.has(right.id)) - Number(input.unreadTaskIds.has(left.id))
+    || right.lastActivityAt.localeCompare(left.lastActivityAt)
+  )
+  globalTasks.sort(compareTasks)
+  for (const tasks of tasksBySpace.values())
+    tasks.sort(compareTasks)
 
   const pinnedItems = resolveVisiblePinnedItems({
     items: input.pinnedItems,
@@ -67,7 +91,7 @@ export function resolveTaskIndexProjection(input: {
       if (item.kind === 'conversation') {
         return [{
           task: globalTasksById.get(item.id)!,
-          key: `pinned:${pinKey}`,
+          key: `conversation:${item.id}`,
           kind: 'task' as const,
           pinKey,
           pinnedTopLevel: true,
@@ -76,7 +100,7 @@ export function resolveTaskIndexProjection(input: {
 
       const space = spacesById.get(item.id)!
       const rows: TaskIndexRow[] = [{
-        key: `pinned:${pinKey}`,
+        key: `space:${space.id}`,
         kind: 'space',
         pinKey,
         pinnedTopLevel: true,
@@ -87,7 +111,7 @@ export function resolveTaskIndexProjection(input: {
       const spaceTasks = tasksBySpace.get(space.id) ?? []
       return rows.concat(spaceTasks.map(task => ({
         task,
-        key: `pinned:${pinKey}:conversation:${task.id}`,
+        key: `conversation:${task.id}`,
         kind: 'task' as const,
         pinKey,
         spaceTask: true,
@@ -102,6 +126,60 @@ export function resolveTaskIndexProjection(input: {
       )),
     globalTasks: globalTasks.filter(task => !pinnedConversationIds.has(task.id)),
   }
+}
+
+export function getTaskHistoryScopeKey(spaceId: string | null): string {
+  return spaceId === null ? 'global' : `space:${spaceId}`
+}
+
+export function resolveTaskHistoryRows(input: {
+  projection: TaskIndexProjection
+  collapsedSections: ReadonlySet<DesktopTaskSidebarSection>
+  expandedSpaceIds: ReadonlySet<string>
+  scopes: TaskIndex['history']['scopes']['value']
+}): TaskHistoryRow[] {
+  const rows: TaskHistoryRow[] = []
+  const addMore = (spaceId: string | null) => {
+    const scopeKey = getTaskHistoryScopeKey(spaceId)
+    const scope = input.scopes.get(scopeKey)
+    if (scope?.initialized && !scope.hasMore)
+      return
+    rows.push({
+      key: `more:${scopeKey}`,
+      kind: 'more',
+      spaceId,
+      initialized: scope?.initialized ?? false,
+      loading: scope?.loading ?? false,
+    })
+  }
+  const addSection = (section: DesktopTaskSidebarSection, items: TaskIndexRow[]) => {
+    rows.push({ key: `section:${section}`, kind: 'section', section })
+    if (input.collapsedSections.has(section))
+      return
+    let spaceId: string | null = null
+    for (const row of items) {
+      if (spaceId !== null && (row.kind === 'space' || !row.spaceTask)) {
+        addMore(spaceId)
+        spaceId = null
+      }
+      rows.push(row)
+      if (row.kind === 'space' && input.expandedSpaceIds.has(row.space.id))
+        spaceId = row.space.id
+    }
+    if (spaceId !== null)
+      addMore(spaceId)
+    if (section === 'tasks')
+      addMore(null)
+  }
+  if (input.projection.pinnedRows.length)
+    addSection('pinned', input.projection.pinnedRows)
+  addSection('spaces', input.projection.spaceRows)
+  addSection('tasks', input.projection.globalTasks.map(task => ({
+    key: `conversation:${task.id}`,
+    kind: 'task',
+    task,
+  })))
+  return rows
 }
 
 export function prependDesktopTaskPinnedItem(
@@ -145,19 +223,20 @@ export function getDesktopTaskPinnedItemKey(item: DesktopTaskPinnedItem): string
   return `${item.kind}:${item.id}`
 }
 
+const activityPriority: Record<TaskActivity, number> = { idle: 0, running: 1, awaiting_answer: 2, awaiting_approval: 3 }
+
 export function resolveSpaceActivities(
   tasks: ReadonlyArray<LocalConversationSummary>,
-): ReadonlyMap<string, LocalConversationSummary['activity']> {
-  const activities = new Map<string, LocalConversationSummary['activity']>()
+  taskActivities: ReadonlyMap<string, TaskActivity> = new Map(),
+): ReadonlyMap<string, TaskActivity> {
+  const activities = new Map<string, TaskActivity>()
   for (const task of tasks) {
-    if (!task.spaceId || task.activity === 'idle')
+    const activity = taskActivities.get(task.id) ?? task.activity
+    if (!task.spaceId || activity === 'idle')
       continue
-    const current = activities.get(task.spaceId)
-    // Waiting for approval needs the user, so it outranks running.
-    if (current === 'awaiting_approval')
-      continue
-    if (current === undefined || task.activity === 'awaiting_approval')
-      activities.set(task.spaceId, task.activity)
+    const current = activities.get(task.spaceId) ?? 'idle'
+    if (activityPriority[activity] > activityPriority[current])
+      activities.set(task.spaceId, activity)
   }
   return activities
 }
@@ -176,7 +255,7 @@ function createSpaceRows(
     return rows
   return rows.concat(tasks.map(task => ({
     task,
-    key: `space:${space.id}:conversation:${task.id}`,
+    key: `conversation:${task.id}`,
     kind: 'task' as const,
     spaceTask: true,
   })))

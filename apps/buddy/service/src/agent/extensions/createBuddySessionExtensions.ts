@@ -1,35 +1,49 @@
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { BuddySettings } from '../../../../shared/buddies/buddySettings'
+import type { BuddyUserMessageContentV1 } from '../../../../shared/conversation/buddyUserContent'
 import type { BuddyServiceTier } from '../../../../shared/conversation/modelSelection'
 import type { ApplicationDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
+import type { ImagePreferences } from '../../../../shared/images/imagePreferences'
 import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approvalPolicy'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import type { BuddySessionMode } from '../../../../shared/permissions/sessionMode'
+import type { CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
 import type { ApprovalService } from '../../approvals/ApprovalService'
 import type { BuddyToolClassificationResult } from '../../approvals/toolClassification'
 import type { AttachmentService } from '../../attachments/AttachmentService'
+import type { ImageBlobStore } from '../../attachments/ImageBlobStore'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { DirectoryGrantService } from '../../directories/DirectoryGrantService'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
+import type { ImageGenerationMaterialWriter } from '../../images/ImageGenerationMaterialStore'
+import type { ImageReadingMaterialWriter } from '../../images/ImageReadingMaterialStore'
+import type { ImageReadingService } from '../../images/ImageReadingService'
 import type { NetworkPermissionsStore } from '../../permissions/NetworkPermissionsClient'
+import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
+import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ShellSandboxClient } from '../../sandbox/ShellSandboxClient'
+import type { ExtensionShellRegistry } from '../../sandbox/ShellSelection'
 import type { BuddyInputReferenceStore } from '../context/BuddyInputReference'
+import type { CodemodeWorkerPool } from '../execution/CodemodeWorkerPool'
 import type { ExecutionDelegationService } from '../execution/ExecutionDelegationService'
 import type { BuddyCapability, BuddyCapabilityFactory, BuddyCapabilityResourceRevision } from './BuddyCapability'
 import type { BuddyExtensionRunContext, BuddyExtensionRunContextStore } from './BuddyExtensionRunContext'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyToolExposureResolver } from './discovery/toolDiscoveryContract'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
+import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
+import { createImageReadingCapability } from '../../images/imageReadingExtension'
 import { observeSessionPermissions } from '../../permissions/observeSessionPermissions'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { ToolExecutionPermissions } from '../../permissions/ToolExecutionPermissions'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
 import { createShellCapability } from '../../sandbox/shellCapability'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
+import { createAskUserCapability } from './askUserCapability'
 import { createMutationToolWrapper } from './changeCaptureExtension'
 import { createChatQueueExtension } from './chatQueueExtension'
 import { createCodemodeCapability } from './codemodeExtension'
@@ -45,7 +59,12 @@ import { createModelSwitchExtension } from './modelSwitchExtension'
 import { createToolPolicyExtension } from './toolPolicyExtension'
 
 export interface BuddySessionExtensionServices {
+  codemodeWorkers: CodemodeWorkerPool
+  getInputProjection?: (conversationId: string, messageId: string) => Pick<BuddyUserMessageContentV1, 'materialProjection' | 'resourceSnapshots'> | null
   networkPermissions?: NetworkPermissionsStore
+  imageReading?: Pick<ImageReadingService, 'read' | 'allowsNativeInput'>
+  getImagePreferences?: (signal: AbortSignal) => Promise<ImagePreferences>
+  questions?: Pick<UserQuestionService, 'ask' | 'wait'>
   delegation?: Pick<ExecutionDelegationService, 'execute' | 'pending' | 'assertShellExecutionAllowed'>
   followUp?: (runId: string, signal: AbortSignal) => Promise<void>
   prepareForRun?: (signal: AbortSignal) => Promise<void>
@@ -60,9 +79,13 @@ export interface BuddySessionExtensionServices {
   recordPermissions?: ApplicationDiagnosticReporter
   resolveToolExposure?: BuddyToolExposureResolver
   shellSandbox?: Pick<ShellSandboxClient, 'exec'>
+  shells?: Pick<ExtensionShellRegistry, 'snapshot'>
 }
 
 export interface CreateBuddySessionExtensionsOptions {
+  imageStore?: ImageBlobStore
+  writeImageMaterial?: ImageReadingMaterialWriter
+  writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
   actorKind?: 'actor' | 'npc'
   approvalPolicy: BuddyApprovalPolicy
   canonicalRoot: string
@@ -79,9 +102,9 @@ export interface CreateBuddySessionExtensionsOptions {
 }
 
 export interface BuddySessionExtensions {
-  getPermissionSettings: () => BuddyPermissionSettings
+  getPermissionSettings: () => ExecutionPermissionSettings
   updatePermissionSettings: (settings: BuddyPermissionSettings) => void
-  setCodemodeEnabled: (enabled: boolean) => void
+  setCodemodeMode: (mode: CodemodeMode) => void
   assertCodemodeReady: () => void
   toolCapabilities: Pick<SessionToolCapabilities, 'onDidChange' | 'snapshot'>
   dispose: () => Promise<void>
@@ -103,10 +126,27 @@ export async function createBuddySessionExtensions(
   const sandboxDirectories = new SandboxDirectoryPermissions()
   const runContext: BuddyExtensionRunContextStore = { current: null }
   let permissionSettings: BuddyPermissionSettings = { approvalPolicy: options.approvalPolicy, executionProfile: options.executionProfile }
-  let codemodeEnabled = false
-  const codemode = createCodemodeCapability(() => codemodeEnabled)
+  let codemodeMode: CodemodeMode = 'off'
+  const codemode = createCodemodeCapability(() => codemodeMode, {
+    async acquireWorker(toolCallId, signal) {
+      const run = runContext.current
+      if (!run)
+        throw new Error('RUN_CONTEXT_UNAVAILABLE')
+      const release = await services.codemodeWorkers.acquire(signal, () => {
+        run.onToolExecutionPhase?.({ toolCallId, toolName: 'codemode', phase: 'queued' })
+      })
+      try {
+        run.onToolExecutionPhase?.({ toolCallId, toolName: 'codemode', phase: 'executing', executionBasis: 'tool' })
+        return release
+      }
+      catch (error) {
+        release()
+        throw error
+      }
+    },
+  })
   const fileAccessLimit = options.fileAccessLimit ?? 'inherit'
-  const getExecutionProfile = () => fileAccessLimit === 'read_only' ? 'read_only' : permissionSettings.executionProfile
+  const getFileExecutionProfile = () => fileAccessLimit === 'read_only' ? 'read_only' : permissionSettings.executionProfile
   const inputReferences: BuddyInputReferenceStore = { pending: null }
   const executionPermissions = new ToolExecutionPermissions()
   const diagnostics = observeSessionPermissions({ grants: grants.onDidChange, sandbox: sandboxDirectories.onDidChange, tools: executionPermissions.onDidChange }, options.conversationId, services.recordPermissions)
@@ -152,7 +192,7 @@ export async function createBuddySessionExtensions(
       approvalService: services.approvalService,
       cwd: options.canonicalRoot,
       executionPermissions,
-      get executionProfile() { return getExecutionProfile() },
+      get executionProfile() { return permissionSettings.executionProfile },
       fileAccessLimit,
       getToolScopeDenial: toolName => toolScope ? toolScope.denial(toolName) : 'TOOL_SCOPE_UNAVAILABLE',
       getGrants: () => grants.snapshot,
@@ -161,6 +201,13 @@ export async function createBuddySessionExtensions(
         : { id: options.conversationId, kind: 'conversation' },
     })
     capabilities.push(codemode, ...await services.createCapabilities({
+      writeGeneratedImageMaterial: options.writeGeneratedImageMaterial,
+      createFileWriter: (event) => {
+        const run = runContext.current
+        if (!run)
+          throw new Error('RUN_CONTEXT_UNAVAILABLE')
+        return createCapturedFileWriter({ conversationId: options.conversationId, cwd: options.canonicalRoot, run, event, authorization, mutations: services.mutations, files: services.fileResources, changes: services.changeCaptureService, getGrants: () => [...grants.snapshot, ...executionPermissions.get(run, event.toolCallId)] })
+      },
       authorizeNetwork: async (input) => {
         const run = runContext.current
         if (!run)
@@ -180,20 +227,33 @@ export async function createBuddySessionExtensions(
         if (denial)
           throw Object.assign(new Error(denial), { toolCallBlockReason: denial })
       },
-      isCodemodeEnabled: () => codemodeEnabled,
+      isCodemodeEnabled: () => codemodeMode !== 'off',
       conversationId: options.conversationId,
-      get executionProfile() { return getExecutionProfile() },
+      get executionProfile() { return getFileExecutionProfile() },
       cwd: options.canonicalRoot,
       getRunId: () => runContext.current?.runId,
+      getActorId: () => runContext.current?.actorIdentity?.id,
+      getImagePreferences: () => runContext.current?.imagePreferences,
       getExecutionGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
       get grants() { return grants.snapshot },
       sessionMode: options.sessionMode,
       signal: lifetime.signal,
     }))
-    capabilities.push(createShellCapability({
+    if (services.imageReading && options.imageStore && options.writeImageMaterial) {
+      capabilities.push(createImageReadingCapability({
+        cwd: options.canonicalRoot,
+        store: options.imageStore,
+        writeMaterial: options.writeImageMaterial,
+        readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
+        getGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+      }))
+    }
+    const shells = await services.shells?.snapshot(lifetime.signal)
+    const shellCapability = createShellCapability({
+      shells,
       cwd: options.canonicalRoot,
-      execution: resolveShellExecution(getExecutionProfile()),
-      getExecution: () => resolveShellExecution(getExecutionProfile()),
+      execution: resolveShellExecution(getFileExecutionProfile()),
+      getExecution: () => resolveShellExecution(getFileExecutionProfile()),
       getGrants: () => grants.snapshot,
       resourceReadRoots: options.skillReadRoots ?? [],
       getRunContext: () => runContext.current,
@@ -203,13 +263,16 @@ export async function createBuddySessionExtensions(
       mutations: services.mutations,
       receiptDirectory: services.receiptDirectory,
       assertExecutionAllowed: ({ run }) => services.delegation?.assertShellExecutionAllowed(run.runId),
-    }))
+    })
+    capabilities.push(shellCapability)
+    if (services.questions && options.sessionMode === 'interactive')
+      capabilities.push(createAskUserCapability({ service: services.questions, runContext }))
     if (services.delegation) {
       capabilities.push(createDelegationCapability({
         service: services.delegation,
         runContext,
         actorKind: options.actorKind ?? 'actor',
-        getPermissions: () => ({ ...permissionSettings, executionProfile: getExecutionProfile() }),
+        getPermissions: () => ({ ...permissionSettings }),
       }))
     }
     creationSignal.throwIfAborted()
@@ -270,7 +333,7 @@ export async function createBuddySessionExtensions(
     ]
 
     return {
-      getPermissionSettings: () => ({ ...permissionSettings, executionProfile: getExecutionProfile() }),
+      getPermissionSettings: () => ({ ...permissionSettings, fileAccessLimit }),
       updatePermissionSettings: (settings) => {
         if (settings.approvalPolicy === permissionSettings.approvalPolicy && settings.executionProfile === permissionSettings.executionProfile)
           return
@@ -280,8 +343,9 @@ export async function createBuddySessionExtensions(
           sandboxDirectories.clear(runContext.current)
         }
         authorization.updatePermissionSettings(settings)
+        shellCapability.refreshExecution()
       },
-      setCodemodeEnabled: enabled => codemodeEnabled = enabled,
+      setCodemodeMode: mode => codemodeMode = mode,
       assertCodemodeReady: codemode.assertReady,
       dispose,
       resourceRevisions,

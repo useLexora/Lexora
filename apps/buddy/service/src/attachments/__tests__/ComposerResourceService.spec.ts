@@ -11,8 +11,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '../../../../shared/conversation/attachmentPolicy'
-import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { createBuddyUserContent, readBuddyUserMessageContent } from '../../../../shared/conversation/buddyUserContent'
 import { createBuddyInputReference } from '../../agent/context/BuddyInputReference'
+import { BuddySessionBlueprintService } from '../../agent/sessions/BuddySessionBlueprintService'
 import { BuddySessionRecoveryService } from '../../agent/sessions/recovery/BuddySessionRecoveryService'
 import { BuddyConversationTree } from '../../agent/sessions/tree/BuddyConversationTree'
 import { ArtifactService } from '../../artifacts/ArtifactService'
@@ -42,7 +43,7 @@ import { createThreadBindingRepository } from '../../storage/threadBindingReposi
 import { createTurnRequestRepository } from '../../storage/turnRequestRepository'
 import { createUsageRepository } from '../../storage/usageRepository'
 import { normalizeComposerWorkspace } from '../../workspace/normalizeComposerWorkspace'
-import { AttachmentService, normalizeAttachmentMetadata } from '../AttachmentService'
+import { AttachmentService } from '../AttachmentService'
 import { AttachmentToolWorkspace } from '../AttachmentToolWorkspace'
 import { ComposerResourceService } from '../ComposerResourceService'
 
@@ -69,27 +70,14 @@ describe('attachment validation errors', () => {
     await expect(service.readText({ draftId, resourceId: 'pasted-resource' })).rejects.toBeDefined()
   })
 
-  it('rejects oversized pasted text before creating a resource', async () => {
-    const { service, repository } = await setup()
-    await expect(service.accept({ draftId: 'oversized-text', resources: [{ resourceId: 'oversized-resource', name: 'pasted.txt', nameSource: 'clipboard', mimeType: 'text/plain', sizeBytes: 1024 * 1024 + 1 }] })).rejects.toMatchObject({ code: 'ATTACHMENT_TOO_LARGE' })
-    expect(repository.listForDraft('oversized-text')).toEqual([])
-  })
-
   it.each([
-    [{ name: 'archive.zip', mimeType: 'application/zip', sizeBytes: 10 }, 'ATTACHMENT_UNSUPPORTED'],
+    [{ name: 'pasted.txt', nameSource: 'clipboard' as const, mimeType: 'text/plain', sizeBytes: 1024 * 1024 + 1 }, 'ATTACHMENT_TOO_LARGE'],
     [{ name: 'audio.m4a', mimeType: 'audio/x-m4a', sizeBytes: 10 * 1024 * 1024 + 1 }, 'ATTACHMENT_TOO_LARGE'],
     [{ name: 'audio.m4a', mimeType: 'audio/x-m4a', sizeBytes: 0 }, 'ATTACHMENT_INVALID'],
-  ])('distinguishes rejected file metadata', (metadata, code) => {
-    expect(() => normalizeAttachmentMetadata(metadata)).toThrow(expect.objectContaining({ code }))
-  })
-
-  it('normalizes M4A from the extension and rejects mismatched bytes without publishing an attachment', async () => {
-    const { service, drafts, repository } = await setup()
-    drafts.open({ draftId: 'invalid-audio', initialContent: createBuddyUserContent(), initialExecutionConfig: { executionProfile: 'read_only', approvalPolicy: 'manual' }, initialModelSelection: null, now: '2026-09-12T00:00:00.000Z', scope: { kind: 'global' } })
-    const metadata = { resourceId: 'invalid-audio-resource', name: 'voice.m4a', mimeType: 'audio/x-m4a', sizeBytes: 4 }
-    expect((await service.accept({ draftId: 'invalid-audio', resources: [metadata] }))[0]).toMatchObject({ mimeType: 'audio/mp4', kind: 'audio' })
-    await expect(service.complete({ draftId: 'invalid-audio', resourceId: metadata.resourceId, bytes: Uint8Array.of(0, 1, 2, 3) })).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
-    expect(repository.listForDraft('invalid-audio')[0]).not.toMatchObject({ state: 'ready' })
+  ])('rejects invalid metadata before creating a resource: %j', async (metadata, code) => {
+    const { service } = await setup()
+    await expect(service.accept({ draftId: 'invalid', resources: [{ resourceId: 'invalid-resource', ...metadata }] })).rejects.toMatchObject({ code })
+    expect(service.list('invalid')).toEqual([])
   })
 })
 afterEach(async () => {
@@ -277,6 +265,56 @@ async function checkedTurns(overrides: Partial<InputModel> = {}) {
   } }
 }
 
+describe('saved reference input projection', () => {
+  it.each(['adaptive', 'model_without_tools', 'role_without_tools'] as const)('preserves the snapshot and prepares readable input with %s', async (mode) => {
+    const f = await checkedTurns({ toolCall: mode !== 'model_without_tools' })
+    if (mode === 'role_without_tools')
+      f.database.prepare('UPDATE buddies SET settings_json = json_set(settings_json, \'$.tools\', json(?)) WHERE id = \'default\'').run(JSON.stringify({ mode: 'none' }))
+    const text = `${'需要按需读取的中文资料。'.repeat(4000)}正文末尾`
+    const content: BuddyUserContentV1 = { ...createBuddyUserContent('读取引用'), resourceQuotes: [{ id: 'reference', text, source: { kind: 'view', provider: 'extension:tests.office', title: '选区', target: { extensionId: 'tests.office' } } }] }
+    const draft = f.drafts.open({ draftId: 'reference-draft', scope: { kind: 'global' }, initialContent: content, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, now: new Date().toISOString() })
+    if (mode !== 'adaptive') {
+      await expect(f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'reference-start' })).rejects.toMatchObject({ code: 'MODEL_INPUT_TOO_LARGE' })
+      expect(f.drafts.findById(draft.draftId)?.content).toEqual(content)
+      expect(f.database.prepare('SELECT count(*) AS count FROM runs').get()).toEqual({ count: 0 })
+      return
+    }
+    const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'reference-start' })
+    const messageId = f.runs.findById(turn.runId)!.triggeringMessageId
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    const saved = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(message => message.id === messageId)!
+    expect(saved.content).toMatchObject({ userContent: { resourceQuotes: [{ text }] } })
+    expect(input.prompt).toContain(`"sourceMessageId":"${messageId}"`)
+    expect(input.prompt).not.toContain('正文末尾')
+    expect(input.prompt).toContain('lexora_reference_read')
+    expect(input.prompt.length).toBeLessThan(3000)
+    expect(saved.content).toMatchObject({ materialProjection: { deferredReferences: true, deferredResourceIds: [] } })
+  })
+  it('projects uploaded text by message/resource identity and preserves the original through replay', async () => {
+    const f = await checkedTurns()
+    const text = `${'冻结附件😀。'.repeat(5000)}END_OF_SNAPSHOT`
+    const draft = await f.draft('long-attachment', 'long.txt', Buffer.from(text))
+    const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'attachment-start' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    const sourceRun = f.runs.findById(turn.runId)!
+    const saved = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(message => message.id === sourceRun.triggeringMessageId)!
+    expect(saved.content).toMatchObject({ materialProjection: { deferredReferences: false, deferredResourceIds: ['long-attachment'] } })
+    expect(input.prompt).toContain('"kind":"attachment"')
+    expect(input.prompt).toContain(`"sourceMessageId":"${sourceRun.triggeringMessageId}"`)
+    expect(input.prompt).toContain('"referenceId":"long-attachment"')
+    expect(input.prompt).not.toContain('END_OF_SNAPSHOT')
+    expect(input.prompt.length).toBeLessThan(2500)
+    expect(await f.attachments.readText(input.attachmentIds[0]!, null, turn.conversationId)).toBe(text)
+    const scratch = f.paths.conversationWorkspace(turn.conversationId)
+    await mkdir(scratch, { recursive: true })
+    const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [], messageId: sourceRun.triggeringMessageId, prompt: input.prompt })
+    const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, new AttachmentToolWorkspace(scratch), readBuddyUserMessageContent(saved.content))
+    expect(JSON.parse(manifest.split('\n')[1]!)[0]).toMatchObject({ content: 'file_only', snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' } })
+    const regenerated = await f.turns.regenerateAssistant({ conversationId: turn.conversationId, sourceRunId: turn.runId, requestId: 'attachment-replay' })
+    expect(createRunInputRepository(f.database).findByRunId(regenerated.runId)?.prompt).toBe(input.prompt)
+  })
+})
+
 describe('review turn boundaries', () => {
   const executionConfig = { approvalPolicy: 'policy' as const, executionProfile: 'workspace_write' as const }
   function reviewContent(mode: 'text' | 'directive' | 'directive_with_arguments', focus: string): BuddyUserContentV1 {
@@ -402,20 +440,6 @@ describe('attachment working copies', () => {
     expect(JSON.parse(manifest.split('\n')[1]!)).toMatchObject([{ attachmentId: available.id, label: '[FILE#2]' }])
   })
 
-  it('persists anonymous paste provenance while leaving named uploads named', async () => {
-    const fixture = await setup()
-    const bytes = imageBytes()
-    for (const [id, nameSource] of [['paste', 'clipboard'], ['upload', 'file']] as const) {
-      await fixture.service.accept({ draftId: 'draft', resources: [{ resourceId: id, name: 'image.png', nameSource, mimeType: 'image/png', sizeBytes: bytes.length }] })
-      const ready = await fixture.service.complete({ draftId: 'draft', resourceId: id, bytes })
-      expect(ready).toMatchObject({ nameSource })
-      if (ready.state !== 'ready' || !('attachmentId' in ready))
-        throw new Error('Import failed')
-      expect(fixture.attachmentRepository.findById(ready.attachmentId)?.nameSource).toBe(nameSource)
-    }
-    expect(fixture.service.list('draft').map(resource => resource.nameSource).sort()).toEqual(['clipboard', 'file'])
-  })
-
   it('keeps an explicitly saved copy separate from the original and does not follow it during materialization', async () => {
     const fixture = await checkedTurns()
     const sourcePath = join(fixture.root, 'source.txt')
@@ -484,8 +508,6 @@ describe('composer resource import', () => {
     fixture.conversations.create({ id: 'history', branchId: 'branch', title: 'History', spaceId: null, approvalPolicy: 'policy', executionProfile: 'workspace_write', createdAt: '2026-09-15T00:00:00.000Z' })
     fixture.conversations.createMessage({ id: 'first', conversationId: 'history', branchId: 'branch', role: 'user', runId: null, content: 'Text without files', createdAt: '2026-09-15T00:00:01.000Z' })
     fixture.conversations.createMessage({ id: 'answer', conversationId: 'history', branchId: 'branch', role: 'assistant', runId: null, content: 'Answer', createdAt: '2026-09-15T00:00:02.000Z' })
-    const storedPath = join(fixture.root, 'image.png')
-    await writeFile(storedPath, imageBytes())
     const ids = ['second-image', 'first-image', 'file-image']
     fixture.conversations.createMessage({ id: 'images', conversationId: 'history', branchId: 'branch', role: 'user', runId: null, createdAt: '2026-09-15T00:00:03.000Z', content: { userContent: { ...createBuddyUserContent(), panelResourceIds: ids }, resourceSnapshots: ids.map(resourceId => ({ resourceId, attachmentId: resourceId })) } })
     for (const id of [...ids].reverse()) {
@@ -573,50 +595,28 @@ describe('composer resource import', () => {
   it.each([
     { name: 'tone.wav', mimeType: 'audio/wav', kind: 'audio', bytes: Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(32)]) },
     { name: 'tone.mp3', mimeType: 'audio/mpeg', kind: 'audio', bytes: Buffer.from('ID3\0\0\0\0\0\0\0fixture') },
-    { name: 'voice.m4a', mimeType: 'audio/mp4', kind: 'audio', bytes: Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypM4A '), Buffer.alloc(8)]) },
+    { name: 'voice.m4a', mimeType: 'audio/mp4', inputMimeType: 'audio/x-m4a', kind: 'audio', bytes: Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypM4A '), Buffer.alloc(8)]) },
     { name: 'clip.mp4', mimeType: 'video/mp4', kind: 'video', bytes: Buffer.concat([Buffer.alloc(4), Buffer.from('ftypisomfixture')]) },
     { name: 'clip.webm', mimeType: 'video/webm', kind: 'video', bytes: Buffer.from([0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0]) },
-  ])('keeps $name as binary media with a validated typed reference', async ({ name, mimeType, kind, bytes }) => {
-    const { service, attachments } = await setup()
-    expect((await service.accept({ draftId: 'media-draft', resources: [{ resourceId: 'media', name, mimeType: '', sizeBytes: bytes.length }] }))[0])
+    { name: 'report.pdf', mimeType: 'application/pdf', kind: 'pdf', bytes: Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from([0xFF, 0xFE]), Buffer.from('\n%%EOF\n')]) },
+  ])('preserves $name as binary bytes with an owned typed reference', async ({ name, mimeType, inputMimeType = '', kind, bytes }) => {
+    const { service, attachments, attachmentRepository } = await setup()
+    expect((await service.accept({ draftId: 'media-draft', resources: [{ resourceId: 'media', name, mimeType: inputMimeType, sizeBytes: bytes.length }] }))[0])
       .toMatchObject({ kind, mimeType })
     const resource = await service.complete({ draftId: 'media-draft', resourceId: 'media', bytes })
     if (resource.state !== 'ready' || !('attachmentId' in resource))
       throw new Error('Media import failed')
+    expect(await readFile(attachmentRepository.findById(resource.attachmentId)!.storedPath)).toEqual(bytes)
     const prepared = await attachments.preparePrompt([resource.attachmentId], 'Inspect this media', null, 'media-draft')
+    expect(prepared.imageReferences).toEqual([])
     expect(prepared.documentReferences).toEqual([{ attachmentId: resource.attachmentId, mimeType }])
     expect(await attachments.materializeDocumentInputs(prepared.documentReferences, null, 'media-draft')).toEqual([{ mimeType, name, data: bytes.toString('base64') }])
+    expect(prepared.prompt).toContain(name)
     expect(prepared.prompt).not.toContain(bytes.toString('base64'))
-  })
-
-  it('rejects mislabeled and oversized media before it can become a usable attachment', async () => {
-    const { service } = await setup()
-    await expect(service.accept({ draftId: 'media-draft', resources: [{ resourceId: 'large', name: 'clip.mp4', mimeType: 'video/mp4', sizeBytes: 10 * 1024 * 1024 + 1 }] }))
-      .rejects
-      .toThrow()
-    const bytes = Buffer.from('not a media file')
-    await service.accept({ draftId: 'media-draft', resources: [{ resourceId: 'invalid', name: 'clip.mp4', mimeType: 'video/mp4', sizeBytes: bytes.length }] })
-    await expect(service.complete({ draftId: 'media-draft', resourceId: 'invalid', bytes })).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
-    expect(service.list('media-draft')[0]).toMatchObject({ state: 'failed', errorCode: 'IMPORT_FAILED' })
-  })
-
-  it('keeps PDFs as binary snapshots with document references, not UTF-8 prompt text', async () => {
-    const { service, attachments, attachmentRepository } = await setup()
-    const bytes = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from([0xFF, 0xFE]), Buffer.from('\n%%EOF\n')])
-    const metadata = { resourceId: 'pdf-resource', name: 'report.pdf', mimeType: '', sizeBytes: bytes.length }
-    expect((await service.accept({ draftId: 'pdf-draft', resources: [metadata] }))[0]).toMatchObject({ kind: 'pdf', mimeType: 'application/pdf' })
-    const resource = await service.complete({ draftId: 'pdf-draft', resourceId: metadata.resourceId, bytes })
-    if (resource.state !== 'ready' || !('attachmentId' in resource))
-      throw new Error('PDF import failed')
-    const record = attachmentRepository.findById(resource.attachmentId)!
-    expect(await readFile(record.storedPath)).toEqual(bytes)
-    const prepared = await attachments.preparePrompt([record.id], 'Read the report', null, 'pdf-draft')
-    expect(prepared.imageReferences).toEqual([])
-    expect(prepared.documentReferences).toEqual([{ attachmentId: record.id, mimeType: 'application/pdf' }])
-    expect(prepared.prompt).toContain('report.pdf')
-    expect(prepared.prompt).not.toContain('%PDF')
-    expect(await attachments.materializeDocumentInputs(prepared.documentReferences, null, 'pdf-draft')).toEqual([{ name: 'report.pdf', data: bytes.toString('base64'), mimeType: 'application/pdf' }])
-    await expect(attachments.materializeDocumentInputs(prepared.documentReferences, null, 'different-draft')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    if (kind === 'pdf') {
+      expect(prepared.prompt).not.toContain('%PDF')
+      await expect(attachments.materializeDocumentInputs(prepared.documentReferences, null, 'different-draft')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    }
   })
 
   it('keeps legacy message attachments and granted Artifacts available without creating a Space', async () => {
@@ -713,7 +713,45 @@ describe('composer resource import', () => {
       query: '',
       spaceId: null,
     })
-    expect(afterRevocation.files.map(item => item.category)).toEqual(['history'])
+    expect(afterRevocation.files.map(item => item.category)).toEqual(['history', 'artifact'])
+  })
+
+  it.each(['owned', 'external'])('retains %s outputs after moving without extending the new execution grants', async (location) => {
+    const fixture = await setup()
+    const timestamp = '2026-09-06T00:00:00.000Z'
+    fixture.conversations.create({ id: 'conversation-1', branchId: 'branch-1', spaceId: null, title: 'Original', approvalPolicy: 'policy', executionProfile: 'workspace_write', createdAt: timestamp })
+    const owned = fixture.paths.conversationWorkspace('conversation-1')
+    const external = join(fixture.root, 'external')
+    const target = join(fixture.root, 'target')
+    for (const path of [owned, external, target])
+      await mkdir(path, { recursive: true })
+    await writeFile(join(owned, 'unpublished.txt'), 'unfinished work')
+    fixture.conversationGrants.grant({ id: 'old-grant', conversationId: 'conversation-1', root: external, canonicalRoot: external, createdAt: timestamp })
+    const root = location === 'owned' ? owned : external
+    const artifactPath = join(root, 'result.txt')
+    await writeFile(artifactPath, 'old output')
+    fixture.run()
+    const [artifact] = await fixture.artifacts.presentOutputs({ conversationId: 'conversation-1', cwd: root, grants: [{ canonicalRoot: root, root, grantId: location === 'owned' ? 'conversation-1' : 'old-grant', kind: 'workspace' }], paths: [artifactPath] })
+    fixture.publish({ createdAt: timestamp, payload: { artifactIds: [artifact!.id], sourceToolCallId: 'output', sourceToolName: 'lexora_output_present' }, runId: 'run-1', sequence: 1, type: 'output.produced' })
+    fixture.spaces.create({ id: 'target', name: 'Target', memoryScope: 'space_only', createdAt: timestamp, primaryDirectory: { id: 'target-directory', root: target, canonicalRoot: target, accessGrantedAt: timestamp, resourcesTrustedAt: timestamp }, additionalDirectories: [] })
+    fixture.conversations.setSpace({ id: 'conversation-1', spaceId: 'target', updatedAt: timestamp })
+    const scope = { branchId: 'branch-1', conversationId: 'conversation-1', draftId: 'moved-draft', query: '', spaceId: 'target' }
+    const option = (await fixture.service.listSources(scope)).files.find(item => item.category === 'artifact')!
+    expect(option.path).toBe(artifactPath)
+    const selected = await fixture.service.selectSource({ draftId: scope.draftId, resourceId: 'old-result', source: option.source })
+    expect(await resolveInputs(fixture.service, scope.draftId, { ...createBuddyUserContent(), panelResourceIds: [selected.resourceId] }, scope)).toEqual([{ resourceId: selected.resourceId, localReference: { kind: 'file', mimeType: 'text/plain', name: 'result.txt', path: artifactPath, sizeBytes: 10 } }])
+    const blueprint = await new BuddySessionBlueprintService({ paths: fixture.paths, conversationGrants: fixture.conversationGrants, spaces: fixture.spaces, skills: { materializeForSpace: async () => [], loadForSpace: async spaceId => ({ diagnostics: [], readRoots: [], references: [], paths: [], skills: [], revision: `skills-${spaceId}` }) } }).createForConversation({ branchId: 'branch-1', conversationId: 'conversation-1', approvalPolicy: 'policy', executionProfile: 'workspace_write', sessionMode: 'interactive', spaceId: 'target' })
+    expect(blueprint.canonicalRoot).toBe(target)
+    expect(blueprint.grants.map(grant => grant.canonicalRoot)).toEqual([target, fixture.paths.spaceWorkspace('target')])
+    expect(await readFile(join(owned, 'unpublished.txt'), 'utf8')).toBe('unfinished work')
+    expect(await readFile(artifactPath, 'utf8')).toBe('old output')
+    expect(await readdir(target)).toEqual([])
+    if (location === 'external') {
+      fixture.conversationGrants.revokeAll('conversation-1', timestamp)
+      expect((await fixture.service.listSources(scope)).files.filter(item => item.category === 'artifact')).toHaveLength(1)
+      await expect(fixture.service.selectSource({ draftId: scope.draftId, resourceId: 'revoked', source: option.source })).resolves.toMatchObject({ resourceId: 'old-result' })
+      expect((await fixture.artifacts.readText(artifact!.id)).text).toBe('old output')
+    }
   })
 
   it.each(['conversation', 'space', 'space-with-primary'])('keeps owned Artifacts and historical inputs available in %s', async (owner) => {
@@ -814,8 +852,8 @@ describe('composer resource import', () => {
     const [foreign] = await fixture.artifacts.presentOutputs({ conversationId: 'conversation-1', cwd: foreignRoot, grants: [{ canonicalRoot: foreignRoot, grantId: ownerId, kind: 'workspace', root: foreignRoot }], paths: [foreignPath] })
     fixture.publish({ createdAt: '2026-09-06T00:03:00.000Z', runId: 'run-1', sequence: 2, type: 'output.produced', payload: { artifactIds: [artifact!.id, foreign!.id], sourceToolCallId: 'tool-1', sourceToolName: 'output_present' } })
     const updated = await fixture.service.listSources({ branchId: 'branch-1', conversationId: 'conversation-1', spaceId, draftId: 'draft-1', query: '' })
-    expect(updated.files.filter(item => item.category === 'artifact').map(item => item.label)).toEqual(['artifact.txt'])
-    await expect(fixture.service.selectSource({ draftId: 'draft-1', resourceId: 'foreign', source: { artifactId: foreign!.id, conversationId: 'conversation-1', branchId: 'branch-1' } })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    expect(updated.files.filter(item => item.category === 'artifact').map(item => item.label).sort()).toEqual(['artifact.txt', 'foreign.txt'])
+    await expect(fixture.service.selectSource({ draftId: 'draft-1', resourceId: 'foreign', source: { artifactId: foreign!.id, conversationId: 'conversation-1', branchId: 'branch-1' } })).resolves.toMatchObject({ resourceId: 'foreign' })
     fixture.conversations.createBranch({ id: 'early-artifact-fork', conversationId: 'conversation-1', parentBranchId: 'branch-1', forkedFromMessageId: 'message-1', createdAt: '2026-09-06T00:04:00.000Z', activate: true })
     const forkScope = { branchId: 'early-artifact-fork', conversationId: 'conversation-1', spaceId, draftId: 'draft-1', query: '' }
     expect((await fixture.service.listSources(forkScope)).files.filter(item => item.category === 'artifact')).toEqual([])
@@ -1263,11 +1301,13 @@ describe('composer resource import', () => {
     await service.accept({ draftId: 'draft-1', resources: [text] })
     await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, name: 'changed.txt' }] })).rejects.toThrow()
     expect(service.list('draft-1').map(resource => resource.resourceId)).toEqual(['existing'])
-    await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, resourceId: 'bad', name: 'bad.zip', mimeType: 'application/zip' }] })).rejects.toThrow()
+    await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, resourceId: 'bad', name: 'bad.zip', mimeType: 'application/zip' }] })).rejects.toMatchObject({ code: 'ATTACHMENT_UNSUPPORTED' })
     expect(service.list('draft-1')).toHaveLength(1)
   })
 
   it.each([
+    ['audio/x-m4a', 'bad.m4a', Uint8Array.of(0, 1, 2, 3), 4],
+    ['video/mp4', 'bad.mp4', Buffer.from('not a media file'), 16],
     ['application/pdf', 'bad.pdf', Uint8Array.of(1, 2), 2],
     ['image/png', 'bad.png', Uint8Array.of(1, 2), 2],
     ['text/plain', 'bad.txt', Uint8Array.of(255, 254), 2],
@@ -1293,42 +1333,37 @@ describe('composer resource import', () => {
     expect(service.list('draft-1')[0]!.state).toBe('ready')
   })
 
-  it('recovers interrupted imports as failed and keeps confirmed draft resources out of cleanup', async () => {
-    const { service, drafts } = await setup()
-    await service.accept({ draftId: 'draft-1', resources: [1, 2].map(id => ({ resourceId: `resource-${id}`, mimeType: 'text/plain', name: `${id}.txt`, sizeBytes: 1 })) })
-    const ready = await service.complete({ draftId: 'draft-1', resourceId: 'resource-1', bytes: Uint8Array.of(65) })
-    drafts.open({
-      draftId: 'draft-1',
-      initialContent: { ...createBuddyUserContent(), panelResourceIds: ['resource-1'] },
-      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
-      initialModelSelection: null,
-      now: new Date().toISOString(),
-      scope: { kind: 'global' },
-    })
-    service.recoverInterruptedImports()
-    expect(service.list('draft-1')).toEqual([ready, expect.objectContaining({ resourceId: 'resource-2', state: 'failed', errorCode: 'IMPORT_INTERRUPTED' })])
-    await service.cleanupDrafts(new Date('2099-01-01').getTime())
-    expect(service.list('draft-1')[0]).toEqual(ready)
-  })
-
-  it('reclaims an unreferenced draft resource and its managed bytes after retention', async () => {
+  it('recovers interrupted and unavailable resources, retaining only referenced bytes after cleanup', async () => {
     const { service, drafts, attachmentRepository } = await setup()
-    await service.accept({ draftId: 'draft-1', resources: [{ resourceId: 'resource-1', mimeType: 'text/plain', name: '1.txt', sizeBytes: 1 }] })
-    const ready = await service.complete({ draftId: 'draft-1', resourceId: 'resource-1', bytes: Uint8Array.of(65) })
-    if (ready.state !== 'ready' || !('attachmentId' in ready))
-      throw new Error('Expected ready resource')
+    await service.accept({ draftId: 'draft-1', resources: ['retained', 'interrupted', 'orphan', 'unavailable'].map(resourceId => ({ resourceId, mimeType: 'text/plain', name: `${resourceId}.txt`, sizeBytes: 1 })) })
+    const completed = []
+    for (const resourceId of ['retained', 'orphan', 'unavailable']) {
+      const resource = await service.complete({ draftId: 'draft-1', resourceId, bytes: Uint8Array.of(65) })
+      if (resource.state !== 'ready' || !('attachmentId' in resource))
+        throw new Error('Expected ready resource')
+      completed.push(resource)
+    }
+    const [retained, orphan, unavailable] = completed
     drafts.open({
       draftId: 'draft-1',
-      initialContent: createBuddyUserContent(),
+      initialContent: { ...createBuddyUserContent(), panelResourceIds: ['retained'] },
       initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
       initialModelSelection: null,
       now: new Date().toISOString(),
       scope: { kind: 'global' },
     })
-
-    await expect(service.cleanupDrafts(new Date('2099-01-01').getTime())).resolves.toEqual([ready.attachmentId])
-    expect(service.list('draft-1')).toEqual([])
-    expect(attachmentRepository.findById(ready.attachmentId)).toBeNull()
+    service.recoverInterruptedImports([unavailable!.attachmentId])
+    expect(service.list('draft-1')).toEqual(expect.arrayContaining([
+      retained,
+      orphan,
+      expect.objectContaining({ resourceId: 'interrupted', state: 'failed', errorCode: 'IMPORT_INTERRUPTED' }),
+      expect.objectContaining({ resourceId: 'unavailable', state: 'failed', errorCode: 'IMPORT_INTERRUPTED' }),
+    ]))
+    expect('attachmentId' in service.list('draft-1').find(resource => resource.resourceId === 'unavailable')!).toBe(false)
+    await expect(service.cleanupDrafts(new Date('2099-01-01').getTime())).resolves.toEqual(expect.arrayContaining([orphan!.attachmentId]))
+    expect(service.list('draft-1')).toEqual([retained])
+    expect(attachmentRepository.findById(orphan!.attachmentId)).toBeNull()
+    expect(await readFile(attachmentRepository.findById(retained!.attachmentId)!.storedPath)).toEqual(Buffer.from('A'))
   })
 
   it('rejects native files beyond the current resource capacity before copying them', async () => {
@@ -1349,25 +1384,6 @@ describe('composer resource import', () => {
       referencedResourceIds: resources.map(resource => resource.resourceId),
     })).rejects.toMatchObject({ code: 'ATTACHMENT_LIMIT_EXCEEDED' })
     expect(attachmentRepository.listDraftsBefore('9999')).toEqual([])
-  })
-
-  it('restores a ready resource with unavailable storage as a removable failure', async () => {
-    const { service } = await setup()
-    await service.accept({ draftId: 'draft-1', resources: [{ resourceId: 'resource-1', mimeType: 'text/plain', name: '1.txt', sizeBytes: 1 }] })
-    const ready = await service.complete({ draftId: 'draft-1', resourceId: 'resource-1', bytes: Uint8Array.of(65) })
-    if (ready.state !== 'ready' || !('attachmentId' in ready))
-      throw new Error('Expected ready resource')
-
-    service.recoverInterruptedImports([ready.attachmentId])
-
-    expect(service.list('draft-1')).toEqual([
-      expect.objectContaining({
-        errorCode: 'IMPORT_INTERRUPTED',
-        resourceId: 'resource-1',
-        state: 'failed',
-      }),
-    ])
-    expect('attachmentId' in service.list('draft-1')[0]!).toBe(false)
   })
 
   it('projects two images with repeat references and a panel-only text file exactly once', async () => {

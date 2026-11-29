@@ -11,8 +11,10 @@ import { executionsChanged } from '../../../shared/executions/executionPresentat
 import { webSettingsChanged } from '../../../shared/network/webApi'
 import { notificationsChanged } from '../../../shared/notifications/notificationApi'
 import { providerNotifications } from '../../../shared/providers/providerApi'
+import { userQuestionsChanged } from '../../../shared/questions/userQuestionApi'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
 import { runNotifications } from '../../../shared/runs/runApi'
+import { taskMetricsChanged } from '../../../shared/runs/taskMetricsApi'
 import { runtimeResponseSchemas } from '../../../shared/runtime/serviceState'
 import { skillChangedSchema, skillReviewRequested } from '../../../shared/skills/skillApi'
 import { spaceChanged } from '../../../shared/spaces/spaceApi'
@@ -20,6 +22,9 @@ import { spaceFilesChanged } from '../../../shared/spaces/spaceFileApi'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 
 export function registerLocalChatNotifications(options: RegisterLocalChatIpcOptions): () => void {
+  let notificationRevision = 0
+  const notifyCenter = () => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.notificationsChanged, { revision: ++notificationRevision })
+  const inboxSubscription = options.notificationInbox?.onChanged(notifyCenter)
   const stopStateSubscription = options.runtime.onStateChange((state) => {
     const parsed = runtimeResponseSchemas.runtimeState.safeParse(state)
     if (parsed.success)
@@ -31,6 +36,18 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
       const event = contract.params.safeParse(notification.params)
       if (event.success)
         sendToRenderer(options.getWindow(), contract === artifactsChanged ? LOCAL_CHAT_IPC_CHANNELS.artifactsChanged : LOCAL_CHAT_IPC_CHANNELS.changesChanged, event.data)
+      return
+    }
+    if (notification.method === taskMetricsChanged.method) {
+      const event = taskMetricsChanged.params.safeParse(notification.params)
+      if (event.success)
+        sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.runsMetricsChanged, event.data)
+      return
+    }
+    if (notification.method === userQuestionsChanged.method) {
+      const event = userQuestionsChanged.params.safeParse(notification.params)
+      if (event.success)
+        sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.questionsChanged, event.data)
       return
     }
     if (notification.method === executionsChanged.method) {
@@ -60,7 +77,7 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
     if (notification.method === notificationsChanged.method) {
       const result = notificationsChanged.params.safeParse(notification.params)
       if (result.success)
-        sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.notificationsChanged, result.data)
+        notifyCenter()
       return
     }
     if (notification.method === composerResourcesChanged.method) {
@@ -145,6 +162,7 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
     }
   })
   return () => {
+    inboxSubscription?.dispose()
     stopNotificationSubscription()
     stopStateSubscription()
   }

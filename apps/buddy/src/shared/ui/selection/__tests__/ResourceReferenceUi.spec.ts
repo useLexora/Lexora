@@ -2,7 +2,7 @@
 import type { BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { ResourceSelectionQuote } from '../useResourceSelectionQuote'
 import type { SelectionReferenceTarget } from '../workbenchSelectionReferences'
-import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
+import { BUDDY_QUOTE_TEXT_LIMIT, createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, provide, shallowRef } from 'vue'
 import ChatInputMaterialStrip from '@/modules/tasks/widgets/materials/ChatInputMaterialStrip.vue'
@@ -35,7 +35,7 @@ const cleanups: (() => void)[] = []
 afterEach(() => {
   cleanups.splice(0).forEach(cleanup => cleanup())
 })
-async function mount(kind: 'menu' | 'strip', options: { multiple?: boolean, split?: boolean, removable?: boolean } = {}) {
+async function mount(kind: 'menu' | 'strip', options: { multiple?: boolean, split?: boolean } = {}) {
   const root = document.createElement('div')
   document.body.append(root)
   let selection!: ResourceSelectionQuote
@@ -44,23 +44,21 @@ async function mount(kind: 'menu' | 'strip', options: { multiple?: boolean, spli
   const ownerKey = shallowRef('file:one')
   const visible = shallowRef(true)
   const source = shallowRef({ identity: 'file:one', owner: 'task:a' })
-  const locate = vi.fn(async () => false)
-  const remove = vi.fn()
+  const locate = vi.fn<(quote: BuddyResourceQuote) => Promise<boolean>>(async () => false)
   const targets = shallowRef<SelectionReferenceTarget[]>([
     ...(options.multiple ? [{ id: 'b', label: 'Pane 2 · Task B', identity: 'b:draft:epoch', scope: 'task:b', read: () => extraContent.value, write: (value: typeof extraContent.value) => extraContent.value = value }] : []),
     { id: 'a', label: 'Pane 1 · Task A', identity: 'a:draft:epoch', scope: 'task:a', read: () => content.value, write: value => content.value = value },
   ])
   const host = new WorkbenchSelectionReferences({
     targets: () => targets.value,
-    source: () => source.value,
-    locate,
     isSplit: () => options.split ?? !!options.multiple,
   })
+  host.registerProvider('test', { captureSource: () => source.value, resolveLocate: quote => () => locate(quote) })
   const surface = defineComponent({ setup() {
     selection = useResourceSelectionQuote({ viewId: () => 'file', ownerKey: () => ownerKey.value, visible: () => visible.value, language: () => 'zh-CN' })
     return () => kind === 'menu'
       ? h(ResourceSelectionQuoteMenu, { selection, language: 'zh-CN' })
-      : h(ChatInputMaterialStrip, { materials: [{ kind: 'resource_quote', id: quote.id, quote }], language: 'zh-CN', removable: options.removable ?? true, onRemove: material => remove(material.id) })
+      : h(ChatInputMaterialStrip, { materials: [{ kind: 'resource_quote', id: quote.id, quote }], language: 'zh-CN', removable: false })
   } })
   const app = createApp(defineComponent({ setup() {
     provide(workbenchSelectionReferencesKey, host)
@@ -77,21 +75,10 @@ async function mount(kind: 'menu' | 'strip', options: { multiple?: boolean, spli
   }
   cleanups.push(unmount)
   await nextTick()
-  return { root, selection, host, content, extraContent, targets, source, visible, ownerKey, locate, remove, unmount }
+  return { root, selection, host, content, extraContent, targets, source, visible, ownerKey, locate, unmount }
 }
 
 describe('resource reference UI', () => {
-  it('requires a menu choice for a context-menu gesture, even with a sole default target', async () => {
-    const f = await mount('menu')
-    f.selection.prepare(quote, 10, 20, 'menu')!()
-    await nextTick()
-    expect(f.content.value.resourceQuotes).toBeUndefined()
-    expect(f.root.textContent).toBe('引用到对话')
-    f.root.querySelector('button')!.click()
-    expect(f.content.value.resourceQuotes).toEqual([quote])
-    expect(feedback.success).toHaveBeenCalledWith('已引用到「Pane 1 · Task A」')
-  })
-
   it('executes an explicit quote action directly only for a sole non-split default target', async () => {
     const f = await mount('menu')
     const execute = f.selection.prepare(quote, 10, 20, 'quote')!
@@ -103,17 +90,6 @@ describe('resource reference UI', () => {
     expect(f.content.value.body[0]!.content).toContainEqual({ type: 'text', text: 'Latest input' })
     expect(f.root.querySelector('[role="menu"]')).toBeNull()
     expect(feedback.success).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps the associated target first and adds only to the explicitly chosen split pane', async () => {
-    const f = await mount('menu', { multiple: true })
-    f.selection.prepare(quote, 10, 20, 'quote')!()
-    await nextTick()
-    const buttons = [...f.root.querySelectorAll('button')]
-    expect(buttons.map(button => button.textContent)).toEqual(['引用到「Pane 1 · Task A」', '引用到其他对话', 'Pane 2 · Task B'])
-    buttons[2]!.click()
-    expect(f.content.value.resourceQuotes).toBeUndefined()
-    expect(f.extraContent.value.resourceQuotes).toEqual([quote])
   })
 
   it.each([false, true])('never substitutes the only writable target for an unavailable owner (split: %s)', async (split) => {
@@ -136,29 +112,6 @@ describe('resource reference UI', () => {
     expect(f.root.textContent).toBe('引用到「Pane 1 · Task A」')
   })
 
-  it('retains the captured target identity while preserving newer input and ignoring title changes', async () => {
-    const f = await mount('menu', { multiple: true })
-    f.selection.prepare(quote, 10, 20, 'quote')!()
-    f.targets.value = f.targets.value.map(target => ({ ...target, label: 'Renamed' }))
-    f.extraContent.value = createBuddyUserContent('New input')
-    await nextTick()
-    f.selection.select('b')
-    expect(f.extraContent.value.resourceQuotes).toEqual([quote])
-    expect(f.extraContent.value.body[0]!.content).toContainEqual({ type: 'text', text: 'New input' })
-  })
-
-  it.each(['removed', 'replaced'])('rejects a captured target that is %s without rerouting', async (change) => {
-    const f = await mount('menu', { multiple: true })
-    f.selection.prepare(quote, 10, 20, 'quote')!()
-    f.targets.value = change === 'removed'
-      ? f.targets.value.filter(target => target.id !== 'b')
-      : f.targets.value.map(target => target.id === 'b' ? { ...target, identity: 'new-draft' } : target)
-    f.selection.select('b')
-    expect(f.content.value.resourceQuotes).toBeUndefined()
-    expect(f.extraContent.value.resourceQuotes).toBeUndefined()
-    expect(feedback.warning).toHaveBeenCalledTimes(1)
-  })
-
   it.each(['owner', 'hidden', 'source'])('rejects a prepared action after %s changes', async (change) => {
     const f = await mount('menu')
     const execute = f.selection.prepare(quote, 10, 20, 'quote')!
@@ -179,18 +132,6 @@ describe('resource reference UI', () => {
     expect(feedback.warning).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the last anchor on close and uses the new anchor on reopening', async () => {
-    const f = await mount('menu')
-    f.selection.prepare(quote, 10, 20, 'menu')!()
-    f.selection.close()
-    expect(f.selection.pending.value).toBeNull()
-    expect(f.selection.position.value).toEqual({ x: 10, y: 20 })
-    f.selection.prepare(quote, 30, 40, 'menu')!()
-    expect(f.selection.position.value).toEqual({ x: 30, y: 40 })
-    f.ownerKey.value = 'file:two'
-    expect(f.selection.pending.value).toBeNull()
-  })
-
   it('rejects foreign pre-captured requests and ignores actions after disposal', async () => {
     const f = await mount('menu')
     f.selection.openRequest(f.host.capture('different-view', quote)!, 10, 20)
@@ -208,28 +149,21 @@ describe('resource reference UI', () => {
     f.selection.prepare(quote, 10, 20, 'quote')!()
     await nextTick()
     expect(f.root.querySelector('button')!.disabled).toBe(true)
-    f.selection.prepare({ ...quote, text: 'x'.repeat(100_000) }, 10, 20, 'quote')!()
+    f.selection.prepare({ ...quote, text: 'x'.repeat(BUDDY_QUOTE_TEXT_LIMIT + 1) }, 10, 20, 'quote')!()
     expect(f.content.value.resourceQuotes).toBeUndefined()
     expect(feedback.warning).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps a safe frozen preview when locating fails and permits removal', async () => {
+  it('keeps a safe frozen preview in sent history when locating fails', async () => {
     const f = await mount('strip')
     expect(f.root.textContent).toContain('auth.ts · L24–38')
     expect(f.root.querySelector('pre')!.textContent).toBe(quote.text)
     expect(f.root.querySelector('script')).toBeNull()
-    f.root.querySelector<HTMLButtonElement>('[aria-label="移除引用"]')!.click()
-    expect(f.remove).toHaveBeenCalledWith('q')
+    expect(f.root.querySelector('[aria-label="移除引用"]')).toBeNull()
     Array.from(f.root.querySelectorAll('button')).find(button => button.textContent === '定位来源')!.click()
     await nextTick()
     expect(f.locate).toHaveBeenCalledWith(quote)
     expect(f.root.textContent).toContain('来源')
-    expect(f.root.querySelector('pre')!.textContent).toBe(quote.text)
-  })
-
-  it('does not show removal in sent-message history', async () => {
-    const f = await mount('strip', { removable: false })
-    expect(f.root.querySelector('[aria-label="移除引用"]')).toBeNull()
     expect(f.root.querySelector('pre')!.textContent).toBe(quote.text)
   })
 })

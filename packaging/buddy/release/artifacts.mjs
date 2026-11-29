@@ -5,17 +5,19 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { desktopUpdateArtifactName } from '../../../apps/buddy/electron/shared/desktopDistribution.ts'
 import { CPU_ARCHITECTURE } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { androidArtifact } from '../../mobile/release/apk.mjs'
 import { resolveBuddyOutputPaths } from './output-paths.mjs'
 import { readBuddyProductMetadata } from './release-metadata.mjs'
 import { requirePackageFormat, resolveBuildTarget } from './targets.mjs'
 
 const formats = {
-  deb: { directory: 'desktop', artifact: 'lexora-buddy-ubuntu' },
-  rpm: { directory: 'rpm', artifact: 'lexora-buddy-fedora' },
-  pacman: { directory: 'arch', artifact: 'lexora-buddy-arch' },
-  nsis: { directory: 'windows', artifact: 'lexora-buddy-windows' },
-  zip: { directory: 'macos', artifact: 'lexora-buddy-macos' },
-  dmg: { directory: 'macos', artifact: 'lexora-buddy-macos' },
+  'deb': { directory: 'desktop', artifact: 'lexora-buddy-ubuntu' },
+  'rpm': { directory: 'rpm', artifact: 'lexora-buddy-fedora' },
+  'pacman': { directory: 'arch', artifact: 'lexora-buddy-arch' },
+  'nsis': { directory: 'windows', artifact: 'lexora-buddy-windows' },
+  'windows-zip': { directory: 'windows', artifact: 'lexora-buddy-windows' },
+  'macos-zip': { directory: 'macos', artifact: 'lexora-buddy-macos' },
+  'dmg': { directory: 'macos', artifact: 'lexora-buddy-macos' },
 }
 
 export const releasePackages = [
@@ -27,8 +29,10 @@ export const releasePackages = [
   { targetId: 'linux-arm64', format: 'pacman' },
   { targetId: 'win32-x64', format: 'nsis' },
   { targetId: 'win32-arm64', format: 'nsis' },
+  { targetId: 'win32-x64', format: 'windows-zip' },
+  { targetId: 'win32-arm64', format: 'windows-zip' },
   { targetId: 'darwin-arm64', format: 'dmg' },
-  { targetId: 'darwin-arm64', format: 'zip' },
+  { targetId: 'darwin-arm64', format: 'macos-zip' },
 ]
 
 export function desktopArtifactName(target, format, version) {
@@ -54,8 +58,14 @@ export function desktopArtifact(target, format, { cwd } = {}) {
 
 export function readBuddyReleaseMetadata(cwd) {
   const artifacts = releasePackages.map(({ targetId, format }) => desktopArtifact(resolveBuildTarget(targetId), format, { cwd }))
+  return { ...readBuddyProductMetadata(cwd), artifacts }
+}
+
+export function readLexoraReleaseMetadata(cwd) {
+  const desktop = readBuddyReleaseMetadata(cwd)
+  const artifacts = [...desktop.artifacts, androidArtifact(cwd)]
   return {
-    ...readBuddyProductMetadata(cwd),
+    ...desktop,
     artifacts,
     checksums: artifacts.map(({ name, path }) => ({ name: `${name}.sha256`, path: `${path}.sha256` })),
     checksum: { name: 'SHA256SUMS.txt', path: join(resolveBuddyOutputPaths(cwd).outputRoot, 'artifacts/SHA256SUMS.txt') },

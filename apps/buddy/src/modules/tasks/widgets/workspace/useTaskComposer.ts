@@ -4,26 +4,32 @@ import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 import { computed } from 'vue'
 
 export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
-  const editorKey = computed(() => props.composer.editorKey.value)
-  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment'>>(() => {
+  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment' | 'chineseInputTriggers'>>(() => {
     const composer = props.composer
     const execution = props.execution
     return {
       isActorInput: !execution.editingMessageId.value && execution.isActorInput.value,
+      inputDelivery: !execution.editingMessageId.value && execution.inputExecution.value
+        ? {
+            mode: execution.inputDelivery.value?.mode ?? 'current',
+            answering: execution.inputExecution.value.canAnswer,
+          }
+        : undefined,
       canUpdatePermissionSettings: composer.canUpdatePermissionSettings.value,
       canSend: execution.canSend.value && !execution.isMutatingBranch.value,
       composerContent: composer.composerContent.value,
       contextUsage: composer.contextUsage.value,
       draft: composer.draft.value,
       draftId: composer.draftId.value,
+      editorKey: composer.editorKey.value,
       resources: composer.resources.value,
       rejectedResourceIds: composer.rejectedResourceIds,
       beginImport: composer.beginImport,
       importPastedText: composer.importPastedText,
       readResourceText: composer.readResourceText,
       selectSource: composer.selectSource,
-      isRunning: Boolean(execution.activeRun.value || execution.stoppingRunId.value),
-      isStopping: Boolean(execution.stoppingRunId.value),
+      isRunning: Boolean(execution.inputExecution.value || execution.activeRun.value || execution.stoppingRunId.value),
+      isStopping: Boolean(execution.stoppingRunId.value || execution.inputExecution.value?.stopping),
       isSelectingFiles: composer.isSelectingFiles.value,
       isSending: execution.isSending.value || execution.isMutatingBranch.value,
       isUpdatingPermissionSettings: composer.isUpdatingPermissionSettings.value,
@@ -47,5 +53,5 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
     await (execution.editingMessageId.value ? execution.submitEditedMessage(payload) : execution.send(payload))
   }
 
-  return { bindings, editorKey, sendMessage }
+  return { bindings, sendMessage }
 }

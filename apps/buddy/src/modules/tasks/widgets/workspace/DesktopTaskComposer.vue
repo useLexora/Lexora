@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyActorReference, BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { TaskComposerHostProps } from './typing'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 import { useTemplateRef } from 'vue'
@@ -12,7 +12,7 @@ import { useComposerSubmissionFocus } from './useComposerSubmissionFocus'
 import { useTaskComposer } from './useTaskComposer'
 
 const props = defineProps<TaskComposerHostProps>()
-defineSlots<{ leadingContext?: () => unknown }>()
+defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown, accessory?: () => unknown }>()
 const router = useRouter()
 const { chat } = useDesktopUi()
 const composerRef = useTemplateRef<InstanceType<typeof DesktopChatComposer>>('composerRef')
@@ -20,9 +20,10 @@ defineExpose({
   focus: () => composerRef.value?.focus(),
   openModelSelector: () => composerRef.value?.openModelSelector(),
   quote: (quote: BuddyMessageQuote) => composerRef.value?.quote(quote) ?? 'unavailable',
+  mentionActor: (reference: BuddyActorReference) => composerRef.value?.mentionActor(reference) ?? false,
 })
 
-const { bindings, editorKey, sendMessage } = useTaskComposer(props)
+const { bindings, sendMessage } = useTaskComposer(props)
 const { withSubmissionFocus } = useComposerSubmissionFocus({
   draftId: () => props.composer.draftId.value,
   ready: () => props.focusReady && !bindings.value.isSending,
@@ -41,7 +42,8 @@ function manageSkills() {
 <template>
   <ChatMessageQueue
     :items="execution.queuedMessages.value"
-    :active-buddy-id="execution.activeRun.value?.buddyId"
+    :recipient-names="execution.queueRecipientNames.value"
+    :active-buddy-id="execution.inputExecution.value?.buddyId ?? execution.activeRun.value?.buddyId"
     :pending="execution.pendingQueueActions.value"
     :language="language"
     @cancel="execution.cancelQueuedMessage"
@@ -49,11 +51,14 @@ function manageSkills() {
   />
   <DesktopChatComposer
     ref="composerRef"
-    :key="editorKey"
     v-bind="bindings"
+    :speech-enabled="focusReady"
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
+    :chinese-input-triggers="chat.chineseInputTriggers"
     :manage-skills="manageSkills"
     :has-queued-messages="execution.queuedMessages.value.length > 0"
+    :inline-materials="inlineMaterials"
+    :welcome-layout="welcomeLayout"
     @attach="composer.selectAttachments"
     @retry-resource="composer.retryResource"
     @dismiss-interaction="composer.dismissInteraction"
@@ -65,6 +70,12 @@ function manageSkills() {
     @update-model="composer.selectModel"
     @update-service-tier="composer.setSelectedServiceTier"
   >
+    <template v-if="$slots.accessory" #accessory>
+      <slot name="accessory" />
+    </template>
+    <template #decoration>
+      <slot name="decoration" />
+    </template>
     <template #leadingContext>
       <slot name="leadingContext" />
     </template>

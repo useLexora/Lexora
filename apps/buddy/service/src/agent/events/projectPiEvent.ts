@@ -5,15 +5,18 @@ import type {
   ToolResultMessage,
 } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { ModelLaunchFailureRecord } from '../../../../shared/providers/modelLaunchFailure'
 import type { BuddyAssistantTextPhase } from '../../../../shared/runs/assistantTextPhase'
 import type { BuddyToolPresentation } from '../../../../shared/runs/runEventPresentation'
 import type { BuddyRunProgress, BuddyRunRetry } from '../../../../shared/runs/runProgress'
+import type { ModelRequestFailureCode } from '../../providers/modelRequestFailure'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 
 import { MAX_BUDDY_MESSAGE_TEXT_LENGTH } from '../../../../shared/conversation/buddyMessageContent'
-import { redactSensitiveText } from '../../../../shared/permissions/approvalReviewPayload'
 import { buddyAssistantTextPhaseSchema } from '../../../../shared/runs/assistantTextPhase'
 import { isToolFailureCode } from '../../../../shared/runs/toolFailure'
+import { normalizeModelRequestFailure } from '../../providers/modelRequestFailure'
 import {
   createBuddyRunOutputs,
   createBuddyToolPresentation,
@@ -33,6 +36,7 @@ export type BuddyProjectedEventType
     | 'message.tool_result'
     | 'output.produced'
     | 'run.progress'
+    | 'tool.phase'
     | 'tool.completed'
     | 'tool.denied'
     | 'tool.failed'
@@ -49,22 +53,9 @@ export interface PiEventProjection {
   events: BuddyProjectedEvent[]
   failureCode?: ModelRequestFailureCode | 'MODEL_REQUEST_ABORTED'
   failureMessage?: string
+  launchFailure?: ModelLaunchFailureRecord
   sourceMessageId?: string
 }
-
-type ModelRequestFailureCode
-  = 'MODEL_NOT_SUPPORTED'
-    | 'MODEL_INPUT_UNSUPPORTED'
-    | 'MODEL_INPUT_TOO_LARGE'
-    | 'RESOURCE_MATERIALIZATION_FAILED'
-    | 'MODEL_REQUEST_FAILED'
-    | 'MODEL_STREAM_INCOMPLETE'
-    | 'MODEL_REQUEST_TIMED_OUT'
-    | 'MODEL_SERVICE_UNAVAILABLE'
-    | 'MODEL_SERVICE_UNREACHABLE'
-    | 'PROVIDER_ACCESS_DENIED'
-    | 'PROVIDER_AUTHENTICATION_FAILED'
-    | 'PROVIDER_RATE_LIMITED'
 
 interface ToolCallState {
   arguments: unknown
@@ -95,7 +86,6 @@ export interface DeniedToolExecution {
 type SessionMessage = Extract<AgentSessionEvent, { type: 'message_end' }>['message']
 
 const MAX_DELTA_LENGTH = 64 * 1024
-const MAX_FAILURE_MESSAGE_LENGTH = 4 * 1024
 const TERMINAL_PRESENTATION_CHECKPOINT_INTERVAL = 16 * 1024
 export function createPiEventProjectionState(
   options: { canonicalRoot?: string } = {},
@@ -194,6 +184,7 @@ export function projectPiEvent(
         arguments: event.args,
         canonicalRoot: state.canonicalRoot,
         result: event.partialResult,
+        previous: previous?.presentation,
         toolName: event.toolName,
       })
       state.toolCalls.set(event.toolCallId, {
@@ -230,6 +221,7 @@ export function projectPiEvent(
         isError: event.isError,
         result: event.result,
         toolName: event.toolName,
+        previous: tool?.presentation,
       })
       const outputs = createBuddyRunOutputs({
         arguments: tool?.arguments,
@@ -327,6 +319,7 @@ function projectToolPresentationUpdate(
     || previous.description !== current.description
     || previous.exitCode !== current.exitCode
     || previous.signal !== current.signal
+    || previous.shellDialect !== current.shellDialect
     || !current.output.startsWith(previous.output)
     || crossesTerminalPresentationCheckpoint(previous.output.length, current.output.length)
   ) {
@@ -507,15 +500,13 @@ function projectMessageContentUpdate(
   }
   if (event.type === 'text_start') {
     const phase = resolvePiTextPhase(event.partial.content[event.contentIndex])
-    if (phase !== 'commentary')
-      return { events: [] }
     return {
       events: [{
         payload: {
           contentIndex: event.contentIndex,
           kind: 'text',
           messageId,
-          phase,
+          ...(phase ? { phase } : {}),
         },
         type: 'message.block.started',
       }],
@@ -524,15 +515,10 @@ function projectMessageContentUpdate(
   if (event.type === 'text_delta' && event.delta) {
     const phase = resolvePiTextPhase(event.partial.content[event.contentIndex])
     return {
-      events: [{
-        payload: {
-          contentIndex: event.contentIndex,
-          delta: event.delta.slice(0, MAX_DELTA_LENGTH),
-          messageId,
-          ...(phase ? { phase } : {}),
-        },
+      events: splitPublicTextDelta(event.delta).map(delta => ({
+        payload: { contentIndex: event.contentIndex, delta, messageId, ...(phase ? { phase } : {}) },
         type: 'message.delta',
-      }],
+      })),
     }
   }
   if (event.type === 'text_end') {
@@ -578,9 +564,9 @@ function projectAssistantMessageEnd(
       ? [{ content, contentIndex, phase: resolvePiTextPhase(content) }]
       : []
   ))
-  const text = selectCompletedText(textBlocks)
+  const content = selectCompletedText(textBlocks)
   const phase = resolveCompletedTextPhase(textBlocks)
-    ?? (message.stopReason === 'toolUse' && text.trim() ? 'commentary' : undefined)
+    ?? (message.stopReason === 'toolUse' && content.text.trim() ? 'commentary' : undefined)
   const missingTextBlockEvents: BuddyProjectedEvent[] = textBlocks.flatMap((block) => {
     if (
       block.phase !== 'commentary'
@@ -601,7 +587,7 @@ function projectAssistantMessageEnd(
   })
   state.completedCommentaryBlockIndexes.clear()
   const modelFailure = message.stopReason === 'error'
-    ? normalizeModelRequestFailure(message.errorMessage)
+    ? normalizeModelRequestFailure(message)
     : null
   const failureCode = modelFailure?.code
     ?? (message.stopReason === 'aborted' ? 'MODEL_REQUEST_ABORTED' : undefined)
@@ -612,7 +598,7 @@ function projectAssistantMessageEnd(
       {
         payload: {
           content: {
-            text,
+            ...content,
             modelId: message.model,
             providerId: message.provider,
           },
@@ -626,6 +612,7 @@ function projectAssistantMessageEnd(
     ],
     ...(failureCode ? { failureCode } : {}),
     ...(modelFailure?.message ? { failureMessage: modelFailure.message } : {}),
+    ...(modelFailure?.launchFailure ? { launchFailure: modelFailure.launchFailure } : {}),
     sourceMessageId: messageId,
   }
 }
@@ -636,14 +623,32 @@ interface ProjectedTextBlock {
   phase: BuddyAssistantTextPhase | undefined
 }
 
-function selectCompletedText(blocks: readonly ProjectedTextBlock[]): string {
+function splitPublicTextDelta(text: string): string[] {
+  if (Buffer.byteLength(text) <= MAX_DELTA_LENGTH)
+    return [text]
+  const parts: string[] = []
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + Math.floor(MAX_DELTA_LENGTH / 3), text.length)
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(end)))
+      end--
+    parts.push(text.slice(start, end))
+    start = end
+  }
+  return parts
+}
+
+function selectCompletedText(blocks: readonly ProjectedTextBlock[]): { text: string, truncated?: true } {
   const selected = blocks.some(block => block.phase === 'final_answer')
     ? blocks.filter(block => block.phase === 'final_answer')
     : blocks
-  return selected
-    .map(block => block.content.text)
-    .join('')
-    .slice(0, MAX_BUDDY_MESSAGE_TEXT_LENGTH)
+  let text = ''
+  for (const block of selected) {
+    const remaining = MAX_BUDDY_MESSAGE_TEXT_LENGTH - text.length
+    text += block.content.text.slice(0, remaining)
+    if (block.content.text.length > remaining)
+      return { text: text.replace(/[\uD800-\uDBFF]$/, ''), truncated: true }
+  }
+  return { text }
 }
 
 function resolveCompletedTextPhase(
@@ -674,48 +679,6 @@ function resolvePiTextPhase(
   catch {
     return undefined
   }
-}
-
-function normalizeModelRequestFailure(value: string | undefined): {
-  code: ModelRequestFailureCode
-  message?: string
-} {
-  const normalized = value ? redactSensitiveText(value).trim() : ''
-  const message = normalized ? normalized.slice(0, MAX_FAILURE_MESSAGE_LENGTH) : undefined
-  return {
-    code: classifyModelRequestFailure(message),
-    ...(message ? { message } : {}),
-  }
-}
-
-function classifyModelRequestFailure(message: string | undefined): ModelRequestFailureCode {
-  if (message === 'MODEL_INPUT_UNSUPPORTED' || message === 'MODEL_INPUT_TOO_LARGE' || message === 'RESOURCE_MATERIALIZATION_FAILED')
-    return message
-  if (!message)
-    return 'MODEL_REQUEST_FAILED'
-  if (/stream ended without (?:a )?finish(?:_| )reason/i.test(message))
-    return 'MODEL_STREAM_INCOMPLETE'
-  if (
-    /(?:unknown|unsupported|invalid)\s+model|model.{0,80}(?:not found|does not exist|not supported|unsupported)|(?:不支持|找不到|不存在|未知).{0,20}模型|模型.{0,20}(?:不支持|找不到|不存在|未知)/i.test(message)
-  ) {
-    return 'MODEL_NOT_SUPPORTED'
-  }
-  if (/\b401\b|unauthori[sz]ed|authentication failed|invalid api[-_ ]?key|认证失败|密钥无效/i.test(message))
-    return 'PROVIDER_AUTHENTICATION_FAILED'
-  if (/\b403\b|forbidden|access denied|permission denied|无权访问|权限不足/i.test(message))
-    return 'PROVIDER_ACCESS_DENIED'
-  if (/\b429\b|too many requests|rate limit|速率限制|请求过多/i.test(message))
-    return 'PROVIDER_RATE_LIMITED'
-  if (/\b504\b|ETIMEDOUT|timed? out|timeout|请求超时|响应超时/i.test(message))
-    return 'MODEL_REQUEST_TIMED_OUT'
-  if (/\b5\d{2}\b|service unavailable|服务不可用/i.test(message))
-    return 'MODEL_SERVICE_UNAVAILABLE'
-  if (
-    /\b404\b|ECONN(?:REFUSED|RESET)|ENOTFOUND|EAI_AGAIN|fetch failed|network error|socket hang up|unable to connect|failed to connect|无法连接|连接失败|网络错误/i.test(message)
-  ) {
-    return 'MODEL_SERVICE_UNREACHABLE'
-  }
-  return 'MODEL_REQUEST_FAILED'
 }
 
 function projectToolMessageEnd(message: ToolResultMessage): PiEventProjection {

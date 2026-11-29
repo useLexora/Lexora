@@ -2,6 +2,7 @@ import type { RuntimeRequestContract } from '../runtime/apiContract'
 import type { DeepReadonly } from '../runtime/apiValidation'
 import { z } from 'zod'
 import { directoryPageSchema, filePreviewSchema } from '../files/filePreview'
+import { mediaPreviewLocationSchema } from '../files/mediaPreview'
 import { idSchema, validationResponseSchemas } from '../runtime/apiValidation'
 
 export const skillReferenceSchema = z.object({
@@ -26,9 +27,16 @@ export const skillSchema = z.object({
   description: z.string(),
   enabled: z.boolean(),
   name: z.string().min(1),
+  invocationName: z.string().min(1).optional(),
   source: z.enum(['directory', 'global', 'space']),
   spaceId: idSchema.nullable(),
-  managedBy: z.enum(['application', 'user', 'external', 'directory']),
+  managedBy: z.enum(['application', 'user', 'external', 'directory', 'plugin']),
+  plugin: z.object({
+    extensionId: z.string().min(1),
+    extensionName: z.string().min(1),
+    contributionId: z.string().min(1),
+    revision: z.string().min(1),
+  }).strict().optional(),
   status: z.enum(['available', 'manual_only', 'disabled', 'shadowed', 'invalid']),
   shadowedBy: idSchema.nullable(),
   revision: z.string(),
@@ -118,6 +126,7 @@ export const skillsRpc = {
   get: { method: 'skills.get', input: targetSchema, response: skillsResponseSchemas.detail },
   listFiles: { method: 'skills.listFiles', input: directoryRequestSchema, response: directoryPageSchema },
   readFile: { method: 'skills.readFile', input: fileTargetSchema, response: filePreviewSchema },
+  resolveImage: { method: 'skills.resolveImage', input: fileTargetSchema, response: mediaPreviewLocationSchema },
   locateFile: { method: 'skills.locateFile', input: fileTargetSchema, response: z.object({ path: z.string() }).strict() },
   preview: { method: 'skills.preview', input: previewInputSchema, response: previewSchema },
   install: { method: 'skills.install', input: skillsRequestSchemas.install, response: skillsResponseSchemas.skills },
@@ -137,4 +146,8 @@ export type SkillChangeNotice = Readonly<z.infer<typeof skillChangedSchema>>
 
 export function isSkillAvailable(skill: Pick<LocalSkill, 'status'>): boolean {
   return skill.status === 'available' || skill.status === 'manual_only'
+}
+
+export function skillInvocationName(skill: Pick<LocalSkill, 'name' | 'invocationName'>): string {
+  return skill.invocationName ?? skill.name
 }

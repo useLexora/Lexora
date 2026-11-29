@@ -135,6 +135,9 @@ export class BuddyConversationTree {
         break
       }
     }
+    const feedback = checkpointFailureMessage(manager, options.repository, conversationId, targetThread)
+    if (feedback)
+      manager.appendCustomMessageEntry(feedback.customType, feedback.content, feedback.display, feedback.details)
     appendPublicPreview(manager, options.repository, { conversationId, branchId, threadId: targetThread, throughSequence })
     return manager
   }
@@ -184,12 +187,17 @@ export class BuddyConversationTreeCursor {
     const result = await session.navigateTree(target, { summarize: false })
     if (result.cancelled || result.aborted || this.manager.getLeafId() !== target)
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    if (run.executionKind !== 'npc_child') {
+    const feedback = checkpointFailureMessage(this.manager, this.#options.repository, run.conversationId, run.threadId)
+    if (feedback)
+      await session.sendCustomMessage(feedback, { triggerTurn: false })
+    {
+      const work = this.#options.repository.findWork(run.id)
       await synchronizePublicContext(session, this.#options.repository, {
         conversationId: run.conversationId,
         threadId: run.threadId,
         branchId: run.branchId,
         throughSequence: this.#options.repository.getPublicSnapshot(run.id),
+        ...(work?.contextMode === 'isolated' ? { sourceIds: work.contextSourceIds } : {}),
         ...(run.purpose !== 'conversation.compaction' ? { skipMessageId: run.triggeringMessageId } : {}),
       })
     }
@@ -207,8 +215,17 @@ export class BuddyConversationTreeCursor {
 
   async resolveStart(run: RunRecord): Promise<string> {
     this.#journal.assertRun(run)
-    if (run.executionKind === 'npc_child')
-      return this.rootId
+    const work = this.#options.repository.findWork(run.id)
+    if (work?.contextMode === 'isolated' || run.executionKind === 'npc_child') {
+      if (!work?.previousRunId)
+        return this.rootId
+      const previous = this.#options.runs.findById(work.previousRunId)
+      if (!previous || previous.threadId !== run.threadId || previous.branchId !== run.branchId
+        || this.#options.isRunHistoryAvailable?.(previous.id) === false) {
+        throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
+      }
+      return this.#checkpoint(previous.id, 'after')
+    }
     const explicit = this.#options.repository.findSource(run.id)
     const throughSequence = this.#options.repository.getPublicSnapshot(run.id)
     const materials = this.#options.repository.listPublications(run.conversationId, run.branchId, throughSequence)
@@ -261,6 +278,22 @@ export class BuddyConversationTreeCursor {
     finally {
       this.#resolving.delete(key)
     }
+  }
+}
+
+function checkpointFailureMessage(manager: SessionManager, repository: ConversationTreeRepository, conversationId: string, threadId: string) {
+  const leaf = manager.getLeafEntry()
+  const checkpoint = leaf && readCheckpoint(leaf)
+  if (checkpoint?.position !== 'after')
+    return
+  const failure = repository.findModelFailure(checkpoint.runId, conversationId, checkpoint.branchId, threadId)
+  if (!failure)
+    return
+  return {
+    customType: 'lexora.model-failure.v1',
+    content: `Host record for the preceding failed model request (not an assistant reply): ${failure.summary} [${failure.code}]`,
+    display: false,
+    details: { runId: checkpoint.runId, failure },
   }
 }
 

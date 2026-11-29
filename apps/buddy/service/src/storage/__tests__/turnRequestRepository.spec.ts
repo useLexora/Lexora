@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { UserQuestionRequest } from '../../../../shared/questions/userQuestionApi'
+import type { ChatTurnServiceOptions } from '../../chat/ChatTurnService'
 import type { TurnRequestCommit } from '../../chat/TurnRequestService'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { ChatTurnService } from '../../chat/ChatTurnService'
 import { TurnRequestService } from '../../chat/TurnRequestService'
 import { RunEventCorruptionError } from '../../events/RunEventFailure'
 import { createAttachmentRepository } from '../attachmentRepository'
@@ -9,11 +12,14 @@ import { createAttachmentRepository } from '../attachmentRepository'
 import { ComposerDraftCommitConflictError } from '../commitComposerDraft'
 import { createComposerDraftRepository } from '../composerDraftRepository'
 import { createConversationRepository } from '../conversationRepository'
-import { openBuddyDatabase } from '../database'
+import { openBuddyDatabase, withTransaction } from '../database'
+import { createRunRepository } from '../runRepository'
+import { createThreadBindingRepository } from '../threadBindingRepository'
 import {
   createTurnRequestRepository,
   TurnRequestConflictError,
 } from '../turnRequestRepository'
+import { createExecutionStorageFixture } from './executionFixture'
 
 const databases: DatabaseSync[] = []
 
@@ -23,11 +29,181 @@ afterEach(() => {
 })
 
 describe('turnRequestRepository', () => {
+  it('publishes accepted facts only after the outer owner transaction commits', () => {
+    const database = createDatabase()
+    const service = new TurnRequestService(database)
+    const events: TurnRequestCommit[] = []
+    service.onDidCommit(event => events.push(event))
+    const original = createComposerDraftRepository(database).findById('draft-1')
+    expect(() => withTransaction(database, () => {
+      service.prepare(createInput())
+      expect(events).toEqual([])
+      throw new Error('owner rejected')
+    })).toThrow('owner rejected')
+    expect(database.prepare('SELECT id FROM runs').all()).toEqual([])
+    expect(createComposerDraftRepository(database).findById('draft-1')).toEqual(original)
+    expect(events).toEqual([])
+    withTransaction(database, () => {
+      service.prepare(createInput())
+      expect(events).toEqual([])
+    })
+    expect(events).toHaveLength(1)
+    expect(database.prepare('SELECT id FROM runs').all()).toEqual([{ id: 'run-1' }])
+    service.dispose()
+  })
+
+  it('continues a persisted question answer without reading or consuming a composer draft', () => {
+    const database = createDatabase()
+    const repository = createTurnRequestRepository(database)
+    repository.prepare(createInput())
+    database.prepare('UPDATE runs SET status = \'completed\' WHERE id = \'run-1\'').run()
+    database.prepare('UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\' WHERE run_id = \'run-1\'').run()
+    const draft = createComposerDraftRepository(database).findById('draft-1')
+    const input = { ...createInput(), draft: null, requestId: 'question-reply:question', requestFingerprint: 'question-answer', questionReply: { requestId: 'question', sourceRunId: 'run-1' }, runId: 'reply-run', userMessageId: 'reply-message', actorIds: ['default'] }
+    expect(() => repository.prepare(input)).toThrow(TurnRequestConflictError)
+    database.prepare('INSERT INTO user_questions (id, run_id, tool_call_id, request_json) VALUES (?, ?, ?, ?)')
+      .run('question', 'run-1', 'ask-call', JSON.stringify({ id: 'question', status: 'answered', conversationId: input.conversationId, branchId: input.branchId }))
+    expect(() => repository.prepare({ ...input, branchId: 'foreign' })).toThrow(TurnRequestConflictError)
+    const reply = repository.prepare(input)
+    expect(reply.draftReceipt).toBeNull()
+    expect(reply.committedFacts?.some(fact => fact.kind === 'draft.consumed')).toBe(false)
+    expect(repository.prepare(input)).toMatchObject({ created: false, runId: reply.runId })
+    expect(createComposerDraftRepository(database).findById('draft-1')).toEqual(draft)
+    expect(database.prepare('SELECT draft_id FROM turn_requests WHERE request_id = ?').get(input.requestId)?.draft_id).toBeNull()
+    expect(database.prepare('SELECT COUNT(*) AS count FROM runs').get()?.count).toBe(2)
+  })
+
+  it.each(['inherited', 'role', 'historical'] as const)('preserves separate permissions for a late question reply with %s read-only restrictions', async (kind) => {
+    const f = createExecutionStorageFixture()
+    databases.push(f.database)
+    f.executions.admitChild(f.child('source', f.actor.id))
+    const snapshot = f.snapshot(f.actor.id)
+    if (kind === 'role')
+      snapshot.settings.limits.fileAccess = 'read_only'
+    const base = kind === 'historical' ? 'read_only' : 'full_access'
+    f.database.prepare('UPDATE conversations SET execution_profile = ?').run('full_access')
+    f.database.prepare('UPDATE runs SET execution_profile = ?, actor_snapshot_json = ? WHERE id = ?').run(base, JSON.stringify(snapshot), 'source')
+    if (kind === 'inherited')
+      f.executions.setFileAccessCeiling('source')
+    f.database.prepare('UPDATE runs SET status = \'completed\'').run()
+    f.database.prepare('UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\'').run()
+    const source = f.runs.findById('source')!
+    const request: UserQuestionRequest = {
+      id: 'question',
+      runId: source.id,
+      rootRunId: source.rootRunId,
+      conversationId: source.conversationId,
+      branchId: source.branchId,
+      buddyName: 'Reviewer',
+      status: 'answered',
+      createdAt: source.startedAt,
+      resolvedAt: source.startedAt,
+      questions: [{ id: 'budget', question: 'What is the budget?', kind: 'text', options: [] }],
+      response: { answers: [{ questionId: 'budget', selectedOptionIds: [], text: '200' }] },
+    }
+    f.database.prepare('INSERT INTO user_questions (id, run_id, tool_call_id, request_json) VALUES (?, ?, ?, ?)')
+      .run(request.id, source.id, 'ask-call', JSON.stringify(request))
+    const repository = createTurnRequestRepository(f.database)
+    const service = new ChatTurnService({
+      definitions: { resolve: async () => ({ definition: snapshot, selection: { ...snapshot.model, contextWindow: 16384, maxTokens: 1024 }, memberModelSelection: snapshot.model }) },
+      conversations: { findById: f.conversations.findById, listBranchMessages: () => [] },
+      conversationLifecycle: { isDeleting: () => false },
+      inputValidation: { validate: async () => {} },
+      runs: f.runs,
+      runInputs: { findByRunId: () => null },
+      turnRequests: repository,
+      turnLauncher: { launch: async (runId: string) => ({ runId, completion: Promise.resolve() }) },
+    } as unknown as ChatTurnServiceOptions)
+    try {
+      const runId = await service.continueQuestion(request, source)
+      expect(f.executions.find(runId)).toMatchObject({
+        fileAccessCeiling: 'read_only',
+        run: { executionProfile: base, executionKind: 'root', threadId: source.threadId },
+      })
+      expect(await service.continueQuestion(request, source)).toBe(runId)
+      expect(f.database.prepare('SELECT COUNT(*) AS count FROM runs WHERE thread_id = ?').get(source.threadId)?.count).toBe(2)
+    }
+    finally {
+      await service.dispose()
+    }
+  })
+
+  it('continues the question owner thread after the same actor completes unrelated work', () => {
+    const database = createDatabase()
+    const repository = createTurnRequestRepository(database)
+    const runs = createRunRepository(database)
+    repository.prepare(createInput())
+    const source = runs.findById('run-1')!
+    const threads = createThreadBindingRepository(database)
+    const original = threads.createIsolated(source.conversationId, source.buddyId, 'actor', source.startedAt).id
+    const unrelated = threads.createIsolated(source.conversationId, source.buddyId, 'actor', source.startedAt).id
+    database.prepare('UPDATE runs SET status = \'completed\', thread_id = ?, pi_session_file = ? WHERE id = ?').run(original, '/fixture/original.jsonl', source.id)
+    database.prepare('UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\' WHERE run_id = ?').run(source.id)
+    runs.create({ ...source, id: 'unrelated-run', triggeringMessageId: 'unrelated-message', status: 'completed', threadId: unrelated, piSessionFile: '/fixture/unrelated.jsonl' })
+    database.prepare('INSERT INTO user_questions (id, run_id, tool_call_id, request_json) VALUES (?, ?, ?, ?)')
+      .run('question', source.id, 'ask-call', JSON.stringify({ id: 'question', status: 'answered', conversationId: source.conversationId, branchId: source.branchId }))
+    const input = { ...createInput(), draft: null, requestId: 'question-reply:question', requestFingerprint: 'question-answer', questionReply: { requestId: 'question', sourceRunId: source.id }, runId: 'reply-run', userMessageId: 'reply-message', actorIds: [source.buddyId] }
+    repository.prepare(input)
+    expect(runs.findById('reply-run')).toMatchObject({ threadId: original, piSessionFile: '/fixture/original.jsonl' })
+    expect(runs.findById('unrelated-run')).toMatchObject({ threadId: unrelated, piSessionFile: '/fixture/unrelated.jsonl' })
+  })
+
+  it('continues a completed NPC question on its owning actor thread and rejects another actor', () => {
+    const f = createExecutionStorageFixture()
+    databases.push(f.database)
+    f.executions.admitChild(f.child('owner', f.actor.id))
+    f.executions.claimWorking(f.fence('owner'))
+    f.executions.admitChild(f.child('question-npc', f.npc.id, 'owner'))
+    const owner = f.runs.findById('owner')!
+    f.database.prepare('UPDATE runs SET status = \'completed\'').run()
+    f.database.prepare('UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\'').run()
+    f.database.prepare('UPDATE runs SET pi_session_file = ? WHERE id = ?').run('/fixture/actor.jsonl', owner.id)
+    f.database.prepare('UPDATE runs SET pi_session_file = ? WHERE id = ?').run('/fixture/npc.jsonl', 'question-npc')
+    f.database.prepare('INSERT INTO user_questions (id, run_id, tool_call_id, request_json) VALUES (?, ?, ?, ?)')
+      .run('question', 'question-npc', 'ask-call', JSON.stringify({ id: 'question', status: 'answered', conversationId: owner.conversationId, branchId: owner.branchId }))
+    const repository = createTurnRequestRepository(f.database)
+    const input = { ...createInput(), conversationId: owner.conversationId, branchId: owner.branchId, draft: null, requestId: 'question-reply:question', requestFingerprint: 'question-answer', questionReply: { requestId: 'question', sourceRunId: 'question-npc' }, runId: 'reply-run', userMessageId: 'reply-message', buddyId: owner.buddyId, actorIds: [owner.buddyId] }
+    expect(() => repository.prepare({ ...input, buddyId: 'default', actorIds: ['default'] })).toThrow(TurnRequestConflictError)
+    repository.prepare(input)
+    expect(f.runs.findById('reply-run')).toMatchObject({ buddyId: owner.buddyId, threadId: owner.threadId, piSessionFile: '/fixture/actor.jsonl' })
+  })
+
+  it.each([
+    { mode: 'current', mentioned: false, reuseWork: false },
+    { mode: 'current', mentioned: true, reuseWork: true },
+    { mode: 'next', mentioned: false, reuseWork: true },
+  ] as const)('separates automatic input lanes from explicit and legacy queued continuation ($mode, $mentioned)', ({ mode, mentioned, reuseWork }) => {
+    const database = createDatabase()
+    const repository = createTurnRequestRepository(database)
+    repository.prepare(createInput())
+    const taskThread = database.prepare('SELECT thread_id FROM runs WHERE id = ?').get('run-1')!.thread_id
+    const privateThread = createThreadBindingRepository(database).createIsolated('conversation-1', 'default', 'actor', createInput().createdAt).id
+    database.prepare(`UPDATE runs SET status = 'completed', thread_id = ?, pi_session_file = ? WHERE id = ?`)
+      .run(privateThread, '/private/original.jsonl', 'run-1')
+    database.prepare(`UPDATE execution_state SET phase = 'closed', cleanup_state = 'clean' WHERE run_id = ?`).run('run-1')
+    const revision = createComposerDraftRepository(database).findById('draft-1')!.revision
+    repository.prepare({
+      ...createInput(),
+      requestId: 'request-2',
+      requestFingerprint: 'fingerprint-2',
+      runId: 'run-2',
+      userMessageId: 'message-2',
+      buddyId: 'default',
+      actorIds: mentioned ? ['default'] : undefined,
+      delivery: { mode, actorId: 'default', target: null },
+      draft: { draftId: 'draft-1', expectedRevision: revision },
+    })
+    expect(database.prepare('SELECT scheduling_lane, thread_id FROM runs WHERE id = ?').get('run-2'))
+      .toEqual({ scheduling_lane: 'actor', thread_id: reuseWork ? privateThread : taskThread })
+    expect(database.prepare('SELECT thread_id, pi_session_file FROM runs WHERE id = ?').get('run-1'))
+      .toEqual({ thread_id: privateThread, pi_session_file: '/private/original.jsonl' })
+  })
+
   it('rejects new and retried acceptance without consuming drafts or changing requests while quarantined', () => {
     const database = createDatabase()
     const repository = createTurnRequestRepository(database)
     const failure = new RunEventCorruptionError('historical-run')
-    const service = new TurnRequestService(repository, undefined, {
+    const service = new TurnRequestService(database, undefined, {
       assertConversationWritable: () => { throw failure },
     })
     const original = createComposerDraftRepository(database).findById('draft-1')
@@ -49,7 +225,7 @@ describe('turnRequestRepository', () => {
     attachments.create({ id: 'owned-attachment', conversationId: null, draftId: 'draft-1', messageId: null, name: 'private-name.txt', mimeType: 'text/plain', sizeBytes: 1, storedPath: '/private/source.txt', createdAt: '2026-08-14T00:00:00.000Z' })
     const input = createInput()
     const prepared = { ...input, runInput: { ...input.runInput, attachmentIds: ['owned-attachment'] }, attachmentBindings: [{ id: 'owned-attachment', sourceAttachmentId: 'owned-attachment', sourceDraftId: 'draft-1', messageId: input.userMessageId, storedPath: '/private/destination.txt', createdAt: input.createdAt }] }
-    const service = new TurnRequestService(createTurnRequestRepository(database))
+    const service = new TurnRequestService(database)
     const events: TurnRequestCommit[] = []
     service.onDidCommit(event => events.push(event))
     expect(() => service.prepare({ ...prepared, draft: { draftId: 'draft-1', expectedRevision: 99 } })).toThrow(ComposerDraftCommitConflictError)
@@ -64,7 +240,7 @@ describe('turnRequestRepository', () => {
 
   it('publishes one frozen transaction batch and no facts for rollback or request replay', () => {
     const database = createDatabase()
-    const service = new TurnRequestService(createTurnRequestRepository(database))
+    const service = new TurnRequestService(database)
     const events: TurnRequestCommit[] = []
     service.onDidCommit(event => events.push(event))
     const input = createInput()
@@ -91,7 +267,7 @@ describe('turnRequestRepository', () => {
     const original = createComposerDraftRepository(database).findById('draft-1')!
     const selection = { providerId: 'fixture', modelId: 'new-model', reasoning: null, serviceTier: null }
     const captured = createConversationRepository(database).findById('conversation-1')!.modelSelection
-    createConversationRepository(database).setModelSelection({ id: 'conversation-1', modelSelection: selection, updatedAt: '2026-10-11T00:00:00.000Z' })
+    createConversationRepository(database).setModelSelection({ id: 'conversation-1', modelSelection: selection })
     expect(() => repository.prepare({ ...createInput(), expectedActorModelSelection: captured, runId: 'run-2', requestId: 'request-2', requestFingerprint: 'request-2', userMessageId: 'message-2', draft: { draftId: 'draft-1', expectedRevision: original.revision } })).toThrow(expect.objectContaining({ code: 'BUDDY_CONFLICT' }))
     expect(database.prepare('SELECT id FROM runs WHERE id = \'run-2\'').get()).toBeUndefined()
     expect(createComposerDraftRepository(database).findById('draft-1')).toEqual(original)
@@ -141,8 +317,6 @@ describe('turnRequestRepository', () => {
     `)
     const drafts = createComposerDraftRepository(database)
     const original = drafts.findById('draft-1')
-    expect(drafts.discard({ draftId: 'draft-1', expectedRevision: original!.revision })).toBe(false)
-    expect(drafts.findById('draft-1')).toEqual(original)
     drafts.open({
       ...createDraftInput(),
       draftId: 'followup-draft',
@@ -269,29 +443,21 @@ describe('turnRequestRepository', () => {
     expect(repository.prepare(input)).toMatchObject({ created: false })
     expect(drafts.findById('draft-1')).toEqual(newer)
     expect(() => repository.prepare({ ...input, requestFingerprint: 'different' })).toThrow(TurnRequestConflictError)
-  })
-
-  it('rejects a second turn while the conversation already has an incomplete run', () => {
-    const database = createDatabase()
-    const repository = createTurnRequestRepository(database)
-    const first = createInput()
-    repository.prepare(first)
-
-    expect(repository.prepare(first)).toMatchObject({ created: false, runId: 'run-1' })
     expect(() => repository.prepare({
-      ...first,
+      ...input,
+      draft: { draftId: 'draft-1', expectedRevision: newer.revision },
       requestFingerprint: 'fingerprint-2',
       requestId: 'request-2',
       runId: 'run-2',
       userMessageId: 'message-2',
     })).toThrow(TurnRequestConflictError)
     expect(database.prepare('SELECT COUNT(*) AS count FROM runs').get()).toEqual({ count: 1 })
+    expect(drafts.findById('draft-1')).toEqual(newer)
   })
 
   it('atomically replaces an interrupted run without duplicating the user message', () => {
     const database = createDatabase()
-    const repository = createTurnRequestRepository(database)
-    const service = new TurnRequestService(repository)
+    const service = new TurnRequestService(database)
     const events: TurnRequestCommit[] = []
     service.onDidCommit(event => events.push(event))
     service.prepare(createInput())
@@ -431,7 +597,7 @@ describe('turnRequestRepository', () => {
       expectedModelSelection: { modelId: 'replacement-model', providerId: 'replacement-provider', reasoning: 'low' as const, serviceTier: 'priority' as const },
     }
     const conversations = createConversationRepository(database)
-    conversations.setModelSelection({ id: 'conversation-1', modelSelection: regeneration.expectedModelSelection, updatedAt: regeneration.createdAt })
+    conversations.setModelSelection({ id: 'conversation-1', modelSelection: regeneration.expectedModelSelection })
 
     expect(repository.regenerate(regeneration)).toMatchObject({
       branchId: 'branch-2',

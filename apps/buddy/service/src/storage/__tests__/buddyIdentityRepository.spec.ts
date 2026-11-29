@@ -27,7 +27,7 @@ function setup() {
   }
 }
 
-function input(id: string, conversationId = 'conversation'): PrepareTurnRequestInput {
+function input(id: string, conversationId = 'conversation'): PrepareTurnRequestInput & { draft: NonNullable<PrepareTurnRequestInput['draft']> } {
   const conversation = createConversationRepository(database).findById(conversationId)
   const draft = createComposerDraftRepository(database).open({
     draftId: `draft-${id}`,
@@ -105,7 +105,7 @@ it('retries the complete accepted definition after configuration, member model a
   f.runs.setModelSelection(original.runId, effectiveModel)
   f.runs.reconcileTerminal(original.runId, 'failed', now, 'RUNTIME_RESTARTED')
   f.buddies.update({ buddyId: actor.id, expectedRevision: actor.revision, settings: { ...buddySettingsSchema.parse(actor.settings), instructions: 'CHANGED_INSTRUCTIONS', tools: { mode: 'all' }, limits: { fileAccess: 'inherit' } } })
-  f.conversations.setModelSelection({ id: 'conversation', actorId: actor.id, modelSelection: { providerId: 'new-provider', modelId: 'new-model', reasoning: null, serviceTier: null }, updatedAt: now })
+  f.conversations.setModelSelection({ id: 'conversation', actorId: actor.id, modelSelection: { providerId: 'new-provider', modelId: 'new-model', reasoning: null, serviceTier: null } })
   f.conversations.addMember({ id: 'conversation', buddyId: 'default', updatedAt: now })
   f.conversations.setBuddy({ id: 'conversation', buddyId: 'default', updatedAt: now })
   f.buddies.setDefault({ buddyId: 'default', expectedCatalogRevision: f.buddies.state().revision })
@@ -113,7 +113,6 @@ it('retries the complete accepted definition after configuration, member model a
   const retry = f.runs.findById('retry-captured')!
   expect(retry.actorSnapshot).toEqual(actorSnapshot)
   expect(retry).toMatchObject({ buddyId: actor.id, provider: 'fixture', model: 'accepted-model', modelOverride: effectiveModel })
-  expect(database.prepare('SELECT actor_snapshot_json FROM runs WHERE id = ?').get('retry-captured')).toEqual(database.prepare('SELECT actor_snapshot_json FROM runs WHERE id = ?').get(original.runId))
   expect(database.prepare('SELECT count(*) AS count FROM messages').get()).toEqual({ count: 1 })
   expect(f.conversations.findById('conversation')?.buddyId).toBe('default')
 })

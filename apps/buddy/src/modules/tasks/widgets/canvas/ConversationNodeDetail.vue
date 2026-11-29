@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { ConversationNodeDetailRequest } from '@buddy-shared/conversation/conversationTree'
 import type { ChatTranscriptRow } from '../../model/transcript/chatTranscriptProjection'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
 import BuddyChatAgentTurn from '../transcript/BuddyChatAgentTurn.vue'
 import BuddyChatAgentTurnFlow from '../transcript/BuddyChatAgentTurnFlow.vue'
 import BuddyChatCompactionRow from '../transcript/BuddyChatCompactionRow.vue'
@@ -23,7 +25,7 @@ const props = defineProps<{
   canEdit: boolean
   editing: boolean
 }>()
-const emit = defineEmits<{ close: [], reload: [], edit: [], openArtifact: [id: string], openChanges: [id: string] }>()
+const emit = defineEmits<{ close: [], reload: [], edit: [], openArtifact: [artifact: LocalArtifact], openChanges: [id: string] }>()
 const { t } = useBuddyI18n(() => props.language)
 const { writeClipboardText } = useChatContent()
 </script>
@@ -59,9 +61,10 @@ const { writeClipboardText } = useChatContent()
           <BuddyChatTokenUsage v-if="row.turnUsage && !row.streaming" :usage="row.turnUsage" :language="language" />
         </div>
         <template v-else-if="row.kind === 'agent-turn'">
-          <BuddyChatAgentTurn :turn="row.turn" :show-identity="row.showIdentity" :show-outcome="row.showOutcome" :language="language" />
+          <BuddyChatAgentTurn :turn="row.turn" :execution-status="row.executionStatus" :show-identity="row.showIdentity" :show-outcome="row.showOutcome" :language="language" />
           <BuddyChatTokenUsage v-if="row.ownsResultActions && row.turn.usage" :usage="row.turn.usage" :language="language" />
         </template>
+        <BuddyQuestionHistory v-else-if="row.kind === 'user-question'" :request="row.request" :language="language" />
         <BuddyChatRunActivity v-else-if="row.kind === 'activity'" :turn="row.turn" :language="language" :stopping="stoppingRunId === row.turn.runId" />
         <BuddyChatAgentTurnFlow v-else-if="row.kind === 'activity-flow'" :nodes="row.nodes" :failure-detail-text="null" :language="language" />
         <BuddyChatCompactionRow v-else-if="row.kind === 'compaction'" :node="row.compaction" :language="language" />

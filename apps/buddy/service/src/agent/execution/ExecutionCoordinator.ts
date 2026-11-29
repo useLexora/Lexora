@@ -5,7 +5,7 @@ import type { RunLifecycleService } from '../../runs/RunLifecycleService'
 import type { AdmitChildExecutionInput, ExecutionRepository, ExecutionStateRecord } from '../../storage/executionRepository'
 import type { MailboxRepository } from '../../storage/mailboxRepository'
 import type { RunRecord } from '../../storage/runRecord'
-import type { ExecutionContinuationPort } from './ExecutionContinuationPort'
+import type { ExecutionContinuationPort, ExecutionInputState } from './ExecutionContinuationPort'
 import type { ExecutionLifecyclePort } from './ExecutionLifecyclePort'
 import type { RunExecutionOutcome } from './RunExecutionBackend'
 import type { BuddyTurnHandle } from './turnTypes'
@@ -24,6 +24,7 @@ interface Preparation {
 
 export interface ExecutionCoordinatorOptions {
   availability?: Pick<RunEventAvailability, 'assertRunExecutable'>
+  assertRunAdmission?: (runId: string) => void
   executions: ExecutionRepository
   mailbox: MailboxRepository
   events: RunEventWriter & RunEventObservation
@@ -37,6 +38,7 @@ export interface ExecutionCoordinatorOptions {
   onObserverError?: (error: unknown) => void
   hostShellSupervision?: boolean
   recoverQuarantinedRun?: (runId: string) => boolean
+  followUp?: (runId: string, signal: AbortSignal) => Promise<boolean>
 }
 
 class ShellSupervisionUnavailableError extends Error {
@@ -52,6 +54,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
   readonly #options: ExecutionCoordinatorOptions
   readonly #tails = new Map<string, Promise<unknown>>()
   readonly #revisions = new Map<string, number>()
+  readonly #inputs = new Map<string, ExecutionInputState>()
   readonly #changes: Emitter<{ rootRunId: string }>
   readonly #preparations = new Map<string, Preparation>()
   readonly #children = new Map<string, Promise<RunRecord>>()
@@ -73,6 +76,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
 
   prepare(runId: string, signal?: AbortSignal): { signal: AbortSignal, release: () => void } {
     signal?.throwIfAborted()
+    this.#options.assertRunAdmission?.(runId)
     const current = this.#require(runId)
     if (this.#stopped || current.cancelRequestedAt || this.#preparations.has(runId))
       throw new ExecutionAdmissionError('stale')
@@ -97,10 +101,38 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     return { signal: controller.signal, release }
   }
 
+  assertPrepared(runId: string): void {
+    this.#options.assertRunAdmission?.(runId)
+    const current = this.#require(runId)
+    if (this.#stopped || current.cancelRequestedAt || current.phase !== 'preparing')
+      throw new ExecutionAdmissionError('stale')
+    this.#options.executions.assertCurrent(this.#fence(current))
+  }
+
   async begin(runId: string, signal: AbortSignal): Promise<ExecutionContinuationPort> {
     const accepted = this.#require(runId)
     await this.#claimWorking(runId, signal)
     return {
+      bindInputs: (state) => {
+        this.#inputs.set(runId, state)
+        return () => {
+          if (this.#inputs.get(runId) === state)
+            this.#inputs.delete(runId)
+        }
+      },
+      acceptInput: (deliver) => {
+        this.#options.assertRunAdmission?.(runId)
+        const current = this.#require(runId)
+        if (this.#stopped || signal.aborted || current.cancelRequestedAt || current.run.generation !== accepted.run.generation
+          || !['working', 'waiting'].includes(current.phase)) {
+          return false
+        }
+        if (!deliver())
+          return false
+        this.#changed(current.run.rootRunId)
+        return true
+      },
+      followUp: () => this.#options.followUp?.(runId, signal) ?? Promise.resolve(false),
       readPending: async () => {
         signal.throwIfAborted()
         const current = this.#require(runId)
@@ -110,7 +142,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         const messages = this.#options.mailbox.listUnconsumed(runId)
         const shouldResume = messages.length > 0 && !(messages.every(isExecutionProgress)
           && this.#options.executions.listTree(current.run.rootRunId).some(child => child.run.parentRunId === runId && child.phase !== 'closed'))
-        if (shouldResume && current.phase === 'waiting')
+        if ((shouldResume || this.#inputs.get(runId)?.hasPendingInput()) && current.phase === 'waiting')
           await this.#claimWorking(runId, signal)
         return { revision: this.#revision(current.run.rootRunId), messages, shouldResume }
       },
@@ -127,7 +159,14 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     }
   }
 
+  notifyQueuedInput(runId: string): void {
+    const current = this.#options.executions.find(runId)
+    if (current && !this.#stopped)
+      this.#changed(current.run.rootRunId)
+  }
+
   assertShellExecutionAllowed(runId: string): void {
+    this.#options.assertRunAdmission?.(runId)
     this.#options.availability?.assertRunExecutable(runId)
     if (this.#options.hostShellSupervision !== false)
       return
@@ -149,6 +188,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       const currentEffects = this.#options.mutations.getRunState(input.callerId)
       if (currentEffects.active || currentEffects.pending)
         throw new ExecutionAdmissionError('busy')
+      this.#options.assertRunAdmission?.(input.callerId)
       this.#options.availability?.assertRunExecutable(input.callerId)
       const accepted = this.#options.executions.admitChild(input)
       if (accepted.created) {
@@ -186,6 +226,8 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         }
         return
       }
+      this.#options.assertRunAdmission?.(sourceRunId)
+      this.#options.assertRunAdmission?.(message.targetRunId)
       this.#options.executions.assertCurrent(this.#fence(current))
       this.#options.executions.assertCurrent(this.#fence(target))
       if (current.run.rootRunId !== target.run.rootRunId || current.phase === 'closed' || current.phase === 'closing' || current.cancelRequestedAt
@@ -194,6 +236,64 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         throw new ExecutionAdmissionError('stale')
       }
       await this.#options.events.append({ runId: sourceRunId, type: 'execution.mailbox.sent', payload: message })
+    })
+  }
+
+  forward(callerRunId: string, targetRunId: string, inputSourceId: string) {
+    const source = this.#require(callerRunId)
+    const target = this.#options.executions.requirePublicWork(callerRunId, targetRunId)
+    return this.#serializeRoots([source.run.rootRunId, target.run.rootRunId], async () => {
+      const current = this.#require(callerRunId)
+      const receiver = this.#options.executions.requirePublicWork(callerRunId, targetRunId)
+      const input = this.#options.executions.findAcceptedUserInput(callerRunId, inputSourceId)
+      if (!input)
+        throw new ExecutionAdmissionError('unauthorized')
+      const metadata = {
+        runId: targetRunId,
+        rootRunId: receiver.run.rootRunId,
+        workId: receiver.work.workId,
+        actorId: receiver.run.buddyId,
+        inputSourceId,
+        inputRunId: callerRunId,
+        messageId: input.messageId,
+        origin: 'user' as const,
+      }
+      const previous = this.#options.mailbox.find(input.messageId)
+      if (previous) {
+        const message = previous.message
+        if (message.kind !== 'supplement' || message.origin !== 'user' || message.purpose
+          || message.sourceRunId !== targetRunId || message.targetRunId !== targetRunId || message.text !== input.text) {
+          throw new ExecutionAdmissionError('conflict')
+        }
+        return { ...metadata, status: 'accepted' as const, replayed: true, targetGeneration: message.targetGeneration, payloadHash: message.payloadHash, deliveryState: previous.state }
+      }
+      if (this.#stopped)
+        throw new ExecutionAdmissionError('stale')
+      this.#options.executions.assertCurrent(this.#fence(current))
+      if (input.text === null)
+        return { ...metadata, status: 'unsupported_input' as const, replayed: false }
+      const chain = [receiver]
+      while (chain.at(-1)!.run.parentRunId)
+        chain.push(this.#require(chain.at(-1)!.run.parentRunId!))
+      if (chain.some(record => record.phase === 'closing' || record.phase === 'closed' || record.cancelRequestedAt
+        || !['queued', 'running'].includes(record.run.status))) {
+        return { ...metadata, status: 'closed' as const, replayed: false, phase: receiver.phase, targetStatus: receiver.run.status }
+      }
+      this.#options.executions.assertCurrent(this.#fence(receiver))
+      this.#options.assertRunAdmission?.(callerRunId)
+      this.#options.assertRunAdmission?.(targetRunId)
+      this.#options.availability?.assertRunExecutable(callerRunId)
+      this.#options.availability?.assertRunExecutable(targetRunId)
+      await this.#options.events.append({ runId: targetRunId, type: 'execution.mailbox.sent', payload: {
+        kind: 'supplement',
+        origin: 'user',
+        messageId: input.messageId,
+        text: input.text,
+        targetRunId,
+        targetGeneration: receiver.run.generation,
+      } })
+      const accepted = this.#options.mailbox.find(input.messageId)!
+      return { ...metadata, status: 'accepted' as const, replayed: false, targetGeneration: accepted.message.targetGeneration, payloadHash: accepted.message.payloadHash, deliveryState: accepted.state }
     })
   }
 
@@ -215,6 +315,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       }
       if (!current.open)
         throw new ExecutionAdmissionError('stale')
+      this.#options.assertRunAdmission?.(target.run.id)
       const receiver = this.#require(target.run.id)
       this.#options.executions.assertCurrent(this.#fence(receiver))
       await this.#options.events.append({ runId: sourceRunId ?? receiver.run.id, type: 'execution.mailbox.sent', payload: {
@@ -226,6 +327,39 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         text,
       } })
     })
+  }
+
+  async waitForUser<T>(runId: string, wait: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, deliveredMessageIds: readonly string[] = []): Promise<T | null> {
+    await this.#options.mutations.waitForRun(runId, signal)
+    const controller = new AbortController()
+    const waitingSignal = AbortSignal.any([signal, controller.signal])
+    const input = async () => {
+      for (;;) {
+        waitingSignal.throwIfAborted()
+        const record = this.#require(runId)
+        this.#options.executions.assertCurrent(this.#fence(record))
+        const revision = this.#revision(record.run.rootRunId)
+        if (this.#options.mailbox.listUnconsumed(runId).some(message => !deliveredMessageIds.includes(message.messageId) && !isExecutionProgress(message))
+          || this.#inputs.get(runId)?.hasPendingSteering()) {
+          return null
+        }
+        if (record.phase === 'working') {
+          this.#options.executions.markWaiting(this.#fence(record))
+          this.#changed(record.run.rootRunId)
+        }
+        await this.#wait(record.run.rootRunId, revision, waitingSignal)
+      }
+    }
+    try {
+      const result = await Promise.race([input(), wait(waitingSignal)])
+      signal.throwIfAborted()
+      return result
+    }
+    finally {
+      controller.abort()
+      if (!signal.aborted)
+        await this.#claimWorking(runId, signal)
+    }
   }
 
   async wait(runId: string, targetRunIds: readonly string[], timeoutMs: number, signal: AbortSignal, deliveredMessageIds: readonly string[] = []): Promise<'changed' | 'timedout'> {
@@ -243,7 +377,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
           && !isExecutionProgress(message)
           && (!targetRunIds.length || message.kind !== 'result' || targetRunIds.includes(message.sourceRunId)),
         )
-        if (pending || targetRunIds.some(id => this.#require(id).phase === 'closed'))
+        if (pending || this.#inputs.get(runId)?.hasPendingSteering() || targetRunIds.some(id => this.#require(id).phase === 'closed'))
           return 'changed'
         if (deadline.aborted)
           return 'timedout'
@@ -413,7 +547,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         runId: input.runId,
         status: outcome.status,
         errorCode,
-        ...(outcome.status === 'failed' && outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+        ...(outcome.status === 'failed' ? { errorMessage: outcome.errorMessage, launchFailure: outcome.launchFailure } : {}),
         completedAt: new Date().toISOString(),
         precedingEvents,
       })
@@ -442,6 +576,8 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       record = this.#require(runId)
       const mode = record.cancelRequestedAt || outcome.status === 'cancelled' ? 'cancel' : outcome.status === 'failed' ? 'failure' : 'success'
       try {
+        if (mode === 'success' && this.#inputs.get(runId)?.hasPendingInput())
+          throw new ExecutionAdmissionError('pending')
         const root = this.#options.executions.find(record.run.rootRunId)
         if (!root)
           throw new ExecutionAdmissionError('stale')
@@ -481,6 +617,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
   async #claimWorking(runId: string, signal: AbortSignal): Promise<void> {
     for (;;) {
       signal.throwIfAborted()
+      this.#options.assertRunAdmission?.(runId)
       const record = this.#require(runId)
       const revision = this.#revision(record.run.rootRunId)
       if (record.phase === 'working') {
@@ -545,6 +682,14 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
   #changed(rootRunId: string): void {
     this.#revisions.set(rootRunId, this.#revision(rootRunId) + 1)
     this.#changes.fire({ rootRunId })
+  }
+
+  #serializeRoots<T>(rootRunIds: string[], operation: () => Promise<T>): Promise<T> {
+    const roots = [...new Set(rootRunIds)].sort()
+    const next = (index: number): Promise<T> => index === roots.length
+      ? operation()
+      : this.#serialize(roots[index]!, () => next(index + 1))
+    return next(0)
   }
 
   #serialize<T>(rootRunId: string, operation: () => Promise<T>): Promise<T> {

@@ -1,8 +1,10 @@
 import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserGuestDescriptor, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState } from './browserDesktopApi'
 import { z } from 'zod'
+import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
 import { browserZoomFactorSchema } from './browserPreferences'
 import { BROWSER_FAILURE_REASONS } from './primitives'
+import { browserPageOwnerSchema } from './session'
 
 const browserConversationIdSchema = z.string().trim().min(1).max(128)
 const browserSessionIdSchema = z.uuid()
@@ -38,7 +40,7 @@ const browserOriginSchema = z.string().min(1).max(4_096).refine((value) => {
 })
 
 export const browserEnsureSessionInputSchema: z.ZodType<DesktopBrowserEnsureSessionInput>
-  = z.object({ conversationId: browserConversationIdSchema.nullable(), tabId: z.string().trim().min(1).max(128).optional() }).strict().refine(input => input.conversationId !== null || Boolean(input.tabId && input.tabId !== 'default'))
+  = z.object({ conversationId: browserConversationIdSchema.nullable(), tabId: z.string().trim().min(1).max(134).optional() }).strict().refine(input => input.conversationId !== null || Boolean(input.tabId && input.tabId !== 'default'))
 
 export const browserNavigateInputSchema: z.ZodType<DesktopBrowserNavigateInput> = z.object({
   sessionId: browserSessionIdSchema,
@@ -51,6 +53,11 @@ export const browserOpenArtifactInputSchema: z.ZodType<DesktopBrowserOpenArtifac
     sessionId: browserSessionIdSchema,
   }).strict()
 
+export const browserOpenFileInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  target: taskFileTargetSchema,
+}).strict()
+
 export const browserAttachGuestInputSchema: z.ZodType<DesktopBrowserAttachGuestInput>
   = z.object({
     sessionId: browserSessionIdSchema,
@@ -59,12 +66,15 @@ export const browserAttachGuestInputSchema: z.ZodType<DesktopBrowserAttachGuestI
 
 export const desktopBrowserGuestDescriptorSchema: z.ZodType<DesktopBrowserGuestDescriptor>
   = z.object({
+    pageId: z.uuid().optional(),
+    owner: browserPageOwnerSchema.optional(),
+    conversationId: browserConversationIdSchema.optional(),
     partition: z.string().trim().min(1).max(256),
     sessionId: browserSessionIdSchema,
   }).strict()
 
 export const desktopBrowserGuestDescriptorsSchema = z.array(desktopBrowserGuestDescriptorSchema)
-  .max(4)
+  .max(16)
 
 export const browserSetSurfaceInputSchema: z.ZodType<DesktopBrowserSetSurfaceInput>
   = z.object({
@@ -100,6 +110,7 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
   ])
 
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
+  owner: browserPageOwnerSchema.optional(),
   documentVersion: z.number().int().nonnegative().optional(),
   zoomFactor: browserZoomFactorSchema,
   canGoBack: z.boolean(),
@@ -120,4 +131,21 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
   title: z.string().max(512),
   url: z.union([z.literal('about:blank'), browserPageUrlSchema]),
   visible: z.boolean(),
+}).strict()
+
+const browserPresentationRectSchema = z.object({
+  x: z.number().finite().min(-100_000).max(100_000),
+  y: z.number().finite().min(-100_000).max(100_000),
+  width: z.number().finite().nonnegative().max(100_000),
+  height: z.number().finite().nonnegative().max(100_000),
+}).strict()
+
+export const browserPresentationInputSchema = z.object({
+  presentationId: z.uuid(),
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  visible: z.boolean(),
+  previewOnly: z.boolean().optional(),
+  bounds: browserPresentationRectSchema,
+  clip: browserPresentationRectSchema,
 }).strict()

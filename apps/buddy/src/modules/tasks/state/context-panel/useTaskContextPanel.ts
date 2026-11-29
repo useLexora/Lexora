@@ -1,14 +1,14 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
+import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { ArtifactViewMode, TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
 import { readContextSelection, readContextTab } from '../../model/context-panel/readContextTab'
-import { artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
-import { resolveChatToolFileTarget } from '../../model/transcript/chatToolFileTarget'
+import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextPanelTabs } from './useContextPanelTabs'
 
 export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
@@ -21,9 +21,8 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     getSource,
     onError: options.onError,
     onTarget: (target) => {
-      const tab = spaceTaskBrowserTab(target.source.conversationId)
-      if (tab)
-        store.put({ ...tab, source: target.source }, options.taskVisible.value && target.source.conversationId === options.activeConversationId.value)
+      store.put(agentBrowserTab(target.source), options.mode.value === 'task'
+      || (options.taskVisible.value && target.source.conversationId === options.activeConversationId.value))
     },
   })
   const fileSpaces = computed(() => options.spaces.value.filter(space => getActiveSpaceDirectories(space).length > 0))
@@ -64,7 +63,7 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     return conversationId && runId ? { conversationId, runId } : undefined
   }
 
-  function openArtifact(target: string | LocalArtifact) {
+  function openArtifact(target: string | LocalArtifact, providerId?: string) {
     const artifact = typeof target === 'string'
       ? options.runOutputs.value.flatMap(output => output.artifacts).find(item => item.artifactId === target)
       : target
@@ -72,7 +71,7 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
       return
     const id = artifactTabId(artifact.artifactId)
     const previous = store.resources.value.find(tab => tab.id === id)
-    openTab({ artifact, id, scope: taskContextPanelScope(artifact.conversationId), kind: 'artifact', label: artifact.name, viewMode: previous?.kind === 'artifact' ? previous.viewMode : 'preview' })
+    openTab({ artifact, id, scope: taskContextPanelScope(artifact.conversationId), kind: 'artifact', label: artifact.name, providerId, viewMode: previous?.kind === 'artifact' && previous.providerId === providerId ? previous.viewMode : 'preview' })
   }
 
   function setArtifactViewMode(tabId: string, viewMode: ArtifactViewMode) {
@@ -127,59 +126,27 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     })
   }
 
-  function selectFile(tabId: string, path: string) {
-    store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, target: { ...tab.target, path } } : tab)
-  }
-
-  function canPreviewFile(path: string) {
-    return Boolean(resolveChatToolFileTarget(options.activeSpace?.value ?? null, path))
-  }
-
-  function previewFile(path: string, source?: ContextPanelSource) {
-    const space = options.activeSpace?.value ?? null
-    const target = resolveChatToolFileTarget(space, path)
-    const directory = getActiveSpaceDirectories(space).find(directory => directory.id === target?.directoryId)
-    if (!target || !directory)
-      return
-
-    const exactTab = store.tabs.value.find(tab =>
-      tab.kind === 'files'
-      && tab.target.spaceId === target.spaceId
-      && tab.target.directoryId === target.directoryId
-      && tab.target.path === target.path
-      && (!source || tab.source?.runId === source.runId),
-    )
-    if (exactTab) {
-      store.select(exactTab.id)
-      void control.open()
-      return
-    }
-
-    const active = store.activeTab.value
-    const spaceTab = (active?.kind === 'files' && active.target.spaceId === target.spaceId && active.target.directoryId === target.directoryId && (!source || active.source?.runId === source.runId))
-      ? active
-      : store.tabs.value.find(tab =>
-          tab.kind === 'files'
-          && tab.target.spaceId === target.spaceId
-          && tab.target.directoryId === target.directoryId
-          && (!source || tab.source?.runId === source.runId),
-        )
-
-    if (spaceTab) {
-      selectFile(spaceTab.id, target.path)
-      store.select(spaceTab.id)
-      void control.open()
-      return
-    }
-
+  function locateFile(target: SpaceFileTarget, kind: 'file' | 'directory', source?: ContextPanelSource) {
+    const space = fileSpaces.value.find(space => space.id === target.spaceId)
+    const directory = getActiveSpaceDirectories(space).find(directory => directory.id === target.directoryId && directory.revision === target.revision)
+    if (!directory)
+      throw new Error('FILE_DIRECTORY_UNAVAILABLE')
+    const candidates = store.tabs.value.filter(tab => tab.kind === 'files' && tab.target.spaceId === target.spaceId
+      && tab.target.directoryId === target.directoryId && tab.target.revision === target.revision)
+    const previous = candidates.find(tab => tab.id === store.activeTab.value?.id) ?? candidates[0]
     openTab({
-      id: `files:${source ? taskContextPanelScope(source.conversationId) : store.scope.value}:${target.spaceId}:${target.directoryId}:${source?.runId ?? 'preview'}`,
-      scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value,
+      id: previous?.id ?? `files:${crypto.randomUUID()}`,
+      scope: source ? taskContextPanelScope(source.conversationId) : previous?.scope ?? store.scope.value,
       kind: 'files',
       rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
-      target,
-      source: source ?? currentSource(),
+      target: { ...target, path: kind === 'file' ? target.path : '' },
+      treeTarget: { path: target.path, kind },
+      source: source ?? previous?.source ?? currentSource(),
     })
+  }
+
+  function selectFile(tabId: string, path: string) {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, target: { ...tab.target, path }, treeTarget: undefined } : tab)
   }
 
   function isAvailable(tab: TaskContextTab): boolean {
@@ -217,8 +184,8 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     },
     snapshot: store.snapshot,
     restoreSelections: store.restoreSelections,
-    openView: (viewId: string, label: string, source?: ContextPanelSource) => openTab({ kind: 'view', id: viewId, viewId, label, scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value, ...(source ? { source } : {}) }),
-    updateView: (viewId: string, label: string) => store.update(tab => tab.kind === 'view' && tab.viewId === viewId && tab.label !== label ? { ...tab, label } : tab),
+    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty = false) => openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value, ...(source ? { source } : {}) }),
+    updateView: (viewId: string, label: string, dirty = false) => store.update(tab => tab.kind === 'view' && tab.viewId === viewId && (tab.label !== label || !!tab.dirty !== dirty) ? { ...tab, label, dirty } : tab),
     removeView: store.close,
     allTabs: store.resources,
     activeTab: store.activeTab,
@@ -232,15 +199,20 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     adoptDraft: store.adoptDraft,
     discardDraft: store.discardDraft,
     addBrowser,
-    canPreviewFile,
     closeTab: store.close,
+    setTabPinned: store.setPinned,
     discardConversation: (id: string) => store.discard(taskContextPanelScope(id)),
     hasTab,
     openArtifact,
     openBrowser,
+    registerAgentBrowser(source: ContextPanelSource) {
+      const tab = agentBrowserTab(source)
+      if (!hasTab(tab.id))
+        store.put(tab, false)
+    },
     openChanges,
     openFiles,
-    previewFile,
+    locateFile,
     selectFile,
     setArtifactViewMode,
     restoreTab,

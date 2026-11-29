@@ -1,19 +1,29 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ExecutionPhase } from '../../../shared/executions/executionApi'
+import type { ExecutionBrief, ExecutionContextMode, ExecutionReview, ExecutionSubmission } from '../../../shared/executions/executionWork'
+import type { ExecutionWorkRecord } from './executionWorkRepository'
 import type { RunInputRecord } from './runInputRepository'
 import type { RunRecord, RunStatus } from './runRecord'
 import type { CreateRunInput } from './runRepository'
 import { createHash } from 'node:crypto'
 import { buddySettingsSchema } from '../../../shared/buddies/buddySettings'
+import { executionMailboxMessageSchema } from '../../../shared/executions/executionApi'
+import { executionReviewSchema, executionSubmissionSchema } from '../../../shared/executions/executionWork'
 import { isExecutionProfileWithin } from '../../../shared/permissions/executionProfile'
 import { buddyExecutionDefinitionSchema } from '../buddies/BuddyExecutionDefinition'
+import { readAvailableBuddy, readAvailableNpcIds } from '../buddies/readAvailableBuddy'
+import { createBuddyRepository } from './buddyRepository'
 import { freezeConversationMemberModel } from './conversationMemberRepository'
+import { createConversationPublicationRepository } from './conversationPublicationRepository'
 import { withTransaction } from './database'
+import { createExecutionPublicContext } from './executionPublicContext'
+import { createExecutionWorkRepository } from './executionWorkRepository'
 import { createRunInputRepository } from './runInputRepository'
 import { createRunRepository } from './runRepository'
 import { createThreadBindingRepository } from './threadBindingRepository'
 
 export interface ExecutionStateRecord {
+  work: ExecutionWorkRecord
   run: RunRecord
   phase: ExecutionPhase
   phaseVersion: number
@@ -38,6 +48,7 @@ export interface ExecutionFence {
 
 export interface AdmitChildExecutionInput {
   callerId: string
+  work?: { previousRunId?: string, contextMode: ExecutionContextMode, contextSourceIds: readonly string[], brief?: ExecutionBrief }
   authorization: { executionProfile: RunRecord['executionProfile'], approvalPolicy: RunRecord['approvalPolicy'], fileAccessCeiling?: 'read_only' }
   expectedCallerGeneration: number
   expectedRootGeneration: number
@@ -51,8 +62,10 @@ export interface AdmitChildExecutionInput {
   initialInput: Omit<RunInputRecord, 'runId' | 'createdAt'>
 }
 
+export const MAX_CHILD_ATTEMPTS_PER_ROOT = 64
+
 export class ExecutionAdmissionError extends Error {
-  readonly code: 'conflict' | 'stale' | 'unauthorized' | 'busy' | 'pending'
+  readonly code: 'conflict' | 'stale' | 'unauthorized' | 'busy' | 'pending' | 'budget_exceeded' | 'input_forwarded' | 'forward_closed'
 
   constructor(code: ExecutionAdmissionError['code']) {
     super(`Execution admission ${code}`)
@@ -64,6 +77,7 @@ export class ExecutionAdmissionError extends Error {
 export function hashChildAdmissionRequest(input: Omit<AdmitChildExecutionInput, 'requestHash'>): string {
   return createHash('sha256').update(JSON.stringify({
     callerId: input.callerId,
+    ...(input.work ? { work: input.work } : {}),
     authorization: input.authorization,
     conversationId: input.run.conversationId,
     branchId: input.run.branchId,
@@ -80,9 +94,13 @@ export function executionFence(record: ExecutionStateRecord, root: ExecutionStat
 }
 
 export function createExecutionRepository(database: DatabaseSync) {
+  const buddies = createBuddyRepository(database)
   const runs = createRunRepository(database)
   const threads = createThreadBindingRepository(database)
   const inputs = createRunInputRepository(database)
+  const work = createExecutionWorkRepository(database)
+  const publications = createConversationPublicationRepository(database)
+  const publicContext = createExecutionPublicContext(database)
 
   function find(runId: string): ExecutionStateRecord | null {
     const run = runs.findById(runId)
@@ -91,6 +109,8 @@ export function createExecutionRepository(database: DatabaseSync) {
       return null
     const initial = inputs.findByRunId(runId)
     return {
+
+      work: work.find(runId)!,
       run,
       phase: row.phase as ExecutionPhase,
       phaseVersion: row.phase_version as number,
@@ -137,8 +157,8 @@ export function createExecutionRepository(database: DatabaseSync) {
 
   function assertLive(record: ExecutionStateRecord): ExecutionStateRecord[] {
     const chain = ancestors(record)
-    const conversation = database.prepare('SELECT active_branch_id, deleted_at FROM conversations WHERE id = ?').get(record.run.conversationId)
-    if (!conversation || conversation.deleted_at !== null || conversation.active_branch_id !== record.run.branchId || chain.some(item => !isOpen(item)))
+    const conversation = database.prepare('SELECT deleted_at FROM conversations WHERE id = ?').get(record.run.conversationId)
+    if (!conversation || conversation.deleted_at !== null || chain.some(item => !isOpen(item)))
       throw new ExecutionAdmissionError('stale')
     for (let index = 0; index < chain.length - 1; index++) {
       if (chain[index]!.admittedParentGeneration !== chain[index + 1]!.run.generation || chain[index]!.admittedRootGeneration !== chain.at(-1)!.run.generation)
@@ -173,12 +193,145 @@ export function createExecutionRepository(database: DatabaseSync) {
     return requireRecord(record.run.id)
   }
 
+  function contextBoundary(record: ExecutionStateRecord): number {
+    const accepted = database.prepare(`SELECT MAX(publications.sequence) AS sequence FROM chat_queue queue
+      JOIN conversation_publications publications ON publications.message_id = json_extract(queue.prepared_json, '$.userMessageId')
+      WHERE queue.run_id = ? AND queue.state = 'sent'`).get(record.run.id)?.sequence
+    return Math.max(publications.getPublicSnapshot(record.run.id), Number(accepted ?? 0))
+  }
+
+  function listAttachments(runId: string): string[] {
+    const record = requireRecord(runId)
+    return (database.prepare(`SELECT DISTINCT attachment.value AS id FROM execution_work_attempts work
+      JOIN run_inputs input ON input.run_id = work.run_id, json_each(input.attachment_ids_json) attachment
+      WHERE work.work_id = ?
+      UNION SELECT attachment.value AS id FROM execution_work_attempts work
+      JOIN chat_queue queue ON queue.run_id = work.run_id, json_each(queue.prepared_json, '$.runInput.attachmentIds') attachment
+      WHERE work.work_id = ? AND queue.state = 'sent'`).all(record.work.workId, record.work.workId) as { id: string }[]).map(row => row.id)
+  }
+
+  function assertNoForwardFallback(callerId: string, actorId: string): void {
+    const latestInput = publicContext.findForwardGuardInput(callerId)
+    if (!latestInput)
+      return
+    const forwarded = database.prepare(`SELECT mailbox.payload_json FROM execution_mailbox_sources mailbox
+      JOIN runs target ON target.id = mailbox.target_run_id
+      WHERE mailbox.id = ? AND target.buddy_id = ?`).get(latestInput.messageId, actorId)
+    const message = forwarded && executionMailboxMessageSchema.safeParse(JSON.parse(forwarded.payload_json as string))
+    if (message && message.success && publicContext.isForwardedInput(message.data))
+      throw new ExecutionAdmissionError('input_forwarded')
+  }
+
+  function publicCaller(runId: string): ExecutionStateRecord {
+    const caller = requireRecord(runId)
+    if (caller.run.actorSnapshot?.kind !== 'actor' || !['root', 'actor_child'].includes(caller.run.executionKind))
+      throw new ExecutionAdmissionError('unauthorized')
+    return caller
+  }
+
+  function requirePublicWork(callerId: string, runId: string): ExecutionStateRecord {
+    const caller = publicCaller(callerId)
+    if (!publicContext.hasWork(caller.run, contextBoundary(caller), runId))
+      throw new ExecutionAdmissionError('unauthorized')
+    return requireRecord(runId)
+  }
+
+  function summarizePublicWork(caller: ExecutionStateRecord, record: ExecutionStateRecord) {
+    return {
+      runId: record.run.id,
+      rootRunId: record.run.rootRunId,
+      workId: record.work.workId,
+      actorId: record.run.buddyId,
+      phase: record.phase,
+      status: record.run.status,
+      errorCode: record.run.errorCode,
+      task: publicContext.readTask(record.run, contextBoundary(caller)),
+    }
+  }
+
   return {
+    waitingRunIds(conversationId: string): string[] {
+      return database.prepare(`SELECT r.id FROM runs r
+        JOIN execution_state e ON e.run_id = r.id JOIN runs root ON root.id = r.root_run_id
+        JOIN execution_state root_state ON root_state.run_id = root.id
+        JOIN conversations c ON c.id = r.conversation_id
+        WHERE r.conversation_id = ? AND r.status = 'running' AND e.phase = 'waiting' AND e.cancel_requested_at IS NULL
+          AND root.status IN ('queued', 'running') AND root_state.phase NOT IN ('closing', 'closed') AND root_state.cancel_requested_at IS NULL
+          AND c.deleted_at IS NULL`).all(conversationId).map(row => String(row.id))
+    },
     find,
+    listAttachments,
+    assertNoForwardFallback,
+    requirePublicWork,
+    isForwardedPublicInput: publicContext.isForwardedInput,
+    listAcceptedUserInputs(runId: string, offset = 0, limit = 13) {
+      publicCaller(runId)
+      return publicContext.listInputs(runId, offset, limit)
+    },
+    findForwardGuardInput(runId: string) {
+      publicCaller(runId)
+      return publicContext.findForwardGuardInput(runId)
+    },
+    findAcceptedUserInput(runId: string, sourceId: string) {
+      publicCaller(runId)
+      return publicContext.findInput(runId, sourceId)
+    },
+    listPublicWork(runId: string, offset = 0, limit = 13) {
+      const caller = publicCaller(runId)
+      return publicContext.listWorks(caller.run, contextBoundary(caller), offset, limit)
+        .map(row => summarizePublicWork(caller, requireRecord(row.id)))
+    },
+    readPublicWork(callerId: string, runId: string) {
+      const record = requirePublicWork(callerId, runId)
+      return { work: summarizePublicWork(publicCaller(callerId), record), reply: publicContext.readReply(record.run) }
+    },
     assertCurrent(fence: ExecutionFence): ExecutionStateRecord {
       return assertFence(fence)
     },
     listTree,
+    submit(runId: string, value: ExecutionSubmission) {
+      return withTransaction(database, () => {
+        const record = requireRecord(runId)
+        assertLive(record)
+        if (!['working', 'waiting'].includes(record.phase))
+          throw new ExecutionAdmissionError('stale')
+        const submission = executionSubmissionSchema.parse(value)
+        database.prepare('UPDATE execution_work_attempts SET submission_json = ? WHERE run_id = ?').run(JSON.stringify(submission), runId)
+        return work.find(runId)!
+      })
+    },
+    review(callerId: string, runId: string, value: ExecutionReview) {
+      return withTransaction(database, () => {
+        const caller = requireRecord(callerId)
+        assertLive(caller)
+        const record = requireRecord(runId)
+        const owner = record.run.parentRunId ? requireRecord(record.run.parentRunId) : null
+        if (!owner || owner.run.buddyId !== caller.run.buddyId || caller.run.actorSnapshot?.kind !== 'actor'
+          || record.run.conversationId !== caller.run.conversationId || record.run.branchId !== caller.run.branchId) {
+          throw new ExecutionAdmissionError('unauthorized')
+        }
+        if (record.phase !== 'closed' || record.cleanupState !== 'clean' || work.successor(runId))
+          throw new ExecutionAdmissionError('stale')
+        const review = executionReviewSchema.parse(value)
+        if (review.verdict === 'accepted' && record.run.status !== 'completed')
+          throw new ExecutionAdmissionError('conflict')
+        if (record.work.review && JSON.stringify(record.work.review) !== JSON.stringify(review))
+          throw new ExecutionAdmissionError('conflict')
+        database.prepare('UPDATE execution_work_attempts SET review_json = ? WHERE run_id = ?').run(JSON.stringify(review), runId)
+        return work.find(runId)!
+      })
+    },
+    listOwnedWork(runId: string, offset = 0, limit = 64) {
+      const caller = requireRecord(runId)
+      return (database.prepare(`SELECT child.id FROM runs child JOIN runs parent ON parent.id = child.parent_run_id
+        WHERE child.conversation_id = ? AND child.branch_id = ? AND parent.buddy_id = ?
+          AND NOT EXISTS (SELECT 1 FROM execution_work_attempts next WHERE next.previous_run_id = child.id)
+        ORDER BY child.started_at DESC, child.id DESC LIMIT ? OFFSET ?`).all(caller.run.conversationId, caller.run.branchId, caller.run.buddyId, limit, offset) as { id: string }[]).map(row => requireRecord(row.id))
+    },
+    listContext(runId: string) {
+      const caller = requireRecord(runId)
+      return publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller))
+    },
     listUnfinishedTree(rootRunId: string): ExecutionStateRecord[] {
       return listTree(rootRunId).filter(record => record.phase !== 'closed' || record.cleanupState !== 'clean')
     },
@@ -202,15 +355,25 @@ export function createExecutionRepository(database: DatabaseSync) {
           || input.run.purpose !== caller.run.purpose) {
           throw new ExecutionAdmissionError('stale')
         }
+        if (listTree(root.run.id).length - 1 >= MAX_CHILD_ATTEMPTS_PER_ROOT)
+          throw new ExecutionAdmissionError('budget_exceeded')
         const snapshot = buddyExecutionDefinitionSchema.parse(input.run.actorSnapshot)
-        const target = database.prepare('SELECT kind, revision, enabled, deleted_at, settings_json FROM buddies WHERE id = ?').get(input.run.buddyId)
-        if (!target || target.enabled !== 1 || target.deleted_at !== null || target.revision !== snapshot.revision
-          || target.kind !== snapshot.kind || JSON.stringify(buddySettingsSchema.parse(JSON.parse(target.settings_json as string))) !== JSON.stringify(snapshot.settings) || snapshot.id !== input.run.buddyId
+        const target = readAvailableBuddy(buddies.get, input.run.buddyId)
+        const targetSettings = target ? buddySettingsSchema.parse(target.settings) : null
+        if (targetSettings) {
+          if (snapshot.settings.npcIds.some(id => !targetSettings.npcIds.includes(id)))
+            throw new ExecutionAdmissionError('unauthorized')
+          targetSettings.npcIds = targetSettings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
+          snapshot.settings.npcIds = snapshot.settings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
+        }
+        if (!target || target.revision !== snapshot.revision
+          || target.kind !== snapshot.kind || JSON.stringify(targetSettings) !== JSON.stringify(snapshot.settings) || snapshot.id !== input.run.buddyId
           || input.run.provider !== snapshot.model.providerId || input.run.model !== snapshot.model.modelId
           || input.initialInput.reasoning !== snapshot.model.reasoning || input.initialInput.serviceTier !== snapshot.model.serviceTier
           || !caller.run.actorSnapshot || caller.run.actorSnapshot.kind !== 'actor') {
           throw new ExecutionAdmissionError('unauthorized')
         }
+        assertNoForwardFallback(caller.run.id, snapshot.id)
         if (snapshot.kind === 'actor' && !database.prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND actor_id = ? AND removed_at IS NULL').get(caller.run.conversationId, snapshot.id))
           throw new ExecutionAdmissionError('unauthorized')
         if (snapshot.kind === 'npc') {
@@ -220,30 +383,48 @@ export function createExecutionRepository(database: DatabaseSync) {
             throw new ExecutionAdmissionError('unauthorized')
           }
         }
-        const ceiling = input.authorization.fileAccessCeiling === 'read_only' || chain.some(ancestor => ancestor.fileAccessCeiling === 'read_only' || ancestor.run.actorSnapshot?.settings.limits.fileAccess === 'read_only')
+        const context = input.work ?? { contextMode: snapshot.kind === 'npc' ? 'isolated' as const : 'conversation' as const, contextSourceIds: [] }
+        const previous = context.previousRunId ? requireRecord(context.previousRunId) : null
+        const ceiling = previous?.fileAccessCeiling === 'read_only' || previous?.run.executionProfile === 'read_only' || input.authorization.fileAccessCeiling === 'read_only' || chain.some(ancestor => ancestor.fileAccessCeiling === 'read_only' || ancestor.run.actorSnapshot?.settings.limits.fileAccess === 'read_only')
           || snapshot.settings.limits.fileAccess === 'read_only'
         if (!isExecutionProfileWithin(input.run.executionProfile, input.authorization.executionProfile)
           || (input.authorization.approvalPolicy === 'manual' && input.run.approvalPolicy !== 'manual')
-          || (ceiling && input.run.executionProfile !== 'read_only')) {
+          || (previous?.run.executionProfile === 'read_only' && input.run.executionProfile !== 'read_only')) {
           throw new ExecutionAdmissionError('unauthorized')
         }
         if (snapshot.kind === 'actor' && database.prepare(`SELECT 1 FROM runs JOIN execution_state ON execution_state.run_id = runs.id
           JOIN execution_threads ON execution_threads.id = runs.thread_id
-          WHERE execution_threads.conversation_id = ? AND execution_threads.actor_id = ? AND execution_threads.kind = 'actor'
-            AND execution_state.phase <> 'closed' LIMIT 1`).get(caller.run.conversationId, snapshot.id)) {
+          WHERE execution_threads.conversation_id = ? AND runs.branch_id = ? AND execution_threads.actor_id = ? AND execution_threads.kind = 'actor'
+            AND execution_state.phase <> 'closed' LIMIT 1`).get(caller.run.conversationId, caller.run.branchId, snapshot.id)) {
           throw new ExecutionAdmissionError('busy')
         }
         if (database.prepare('SELECT 1 FROM execution_state WHERE result_mailbox_id = ?').get(input.resultMailboxId))
           throw new ExecutionAdmissionError('conflict')
-        let threadId: string
-        if (snapshot.kind === 'actor') {
-          threadId = threads.ensureActor(caller.run.conversationId, snapshot.id, input.run.startedAt).id
+        if (previous) {
+          const owner = previous.run.parentRunId ? requireRecord(previous.run.parentRunId) : null
+          if (!owner || owner.run.buddyId !== caller.run.buddyId || previous.run.conversationId !== caller.run.conversationId
+            || previous.run.branchId !== caller.run.branchId || previous.run.buddyId !== snapshot.id
+            || previous.phase !== 'closed' || previous.cleanupState !== 'clean' || work.successor(previous.run.id)
+            || context.contextMode !== previous.work.contextMode) {
+            throw new ExecutionAdmissionError('stale')
+          }
+        }
+        const availableAttachments = new Set([...listAttachments(caller.run.id), ...(previous ? listAttachments(previous.run.id) : [])])
+        if (input.initialInput.attachmentIds.some(id => !availableAttachments.has(id)))
+          throw new ExecutionAdmissionError('unauthorized')
+        const availableSources = new Set(publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller)).map(material => material.sourceId))
+        if (context.contextSourceIds.some(id => !availableSources.has(id)))
+          throw new ExecutionAdmissionError('unauthorized')
+        if (snapshot.kind === 'actor')
           freezeConversationMemberModel(database, caller.run.conversationId, snapshot.id, snapshot.model)
-        }
-        else {
-          threadId = threads.createNpc(caller.run.conversationId, snapshot.id, input.run.startedAt).id
-        }
-        const run = runs.create({ ...input.run, actorSnapshot: snapshot, status: 'queued', piSessionFile: null, rootRunId: root.run.id, parentRunId: caller.run.id, executionKind: snapshot.kind === 'npc' ? 'npc_child' : 'actor_child', threadId, generation: 0 })
+        const threadId = previous?.run.threadId ?? (snapshot.kind === 'actor' && context.contextMode === 'conversation'
+          ? threads.ensureActor(caller.run.conversationId, snapshot.id, input.run.startedAt, caller.run.branchId).id
+          : threads.createIsolated(caller.run.conversationId, snapshot.id, snapshot.kind, input.run.startedAt).id)
+        const piSessionFile = threads.findPreviousSession(threadId, input.run.branchId)
+        const run = runs.create({ ...input.run, actorSnapshot: snapshot, status: 'queued', piSessionFile, rootRunId: root.run.id, parentRunId: caller.run.id, executionKind: snapshot.kind === 'npc' ? 'npc_child' : 'actor_child', threadId, generation: 0 })
+        work.configure(run.id, context)
+        if (context.contextSourceIds.length || context.contextMode === 'conversation')
+          database.prepare('UPDATE run_public_snapshots SET public_sequence = ? WHERE run_id = ?').run(contextBoundary(caller), run.id)
         database.prepare(`UPDATE execution_state SET request_key = ?, request_hash = ?,
           admitted_root_generation = ?, admitted_parent_generation = ?, result_mailbox_id = ?, file_access_ceiling = ? WHERE run_id = ?`)
           .run(requestKey, input.requestHash, root.run.generation, caller.run.generation, input.resultMailboxId, ceiling ? 'read_only' : null, run.id)

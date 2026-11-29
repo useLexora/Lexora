@@ -6,6 +6,13 @@ export const FEATURE_GUIDES = [
   { id: 'npc-team', version: '0.14.0' },
   { id: 'additional-directories', version: '0.15.0' },
   { id: 'network-permissions', version: '0.15.0' },
+  { id: 'follow-up-behavior', version: '0.18.0' },
+  { id: 'speech-settings', version: '0.18.0' },
+  { id: 'image-settings', version: '0.18.0' },
+  { id: 'codemode-concurrency', version: '0.18.0' },
+  { id: 'task-archive', version: '0.22.0' },
+  { id: 'chinese-input-triggers', version: '0.22.0' },
+  { id: 'mobile-connections', version: '0.23.0' },
 ] as const
 
 export type FeatureGuideId = typeof FEATURE_GUIDES[number]['id']

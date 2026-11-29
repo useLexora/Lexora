@@ -4,6 +4,7 @@ import type { GithubRelease } from '../desktopUpdateService'
 import type { DesktopUpdatePackage } from './DesktopUpdatePackage'
 import { z } from 'zod'
 import { DESKTOP_PACKAGE_FORMATS } from '../../shared/desktopDistribution'
+import { isDesktopBetaVersion } from '../../shared/desktopUpdates'
 import { selectDesktopUpdatePackage } from './DesktopUpdatePackage'
 
 const distributionSchema = z.object({
@@ -45,7 +46,7 @@ export class DesktopUpdatePolicy {
       tag_name: `v${version}`,
       html_url: `https://github.com/useLexora/Lexora/releases/tag/v${version}`,
       draft: false,
-      prerelease: false,
+      prerelease: isDesktopBetaVersion(version),
       assets: packages.map(item => ({ name: item.name, browser_download_url: item.url, digest: `sha256:${item.sha256}`, size: item.size, state: 'uploaded' })),
     }, version)
     return plan.update ? plan : null
@@ -58,12 +59,14 @@ export class DesktopUpdatePolicy {
     const { format, architecture, signing } = distribution
     const fallback = selectDesktopUpdatePackage(release, version, architecture, format)
     if (format === 'dmg' && signing === 'developer-id') {
-      const zip = selectDesktopUpdatePackage(release, version, architecture, 'zip')
+      const zip = selectDesktopUpdatePackage(release, version, architecture, 'macos-zip')
       if (zip && fallback)
         return { mode: 'restart', reason: null, update: zip, fallback }
     }
     if (!fallback)
       return { mode: 'release', reason: 'asset-unavailable', update: null, fallback: null }
+    if (format === 'windows-zip')
+      return { mode: 'open-package', reason: 'portable-package', update: fallback, fallback: null }
     if (['deb', 'rpm', 'pacman'].includes(format)) {
       const failed = this.linuxInstallation.failedVersion === version
       return { mode: this.linuxInstallation.available && !failed ? 'restart' : 'manual', reason: failed ? 'installer-unavailable' : 'system-package', update: fallback, fallback: null }

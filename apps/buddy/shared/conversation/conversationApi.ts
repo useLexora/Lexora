@@ -23,9 +23,26 @@ export const modelSelectionSchema = z.object({
   serviceTier: z.enum(BUDDY_SERVICE_TIERS).nullable(),
 }).strict()
 
+export const conversationActiveRunModelSchema = z.object({
+  runId: idSchema,
+  generation: z.number().int().nonnegative(),
+  modelSelection: modelSelectionSchema,
+}).strict()
+
+export interface ConversationModelMutationTarget {
+  actorId?: string
+  runId?: string
+  expectedRevision?: number
+  expectedRunGeneration?: number
+  expectedRunModelSelection?: z.infer<typeof modelSelectionSchema> | null
+  expectedActiveRun?: z.infer<typeof conversationActiveRunModelSchema> | null
+}
+
 export const conversationModelControlsSchema = z.object({
+  metadataRevision: z.number().int().nonnegative().optional(),
   current: z.object({
     runId: idSchema,
+    generation: z.number().int().nonnegative().optional(),
     actorId: idSchema,
     modelSelection: modelSelectionSchema,
   }).strict().nullable(),
@@ -38,15 +55,18 @@ export const conversationModelControlsSchema = z.object({
 
 export type ConversationModelControls = DeepReadonly<z.infer<typeof conversationModelControlsSchema>>
 
-export const conversationMemberSchema = z.object({ actorId: idSchema, joinedAt: timestampSchema }).strict()
+export const conversationMemberSchema = z.object({ actorId: idSchema, joinedAt: timestampSchema, metadataRevision: z.number().int().nonnegative().optional() }).strict()
 export type LocalConversationMember = DeepReadonly<z.infer<typeof conversationMemberSchema>>
 
 export const conversationSchema = z.object({
+  metadataRevision: z.number().int().nonnegative().optional(),
+  titleRevision: z.number().int().nonnegative().optional(),
   buddyId: idSchema,
   activeBranchId: z.string().nullable(),
   approvalPolicy: approvalPolicySchema,
   createdAt: timestampSchema,
   deletedAt: nullableTimestampSchema,
+  archivedAt: nullableTimestampSchema.optional(),
   executionProfile: executionProfileSchema,
   id: idSchema,
   modelSelection: modelSelectionSchema.nullable(),
@@ -54,9 +74,11 @@ export const conversationSchema = z.object({
   spaceId: z.string().nullable(),
   title: z.string().nullable(),
   updatedAt: timestampSchema,
+  lastActivityAt: timestampSchema.optional(),
 }).strict()
 
 export const conversationSummarySchema = conversationSchema.extend({
+  lastActivityAt: timestampSchema,
   activity: z.enum(['idle', 'running', 'awaiting_approval']),
   automationOccurrence: z.object({
     automationId: idSchema,
@@ -80,8 +102,10 @@ export const messageSchema = z.object({
   conversationId: idSchema,
   createdAt: timestampSchema,
   id: idSchema,
+  inputRunId: idSchema.optional(),
   role: z.enum(['user', 'assistant', 'tool']),
   runId: z.string().nullable(),
+  startedAt: timestampSchema.optional(),
 }).strict()
 
 export const conversationTimelineItemSchema = z.discriminatedUnion('kind', [
@@ -122,9 +146,18 @@ export const conversationListFilterSchema = z.object({
 }).strict()
 export type ConversationListFilter = z.infer<typeof conversationListFilterSchema>
 
+export const timelineEventWindowSchema = z.object({
+  runId: idSchema,
+  throughSequence: z.number().int().nonnegative(),
+  count: z.number().int().nonnegative(),
+}).strict()
+export type LocalTimelineEventWindow = z.infer<typeof timelineEventWindowSchema>
+
 export const conversationRequestSchemas = {
   list: validationRequestSchemas.limit.extend({ filter: conversationListFilterSchema.optional() }),
+  conversationMutation: z.object({ conversationId: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(),
   conversationBranchActivation: z.object({
+    expectedRevision: z.number().int().nonnegative().optional(),
     branchId: idSchema,
     conversationId: idSchema,
   }).strict(),
@@ -137,22 +170,30 @@ export const conversationRequestSchemas = {
     limit: optionalLimitSchema,
   }).strict(),
   conversationRename: z.object({
+    expectedTitleRevision: z.number().int().nonnegative().optional(),
     conversationId: idSchema,
     title: z.string().trim().min(1).max(80),
   }).strict(),
   conversationPermissionSettings: z.object({
+    expectedRevision: z.number().int().nonnegative().optional(),
     approvalPolicy: approvalPolicySchema,
     conversationId: idSchema,
     executionProfile: executionProfileSchema,
   }).strict(),
-  conversationBuddy: z.object({ conversationId: idSchema, buddyId: idSchema }).strict(),
+  conversationBuddy: z.object({ conversationId: idSchema, buddyId: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(),
+  conversationMoveToSpace: z.object({ conversationId: idSchema, spaceId: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(),
   conversationModelSelection: z.object({
+    expectedActiveRun: conversationActiveRunModelSchema.nullable().optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
+    expectedRunGeneration: z.number().int().nonnegative().optional(),
+    expectedRunModelSelection: modelSelectionSchema.nullable().optional(),
     conversationId: idSchema,
     actorId: idSchema.optional(),
     targetRunId: idSchema.optional(),
     modelSelection: modelSelectionSchema.nullable(),
   }).strict(),
   conversationTimeline: z.object({
+    eventView: z.literal('paged').optional(),
     branchId: idSchema.optional(),
     conversationId: idSchema,
     cursor: optionalCursorSchema,
@@ -169,6 +210,7 @@ export const conversationResponseSchemas = {
     nextCursor: z.string().regex(/^[\w-]+$/).max(2_048).nullable(),
   }).strict(),
   timelinePage: z.object({
+    eventWindows: z.array(timelineEventWindowSchema).optional(),
     changeSets: z.array(changeSetSummarySchema),
     items: z.array(conversationTimelineItemSchema),
     nextCursor: z.string().regex(/^[\w-]+$/).max(2_048).nullable(),
@@ -185,13 +227,14 @@ export const conversationsRpc = {
   list: { method: 'conversations.list', input: conversationRequestSchemas.list, response: conversationResponseSchemas.conversations },
   get: { method: 'conversations.get', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversation },
   getModelControls: { method: 'conversations.getModelControls', input: conversationRequestSchemas.modelControls, response: conversationModelControlsSchema },
-  delete: { method: 'conversations.delete', input: conversationRequestSchemas.conversationId, response: validationResponseSchemas.deleted },
+  delete: { method: 'conversations.delete', input: conversationRequestSchemas.conversationMutation, response: validationResponseSchemas.deleted },
   activateBranch: { method: 'conversations.activateBranch', input: conversationRequestSchemas.conversationBranchActivation, response: conversationResponseSchemas.conversation },
   listBranches: { method: 'conversations.listBranches', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversationBranches },
   listMessages: { method: 'conversations.listMessages', input: conversationRequestSchemas.conversationMessages, response: conversationResponseSchemas.messagePage },
   rename: { method: 'conversations.rename', input: conversationRequestSchemas.conversationRename, response: conversationResponseSchemas.conversation },
   setPermissionSettings: { method: 'conversations.setPermissionSettings', input: conversationRequestSchemas.conversationPermissionSettings, response: conversationResponseSchemas.conversation },
   setBuddy: { method: 'conversations.setBuddy', input: conversationRequestSchemas.conversationBuddy, response: conversationResponseSchemas.conversation },
+  moveToSpace: { method: 'conversations.moveToSpace', input: conversationRequestSchemas.conversationMoveToSpace, response: conversationResponseSchemas.conversation },
   setModelSelection: { method: 'conversations.setModelSelection', input: conversationRequestSchemas.conversationModelSelection, response: conversationResponseSchemas.conversation },
   listTimeline: { method: 'conversations.listTimeline', input: conversationRequestSchemas.conversationTimeline, response: conversationResponseSchemas.timelinePage },
 } as const satisfies Record<string, RuntimeRequestContract>

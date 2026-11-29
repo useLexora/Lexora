@@ -1,6 +1,7 @@
 import type {
   Api,
   AuthResult,
+  AuthType,
   Model,
 } from '@earendil-works/pi-ai'
 import type {
@@ -10,14 +11,14 @@ import type {
   ImageGenerationResult,
 } from './ImageGenerationGateway'
 import { Buffer } from 'node:buffer'
+import { imageGenerationDiagnosticSchema, readImageDiagnostic } from '../../../shared/images/imageGeneration'
 import { ImageGenerationError } from './ImageGenerationGateway'
-
-const MAX_GENERATED_IMAGE_BYTES = 32 * 1024 * 1024
-const MAX_RESPONSE_BYTES = Math.ceil(MAX_GENERATED_IMAGE_BYTES * 4 / 3) + 2 * 1024 * 1024
-const PNG_SIGNATURE = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])
+import { imageHttpFailure, imageResponseDiagnostic, imageTransportFailure } from './imageHttpDiagnostic'
+import { decodePng, readBoundedResponse, readResponseChunks } from './imageResponseBody'
 
 export interface OpenAiImageGenerationServiceOptions {
   fetch?: typeof globalThis.fetch
+  resolveCredentialMetadata: (providerId: string) => { readonly type: AuthType, readonly revision: number } | null
   resolveSourceProviderId?: (providerId: string) => string
   modelRuntime: {
     getAuth: (
@@ -29,18 +30,21 @@ export interface OpenAiImageGenerationServiceOptions {
 
 export class OpenAiImageGenerationService implements ImageGenerationGateway {
   readonly #fetch: typeof globalThis.fetch
+  readonly #resolveCredentialMetadata: OpenAiImageGenerationServiceOptions['resolveCredentialMetadata']
   readonly #resolveSourceProviderId: (providerId: string) => string
   readonly #modelRuntime: OpenAiImageGenerationServiceOptions['modelRuntime']
 
   constructor(options: OpenAiImageGenerationServiceOptions) {
     this.#fetch = options.fetch ?? globalThis.fetch
+    this.#resolveCredentialMetadata = options.resolveCredentialMetadata
     this.#resolveSourceProviderId = options.resolveSourceProviderId ?? (providerId => providerId)
     this.#modelRuntime = options.modelRuntime
   }
 
   async generate(input: ImageGenerationInput): Promise<ImageGenerationResult> {
-    if (!this.supports(input.model))
-      throw new ImageGenerationError('IMAGE_GENERATION_UNSUPPORTED')
+    const credential = this.#resolveCredentialMetadata(input.model.provider)
+    if (!this.#supportsCredential(input.model, credential?.type ?? null))
+      throw new ImageGenerationError('IMAGE_GENERATION_UNSUPPORTED', { retryable: true })
     input.signal.throwIfAborted()
     let auth: AuthResult | undefined
     try {
@@ -48,58 +52,82 @@ export class OpenAiImageGenerationService implements ImageGenerationGateway {
     }
     catch (error) {
       input.signal.throwIfAborted()
-      throw new ImageGenerationError('PROVIDER_AUTHENTICATION_FAILED', { cause: error })
+      throw new ImageGenerationError('PROVIDER_AUTHENTICATION_FAILED', { cause: error, retryable: true })
     }
     input.signal.throwIfAborted()
+    const current = this.#resolveCredentialMetadata(input.model.provider)
+    if (current?.revision !== credential?.revision || !this.#supportsCredential(input.model, current?.type ?? null))
+      throw new ImageGenerationError('IMAGE_GENERATION_UNSUPPORTED')
     const apiKey = auth?.auth.apiKey
     if (!auth || !apiKey)
-      throw new ImageGenerationError('PROVIDER_AUTHENTICATION_FAILED')
+      throw new ImageGenerationError('PROVIDER_AUTHENTICATION_FAILED', { retryable: true })
 
     const codex = input.model.api === 'openai-codex-responses'
     const headers = createHeaders(input.model, auth, codex)
     const endpoint = resolveEndpoint(input.model, auth, codex)
+    const diagnostic: ImageGenerationErrorDiagnostic = { stage: 'submitting', localRequestId: input.requestId }
+    await input.onSubmitting?.()
+    input.signal.throwIfAborted()
     const response = await this.#fetch(endpoint, {
       body: JSON.stringify(createRequestBody(input, codex)),
       headers,
       method: 'POST',
       signal: input.signal,
+    }).catch((cause: unknown) => {
+      input.signal.throwIfAborted()
+      throw imageTransportFailure(cause, diagnostic)
     })
+    Object.assign(diagnostic, imageResponseDiagnostic(response))
     if (!response.ok) {
-      const body = await readBoundedResponse(response, input.signal)
-      throw new ImageGenerationError(normalizeProviderError(response.status), {
-        diagnostic: readProviderErrorDiagnostic(response, body),
-      })
+      const failure = await imageHttpFailure(response, input.signal)
+      throw new ImageGenerationError(failure.code, { ...failure, diagnostic: { ...diagnostic, ...failure.diagnostic } })
+    }
+    const backendRequestId = diagnostic.requestId
+    if (backendRequestId && input.onSubmitted) {
+      try {
+        await input.onSubmitted(backendRequestId)
+      }
+      catch (error) {
+        await response.body?.cancel().catch(() => {})
+        throw new ImageGenerationError('IMAGE_GENERATION_INCOMPLETE', { cause: error, diagnostic })
+      }
     }
 
     let output: ImageGenerationResult
     try {
       output = codex
-        ? await readSseOutput(response, input.signal)
+        ? await readSseOutput(response, input.signal, diagnostic)
         : parseJsonOutput(await readBoundedResponse(response, input.signal), response)
     }
     catch (error) {
       input.signal.throwIfAborted()
       if (error instanceof ImageGenerationError)
-        throw error
-      throw new ImageGenerationError('IMAGE_GENERATION_INCOMPLETE', { cause: error, diagnostic: readProviderErrorDiagnostic(response, null) })
+        throw new ImageGenerationError(error.code, { ...error, cause: error, diagnostic: { ...diagnostic, ...error.diagnostic } })
+      throw imageTransportFailure(error, diagnostic)
     }
     if (output.images.length === 0)
-      throw new ImageGenerationError('IMAGE_GENERATION_FAILED')
+      throw new ImageGenerationError('IMAGE_GENERATION_FAILED', { diagnostic })
     return output
   }
 
   supports(model: Model<Api>): boolean {
-    return supportsOpenAiImageGeneration(model, this.#resolveSourceProviderId(model.provider))
+    return this.#supportsCredential(model, this.#resolveCredentialMetadata(model.provider)?.type ?? null)
+  }
+
+  #supportsCredential(model: Model<Api>, credentialType: AuthType | null): boolean {
+    return supportsOpenAiImageGeneration(model, credentialType, this.#resolveSourceProviderId(model.provider))
   }
 }
 
-export function supportsOpenAiImageGeneration(model: Model<Api>, sourceProviderId = model.provider): boolean {
+export function supportsOpenAiImageGeneration(model: Model<Api>, credentialType: AuthType | null, sourceProviderId = model.provider): boolean {
   return (
     sourceProviderId === 'openai'
     && model.api === 'openai-responses'
+    && credentialType === 'api_key'
   ) || (
     sourceProviderId === 'openai-codex'
     && model.api === 'openai-codex-responses'
+    && credentialType === 'oauth'
   )
 }
 
@@ -122,10 +150,10 @@ function createRequestBody(input: ImageGenerationInput, stream: boolean) {
     tool_choice: { type: 'image_generation' },
     tools: [{
       action: input.inputImages.length > 0 ? 'edit' : 'generate',
-      background: 'auto',
+      background: input.output?.background ?? 'auto',
       output_format: 'png',
-      quality: 'auto',
-      size: 'auto',
+      quality: input.output?.quality ?? 'auto',
+      size: input.output?.size ?? 'auto',
       type: 'image_generation',
     }],
   }
@@ -178,52 +206,6 @@ function extractChatGptAccountId(token: string): string {
   }
 }
 
-async function* readResponseChunks(response: Response, signal: AbortSignal): AsyncGenerator<string> {
-  if (!response.body) {
-    signal.throwIfAborted()
-    return
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let receivedBytes = 0
-  const cancel = () => {
-    void reader.cancel().catch(() => {})
-  }
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    signal.throwIfAborted()
-    const declaredLength = Number(response.headers.get('content-length'))
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES)
-      throw new ImageGenerationError('IMAGE_GENERATION_RESPONSE_TOO_LARGE')
-    while (true) {
-      signal.throwIfAborted()
-      const chunk = await reader.read()
-      signal.throwIfAborted()
-      if (chunk.done) {
-        yield decoder.decode()
-        return
-      }
-      receivedBytes += chunk.value.byteLength
-      if (receivedBytes > MAX_RESPONSE_BYTES)
-        throw new ImageGenerationError('IMAGE_GENERATION_RESPONSE_TOO_LARGE')
-      yield decoder.decode(chunk.value, { stream: true })
-    }
-  }
-  finally {
-    signal.removeEventListener('abort', cancel)
-    cancel()
-    reader.releaseLock()
-  }
-}
-
-async function readBoundedResponse(response: Response, signal: AbortSignal): Promise<string> {
-  const parts: string[] = []
-  for await (const chunk of readResponseChunks(response, signal))
-    parts.push(chunk)
-  return parts.join('')
-}
-
 function parseJsonOutput(body: string, response: Response): ImageGenerationResult {
   let parsed: unknown
   try {
@@ -244,14 +226,16 @@ function parseJsonOutput(body: string, response: Response): ImageGenerationResul
   }
 }
 
-async function readSseOutput(response: Response, signal: AbortSignal): Promise<ImageGenerationResult> {
+async function readSseOutput(response: Response, signal: AbortSignal, diagnostic: ImageGenerationErrorDiagnostic): Promise<ImageGenerationResult> {
   const outputItems: unknown[] = []
   let responseId: string | null = null
   for await (const data of readSseData(readResponseChunks(response, signal))) {
     if (!data.trim())
       continue
-    if (data.trim() === '[DONE]')
+    if (data.trim() === '[DONE]') {
+      diagnostic.lastEvent = '[DONE]'
       return { images: extractImages(outputItems), responseId }
+    }
     let event: unknown
     try {
       event = JSON.parse(data)
@@ -265,6 +249,9 @@ async function readSseOutput(response: Response, signal: AbortSignal): Promise<I
     const result = readRecord(eventRecord.response)
     responseId = readString(result, 'id') ?? responseId
     const type = eventRecord.type
+    const lastEvent = imageGenerationDiagnosticSchema.shape.lastEvent.safeParse(type)
+    diagnostic.lastEvent = lastEvent.success ? lastEvent.data : 'other'
+    Object.assign(diagnostic, readImageDiagnostic({ responseId }))
     if (type === 'error' || type === 'response.failed' || type === 'response.incomplete' || type === 'response.cancelled' || eventRecord.error || result?.error) {
       throw new ImageGenerationError('IMAGE_GENERATION_FAILED', {
         diagnostic: readProviderErrorDiagnostic(response, result ?? eventRecord),
@@ -337,66 +324,8 @@ function extractImages(output: unknown): ImageGenerationResult['images'] {
   })
 }
 
-function decodePng(value: string): Uint8Array {
-  if (!/^[A-Z0-9+/]*={0,2}$/i.test(value))
-    throw new ImageGenerationError('IMAGE_GENERATION_INVALID_RESPONSE')
-  const bytes = Buffer.from(value, 'base64')
-  if (
-    bytes.byteLength > MAX_GENERATED_IMAGE_BYTES
-    || PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte)
-  ) {
-    throw new ImageGenerationError('IMAGE_GENERATION_INVALID_RESPONSE')
-  }
-  return new Uint8Array(bytes)
-}
-
-function normalizeProviderError(status: number) {
-  if (status === 401)
-    return 'PROVIDER_AUTHENTICATION_FAILED'
-  if (status === 403)
-    return 'PROVIDER_ACCESS_DENIED'
-  if (status === 429)
-    return 'PROVIDER_RATE_LIMITED'
-  return 'IMAGE_GENERATION_FAILED'
-}
-
-function readProviderErrorDiagnostic(
-  response: Response,
-  body: unknown,
-): ImageGenerationErrorDiagnostic | undefined {
-  let record = readRecord(body)
-  try {
-    if (typeof body === 'string')
-      record = readRecord(JSON.parse(body))
-  }
-  catch {}
-  const error = readRecord(record?.error) ?? record
-  const providerCode = readDiagnosticValue(error?.code)
-  const providerParameter = readDiagnosticValue(error?.param)
-    ?? readDiagnosticValue(error?.parameter)
-  const requestId = readDiagnosticValue(response.headers.get('x-request-id'))
-    ?? readDiagnosticValue(response.headers.get('openai-request-id'))
-  if (!providerCode && !providerParameter && !requestId)
-    return undefined
-  return {
-    ...(providerCode ? { providerCode } : {}),
-    ...(providerParameter ? { providerParameter } : {}),
-    ...(requestId ? { requestId } : {}),
-  }
-}
-
-function readDiagnosticValue(value: unknown): string | null {
-  if (typeof value !== 'string')
-    return null
-  const result = value.trim()
-  return result && result.length <= 256 && isDiagnosticToken(result)
-    ? result
-    : null
-}
-
-function isDiagnosticToken(value: string): boolean {
-  const allowedCharacters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-[]:/'
-  return [...value].every(character => allowedCharacters.includes(character))
+function readProviderErrorDiagnostic(response: Response, body: unknown): ImageGenerationErrorDiagnostic {
+  return imageResponseDiagnostic(response, body)
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {

@@ -1,21 +1,19 @@
 <script setup lang="ts">
-import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
-
 import type { DropdownOption } from 'naive-ui'
+
+import type { TaskActivity } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
 import type { TaskSpaceMenuAction } from '@/modules/tasks/widgets/task-index/useTaskIndexManagement'
 import {
-  ApprovalsApp20Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
   FolderOpen20Regular,
   MoreHorizontal20Regular,
-  SpinnerIos20Regular,
 } from '@vicons/fluent'
 import { NDropdown } from 'naive-ui'
-import { computed, h, useId, useTemplateRef } from 'vue'
+import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
@@ -23,6 +21,7 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
 import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
+import DesktopTaskActivity from './DesktopTaskActivity.vue'
 import { useTaskHistoryDrag } from './useTaskHistoryDrag'
 
 const props = defineProps<{
@@ -34,7 +33,7 @@ const props = defineProps<{
   space: LocalSpace
   reorderable?: boolean
   reorderTarget?: boolean
-  activity?: LocalConversationSummary['activity']
+  activity?: TaskActivity
 }>()
 const emit = defineEmits<{
   dragEnd: []
@@ -81,14 +80,7 @@ const menuThemeOverrides = {
   optionIconPrefixWidthSmall: '28px',
   optionSuffixWidthSmall: '12px',
 }
-const showActivity = computed(() => !props.expanded
-  && (props.activity === 'running' || props.activity === 'awaiting_approval'))
-const activityIcon = computed(() => props.activity === 'awaiting_approval'
-  ? ApprovalsApp20Regular
-  : SpinnerIos20Regular)
-const activityLabel = computed(() => props.activity === 'awaiting_approval'
-  ? t('activity.approval')
-  : t('run.status.running'))
+const showActivity = computed(() => !props.expanded && props.activity && props.activity !== 'idle')
 const pinLabel = computed(() => props.pinMode === 'pin'
   ? t('desktop.tasks.pin')
   : t('desktop.tasks.unpin'))
@@ -102,13 +94,25 @@ function handleMenuAction(action: string | number): void {
     emit('menu', action)
 }
 
+// 右键空间行弹出与“更多”相同的菜单；位置单独保存，关闭时才会在原位消失。
+const contextMenuOpen = shallowRef(false)
+const contextMenuPosition = shallowRef({ x: 0, y: 0 })
+function openContextMenu(event: MouseEvent): void {
+  contextMenuPosition.value = { x: event.clientX, y: event.clientY }
+  contextMenuOpen.value = true
+}
+function handleContextMenuAction(action: string | number): void {
+  contextMenuOpen.value = false
+  handleMenuAction(action)
+}
+
 const dragId = useId()
 const element = useTemplateRef<HTMLElement>('row')
 const handle = useTemplateRef<HTMLElement>('handle')
 useTaskHistoryDrag({
   id: () => dragId,
-  element,
-  handle,
+  element: computed(() => props.reorderable ? element.value : null),
+  handle: computed(() => props.reorderable ? handle.value : null),
   type: 'pinned-space',
   data: () => ({ title: props.space.name }),
   disabled: () => !props.reorderable,
@@ -131,7 +135,20 @@ useTaskHistoryDrag({
       'is-drop-before': dropPosition === 'before',
       'is-reorderable': reorderable,
     }"
+    @contextmenu.prevent="openContextMenu"
   >
+    <NDropdown
+      trigger="manual"
+      placement="bottom-start"
+      size="small"
+      :show="contextMenuOpen"
+      :x="contextMenuPosition.x"
+      :y="contextMenuPosition.y"
+      :options="menuOptions"
+      :theme-overrides="menuThemeOverrides"
+      @clickoutside="contextMenuOpen = false"
+      @select="handleContextMenuAction"
+    />
     <button
       ref="handle"
       class="desktop-task-space-row__name flex min-w-0 flex-1 items-center gap-1 text-fg text-[length:var(--buddy-sidebar-space-font-size)] [font-weight:var(--buddy-sidebar-space-font-weight)] leading-[20px] py-0 px-[0.375rem] text-left focus-visible:rounded-[var(--buddy-task-sidebar-state-radius)] focus-visible:outline-solid focus-visible:outline-1 focus-visible:outline-focus focus-visible:outline-offset-[-1px]"
@@ -177,18 +194,13 @@ useTaskHistoryDrag({
         <DesktopIcon :name="pinMode === 'pin' ? 'windowPin' : 'pinOff'" :size="16" />
       </button>
     </div>
-    <span
-      v-if="showActivity"
-      class="desktop-task-space-row__activity absolute top-[50%] right-[var(--buddy-task-sidebar-action-inset)] grid w-[var(--buddy-task-sidebar-action-size)] h-[var(--buddy-task-sidebar-action-size)] place-items-center text-muted pointer-events-none"
-      :class="{
-        'is-awaiting-approval': activity === 'awaiting_approval',
-        'is-running': activity === 'running',
-      }"
-      role="status"
-      :aria-label="activityLabel"
-    >
-      <DesktopIcon :component="activityIcon" :size="16" />
-    </span>
+    <DesktopTaskActivity
+      v-if="showActivity && activity"
+      class="desktop-task-space-row__activity absolute top-[50%] right-[var(--buddy-task-sidebar-action-inset)] grid w-[var(--buddy-task-sidebar-action-size)] h-[var(--buddy-task-sidebar-action-size)] place-items-center"
+      :class="activity === 'running' ? 'text-muted' : ''"
+      :activity="activity"
+      :language="language"
+    />
   </div>
 </template>
 
@@ -260,31 +272,11 @@ button {
 
 .desktop-task-space-row__activity {
   transform: translateY(-50%);
-
-  &.is-running .n-icon {
-    animation: desktop-task-space-row-spin 1s linear infinite;
-  }
-
-  &.is-awaiting-approval {
-    color: var(--buddy-status-warning-text);
-  }
 }
 
 .desktop-task-space-row:hover .desktop-task-space-row__activity,
 .desktop-task-space-row:has(:focus-visible) .desktop-task-space-row__activity {
   opacity: 0;
-}
-
-@keyframes desktop-task-space-row-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .desktop-task-space-row__activity.is-running .n-icon {
-    animation: none;
-  }
 }
 
 .desktop-task-space-row__action {

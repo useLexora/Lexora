@@ -2,19 +2,24 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { BuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 
-import type { BuddyPromptDirective } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyMessageQuote, BuddyPromptDirective } from '@buddy-shared/conversation/buddyUserContent'
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { InputMaterialView } from '../../model/materials/inputMaterialView'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { isRetiredBuddyPromptCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 import { buddyPromptDirectiveToText } from '@buddy-shared/conversation/buddyUserContent'
 import { computed, useTemplateRef } from 'vue'
+import { useBuddyIdentity } from '@/modules/buddies'
 import BuddyChatMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
-import { resolveBuddyAttachmentPreviewUrl } from '../../model/attachments/chatAttachmentView'
+import { resolveBuddyAttachmentPreviewUrl, resolveMessageResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { getInputMaterialViews, inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { getChatMessageDisplayText, getChatMessageImageLabels, getChatMessageUserContent } from '../../model/transcript/chatMessageContent'
+import { useArtifactActions } from '../artifacts/artifactActionsContext'
 import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
 import BuddyChatResourceReference from './BuddyChatResourceReference.vue'
+import BuddyChatUserBubble from './BuddyChatUserBubble.vue'
+import { useChatBuddyId } from './chatBuddyIdentity'
 import { tryUseChatContent } from './chatContentContext'
 
 const props = withDefaults(defineProps<{
@@ -29,6 +34,32 @@ const props = withDefaults(defineProps<{
 })
 
 const chatContent = tryUseChatContent()
+const resourceActions = useArtifactActions()
+const buddyId = useChatBuddyId(() => props.message.role === 'assistant' ? props.message.runId : null, '')
+const buddy = useBuddyIdentity(buddyId)
+const quoteSource = computed<BuddyMessageQuote['source'] | undefined>(() => {
+  const message = props.message
+  if (message.role !== 'user' && message.role !== 'assistant')
+    return undefined
+  return {
+    conversationId: message.conversationId,
+    branchId: message.branchId,
+    messageId: message.id,
+    runId: message.runId,
+    role: message.role,
+    ...(message.role === 'assistant' && buddy.value ? { author: { buddyId: buddy.value.id, name: buddy.value.name } } : {}),
+  }
+})
+const fileLinkSource = computed(() => props.message.conversationId && props.message.runId
+  ? { conversationId: props.message.conversationId, runId: props.message.runId }
+  : undefined)
+const fileLinkMenu = computed(() => {
+  const provider = chatContent?.fileLinkMenu
+  const source = fileLinkSource.value
+  return provider ? (href: string) => provider(href, source) : undefined
+})
+const conversationId = computed(() => props.message.conversationId)
+const resolveImage = computed(() => chatContent?.createImageResolver?.(conversationId.value))
 const materialStrip = useTemplateRef('materialStrip')
 const text = computed(() => getChatMessageDisplayText(
   props.message,
@@ -52,10 +83,22 @@ const materials = computed(() => {
     return props.message.attachments.map(attachment => ({ kind: 'resource' as const, id: attachment.attachmentId, resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveBuddyAttachmentPreviewUrl(attachment), imageLabel: imageLabels.value.get(attachment.attachmentId) }))
   return getInputMaterialViews(structured.userContent, (id) => {
     const attachment = attachmentByResourceId.value.get(id)
-    return attachment ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: 'attachmentId' in attachment ? resolveBuddyAttachmentPreviewUrl(attachment) : null, imageLabel: imageLabels.value.get(id) } : undefined
+    return attachment ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveMessageResourcePreviewUrl(attachment, props.message.conversationId), imageLabel: imageLabels.value.get(id) } : undefined
   })
 })
 const hasStructuredBody = computed(() => hasText.value || structuredUserContent.value?.userContent.body.some(paragraph => paragraph.content.some(node => node.type === 'quote_ref' || node.type === 'session_ref')))
+
+async function referenceImage(material: InputMaterialView) {
+  if (material.kind !== 'resource' || !resourceActions)
+    return false
+  const { conversationId, branchId, id: messageId } = props.message
+  return resourceActions.referenceSource(conversationId, {
+    conversationId,
+    branchId,
+    messageId,
+    ...structuredUserContent.value ? { resourceId: material.id } : { attachmentId: material.id },
+  })
+}
 
 function quoteLabel(reference: BuddyQuoteReference) {
   const content = structuredUserContent.value?.userContent
@@ -78,8 +121,7 @@ function isRetiredDirective(directive: BuddyPromptDirective): boolean {
 function handleMarkdownLink(href: string) {
   if (!chatContent)
     return
-  if (chatContent.canPreviewFile(href))
-    chatContent.previewFile(href)
+  chatContent.previewFile(href, fileLinkSource.value)
 }
 </script>
 
@@ -87,11 +129,13 @@ function handleMarkdownLink(href: string) {
   <div
     class="buddy-chat-message-content grid w-fit max-w-[min(42rem,_92%)] min-w-0 gap-[0.45rem] bg-transparent p-0"
     :class="`is-${message.role}`"
-    :data-quote-source="message.role === 'user' || message.role === 'assistant' ? JSON.stringify({ conversationId: message.conversationId, branchId: message.branchId, messageId: message.id, runId: message.runId, role: message.role }) : undefined"
+    :data-quote-source="quoteSource && JSON.stringify(quoteSource)"
   >
-    <ChatInputMaterialStrip ref="materialStrip" :materials="materials" :language="language" expanded :align-end="message.role === 'user'" />
-    <div
+    <ChatInputMaterialStrip ref="materialStrip" :materials="materials" :language="language" expanded :align-end="message.role === 'user'" :reference-image="resourceActions ? referenceImage : undefined" />
+    <BuddyChatUserBubble
       v-if="structuredUserContent && hasStructuredBody"
+      :key="message.id"
+      :language="language"
       class="buddy-chat-message-content__text buddy-chat-message-content__structured-body"
     >
       <p
@@ -136,13 +180,15 @@ function handleMarkdownLink(href: string) {
           />
         </template>
       </p>
-    </div>
-    <div
+    </BuddyChatUserBubble>
+    <BuddyChatUserBubble
       v-else-if="hasText && message.role === 'user'"
+      :key="message.id"
+      :language="language"
       class="buddy-chat-message-content__text is-plain-text"
     >
       {{ text }}
-    </div>
+    </BuddyChatUserBubble>
     <BuddyChatMarkdownContent
       v-else-if="hasText"
       class="buddy-chat-message-content__text"
@@ -151,6 +197,9 @@ function handleMarkdownLink(href: string) {
       :language="language"
       :write-clipboard-text="writeClipboardText"
       :open-web-link="chatContent?.openWebLink"
+      :file-link-menu="fileLinkMenu"
+      :resolve-image="resolveImage"
+      :on-link-error="chatContent?.onLinkError"
       @open-link="handleMarkdownLink"
     />
   </div>

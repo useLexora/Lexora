@@ -1,11 +1,12 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
-import type { LexoraConfig } from '../shared/desktopApi'
+import type { LexoraConfig, LexoraConfigPatch } from '../shared/desktopApi'
 import type { DesktopUpdateCapabilities } from '../shared/desktopUpdates'
 import type { LexoraConfigStore } from './config/LexoraConfigStore'
 import type { ExecuteDesktopCommand } from './desktopCommands'
 import process from 'node:process'
-import { app, clipboard, ipcMain } from 'electron'
+import { app, clipboard, ClipboardItem, ipcMain } from 'electron'
+import buddyVersion from '../../buddy.version.json'
 import { currentPlatform } from '../../platform/currentPlatform'
 import { sandboxEnvironmentStatusSchema, sandboxSetupResultSchema } from '../../shared/permissions/shellSandbox'
 import { describeBuddyCapabilities } from '../../shared/platform'
@@ -18,6 +19,7 @@ import {
   lexoraConfigPatchSchema,
   releasePageInputSchema,
 } from '../shared/desktopApiSchemas'
+import { clipboardWriteImageInputSchema } from '../shared/desktopClipboard'
 import { getDesktopCommand, isDesktopCommandId } from '../shared/desktopCommands'
 import { getSystemUserProfile } from './platform/systemProfile'
 import { readDesktopWindowState } from './window'
@@ -32,6 +34,7 @@ export interface RegisterDesktopIpcOptions {
   configStore: LexoraConfigStore
   getWindow: () => BrowserWindow | null
   onConfigUpdated: (config: LexoraConfig) => Promise<void> | void
+  beginConfigUpdate?: (patch: LexoraConfigPatch) => (() => void) | undefined
   openFeedbackIssue: (feedback: string) => Promise<unknown>
   openReleasePage: (url: string) => Promise<unknown>
   executeCommand: ExecuteDesktopCommand
@@ -64,14 +67,22 @@ export function registerDesktopIpc(options: RegisterDesktopIpcOptions): void {
       nodeVersion: process.versions.node,
       platform: currentPlatform.id,
       systemProfile: await getSystemUserProfile(),
-      version: app.getVersion(),
+      version: buddyVersion.version,
     }
   })
 
-  ipcMain.handle(DESKTOP_IPC_CHANNELS.clipboardWriteText, (event, input: unknown) => {
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.clipboardWriteText, async (event, input: unknown) => {
     assertTrustedSender(event, options.getWindow())
-    const { text } = clipboardWriteTextInputSchema.parse(input)
-    clipboard.writeText(text)
+    const { text, html } = clipboardWriteTextInputSchema.parse(input)
+    if (html === undefined)
+      await clipboard.writeText(text)
+    else await clipboard.write([new ClipboardItem({ 'text/plain': text, 'text/html': html })])
+  })
+
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.clipboardWriteImage, async (event, input: unknown) => {
+    assertTrustedSender(event, options.getWindow())
+    const { png } = clipboardWriteImageInputSchema.parse(input)
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })])
   })
 
   ipcMain.handle(DESKTOP_IPC_CHANNELS.commandExecute, async (event, commandId: unknown) => {
@@ -100,7 +111,14 @@ export function registerDesktopIpc(options: RegisterDesktopIpcOptions): void {
 
   ipcMain.handle(DESKTOP_IPC_CHANNELS.settingsUpdate, async (event, input: unknown) => {
     assertTrustedSender(event, options.getWindow())
-    return options.configStore.update(lexoraConfigPatchSchema.parse(input), options.onConfigUpdated)
+    const patch = lexoraConfigPatchSchema.parse(input)
+    const release = options.beginConfigUpdate?.(patch)
+    try {
+      return await options.configStore.update(patch, options.onConfigUpdated)
+    }
+    finally {
+      release?.()
+    }
   })
 
   ipcMain.handle(DESKTOP_IPC_CHANNELS.windowGetState, (event) => {

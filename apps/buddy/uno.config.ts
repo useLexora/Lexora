@@ -1,6 +1,10 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig, presetWind3, transformerVariantGroup } from 'unocss'
+import { normalizePath } from 'vite'
 import { createUnoTheme } from './shared/theme/themeTokens'
 
+const buddyRoot = normalizePath(fileURLToPath(new URL('.', import.meta.url)))
+const sourceFiles = `${buddyRoot}src/**/*.{vue,ts,tsx,js,jsx}`
 const sharedTheme = createUnoTheme('buddy')
 const controlHeights = {
   'region-header': 'var(--buddy-region-header-height)',
@@ -14,13 +18,6 @@ export default defineConfig({
   theme: {
     ...sharedTheme,
     fontFamily: { ...sharedTheme.fontFamily, brand: 'var(--buddy-font-brand)' },
-    borderRadius: {
-      ...sharedTheme.borderRadius,
-      'icon': 'var(--buddy-icon-button-radius)',
-      'menu': 'var(--buddy-menu-radius)',
-      'menu-item': 'var(--buddy-menu-item-radius)',
-      'control': 'var(--buddy-composer-control-radius)',
-    },
     width: {
       'app-sidebar': 'var(--buddy-app-sidebar-width)',
       'workspace-sidebar': 'var(--buddy-workspace-sidebar-width)',
@@ -45,7 +42,7 @@ export default defineConfig({
     'ui-menu-item': 'grid min-w-0 min-h-menu-row grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-0 rounded-menu-item bg-transparent text-strong cursor-pointer px-2 py-[0.3rem] text-left ui-menu-state',
   },
   content: {
-    filesystem: ['src/**/*.{vue,ts,tsx,js,jsx}', '!src/**/__tests__/**'],
-    pipeline: { include: [/[\\/]src[\\/].*\.(vue|[jt]sx?)($|\?)/, /[\\/]index\.html$/] },
+    filesystem: [sourceFiles, `!${buddyRoot}src/**/__tests__/**`],
+    pipeline: { include: [sourceFiles, `${sourceFiles}[?]*`, `${buddyRoot}index.html`, `${buddyRoot}src/mobile-reader/{index,document}.html`] },
   },
 })

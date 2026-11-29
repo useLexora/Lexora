@@ -131,7 +131,7 @@ describe('projectStreamingAssistantMessage', () => {
       message('message-1', 'user', 'Check the process'),
       message('message-process', 'assistant', narration),
       message('message-final', 'assistant', 'The fixture process has stopped.'),
-    ], turns).map(row => row.key)).toEqual(['message:message-1', 'agent-turn:run-1', 'message:message-final'])
+    ], turns).map(row => row.key)).toEqual(['message:message-1', 'agent-turn:run-1', 'message:message-final', 'turn-result:run-1'])
   })
 
   it('projects phase-aware commentary as process text even when the response completes normally', () => {
@@ -187,6 +187,7 @@ describe('projectStreamingAssistantMessage', () => {
       'message',
       'agent-turn',
       'message',
+      'turn-result',
     ])
   })
 
@@ -221,6 +222,14 @@ describe('projectStreamingAssistantMessage', () => {
     })])
   })
 
+  it('projects the host launch record independently of the human-readable error', () => {
+    const code = 'MODEL_LAUNCH_NO_SPACE'
+    const launchFailure = { version: 1, code, location: '<profile>/cache/extensions/fixture.local/launches' }
+    const events = [event(1, 'run.failed', { errorCode: code, errorMessage: 'EXTENSION_INFERENCE_LAUNCH_NO_SPACE', launchFailure })]
+    expect(projectChatAgentTurns(events, [{ ...run('failed'), errorCode: code }])[0]).toMatchObject({ failureCode: code, failureMessage: 'EXTENSION_INFERENCE_LAUNCH_NO_SPACE', launchFailure })
+    expect(projectChatAgentTurns(events, [run('completed')])[0]).not.toHaveProperty('launchFailure')
+  })
+
   it('shows a real thinking start before content but does not retain empty terminal blocks', () => {
     const events = [event(1, 'message.block.started', { contentIndex: 0, kind: 'reasoning', messageId: 'thought' })]
     expect(projectChatAgentTurns([], [run('running')])[0]?.nodes).toEqual([])
@@ -244,7 +253,12 @@ describe('projectStreamingAssistantMessage', () => {
     expect(projectChatAgentTurns([...thought, event(3, 'run.progress', { phase: 'preparing', toolName: null })], [run('running')])[0]?.nodes).toMatchObject([{ status: 'completed' }])
     expect(projectChatAgentTurns([...thought, event(3, 'run.progress', { phase: 'preparing', toolName: 'read' })], [run('running')])[0]?.nodes).toMatchObject([{ status: 'running' }])
     expect(projectChatAgentTurns([...responding, event(4, 'message.block.delta', { contentIndex: 0, kind: 'reasoning', messageId: 'stream', delta: ' more' })], [run('running')])[0]?.nodes).toMatchObject([{ status: 'running', text: 'Checking more' }])
-    expect(projectChatAgentTurns([...thought, event(3, 'message.block.started', { contentIndex: 1, kind: 'text', messageId: 'stream', phase: 'commentary' })], [run('running')])[0]?.nodes[0]).toMatchObject({ status: 'completed' })
+    for (const phase of [undefined, 'commentary', 'final_answer']) {
+      const nodes = projectChatAgentTurns([...thought, event(3, 'message.block.started', { contentIndex: 1, kind: 'text', messageId: 'stream', ...(phase ? { phase } : {}) })], [run('running')])[0]?.nodes
+      expect(nodes?.[0]).toMatchObject({ kind: 'reasoning', text: 'Checking', status: 'completed' })
+      if (phase !== 'commentary')
+        expect(nodes).toHaveLength(1)
+    }
   })
 
   it.each(['failed', 'length'])('retains interrupted thinking after a %s message while a retry waits', (stopReason) => {

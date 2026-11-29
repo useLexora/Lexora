@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
+import { managedBuddyFixture } from '../../buddies/__tests__/managedBuddyFixture'
 import { hashChildAdmissionRequest } from '../executionRepository'
 import { createTaskMarkRepository } from '../taskMarkRepository'
 import { createExecutionStorageFixture, executionNow } from './executionFixture'
@@ -17,6 +18,43 @@ function rehash<T extends Parameters<typeof hashChildAdmissionRequest>[0]>(input
 }
 
 describe('execution admission and fences', () => {
+  it.each(['removed', 'dependency', 'user'] as const)('rejects %s managed targets in the admission transaction and preserves accepted snapshots', (reason) => {
+    const f = fixture()
+    const managed = managedBuddyFixture(f.database)
+    const npc = f.buddies.upsertManagedNpc(managed.input)
+    const actor = f.buddies.get('default')
+    f.buddies.update({ buddyId: actor.id, expectedRevision: actor.revision, settings: buddySettingsSchema.parse({ ...actor.settings, npcIds: [npc.id] }) })
+    f.runs.create({ ...f.runs.findById('root')!, id: 'managed-root', rootRunId: 'managed-root', actorSnapshot: f.snapshot('default') })
+    const accepted = f.child('accepted-managed', npc.id, 'managed-root')
+    accepted.run.executionProfile = 'read_only'
+    f.executions.admitChild(rehash(accepted))
+    const pending = f.child('rejected-managed', npc.id, 'managed-root')
+    pending.run.executionProfile = 'read_only'
+    if (reason === 'dependency')
+      managed.sources.setUnavailableReason(npc.id, 'dependency_unavailable')
+    else if (reason === 'user')
+      managed.sources.setUserEnabled(npc.id, false)
+    else
+      managed.sources.setState(npc.id, reason)
+    expect(() => f.executions.admitChild(rehash(pending))).toThrow(expect.objectContaining({ code: 'unauthorized' }))
+    expect(f.runs.findById('rejected-managed')).toBeNull()
+    expect(f.runs.findById('accepted-managed')?.actorSnapshot).toEqual(accepted.run.actorSnapshot)
+    expect(f.executions.admitChild(rehash(accepted)).created).toBe(false)
+    expect(f.executions.claimWorking(f.fence('accepted-managed')).phase).toBe('working')
+    const partner = f.child('actor-still-works', f.actor.id, 'managed-root')
+    const staleNpc = f.buddies.get(f.npc.id)
+    f.buddies.update({ buddyId: staleNpc.id, expectedRevision: staleNpc.revision, enabled: false })
+    expect(f.executions.admitChild(partner).execution.run.actorSnapshot?.settings.npcIds).toEqual([])
+  })
+
+  it('keeps the captured NPC scope narrowed when a previously unavailable binding becomes available', () => {
+    const f = fixture()
+    const request = f.child('narrowed-actor', f.actor.id)
+    request.run.actorSnapshot.settings.npcIds = []
+    expect(f.executions.admitChild(rehash(request)).execution.run.actorSnapshot?.settings.npcIds).toEqual([])
+    expect(f.buddies.get(f.actor.id).settings.npcIds).toEqual([f.npc.id])
+  })
+
   it('freezes a delegated actor model only when admission succeeds and leaves other members unchanged', () => {
     const f = fixture()
     const request = f.child('actor-child', f.actor.id)
@@ -26,6 +64,35 @@ describe('execution admission and fences', () => {
     f.executions.admitChild(request)
     expect(f.conversations.findMember('conversation', f.actor.id)).toMatchObject({ modelSelection: request.run.actorSnapshot.model, modelSelectionSource: 'snapshot' })
     expect(f.conversations.findMember('conversation', 'default')?.modelSelection).toBeNull()
+  })
+
+  it('resumes the same actor journal after a completed delegation', () => {
+    const f = fixture()
+    const first = f.executions.admitChild(f.child('first', f.actor.id)).execution
+    expect(first.run.piSessionFile).toBeNull()
+    f.runs.bindSession('first', '/fixture/reviewer.jsonl')
+    f.runs.reconcileTerminal('first', 'completed', executionNow, null)
+    f.database.prepare('UPDATE execution_state SET phase = \'closed\' WHERE run_id = ?').run('first')
+    const second = f.executions.admitChild(f.child('second', f.actor.id)).execution
+    expect(second.run.threadId).toBe(first.run.threadId)
+    expect(second.run.piSessionFile).toBe('/fixture/reviewer.jsonl')
+  })
+
+  it('does not reuse another branch or NPC journal when admitting a child', () => {
+    const f = fixture()
+    const actor = f.executions.admitChild(f.child('actor', f.actor.id)).execution
+    f.runs.bindSession('actor', '/fixture/other-branch.jsonl')
+    f.runs.reconcileTerminal('actor', 'completed', executionNow, null)
+    f.database.prepare('UPDATE execution_state SET phase = \'closed\' WHERE run_id = ?').run('actor')
+    f.database.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (\'other-branch\', \'conversation\', ?)').run(executionNow)
+    f.database.prepare('UPDATE runs SET branch_id = ? WHERE id = ?').run('other-branch', actor.run.id)
+    expect(f.executions.admitChild(f.child('actor-again', f.actor.id)).execution.run.piSessionFile).toBeNull()
+    const first = f.executions.admitChild(f.child('npc-first')).execution
+    f.runs.bindSession(first.run.id, '/fixture/npc.jsonl')
+    f.runs.reconcileTerminal(first.run.id, 'completed', executionNow, null)
+    const second = f.executions.admitChild(f.child('npc-second')).execution
+    expect(second.run.threadId).not.toBe(first.run.threadId)
+    expect(second.run.piSessionFile).toBeNull()
   })
 
   it('rechecks the team switch at admission and preserves accepted children when collaboration is disabled', () => {
@@ -57,7 +124,7 @@ describe('execution admission and fences', () => {
     expect(() => f.executions.admitChild(rehash({ ...request, initialInput: { ...request.initialInput, prompt: 'Conflicting goal' } }))).toThrow(expect.objectContaining({ code: 'conflict' }))
   })
 
-  it.each(['cancel', 'close', 'branch', 'definition'] as const)('rejects stale %s admission without creating a child or thread', (change) => {
+  it.each(['cancel', 'close', 'delete', 'definition'] as const)('rejects stale %s admission without creating a child or thread', (change) => {
     const f = fixture()
     const request = f.child('rejected')
     const before = f.database.prepare('SELECT COUNT(*) AS count FROM execution_threads').get()?.count
@@ -65,13 +132,22 @@ describe('execution admission and fences', () => {
       f.executions.requestCancel('root', executionNow)
     if (change === 'close')
       f.executions.beginClosing(f.fence('root'), 'success')
-    if (change === 'branch')
-      f.database.prepare('UPDATE conversations SET active_branch_id = ? WHERE id = ?').run('other', 'conversation')
+    if (change === 'delete')
+      f.conversations.markDeleted('conversation', executionNow)
     if (change === 'definition')
       f.buddies.update({ buddyId: f.npc.id, expectedRevision: f.npc.revision, enabled: false })
     expect(() => f.executions.admitChild(request)).toThrow()
     expect(f.runs.findById('rejected')).toBeNull()
     expect(f.database.prepare('SELECT COUNT(*) AS count FROM execution_threads').get()?.count).toBe(before)
+  })
+
+  it('keeps child admission bound to the original branch after the default changes', () => {
+    const f = fixture()
+    const request = f.child('original-child')
+    f.conversations.createBranch({ id: 'other', conversationId: 'conversation', parentBranchId: null, forkedFromMessageId: null, createdAt: executionNow, activate: true })
+    expect(f.executions.admitChild(request).execution.run).toMatchObject({ branchId: 'branch', parentRunId: 'root', rootRunId: 'root' })
+    expect(() => f.executions.admitChild(rehash({ ...f.child('foreign-child'), run: { ...f.child('foreign-child').run, branchId: 'other' } }))).toThrow()
+    expect(f.runs.findById('foreign-child')).toBeNull()
   })
 
   it('keeps ordinary active/timeline/unread queries on roots while recovery sees every child', () => {
@@ -155,10 +231,16 @@ describe('execution admission and fences', () => {
     elevated.run.executionProfile = 'full_access'
     expect(f.executions.admitChild(rehash(elevated)).created).toBe(true)
     f.executions.setFileAccessCeiling('root')
-    expect(() => f.executions.admitChild(rehash(f.child('blocked')))).toThrow(expect.objectContaining({ code: 'unauthorized' }))
     const readonly = f.child('readonly')
-    readonly.run.executionProfile = 'read_only'
-    expect(f.executions.admitChild(rehash(readonly)).execution.fileAccessCeiling).toBe('read_only')
+    readonly.authorization.executionProfile = 'full_access'
+    readonly.run.executionProfile = 'full_access'
+    expect(f.executions.admitChild(rehash(readonly)).execution).toMatchObject({
+      fileAccessCeiling: 'read_only',
+      run: { executionProfile: 'full_access' },
+    })
+    const denied = f.child('beyond-parent')
+    denied.authorization.executionProfile = 'read_only'
+    expect(() => f.executions.admitChild(rehash(denied))).toThrow(expect.objectContaining({ code: 'unauthorized' }))
   })
 
   it('seals only its own generation and cancels pending preparation before it can take a working permit', () => {

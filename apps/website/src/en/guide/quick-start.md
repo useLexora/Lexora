@@ -13,7 +13,7 @@ Visit [GitHub Releases](https://github.com/useLexora/Lexora/releases/latest) and
 
 | System | Package |
 | --- | --- |
-| Windows x64 / ARM64 | .exe for your architecture |
+| Windows x64 / ARM64 | .exe installer or no-install .zip for your architecture |
 | Ubuntu / Debian x64 / ARM64 | .deb for your architecture |
 | Fedora 43 x64 / ARM64 | .rpm for your architecture |
 | Arch Linux x64 / Arch Linux ARM aarch64 | .pkg.tar.zst |
@@ -22,6 +22,12 @@ Visit [GitHub Releases](https://github.com/useLexora/Lexora/releases/latest) and
 Choose `x64` (`amd64` for .deb, `x86_64` for .rpm) for Intel / AMD computers, or `arm64` (`aarch64` for .rpm and Arch packages) for ARM computers. The native Linux pet is optional company, not a requirement for completing tasks.
 
 Install RPMs with `sudo dnf install ./Lexora-Buddy-<version>-linux-<architecture>.rpm`. Verify a downloaded package using its Release `.sha256` file with `sha256sum -c <package-filename>.sha256`.
+
+### Windows no-install edition
+
+Download the ZIP for your architecture, extract it completely into a local folder, and run `Lexora Buddy.exe`. This edition uses your account's existing data location, including a directory you selected in Settings; it does not automatically store data beside the executable.
+
+To update, extract the new ZIP into a new folder, quit Lexora, then launch the new version. Do not overwrite a running copy. If you use launch at login, turn it off and back on in Settings after moving the program folder. Sandboxed commands still require installing the sandbox component with UAC authorization when prompted. Deleting the program folder does not remove your data or that component.
 
 ### First macOS installation
 
@@ -34,6 +40,13 @@ xattr -r -d com.apple.quarantine "/Applications/lexora-buddy.app"
 Then open Lexora from Applications. This command removes the quarantine attribute only from this app. Repeat it after an update if macOS blocks the app again.
 
 ## 2. Connect a model
+
+Choose how you want to run it:
+
+- **Online model:** use a provider account with an API key or supported OAuth login, then follow the steps below. The provider supplies credits and billing.
+- **Local model:** to run inference on your computer, first prepare a model and runtime using [Local models](./local-models), then return to this exercise. Installing Lexora alone does not download or start a model.
+
+For an online service:
 
 1. Open **Settings → Model services** and choose **Add service**.
 2. Select your provider under **Built-in**. For a compatible endpoint or your own server, use **Custom API**.
@@ -63,13 +76,13 @@ List what I need to confirm before leaving.
 Do not invent shop names, addresses, or opening hours.
 ```
 
-This request needs neither browsing nor an existing file. Expect a route organized by time of day, plus details to confirm about places, transport, and opening hours. The wording will vary; check whether your requirements survived.
+This request needs neither web search nor an existing file; an online model still needs a network connection. Expect a route organized by time of day, plus details to confirm about places, transport, and opening hours. The wording will vary; check whether your requirements survived.
 
 If the composer says “No models found,” check that both the service and a model are enabled. For authentication or quota errors, see [Troubleshooting](./troubleshooting).
 
 ## 4. Save the result
 
-Continue in the same task:
+You do not need a space yet: a new task already has a managed working directory. To use your own folder, first select it as described in [Files and spaces](./files-and-spaces), then continue in the same task:
 
 ```text
 Save this route as weekend-route.md in the current working directory.
@@ -78,7 +91,7 @@ Keep the “To confirm” section and tell me where the file is saved.
 
 This step writes a file. If the task uses local read-only permissions, switch to a mode that allows changes. Choose manual approval if you want to review operations individually. When an approval appears, check its path and action before allowing it.
 
-Open the resulting file from the output entry or working directory. Check its name, location, route, and outstanding questions.
+Open the resulting file from the output entry or working directory. Check its name, location, route, and outstanding questions. Markdown shown in a reply is not proof that a file exists on disk.
 
 ## 5. Keep improving the same result
 

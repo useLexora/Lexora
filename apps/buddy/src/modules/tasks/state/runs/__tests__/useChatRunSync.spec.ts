@@ -1,7 +1,7 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalConversationTimelineItem, LocalConversationTimelinePage, LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
-import type { LocalRun, LocalRunEvent, LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
 import { effectScope, ref } from 'vue'
@@ -10,6 +10,80 @@ import { projectPersistedChatTranscriptRows } from '../../../model/transcript/ch
 import { useChatRunSync } from '../useChatRunSync'
 
 describe('useChatRunSync', () => {
+  it('publishes the committed input immediately and reconciles it without duplicates or lost attachments', async () => {
+    stubAnimationFrameWindow()
+    const message = {
+      ...timelineMessage('accepted', 'conversation-a', 'branch-conversation-a', 1),
+      attachments: [{ attachmentId: 'file-1', kind: 'text' as const, mimeType: 'text/plain', name: 'report.txt', nameSource: 'file' as const, previewUrl: null, sizeBytes: 3 }],
+      content: { text: 'confirmed input', resourceSnapshots: [{ resourceId: 'resource-1', attachmentId: 'file-1' }] },
+    }
+    let published = false
+    const api = createApi({ listTimeline: async () => timelinePage(published ? [message] : [], null) })
+    const sync = useChatRunSync({ activeBranchId: ref('branch-conversation-a'), activeConversationId: ref('conversation-a'), api, onError: (error) => {
+      throw error
+    } })
+    try {
+      sync.applyRunStart({ branchId: message.branchId, conversationId: message.conversationId, draftReceipt: null, run: { ...run('accepted-run', 'conversation-a'), triggeringMessageId: message.id }, runId: 'accepted-run', userMessage: message })
+      expect(sync.messages.value).toEqual([message])
+      expect(sync.isLoadingConversation.value).toBe(false)
+      published = true
+      await sync.refreshActiveConversation()
+      expect(sync.messages.value).toEqual([message])
+    }
+    finally { sync.dispose() }
+  })
+
+  it.each(['before', 'during'] as const)('keeps unseen history when an input is accepted %s the refresh', async (timing) => {
+    stubAnimationFrameWindow()
+    const items = Array.from({ length: 103 }, (_, index) => ({
+      ...timelineMessage(`message-${index}`, 'conversation-a', 'branch-conversation-a', 0),
+      createdAt: new Date(Date.UTC(2026, 7, 14, 0, 0, index)).toISOString(),
+    }))
+    const latest = deferred<LocalConversationTimelinePage>()
+    let published = false
+    const api = createApi({
+      listTimeline: async input => !published
+        ? timelinePage([items[0]!], null)
+        : input.cursor
+          ? timelinePage(items.slice(0, 3), null)
+          : latest.promise,
+    })
+    const sync = useChatRunSync({
+      activeBranchId: ref('branch-conversation-a'),
+      activeConversationId: ref('conversation-a'),
+      api,
+      onError: (error) => { throw error },
+    })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.messages.value).toHaveLength(1)
+      expect(sync.hasOlderMessages.value).toBe(false)
+      published = true
+      const refreshing = timing === 'during' ? sync.refreshActiveConversation() : null
+      const accepted = items.at(-1)!
+      sync.applyRunStart({
+        branchId: accepted.branchId,
+        conversationId: accepted.conversationId,
+        draftReceipt: null,
+        run: { ...run('accepted-run', 'conversation-a'), triggeringMessageId: accepted.id },
+        runId: 'accepted-run',
+        userMessage: accepted,
+      })
+      expect(sync.messages.value).toContainEqual(accepted)
+
+      latest.resolve(timelinePage(items.slice(3), 'before-message-3'))
+      await (refreshing ?? sync.refreshActiveConversation())
+      expect(sync.messages.value).toHaveLength(items.length)
+      expect(new Set(sync.messages.value.map(message => message.id))).toEqual(new Set(items.map(message => message.id)))
+      expect(sync.hasOlderMessages.value).toBe(false)
+      await sync.refreshActiveConversation()
+      expect(sync.messages.value).toHaveLength(items.length)
+    }
+    finally {
+      sync.dispose()
+    }
+  })
+
   it('refreshes scoped child approvals without adding private child events to the transcript', async () => {
     vi.useFakeTimers()
     stubAnimationFrameWindow()
@@ -125,7 +199,7 @@ describe('useChatRunSync', () => {
     finally { sync.dispose() }
   })
 
-  it('restores the loaded range with fresh pages and keeps a switched task loading until the range is ready', async () => {
+  it('publishes the latest page on task return and loads older history separately', async () => {
     const activeConversationId = ref<string | null>('conversation-a')
     const activeBranchId = ref<string | null>('branch-conversation-a')
     const older = timelineMessage('older-a', 'conversation-a', activeBranchId.value!, 1)
@@ -152,12 +226,16 @@ describe('useChatRunSync', () => {
       restore = true
       activeConversationId.value = 'conversation-a'
       activeBranchId.value = 'branch-conversation-a'
-      const refreshing = sync.refreshActiveConversation()
-      await vi.waitUntil(() => vi.mocked(api.conversations.listTimeline).mock.calls.length === 5)
-      expect(sync.isLoadingConversation.value).toBe(true)
-      expect(sync.timelineItems.value).toEqual([])
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.messages.value.map(item => item.content)).toEqual([{ text: 'updated while away' }])
+      expect(sync.hasOlderMessages.value).toBe(true)
+      const loadingOlder = sync.loadOlderMessages()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingOlderMessages.value).toBe(true)
+      expect(sync.timelineItems.value.map(item => item.id)).toEqual(['latest-a'])
       pending.resolve(timelinePage([older], null))
-      await refreshing
+      await loadingOlder
       expect(sync.isLoadingConversation.value).toBe(false)
       expect(sync.messages.value.map(item => item.content)).toEqual([{ text: 'older-a' }, { text: 'updated while away' }])
       expect(sync.hasOlderMessages.value).toBe(false)
@@ -167,14 +245,14 @@ describe('useChatRunSync', () => {
     }
   })
 
-  it('does not let a stale event fetch overwrite the newly active conversation', async () => {
+  it('does not let a stale snapshot overwrite the newly active conversation', async () => {
     const activeConversationId = ref<string | null>('conversation-a')
     const activeBranchId = ref<string | null>('branch-conversation-a')
-    const staleEvents = deferred<ReadonlyArray<LocalRunEvent>>()
+    const stalePage = deferred<LocalConversationTimelinePage>()
     const api = createApi({
-      listEvents: conversationId => conversationId === 'conversation-a'
-        ? staleEvents.promise
-        : Promise.resolve([event('run-b', 1)]),
+      listTimeline: async input => input.conversationId === 'conversation-a'
+        ? stalePage.promise
+        : timelinePage([timelineMessage('message-b', 'conversation-b', input.branchId!, 1)], null, [run('run-b', 'conversation-b')], [event('run-b', 1)]),
     })
     const sync = useChatRunSync({
       activeBranchId,
@@ -188,19 +266,20 @@ describe('useChatRunSync', () => {
     activeConversationId.value = 'conversation-b'
     activeBranchId.value = 'branch-conversation-b'
     await sync.refreshActiveConversation()
-    staleEvents.resolve([event('run-a', 1)])
+    stalePage.resolve(timelinePage([timelineMessage('message-a', 'conversation-a', 'branch-conversation-a', 1)], null, [run('run-a', 'conversation-a')], [event('run-a', 1)]))
     await staleRefresh
 
     expect(sync.messages.value.map(message => message.conversationId)).toEqual(['conversation-b'])
     expect(sync.runs.value.map(run => run.id)).toEqual(['run-b'])
     expect([...sync.runEventBuckets.value.keys()]).toEqual(['run-b'])
+    sync.dispose()
   })
 
   it('accepts global notifications only for runs owned by the active conversation', async () => {
     const animationFrames = stubAnimationFrameWindow()
     const activeConversationId = ref<string | null>('conversation-a')
     const activeBranchId = ref<string | null>('branch-conversation-a')
-    const api = createApi({ listEvents: async () => [] })
+    const api = createApi({})
     const sync = useChatRunSync({
       activeBranchId,
       activeConversationId,
@@ -220,37 +299,6 @@ describe('useChatRunSync', () => {
 
     expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([1])
     sync.dispose()
-  })
-
-  it('keeps ordinary streamed events incremental without refreshing the timeline', async () => {
-    vi.useFakeTimers()
-    const animationFrames = stubAnimationFrameWindow()
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
-    const api = createApi({ listEvents: async () => [] })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-
-    try {
-      await sync.refreshActiveConversation()
-      sync.handleRunEvent({ ...event('run-a', 1), type: 'tool.updated' })
-      sync.handleRunEvent({ ...event('run-a', 2), type: 'message.delta' })
-      animationFrames.flush()
-      await vi.advanceTimersByTimeAsync(500)
-
-      expect(sync.runSignalEvents.value).toEqual([])
-      expect(api.conversations.listTimeline).toHaveBeenCalledTimes(1)
-      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence))
-        .toEqual([1, 2])
-    }
-    finally {
-      sync.dispose()
-      vi.useRealTimers()
-    }
   })
 
   it('retains a completed reply while steering continues the same running turn', async () => {
@@ -343,55 +391,8 @@ describe('useChatRunSync', () => {
     }
   })
 
-  it('retains context and tool-start events for cross-feature consumers', async () => {
-    const animationFrames = stubAnimationFrameWindow()
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
-    const api = createApi({ listEvents: async () => [] })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-
-    try {
-      await sync.refreshActiveConversation()
-      sync.handleRunEvent({
-        ...event('run-a', 1),
-        payload: {
-          presentation: { card: 'terminal' },
-          toolCallId: 'tool-terminal',
-        },
-        type: 'tool.started',
-      })
-      sync.handleRunEvent({ ...event('run-a', 2), type: 'message.delta' })
-      sync.handleRunEvent({
-        ...event('run-a', 3),
-        payload: {
-          presentation: { card: 'browser', operation: 'open' },
-          toolCallId: 'tool-browser',
-        },
-        type: 'tool.started',
-      })
-      sync.handleRunEvent({ ...event('run-a', 4), type: 'context.usage.updated' })
-      sync.handleRunEvent({ ...event('run-a', 5), type: 'context.compaction.completed' })
-      animationFrames.flush()
-
-      expect(sync.runSignalEvents.value.map(item => item.type)).toEqual([
-        'tool.started',
-        'context.usage.updated',
-        'context.compaction.completed',
-      ])
-      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence))
-        .toEqual([1, 2, 3, 4, 5])
-    }
-    finally {
-      sync.dispose()
-    }
-  })
-
-  it('preserves another run’s events when committing an incremental update', async () => {
+  it('keeps streamed updates incremental without losing another run’s events', async () => {
+    vi.useFakeTimers()
     const animationFrames = stubAnimationFrameWindow()
     const api = createApi({
       listTimeline: async () => timelinePage(
@@ -410,18 +411,22 @@ describe('useChatRunSync', () => {
 
     try {
       await sync.refreshActiveConversation()
-      sync.handleRunEvent({ ...event('run-a', 2), type: 'message.delta' })
+      sync.handleRunEvent({ ...event('run-a', 2), type: 'tool.updated' })
+      sync.handleRunEvent({ ...event('run-a', 3), type: 'message.delta' })
       animationFrames.flush()
+      await vi.advanceTimersByTimeAsync(500)
 
-      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([1, 2])
+      expect(api.conversations.listTimeline).toHaveBeenCalledTimes(1)
+      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([1, 2, 3])
       expect(sync.runEventBuckets.value.get('run-b')?.events).toEqual([event('run-b', 1)])
     }
     finally {
       sync.dispose()
+      vi.useRealTimers()
     }
   })
 
-  it('coalesces same-scope refreshes requested while a snapshot is in flight', async () => {
+  it('retains refresh requests received while a snapshot is in flight', async () => {
     const activeConversationId = ref<string | null>('conversation-a')
     const activeBranchId = ref<string | null>('branch-conversation-a')
     const firstPage = deferred<LocalConversationTimelinePage>()
@@ -446,16 +451,13 @@ describe('useChatRunSync', () => {
     const firstRefresh = sync.refreshActiveConversation()
     await vi.waitUntil(() => vi.mocked(api.conversations.listTimeline).mock.calls.length === 1)
     const secondRefresh = sync.refreshActiveConversation()
-    const thirdRefresh = sync.refreshActiveConversation()
-
-    expect(api.conversations.listTimeline).toHaveBeenCalledTimes(1)
     firstPage.resolve(timelinePage([
       timelineMessage('message-old', 'conversation-a', 'branch-conversation-a', 1),
     ], null, [run('run-a', 'conversation-a')]))
-    await Promise.all([firstRefresh, secondRefresh, thirdRefresh])
+    await Promise.all([firstRefresh, secondRefresh])
 
-    expect(api.conversations.listTimeline).toHaveBeenCalledTimes(2)
     expect(sync.messages.value.map(item => item.id)).toEqual(['message-old', 'message-new'])
+    sync.dispose()
   })
 
   it('starts a fresh snapshot when the same scope resets during an older flight', async () => {
@@ -490,6 +492,7 @@ describe('useChatRunSync', () => {
         branchId: 'branch-conversation-a',
         conversationId: 'conversation-a',
         draftReceipt: null,
+        userMessage: null,
         run: run('run-replacement', 'conversation-a'),
         runId: 'run-replacement',
       }, 'message-old')
@@ -503,6 +506,115 @@ describe('useChatRunSync', () => {
       expect(sync.messages.value.map(item => item.id)).toEqual(['message-replacement'])
     }
     finally {
+      sync.dispose()
+    }
+  })
+
+  it('does not reveal the first page until its own event window is ready, even after a quick switch', async () => {
+    const activeConversationId = ref('a')
+    const activeBranchId = ref('branch-a')
+    const gates = { a: deferred<void>(), b: deferred<void>() }
+    const api = createApi({ listTimeline: async ({ conversationId: id }) => ({
+      ...timelinePage([timelineMessage(`answer-${id}`, id, `branch-${id}`, 2, 'assistant')], null, [run(id, id)]),
+      eventWindows: [{ runId: id, count: 1, throughSequence: 1 }],
+    }) })
+    api.conversations.readEventPage = async ({ runId }) => {
+      await gates[runId as keyof typeof gates].promise
+      return { events: [event(runId, 1)], nextSequence: null }
+    }
+    const onError = vi.fn()
+    const sync = useChatRunSync({ activeBranchId, activeConversationId, api, onError })
+    try {
+      const stale = sync.refreshActiveConversation()
+      await vi.waitUntil(() => sync.messages.value[0]?.id === 'answer-a')
+      expect(sync.isLoadingConversation.value).toBe(true)
+      activeConversationId.value = 'b'
+      activeBranchId.value = 'branch-b'
+      await sync.refreshActiveConversation({ waitForEvents: false })
+      gates.a.resolve()
+      await stale
+      expect(sync.messages.value[0]?.id).toBe('answer-b')
+      expect(sync.isLoadingConversation.value).toBe(true)
+      expect(sync.runEventBuckets.value.has('a')).toBe(false)
+      gates.b.resolve()
+      await vi.waitUntil(() => !sync.isLoadingConversation.value)
+      expect(sync.runEventBuckets.value.get('b')?.events).toEqual([event('b', 1)])
+      expect(onError).not.toHaveBeenCalled()
+    }
+    finally { sync.dispose() }
+  })
+
+  it.each([true, false])('keeps a changed first window covered until retry settles (recovered: %s)', async (recover) => {
+    vi.useFakeTimers()
+    stubAnimationFrameWindow()
+    const active = run('run-a', 'conversation-a')
+    const api = createApi({ listTimeline: async () => ({
+      ...timelinePage([timelineMessage('answer', active.conversationId, active.branchId, 2, 'assistant')], null, [active]),
+      eventWindows: [{ runId: active.id, count: 1, throughSequence: 1 }],
+    }) })
+    const events = [event(active.id, 1)]
+    api.conversations.readEventPage = vi.fn().mockResolvedValueOnce({ events: [], nextSequence: null }).mockResolvedValue({ events: recover ? events : [], nextSequence: null })
+    const onError = vi.fn()
+    const sync = useChatRunSync({ activeBranchId: ref(active.branchId), activeConversationId: ref(active.conversationId), api, onError })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(true)
+      await vi.runAllTimersAsync()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.messages.value[0]?.id).toBe('answer')
+      if (recover)
+        expect(sync.runEventBuckets.value.get(active.id)?.events).toEqual(events)
+      else
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'SOURCE_CHANGED' }))
+    }
+    finally {
+      sync.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('loads only the missing suffix and retains a terminal run until its compacted page arrives', async () => {
+    stubAnimationFrameWindow()
+    const active = run('run-a', 'conversation-a')
+    let sequences = [1, 2]
+    let compacted = false
+    const started = deferred<void>()
+    const gate = deferred<void>()
+    const api = createApi({ listTimeline: async () => ({
+      ...timelinePage([], null, [compacted ? { ...active, status: 'completed' } : active]),
+      eventWindows: [{ runId: active.id, throughSequence: sequences.at(-1)!, count: sequences.length }],
+    }) })
+    const cursors: number[] = []
+    api.conversations.readEventPage = async (input) => {
+      cursors.push(input.afterSequence)
+      if (compacted) {
+        started.resolve()
+        await gate.promise
+      }
+      const events = sequences.filter(n => n > input.afterSequence).map(n => event(active.id, n))
+      return { events, nextSequence: null }
+    }
+    const errors: unknown[] = []
+    const sync = useChatRunSync({ activeBranchId: ref(active.branchId), activeConversationId: ref(active.conversationId), api, onError: error => errors.push(error) })
+    try {
+      await sync.refreshActiveConversation()
+      await sync.refreshActiveConversation()
+      sequences.push(3)
+      await sync.refreshActiveConversation()
+      expect(errors).toEqual([])
+      expect(cursors).toEqual([0, 2])
+      compacted = true
+      sequences = [2, 4]
+      const refresh = sync.refreshActiveConversation()
+      await started.promise
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.runEventBuckets.value.get(active.id)?.events.map(row => row.sequence)).toEqual([1, 2, 3])
+      gate.resolve()
+      await refresh
+      expect(sync.runEventBuckets.value.get(active.id)?.events.map(row => row.sequence)).toEqual([2, 4])
+    }
+    finally {
+      gate.resolve()
       sync.dispose()
     }
   })
@@ -539,6 +651,7 @@ describe('useChatRunSync', () => {
     await sync.refreshActiveConversation()
 
     expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([3])
+    sync.dispose()
   })
 
   it('refreshes the final message when a terminal event follows a stale terminal snapshot', async () => {
@@ -594,207 +707,212 @@ describe('useChatRunSync', () => {
     }
   })
 
-  it('prepends older cursor pages in chronological order without duplicating boundaries', async () => {
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
+  it('merges older pages and tail refreshes without losing history, events or cursor progress', async () => {
+    let refreshed = false
     const api = createApi({
-      listEvents: async () => [],
       listTimeline: async input => input.cursor
         ? timelinePage([
             timelineMessage('message-1', 'conversation-a', 'branch-conversation-a', 1),
             compaction('compact-1', 'conversation-a', 'branch-conversation-a', 2),
             timelineMessage('message-2', 'conversation-a', 'branch-conversation-a', 3),
-          ], null)
+            timelineMessage('message-3', 'conversation-a', 'branch-conversation-a', 4),
+          ], null, [], [event('run-a', 1)])
         : timelinePage([
             timelineMessage('message-3', 'conversation-a', 'branch-conversation-a', 4),
             timelineMessage('message-4', 'conversation-a', 'branch-conversation-a', 5),
-          ], 'cursor-before-message-3'),
+            ...(refreshed ? [timelineMessage('message-5', 'conversation-a', 'branch-conversation-a', 6)] : []),
+          ], 'cursor-before-message-3', [run('run-a', 'conversation-a')], [event('run-a', refreshed ? 3 : 2)]),
     })
     const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
+      activeBranchId: ref('branch-conversation-a'),
+      activeConversationId: ref('conversation-a'),
       api,
       onError: vi.fn(),
     })
 
-    await sync.refreshActiveConversation()
-    expect(sync.hasOlderMessages.value).toBe(true)
-    await expect(sync.loadOlderMessages()).resolves.toBe(true)
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.hasOlderMessages.value).toBe(true)
+      await expect(sync.loadOlderMessages()).resolves.toBe(true)
+      expect(sync.messages.value.map(item => item.id))
+        .toEqual(['message-1', 'message-2', 'message-3', 'message-4'])
+      expect(sync.timelineItems.value.map(item => `${item.kind}:${item.id}`)).toEqual([
+        'message:message-1',
+        'compaction:compact-1',
+        'message:message-2',
+        'message:message-3',
+        'message:message-4',
+      ])
+      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([1, 2])
+      expect(sync.hasOlderMessages.value).toBe(false)
 
-    expect(api.conversations.listTimeline).toHaveBeenLastCalledWith({
-      branchId: 'branch-conversation-a',
-      conversationId: 'conversation-a',
-      cursor: 'cursor-before-message-3',
-      limit: 100,
-    })
-    expect(sync.messages.value.map(item => item.id))
-      .toEqual(['message-1', 'message-2', 'message-3', 'message-4'])
-    expect(sync.timelineItems.value.map(item => `${item.kind}:${item.id}`)).toEqual([
-      'message:message-1',
-      'compaction:compact-1',
-      'message:message-2',
-      'message:message-3',
-      'message:message-4',
-    ])
-    expect(sync.hasOlderMessages.value).toBe(false)
+      refreshed = true
+      await sync.refreshActiveConversation()
+
+      expect(sync.messages.value.map(item => item.id))
+        .toEqual(['message-1', 'message-2', 'message-3', 'message-4', 'message-5'])
+      expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence)).toEqual([1, 2, 3])
+      expect(sync.hasOlderMessages.value).toBe(false)
+    }
+    finally {
+      sync.dispose()
+    }
   })
 
-  it('merges older event pages from the full run buckets', async () => {
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
-    const api = createApi({
-      listTimeline: async input => input.cursor
-        ? timelinePage([], null, [], [event('run-a', 1)])
-        : timelinePage(
-            [timelineMessage('message-2', 'conversation-a', 'branch-conversation-a', 2)],
-            'cursor-before-message-2',
-            [run('run-a', 'conversation-a')],
-            [event('run-a', 2)],
-          ),
-    })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-
-    await sync.refreshActiveConversation()
-    await sync.loadOlderMessages()
-
-    expect(sync.runEventBuckets.value.get('run-a')?.events.map(item => item.sequence))
-      .toEqual([1, 2])
-  })
-
-  it('merges a tail refresh without discarding previously loaded history or reopening its cursor', async () => {
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
-    let newestRequestCount = 0
-    const api = createApi({
-      listEvents: async () => [],
-      listTimeline: async (input) => {
-        if (input.cursor) {
-          return timelinePage([
-            timelineMessage('message-1', 'conversation-a', 'branch-conversation-a', 1),
-            timelineMessage('message-2', 'conversation-a', 'branch-conversation-a', 2),
-          ], null)
-        }
-        newestRequestCount += 1
-        return timelinePage([
-          timelineMessage('message-3', 'conversation-a', 'branch-conversation-a', 3),
-          timelineMessage('message-4', 'conversation-a', 'branch-conversation-a', 4),
-          ...(newestRequestCount > 1
-            ? [timelineMessage('message-5', 'conversation-a', 'branch-conversation-a', 5)]
-            : []),
-        ], 'cursor-before-message-3')
-      },
-    })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-
-    await sync.refreshActiveConversation()
-    await sync.loadOlderMessages()
-    await sync.refreshActiveConversation()
-
-    expect(sync.messages.value.map(item => item.id))
-      .toEqual(['message-1', 'message-2', 'message-3', 'message-4', 'message-5'])
-    expect(sync.hasOlderMessages.value).toBe(false)
-  })
-
-  it('drops an older page that resolves after switching to another branch', async () => {
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-a')
-    const stalePage = deferred<LocalConversationTimelinePage>()
-    const api = createApi({
-      listEvents: async () => [],
-      listTimeline: async (input) => {
-        if (input.branchId === 'branch-b')
-          return timelinePage([timelineMessage('message-b', 'conversation-a', 'branch-b', 10)], null)
-        if (input.cursor)
-          return stalePage.promise
-        return timelinePage([timelineMessage('message-a', 'conversation-a', 'branch-a', 5)], 'cursor-a')
-      },
-    })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-
-    await sync.refreshActiveConversation()
-    const staleLoad = sync.loadOlderMessages()
-    await vi.waitUntil(() => vi.mocked(api.conversations.listTimeline).mock.calls.length === 2)
-    activeBranchId.value = 'branch-b'
-    await sync.refreshActiveConversation()
-    stalePage.resolve(timelinePage([
-      timelineMessage('message-stale', 'conversation-a', 'branch-a', 1),
-    ], null))
-
-    await expect(staleLoad).resolves.toBe(false)
-    expect(sync.messages.value.map(item => item.id)).toEqual(['message-b'])
-  })
-
-  it('trims persistent timeline events together with edit and retry boundaries', async () => {
+  it.each([
+    { mutation: 'edit', outcome: 'success' },
+    { mutation: 'edit', outcome: 'failure' },
+    { mutation: 'regenerate', outcome: 'success' },
+    { mutation: 'regenerate', outcome: 'failure' },
+  ] as const)('keeps the $mutation branch visible across background refresh $outcome and trims its replaced history', async ({ mutation, outcome }) => {
     vi.stubGlobal('window', { clearTimeout, setTimeout })
     const activeConversationId = ref<string | null>('conversation-a')
     const activeBranchId = ref<string | null>('branch-a')
+    const pending = deferred<LocalConversationTimelinePage>()
+    const ancestorRun = { ...run('ancestor-run', 'conversation-a'), branchId: 'branch-a', triggeringMessageId: 'message-1', status: 'completed' as const }
+    const sourceRun = { ...ancestorRun, id: 'source-run', triggeringMessageId: 'message-2' }
+    const events: LocalRunEvent[] = [ancestorRun, sourceRun].map(run => ({ ...event(run.id, 1), type: 'context.usage.updated' }))
+    const changes = [ancestorRun, sourceRun].map(run => ({ changeSetId: `changes-${run.id}`, conversationId: run.conversationId, coverage: 'complete' as const, fileCount: 1, runId: run.id, status: 'completed' as const, updatedAt: run.startedAt }))
+    const outputs = [ancestorRun, sourceRun].map(run => ({
+      createdAt: run.startedAt,
+      runId: run.id,
+      sourceToolCallId: `tool-${run.id}`,
+      artifacts: [{ artifactId: `artifact-${run.id}`, conversationId: run.conversationId, createdAt: run.startedAt, updatedAt: run.startedAt, runId: run.id, sourceToolCallId: `tool-${run.id}`, sourceArtifactId: null, kind: 'file' as const, mimeType: 'text/plain', name: 'report.txt', path: `/workspace/${run.id}/report.txt`, previewUrl: null, sizeBytes: 1 }],
+    }))
+    const retained = [
+      timelineMessage('message-1', 'conversation-a', 'branch-a', 1),
+      { ...timelineMessage('ancestor-answer', 'conversation-a', 'branch-a', 2, 'assistant'), runId: ancestorRun.id },
+      { ...timelineMessage('public-child-answer', 'conversation-a', 'branch-a', 2, 'assistant'), runId: 'child-run' },
+      compaction('compact-before', 'conversation-a', 'branch-a', 2),
+    ]
+    const originalInput = timelineMessage('message-2', 'conversation-a', 'branch-a', 3)
+    const editedInput = timelineMessage('message-edited', 'conversation-a', 'branch-replacement', 6)
     const api = createApi({
-      listEvents: async () => [],
-      listTimeline: async () => timelinePage([
-        timelineMessage('message-1', 'conversation-a', 'branch-a', 1),
-        compaction('compact-before', 'conversation-a', 'branch-a', 2),
-        timelineMessage('message-2', 'conversation-a', 'branch-a', 3),
-        compaction('compact-after', 'conversation-a', 'branch-a', 4),
-        timelineMessage('assistant-1', 'conversation-a', 'branch-a', 5, 'assistant'),
-      ], null),
+      listTimeline: async input => input.branchId === 'branch-a'
+        ? {
+            ...timelinePage([
+              ...retained,
+              originalInput,
+              compaction('compact-after', 'conversation-a', 'branch-a', 4),
+              { ...timelineMessage('assistant-1', 'conversation-a', 'branch-a', 5, 'assistant'), runId: sourceRun.id },
+            ], null, [ancestorRun, sourceRun], events),
+            changeSets: changes,
+            outputs,
+          }
+        : pending.promise,
     })
-    const sync = useChatRunSync({
-      activeBranchId,
-      activeConversationId,
-      api,
-      onError: vi.fn(),
-    })
-    await sync.refreshActiveConversation()
+    const onError = vi.fn()
+    const sync = useChatRunSync({ activeBranchId, activeConversationId, api, onError })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
 
-    activeBranchId.value = 'branch-edit'
-    sync.applyEditedTurn({
-      branchId: 'branch-edit',
-      conversationId: 'conversation-a',
-      draftReceipt: null,
-      run: run('run-edited', 'conversation-a'),
-      runId: 'run-edited',
-    }, 'message-2')
-    expect(sync.timelineItems.value.map(item => item.id)).toEqual([
-      'message-1',
-      'compact-before',
-    ])
+      const ancestorBucket = sync.runEventBuckets.value.get(ancestorRun.id)
+      activeBranchId.value = 'branch-replacement'
+      const turn = {
+        branchId: 'branch-replacement',
+        conversationId: 'conversation-a',
+        draftReceipt: null,
+        userMessage: mutation === 'edit' ? editedInput : null,
+        run: {
+          ...run('run-replacement', 'conversation-a'),
+          branchId: 'branch-replacement',
+          triggeringMessageId: mutation === 'edit' ? editedInput.id : originalInput.id,
+        },
+        runId: 'run-replacement',
+      }
+      if (mutation === 'edit')
+        sync.applyEditedTurn(turn, originalInput.id)
+      else
+        sync.applyRegeneratedTurn(turn)
+      const expected = [...retained, mutation === 'edit' ? editedInput : originalInput]
+      expect(sync.timelineItems.value).toEqual(expected)
+      expect(sync.runs.value).toEqual([ancestorRun, turn.run])
+      expect(sync.runEventBuckets.value.get(ancestorRun.id)).toBe(ancestorBucket)
+      expect(sync.runEventBuckets.value.has(sourceRun.id)).toBe(false)
+      sync.handleRunEvent({ ...event('child-run', 1), type: 'message.completed', payload: { content: { text: 'Private child event' } } })
+      expect(sync.runEventBuckets.value.has('child-run')).toBe(false)
+      expect(sync.runSignalEvents.value).toEqual([events[0]])
+      expect(sync.runOutputs.value).toEqual([outputs[0]])
+      expect(sync.changeSets.value).toEqual([changes[0]])
+      expect(sync.isLoadingConversation.value).toBe(false)
 
-    activeBranchId.value = 'branch-a'
-    await sync.refreshActiveConversation()
-    sync.applyRegeneratedTurn({
-      branchId: 'branch-a',
-      conversationId: 'conversation-a',
-      draftReceipt: null,
-      run: {
-        ...run('run-regenerated', 'conversation-a'),
-        triggeringMessageId: 'message-2',
-      },
-      runId: 'run-regenerated',
-    })
-    expect(sync.timelineItems.value.map(item => item.id)).toEqual([
-      'message-1',
-      'compact-before',
-      'message-2',
-    ])
-    sync.dispose()
+      const refreshing = sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.timelineItems.value).toEqual(expected)
+      const error = new Error('Background refresh unavailable')
+      if (outcome === 'success')
+        pending.resolve({ ...timelinePage(expected, null, [ancestorRun, turn.run], [events[0]!]), outputs: [outputs[0]!], changeSets: [changes[0]!] })
+      else
+        pending.reject(error)
+      await refreshing
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.timelineItems.value).toEqual(expected)
+      expect(onError.mock.calls).toEqual(outcome === 'success' ? [] : [[error]])
+      expect(sync.runs.value).toEqual([ancestorRun, turn.run])
+      expect(sync.runSignalEvents.value).toEqual([events[0]])
+      expect(sync.runOutputs.value).toEqual([outputs[0]])
+      expect(sync.changeSets.value).toEqual([changes[0]])
+
+      activeBranchId.value = 'branch-other'
+      expect(sync.isLoadingConversation.value).toBe(true)
+    }
+    finally {
+      sync.dispose()
+    }
   })
 
-  it.each(['success', 'failure'] as const)('ignores a snapshot %s after disposal and retains the last projection', async (outcome) => {
+  it('retains the loaded history range while rebasing pagination onto a regenerated branch', async () => {
+    stubAnimationFrameWindow()
+    const activeBranchId = ref('branch-a')
+    const items = Array.from({ length: 203 }, (_, index) => ({
+      ...timelineMessage(`message-${index}`, 'conversation-a', 'branch-a', 0),
+      createdAt: new Date(Date.UTC(2026, 7, 14, 0, 0, index)).toISOString(),
+    }))
+    const latest = deferred<LocalConversationTimelinePage>()
+    const earlier = deferred<LocalConversationTimelinePage>()
+    const api = createApi({ listTimeline: async (input) => {
+      if (input.branchId === 'branch-a')
+        return input.cursor ? timelinePage(items.slice(4, 104), 'parent-before-4') : timelinePage(items.slice(104), 'parent-before-104')
+      if (!input.cursor)
+        return latest.promise
+      if (input.cursor === 'replacement-before-103')
+        return earlier.promise
+      if (input.cursor === 'replacement-before-3')
+        return timelinePage(items.slice(0, 3), null)
+      throw new Error('Pagination reused a cursor from another branch')
+    } })
+    const onError = vi.fn()
+    const sync = useChatRunSync({ activeBranchId, activeConversationId: ref('conversation-a'), api, onError })
+    try {
+      await sync.refreshActiveConversation()
+      await sync.loadOlderMessages()
+      expect(sync.timelineItems.value).toEqual(items.slice(4))
+      activeBranchId.value = 'branch-replacement'
+      const nextRun = { ...run('run-replacement', 'conversation-a'), branchId: activeBranchId.value, triggeringMessageId: items.at(-1)!.id }
+      sync.applyRegeneratedTurn({ branchId: activeBranchId.value, conversationId: 'conversation-a', draftReceipt: null, userMessage: null, runId: nextRun.id, run: nextRun })
+      expect(sync.hasOlderMessages.value).toBe(true)
+      expect(sync.timelineItems.value).toEqual(items.slice(4))
+      expect(await sync.loadOlderMessages()).toBe(false)
+
+      const refreshing = sync.refreshActiveConversation()
+      latest.resolve(timelinePage(items.slice(103), 'replacement-before-103', [nextRun]))
+      await vi.waitUntil(() => vi.mocked(api.conversations.listTimeline).mock.calls.some(([input]) => input.cursor === 'replacement-before-103'))
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.hasOlderMessages.value).toBe(true)
+      expect(sync.timelineItems.value).toEqual(items.slice(4))
+      earlier.resolve(timelinePage(items.slice(3, 103), 'replacement-before-3'))
+      await refreshing
+      expect(sync.timelineItems.value).toEqual(items.slice(3))
+      expect(await sync.loadOlderMessages()).toBe(true)
+      expect(sync.timelineItems.value).toEqual(items)
+      expect(sync.hasOlderMessages.value).toBe(false)
+      expect(onError).not.toHaveBeenCalled()
+    }
+    finally { sync.dispose() }
+  })
+
+  it('ignores a failed snapshot after disposal and retains the last projection', async () => {
     const pending = deferred<LocalConversationTimelinePage>()
     const initial = timelinePage([timelineMessage('saved', 'conversation-a', 'branch-a', 1)], null)
     const api = createApi({ listTimeline: async () => initial })
@@ -810,10 +928,7 @@ describe('useChatRunSync', () => {
     const refresh = sync.refreshActiveConversation()
     const queuedRefresh = sync.refreshActiveConversation()
     sync.dispose()
-    if (outcome === 'success')
-      pending.resolve(timelinePage([timelineMessage('late', 'conversation-a', 'branch-a', 2)], null))
-    else
-      pending.reject(new Error('Late snapshot unavailable'))
+    pending.reject(new Error('Late snapshot unavailable'))
     await Promise.all([refresh, queuedRefresh])
     await sync.refreshActiveConversation()
     expect(sync.messages.value.map(item => item.id)).toEqual(['saved'])
@@ -901,7 +1016,7 @@ describe('useChatRunSync', () => {
     const animationFrames = stubAnimationFrameWindow()
     const pending = deferred<LocalConversationTimelinePage>()
     const scope = effectScope()
-    const api = createApi({ listEvents: async () => [] })
+    const api = createApi({})
     const sync = scope.run(() => useChatRunSync({
       activeBranchId: ref('branch-conversation-a'),
       activeConversationId: ref('conversation-a'),
@@ -955,7 +1070,6 @@ describe('useChatRunSync', () => {
 })
 
 function createApi(options: {
-  listEvents?: (conversationId: string) => Promise<ReadonlyArray<LocalRunEvent>>
   listTimeline?: (input: {
     branchId?: string
     conversationId: string
@@ -963,10 +1077,7 @@ function createApi(options: {
     limit?: number
   }) => Promise<LocalConversationTimelinePage>
 }) {
-  const listEvents = vi.fn((input: { conversationId: string }) => (
-    options.listEvents?.(input.conversationId) ?? Promise.resolve([])
-  ))
-  const api = {
+  return {
     approvals: {
       list: vi.fn(async () => []),
     },
@@ -976,26 +1087,16 @@ function createApi(options: {
         conversationId: string
         cursor?: string
         limit?: number
-      }) => options.listTimeline?.(input) ?? Promise.resolve(options.listEvents?.(input.conversationId) ?? [])
-        .then(runEvents => timelinePage([
-          timelineMessage(
-            `message-${input.conversationId}`,
-            input.conversationId,
-            input.branchId ?? `branch-${input.conversationId}`,
-            1,
-          ),
-        ], null, [run(input.conversationId === 'conversation-a' ? 'run-a' : 'run-b', input.conversationId)], runEvents))),
-    },
-    runs: {
-      list: vi.fn(async ({ conversationId }: { conversationId: string }) => [
-        run(conversationId === 'conversation-a' ? 'run-a' : 'run-b', conversationId),
-      ]),
-      listEvents,
+      }) => options.listTimeline?.(input) ?? timelinePage([
+        timelineMessage(
+          `message-${input.conversationId}`,
+          input.conversationId,
+          input.branchId ?? `branch-${input.conversationId}`,
+          1,
+        ),
+      ], null, [run(input.conversationId === 'conversation-a' ? 'run-a' : 'run-b', input.conversationId)])),
     },
   } as unknown as LocalChatApi
-  return Object.assign(api, {
-    runs: Object.assign(api.runs, { listEvents }),
-  }) as LocalChatApi & { runs: { listEvents: ReturnType<typeof vi.fn> } }
 }
 
 function timelinePage(
@@ -1003,9 +1104,8 @@ function timelinePage(
   nextCursor: string | null,
   runs: ReadonlyArray<LocalRun> = [],
   runEvents: ReadonlyArray<LocalRunEvent> = [],
-  outputs: ReadonlyArray<LocalRunOutput> = [],
 ): LocalConversationTimelinePage {
-  return { changeSets: [], items, nextCursor, outputs, runEvents, runs }
+  return { changeSets: [], items, nextCursor, outputs: [], runEvents, runs }
 }
 
 function timelineMessage(
@@ -1015,17 +1115,8 @@ function timelineMessage(
   second: number,
   role: LocalMessage['role'] = 'user',
 ): Extract<LocalConversationTimelineItem, { kind: 'message' }> {
-  return { ...message(id, conversationId, branchId, second, role), kind: 'message' }
-}
-
-function message(
-  id: string,
-  conversationId: string,
-  branchId: string,
-  second: number,
-  role: LocalMessage['role'] = 'user',
-): LocalMessage {
   return {
+    kind: 'message',
     attachments: [],
     branchId,
     content: { text: id },

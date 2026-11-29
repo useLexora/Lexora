@@ -2,17 +2,21 @@
 import type { BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
+import type { SpeechProvider } from '@buddy-shared/speech/speechApi'
 import type { JSONContent } from '@tiptap/core'
 import type { DesktopChatComposerProps } from './typing'
 import type { ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbenchUiContext'
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
 import { EditorContent } from '@tiptap/vue-3'
-import { computed, shallowRef, toRef, useTemplateRef } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopModelSelector } from '@/modules/models/ui'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText } from '@/modules/prompt-input'
 import { DesktopChatComposerFrame, DesktopPermissionModeSelector } from '@/modules/prompt-input/ui'
+import { speechErrorKey, useSpeechRecorder } from '@/modules/speech'
+import { SpeechRecorderButton, SpeechRecordingToolbar } from '@/modules/speech/ui'
 import ChatContextUsage from '@/modules/tasks/widgets/composer/ChatContextUsage.vue'
 import DesktopChatComposerInteractionHost from '@/modules/tasks/widgets/composer/DesktopChatComposerInteractionHost.vue'
 import { useChatComposer } from '@/modules/tasks/widgets/composer/useChatComposer'
@@ -24,6 +28,7 @@ import ChatComposerSourceMenu from './ChatComposerSourceMenu.vue'
 import ComposerTextPreview from './ComposerTextPreview.vue'
 import DesktopComposerSubmitActions from './DesktopComposerSubmitActions.vue'
 import DesktopComposerSuggestions from './DesktopComposerSuggestions.vue'
+import DesktopComposerToolbar from './DesktopComposerToolbar.vue'
 
 const props = defineProps<DesktopChatComposerProps>()
 
@@ -40,12 +45,24 @@ const emit = defineEmits<{
   updateServiceTier: [value: BuddyServiceTier | null]
 }>()
 defineSlots<{
+  decoration?: () => unknown
   leadingContext?: () => unknown
+  accessory?: () => unknown
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
 const inputSurface = useTemplateRef<HTMLElement>('inputSurface')
+let insertTranscript: ((text: string) => void) | undefined
+const speech = useSpeechRecorder({
+  onTranscript: (text) => {
+    insertTranscript?.(text)
+    insertTranscript = undefined
+  },
+})
+const speechError = computed(() => speech.error.value
+  ? t(speechErrorKey(speech.error.value, 'speech.failed'))
+  : speech.state.value === 'review' && !speech.text.value.trim() ? t('speech.empty') : '')
 const {
   activeSuggestionIndex,
   activeTrigger,
@@ -64,6 +81,8 @@ const {
   sessionScope,
   loadContextOptions,
   modelInputIssue,
+  mentionActor,
+  quotePasteLimitMessage,
   materials,
   removeMaterial,
   pastedText,
@@ -75,10 +94,12 @@ const {
   suggestions,
 } = useChatComposer({
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
-  canSend: toRef(props, 'canSend'),
+  chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
+  canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
   draft: toRef(props, 'draft'),
   draftId: toRef(props, 'draftId'),
+  editorKey: toRef(props, 'editorKey'),
   resources: toRef(props, 'resources'),
   selectedModel: toRef(props, 'selectedModel'),
   selectedEffort: toRef(props, 'selectedEffort'),
@@ -98,7 +119,14 @@ const {
   onLocateMaterial: material => resourceStrip.value?.highlightMaterial(material),
 })
 
-const queuesSubmission = computed(() => !props.isActorInput && !isLocalCommand.value && (props.isRunning || props.hasQueuedMessages))
+const inputDelivery = computed(() => isLocalCommand.value ? undefined : props.inputDelivery)
+const queuesSubmission = computed(() => {
+  if (isLocalCommand.value)
+    return false
+  if (inputDelivery.value)
+    return inputDelivery.value.mode === 'next'
+  return !props.isActorInput && Boolean(props.isRunning || props.hasQueuedMessages)
+})
 const collaborationCount = computed(() => isLocalCommand.value ? 0 : getBuddyUserContentActorReferences(chatComposerDocumentToUserContent(props.composerContent)).length)
 const modelSelectorRef = useTemplateRef<InstanceType<typeof DesktopModelSelector>>('modelSelectorRef')
 
@@ -119,6 +147,7 @@ defineExpose({
       editor.value.view.focus()
   },
   quote: (quote: BuddyMessageQuote) => addQuote(quote),
+  mentionActor,
 })
 
 const sourceMenuOpen = shallowRef(false)
@@ -132,6 +161,58 @@ const modelInputIssueMessage = computed(() => {
   if (modelInputIssue.value === 'service_tier_unsupported')
     return t('desktop.chat.modelServiceTierUnsupported', { value: props.selectedServiceTier ?? '' })
   return ''
+})
+
+function startRecording(provider: SpeechProvider) {
+  const current = editor.value
+  if (!current || !current.isEditable || props.isSending)
+    return
+  const draftId = props.draftId
+  const editorKey = props.editorKey
+  const { doc, selection } = current.state
+  insertTranscript = (text) => {
+    if (editor.value !== current || current.isDestroyed || !current.isEditable || props.isSending || props.draftId !== draftId || props.editorKey !== editorKey)
+      return
+    const transcript = text.trim()
+    if (!transcript)
+      return
+    const content: JSONContent[] = transcript.split(/\r\n?|\n/).flatMap((line, index) => [
+      ...(index ? [{ type: 'hardBreak' }] : []),
+      ...(line ? [{ type: 'text', text: line }] : []),
+    ])
+    if (current.state.doc.eq(doc))
+      current.chain().focus().insertContentAt({ from: selection.from, to: selection.to }, content).run()
+    else current.chain().focus('end').insertContent(content).run()
+  }
+  closeSuggestions()
+  sourceMenuOpen.value = false
+  void speech.start(provider)
+}
+function cancelRecording() {
+  speech.cancel()
+  insertTranscript = undefined
+  editor.value?.commands.focus()
+}
+useEventListener('keydown', (event) => {
+  if (speech.busy.value && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    cancelRecording()
+  }
+}, { capture: true })
+watch(() => props.editorKey, () => {
+  speech.cancel()
+  insertTranscript = undefined
+})
+watch(() => props.isSending, (sending) => {
+  if (sending) {
+    speech.cancel()
+    insertTranscript = undefined
+  }
+})
+watch(() => props.speechEnabled, (enabled) => {
+  if (enabled === false)
+    speech.cancel(false)
 })
 
 function handleFileDragover(event: DragEvent) {
@@ -154,14 +235,15 @@ async function selectConversationFile(option: ChatPromptContextOption) {
 }
 function captureDraft(): WorkbenchMenuSelection {
   const current = editor.value
-  if (!current || !current.isEditable || current.isDestroyed)
+  if (!current || !current.isEditable || props.isSending || current.isDestroyed)
     return {}
   const draftId = props.draftId
+  const editorKey = props.editorKey
   const { doc, selection } = current.state
   return {
     content: current.getText(),
     apply(result) {
-      if (editor.value !== current || current.isDestroyed || !current.isEditable || props.isSending || props.draftId !== draftId || !current.state.doc.eq(doc))
+      if (editor.value !== current || current.isDestroyed || !current.isEditable || props.isSending || props.draftId !== draftId || props.editorKey !== editorKey || !current.state.doc.eq(doc))
         return
       if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.insertText !== 'string' || !result.insertText || result.insertText.length > 131072)
         return
@@ -175,24 +257,32 @@ function captureDraft(): WorkbenchMenuSelection {
 <template>
   <DesktopChatComposerFrame
     class="desktop-chat-composer-wrap"
+    :class="{ 'is-recording': speech.busy.value }"
     single-line-toolbar
+    :welcome-layout="welcomeLayout"
     @dragover="handleFileDragover"
     @drop="handleFileDrop"
   >
     <template #attachments>
       <WorkbenchSlot target="composer.accessory" class="desktop-chat-composer__accessory max-h-[min(240px,30vh)] overflow-auto" />
+      <slot name="accessory" />
       <ChatInputMaterialStrip
         ref="resourceStrip"
         class="desktop-chat-composer__materials"
-        :class="{ 'is-floating': !hasQueuedMessages }"
+        :class="{ 'is-floating': !inlineMaterials && !hasQueuedMessages }"
         :materials="materials"
         :language="language"
         :disabled="isSending"
         removable
+        wheel-to-horizontal
         @remove="removeMaterial"
         @retry="emit('retryResource', $event)"
         @preview-text="pastedText.open"
       />
+    </template>
+
+    <template #decoration>
+      <slot name="decoration" />
     </template>
 
     <template #overlay>
@@ -218,84 +308,95 @@ function captureDraft(): WorkbenchMenuSelection {
       <div v-if="editor" ref="inputSurface" class="desktop-chat-composer__surface relative" data-theme-surface="layout">
         <EditorContent :editor="editor" />
       </div>
+      <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
+        {{ speechError }}
+      </p>
     </template>
 
-    <template #leading>
-      <WorkbenchMenu target="composer.actions" :disabled="isSending" :capture="captureDraft" />
-      <ChatComposerSourceMenu
-        v-model:show="sourceMenuOpen"
-        :disabled="isSelectingFiles || isSending"
-        :language="language"
-        :loading="isLoadingContext"
-        :options="sourceOptions"
-        @attach="emit('attach')"
-        @query="loadContextOptions"
-        @select="selectConversationFile"
-        @update:show="show => show && closeSuggestions()"
-      />
+    <template #toolbar>
+      <SpeechRecordingToolbar v-if="speech.busy.value" :language="language" :state="speech.state.value" :levels="speech.levels.value" :elapsed-ms="speech.elapsedMs.value" @cancel="cancelRecording" @finish="speech.finish" />
+      <DesktopComposerToolbar v-else>
+        <template #leading>
+          <WorkbenchMenu target="composer.actions" :disabled="isSending" :capture="captureDraft" />
+          <ChatComposerSourceMenu
+            v-model:show="sourceMenuOpen"
+            :disabled="isSelectingFiles || isSending"
+            :language="language"
+            :loading="isLoadingContext"
+            :options="sourceOptions"
+            @attach="emit('attach')"
+            @query="loadContextOptions"
+            @select="selectConversationFile"
+            @update:show="show => show && closeSuggestions()"
+          />
 
-      <slot name="leadingContext" />
+          <slot name="leadingContext" />
 
-      <div
-        class="desktop-chat-composer__permission-mode inline-flex min-w-0 flex-none items-center"
-        data-testid="composer-permission-mode"
-      >
-        <DesktopPermissionModeSelector
-          :can-update="canUpdatePermissionSettings"
-          :is-updating="isUpdatingPermissionSettings"
-          :language="language"
-          :permission-mode="permissionMode"
-          @update-permission-mode="emit('updatePermissionMode', $event)"
-        />
-      </div>
-    </template>
+          <div
+            class="desktop-chat-composer__permission-mode inline-flex min-w-0 flex-none items-center"
+            data-testid="composer-permission-mode"
+          >
+            <DesktopPermissionModeSelector
+              :can-update="canUpdatePermissionSettings"
+              :is-updating="isUpdatingPermissionSettings"
+              :language="language"
+              :permission-mode="permissionMode"
+              @update-permission-mode="emit('updatePermissionMode', $event)"
+            />
+          </div>
+        </template>
 
-    <template #actions>
-      <div
-        class="desktop-chat-composer__context-usage inline-flex min-w-0 flex-none items-center empty:hidden"
-        data-testid="composer-context-usage"
-      >
-        <ChatContextUsage
-          :is-running="isRunning"
-          :language="language"
-          :usage="contextUsage"
-        />
-      </div>
+        <template #actions>
+          <div
+            class="desktop-chat-composer__context-usage inline-flex min-w-0 flex-none items-center empty:hidden"
+            data-testid="composer-context-usage"
+          >
+            <ChatContextUsage
+              :is-running="isRunning"
+              :language="language"
+              :usage="contextUsage"
+            />
+          </div>
 
-      <div
-        class="desktop-chat-composer__model-selector inline-flex min-w-0 flex-none items-center gap-1"
-        data-testid="composer-model-selector"
-      >
-        <DesktopModelSelector
-          ref="modelSelectorRef"
-          :busy="Boolean(isUpdatingModel || isLoadingModel)"
-          :disabled="Boolean(isSending)"
-          :language="language"
-          :models="models"
-          :providers="providers"
-          :placeholder="isLoadingModel ? t('desktop.chat.modelControlLoading') : undefined"
-          :selected-effort="selectedEffort"
-          :selected-model="selectedModel"
-          :selected-model-id="selectedModelId"
-          :selected-service-tier="selectedServiceTier"
-          @update-effort="emit('updateEffort', $event)"
-          @update-model="emit('updateModel', $event)"
-          @update-service-tier="emit('updateServiceTier', $event)"
-        />
-      </div>
+          <div
+            class="desktop-chat-composer__model-selector inline-flex min-w-0 flex-none items-center gap-1"
+            data-testid="composer-model-selector"
+          >
+            <DesktopModelSelector
+              ref="modelSelectorRef"
+              :busy="Boolean(isUpdatingModel || isLoadingModel)"
+              :disabled="Boolean(isSending)"
+              :language="language"
+              :models="models"
+              :providers="providers"
+              :placeholder="isLoadingModel ? t('desktop.chat.modelControlLoading') : undefined"
+              :selected-effort="selectedEffort"
+              :selected-model="selectedModel"
+              :selected-model-id="selectedModelId"
+              :selected-service-tier="selectedServiceTier"
+              @update-effort="emit('updateEffort', $event)"
+              @update-model="emit('updateModel', $event)"
+              @update-service-tier="emit('updateServiceTier', $event)"
+            />
+          </div>
 
-      <DesktopComposerSubmitActions
-        :language="language"
-        :can-submit="canSubmit"
-        :queues-submission="queuesSubmission"
-        :is-running="isRunning"
-        :is-stopping="isStopping"
-        :is-sending="isSending"
-        :is-local-command="isLocalCommand"
-        :issue-message="modelInputIssueMessage"
-        @submit="submit"
-        @stop="emit('stop')"
-      />
+          <SpeechRecorderButton :language="language" :disabled="isSending || speechEnabled === false" @start="startRecording" />
+
+          <DesktopComposerSubmitActions
+            :language="language"
+            :can-submit="canSubmit"
+            :queues-submission="queuesSubmission"
+            :input-delivery="inputDelivery"
+            :is-running="isRunning"
+            :is-stopping="isStopping"
+            :is-sending="isSending"
+            :is-local-command="isLocalCommand"
+            :issue-message="quotePasteLimitMessage ?? modelInputIssueMessage"
+            @submit="submit"
+            @stop="emit('stop')"
+          />
+        </template>
+      </DesktopComposerToolbar>
     </template>
 
     <template #footer>
@@ -319,6 +420,10 @@ function captureDraft(): WorkbenchMenuSelection {
 <style scoped lang="scss">
 .desktop-chat-composer-wrap {
   position: relative;
+
+  &.is-recording :deep(.desktop-chat-composer) {
+    border-color: var(--buddy-accent-solid);
+  }
 }
 
 .desktop-chat-composer {
@@ -346,73 +451,6 @@ function captureDraft(): WorkbenchMenuSelection {
           linear-gradient(var(--buddy-accent-surface), var(--buddy-accent-surface)),
           var(--buddy-surface-raised);
       }
-    }
-  }
-
-  &__context-usage {
-    @container desktop-chat-composer (max-width: 36rem) {
-      display: none;
-    }
-  }
-
-  &__permission-mode {
-    @container desktop-chat-composer (max-width: 33rem) {
-      :deep(.desktop-permission-mode-selector__trigger) {
-        width: var(--buddy-composer-control-height);
-        min-width: var(--buddy-composer-control-height);
-        max-width: var(--buddy-composer-control-height);
-        padding: 0;
-      }
-
-      :deep(.desktop-permission-mode-selector__trigger-label) {
-        display: none;
-      }
-
-      :deep(.n-button__content) {
-        gap: 0;
-      }
-
-      :deep(.n-button__icon) {
-        margin: 0;
-      }
-    }
-
-    @container desktop-chat-composer (max-width: 24rem) {
-      display: none;
-    }
-  }
-
-  &__model-selector {
-    :deep(.desktop-model-selector) {
-      min-width: 0;
-    }
-
-    @container desktop-chat-composer (max-width: 27rem) {
-      margin-right: 0.15rem;
-
-      :deep(.desktop-model-selector__trigger) {
-        width: var(--buddy-composer-control-height);
-        min-width: var(--buddy-composer-control-height);
-        max-width: var(--buddy-composer-control-height);
-        justify-content: center;
-        gap: 0;
-        padding: 0;
-      }
-
-      :deep(.desktop-model-selector__compact-icon) {
-        display: inline-flex;
-      }
-
-      :deep(.desktop-model-selector__model),
-      :deep(.desktop-model-selector__separator),
-      :deep(.desktop-model-selector__effort),
-      :deep(.desktop-model-selector__flash) {
-        display: none;
-      }
-    }
-
-    @container desktop-chat-composer (max-width: 18.5rem) {
-      display: none;
     }
   }
 

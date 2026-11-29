@@ -179,7 +179,7 @@ function storageUsageCategory(path: string): [StorageUsageCategoryId, StorageUsa
     return ['skills', null]
   if (path.startsWith('buddy/extensions/')) {
     const entry = path.split('/')[2]
-    return ['plugins', entry === 'packages' ? 'packages' : entry === 'data' ? 'pluginData' : 'configuration']
+    return ['plugins', entry === 'packages' ? 'packages' : ['data', 'inference'].includes(entry!) ? 'pluginData' : 'configuration']
   }
   if (browserEntry)
     return ['browser', 'siteData']
@@ -200,7 +200,7 @@ function storageUsageCategory(path: string): [StorageUsageCategoryId, StorageUsa
     return ['data', 'workspace']
   if (/^buddy\/(?:conversations\/[^/]+\/(?:inputs|image-inputs|media)|drafts\/[^/]+\/attachments)\//.test(path))
     return ['data', 'attachments']
-  if (/^buddy\/conversations\/[^/]+\/(?:session|events)\//.test(path))
+  if (/^buddy\/conversations\/[^/]+\/(?:session|events|image-requests)\//.test(path))
     return ['data', 'sessions']
   if (/^buddy\/conversations\/[^/]+\/changes\//.test(path))
     return ['data', 'changes']

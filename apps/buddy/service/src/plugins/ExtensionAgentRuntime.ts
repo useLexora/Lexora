@@ -2,23 +2,23 @@ import type { ListenerErrorHandler } from '../../../shared/events/Emitter'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { ExtensionAgentCatalog, ExtensionAgentDescriptor, ExtensionAgentInvocation } from '../../../shared/extensions/extensionAgent'
 import type { ExtensionAgentMethod } from '../../../shared/extensions/extensionAgentCapabilities'
-import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { JsonValue } from '../../../shared/workbench/workbenchState'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { ExtensionAgentChange, ExtensionAgentFact, ExtensionCapabilityProjection } from './ExtensionAgentEvents'
 import type { ExtensionAgentHandlers, ExtensionInvocationScope } from './extensionAgentHandlers'
+import type { PluginAgentHost } from './PluginHost'
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { z } from 'zod'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
-import { extensionAgentCatalogSchema, extensionAgentDescriptorSchema, extensionAgentRequestSchema, extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
+import { extensionAgentRequestSchema } from '../../../shared/extensions/extensionAgent'
 import { extensionAgentCapabilities } from '../../../shared/extensions/extensionAgentCapabilities'
-import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
-import { extensionIdSchema } from '../../../shared/extensions/extensionManifest'
-import { ExtensionInvocationQueue } from './ExtensionInvocationQueue'
+import { ExtensionInvocationQueue } from '../../../shared/extensions/ExtensionInvocationQueue'
+import { extensionToolInputSchema } from '../../../shared/extensions/extensionToolParameters'
+import { extensionInvocationContext } from './extensionInvocationContext'
+import { extensionToolSchema } from './extensionToolSchema'
 
 interface Invocation {
   scope: ExtensionInvocationScope
@@ -35,15 +35,16 @@ interface ProjectionState {
   release: () => void
 }
 interface ExtensionAgentRuntimeOptions {
-  rpc: RuntimeRpcPeerContract
+  host: PluginAgentHost
   createHandlers: (scope: ExtensionInvocationScope) => ExtensionAgentHandlers
   onObserverError?: ListenerErrorHandler
 }
-type InvocationRequest = { tool: string, input: Record<string, string | number | boolean> } | { action: string, cause: NonNullable<ExtensionInvocationScope['action']>['cause'] }
+type InvocationRequest = { tool: string, input: Record<string, JsonValue> } | { action: string, cause: NonNullable<ExtensionInvocationScope['action']>['cause'] }
 
 export class ExtensionAgentRuntime {
   readonly #options: ExtensionAgentRuntimeOptions
   readonly #invocations = new Map<string, Invocation>()
+  readonly #inferencePermits = new Map<string, () => void>()
   readonly #queue = new ExtensionInvocationQueue()
   readonly #projections = new Map<AbortSignal, ProjectionState>()
   readonly #changes: Emitter<ExtensionAgentChange>
@@ -64,20 +65,37 @@ export class ExtensionAgentRuntime {
   }
 
   bind(): () => void {
-    const request = this.#options.rpc.onRequest(extensionAgentRpc.request, (input, signal) => this.#request(input, signal))
-    const changed = this.#options.rpc.onNotification((method, params) => {
-      if (method === extensionAgentRpc.changed)
-        this.#setCatalog(extensionAgentCatalogSchema.parse(params))
-    })
+    const request = this.#options.host.bind((input, signal) => this.#request(input, signal))
+    const inference = this.#options.host.bindInference({ acquire: async (input, signal) => {
+      const abort = AbortSignal.any([this.#stop.signal, ...signal ? [signal] : []])
+      const parent = input.parentInvocationId ? this.#invocations.get(input.parentInvocationId) : undefined
+      if (input.parentInvocationId && (!parent?.accepting || parent.scope.signal.aborted))
+        throw new Error('EXTENSION_AGENT_UNAVAILABLE')
+      if (this.#inferencePermits.has(input.invocationId))
+        throw new Error('EXTENSION_REQUEST_LIMIT')
+      const release = parent ? () => {} : await this.#queue.acquire(input.extensionId, input.invocationId, abort)
+      if (abort.aborted) {
+        release()
+        abort.throwIfAborted()
+      }
+      this.#inferencePermits.set(input.invocationId, release)
+      return null
+    }, release: (invocationId) => {
+      this.#inferencePermits.get(invocationId)?.()
+      this.#inferencePermits.delete(invocationId)
+      return null
+    } })
+    const changed = this.#options.host.subscribe(catalog => this.#setCatalog(catalog))
     return () => {
       request()
+      inference()
       changed()
     }
   }
 
   async descriptors(signal: AbortSignal): Promise<ExtensionAgentDescriptor[]> {
     signal.throwIfAborted()
-    return z.array(extensionAgentDescriptorSchema.extend({ id: extensionIdSchema })).parse(await this.#options.rpc.request(extensionAgentRpc.list, {}, 10000, AbortSignal.any([signal, this.#stop.signal])))
+    return this.#options.host.list(AbortSignal.any([signal, this.#stop.signal]))
   }
 
   async invoke(descriptor: ExtensionAgentDescriptor, request: InvocationRequest, scope: Omit<ExtensionInvocationScope, 'extensionId' | 'invocationId' | 'signal'>, signal: AbortSignal, invocationId = randomUUID()): Promise<JsonValue> {
@@ -107,7 +125,7 @@ export class ExtensionAgentRuntime {
     this.#publish({ kind: 'invocation', stage: 'started', ...identity })
     try {
       const input: ExtensionAgentInvocation = { extensionId: descriptor.id, revision: descriptor.revision, configurationRevision: descriptor.configurationRevision, invocationId, context: { taskId: scope.conversationId, runId: scope.runId }, ...request }
-      const result = extensionJsonSchema.parse(await this.#options.rpc.request(extensionAgentRpc.invoke, input, null, abort))
+      const result = await this.#options.host.invoke(input, abort)
       abort.throwIfAborted()
       return result
     }
@@ -153,12 +171,18 @@ export class ExtensionAgentRuntime {
     }
   }
 
+  async releaseRun(runId: string): Promise<void> {
+    await this.#options.host.releaseRun?.(runId)
+  }
+
   dispose(): Promise<void> {
     if (this.#disposing)
       return this.#disposing
     this.#disposing = Promise.resolve().then(async () => {
       for (const projection of this.#projections.values()) projection.release()
       await Promise.allSettled([...this.#invocations.values()].map(invocation => invocation.settled))
+      for (const release of this.#inferencePermits.values()) release()
+      this.#inferencePermits.clear()
       this.#changes.dispose()
     })
     this.#stop.abort()
@@ -179,11 +203,7 @@ export class ExtensionAgentRuntime {
     const prefix = `plugin_${createHash('sha256').update(descriptor.id).digest('hex').slice(0, 12)}`
     const names = new Map(descriptor.agent.tools.map(tool => [tool.id, `lexora_plugin_${createHash('sha256').update(tool.id).digest('hex').slice(0, 16)}`]))
     const instructions = descriptor.agent.instructions.replace(/\{\{([^}]+)\}\}/g, (_match, id: string) => names.get(id) ?? id)
-    const tools = descriptor.agent.tools.map(tool => ({ ...tool, name: names.get(tool.id)!, schema: Type.Object(Object.fromEntries(Object.entries(tool.parameters.properties).map(([key, property]) => {
-      const options = { description: property.description }
-      const value = property.type === 'string' ? Type.String({ ...options, maxLength: 32768 }) : property.type === 'boolean' ? Type.Boolean(options) : Type.Number(options)
-      return [key, tool.parameters.required.includes(key) ? value : Type.Optional(value)]
-    })), { additionalProperties: false }) }))
+    const tools = descriptor.agent.tools.map(tool => ({ ...tool, name: names.get(tool.id)!, schema: extensionToolSchema(tool.parameters) }))
     return {
       resourceRevisions: [{ source: 'plugin', id: descriptor.id, revision: JSON.stringify([descriptor.revision, descriptor.configurationRevision]) }],
       disclosure: [{
@@ -193,7 +213,10 @@ export class ExtensionAgentRuntime {
         tools: tools.map(tool => ({ name: tool.name, id: tool.id, title: tool.title })),
         available: () => !context.signal.aborted && !this.#stop.signal.aborted && this.#isCurrent(descriptor),
       }],
-      classify: event => tools.some(tool => tool.name === event.toolName) ? { access: 'read', paths: [] } : null,
+      classify: (event) => {
+        const tool = tools.find(tool => tool.name === event.toolName)
+        return tool ? { access: tool.access ?? 'read', paths: [] } : null
+      },
       extension: {
         name: `lexora-${prefix}`,
         factory: (pi) => {
@@ -205,17 +228,18 @@ export class ExtensionAgentRuntime {
               description: tool.description,
               promptGuidelines: instructions ? [instructions] : [],
               parameters: tool.schema,
-              execute: async (_toolCallId, input, signal) => {
+              execute: async (toolCallId, input, signal) => {
                 const runId = context.getRunId()
-                if (!runId || !Check(tool.schema, input))
+                if (!runId || !extensionToolInputSchema.safeParse(input).success || !Check(tool.schema, input))
                   throw new Error('EXTENSION_AGENT_UNAVAILABLE')
+                const output: NonNullable<ExtensionInvocationScope['output']> = { access: tool.access ?? 'read', cwd: context.cwd, grants: context.getExecutionGrants?.(toolCallId) ?? context.grants, images: [], imageBytes: 0, artifactIds: [], writeFiles: context.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: tool.name, input: input as Record<string, unknown>, signal }) }
                 try {
-                  const result = await this.invoke(inputDescriptor, { tool: tool.id, input }, { conversationId: context.conversationId, runId }, signal ?? new AbortController().signal)
-                  return { content: [{ type: 'text', text: JSON.stringify(result) }], details: { ok: true, result } }
+                  const result = await this.invoke(inputDescriptor, { tool: tool.id, input: input as Record<string, JsonValue> }, { conversationId: context.conversationId, runId, output }, signal ?? new AbortController().signal)
+                  return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...output.images], details: { ok: true, result, artifactIds: output.artifactIds } }
                 }
                 catch (error) {
                   const code = error instanceof Error ? error.message.match(/EXTENSION_[A-Z_]+/)?.[0] : null
-                  return { content: [{ type: 'text', text: code ?? 'EXTENSION_AGENT_FAILED' }], details: { ok: false, result: null }, isError: true }
+                  return { content: [{ type: 'text', text: code ?? 'EXTENSION_AGENT_FAILED' }], details: { ok: false, result: null, artifactIds: output.artifactIds }, isError: true }
                 }
               },
             }))
@@ -250,7 +274,7 @@ export class ExtensionAgentRuntime {
     let handler: 'completed' | 'failed' = 'failed'
     const pending = Promise.resolve().then(async () => {
       signal.throwIfAborted()
-      const result = await invocation.handlers[input.method](input.params, { ...context, callNumber })
+      const result = await extensionInvocationContext.run({ ...context, callNumber }, () => invocation.handlers[input.method](input.params, { ...context, callNumber }))
       handler = 'completed'
       signal.throwIfAborted()
       return result

@@ -13,10 +13,13 @@ import type {
   ChatTranscriptRowPatch,
 } from './chatTranscriptTypes'
 import { isVisibleExtensionAction, shouldShowAgentTurn } from './chatPersistedTranscriptRows'
-import { selectChatStreamingMessage } from './chatRunStreamingMessages'
+import { selectChatStreamingMessages } from './chatRunStreamingMessages'
 
 export interface CachedChatTranscriptProjection {
   executionGroups: ChatTranscriptProjectionInput['executionGroups']
+  executionInputs: ChatTranscriptProjectionInput['executionInputs']
+  userQuestions: ChatTranscriptProjectionInput['userQuestions']
+  supportsIncrementalUpdates: boolean
   continuation: ChatTranscriptContinuation
   includeUnanchoredTurns: boolean
   interleavedRunIds: ReadonlySet<string>
@@ -46,7 +49,10 @@ export function projectIncrementalChatTranscript(
   const runProjections = input.runProjections
   if (
     !runProjections
+    || !cached.supportsIncrementalUpdates
     || cached.executionGroups !== input.executionGroups
+    || cached.executionInputs !== input.executionInputs
+    || cached.userQuestions !== input.userQuestions
     || cached.includeUnanchoredTurns !== (input.includeUnanchoredTurns ?? false)
     || !cached.runProjections
     || cached.timelineItems !== input.timelineItems
@@ -69,6 +75,8 @@ export function projectIncrementalChatTranscript(
       return null
     if (previous === next)
       continue
+    if (next.turn.status === 'completed')
+      return null
     if (cached.interleavedRunIds.has(next.turn.runId))
       return null
     if (
@@ -110,11 +118,14 @@ export function projectIncrementalChatTranscript(
     })
   }
 
-  const streamingMessage = selectChatStreamingMessage(
+  const streamingMessages = selectChatStreamingMessages(
     cached.messages,
     runProjections.flatMap(projection => projection.streamingMessages),
     input.runs,
-  )?.message ?? null
+  )
+  if (streamingMessages.length > 1)
+    return null
+  const streamingMessage = streamingMessages[0]?.message ?? null
   let streamingRowIndex = cached.streamingRowIndex
   let activityRowIndex = cached.activityRowIndex
   if (streamingMessage) {
@@ -229,6 +240,10 @@ export function createChatTranscriptProjectionCache(
         && item.createdAt >= run.startedAt
         && (run.completedAt === null || item.createdAt <= run.completedAt)
   ))).map(run => run.id))
+  for (const request of input.userQuestions ?? []) {
+    interleavedRunIds.add(request.runId)
+    interleavedRunIds.add(request.rootRunId)
+  }
   const seenTurns = new Set<string>()
   for (const row of projection.rows) {
     if (row.kind !== 'agent-turn')
@@ -239,6 +254,11 @@ export function createChatTranscriptProjectionCache(
   }
   return {
     executionGroups: input.executionGroups,
+    executionInputs: input.executionInputs,
+    userQuestions: input.userQuestions,
+    supportsIncrementalUpdates: projection.rows.filter(row => row.kind === 'activity').length <= 1
+      && projection.rows.filter(row => row.kind === 'message' && row.streaming).length <= 1
+      && (activityRowIndex === null || activityRowIndex === projection.rows.length - 1),
     continuation,
     includeUnanchoredTurns: input.includeUnanchoredTurns ?? false,
     interleavedRunIds,

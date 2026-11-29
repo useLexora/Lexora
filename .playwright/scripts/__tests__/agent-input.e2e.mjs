@@ -4,13 +4,16 @@ import fs from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import process from 'node:process'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 
 const { PhotonImage } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('@silvia-odwyer/photon-node')
 
-for (const dimensions of [[2, 1], [2400, 1200]]) {
-  test(`image ${dimensions.join('x')} keeps its original and stable model input across desktop restart`, async ({ buddy }) => {
+for (const [dimensions, daemon] of [[[2, 1], false], [[2400, 1200], false], [[80, 48], true]]) {
+  test(`image ${dimensions.join('x')} keeps its preview, original and stable model input across ${daemon ? 'daemon' : 'desktop'} restart`, async ({ buddy }) => {
+    test.skip(daemon && process.platform !== 'linux', 'The daemon Desktop fixture requires Linux')
+    const launchOptions = daemon ? { serviceMode: 'daemon', storageAuthority: 'sqlite' } : undefined
     const requests = []
     const server = createServer(async (request, response) => {
       if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -31,7 +34,7 @@ for (const dimensions of [[2, 1], [2400, 1200]]) {
     await once(server, 'listening')
     const instance = await buddy.createInstance('image-input')
     try {
-      let application = await instance.launch()
+      let application = await instance.launch(launchOptions)
       await useSyntheticCredentialStorage(application)
       await application.page.evaluate(async (baseUrl) => {
         const providers = window.lexoraDesktop.localChat.providers
@@ -72,7 +75,10 @@ for (const dimensions of [[2, 1], [2400, 1200]]) {
         document.querySelector('.desktop-chat-composer-wrap').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
       }, image)
       const card = application.page.locator('.composer-resource-strip__card')
-      await expect(card).toHaveCount(1)
+      await expect(card.locator('img')).toHaveJSProperty('naturalWidth', dimensions[0])
+      await card.getByRole('button').first().click()
+      await expect(application.page.getByRole('dialog').getByText(`${dimensions[0]} × ${dimensions[1]}`, { exact: true })).toBeVisible()
+      await application.page.keyboard.press('Escape')
       await editor.fill('Inspect the attached image.')
       await application.page.getByRole('button', { name: '发送消息', exact: true }).click()
       await expect.poll(() => completedRuns(instance.home)).toBe(1)
@@ -96,10 +102,12 @@ for (const dimensions of [[2, 1], [2400, 1200]]) {
       expect(firstJournal).not.toContain(sentData)
       expect(firstJournal).not.toContain('[Image omitted:')
 
+      await expect(application.page.locator('.buddy-chat-message-content__attachment img')).toHaveJSProperty('naturalWidth', dimensions[0])
       await instance.stop()
-      application = await instance.launch()
+      application = await instance.launch(launchOptions)
       await useSyntheticCredentialStorage(application)
       await application.page.reload()
+      await expect(application.page.locator('.buddy-chat-message-content__attachment img')).toHaveJSProperty('naturalWidth', dimensions[0])
       const resumed = application.page.locator('.desktop-chat-composer__prosemirror:visible')
       await expect(resumed).toBeVisible()
       await resumed.fill('Describe the same image again.')
@@ -126,7 +134,7 @@ for (const dimensions of [[2, 1], [2400, 1200]]) {
   })
 }
 
-test('codemode opt-in executes native sandbox tools and stays disabled after opting out and restarting', async ({ buddy }) => {
+test('codemode defaults on, executes native sandbox tools and stays disabled after opting out and restarting', async ({ buddy }) => {
   const requests = []
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -183,15 +191,13 @@ test('codemode opt-in executes native sandbox tools and stays disabled after opt
       await expect.poll(() => completedRuns(instance.home)).toBe(count)
     }
     await send('Verify the default tools.', 1)
-    expect(requests.at(-1).tools.some(tool => tool.function?.name === 'codemode')).toBe(false)
-    await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ runtime: { codemode: true } }))
-    await send('Run the script and inspect its file.', 2)
+    expect(requests.at(-1).tools.map(tool => tool.function?.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'codemode']))
     const scriptResult = requests.at(-1).messages.findLast(message => message.role === 'tool' && message.content.includes('Script completed'))
     expect(scriptResult?.content).toContain('codemode verified')
     const journal = await sessionJournal(instance.home)
     expect(journal).toContain('"nestedCalls"')
     expect(journal).toContain('codemode-result.txt')
-    await send('Exercise the deadline.', 3)
+    await send('Exercise the deadline.', 2)
     expect(requests.at(-1).messages.findLast(message => message.role === 'tool')?.content).toContain('timed out')
     await desktop.page.locator('.desktop-chat-composer__prosemirror:visible').fill('Run cancel-worker until stopped.')
     await desktop.page.getByRole('button', { name: '发送消息', exact: true }).click()
@@ -202,16 +208,23 @@ test('codemode opt-in executes native sandbox tools and stays disabled after opt
     }).toPass({ timeout: 10000 })
     await desktop.page.getByRole('button', { name: '停止运行', exact: true }).click()
     await expect.poll(() => readDatabase(instance.home, db => db.prepare('SELECT COUNT(*) AS count FROM runs WHERE status=\'cancelled\'').get().count)).toBe(1)
-    await send('Run another script after cancellation.', 4)
+    await send('Run another script after cancellation.', 3)
     expect(requests.at(-1).messages.findLast(message => message.role === 'tool')?.content).toContain('codemode verified')
-    await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ runtime: { codemode: false } }))
-    await send('Verify ordinary tools again.', 5)
+    await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ runtime: { codemode: 'only' } }))
+    await send('Verify code-only tools.', 4)
+    expect(requests.at(-1).tools.some(tool => tool.function?.name === 'read')).toBe(false)
+    expect(requests.at(-1).tools.some(tool => tool.function?.name === 'codemode')).toBe(true)
+    await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ runtime: { codemode: 'on' } }))
+    await send('Verify mixed tools again.', 5)
+    expect(requests.at(-1).tools.map(tool => tool.function?.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'codemode']))
+    await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ runtime: { codemode: 'off' } }))
+    await send('Verify ordinary tools again.', 6)
     expect(requests.at(-1).tools.some(tool => tool.function?.name === 'codemode')).toBe(false)
     await instance.stop()
     desktop = await instance.launch()
     await useSyntheticCredentialStorage(desktop)
     await desktop.page.reload()
-    await send('Verify tools after restart.', 6)
+    await send('Verify tools after restart.', 7)
     expect(requests.at(-1).tools.some(tool => tool.function?.name === 'codemode')).toBe(false)
     expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
   }

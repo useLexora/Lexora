@@ -8,7 +8,7 @@ export const STORAGE_CHANNEL = 'lexora:storage'
 export const STORAGE_CHANGED = 'lexora:storage:changed'
 export const storageOperationSchema = z.object({
   id: z.uuid(),
-  kind: z.enum(['consolidate', 'relocate', 'restore']),
+  kind: z.enum(['consolidate', 'relocate', 'restore', 'upgrade']),
   source: z.string().min(1),
   target: z.string().min(1),
   phase: z.enum(['pending', 'copying', 'converting', 'verifying', 'ready', 'failed']),
@@ -40,6 +40,8 @@ export interface StorageProgress {
   completedBytes: number
   totalBytes: number | null
   files: number
+  upgradeStep?: 'checkpoints' | 'databaseCopy' | 'schema' | 'runs' | 'aliases' | 'attachments' | 'sessions' | 'references' | 'integrity' | 'sourceFiles'
+  items?: { completed: number, total: number }
   error: string | null
   category?: 'browser' | 'preferences' | 'data'
 }

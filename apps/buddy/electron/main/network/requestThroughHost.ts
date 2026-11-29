@@ -5,11 +5,14 @@ import { WebError } from '../../../shared/network/webProtocol'
 
 export type ProxyAuthenticator = (authInfo: AuthInfo, callback: (username?: string, password?: string) => void) => boolean
 
-export async function requestThroughHost(session: Session, input: { url: string, method: string, headers: Record<string, string>, body?: string | Buffer }, signal: AbortSignal, authenticateProxy?: ProxyAuthenticator): Promise<Response> {
+export async function requestThroughHost(session: Session, input: { url: string, method: string, headers: Record<string, string>, body?: string | Buffer }, signal: AbortSignal, authenticateProxy?: ProxyAuthenticator, trackClose?: (closed: Promise<void>) => void): Promise<Response> {
   const { net } = await import('electron')
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const request = net.request({ url: input.url, method: input.method, session, redirect: 'manual', credentials: 'omit', useSessionCookies: false })
+    const closed = Promise.withResolvers<void>()
+    request.once('close', () => closed.resolve())
+    trackClose?.(closed.promise)
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined
     let ended = false
     function cleanup() {
@@ -41,8 +44,10 @@ export async function requestThroughHost(session: Session, input: { url: string,
     })
     request.on('response', (incoming) => {
       const headers = new Headers()
+      const identity = new Headers(input.headers).get('accept-encoding')?.toLowerCase() === 'identity'
+      const omitted = identity ? ['set-cookie', 'transfer-encoding'] : ['set-cookie', 'content-length', 'content-encoding', 'transfer-encoding']
       for (const [key, value] of Object.entries(incoming.headers)) {
-        if (value !== undefined && !['set-cookie', 'content-length', 'content-encoding', 'transfer-encoding'].includes(key.toLowerCase()))
+        if (value !== undefined && !omitted.includes(key.toLowerCase()))
           headers.set(key, Array.isArray(value) ? value.join(', ') : value)
       }
       const readable = incoming as typeof incoming & Pick<Readable, 'pause' | 'resume'>

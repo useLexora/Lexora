@@ -7,14 +7,18 @@ import { ensurePrivateDirectories } from '../../../platform/filesystem/privateDi
 import { legacyStorageExcluded, migrationStorageExcluded } from '../../../platform/storage/storageCopyPolicy'
 import { isMissing, readStorageJson, storageError, syncStorageDirectory, syncStorageFile, writeStorageJson } from '../../../platform/storage/storageFiles'
 import { assertStorageIdentity, STORAGE_IDENTITY_FILE, StorageLocationStore } from '../../../platform/storage/StorageLocationStore'
-import { prepareStorageStage, restoreCredentialStage } from '../../../platform/storage/storageOperationFiles'
+import { ownedStorageStage, prepareStorageStage, restoreCredentialStage } from '../../../platform/storage/storageOperationFiles'
 import { acquireStorageRootLease } from '../../../platform/storage/StorageRootLease'
 import { copyStorageTree, planStorageCopy, syncStorageDirectories } from '../../../platform/storage/storageTree'
+import { readDiagnosticError } from '../../../shared/diagnostics/applicationDiagnostic'
+import { storageHistoryFailureSchema } from '../../../shared/diagnostics/storageHistoryFailure'
 import { storageIdentitySchema } from '../../../shared/storage/storageApi'
 import { commitBackupRestore, prepareRestoreCommit, restoreRetained, restoreStage } from './commitBackupRestore'
-import { openBuddyDatabase } from './database'
+import { activatePersistenceCandidate } from './persistenceMigration/activatePersistenceCandidate'
+import { PersistenceMigrationError } from './persistenceMigration/legacyRunHistory'
 import { relocateDatabaseReferences, relocateProfileJournals, relocateStructuredPaths, verifyProfileReferences } from './relocateProfileReferences'
 import { prepareBackupRestore } from './restoreBackup'
+import { rewriteIsolatedSnapshotDatabase } from './snapshotDatabase'
 
 export interface LegacyStorageSource {
   source: string
@@ -27,6 +31,17 @@ export interface StorageMigrationInput {
   privateDirectoriesExecutable?: string
   legacySources: LegacyStorageSource[]
 }
+
+export function readStorageMigrationDiagnostic(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined
+  if (cause instanceof PersistenceMigrationError) {
+    const failure = storageHistoryFailureSchema.safeParse(cause.failure)
+    if (failure.success)
+      return { errorCode: cause.code, errorType: cause.name, failure: failure.data }
+  }
+  return readDiagnosticError(error)
+}
+
 export async function runStorageMigration(input: StorageMigrationInput, signal: AbortSignal, report: StorageReporter): Promise<void> {
   const store = new StorageLocationStore(input.locationPath, input.defaultRoot)
   const state = await store.read()
@@ -36,18 +51,20 @@ export async function runStorageMigration(input: StorageMigrationInput, signal: 
   const resumingCommit = operation.phase === 'ready'
   const activeSignal = resumingCommit ? new AbortController().signal : signal
   const checkpoint = (phase: StorageOperation['phase']) => resumingCommit && phase !== 'ready' ? Promise.resolve() : store.checkpoint(operation, phase)
-  let releaseTarget = () => {}
+  let releaseSource: (() => void) | undefined
+  let releaseTarget: (() => void) | undefined
   let progress: StorageProgress = { phase: 'preparing', completedBytes: 0, totalBytes: null, files: 0, error: null }
   const publish = (next: Partial<StorageProgress>) => {
-    progress = { ...progress, ...next }
+    progress = { ...progress, items: undefined, upgradeStep: undefined, ...next }
     report(progress)
   }
   try {
+    releaseSource = acquireStorageRootLease(operation.source, input.leaseDirectory, input.privateDirectoriesExecutable)
     if (operation.source !== operation.target)
       releaseTarget = acquireStorageRootLease(operation.target, input.leaseDirectory, input.privateDirectoriesExecutable)
     await checkpoint('copying')
     activeSignal.throwIfAborted()
-    const retainedPath = operation.kind === 'restore' && operation.source === operation.target ? restoreRetained(operation) : join(dirname(operation.target), `.${basename(operation.target)}.retained-${operation.id}`)
+    const retainedPath = (operation.kind === 'restore' || operation.kind === 'upgrade') && operation.source === operation.target ? restoreRetained(operation) : join(dirname(operation.target), `.${basename(operation.target)}.retained-${operation.id}`)
     const retained = async () => await lstat(retainedPath).catch((error) => {
       if (!isMissing(error))
         throw error
@@ -60,7 +77,7 @@ export async function runStorageMigration(input: StorageMigrationInput, signal: 
       if (operation.source !== operation.target)
         await writeStorageJson(join(operation.source, '.storage-retired.json'), { operationId: operation.id, target: operation.target })
       await store.activate(operation, identity, await retained())
-      if (operation.kind === 'restore' && operation.source === operation.target) {
+      if ((operation.kind === 'restore' || operation.kind === 'upgrade') && operation.source === operation.target) {
         await rm(restoreStage(operation), { recursive: true, force: true })
         await rm(restoreCredentialStage(input.locationPath, operation.id), { recursive: true, force: true })
       }
@@ -72,10 +89,15 @@ export async function runStorageMigration(input: StorageMigrationInput, signal: 
       return
     }
     await assertStorageIdentity(state)
-    if (operation.kind === 'restore' && operation.source === operation.target) {
+    if ((operation.kind === 'restore' || operation.kind === 'upgrade') && operation.source === operation.target) {
       if (!resumingCommit) {
-        const stage = await prepareStorageStage(operation, input.privateDirectoriesExecutable)
-        await prepareBackupRestore(operation, stage, input.locationPath, activeSignal, publish, input.privateDirectoriesExecutable)
+        if (operation.kind === 'upgrade') {
+          await preparePersistenceUpgrade(operation, input, releaseSource, activeSignal, publish, checkpoint)
+        }
+        else {
+          const stage = await prepareStorageStage(operation, input.privateDirectoriesExecutable)
+          await prepareBackupRestore(operation, stage, input.locationPath, activeSignal, publish, input.privateDirectoriesExecutable)
+        }
         activeSignal.throwIfAborted()
         await prepareRestoreCommit(operation)
         await checkpoint('ready')
@@ -117,7 +139,8 @@ export async function runStorageMigration(input: StorageMigrationInput, signal: 
     throw Object.assign(storageError(code), { cause: error })
   }
   finally {
-    releaseTarget()
+    releaseTarget?.()
+    releaseSource?.()
   }
 }
 async function consolidateStorage(operation: StorageOperation, sources: LegacyStorageSource[], signal: AbortSignal, report: StorageReporter, privateDirectoriesExecutable?: string): Promise<void> {
@@ -188,8 +211,7 @@ async function relocateStorage(operation: StorageOperation, identity: StorageIde
   if (exists) {
     if (!exists.isFile() || exists.isSymbolicLink())
       throw storageError('STORAGE_DATABASE_INVALID')
-    const database = openBuddyDatabase({ databasePath })
-    try {
+    await rewriteIsolatedSnapshotDatabase(databasePath, async (database) => {
       relocateDatabaseReferences(database, operation.source, operation.target)
       await relocateProfileJournals(candidate, operation.source, operation.target, signal)
       await checkpoint('verifying')
@@ -198,10 +220,7 @@ async function relocateStorage(operation: StorageOperation, identity: StorageIde
         throw storageError('STORAGE_DATABASE_INVALID')
       await verifyProfileReferences(database, candidate, operation.target)
       database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    }
-    finally {
-      database.close()
-    }
+    })
     await syncStorageFile(databasePath)
   }
   const config = join(candidate, 'config.toml')
@@ -241,4 +260,49 @@ async function relocateStorage(operation: StorageOperation, identity: StorageIde
   await rename(candidate, operation.target)
   await syncStorageDirectory(dirname(operation.target))
   await rm(stage, { recursive: true })
+}
+
+async function preparePersistenceUpgrade(operation: StorageOperation, input: StorageMigrationInput, sourceLease: () => void, signal: AbortSignal, report: StorageReporter, checkpoint: (phase: StorageOperation['phase']) => Promise<void>): Promise<void> {
+  report({ phase: 'preparing', completedBytes: 0, totalBytes: null, files: 0, error: null })
+  const previous = await ownedStorageStage(operation)
+  const resumeFile = 'importing-v2.json'
+  const resume = previous !== null && await readStorageJson(join(previous, resumeFile)) === operation.id
+  const stage = resume ? previous : await prepareStorageStage(operation, input.privateDirectoriesExecutable)
+  const activate = () => activatePersistenceCandidate({
+    scope: 'upgrade',
+    report,
+    sourceRoot: operation.source,
+    sourceLease,
+    candidateRoot: join(stage, 'candidate'),
+    signal,
+    leaseDirectory: input.leaseDirectory,
+    privateDirectoriesExecutable: input.privateDirectoriesExecutable,
+    checkpoint: async (phase) => {
+      if (phase === 'copied') {
+        await checkpoint('converting')
+        await writeStorageJson(join(stage, resumeFile), operation.id)
+        report({ phase: 'converting', completedBytes: 0, totalBytes: null, files: 0, error: null })
+      }
+      else if (phase === 'files') {
+        await rm(join(stage, resumeFile), { force: true })
+        await syncStorageDirectory(stage)
+        await checkpoint('verifying')
+        report({ phase: 'verifying', completedBytes: 0, totalBytes: null, files: 0, error: null })
+      }
+    },
+  })
+  const candidate = await activate().catch(async (error: unknown) => {
+    if (!resume || !(error instanceof Error) || !['MIGRATION_SOURCE_CHANGED', 'MIGRATION_SNAPSHOT_CHANGED', 'MIGRATION_CANDIDATE_CHANGED'].includes(error.message))
+      throw error
+    signal.throwIfAborted()
+    await prepareStorageStage(operation, input.privateDirectoriesExecutable)
+    await checkpoint('copying')
+    return activate()
+  })
+  const databasePath = join(candidate.profileRoot, 'buddy', 'buddy.sqlite3')
+  await syncStorageFile(databasePath)
+  signal.throwIfAborted()
+  await ensurePrivateDirectories([join(stage, 'profile')], input.privateDirectoriesExecutable)
+  await rename(join(candidate.profileRoot, 'buddy'), join(stage, 'profile', 'buddy'))
+  await syncStorageDirectories(join(stage, 'profile'))
 }

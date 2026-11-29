@@ -1,60 +1,63 @@
+import type { ExtensionFileOpeningSource } from '../../shared/extensions/extensionApi'
 import type { ExtensionManifest } from '../../shared/extensions/extensionManifest'
 import type { ExtensionConfiguration, ExtensionConfigurationSnapshot } from '../../shared/extensions/extensionSettings'
+import type { FileOpeningChoice, FileOpeningReviewChoice, FileOpeningSnapshot } from '../../shared/files/fileOpening'
 import type { JsonValue } from '../../shared/workbench/workbenchState'
 import type { ExtensionCompiler } from './compileExtensionSource'
-import type { ExtensionPackage, extensionIndexSchema as indexSchema, InstalledExtension, extensionSourceSchema as sourceSchema, storedPackageSchema, storedRecordSchema } from './extensionState'
+import type { ExtensionPackageProcessor, ExtensionPackageRequests, ReviewedExtensionPackage } from './extensionPackageProcessing'
+import type { ExtensionPackage, extensionIndexSchema as indexSchema, InstalledExtension, ReviewedFileOpening, extensionSourceSchema as sourceSchema, storedPackageSchema, storedRecordSchema } from './extensionState'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, rename, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { gt, satisfies } from 'semver'
 import { z } from 'zod'
-import { extensionResourceSchema } from '../../shared/extensions/extensionApi'
+import { extensionFileOpeningSourceSchema, extensionResourceSchema } from '../../shared/extensions/extensionApi'
 import { ExtensionCompatibilityError, extensionCompatibilityIssue } from '../../shared/extensions/extensionCompatibility'
-import { addedExtensionPermissions, extensionIdSchema, extensionManifestSchema, extensionMetadataSchema } from '../../shared/extensions/extensionManifest'
+import { extensionFileHandlerBindings, extensionFileOpeningProviders } from '../../shared/extensions/extensionFileOpening'
+import { addedExtensionPermissions, extensionIdSchema, extensionMetadataSchema } from '../../shared/extensions/extensionManifest'
+import { EXTENSION_REVIEW_BYTES_LIMIT, extensionFilesSize } from '../../shared/extensions/extensionPackageBudget'
 import { extensionConfigurationSchema, resolveExtensionConfiguration } from '../../shared/extensions/extensionSettings'
-import { EXTENSION_UNO_STYLESHEET } from '../../shared/extensions/extensionStyles'
+import { supervisedInferencePlatforms } from '../../shared/extensions/inferencePlatform'
+import { builtinFileOpeningProviders, fileOpeningChoiceSchema, fileOpeningExtension, resolveFileOpening } from '../../shared/files/fileOpening'
 import { spaceFileTargetSchema } from '../../shared/spaces/spaceFileApi'
-import { validateFileIconThemeFiles } from '../icons/fileIconThemeAssets'
-import { validateThemeFiles } from '../themes/themeAssets'
-import { EXTENSION_PACKAGE_LIMIT, readExtensionDirectory, readExtensionFile, readExtensionJson, sha256, unpackExtension, validateExtensionFiles, verifiedExtensionAsset, writeExtensionJson } from './extensionFiles'
+import { readExtensionJson, verifiedExtensionAsset, writeExtensionJson } from './extensionFiles'
 import { extensionIconUrl } from './extensionIcon'
+import { ExtensionInferenceResources } from './ExtensionInferenceResources'
+import { processExtensionPackage } from './extensionPackageProcessing'
 import { ExtensionResourceStore } from './ExtensionResourceStore'
 import { extensionPackageSchema as packageSchema, storedIndexSchema } from './extensionState'
 
-const grantSchema = z.object({ resource: extensionResourceSchema, target: spaceFileTargetSchema }).strict()
+const grantSchema = z.union([
+  z.object({ resource: extensionResourceSchema, target: spaceFileTargetSchema }).strict().transform(value => ({ resource: value.resource, source: { kind: 'space' as const, target: value.target } })),
+  z.object({ resource: extensionResourceSchema, source: extensionFileOpeningSourceSchema }).strict(),
+])
 export type { ExtensionPackage, InstalledExtension } from './extensionState'
-export interface ExtensionCandidate { token: string, package: ExtensionPackage, files: Map<string, Uint8Array>, development: boolean, expires: number }
-
-async function verifyExistingPackage(root: string, pkg: ExtensionPackage, renameError: unknown): Promise<void> {
-  const files = await readExtensionDirectory(root).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      throw renameError
-    throw error
-  })
-  const hashes = Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, bytes]) => [name, sha256(bytes)]))
-  if (!isDeepStrictEqual(hashes, pkg.hashes) || sha256(JSON.stringify(hashes)) !== pkg.revision)
-    throw new Error('EXTENSION_PACKAGE_CHANGED')
-}
+export interface ExtensionCandidate { token: string, package: ExtensionPackage, files: Map<string, Uint8Array>, development: boolean, expires: number, fileAssociations: ReviewedFileOpening[], currentRevision: string | null, dependencyRevisions: Record<string, string> }
 
 export class ExtensionPackageStore {
   readonly root: string
   readonly appVersion: string
   readonly resources: ExtensionResourceStore
+  readonly inference: ExtensionInferenceResources
   readonly #candidates = new Map<string, ExtensionCandidate>()
   readonly #icons = new Map<string, { revision: string, url: Promise<string | undefined> }>()
-  #index: z.infer<typeof indexSchema> = { version: 1, installed: {} }
+  #index: z.infer<typeof indexSchema> = { version: 1, installed: {}, fileOpeningDefaults: {}, fileOpeningRevisions: {} }
   readonly #unavailable = new Map<string, { record: z.infer<typeof storedRecordSchema>, error: ExtensionCompatibilityError }>()
   readonly #unavailablePending = new Map<string, { package: z.infer<typeof storedPackageSchema>, error: ExtensionCompatibilityError }>()
   #tail = Promise.resolve()
   readonly #dataWrites = new Map<string, Promise<unknown>>()
   #loaded = false
+  #reviewing = 0
+  readonly processPackage: ExtensionPackageProcessor
 
-  constructor(root: string, appVersion: string) {
+  constructor(root: string, appVersion: string, processPackage: ExtensionPackageProcessor = processExtensionPackage) {
     this.root = root
     this.appVersion = appVersion
+    this.processPackage = processPackage
     this.resources = new ExtensionResourceStore(root)
+    this.inference = new ExtensionInferenceResources(root)
   }
 
   async load(): Promise<void> {
@@ -86,7 +89,7 @@ export class ExtensionPackageStore {
         }
         installed[id] = { ...record, current: current.data, pending: pending?.success ? pending.data : null }
       }
-      this.#index = { version: 1, installed }
+      this.#index = { ...stored, installed }
     }
     catch (error) {
       this.#unavailable.clear()
@@ -112,103 +115,135 @@ export class ExtensionPackageStore {
     ]
   }
 
-  async review(path: string, development = false) {
-    const files = development ? await readExtensionDirectory(path) : unpackExtension(await readExtensionFile(path, EXTENSION_PACKAGE_LIMIT))
-    return this.reviewFiles(files, development)
+  review(path: string, development = false, signal?: AbortSignal) {
+    return this.#review({ kind: 'read', path, development, appVersion: this.appVersion }, development, null, signal)
   }
 
-  async reviewFiles(files: Map<string, Uint8Array>, development = false, source: z.infer<typeof sourceSchema> | null = null) {
+  reviewFiles(files: Map<string, Uint8Array>, development = false, source: z.infer<typeof sourceSchema> | null = null, signal?: AbortSignal) {
+    return this.#review({ kind: 'inspect', files, appVersion: this.appVersion }, development, source, signal)
+  }
+
+  reviewArchive(bytes: Uint8Array, source: z.infer<typeof sourceSchema>, expected: ExtensionManifest, signal: AbortSignal) {
+    return this.#review({ kind: 'unpack', bytes, appVersion: this.appVersion }, false, source, signal, expected)
+  }
+
+  async #review(request: ExtensionPackageRequests['read' | 'inspect' | 'unpack'], development: boolean, source: z.infer<typeof sourceSchema> | null, signal?: AbortSignal, expected?: ExtensionManifest) {
     await this.load()
-    validateExtensionFiles(files)
+    signal?.throwIfAborted()
     for (const [token, item] of this.#candidates) {
       if (item.expires < Date.now())
         this.#candidates.delete(token)
     }
-    if (this.#candidates.size >= 4)
+    if (this.#candidates.size + this.#reviewing >= 4)
       throw new Error('EXTENSION_REVIEW_LIMIT')
-    let manifest: ExtensionManifest
+    if ('files' in request)
+      this.#checkReviewBytes(request.files)
+    this.#reviewing++
     try {
-      const raw = JSON.parse(Buffer.from(files.get('extension.json') ?? []).toString('utf8'))
-      const metadata = extensionMetadataSchema.parse(raw)
-      const issue = extensionCompatibilityIssue(metadata, this.appVersion)
-      if (issue)
-        throw new ExtensionCompatibilityError(metadata, issue)
-      manifest = extensionManifestSchema.parse(raw)
+      const inspected = await this.processPackage(request, signal)
+      signal?.throwIfAborted()
+      if (expected && (inspected.manifest.id !== expected.id || inspected.manifest.version !== expected.version || (!source?.mismatch && !isDeepStrictEqual(inspected.manifest, expected))))
+        throw new Error('EXTENSION_CATALOG_MANIFEST_MISMATCH')
+      return this.#acceptReview(inspected, development, source)
     }
-    catch (error) {
-      if (error instanceof ExtensionCompatibilityError)
-        throw error
-      throw new Error('EXTENSION_MANIFEST_INVALID')
+    finally {
+      this.#reviewing--
     }
-    for (const entry of [manifest.entry, ...manifest.contributes.views.map(view => view.entry)]) {
-      if (entry && (!files.has(entry) || !(manifest.format === 'source' ? /\.m?[jt]s$/.test(entry) : /\.m?js$/.test(entry))))
-        throw new Error('EXTENSION_ENTRY_MISSING')
-    }
-    if (manifest.format === 'compiled' && manifest.styles?.uno && !files.has(EXTENSION_UNO_STYLESHEET))
-      throw new Error('EXTENSION_STYLES_MISSING')
-    validateThemeFiles(files, manifest.contributes.themes)
-    validateFileIconThemeFiles(files, manifest.contributes.iconThemes)
+  }
+
+  #acceptReview({ files, manifest, hashes, revision, iconUrl }: ReviewedExtensionPackage, development: boolean, source: z.infer<typeof sourceSchema> | null) {
+    this.#checkReviewBytes(files)
     const current = this.installed[manifest.id]
     const unavailable = this.#unavailable.get(manifest.id) ?? this.#unavailablePending.get(manifest.id)
     if (unavailable)
       throw unavailable.error
     if (current && !development && !gt(manifest.version, current.current.manifest.version))
       throw new Error('EXTENSION_VERSION_NOT_NEWER')
-    const hashes = Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, bytes]) => [name, sha256(bytes)]))
-    const revision = sha256(JSON.stringify(hashes))
-    const iconUrl = extensionIconUrl(manifest.icon, manifest.icon ? files.get(manifest.icon) : undefined)
+    const dependencyRevisions = serviceDependencyRevisions(this.installed, { manifest, hashes, revision, source })
     const token = randomUUID()
-    this.#candidates.set(token, { token, files, development, expires: Date.now() + 600000, package: { manifest, hashes, revision, source } })
-    return { token, manifest, iconUrl, sha256: revision, development, currentVersion: current?.current.manifest.version ?? null, addedPermissions: addedExtensionPermissions(current?.current.manifest.permissions, manifest.permissions) }
+    const snapshot = this.fileOpeners()
+    const fileAssociations: FileOpeningReviewChoice[] = manifest.contributes.fileHandlers.flatMap(provider => provider.extensions.flatMap(extension => extensionFileHandlerBindings(provider).map(({ location, requestDefault }) => {
+      const resolved = resolveFileOpening(snapshot, `file${extension}`, location)
+      const currentProviderId = resolved.preferredId ?? resolved.provider?.id ?? null
+      return { extension, location, providerId: provider.id, title: provider.title, currentProviderId, requestDefault }
+    })))
+    this.#candidates.set(token, { token, currentRevision: current?.current.revision ?? null, dependencyRevisions, files: new Map(files), development, expires: Date.now() + 600000, package: { manifest, hashes, revision, source }, fileAssociations: fileAssociations.map(({ extension, location, providerId }) => ({ choice: { extension, location, providerId }, revision: this.#index.fileOpeningRevisions[extension]?.[location] ?? 0 })) })
+    const addedPermissions = addedExtensionPermissions(current?.current.manifest.permissions, manifest.permissions)
+    if (manifest.executionScope === 'service' && current?.current.manifest.executionScope !== 'service')
+      addedPermissions.push('executionScope:service')
+    const previousSupervisedPlatforms = supervisedInferencePlatforms(current?.current.manifest.contributes.inference)
+    if (supervisedInferencePlatforms(manifest.contributes.inference).some(platform => !previousSupervisedPlatforms.includes(platform)) && !addedPermissions.includes('inference'))
+      addedPermissions.push('inference')
+    return { token, manifest, iconUrl, sha256: revision, development, currentVersion: current?.current.manifest.version ?? null, previousExecutionScope: current?.current.manifest.executionScope ?? null, addedPermissions, fileAssociations }
+  }
+
+  #checkReviewBytes(files: ReadonlyMap<string, Uint8Array>, replaced?: string): void {
+    let bytes = extensionFilesSize(files)
+    for (const [token, candidate] of this.#candidates) {
+      if (token !== replaced)
+        bytes += extensionFilesSize(candidate.files)
+    }
+    if (bytes > EXTENSION_REVIEW_BYTES_LIMIT)
+      throw new Error('EXTENSION_REVIEW_BYTES_LIMIT')
   }
 
   cancelReview(token: string): void {
     this.#candidates.delete(token)
   }
 
-  async prepare(token: string, compile: ExtensionCompiler | undefined, signal: AbortSignal, report: (message: string) => void): Promise<boolean> {
+  #candidate(token: string, acceptUnverified: boolean): ExtensionCandidate {
     const candidate = this.#candidates.get(token)
     if (!candidate || candidate.expires < Date.now())
       throw new Error('EXTENSION_REVIEW_EXPIRED')
+    if (candidate.package.source?.mismatch && !acceptUnverified)
+      throw new Error('EXTENSION_UNVERIFIED_CONFIRMATION_REQUIRED')
+    return candidate
+  }
+
+  async prepare(token: string, compile: ExtensionCompiler | undefined, signal: AbortSignal, report: (message: string) => void, acceptUnverified = false): Promise<boolean> {
+    const candidate = this.#candidate(token, acceptUnverified)
     signal.throwIfAborted()
     if (candidate.package.manifest.format !== 'source')
       return false
     if (!compile)
       throw new Error('EXTENSION_COMPILER_UNAVAILABLE')
-    const files = await compile(candidate.files, candidate.package.manifest, signal, report)
+    await this.processPackage({ kind: 'verify', files: candidate.files, hashes: candidate.package.hashes }, signal)
+    const compiled = await compile(candidate.files, candidate.package.manifest, signal, report)
     signal.throwIfAborted()
-    validateExtensionFiles(files)
-    const manifest = extensionManifestSchema.parse(JSON.parse(Buffer.from(files.get('extension.json') ?? []).toString('utf8')))
+    const { files, manifest, hashes, revision } = await this.processPackage({ kind: 'inspect', files: compiled, appVersion: this.appVersion }, signal)
+    signal.throwIfAborted()
     const original = candidate.package.manifest
     const expected = { ...original, format: 'compiled', ...(original.entry ? { entry: original.entry.replace(/\.(?:ts|mts)$/, '.js') } : {}), contributes: { ...original.contributes, views: original.contributes.views.map(view => ({ ...view, entry: view.entry.replace(/\.(?:ts|mts)$/, '.js') })) } }
     if (!isDeepStrictEqual(manifest, expected))
       throw new Error('EXTENSION_COMPILE_OUTPUT_INVALID')
-    extensionIconUrl(manifest.icon, manifest.icon ? files.get(manifest.icon) : undefined)
-    if (manifest.styles?.uno && !files.has(EXTENSION_UNO_STYLESHEET))
-      throw new Error('EXTENSION_STYLES_MISSING')
-    for (const entry of [manifest.entry, ...manifest.contributes.views.map(view => view.entry)]) {
-      if (entry && (!files.has(entry) || !/\.m?js$/.test(entry)))
-        throw new Error('EXTENSION_ENTRY_MISSING')
-    }
     if (this.#candidates.get(token) !== candidate)
       throw new Error('EXTENSION_INSTALL_CANCELLED')
-    const hashes = Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, bytes]) => [name, sha256(bytes)]))
-    this.#candidates.set(token, { ...candidate, files, package: { manifest, hashes, revision: sha256(JSON.stringify(hashes)), source: candidate.package.source } })
+    this.#checkReviewBytes(files, token)
+    this.#candidates.set(token, { ...candidate, files: new Map(files), package: { manifest, hashes, revision, source: candidate.package.source } })
     return true
   }
 
-  async install(token: string, signal?: AbortSignal): Promise<string> {
-    const candidate = this.#candidates.get(token)
+  async install(token: string, signal?: AbortSignal, choices: FileOpeningChoice[] = [], acceptUnverified = false): Promise<string> {
+    const candidate = this.#candidate(token, acceptUnverified)
     this.#candidates.delete(token)
-    if (!candidate || candidate.expires < Date.now())
-      throw new Error('EXTENSION_REVIEW_EXPIRED')
     const { package: pkg } = candidate
+    const selected = new Set<string>()
+    const reviewed = choices.map((raw) => {
+      const choice = fileOpeningChoiceSchema.parse(raw)
+      const key = `${choice.extension}/${choice.location}`
+      const match = candidate.fileAssociations.find(item => item.choice.extension === choice.extension && item.choice.location === choice.location && item.choice.providerId === choice.providerId)
+      if (!match || selected.has(key))
+        throw new Error('EXTENSION_FILE_ASSOCIATION_DENIED')
+      selected.add(key)
+      return match
+    })
     signal?.throwIfAborted()
     if (pkg.manifest.format !== 'compiled')
       throw new Error('EXTENSION_COMPILATION_REQUIRED')
     const current = this.installed[pkg.manifest.id]
     if (current && !candidate.development && !gt(pkg.manifest.version, current.current.manifest.version))
       throw new Error('EXTENSION_VERSION_NOT_NEWER')
+    this.#assertReviewedDependencies(candidate, this.installed)
     const parent = join(this.root, 'packages', pkg.manifest.id)
     const target = this.packageRoot(pkg)
     const temporary = join(parent, `.install-${randomUUID()}`)
@@ -216,27 +251,30 @@ export class ExtensionPackageStore {
     let committed = false
     await mkdir(temporary, { recursive: true, mode: 0o700 })
     try {
-      for (const [name, bytes] of candidate.files) {
-        signal?.throwIfAborted()
-        const path = join(temporary, name)
-        await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-        await writeFile(path, bytes, { flag: 'wx', mode: 0o600, flush: true })
-      }
+      await this.processPackage({ kind: 'stage', files: candidate.files, hashes: pkg.hashes, directory: temporary }, signal)
+      signal?.throwIfAborted()
       try {
         await rename(temporary, target)
         created = true
       }
       catch (error) {
-        await verifyExistingPackage(target, pkg, error)
+        await this.processPackage({ kind: 'existing', directory: target, package: pkg }, signal).catch((verificationError) => {
+          if ((verificationError as NodeJS.ErrnoException).code === 'ENOENT')
+            throw error
+          throw verificationError
+        })
       }
       await this.#update((index) => {
         signal?.throwIfAborted()
+        this.#assertReviewedDependencies(candidate, index.installed)
         const old = index.installed[pkg.manifest.id]
         if (old && !candidate.development && !gt(pkg.manifest.version, old.current.manifest.version))
           throw new Error('EXTENSION_VERSION_NOT_NEWER')
         index.installed[pkg.manifest.id] = old
-          ? { ...old, pending: pkg, development: candidate.development }
-          : { current: pkg, pending: null, enabled: true, development: candidate.development }
+          ? { ...old, pending: pkg, pendingFileOpeners: reviewed, development: candidate.development }
+          : { current: pkg, pending: null, pendingFileOpeners: [], enabled: true, development: candidate.development }
+        if (!old)
+          this.#applyFileOpeners(index, reviewed)
       }, () => signal?.throwIfAborted())
       committed = true
       return pkg.manifest.id
@@ -248,12 +286,66 @@ export class ExtensionPackageStore {
     }
   }
 
+  #assertReviewedDependencies(candidate: ExtensionCandidate, installed: Readonly<Record<string, InstalledExtension>>): void {
+    if ((installed[candidate.package.manifest.id]?.current.revision ?? null) !== candidate.currentRevision
+      || !isDeepStrictEqual(serviceDependencyRevisions(installed, candidate.package), candidate.dependencyRevisions)) {
+      throw new Error('EXTENSION_REVIEW_CHANGED')
+    }
+  }
+
+  fileOpeners(): FileOpeningSnapshot {
+    const providers = [...builtinFileOpeningProviders]
+    for (const [id, record] of Object.entries(this.installed)) {
+      let available = !extensionCompatibilityIssue(record.current.manifest, this.appVersion)
+      try {
+        for (const dependency of extensionActivationOrder(this.installed, id)) {
+          if (extensionCompatibilityIssue(this.installed[dependency]!.current.manifest, this.appVersion))
+            available = false
+        }
+      }
+      catch { available = false }
+      providers.push(...extensionFileOpeningProviders(record.current.manifest, available))
+    }
+    return structuredClone({ providers, defaults: this.#index.fileOpeningDefaults })
+  }
+
+  async setFileOpener(raw: FileOpeningChoice): Promise<void> {
+    const choice = fileOpeningChoiceSchema.parse(raw)
+    await this.#update((index) => {
+      const providers = this.fileOpeners().providers
+      if (choice.providerId !== null && (!providers.some(provider => provider.extensions.includes(choice.extension)) || !providers.some(provider => provider.id === choice.providerId && provider.available && provider.locations.includes(choice.location) && fileOpeningExtension(choice.extension, [provider]) !== null)))
+        throw new Error('EXTENSION_FILE_ASSOCIATION_DENIED')
+      this.#writeFileOpener(index, choice)
+    })
+  }
+
+  #writeFileOpener(index: z.infer<typeof indexSchema>, choice: FileOpeningChoice): void {
+    const defaults = index.fileOpeningDefaults[choice.extension] ??= {}
+    if (choice.providerId === null)
+      delete defaults[choice.location]
+    else
+      defaults[choice.location] = choice.providerId
+    if (!Object.keys(defaults).length)
+      delete index.fileOpeningDefaults[choice.extension]
+    const revisions = index.fileOpeningRevisions[choice.extension] ??= {}
+    revisions[choice.location] = (revisions[choice.location] ?? 0) + 1
+  }
+
+  #applyFileOpeners(index: z.infer<typeof indexSchema>, choices: ReviewedFileOpening[]): void {
+    for (const { choice, revision } of choices) {
+      if ((index.fileOpeningRevisions[choice.extension]?.[choice.location] ?? 0) === revision)
+        this.#writeFileOpener(index, choice)
+    }
+  }
+
   async enable(id: string, enabled: boolean): Promise<void> {
     await this.#update((index) => {
       const record = index.installed[id]
       if (!record)
         throw new Error('EXTENSION_NOT_INSTALLED')
       record.enabled = enabled
+      if (enabled && record.current.manifest.executionScope === 'service')
+        extensionActivationOrder(index.installed, id)
     })
   }
 
@@ -269,8 +361,11 @@ export class ExtensionPackageStore {
         const issue = extensionCompatibilityIssue(record.pending.manifest, this.appVersion)
         if (issue)
           throw new ExtensionCompatibilityError(record.pending.manifest, issue)
+        serviceDependencyRevisions(index.installed, record.pending)
         record.current = record.pending
         record.pending = null
+        this.#applyFileOpeners(index, record.pendingFileOpeners)
+        record.pendingFileOpeners = []
       }
     })
   }
@@ -293,6 +388,7 @@ export class ExtensionPackageStore {
     if (this.installed[target]?.enabled)
       throw new Error('EXTENSION_STILL_ENABLED')
     await this.#dataWrites.get(target)?.catch(() => {})
+    await this.inference.clear(target)
     await rm(join(this.root, 'data', target), { recursive: true, force: true })
   }
 
@@ -328,10 +424,32 @@ export class ExtensionPackageStore {
     })
   }
 
+  revokeFileOpeningGrants(id: string): Promise<void> {
+    return this.#writeData(id, () => rm(join(this.root, 'data', extensionIdSchema.parse(id), 'resources'), { recursive: true, force: true }))
+  }
+
+  grantFileOpening(id: string, source: ExtensionFileOpeningSource, name: string, assertCurrent: () => void) {
+    if (source.kind === 'space')
+      return this.grant(id, source.target, assertCurrent)
+    return this.#writeData(id, async () => {
+      assertCurrent()
+      const resource = { id: randomUUID(), name }
+      await writeExtensionJson(join(this.root, 'data', extensionIdSchema.parse(id), 'resources', `${resource.id}.json`), { resource, source }, assertCurrent)
+      return resource
+    })
+  }
+
   async resolveGrant(id: string, resourceId: string) {
+    const source = await this.resolveFileOpeningGrant(id, resourceId)
+    if (source.kind !== 'space')
+      throw new Error('EXTENSION_RESOURCE_DENIED')
+    return source.target
+  }
+
+  async resolveFileOpeningGrant(id: string, resourceId: string): Promise<ExtensionFileOpeningSource> {
     const uuid = z.string().uuid().parse(resourceId)
     try {
-      return grantSchema.parse(await readExtensionJson(join(this.root, 'data', extensionIdSchema.parse(id), 'resources', `${uuid}.json`))).target
+      return grantSchema.parse(await readExtensionJson(join(this.root, 'data', extensionIdSchema.parse(id), 'resources', `${uuid}.json`))).source
     }
     catch {
       throw new Error('EXTENSION_RESOURCE_DENIED')
@@ -408,6 +526,7 @@ export class ExtensionPackageStore {
       const next = structuredClone(this.#index)
       change(next)
       const stored = {
+        ...next,
         version: 1,
         installed: {
           ...Object.fromEntries([...this.#unavailable].map(([id, item]) => [id, item.record])),
@@ -444,6 +563,8 @@ export function extensionActivationOrder(installed: Readonly<Record<string, Inst
     for (const [dependency, range] of Object.entries(record.current.manifest.dependencies)) {
       if (!installed[dependency] || !satisfies(installed[dependency]!.current.manifest.version, range))
         throw new Error('EXTENSION_DEPENDENCY_VERSION')
+      if (record.current.manifest.executionScope === 'service' && installed[dependency]!.current.manifest.executionScope !== 'service')
+        throw new Error('EXTENSION_DEPENDENCY_EXECUTION_SCOPE')
       visit(dependency)
     }
     visiting.delete(next)
@@ -452,4 +573,31 @@ export function extensionActivationOrder(installed: Readonly<Record<string, Inst
   }
   visit(id)
   return order
+}
+
+function serviceDependencyRevisions(installed: Readonly<Record<string, InstalledExtension>>, candidate: ExtensionPackage): Record<string, string> {
+  const id = candidate.manifest.id
+  const next = { ...installed, [id]: { current: candidate, pending: null, pendingFileOpeners: [], enabled: true, development: false } }
+  const dependencies = new Map<string, string>()
+  for (const [rootId, record] of Object.entries(next)) {
+    if (!record.enabled || record.current.manifest.executionScope !== 'service')
+      continue
+    if (rootId !== id && !dependsOn(next, rootId, id))
+      continue
+    const closure = extensionActivationOrder(next, rootId)
+    for (const dependency of closure) {
+      if (dependency !== id)
+        dependencies.set(dependency, next[dependency]!.current.revision)
+    }
+  }
+  return Object.fromEntries([...dependencies].sort(([left], [right]) => left.localeCompare(right)))
+}
+
+function dependsOn(installed: Readonly<Record<string, InstalledExtension>>, root: string, target: string, seen = new Set<string>()): boolean {
+  if (root === target)
+    return true
+  if (seen.has(root))
+    return false
+  seen.add(root)
+  return Object.keys(installed[root]?.current.manifest.dependencies ?? {}).some(dependency => dependsOn(installed, dependency, target, seen))
 }

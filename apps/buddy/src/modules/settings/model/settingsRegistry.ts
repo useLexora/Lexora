@@ -1,11 +1,13 @@
-import type { ExtensionSettingItem } from '@buddy-shared/extensions/extensionSettings'
+import type { ExtensionSettingItem, ExtensionSettingsExperimental } from '@buddy-shared/extensions/extensionSettings'
+import type { ExtensionShellContribution } from '@buddy-shared/extensions/extensionShell'
 import type { BuiltinSettingsCategory } from '@buddy-shared/settings/settingsCatalog'
+import type { ShellCandidateId } from '@buddy-shared/shell/shellProgram'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { builtinSettingsModuleIds, publicSettingsGroups } from '@buddy-shared/settings/settingsCatalog'
 
 export type SettingsText = string | ((language: BuddyLocale) => string)
 export type SettingsSection = 'plugins' | 'personal' | 'ai' | 'integrations' | 'system'
-export type GeneralSettingField = 'language' | 'contextPanelMode' | 'contextPanelGlobal' | 'contextPanelAutoCollapse' | 'pasteTextAsAttachment'
+export type GeneralSettingField = 'exitBehavior' | 'language' | 'contextPanelMode' | 'contextPanelGlobal' | 'contextPanelAutoCollapse' | 'pasteTextAsAttachment' | 'chineseInputTriggers'
 
 export interface SettingsModule {
   id: string
@@ -17,6 +19,9 @@ export interface SettingsModule {
   page?: Exclude<BuiltinSettingsCategory, 'general'>
   requiresRuntime: boolean
   fill?: boolean
+  view?: string
+  iconUrl?: string
+  experimental?: ExtensionSettingsExperimental
 }
 
 export interface SettingsGroup {
@@ -25,12 +30,20 @@ export interface SettingsGroup {
   title?: SettingsText
   order: number
   unframed?: boolean
+  shells?: { extensionId: string, revision: string, candidates: ExtensionShellContribution['candidates'] }
 }
 
 export interface PluginSettingField {
   extensionId: string
   revision: string
   item: ExtensionSettingItem
+}
+
+export interface ShellSettingsRow {
+  id: ShellCandidateId
+  enabled: PluginSettingField
+  executable: PluginSettingField
+  priority: PluginSettingField
 }
 
 export type SettingsItem = { id: string, group: string, order: number } & (
@@ -84,7 +97,7 @@ export class SettingsRegistry {
         ids.add(entry.id)
       }
       const modules = new Set(contribution.modules.map(module => module.id))
-      if (!builtin && contribution.modules.some(module => module.category || module.page || module.section !== 'plugins'))
+      if (!builtin && contribution.modules.some(module => module.category || module.page || !['plugins', 'integrations'].includes(module.section) || (module.view && !module.view.startsWith(`${owner}.`))))
         throw new Error(`Invalid settings module owner: ${owner}`)
       const groups = new Set(contribution.groups.map(group => group.id))
       for (const group of contribution.groups) {

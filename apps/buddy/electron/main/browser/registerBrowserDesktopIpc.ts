@@ -1,6 +1,8 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import type { TaskFileTarget } from '../../../shared/files/taskFileApi'
 import type { BrowserDataService } from './BrowserDataService'
 import type { BrowserHost } from './BrowserHost'
+import type { BrowserIntegration } from './BrowserIntegration'
 import type { BrowserScreenshotService } from './BrowserScreenshotService'
 import { fileURLToPath } from 'node:url'
 import { ipcMain, session, shell, webContents } from 'electron'
@@ -10,6 +12,8 @@ import {
   browserEnsureSessionInputSchema,
   browserNavigateInputSchema,
   browserOpenArtifactInputSchema,
+  browserOpenFileInputSchema,
+  browserPresentationInputSchema,
   browserSessionInputSchema,
   browserSetProfileModeInputSchema,
   browserSetSurfaceInputSchema,
@@ -22,6 +26,7 @@ import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 
 export interface RegisterBrowserDesktopIpcOptions {
+  presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present'>
   data: Pick<BrowserDataService, 'clear' | 'getSummary'>
   screenshots: Pick<BrowserScreenshotService, 'capture'>
   getHost: () => BrowserHost | null
@@ -30,6 +35,7 @@ export interface RegisterBrowserDesktopIpcOptions {
     artifactId: string
     conversationId: string
   }) => Promise<{ entryPath: string, rootPath: string }>
+  resolveFileEntry: (input: TaskFileTarget) => Promise<{ entryPath: string, rootPath: string }>
 }
 
 export function registerBrowserDesktopIpc(
@@ -48,6 +54,18 @@ export function registerBrowserDesktopIpc(
     })
   }
 
+  handle(DESKTOP_IPC_CHANNELS.browserAcquirePresentation, (_host, _input, event) => {
+    const window = options.getWindow()
+    if (!window || !options.presentation || event.senderFrame !== event.sender.mainFrame)
+      throw new Error('DESKTOP_REQUIRED')
+    return options.presentation.acquirePresentation(window)
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserPresent, (_host, input, event) => {
+    const window = options.getWindow()
+    if (!window || !options.presentation || event.senderFrame !== event.sender.mainFrame)
+      throw new Error('DESKTOP_REQUIRED')
+    return options.presentation.present(window, browserPresentationInputSchema.parse(input))
+  })
   handle(DESKTOP_IPC_CHANNELS.browserPickElement, async (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
       throw new Error('Element picking requires the trusted main frame')
@@ -66,6 +84,8 @@ export function registerBrowserDesktopIpc(
     return host.locateElement(browserLocateElementInputSchema.parse(input))
   })
   handle(DESKTOP_IPC_CHANNELS.browserAttachGuest, (host, input, event) => {
+    if (options.presentation)
+      throw new Error('Browser pages are owned by the platform host')
     const { sessionId, webContentsId } = browserAttachGuestInputSchema.parse(input)
     const guest = webContents.fromId(webContentsId)
     if (
@@ -127,6 +147,15 @@ export function registerBrowserDesktopIpc(
     takeHumanControl(host, sessionId)
     return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
   })
+  handle(DESKTOP_IPC_CHANNELS.browserOpenFile, async (host, input) => {
+    const { target, sessionId } = browserOpenFileInputSchema.parse(input)
+    const conversationId = host.getState(sessionId).conversationId
+    if (!conversationId || target.conversationId !== conversationId)
+      throw new Error('File links require their owning conversation browser session')
+    const entry = await options.resolveFileEntry(target)
+    takeHumanControl(host, sessionId)
+    return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
+  })
   handle(DESKTOP_IPC_CHANNELS.browserOpenExternal, async (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
     const { url } = host.getState(sessionId)
@@ -141,10 +170,10 @@ export function registerBrowserDesktopIpc(
     await shell.openExternal(url)
     return true
   })
-  handle(DESKTOP_IPC_CHANNELS.browserReload, (host, input) => {
+  handle(DESKTOP_IPC_CHANNELS.browserReload, async (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
     takeHumanControl(host, sessionId)
-    host.reload(sessionId)
+    await host.reload(sessionId)
   })
   handle(DESKTOP_IPC_CHANNELS.browserSetProfileMode, async (host, input) => {
     const { profileMode, sessionId } = browserSetProfileModeInputSchema.parse(input)

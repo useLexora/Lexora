@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, provide, shallowRef } from 'vue'
 import { WorkingCopyAutoSave } from '@/app/workbench/WorkingCopyAutoSave'
 import DesktopFileLoading from '@/shared/ui/loading/DesktopFileLoading.vue'
+import { TextEditorPool } from '@/workbench/browser/TextEditorPool'
 import { workbenchKey } from '@/workbench/browser/workbenchContext'
 import { resourceKey } from '@/workbench/common/workbench'
 import { workbenchLabels } from '@/workbench/common/workbenchLabels'
@@ -37,6 +38,7 @@ vi.mock('@/shared/ui/files/DesktopDocumentToolbar.vue', async () => {
   return { default: defineComponent({ setup: (_, { slots }) => () => h('header', slots.actions?.()) }) }
 })
 vi.mock('@/shared/ui/monaco/desktopMonaco', () => ({ observeDesktopMonacoTheme: () => () => {} }))
+vi.mock('@/shared/ui/monaco/desktopMonacoLayout', () => ({ observeDesktopMonacoLayout: () => () => {} }))
 vi.mock('@/shared/ui/markdown/DesktopMarkdownContent.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
@@ -61,9 +63,19 @@ class Editor {
     state.column = -1
   }
 
-  onDidChangeCursorPosition(callback: () => void) { this.cursor = callback }
-  onDidScrollChange() {}
+  onDidChangeCursorPosition(callback: () => void) {
+    this.cursor = callback
+    return { dispose: () => this.cursor = undefined }
+  }
+
+  onDidScrollChange() { return { dispose() {} } }
   updateOptions() {}
+  layout() {}
+  setModel(model: { text: string } | null) {
+    this.column = 1
+    this.node.value = model?.text ?? ''
+  }
+
   move(column: number) {
     this.column = column
     this.cursor?.()
@@ -84,7 +96,7 @@ function resource(path: string, revision = 1): ResourceRef {
 function preview(text: string): LocalSpaceFilePreview {
   return { kind: 'text', text, sizeBytes: text.length, imageUrl: null }
 }
-async function mount(options: { deferredFirst?: boolean, preview?: boolean, readFile?: LocalChatApi['spaces']['readFile'], autoSave?: boolean, visible?: boolean, recovered?: boolean, save?: WorkingCopyProvider['save'], duplicate?: boolean } = {}) {
+async function mount(options: { deferredFirst?: boolean, preview?: boolean, readFile?: LocalChatApi['spaces']['readFile'], readDocument?: WorkingCopyProvider['read'], autoSave?: boolean, visible?: boolean, recovered?: boolean, save?: WorkingCopyProvider['save'], duplicate?: boolean } = {}) {
   const registry = new ContributionRegistry()
   registry.register('files', (scope) => {
     scope.view({ id: 'files.editor', renderer: 'files.editor', label: 'File', locations: ['main'], multiple: true, supports: () => true })
@@ -95,7 +107,7 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
   controller.updateView(id, { state: { mode: options.preview ? 'preview' : 'edit' } })
   const view = shallowRef(controller.layout.views[id]!)
   const subscription = controller.onDidChangeLayout(() => view.value = controller.layout.views[id]!)
-  const copies = new WorkingCopyService({ read: async value => ({ text: String(value.data.path), etag: 'version' }), save: options.save ?? (async (_, value) => ({ status: 'saved', document: value })) })
+  const copies = new WorkingCopyService({ read: options.readDocument ?? (async value => ({ text: String(value.data.path), etag: 'version' })), save: options.save ?? (async (_, value) => ({ status: 'saved', document: value })) })
   const autoSave = options.autoSave ? new WorkingCopyAutoSave(copies, controller.configuration) : undefined
   if (options.recovered) {
     const target = resource('first.md')
@@ -103,6 +115,8 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
   }
   autoSave?.start()
   const editors: Editor[] = []
+  const editorPool = new TextEditorPool()
+  const visible = shallowRef(options.visible ?? true)
   const leases: Array<{ resource: ResourceRef, releases: number }> = []
   const resume = Promise.withResolvers<void>()
   const models = { acquire: async (resource: ResourceRef) => {
@@ -111,7 +125,7 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
     if (options.deferredFirst && leases.length === 1)
       await resume.promise
     return {
-      model: {},
+      model: { text: String(resource.data.path) },
       release: () => held.releases++,
       monaco: { editor: { create: (element: HTMLElement) => {
         const editor = new Editor(element, String(resource.data.path))
@@ -128,23 +142,77 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
     provide(workbenchKey, { controller, copies, autoSave, labels: shallowRef(workbenchLabels('en-US')) } as WorkbenchContext)
     return () => options.preview
       ? h(DesktopFilePreview, { view: view.value, files, language: 'en-US', writeClipboardText: async () => {}, visible: options.visible ?? false })
-      : h('div', Array.from({ length: options.duplicate ? 2 : 1 }, (_, key) => h(DesktopFileEditor, { key, view: view.value, models, language: 'en-US', writeClipboardText: async () => {}, visible: options.visible ?? false })))
+      : h('div', Array.from({ length: options.duplicate ? 2 : 1 }, (_, key) => h(DesktopFileEditor, { key, view: view.value, models, editors: editorPool, language: 'en-US', writeClipboardText: async () => {}, visible: visible.value })))
   } })
   app.config.errorHandler = error => errors.push(error)
   app.mount(element)
   cleanups.push(async () => {
     app.unmount()
     autoSave?.dispose()
+    editorPool.dispose()
     subscription.dispose()
     await controller.dispose()
     await copies.dispose()
     element.remove()
     expect(errors).toEqual([])
   })
-  return { controller, copies, autoSave, editors, leases, resume, element, id }
+  return { controller, copies, autoSave, editors, leases, resume, element, id, visible }
 }
 
 describe('file view semantic identity', () => {
+  it.each(['FILE_NOT_FOUND', 'LOCAL_CHAT_OPERATION_FAILED'])('renders %s preview failures and recovers through retry', async (code) => {
+    let restored = false
+    const f = await mount({ preview: true, readFile: async () => {
+      if (!restored)
+        throw new Error(`Error invoking remote method: Error: LEXORA_LOCAL_CHAT_ERROR:${code}:0`)
+      return preview('restored preview')
+    } })
+    const labels = workbenchLabels('en-US')
+    await vi.waitFor(() => expect(f.element.querySelector('[role="alert"]')?.textContent).toContain(code === 'FILE_NOT_FOUND' ? labels.fileMissing : labels.failed))
+    restored = true
+    f.element.querySelector<HTMLButtonElement>('.file-preview__retry')!.click()
+    await vi.waitFor(() => expect(f.element.textContent).toContain('restored preview'))
+    expect(f.element.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('shows a missing document without discarding edits and clears the error after external recovery', async () => {
+    let missing = false
+    let document = { text: 'original', etag: 'a' }
+    const f = await mount({ readDocument: async () => {
+      if (missing)
+        throw new Error('LEXORA_LOCAL_CHAT_ERROR:FILE_NOT_FOUND:0')
+      return document
+    } })
+    const target = f.controller.layout.views[f.id]!.resource
+    await vi.waitFor(() => expect(f.copies.get(target)?.etag).toBe('a'))
+    f.copies.edit(target, 'local edits')
+    missing = true
+    await f.copies.refresh(target)
+    await nextTick()
+    expect(f.element.querySelector('.file-editor__error')?.textContent).toContain(workbenchLabels('en-US').fileMissing)
+    expect(f.copies.get(target)).toMatchObject({ text: 'local edits', dirty: true })
+    missing = false
+    document = { text: 'restored disk', etag: 'b' }
+    await f.copies.refresh(target)
+    await nextTick()
+    expect(f.element.querySelector('.file-editor__error')).toBeNull()
+    expect(f.copies.get(target)).toMatchObject({ text: 'local edits', dirty: true, conflict: document, error: null })
+  })
+
+  it('retries an initially missing document and removes the error when the file returns', async () => {
+    let missing = true
+    const f = await mount({ readDocument: async () => {
+      if (missing)
+        throw new Error('LEXORA_LOCAL_CHAT_ERROR:FILE_NOT_FOUND:0')
+      return { text: 'restored document', etag: 'a' }
+    } })
+    await vi.waitFor(() => expect(f.element.querySelector('.file-editor__error')?.textContent).toContain(workbenchLabels('en-US').fileMissing))
+    missing = false
+    f.element.querySelector<HTMLButtonElement>('.file-editor__error button')!.click()
+    await vi.waitFor(() => expect(f.element.querySelector('.file-editor__error')).toBeNull())
+    expect(f.copies.get(f.controller.layout.views[f.id]!.resource)).toMatchObject({ text: 'restored document', error: null })
+  })
+
   it('keeps the editor and its input through cursor persistence and layout state snapshots', async () => {
     const f = await mount()
     await vi.waitFor(() => expect(f.editors).toHaveLength(1))
@@ -164,15 +232,33 @@ describe('file view semantic identity', () => {
     const old = f.editors[0]!
     old.move(55)
     f.controller.updateView(f.id, { resource: resource('second.md', 2), state: { mode: 'edit', editor: { column: 7 } } })
-    await vi.waitFor(() => expect(f.editors).toHaveLength(2))
-    const current = f.editors[1]!
+    await vi.waitFor(() => expect(f.element.querySelector('textarea')?.value).toBe('second.md'))
+    const current = f.editors[0]!
+    expect(current).toBe(old)
     expect(current.column).toBe(7)
-    expect(old.disposed).toBe(1)
+    expect(old.disposed).toBe(0)
     expect(f.leases[0]!.releases).toBe(1)
     await new Promise(resolve => setTimeout(resolve, 300))
     expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 7 })
     expect(current.node.isConnected).toBe(true)
     expect(current.disposed).toBe(0)
+  })
+
+  it('detaches hidden editors and restores independent view state on reuse', async () => {
+    const f = await mount()
+    await vi.waitFor(() => expect(f.editors).toHaveLength(1))
+    const editor = f.editors[0]!
+    editor.move(19)
+    f.visible.value = false
+    await nextTick()
+    expect(f.element.querySelector('textarea')).toBeNull()
+    expect(f.leases[0]!.releases).toBe(1)
+    expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 19 })
+    f.visible.value = true
+    await vi.waitFor(() => expect(f.element.querySelector('textarea')).toBe(editor.node))
+    expect(editor.column).toBe(19)
+    expect(f.editors).toHaveLength(1)
+    expect(f.leases.at(-1)!.releases).toBe(0)
   })
 
   it('releases a late model lease without removing the replacement editor', async () => {
@@ -198,7 +284,7 @@ describe('file view semantic identity', () => {
     f.controller.updateView(f.id, { resource: { ...current.resource, data: { ...current.resource.data, revision: 2 } } })
     second.resolve(preview('current authorized content'))
     await vi.waitFor(() => expect(f.element.textContent).toContain('current authorized content'))
-    first.reject(new Error('retired request failure'))
+    first.reject(new Error('LEXORA_LOCAL_CHAT_ERROR:FILE_NOT_FOUND:0'))
     await new Promise(resolve => setTimeout(resolve, 0))
     await nextTick()
     expect(f.element.textContent).toContain('current authorized content')

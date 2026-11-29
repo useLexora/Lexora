@@ -2,8 +2,11 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { ZodType } from 'zod'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import process from 'node:process'
 import { z } from 'zod'
+import { readNativeBoundedFile } from '../../../platform/filesystem/nativeBoundedFile'
 import { Emitter } from '../../../shared/events/Emitter'
 import { directoryPageSchema } from '../../../shared/files/filePreview'
 
@@ -21,6 +24,7 @@ export const nativeOperationSchema = z.object({
 export type NativeFileOperation = z.infer<typeof nativeOperationSchema>
 export type FileAction
   = { kind: 'write', text: string, expected?: string }
+    | { kind: 'writeFile', stagingRoot: string, stagingPath: string, size: number, sha256: string, expected?: string }
     | { kind: 'createFile' | 'createDirectory' | 'trash' }
     | { kind: 'rename', destination: string }
     | { kind: 'copy' | 'move', destinationRoot: string, destination: string }
@@ -107,6 +111,22 @@ export class NativeFileEngine {
 
   async ready(): Promise<void> { await this.#connect() }
 
+  async withStagingDirectory<T>(operation: (directory: string, root: string) => Promise<T>): Promise<T> {
+    await this.ready()
+    const path = join(this.#directory, 'publication')
+    await mkdir(path, { recursive: true, mode: 0o700 })
+    const root = await realpath(path)
+    const directory = await mkdtemp(join(root, 'operation-'))
+    try {
+      return await operation(directory, root)
+    }
+    finally { await rm(directory, { recursive: true, force: true }) }
+  }
+
+  readBytes(root: string, path: string, maxBytes: number, signal?: AbortSignal) {
+    return readNativeBoundedFile(root, path, maxBytes, signal, this.#executable)
+  }
+
   async register(key: string, path: string, watch = false) {
     const connection = await this.#connect()
     return this.#rootQueue(key, () => this.#register(connection, key, path, watch))
@@ -129,10 +149,12 @@ export class NativeFileEngine {
     const roots = [request.root]
     if (request.action.kind === 'copy' || request.action.kind === 'move')
       roots.push(request.action.destinationRoot)
+    if (request.action.kind === 'writeFile')
+      roots.push(request.action.stagingRoot)
     return this.#request({ type: 'mutate', request }, nativeOperationSchema, roots)
   }
 
-  query(operationId: string) { return this.#request({ type: 'query', operationId }, nativeOperationSchema.nullable()) }
+  query(operationId: string, request?: NativeFileMutation) { return this.#request({ type: 'query', operationId, ...(request ? { request } : {}) }, nativeOperationSchema.nullable()) }
   history(root: string) { return this.#request({ type: 'history', root }, z.array(nativeOperationSchema), [root]) }
   protect(leaseId: string, claims: NativeFileProtection[]) { return this.#request({ type: 'protect', leaseId, claims }, z.null()) }
   acknowledge(root: string, operationId: string) { return this.#request({ type: 'acknowledge', root, operationId }, nativeOperationSchema, [root]) }

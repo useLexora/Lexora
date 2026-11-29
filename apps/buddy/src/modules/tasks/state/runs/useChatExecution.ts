@@ -6,7 +6,7 @@ import { useChatBranchMutations } from '@/modules/tasks/state/conversations/useC
 import { useComposerTarget } from '../composer/useComposerTarget'
 import { useChatTurnExecution } from './useChatTurnExecution'
 
-type UseChatExecutionOptions = Omit<UseChatTurnExecutionOptions, 'composerTarget'> & Omit<UseChatBranchMutationsOptions, 'isSending' | 'composerTarget'> & { drafts: ChatDrafts }
+type UseChatExecutionOptions = Omit<UseChatTurnExecutionOptions, 'composerTarget'> & Omit<UseChatBranchMutationsOptions, 'isSending' | 'composerTarget'> & { drafts: ChatDrafts, branchActiveRun?: UseChatTurnExecutionOptions['activeRun'] }
 
 export function useChatExecution(options: UseChatExecutionOptions) {
   const composerTarget = useComposerTarget({
@@ -16,6 +16,7 @@ export function useChatExecution(options: UseChatExecutionOptions) {
     persist: options.persistWorkspaceState,
   })
   const turnExecution = useChatTurnExecution({
+    archived: computed(() => !!options.activeConversation?.value?.archivedAt),
     actorInput: options.actorInput,
     getNewBuddyId: options.getNewBuddyId,
     activeRun: options.activeRun,
@@ -29,6 +30,7 @@ export function useChatExecution(options: UseChatExecutionOptions) {
     draftScopeKey: options.draftScopeKey,
     draftChangedMessage: options.draftChangedMessage,
     executionProfile: options.executionProfile,
+    flushModelSelection: options.flushModelSelection,
     getRunTerminationMessage: options.getRunTerminationMessage,
     isUpdatingPermissionSettings: options.isUpdatingPermissionSettings,
     language: options.language,
@@ -42,9 +44,11 @@ export function useChatExecution(options: UseChatExecutionOptions) {
     unavailableCommandMessage: options.unavailableCommandMessage,
   })
   const branchMutations = useChatBranchMutations({
+    openBranch: options.openBranch,
+    activeConversation: options.activeConversation,
     flushModelSelection: options.flushModelSelection,
     composerTarget,
-    activeRun: options.activeRun,
+    activeRun: options.branchActiveRun ?? options.activeRun,
     api: options.api,
     canSendDraft: options.canSendDraft,
     drafts: options.drafts,

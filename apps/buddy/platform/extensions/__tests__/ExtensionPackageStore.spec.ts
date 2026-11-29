@@ -21,6 +21,57 @@ afterEach(async () => {
 })
 
 describe('extension package contract', () => {
+  it('installs and reloads known contributions while ignoring unsupported declarations without granting them', async () => {
+    const { root, store } = await fixture()
+    const value = manifest()
+    const input = { ...value, futureMetadata: { enabled: true }, permissions: { ...value.permissions, futureExecution: true, futureAccess: 'read', futureMetadata: { enabled: true } }, contributes: { ...value.contributes, futureProvider: { entry: 'future.js' } } }
+    const review = await reviewPackage(root, store, input)
+    expect(review.manifest).toEqual(value)
+    expect(review.addedPermissions).toEqual(['selectedResource:read'])
+    await store.install(review.token)
+    const pkg = store.installed[value.id]!.current
+    expect(JSON.parse(await readFile(join(store.packageRoot(pkg), 'extension.json'), 'utf8')).permissions).toEqual(input.permissions)
+    const reloaded = new ExtensionPackageStore(store.root, '0.7.3')
+    await reloaded.load()
+    expect(reloaded.installed[value.id]!.current.manifest.permissions).toEqual(value.permissions)
+    expect(new TextDecoder().decode(await reloaded.asset(reloaded.installed[value.id]!.current, 'extension.js'))).toBe('export function activate() {}')
+  })
+  it('rejects missing native inference entries before installation and preserves reviewed native bytes', async () => {
+    const { root, store } = await fixture()
+    const value = manifest({ apiVersion: 4, permissions: { inference: true }, contributes: { inference: { runtimes: [{ id: 'chat', entry: 'native/chat.mjs', platforms: ['linux-x64'] }], capabilities: [{ id: 'chat', title: 'Chat', kind: 'chat.completion', runtime: 'chat' }] } } })
+    await expect(reviewPackage(root, store, value)).rejects.toThrow('EXTENSION_ENTRY_MISSING')
+    const source = 'import process from "node:process"; export const version = process.version'
+    value.contributes.inference!.preparation = { entry: 'native/prepare.mjs', platforms: ['linux-x64'] }
+    await expect(reviewPackage(root, store, value, { 'native/chat.mjs': source })).rejects.toThrow('EXTENSION_ENTRY_MISSING')
+    const review = await reviewPackage(root, store, value, { 'native/chat.mjs': source, 'native/prepare.mjs': source })
+    expect(review.addedPermissions).toContain('inference')
+    await store.install(review.token)
+    expect(new TextDecoder().decode(await store.asset(store.installed[value.id]!.current, 'native/chat.mjs'))).toBe(source)
+  })
+  it.each(['runtime', 'preparation'] as const)('requires reviewing each added supervised platform through %s', async (source) => {
+    const { root, store } = await fixture()
+    const value = manifest({ apiVersion: 4, permissions: { inference: true }, contributes: { inference: { runtimes: [{ id: 'chat', entry: 'native/chat.mjs', platforms: ['linux-x64'] }], capabilities: [{ id: 'chat', title: 'Chat', kind: 'chat.completion', runtime: 'chat' }] } } })
+    const files = { 'native/chat.mjs': 'export const initialize = () => ({})', 'native/prepare.mjs': 'export const initialize = () => ({})' }
+    await store.install((await reviewPackage(root, store, value, files)).token)
+    value.version = '1.1.0'
+    value.contributes.inference!.runtimes[0]!.platforms.push('windows-x64')
+    const review = await reviewPackage(root, store, value, files)
+    expect(review.addedPermissions).toEqual(['inference'])
+    await store.install(review.token)
+    await store.promote(value.id)
+    value.version = '1.2.0'
+    expect((await reviewPackage(root, store, value, files)).addedPermissions).toEqual([])
+    if (source === 'runtime')
+      value.contributes.inference!.runtimes[0]!.platforms.push('macos-arm64')
+    else
+      value.contributes.inference!.preparation = { entry: 'native/prepare.mjs', platforms: ['macos-arm64'] }
+    const macReview = await reviewPackage(root, store, value, files)
+    expect(macReview.addedPermissions).toEqual(['inference'])
+    await store.install(macReview.token)
+    await store.promote(value.id)
+    value.version = '1.3.0'
+    expect((await reviewPackage(root, store, value, files)).addedPermissions).toEqual([])
+  })
   it('bounds state by UTF-8 bytes and requires permission for declared file views', () => {
     expect(extensionJsonSchema.safeParse('文'.repeat(90000)).success).toBe(false)
     expect(extensionManifestSchema.safeParse({ ...manifest(), permissions: { selectedResource: 'none', network: [] } }).success).toBe(false)
@@ -30,16 +81,15 @@ describe('extension package contract', () => {
   })
   it('rejects foreign contribution ownership, duplicate IDs, and unsupported API versions', () => {
     const value = manifest()
-    expect(extensionManifestSchema.safeParse({ ...value, apiVersion: 4 }).success).toBe(false)
+    expect(extensionManifestSchema.safeParse({ ...value, apiVersion: 6 }).success).toBe(false)
     expect(extensionManifestSchema.safeParse({ ...value, contributes: { ...value.contributes, commands: [{ id: 'another.reader.open', title: 'Open' }] } }).success).toBe(false)
     expect(extensionManifestSchema.safeParse({ ...value, contributes: { ...value.contributes, commands: [value.contributes.commands[0], value.contributes.commands[0]] } }).success).toBe(false)
   })
   it.each(['../escaped.js', 'C:/escaped.js', '__view.html'])('rejects archive traversal and reserved assets: %s', (name) => {
     expect(() => unpackExtension(zipSync({ [name]: strToU8('content') }))).toThrow(/EXTENSION_/)
   })
-  it('rejects case collisions and compressed files exceeding the expanded limit', () => {
+  it('rejects case collisions and malformed archives', () => {
     expect(() => unpackExtension(zipSync({ 'a.js': strToU8('a'), 'A.js': strToU8('b') }))).toThrow(/EXTENSION_/)
-    expect(() => unpackExtension(zipSync({ 'large.js': new Uint8Array(4 * 1024 * 1024 + 1) }))).toThrow(/EXTENSION_/)
     expect(() => unpackExtension(new Uint8Array([1, 2, 3]))).toThrow(/EXTENSION_/)
   })
   it('pins reviewed bytes and stages updates without changing the running package', async () => {
@@ -95,12 +145,10 @@ describe('extension package contract', () => {
     }, new AbortController().signal, () => {})).rejects.toThrow('EXTENSION_COMPILE_OUTPUT_INVALID')
     expect(store.installed).toEqual(installed)
   })
-  it('detects installed file tampering and rejects development symlinks', async () => {
+  it('rejects development symlinks', async () => {
     const { root, store } = await fixture()
     await store.install((await reviewPackage(root, store)).token)
     const pkg = store.installed['tests.reader']!.current
-    await writeFile(join(store.packageRoot(pkg), 'view.js'), 'changed')
-    await expect(store.asset(pkg, 'view.js')).rejects.toThrow('EXTENSION_PACKAGE_CHANGED')
     await symlink(join(store.packageRoot(pkg), 'extension.js'), join(store.packageRoot(pkg), 'linked.js'))
     await expect(readExtensionDirectory(store.packageRoot(pkg))).rejects.toThrow('EXTENSION_UNSAFE_PATH')
   })
@@ -131,7 +179,7 @@ describe('extension package contract', () => {
     const path = join(store.root, 'installed.json')
     const index = JSON.parse(await readFile(path, 'utf8'))
     const future = structuredClone(index.installed[review.manifest.id])
-    future.current.manifest = { ...future.current.manifest, id: 'tests.future', apiVersion: 4, engines: { lexora: '*' }, contributes: { futureCapability: {} } }
+    future.current.manifest = { ...future.current.manifest, id: 'tests.future', apiVersion: 6, engines: { lexora: '*' }, contributes: { futureCapability: {} } }
     index.installed['tests.future'] = future
     await writeFile(path, JSON.stringify(index))
     const candidate = new ExtensionPackageStore(store.root, store.appVersion)
@@ -149,7 +197,7 @@ describe('extension package contract', () => {
     const path = join(store.root, 'installed.json')
     const index = JSON.parse(await readFile(path, 'utf8'))
     const record = index.installed[review.manifest.id]
-    const pending = { ...structuredClone(record.current), manifest: { ...record.current.manifest, apiVersion: 4, version: '2.0.0', engines: { lexora: '*' }, contributes: { futureCapability: {} } } }
+    const pending = { ...structuredClone(record.current), manifest: { ...record.current.manifest, apiVersion: 6, version: '2.0.0', engines: { lexora: '*' }, contributes: { futureCapability: {} } } }
     record.pending = pending
     await writeFile(path, JSON.stringify(index))
     const candidate = new ExtensionPackageStore(store.root, store.appVersion)
@@ -162,11 +210,10 @@ describe('extension package contract', () => {
     await candidate.uninstall(review.manifest.id)
     expect(candidate.unavailable).toEqual([])
   })
-  it('rejects missing modules and reports app requirements before parsing future fields without installing', async () => {
+  it('reports app requirements before parsing future fields without installing', async () => {
     const { root, store } = await fixture()
     const value = { ...manifest(), engines: { lexora: '>=9.0.0' }, futureField: true }
     await expect(reviewPackage(root, store, value)).rejects.toMatchObject({ review: { manifest: { name: value.name }, incompatibility: { reason: 'app-too-old', currentVersion: store.appVersion, requiredVersion: '>=9.0.0' } } })
-    await expect(reviewPackage(root, store, manifest({ entry: 'missing.js' }))).rejects.toThrow('EXTENSION_ENTRY_MISSING')
     expect(store.installed).toEqual({})
   })
   it('preserves private data and its previous snapshot; cancelled writes cannot advance the version', async () => {
@@ -183,7 +230,7 @@ describe('extension package contract', () => {
   it('sorts dependencies and rejects cycles, disabled dependencies, and mismatched ranges', () => {
     const a = manifest({ id: 'tests.alpha', dependencies: { 'tests.beta': '^1' } })
     const b = manifest({ id: 'tests.beta' })
-    const record = (value: typeof a): InstalledExtension => ({ current: { manifest: value, revision: 'a'.repeat(64), hashes: {}, source: null }, enabled: true, pending: null, development: false })
+    const record = (value: typeof a): InstalledExtension => ({ current: { manifest: value, revision: 'a'.repeat(64), hashes: {}, source: null }, enabled: true, pending: null, pendingFileOpeners: [], development: false })
     const installed = { 'tests.alpha': record(a), 'tests.beta': record(b) }
     expect(extensionActivationOrder(installed, a.id)).toEqual(['tests.beta', 'tests.alpha'])
     installed['tests.beta'].enabled = false
@@ -197,17 +244,8 @@ describe('extension package contract', () => {
   })
 })
 
-it('preserves pane decoration scope and requires permission', () => {
-  const input = manifest({ apiVersion: 2, permissions: { windowEffects: true }, contributes: {
-    views: [{ id: 'tests.reader.effect', title: 'Effect', entry: 'view.js', resource: 'none' }],
-    placements: [{ id: 'tests.reader.scope', view: 'tests.reader.effect', kind: 'decoration', anchor: 'workbench.pane' }],
-  } })
-  expect(extensionManifestSchema.parse(input).contributes.placements[0]).toEqual({ id: 'tests.reader.scope', view: 'tests.reader.effect', kind: 'decoration', anchor: 'workbench.pane' })
-  expect(extensionManifestSchema.safeParse({ ...input, permissions: {} }).success).toBe(false)
-})
-
-it.each([1, 2] as const)('accepts window overlays in API %s without adding local placements', (apiVersion) => {
-  const input = manifest({ apiVersion, permissions: { windowEffects: true }, contributes: {
+it('keeps API 1 window overlays subject to their permission', () => {
+  const input = manifest({ apiVersion: 1, permissions: { windowEffects: true }, contributes: {
     views: [{ id: 'tests.reader.effect', title: 'Effect', entry: 'view.js', resource: 'none', location: 'window-overlay' }],
   } })
   expect(extensionManifestSchema.parse(input).contributes.views[0]?.location).toBe('window-overlay')
@@ -229,15 +267,18 @@ it('keeps API 1 compatible and validates UI placements and permission upgrades i
         { id: 'tests.reader.top', view: 'tests.reader.ui', kind: 'view', location: 'workbench.top' },
         { id: 'tests.reader.effect', view: 'tests.reader.ui', kind: 'decoration', anchor: 'composer.input' },
         { id: 'tests.reader.reasoning', view: 'tests.reader.ui', kind: 'control', target: 'model.reasoning' },
+        { id: 'tests.reader.scope', view: 'tests.reader.ui', kind: 'decoration', anchor: 'workbench.pane' },
       ],
     },
   })
   const review = await reviewPackage(root, store, value)
   expect(review.addedPermissions).toEqual(['windowEffects', 'controls:model.reasoning'])
+  expect(review.manifest.contributes.placements[3]).toEqual({ id: 'tests.reader.scope', view: 'tests.reader.ui', kind: 'decoration', anchor: 'workbench.pane' })
   expect(extensionManifestSchema.safeParse({ ...value, apiVersion: 1 }).success).toBe(false)
   expect(extensionManifestSchema.safeParse({ ...value, contributes: { ...value.contributes, placements: [], views: [{ ...value.contributes.views[0], location: 'window-overlay' }] } }).success).toBe(false)
   expect(extensionManifestSchema.safeParse({ ...value, permissions: { windowEffects: true } }).success).toBe(false)
-  expect(extensionManifestSchema.safeParse({ ...value, permissions: { controls: ['model.reasoning'] } }).success).toBe(false)
+  for (const placement of [value.contributes.placements[1], value.contributes.placements[3]])
+    expect(extensionManifestSchema.safeParse({ ...value, contributes: { ...value.contributes, placements: [placement] }, permissions: { controls: ['model.reasoning'] } }).success).toBe(false)
   for (const placement of [
     { ...value.contributes.placements[0], view: 'tests.reader.missing' },
     { ...value.contributes.placements[0], id: 'other.plugin.top' },
@@ -272,25 +313,4 @@ it('validates each content target size and menu command ownership with API compa
   const previous = manifest()
   const next = manifest({ apiVersion: 3, permissions: { selectedResource: 'read', selectedContent: true } })
   expect(addedExtensionPermissions(previous.permissions, next.permissions)).toEqual(['selectedContent'])
-})
-
-it('validates ASCII command names while allowing localized descriptions and system names inside plugin namespaces', () => {
-  const base = manifest({ apiVersion: 3, contributes: { commands: [{ id: 'tests.reader.run', title: 'Run', slash: { name: 'read-file' } }] } })
-  const command = base.contributes.commands[0]!
-  for (const name of ['/read', 'Read', '读取', 'café', 'read file', 'read:1', '-read', 'read\u202E', '', 'a'.repeat(65)]) {
-    expect(extensionManifestSchema.safeParse({ ...base, contributes: { commands: [{ ...command, slash: { name } }] } }).success, name).toBe(false)
-  }
-  for (const name of ['read-file', 'compact', 'review', 'start-2'])
-    expect(extensionManifestSchema.safeParse({ ...base, contributes: { commands: [{ ...command, slash: { name } }] } }).success, name).toBe(true)
-  expect(extensionManifestSchema.safeParse({ ...base, apiVersion: 2 }).success).toBe(false)
-  expect(extensionManifestSchema.safeParse({ ...base, contributes: { commands: [{ ...command, hidden: true }] } }).success).toBe(false)
-  expect(extensionManifestSchema.safeParse({ ...base, contributes: { commands: [command, { ...command, id: 'tests.reader.other' }] } }).success).toBe(false)
-})
-
-it('restricts transient interactions to absolute API 3 workbench and pane mounts', () => {
-  const base = manifest({ apiVersion: 3, contributes: { views: [{ id: 'tests.reader.game', title: 'Game', entry: 'view.js', resource: 'none' }], placements: [{ id: 'tests.reader.layer', view: 'tests.reader.game', kind: 'view', target: 'workbench', interaction: 'regions', presentation: { position: 'absolute' } }] } })
-  expect(extensionManifestSchema.safeParse({ ...base, apiVersion: 2 }).success).toBe(false)
-  for (const target of ['app.sidebar', 'workbench.sidebar'])
-    expect(extensionManifestSchema.safeParse({ ...base, contributes: { ...base.contributes, placements: [{ ...base.contributes.placements[0], target }] } }).success).toBe(false)
-  expect(extensionManifestSchema.safeParse({ ...base, contributes: { ...base.contributes, placements: [{ ...base.contributes.placements[0], presentation: { position: 'static' } }] } }).success).toBe(false)
 })

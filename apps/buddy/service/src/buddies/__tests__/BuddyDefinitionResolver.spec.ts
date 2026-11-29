@@ -11,7 +11,8 @@ import { createConversationRepository } from '../../storage/conversationReposito
 import { openBuddyDatabase } from '../../storage/database'
 import { BuddiesService } from '../BuddiesService'
 import { BuddyDefinitionResolver } from '../BuddyDefinitionResolver'
-import { buddyExecutionFingerprint } from '../BuddyExecutionDefinition'
+import { buddyExecutionDefinitionSchema, buddyExecutionFingerprint } from '../BuddyExecutionDefinition'
+import { managedBuddyFixture } from './managedBuddyFixture'
 
 const databases: DatabaseSync[] = []
 const services: BuddiesService[] = []
@@ -64,16 +65,50 @@ function setup(beforeResolve?: () => Promise<void>) {
   }
   function setMemberModel(conversationId: string, actorId: string, selection: InteractiveModelSelection) {
     members.join({ conversationId, actorId, joinedAt: timestamp })
-    members.setModelSelection({ conversationId, actorId, modelSelection: selection, updatedAt: timestamp })
+    members.setModelSelection({ conversationId, actorId, modelSelection: selection })
   }
   async function updateSettings(buddyId: string, changes: Partial<BuddySettings>) {
     const current = buddies.get(buddyId)
     return buddies.update({ buddyId, expectedRevision: current.revision, settings: buddySettingsSchema.parse({ ...current.settings, ...changes }) })
   }
-  return { buddies, conversations, createConversation, repository, resolver, setMemberModel, updateSettings, setDefaultModel: (value: InteractiveModelSelection) => defaultModel = value }
+  return { database, buddies, conversations, createConversation, repository, resolver, setMemberModel, updateSettings, setDefaultModel: (value: InteractiveModelSelection) => defaultModel = value }
 }
 
 describe('buddy execution definitions', () => {
+  it.each(['disabled', 'removed', 'unavailable', 'dependency', 'user'] as const)('filters %s managed NPCs from new snapshots without rewriting bindings', async (reason) => {
+    const f = setup()
+    const managed = managedBuddyFixture(f.database)
+    const npc = f.buddies.installManagedNpc(managed.input)
+    const actor = await f.buddies.create({ name: 'Coordinator' })
+    await f.updateSettings(actor.id, { npcIds: [npc.id] })
+    const before = await f.resolver.capture({ buddyId: actor.id, kind: 'actor', conversationId: null })
+    if (reason === 'dependency')
+      managed.sources.setUnavailableReason(npc.id, 'dependency_unavailable')
+    else if (reason === 'user')
+      managed.sources.setUserEnabled(npc.id, false)
+    else
+      managed.sources.setState(npc.id, reason)
+    f.buddies.refreshManaged(npc.id)
+    const after = await f.resolver.capture({ buddyId: actor.id, kind: 'actor', conversationId: null })
+    expect(after.definition.settings.npcIds).toEqual([])
+    expect(before.definition.settings.npcIds).toEqual([npc.id])
+    expect(f.buddies.get(actor.id).settings.npcIds).toEqual([npc.id])
+    await expect(f.resolver.capture({ buddyId: npc.id, kind: 'npc', conversationId: null, callerModel: modelSelection('caller') })).rejects.toMatchObject({ code: 'BUDDY_DISABLED' })
+  })
+
+  it('rechecks NPC availability after model resolution without blocking the actor', async () => {
+    let disable = () => {}
+    const f = setup(async () => disable())
+    const managed = managedBuddyFixture(f.database)
+    const npc = f.buddies.installManagedNpc(managed.input)
+    const actor = await f.buddies.create({ name: 'Coordinator' })
+    await f.updateSettings(actor.id, { npcIds: [npc.id] })
+    disable = () => managed.sources.setState(npc.id, 'unavailable')
+    const resolved = await f.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })
+    expect(resolved.definition.settings.npcIds).toEqual([])
+    expect(f.buddies.get(actor.id).settings.npcIds).toEqual([npc.id])
+  })
+
   it('allows a disabled team to retain unavailable NPC bindings without blocking the actor', async () => {
     const fixture = setup()
     const actor = fixture.buddies.get('default')
@@ -82,8 +117,11 @@ describe('buddy execution definitions', () => {
     await fixture.buddies.update({ buddyId: npc.id, expectedRevision: npc.revision, enabled: false })
     await fixture.updateSettings(actor.id, { npcTeamEnabled: false })
     expect((await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition.settings)
-      .toEqual({ ...actor.settings, npcTeamEnabled: false })
-    await expect(fixture.updateSettings(actor.id, { npcTeamEnabled: true })).rejects.toMatchObject({ code: 'BUDDY_INVALID_NPC_BINDING' })
+      .toEqual({ ...actor.settings, npcTeamEnabled: false, npcIds: [] })
+    await fixture.updateSettings(actor.id, { npcTeamEnabled: true })
+    expect((await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition.settings.npcIds)
+      .toEqual(actor.settings.npcIds.filter(id => id !== npcId))
+    expect(fixture.buddies.get(actor.id).settings.npcIds).toEqual(actor.settings.npcIds)
   })
 
   it('resolves role defaults before the application default and applies an explicit request without changing either', async () => {
@@ -156,15 +194,18 @@ describe('buddy execution definitions', () => {
       .toMatchObject({ model: configuredModel, modelSource: 'definition' })
   })
 
-  it('keeps accepted snapshots stable and excludes avatar-only changes from execution fingerprints', async () => {
+  it('keeps accepted identity snapshots stable and excludes profile changes from execution fingerprints', async () => {
     const fixture = setup()
-    const actor = fixture.repository.create({ name: 'Actor', avatar: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/aU1cAAAAASUVORK5CYII=' })
+    const actor = fixture.repository.create({ name: 'Actor', description: 'Original description', avatar: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/aU1cAAAAASUVORK5CYII=' })
     const original = (await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition
     const snapshot = structuredClone(original)
-    await fixture.buddies.update({ buddyId: actor.id, expectedRevision: actor.revision, avatar: null })
-    const changedAvatar = (await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition
-    expect(changedAvatar.revision).toBeGreaterThan(original.revision)
-    expect(buddyExecutionFingerprint(changedAvatar)).toBe(buddyExecutionFingerprint(original))
+    expect(original).toMatchObject({ name: 'Actor', description: 'Original description' })
+    await fixture.buddies.update({ buddyId: actor.id, expectedRevision: actor.revision, name: 'Renamed actor', description: 'Updated description', avatar: null })
+    const changedProfile = (await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition
+    expect(changedProfile).toMatchObject({ name: 'Renamed actor', description: 'Updated description' })
+    expect(changedProfile.revision).toBeGreaterThan(original.revision)
+    expect(buddyExecutionFingerprint(changedProfile)).toBe(buddyExecutionFingerprint(original))
+    expect(fixture.resolver.resolveSnapshotIdentity(original)).toBe(original)
     await fixture.updateSettings(actor.id, { instructions: 'New execution instructions', tools: { mode: 'none' }, model: modelSelection('new-role-model') })
     const changedDefinition = (await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition
     expect(changedDefinition).toMatchObject({ settings: { instructions: 'New execution instructions', tools: { mode: 'none' } }, model: modelSelection('new-role-model') })
@@ -172,7 +213,56 @@ describe('buddy execution definitions', () => {
     expect(original).toEqual(snapshot)
   })
 
-  it.each(['instructions', 'actor-disabled', 'actor-deleted', 'npc-disabled', 'npc-deleted', 'member-model'] as const)('rejects %s changes while model availability is being validated', async (change) => {
+  it.each(['disabled', 'deleted'] as const)('fills only missing legacy identity fields from a %s profile without changing the accepted configuration', async (state) => {
+    const fixture = setup()
+    const actor = fixture.repository.create({ name: 'Original actor', description: 'Original description' })
+    const captured = (await fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: null })).definition
+    const legacyInput = { ...captured }
+    delete legacyInput.name
+    delete legacyInput.description
+    const legacy = buddyExecutionDefinitionSchema.parse(legacyInput)
+    const before = structuredClone(legacy)
+    const current = await fixture.buddies.update({
+      buddyId: actor.id,
+      expectedRevision: actor.revision,
+      name: 'Current actor',
+      description: 'Current description',
+      settings: buddySettingsSchema.parse({ ...actor.settings, instructions: 'Changed after acceptance', tools: { mode: 'none' }, model: modelSelection('changed-model') }),
+    })
+    if (state === 'disabled')
+      await fixture.buddies.update({ buddyId: actor.id, expectedRevision: current.revision, enabled: false })
+    else
+      fixture.buddies.delete({ buddyId: actor.id, expectedRevision: current.revision })
+    const profile = structuredClone(fixture.buddies.get(actor.id))
+
+    expect(fixture.resolver.resolveSnapshotIdentity(legacy)).toEqual({ ...before, name: 'Current actor', description: 'Current description' })
+    expect(fixture.resolver.resolveSnapshotIdentity({ ...legacy, name: 'Frozen name' })).toEqual({ ...before, name: 'Frozen name', description: 'Current description' })
+    expect(fixture.resolver.resolveSnapshotIdentity({ ...legacy, description: '' })).toEqual({ ...before, name: 'Current actor', description: '' })
+    expect(legacy).toEqual(before)
+    expect(fixture.buddies.get(actor.id)).toEqual(profile)
+  })
+
+  it('preserves an unknown legacy identity and propagates profile lookup failures', async () => {
+    const fixture = setup()
+    const captured = (await fixture.resolver.resolve({ buddyId: 'default', kind: 'actor', conversationId: null })).definition
+    const legacyInput = { ...captured, id: 'missing-actor' }
+    delete legacyInput.name
+    delete legacyInput.description
+    const legacy = buddyExecutionDefinitionSchema.parse(legacyInput)
+    expect(fixture.resolver.resolveSnapshotIdentity(legacy)).toEqual(legacy)
+    const failure = new Error('Profile storage is unavailable')
+    const resolver = new BuddyDefinitionResolver({
+      ...fixture.resolver.options,
+      buddies: {
+        get: () => {
+          throw failure
+        },
+      },
+    })
+    expect(() => resolver.resolveSnapshotIdentity(legacy)).toThrow(failure)
+  })
+
+  it.each(['instructions', 'actor-disabled', 'actor-deleted', 'npc-disabled', 'npc-deleted', 'member-model'] as const)('rechecks %s changes while model availability is being validated', async (change) => {
     const started = deferred<void>()
     const release = deferred<void>()
     const fixture = setup(async () => {
@@ -185,7 +275,9 @@ describe('buddy execution definitions', () => {
     const conversation = fixture.createConversation('race')
     fixture.setMemberModel(conversation.id, actor.id, modelSelection('before-validation'))
     const pending = fixture.resolver.resolve({ buddyId: actor.id, kind: 'actor', conversationId: conversation.id })
-    const assertion = expect(pending).rejects.toMatchObject({ code: change.startsWith('npc-') ? 'BUDDY_INVALID_NPC_BINDING' : 'BUDDY_CONFLICT' })
+    const assertion = change.startsWith('npc-')
+      ? expect(pending).resolves.toMatchObject({ definition: { settings: { npcIds: [] } } })
+      : expect(pending).rejects.toMatchObject({ code: 'BUDDY_CONFLICT' })
     await started.promise
     if (change === 'member-model') {
       fixture.setMemberModel(conversation.id, actor.id, modelSelection('after-validation'))

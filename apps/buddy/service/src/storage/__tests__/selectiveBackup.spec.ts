@@ -1,15 +1,18 @@
 import type { BackupScope } from '../../../../shared/storage/backupScope'
 import { Buffer } from 'node:buffer'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { parse } from 'smol-toml'
 import { afterEach, expect, it, vi } from 'vitest'
+import { LexoraConfigStore } from '../../../../electron/main/config/LexoraConfigStore'
+import { NotificationSoundLibrary } from '../../../../electron/main/notifications/NotificationSoundLibrary'
 import { resolveBuddyPrivateDirectories } from '../../../../platform/native/nativeHost'
 import { copySnapshot } from '../../../../platform/storage/copySnapshot'
 import { extractSnapshotFiles } from '../../../../platform/storage/extractSnapshotFiles'
+import { notificationSoundPath, writeNotificationSoundFile } from '../../../../platform/storage/notificationSoundFiles'
 import { writeStorageJson } from '../../../../platform/storage/storageFiles'
 import { StorageLocationStore } from '../../../../platform/storage/StorageLocationStore'
 import { restoreCredentialStage } from '../../../../platform/storage/storageOperationFiles'
@@ -47,6 +50,120 @@ async function fixture() {
   const run = () => runStorageMigration(input, signal, report)
   return { root, directory, store, database, snapshot, run }
 }
+it('restores sound settings and managed bytes without replacing current assets, and reuses remapped identities on repeat restore', async () => {
+  const source = await fixture()
+  const sourceConfig = new LexoraConfigStore({ configPath: join(source.root, 'config.toml') })
+  const sourceLibrary = new NotificationSoundLibrary({ home: join(source.root, 'buddy'), configStore: sourceConfig, applyConfig: () => {} })
+  const importedBytes = Buffer.from('trusted imported audio fixture')
+  const imported = await sourceLibrary.add(importedBytes, { name: 'Imported', mimeType: 'audio/wav', durationMs: 900 })
+  await sourceConfig.update({ desktop: { notificationSound: { selected: imported.id, volume: 0.3 } } })
+  const orphan = randomUUID()
+  await writeNotificationSoundFile(join(source.root, 'buddy'), orphan, Buffer.from('orphan'))
+  const snapshot = await source.snapshot(['settings'])
+  expect(snapshot.files.some(file => file.path === `buddy/notification-sounds/${imported.id}.audio`)).toBe(true)
+  expect(snapshot.files.some(file => file.path.includes(orphan))).toBe(false)
+  const providersOnly = await source.snapshot(['providers'])
+  expect(providersOnly.files.some(file => file.path.startsWith('buddy/notification-sounds'))).toBe(false)
+
+  const target = await fixture()
+  const targetConfig = new LexoraConfigStore({ configPath: join(target.root, 'config.toml') })
+  const targetHome = join(target.root, 'buddy')
+  const targetLibrary = new NotificationSoundLibrary({ home: targetHome, configStore: targetConfig, applyConfig: () => {} })
+  const currentBytes = Buffer.from('different current audio fixture')
+  const currentAsset = { ...imported, name: 'Current' }
+  await writeNotificationSoundFile(targetHome, imported.id, currentBytes)
+  await targetConfig.addNotificationSound(currentAsset, () => {})
+  const unrelated = await targetLibrary.add(Buffer.from('unrelated audio'), { name: 'Unrelated', mimeType: 'audio/mpeg', durationMs: 600 })
+  await targetConfig.update({ desktop: { notificationSound: { selected: unrelated.id }, profile: { deviceName: 'Current device' } } })
+  await copySnapshot(snapshotDirectory(source.root, snapshot.id), snapshotDirectory(target.root, snapshot.id), { signal, report, privateDirectoriesExecutable })
+  let selected: string | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await target.store.request('restore', target.root, [], snapshot.id, ['settings'])
+    await target.run()
+    const config = await targetConfig.read()
+    const sound = config.desktop.notificationSound
+    expect(sound.volume).toBe(0.3)
+    expect(sound.selected).not.toBe(imported.id)
+    if (selected)
+      expect(sound.selected).toBe(selected)
+    selected = sound.selected
+    expect(sound.sounds).toHaveLength(3)
+    expect(sound.sounds).toContainEqual(currentAsset)
+    expect(sound.sounds).toContainEqual(unrelated)
+    expect(sound.sounds).toContainEqual({ ...imported, id: selected })
+    expect(config.desktop.profile.deviceName).toBe('Current device')
+    expect(await targetLibrary.read(selected)).toEqual(importedBytes)
+    expect(await readFile(notificationSoundPath(targetHome, imported.id))).toEqual(currentBytes)
+    expect(await targetLibrary.read(unrelated.id)).toEqual(Buffer.from('unrelated audio'))
+  }
+})
+
+it.each([
+  { scope: 'buddies' as const, broad: false },
+  { scope: 'connections' as const, broad: false },
+  { scope: 'buddies' as const, broad: true },
+  { scope: 'connections' as const, broad: true },
+])('round-trips managed $scope independently of plugin files (broad snapshot=$broad)', async ({ scope, broad }) => {
+  const f = await fixture()
+  let db = f.database()
+  db.prepare('INSERT INTO buddies (id, kind, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('managed-npc', 'npc', 'Managed NPC', now, now)
+  db.prepare('INSERT INTO mcp_servers (id, name, transport, url, credential_ref, trusted_at, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+    .run('managed-mcp', 'Managed MCP', 'streamable-http', 'https://original.invalid/mcp', 'original-ref', now, now, now)
+  const source = db.prepare('INSERT INTO extension_capabilities (id, extension_id, extension_name, kind, contribution_id, revision, definition_json, state, user_enabled, credential_target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  source.run('managed-npc', 'test.plugin', 'Plugin', 'subagent', 'reviewer', 'old-revision', JSON.stringify({ id: 'reviewer', name: 'Review', instructions: 'Review', fileAccess: 'read_only' }), 'enabled', 1, null)
+  source.run('managed-mcp', 'test.plugin', 'Plugin', 'mcp', 'tools', 'old-revision', JSON.stringify({ id: 'tools', name: 'Tools', transport: 'streamable-http', url: 'https://original.invalid/mcp', authentication: 'bearer' }), 'enabled', 1, 'https://original.invalid/mcp')
+  const originalSources = db.prepare('SELECT * FROM extension_capabilities ORDER BY id').all()
+  db.close()
+  const pluginPath = join(f.root, 'buddy/extensions/data/test.plugin/state.json')
+  await writeStorageJson(pluginPath, { value: 'old' })
+  const snapshot = await f.snapshot(broad ? ['buddies', 'connections', 'plugins'] : [scope])
+  expect(snapshot.files.some(file => file.path === 'buddy/extensions/data/test.plugin/state.json')).toBe(broad)
+  const extracted = join(f.directory, 'extracted')
+  await extractSnapshotFiles(snapshotDirectory(f.root, snapshot.id), extracted, snapshot, { signal, report, privateDirectoriesExecutable })
+  const saved = openBuddyDatabase({ databasePath: join(extracted, 'buddy/buddy.sqlite3') })
+  expect(saved.prepare('SELECT id FROM extension_capabilities ORDER BY id').all()).toEqual(broad ? [{ id: 'managed-mcp' }, { id: 'managed-npc' }] : [{ id: scope === 'buddies' ? 'managed-npc' : 'managed-mcp' }])
+  saved.close()
+
+  db = f.database()
+  db.prepare('UPDATE buddies SET name = \'Newer NPC\' WHERE id = \'managed-npc\'').run()
+  db.prepare('UPDATE mcp_servers SET url = \'https://current.invalid/mcp\', credential_ref = \'current-ref\' WHERE id = \'managed-mcp\'').run()
+  db.prepare('UPDATE extension_capabilities SET revision = \'current-revision\', credential_target = CASE WHEN kind = \'mcp\' THEN \'https://current.invalid/mcp\' ELSE NULL END').run()
+  db.prepare('INSERT INTO mcp_servers (id, name, transport, url, credential_ref, trusted_at, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+    .run('unselected-mcp', 'Unselected MCP', 'streamable-http', 'https://unselected.invalid/mcp', 'unselected-ref', now, now, now)
+  const unselectedSources = db.prepare('SELECT * FROM extension_capabilities WHERE kind != ?').all(scope === 'buddies' ? 'subagent' : 'mcp')
+  const unselectedMcp = db.prepare('SELECT * FROM mcp_servers WHERE id = \'unselected-mcp\'').get()
+  db.close()
+  const secretPath = (ref: string) => join(f.root, 'buddy/secrets/connectors', `${createHash('sha256').update(ref).digest('hex')}.credential`)
+  await mkdir(join(f.root, 'buddy/secrets/connectors'), { recursive: true })
+  await writeFile(secretPath('current-ref'), 'synthetic-current-target-credential')
+  await writeFile(secretPath('unselected-ref'), 'synthetic-unselected-credential')
+  await writeStorageJson(pluginPath, { value: 'current' })
+  await f.store.request('restore', f.root, [], snapshot.id, [scope])
+  await f.run()
+
+  db = f.database()
+  const selected = scope === 'buddies' ? 'managed-npc' : 'managed-mcp'
+  expect(db.prepare('SELECT * FROM extension_capabilities WHERE id = ?').get(selected)).toEqual({
+    ...originalSources.find(row => row.id === selected),
+    state: 'unavailable',
+    unavailable_reason: scope === 'connections' ? null : 'dependency_unavailable',
+    user_enabled: scope === 'connections' ? 0 : 1,
+  })
+  expect(db.prepare('SELECT * FROM extension_capabilities WHERE kind != ?').all(scope === 'buddies' ? 'subagent' : 'mcp')).toEqual(unselectedSources)
+  expect(db.prepare('SELECT * FROM mcp_servers WHERE id = \'unselected-mcp\'').get()).toEqual(unselectedMcp)
+  expect(db.prepare('SELECT name FROM buddies WHERE id = \'managed-npc\'').get()).toEqual({ name: scope === 'buddies' ? 'Managed NPC' : 'Newer NPC' })
+  expect(db.prepare('SELECT enabled, url, credential_ref FROM mcp_servers WHERE id = \'managed-mcp\'').get()).toEqual(scope === 'connections'
+    ? { enabled: 0, url: 'https://original.invalid/mcp', credential_ref: null }
+    : { enabled: 1, url: 'https://current.invalid/mcp', credential_ref: 'current-ref' })
+  db.close()
+  expect(JSON.parse(await readFile(pluginPath, 'utf8'))).toEqual({ value: 'current' })
+  expect(await readFile(secretPath('unselected-ref'), 'utf8')).toBe('synthetic-unselected-credential')
+  if (scope === 'connections')
+    await expect(readFile(secretPath('current-ref'))).rejects.toMatchObject({ code: 'ENOENT' })
+  else
+    expect(await readFile(secretPath('current-ref'), 'utf8')).toBe('synthetic-current-target-credential')
+})
+
 it('restores selected providers in place while retaining newer tasks, plugins, settings and unrelated providers', async () => {
   const f = await fixture()
   const db = f.database()

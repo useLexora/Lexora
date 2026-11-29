@@ -16,6 +16,7 @@ export const runSchema = z.object({
   errorCode: z.string().nullable(),
   executionProfile: executionProfileSchema,
   id: idSchema,
+  generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   modelId: idSchema,
   providerId: idSchema,
   purpose: z.string().min(1),
@@ -65,6 +66,7 @@ export const runsRequestSchemas = {
     }).strict(),
   ]),
   runId: z.object({ runId: idSchema }).strict(),
+  cancel: z.object({ runId: idSchema, expectedRunGeneration: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict(),
   runStateEvent: runEventEnvelopeSchema,
 } as const
 
@@ -74,7 +76,18 @@ export const runsResponseSchemas = {
   runs: z.array(runSchema),
 } as const
 
+export const runEventPageInputSchema = z.object({
+  conversationId: idSchema,
+  runId: idSchema,
+  afterSequence: z.number().int().nonnegative(),
+  throughSequence: z.number().int().nonnegative(),
+}).strict()
+export type RunEventPageInput = z.infer<typeof runEventPageInputSchema>
 export const runsRpc = {
+  readEventPage: { method: 'runs.readEventPage', input: runEventPageInputSchema, response: z.object({
+    events: z.array(runEventSchema),
+    nextSequence: z.number().int().positive().nullable(),
+  }).strict() },
   isBusy: { method: 'runs.isBusy', input: z.object({}).strict(), response: z.boolean() },
   list: { method: 'runs.list', input: z.object({ conversationId: idSchema.nullable().optional(), limit: optionalLimitSchema }).strict(), response: runsResponseSchemas.runs },
   get: { method: 'runs.get', input: runsRequestSchemas.runId, response: runsResponseSchemas.run },

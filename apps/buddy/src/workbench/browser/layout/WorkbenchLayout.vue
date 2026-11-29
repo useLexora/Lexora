@@ -103,7 +103,7 @@ const {
     </div>
     <div
       v-if="sidebarResizable && sidebarVisible()"
-      class="desktop-workbench-layout__resizer desktop-workbench-layout__sidebar-resizer relative z-11 w-[1px] h-full cursor-col-resize mr-[-1px] flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
+      class="desktop-workbench-layout__resizer desktop-workbench-layout__sidebar-resizer relative z-11 w-[1px] h-full cursor-col-resize mr-px flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
       :class="{ 'is-active after:bg-accent': activePanel === 'sidebar' }"
       data-testid="workbench-sidebar-resizer"
       role="separator"
@@ -120,7 +120,7 @@ const {
     />
     <div
       v-else-if="sidebarResizable && sidebarCollapsible && sidebarToggleVisible"
-      class="desktop-workbench-layout__sidebar-collapsed-boundary relative z-12 w-[1px] h-full mr-[-1px]"
+      class="desktop-workbench-layout__sidebar-collapsed-boundary relative z-12 w-[1px] h-full mr-px"
       @pointerenter="updateSidebarTogglePosition"
       @pointermove="updateSidebarTogglePosition"
     />
@@ -155,7 +155,7 @@ const {
       </aside>
       <div
         v-if="index === 0 && $slots.context && contextVisible && !maximized"
-        class="desktop-workbench-layout__resizer relative z-11 w-[1px] h-full cursor-col-resize mr-[-1px] flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
+        class="desktop-workbench-layout__resizer relative z-11 w-[1px] h-full cursor-col-resize mr-px flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
         :class="{ 'is-active after:bg-accent': activePanel === 'context' }"
         data-testid="workbench-context-resizer"
         role="separator"
@@ -175,15 +175,7 @@ const {
 
 <style scoped lang="scss">
 .desktop-workbench-layout__sidebar {
-  transition:
-    width 240ms cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 100ms ease,
-    visibility 0s linear;
-  will-change: width, opacity;
-
-  &.is-collapsed {
-    transition-delay: 0ms, 0ms, 240ms;
-  }
+  transition: opacity 100ms ease;
 }
 
 .desktop-workbench-layout__resizer::before,
@@ -245,7 +237,6 @@ const {
   pointer-events: auto;
   transform: translate(0, -50%);
   transition:
-    left 240ms cubic-bezier(0.4, 0, 0.2, 1),
     opacity 220ms ease-out,
     transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
     color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing);

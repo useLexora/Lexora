@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(any(windows, target_os = "linux", test))]
 mod policy;
 #[cfg(windows)]
@@ -41,7 +43,7 @@ enum Action {
 #[derive(Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 #[cfg_attr(
-    not(any(windows, target_os = "linux")),
+    not(any(windows, target_os = "linux", target_os = "macos")),
     expect(dead_code, reason = "Process lookup requires a supported host")
 )]
 enum Selector {
@@ -95,7 +97,7 @@ fn process_name(name: &str) -> &str {
     }
 }
 
-fn read_request(input: impl Read) -> Result<Request, ProcessError> {
+fn read_input<T: serde::de::DeserializeOwned>(input: impl Read) -> Result<T, ProcessError> {
     let mut bytes = Vec::new();
     input
         .take(MAX_REQUEST_BYTES + 1)
@@ -104,7 +106,11 @@ fn read_request(input: impl Read) -> Result<Request, ProcessError> {
     if bytes.len() as u64 > MAX_REQUEST_BYTES {
         return Err(ProcessError::Invalid);
     }
-    let request: Request = serde_json::from_slice(&bytes).map_err(|_| ProcessError::Invalid)?;
+    serde_json::from_slice(&bytes).map_err(|_| ProcessError::Invalid)
+}
+
+fn read_request(input: impl Read) -> Result<Request, ProcessError> {
+    let request: Request = read_input(input)?;
     if request.protected_pids().len() > 64 {
         return Err(ProcessError::Invalid);
     }
@@ -151,12 +157,19 @@ pub fn run(input: impl Read, output: impl Write) -> Result<(), ProcessError> {
         let mut output = output;
         output.write_all(&bytes).map_err(|_| ProcessError::Failed)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::request(&request, output)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (request, output);
         Err(ProcessError::Unavailable)
     }
 }
+
+#[cfg(windows)]
+pub use windows::wait_for_service_exit;
 
 #[cfg(windows)]
 pub fn executable_running(executable: &str) -> Result<bool, ProcessError> {

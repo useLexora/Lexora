@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalRunTokenUsage } from '@buddy-shared/usage/runTokenUsage'
 
+import type { ChatAgentTurn } from '../../model/transcript/chatAgentTurn'
+import type { ChatTranscriptResultTarget } from '../../model/transcript/chatMessageActions'
 import type { ChatMessageBranchNavigator } from '../../model/transcript/chatMessageBranches'
 import type { ChatTranscriptTurnOutputs } from '../../model/transcript/chatTranscriptProjection'
+import type { ChatTranscriptExecutionStatus } from '../../model/transcript/chatTranscriptTypes'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -21,33 +25,40 @@ import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
   actionsDisabled: boolean
+  branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   editing: boolean
+  canFollowup?: boolean
+  followingUp?: boolean
+  executionStatus?: ChatTranscriptExecutionStatus
   isIntermediate?: boolean
   showIdentity?: boolean
   showActions?: boolean
   actionMessages?: readonly LocalMessage[]
   resultRunId?: string
+  resultTarget: ChatTranscriptResultTarget
   processRunId?: string
   language: BuddyLocale
   message: LocalMessage
   streaming?: boolean
   turnChanges?: LocalChangeSetSummary | null
   turnUsage?: LocalRunTokenUsage
+  turnResult?: ChatAgentTurn
   turnOutputs: ChatTranscriptTurnOutputs | null
 }>()
 
 const emit = defineEmits<{
   activateBranch: [branchId: string]
-  openArtifact: [artifactId: string]
+  openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
-  regenerate: []
+  regenerate: [runId: string]
+  followup: [assistantMessageId: string]
   startEdit: []
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
 const { writeClipboardText } = useChatContent()
-const actions = computed(() => projectChatMessageActions(props.message, props.actionsDisabled, !!props.resultRunId))
+const actions = computed(() => projectChatMessageActions(props.message, props.actionsDisabled, !!props.resultTarget.regenerateRunId, props.canFollowup))
 const showAssistantIdentity = computed(() => (
   props.message.role === 'assistant' && props.showIdentity !== false
 ))
@@ -58,6 +69,7 @@ const hasActions = computed(() => (
     actions.value.showCopy
     || actions.value.showEdit
     || actions.value.showRegenerate
+    || actions.value.showFollowup
     || actions.value.showTime
     || props.branchNavigator !== null
   )
@@ -79,6 +91,7 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
         'is-assistant-continuation': message.role === 'assistant' && showIdentity === false,
         'is-intermediate': isIntermediate,
         'is-editing': editing,
+        'is-followup-source': followingUp,
         'is-streaming': streaming,
       },
     ]"
@@ -87,6 +100,7 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
     <BuddyChatAgentIdentity
       v-if="showAssistantIdentity"
       :run-id="message.runId"
+      :execution-status="executionStatus"
       :language="language"
     />
     <span
@@ -109,17 +123,23 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
     <BuddyChatActionToolbar
       v-if="hasActions"
       :actions="actions"
+      :branch-navigation-disabled="branchNavigationDisabled"
       :branch-navigator="branchNavigator"
       class="buddy-chat-message__actions"
-      :class="{ 'has-usage': turnUsage }"
+      :class="{ 'has-usage': turnUsage, 'has-turn-result': turnResult, 'has-branches': branchNavigator }"
+      :data-turn-result-run-id="turnResult?.runId"
+      :data-task-result-run-id="turnResult?.runId"
       :copy-text="messageText"
       :created-at="message.createdAt"
       :language="language"
       :role="message.role"
       :target-key="`message-${message.id}`"
+      :regenerate-target-key="turnResult ? `run-${turnResult.runId}` : undefined"
       :usage="turnUsage"
+      :following-up="followingUp"
       @activate-branch="emit('activateBranch', $event)"
-      @regenerate="emit('regenerate')"
+      @regenerate="resultTarget.regenerateRunId && emit('regenerate', resultTarget.regenerateRunId)"
+      @followup="resultTarget.followupMessageId && emit('followup', resultTarget.followupMessageId)"
       @start-edit="emit('startEdit')"
     />
   </article>
@@ -171,12 +191,16 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
   pointer-events: none;
   transition: opacity 120ms ease;
 
-  &.has-usage {
+  &.has-usage,
+  .is-followup-source &,
+  &.has-turn-result,
+  &.has-branches {
     position: static;
   }
 
+  &:has([data-speech-playing="true"]),
   .buddy-chat-message:hover &,
-  .buddy-chat-message:focus-within & {
+  .buddy-chat-message:has(:focus-visible) & {
     opacity: 1;
     pointer-events: auto;
   }

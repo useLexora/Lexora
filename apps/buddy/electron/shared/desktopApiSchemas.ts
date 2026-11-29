@@ -4,21 +4,29 @@ import { browserPreferencesPatchSchema } from '../../shared/browser/browserPrefe
 import { DESKTOP_NAVIGATION_LAYOUTS } from '../../shared/desktopNavigationLayout'
 import { extensionAuthorSchema } from '../../shared/extensions/extensionIdentity'
 import { fileIconPreferenceSchema } from '../../shared/icons/fileIconTheme'
+import { imagePreferencesSchema } from '../../shared/images/imagePreferences'
+import { desktopExitBehaviorSchema } from '../../shared/lifecycle/exitBehavior'
+import { downloadSettingsSchema } from '../../shared/network/downloadSettings'
 import { proxySettingsSchema } from '../../shared/network/proxySettings'
+import { notificationSoundPreferencesPatchSchema } from '../../shared/notifications/notificationSound'
 import { featureDiscoverySchema } from '../../shared/onboarding/featureDiscovery'
 import { BUDDY_PERMISSION_MODES } from '../../shared/permissions/permissionMode'
 import { runtimePreferencesSchema } from '../../shared/runtime/runtimePreferences'
 import { keybindingsSchema } from '../../shared/shortcuts/keybindingSchema'
+import { speechPreferencesSchema } from '../../shared/speech/speechApi'
 import { localBackupLimitSchema } from '../../shared/storage/backupRetention'
 import { themePreferenceSchema } from '../../shared/theme/themePreferences'
 import { typographyPreferencesSchema } from '../../shared/typography/typographyPreferences'
 import {
   DESKTOP_CHAT_OUTLINE_POSITIONS,
+  DESKTOP_CHAT_READING_WIDTHS,
   DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH,
   DESKTOP_TASK_SIDEBAR_SECTIONS,
 } from './desktopApi'
 import { DESKTOP_CHAT_WELCOME_MAX_ITEMS, DESKTOP_CHAT_WELCOME_MAX_LENGTH, DESKTOP_CHAT_WELCOME_VARIANT_IDS } from './desktopChatWelcome'
+import { desktopUpdateChannelSchema } from './desktopUpdates'
 import { isLexoraReleaseUrl } from './productLinks'
+import { welcomeCompanionImageSchema, welcomeCompanionImagesSchema } from './welcomeCompanionImage'
 
 const taskSidebarPinnedItemSchema = z.discriminatedUnion('kind', [
   z.object({ id: z.string().min(1).max(128), kind: z.literal('conversation') }).strict(),
@@ -58,6 +66,7 @@ export const feedbackIssueInputSchema = z.object({
 
 export const clipboardWriteTextInputSchema = z.object({
   text: z.string(),
+  html: z.string().max(4 * 1024 * 1024).optional(),
 }).strict()
 
 export const releasePageInputSchema = z.object({
@@ -80,20 +89,26 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
   runtime: runtimePreferencesSchema.partial().optional(),
   browser: browserPreferencesPatchSchema.optional(),
   proxy: proxySettingsSchema.optional(),
+  downloads: downloadSettingsSchema.partial().optional(),
   desktop: z.object({
     featureDiscovery: featureDiscoverySchema.optional(),
     featureAnnouncementsEnabled: z.boolean().optional(),
     onboardingCompleted: z.boolean().optional(),
     backgroundCloseNoticeShown: z.boolean().optional(),
     chat: z.object({
+      followUpBehavior: z.enum(['queue', 'steer']).optional(),
       outlinePosition: z.enum(DESKTOP_CHAT_OUTLINE_POSITIONS).optional(),
+      readingWidth: z.enum(DESKTOP_CHAT_READING_WIDTHS).optional(),
       pasteTextAsAttachment: z.boolean().optional(),
+      chineseInputTriggers: z.boolean().optional(),
       permissionMode: z.enum(BUDDY_PERMISSION_MODES).optional(),
       welcome: z.string().trim().min(1).max(64).optional(),
       welcomeItems: desktopChatWelcomeItemsSchema.optional(),
       welcomeEnabled: z.boolean().optional(),
       welcomeGreetingEnabled: z.boolean().optional(),
       welcomeCompanionEnabled: z.boolean().optional(),
+      welcomeCompanionImage: welcomeCompanionImageSchema.optional(),
+      welcomeCompanionImages: welcomeCompanionImagesSchema.optional(),
     }).strict().optional(),
     contextPanelMode: z.enum(['task', 'space', 'independent']).optional(),
     contextPanelGlobal: z.boolean().optional(),
@@ -103,13 +118,18 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     taskSidebar: taskSidebarPreferencesSchema.optional(),
     profile: desktopUserProfilePatchSchema.optional(),
     developerToolsEnabled: z.boolean().optional(),
+    images: imagePreferencesSchema.optional(),
+    speech: speechPreferencesSchema.optional(),
     pluginAuthor: extensionAuthorSchema.optional(),
     language: z.enum(['zh-CN', 'en-US']).optional(),
+    exitBehavior: desktopExitBehaviorSchema.optional(),
     launchAtLogin: z.boolean().optional(),
     notificationsEnabled: z.boolean().optional(),
+    notificationSound: notificationSoundPreferencesPatchSchema.optional(),
     subtaskNotificationsEnabled: z.boolean().optional(),
     updateNotificationsEnabled: z.boolean().optional(),
     autoDownloadUpdates: z.boolean().optional(),
+    updateChannel: desktopUpdateChannelSchema.optional(),
     localBackupLimit: localBackupLimitSchema.optional(),
     notifyWhenFocused: z.boolean().optional(),
     sidebarCollapsed: z.boolean().optional(),

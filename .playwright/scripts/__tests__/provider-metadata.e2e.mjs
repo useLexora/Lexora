@@ -1,8 +1,9 @@
 import http from 'node:http'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 
-test('custom service wizard enables discovered aliases and displays service capabilities', async ({ buddy }, testInfo) => {
-  const modelId = 'opaque-alias-high'
+const modelId = 'opaque-alias-high'
+
+test('custom service wizard discovers and displays service model metadata', async ({ buddy }, testInfo) => {
   const server = http.createServer((_request, response) => {
     response.setHeader('content-type', 'application/json')
     response.end(JSON.stringify({ models: [{
@@ -35,6 +36,7 @@ test('custom service wizard enables discovered aliases and displays service capa
     await auth.getByRole('button', { name: '继续', exact: true }).click()
     await wizard.getByRole('button', { name: '同步模型', exact: true }).click()
     const discovered = wizard.locator('.desktop-provider-add-dialog__model-row').filter({ hasText: modelId })
+    await expect(discovered.locator('small')).toHaveText(modelId)
     await expect(discovered.getByText('Fixture model', { exact: true })).toBeVisible()
     const enabled = discovered.getByRole('switch')
     await expect(enabled).not.toBeChecked()
@@ -47,10 +49,11 @@ test('custom service wizard enables discovered aliases and displays service capa
     await provider.getByRole('button', { name: '管理', exact: true }).click()
     const model = page.locator('.desktop-provider-detail__model-row').filter({ hasText: modelId })
     await expect(model.getByRole('switch')).toBeChecked()
+    await expect(model.getByRole('checkbox', { name: '图片', exact: true })).toBeChecked()
     await model.getByRole('button', { name: '管理', exact: true }).click()
     const detail = page.locator('.desktop-model-detail-dialog')
-    await expect(detail.getByText('原生输入能力', { exact: true })).toBeVisible()
-    await expect(detail.locator('.desktop-model-capabilities-panel')).toContainText('图片')
+    await expect(detail.getByText('模型能力', { exact: true })).toBeVisible()
+    await expect(detail.locator('.desktop-model-capabilities-panel').getByRole('checkbox', { name: '图片', exact: true })).toBeChecked()
     await expect(detail.locator('.desktop-model-thinking-panel')).toContainText('low / medium / high')
     await expect(detail.locator('.desktop-model-parameters-panel dd')).toHaveText(['1,048,576', '65,536'])
     await page.screenshot({ path: testInfo.outputPath('service-model-metadata.png'), animations: 'disabled' })

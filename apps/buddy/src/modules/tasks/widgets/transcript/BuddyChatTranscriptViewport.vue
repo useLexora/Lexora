@@ -1,15 +1,19 @@
 <script setup lang="ts">
+import type { ChatTranscriptDisplayRow } from '../../model/transcript/chatMessageTime'
 import type {
   BuddyChatTranscriptViewportHandle,
   ChatMessageScrollMetrics,
 } from './chatMessageViewport'
-import { NScrollbar } from 'naive-ui'
 import { useTemplateRef } from 'vue'
 import BuddyChatReturnToLatest from './BuddyChatReturnToLatest.vue'
+import BuddyChatVirtualRow from './BuddyChatVirtualRow.vue'
 import { useChatTranscriptViewport } from './useChatTranscriptViewport'
 
 const props = defineProps<{
+  rows: readonly ChatTranscriptDisplayRow[]
+  editingMessageId?: string | null
   hasOlderMessages: boolean
+  hasTail?: boolean
   returnToLatestLabel: string
   showReturnToLatest: boolean
 }>()
@@ -17,15 +21,23 @@ const props = defineProps<{
 const emit = defineEmits<{
   activeMessageChange: [messageId: string | null]
   contentResize: [metrics: ChatMessageScrollMetrics]
+  readerScrollIntent: []
   returnToLatest: []
   scroll: [metrics: ChatMessageScrollMetrics, options?: { userInitiated?: boolean }]
 }>()
 
 const root = useTemplateRef<HTMLElement>('root')
 const content = useTemplateRef<HTMLElement>('content')
-const { handle, handleScroll } = useChatTranscriptViewport(root, content, {
+const { handle, handleScroll, measureRow, virtualRows, totalHeight, tailOffset } = useChatTranscriptViewport(root, content, {
+  rows: () => props.rows,
+  editingMessageId: () => props.editingMessageId ?? null,
+  hasTail: () => props.hasTail ?? false,
+  hasOlderMessages: () => props.hasOlderMessages,
+  following: () => !props.showReturnToLatest,
+}, {
   onActiveMessageChange: messageId => emit('activeMessageChange', messageId),
   onContentResize: metrics => emit('contentResize', metrics),
+  onReaderScrollIntent: () => emit('readerScrollIntent'),
   onScroll: (metrics, options) => emit('scroll', metrics, options),
 })
 defineExpose<BuddyChatTranscriptViewportHandle>(handle)
@@ -33,21 +45,28 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 
 <template>
   <div ref="root" class="buddy-chat-transcript-viewport relative h-full min-h-0">
-    <NScrollbar
-      class="buddy-chat-transcript-viewport__scrollbar"
-      container-class="buddy-chat-transcript-viewport__scrollport"
-      content-style="min-height: 100%"
-      trigger="none"
-      @scroll="handleScroll"
-    >
+    <div class="buddy-chat-transcript-viewport__scrollport h-full overflow-x-hidden overflow-y-scroll" @scroll="handleScroll">
       <div
         ref="content"
-        class="buddy-chat-transcript-viewport__content min-h-full"
-        :class="{ 'has-older-messages': props.hasOlderMessages }"
+        class="buddy-chat-transcript-viewport__content relative min-h-full"
+        :style="{ height: `${totalHeight}px` }"
+        :data-transcript-row-count="rows.length"
       >
-        <slot />
+        <BuddyChatVirtualRow
+          v-for="row in virtualRows"
+          :key="String(row.key)"
+          :ref="measureRow"
+          :row-key="String(row.key)"
+          :data-index="row.index"
+          :style="{ transform: `translateY(${row.start + (row.items.length || row.spacer ? 0 : tailOffset)}px)`, height: row.spacer ? `${row.size}px` : undefined }"
+        >
+          <template v-for="item in row.items" :key="item.key">
+            <slot :item="item" />
+          </template>
+          <slot v-if="!row.items.length && !row.spacer" name="tail" />
+        </BuddyChatVirtualRow>
       </div>
-    </NScrollbar>
+    </div>
     <Transition name="buddy-chat-return-to-latest">
       <div
         v-if="showReturnToLatest"
@@ -65,25 +84,25 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 <style scoped lang="scss">
 .buddy-chat-transcript-viewport {
   container-type: inline-size;
+  contain: strict;
 }
 
-:deep(.buddy-chat-transcript-viewport__scrollbar) {
-  height: 100%;
-
-  .n-scrollbar-rail--vertical .n-scrollbar-rail__scrollbar {
-    transition:
-      height 160ms ease-out,
-      background-color 160ms ease-out;
-
-    &:active {
-      transition: none;
-    }
-  }
-}
-
-:deep(.buddy-chat-transcript-viewport__scrollport) {
+.buddy-chat-transcript-viewport__scrollport {
   overflow-anchor: none;
   overscroll-behavior: contain;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--buddy-border-strong);
+
+    &:hover {
+      background: var(--buddy-text-disabled);
+    }
+  }
 
   &:focus-visible {
     outline: 0;
@@ -91,11 +110,11 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 }
 
 .buddy-chat-transcript-viewport__content {
-  width: 100cqw;
-  padding-block: 1.5rem 1rem;
+  width: 100%;
 
-  &.has-older-messages {
-    padding-top: 2rem;
+  :deep(.markdown-renderer) {
+    content-visibility: visible;
+    contain-intrinsic-size: none;
   }
 }
 
@@ -123,10 +142,6 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :deep(.buddy-chat-transcript-viewport__scrollbar .n-scrollbar-rail--vertical .n-scrollbar-rail__scrollbar) {
-    transition: none;
-  }
-
   .buddy-chat-return-to-latest-enter-active,
   .buddy-chat-return-to-latest-leave-active {
     transition: none;

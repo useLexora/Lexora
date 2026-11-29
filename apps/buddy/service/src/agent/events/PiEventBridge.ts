@@ -1,13 +1,14 @@
 import type { AgentSessionEvent, CompactionResult } from '@earendil-works/pi-coding-agent'
 import type { ApplicationDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
+import type { ToolExecutionPhaseChange, ToolExecutionTiming } from '../../../../shared/runs/toolExecutionPhase'
 import type { RunEventWriter } from '../../events/RunEventPorts'
 import type { BuddyUsagePurpose } from '../../usage/recordPiUsage'
 import type { UsageService } from '../../usage/UsageService'
 import type { BuddySessionEventSource } from '../sessions/ReusableBuddySession'
-import type { BuddyProjectedEvent } from './projectPiEvent'
+import type { BuddyProjectedEvent, PiEventProjection } from './projectPiEvent'
 import { safeDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { RunEventLogUnavailableError } from '../../events/RunEventFailure'
-import { isPiShellToolName } from '../extensions/piBuiltinTools'
+import { isShellToolName } from '../extensions/piBuiltinTools'
 import { BufferedRunEventWriter } from './BufferedRunEventWriter'
 import { PiApplicationObserver } from './PiApplicationObserver'
 import {
@@ -51,10 +52,7 @@ export interface PiEventBridgeSettlement {
   writerError: unknown | null
 }
 
-export interface PiTurnEventOutcome {
-  failureCode: string | undefined
-  failureMessage: string | undefined
-}
+export type PiTurnEventOutcome = Pick<PiEventProjection, 'failureCode' | 'failureMessage' | 'launchFailure'>
 
 interface PiEventChannel {
   flush: () => Promise<void>
@@ -63,6 +61,7 @@ interface PiEventChannel {
 }
 
 export interface PiTurnEventChannel extends PiEventChannel {
+  projectToolExecutionPhase: (event: ToolExecutionPhaseChange) => void
   readonly outcome: PiTurnEventOutcome
   projectToolExecutionAuthorized: (
     event: PiToolExecutionAuthorizedEvent,
@@ -133,9 +132,9 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   readonly #session: BuddySessionEventSource
   readonly #timestamp: () => string
   readonly #usage: PiUsageService
+  readonly #toolPhases = new Map<string, ToolExecutionTiming & { since: number }>()
   #eventTail = Promise.resolve()
-  #failureCode: string | undefined
-  #failureMessage: string | undefined
+  #outcome: PiTurnEventOutcome = {}
   #pendingTerminalToolUpdates = new Map<string, PiToolExecutionUpdateEvent>()
   #terminalToolUpdateTimer: NodeJS.Timeout | undefined
 
@@ -160,16 +159,28 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   }
 
   get outcome(): PiTurnEventOutcome {
-    return {
-      failureCode: this.#failureCode,
-      failureMessage: this.#failureMessage,
-    }
+    return { ...this.#outcome }
   }
 
   async flush(): Promise<void> {
     this.#flushPendingTerminalToolUpdates()
     await this.#eventTail
     await this.#eventWriter.drain()
+  }
+
+  projectToolExecutionPhase(event: ToolExecutionPhaseChange): void {
+    const now = performance.now()
+    const previous = event.phase === 'authorizing' ? undefined : this.#toolPhases.get(event.toolCallId)
+    if (previous?.phase === 'finished' && (event.phase !== 'finished' || previous.outcome || !event.outcome))
+      return
+    if (previous?.phase === event.phase && previous.outcome === event.outcome && JSON.stringify(previous.waitingFor) === JSON.stringify(event.waitingFor))
+      return
+    const durations = { ...previous?.durations }
+    if (previous && previous.phase !== 'finished')
+      durations[previous.phase] = (durations[previous.phase] ?? 0) + Math.max(0, now - previous.since)
+    const timing: ToolExecutionTiming = { phase: event.phase, durations, executionBasis: event.executionBasis ?? previous?.executionBasis, ...(event.waitingFor ? { waitingFor: event.waitingFor } : {}), ...(event.outcome ? { outcome: event.outcome } : {}) }
+    this.#toolPhases.set(event.toolCallId, { ...timing, since: now })
+    this.#eventWriter.append({ type: 'tool.phase', payload: { toolCallId: event.toolCallId, toolName: event.toolName, timing } })
   }
 
   async projectToolExecutionAuthorized(
@@ -180,6 +191,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     this.#appendProjectedEvents(projected.events)
     await this.#eventWriter.drain()
     this.#observer.authorized(event.toolCallId)
+    this.projectToolExecutionPhase({ ...event, phase: 'preparing' })
   }
 
   async projectToolExecutionDenied(
@@ -189,6 +201,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     this.#eventWriter.appendBatch(projectToolExecutionDenied(event).events)
     await this.#eventWriter.drain()
     this.#observer.denied(event.toolCallId, event.denialCode)
+    this.projectToolExecutionPhase({ ...event, phase: 'finished' })
   }
 
   async recordCompactionResult(result: CompactionResult): Promise<void> {
@@ -219,7 +232,24 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
 
   #enqueueEvent(event: AgentSessionEvent): void {
     const observedAt = Date.now()
-    this.#eventTail = this.#eventTail.then(() => this.#handleEvent(event, observedAt))
+    const message = this.#recordEventUsage && event.type === 'message_start' && event.message.role === 'assistant'
+      ? event.message
+      : null
+    const estimate = message ? this.#session.getContextUsageEstimate?.() : null
+    const contextUsage = estimate && estimate.totalTokens > 0 && message
+      ? { ...estimate, model: message.model, provider: message.provider }
+      : null
+    this.#eventTail = this.#eventTail.then(async () => {
+      await this.#handleEvent(event, observedAt)
+      if (contextUsage) {
+        await this.#eventWriter.drain()
+        await this.#eventLog.append({
+          runId: this.#runId,
+          type: 'context.usage.updated',
+          payload: contextUsage,
+        })
+      }
+    })
   }
 
   #flushPendingTerminalToolUpdates(): void {
@@ -233,6 +263,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     this.#pendingTerminalToolUpdates.clear()
     for (const event of updates)
       this.#enqueueEvent(event)
+    this.#eventTail = this.#eventTail.then(() => this.#eventWriter.drain())
   }
 
   #queueTerminalToolUpdate(event: PiToolExecutionUpdateEvent): void {
@@ -250,20 +281,20 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   async #handleEvent(event: AgentSessionEvent, observedAt: number): Promise<void> {
     const projected = projectPiEvent(event, this.#projectionState, observedAt)
     if (projected.failureCode) {
-      this.#failureCode = projected.failureCode
-      this.#failureMessage = projected.failureMessage
+      const { failureCode, failureMessage, launchFailure } = projected
+      this.#outcome = { failureCode, failureMessage, launchFailure }
     }
-    if (event.type === 'auto_retry_end' && event.success) {
-      this.#failureCode = undefined
-      this.#failureMessage = undefined
+    else if ((event.type === 'message_end' && event.message.role === 'assistant') || (event.type === 'auto_retry_end' && event.success)) {
+      this.#outcome = {}
     }
-    if (event.type === 'message_end' && event.message.role === 'assistant') {
-      if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
-        this.#failureCode = undefined
-        this.#failureMessage = undefined
-      }
+    else if (event.type === 'auto_retry_start') {
+      delete this.#outcome.launchFailure
     }
+    if (event.type === 'tool_execution_end')
+      this.projectToolExecutionPhase({ toolCallId: event.toolCallId, toolName: event.toolName, phase: 'finished' })
     this.#appendProjectedEvents(projected.events)
+    if (event.type === 'tool_execution_start')
+      this.projectToolExecutionPhase({ toolCallId: event.toolCallId, toolName: event.toolName, phase: 'authorizing' })
     if (this.#recordEventUsage)
       await this.#recordUsageFromEvent(event, projected.sourceMessageId)
   }
@@ -390,7 +421,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
 function isTerminalToolExecutionUpdate(
   event: AgentSessionEvent,
 ): event is PiToolExecutionUpdateEvent {
-  return event.type === 'tool_execution_update' && (isPiShellToolName(event.toolName) || event.toolName === 'lexora_host_shell')
+  return event.type === 'tool_execution_update' && (isShellToolName(event.toolName) || event.toolName === 'lexora_host_shell')
 }
 
 async function settledError(promise: Promise<unknown>): Promise<unknown> {

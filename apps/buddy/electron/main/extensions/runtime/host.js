@@ -1,10 +1,20 @@
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
+import { createExtensionInferenceClient } from '../../../../shared/extensions/extensionInferenceClient'
 import { createExtensionNetworkClient, createExtensionResourceClient } from '../../../../shared/extensions/extensionResourceClient'
+import { createExtensionWorkers } from '../../../../shared/extensions/extensionWorkers'
 import { createThemeClient } from '../../../../shared/theme/themeClient'
 import { ExtensionHostEvents } from './ExtensionHostEvents'
 
 const bridge = window.lexoraExtensionHost
+const lifetime = new AbortController()
+const workers = createExtensionWorkers(new URL('/__package/', location.href), lifetime.signal, Worker)
+addEventListener('pagehide', () => lifetime.abort(), { once: true })
 const commands = new Map()
+const cleanupCallbacks = new Map()
+lifetime.signal.addEventListener('abort', () => {
+  for (const callbacks of cleanupCallbacks.values()) callbacks.controller.abort()
+  cleanupCallbacks.clear()
+}, { once: true })
 const agentTools = new Map()
 const agentActions = new Map()
 const conditions = new Map()
@@ -22,6 +32,79 @@ let activated = false
 const interactions = new Map()
 const code = (error, method) => /^EXTENSION_[A-Z_]+$/.test(error?.message) ? error.message : method === 'activate' ? 'EXTENSION_ACTIVATION_FAILED' : 'EXTENSION_OPERATION_FAILED'
 const request = (method, params = null) => bridge.request(method, params)
+function executionCapabilities(invocationId, signal) {
+  const scoped = (method, params = null) => {
+    signal.throwIfAborted()
+    return request('invocation.request', { invocationId, method, params })
+  }
+  return Object.freeze({
+    resources: createExtensionResourceClient(scoped),
+    network: createExtensionNetworkClient(scoped),
+    inference: createExtensionInferenceClient(scoped, events),
+    storage: Object.freeze({ get: () => scoped('storage.get'), set: value => scoped('storage.set', { value, version: manifest.dataVersion }) }),
+    window: Object.freeze({ styles: Object.freeze({ set: (id, css) => scoped('window.styles.set', { id, css }), remove: id => scoped('window.styles.remove', { id }) }) }),
+    views: Object.freeze({ broadcast: message => scoped('views.broadcast', message), open: (type, options = {}) => scoped('views.open', { type, resource: options.resource ?? null, state: options.state ?? {} }) }),
+    placements: Object.freeze({ show: (id, options) => scoped('placements.show', { id, ...(typeof options === 'string' ? { instanceId: options } : options ?? {}) }), hide: (id, options) => scoped('placements.hide', { id, ...(typeof options === 'string' ? { instanceId: options } : options ?? {}) }) }),
+    notifications: Object.freeze({ show: notification => scoped('notifications.show', notification) }),
+  })
+}
+
+function cleanupCommand(token, signal) {
+  let used = false
+  return Object.freeze({ run: async (options) => {
+    if (used || signal.aborted || lifetime.signal.aborted)
+      throw new Error('EXTENSION_METHOD_DENIED')
+    if (typeof options?.confirm !== 'function')
+      throw new Error('EXTENSION_TASK_CLEANUP_CONFIRMATION_REQUIRED')
+    if (options.onProgress !== undefined && typeof options.onProgress !== 'function')
+      throw new Error('EXTENSION_INVALID_ARGUMENT')
+    used = true
+    const callbacks = { confirm: options.confirm, onProgress: options.onProgress, controller: new AbortController(), used: false }
+    const cancel = () => {
+      cleanupCallbacks.delete(token)
+      callbacks.controller.abort()
+    }
+    cleanupCallbacks.set(token, callbacks)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await request('taskCleanup.run', { token })
+    }
+    finally {
+      signal.removeEventListener('abort', cancel)
+      cancel()
+    }
+  } })
+}
+
+async function confirmCleanup(token, preview) {
+  const callbacks = cleanupCallbacks.get(token)
+  if (!callbacks || callbacks.used || callbacks.controller.signal.aborted)
+    throw new Error('EXTENSION_TASK_CLEANUP_EXPIRED')
+  callbacks.used = true
+  const { signal } = callbacks.controller
+  let cancel
+  try {
+    const confirmed = await Promise.race([
+      Promise.resolve().then(() => {
+        signal.throwIfAborted()
+        return callbacks.confirm(Object.freeze({ total: preview.total, skipped: preview.skipped }), signal)
+      }),
+      new Promise((resolve, reject) => {
+        cancel = () => reject(new Error('EXTENSION_TASK_CLEANUP_EXPIRED'))
+        signal.addEventListener('abort', cancel, { once: true })
+      }),
+    ])
+    if (signal.aborted || cleanupCallbacks.get(token) !== callbacks)
+      throw new Error('EXTENSION_TASK_CLEANUP_EXPIRED')
+    if (typeof confirmed !== 'boolean')
+      throw new Error('EXTENSION_INVALID_ARGUMENT')
+    return confirmed
+  }
+  finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 function disposable(cleanup) {
   let disposed = false
   const value = { dispose() {
@@ -37,12 +120,19 @@ function disposable(cleanup) {
 bridge.subscribe(async ({ id, method, params }) => {
   try {
     let result = null
-    if (method === 'activate') {
+    if (method === 'ping') {
+      // This runs on the plugin's own event loop, independently of unresolved
+      // command promises. A slow async operation must not look like a dead host.
+      result = null
+    }
+    else if (method === 'activate') {
       manifest = params.manifest
       source.updatePanes(params.panes ?? [])
       entry = manifest.entry ? await import(`/__package/${manifest.entry}`) : {}
       context = Object.freeze({
-        extension: Object.freeze({ id: manifest.id, version: manifest.version, apiVersion: manifest.apiVersion }),
+        signal: lifetime.signal,
+        workers,
+        extension: Object.freeze({ id: manifest.id, version: manifest.version, apiVersion: manifest.apiVersion, executionScope: manifest.executionScope ?? 'desktop' }),
         events,
         themes: createThemeClient(input => request('themes.request', input), (listener) => {
           themeListeners.add(listener)
@@ -58,7 +148,11 @@ bridge.subscribe(async ({ id, method, params }) => {
             throw registrationError
           }
           commands.set(id, callback)
-          return disposable(() => commands.delete(id))
+          return disposable(() => {
+            commands.delete(id)
+            if (activated)
+              void request('commands.changed', { commands: [...commands.keys()] }).catch(() => {})
+          })
         } },
         window: { styles: Object.freeze({
           set: (id, css) => request('window.styles.set', { id, css }),
@@ -118,6 +212,8 @@ bridge.subscribe(async ({ id, method, params }) => {
           agentActions.set(id, callback)
           return disposable(() => agentActions.delete(id))
         } },
+        shells: Object.freeze({ detect: () => request('shells.detect') }),
+        inference: createExtensionInferenceClient(request, events),
         network: createExtensionNetworkClient(request),
         notifications: { show: notification => request('notifications.show', notification) },
         schedules: {
@@ -149,6 +245,7 @@ bridge.subscribe(async ({ id, method, params }) => {
       if (manifest.contributes.conditions?.some(condition => !conditions.has(condition.id)))
         throw new Error('EXTENSION_CONDITION_MISSING')
       activated = true
+      result = { commands: [...commands.keys()] }
     }
     else if (method === 'themes.changed') {
       for (const listener of themeListeners) listener()
@@ -202,12 +299,17 @@ bridge.subscribe(async ({ id, method, params }) => {
       try {
         const invocation = Object.freeze({
           signal: controller.signal,
+          capabilities: executionCapabilities(params.invocationId, controller.signal),
           task: Object.freeze({ get: () => call('task.get'), messages: () => call('task.messages'), rename: value => call('task.rename', value) }),
           models: Object.freeze({ generateText: value => call('models.generateText', value) }),
+          ...!params.action ? { scope: Object.freeze(await call('task.scope')), artifacts: Object.freeze({ publish: input => call('artifacts.publish', { ...input, resource: { id: input.resource.id } }) }), results: Object.freeze({ addImage: input => call('results.addImage', { resource: { id: input.resource.id } }) }), references: Object.freeze({ list: () => call('references.list'), resolve: (referenceId, options = {}) => call('references.resolve', { ...options, referenceId }) }) } : {},
         })
         result = (params.action ? await agentActions.get(params.action)(Object.freeze({ ...invocation, cause: copyEventSnapshot(params.cause) })) : await agentTools.get(params.tool)(params.input, invocation)) ?? null
       }
-      finally { agentInvocations.delete(params.invocationId) }
+      finally {
+        controller.abort()
+        agentInvocations.delete(params.invocationId)
+      }
     }
     else if (method === 'agent.cancel') {
       agentInvocations.get(params.invocationId)?.abort()
@@ -215,16 +317,41 @@ bridge.subscribe(async ({ id, method, params }) => {
     else if (method === 'command') {
       if (!activated || !commands.has(params.command))
         throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
-      result = await commands.get(params.command)(Object.freeze({ resource: params.resource, arguments: params.arguments ?? null, invocation: params.invocation ?? null })) ?? null
+      const controller = new AbortController()
+      try {
+        result = await commands.get(params.command)(Object.freeze({ signal: controller.signal, capabilities: executionCapabilities(params.scopeId, controller.signal), resource: params.resource, arguments: params.arguments ?? null, invocation: params.invocation ?? null, taskCleanup: params.cleanupToken ? cleanupCommand(params.cleanupToken, controller.signal) : undefined })) ?? null
+      }
+      finally { controller.abort() }
+    }
+    else if (method === 'taskCleanup.confirm') {
+      result = await confirmCleanup(params.token, params.preview)
+    }
+    else if (method === 'taskCleanup.cancel') {
+      const callbacks = cleanupCallbacks.get(params.token)
+      cleanupCallbacks.delete(params.token)
+      callbacks?.controller.abort()
+    }
+    else if (method === 'taskCleanup.progress') {
+      const listener = cleanupCallbacks.get(params.token)?.onProgress
+      if (listener) {
+        try {
+          void Promise.resolve(listener(Object.freeze({ ...params.progress }))).catch(() => {})
+        }
+        catch {}
+      }
     }
     else if (method === 'panes') {
       source.updatePanes(params.panes)
+    }
+    else if (method === 'inference.progress') {
+      source.inferenceProgress(params)
     }
     else if (method === 'interactionEnded') {
       interactions.get(params.id)?.abort()
       interactions.delete(params.id)
     }
     else if (method === 'deactivate') {
+      lifetime.abort()
       for (const controller of conditionEvaluations.values()) controller.abort()
       conditionEvaluations.clear()
       for (const controller of agentInvocations.values()) controller.abort()
@@ -253,6 +380,8 @@ bridge.subscribe(async ({ id, method, params }) => {
     bridge.reply(id, true, result)
   }
   catch (error) {
+    if (method === 'activate')
+      lifetime.abort()
     bridge.reply(id, false, code(error, method))
   }
 })

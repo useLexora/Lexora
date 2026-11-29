@@ -21,9 +21,9 @@ const showAddDialog = shallowRef(false)
 const resumeProviderId = shallowRef<string | null>(null)
 
 const addedProviders = computed(() => props.providerSettings.providers.value.filter(provider => provider.added))
-const authProviderName = computed(() => props.providerSettings.providers.value.find(
+const authProvider = computed(() => props.providerSettings.providers.value.find(
   provider => provider.id === props.providerSettings.authChallenge.value?.providerId,
-)?.displayName ?? null)
+) ?? null)
 
 function openAddDialog(providerId: string | null = null) {
   props.providerSettings.clearModelProviderError()
@@ -35,8 +35,10 @@ function manageProvider(providerId: string) {
   emit('manageProvider', providerId)
 }
 
-function providerAuthenticationLabel(type: NonNullable<LocalProvider['storedCredentialType']>) {
-  return type === 'api_key' ? 'API Key' : 'OAuth'
+function providerAuthenticationLabel(provider: LocalProvider) {
+  if (provider.authentication === 'none')
+    return t('desktop.providers.noAuthentication')
+  return provider.storedCredentialType === 'api_key' ? 'API Key' : 'OAuth'
 }
 </script>
 
@@ -68,10 +70,10 @@ function providerAuthenticationLabel(type: NonNullable<LocalProvider['storedCred
                 {{ provider.displayName }}
               </strong>
               <span
-                v-if="provider.storedCredentialType"
+                v-if="provider.authentication === 'none' || provider.storedCredentialType"
                 class="flex-none text-accent-text text-[0.66rem] font-600"
               >
-                {{ providerAuthenticationLabel(provider.storedCredentialType) }}
+                {{ providerAuthenticationLabel(provider) }}
               </span>
             </div>
             <div class="flex overflow-hidden min-w-0 items-center text-muted text-[0.68rem]">
@@ -91,7 +93,13 @@ function providerAuthenticationLabel(type: NonNullable<LocalProvider['storedCred
               </template>
             </div>
           </div>
-          <template v-if="!provider.setupComplete">
+          <template v-if="provider.credentialUnavailable">
+            <span class="text-warning text-[0.72rem]">{{ t('desktop.providers.credentialUnavailable') }}</span>
+            <NButton size="small" @click="manageProvider(provider.id)">
+              {{ t('desktop.providers.viewConfiguration') }}
+            </NButton>
+          </template>
+          <template v-else-if="!provider.setupComplete && !provider.plugin">
             <NButton size="small" @click="openAddDialog(provider.id)">
               {{ t('desktop.providers.continueSetup') }}
             </NButton>
@@ -164,7 +172,7 @@ function providerAuthenticationLabel(type: NonNullable<LocalProvider['storedCred
     />
     <DesktopProviderAuthDialog
       :challenge="providerSettings.authChallenge.value"
-      :provider-name="authProviderName"
+      :provider="authProvider"
       :language="language"
       @cancel="providerSettings.cancelAuth"
       @submit="providerSettings.respondToAuth"

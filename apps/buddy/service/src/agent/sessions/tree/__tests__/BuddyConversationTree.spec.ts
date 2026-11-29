@@ -23,9 +23,11 @@ import { createConversationMemberRepository } from '../../../../storage/conversa
 import { createConversationRepository } from '../../../../storage/conversationRepository'
 import { createConversationTreeRepository } from '../../../../storage/conversationTreeRepository'
 import { openBuddyDatabase } from '../../../../storage/database'
+import { createExecutionWorkRepository } from '../../../../storage/executionWorkRepository'
 import { createMailboxRepository, hashExecutionMailboxMessage } from '../../../../storage/mailboxRepository'
 import { createRunInputRepository } from '../../../../storage/runInputRepository'
 import { createRunRepository } from '../../../../storage/runRepository'
+import { createSessionReferenceRepository } from '../../../../storage/sessionReferenceRepository'
 import { actorThreadId, createThreadBindingRepository } from '../../../../storage/threadBindingRepository'
 import { createUsageRepository } from '../../../../storage/usageRepository'
 import { createBuddyInputReferenceMessage } from '../../../context/BuddyInputReference'
@@ -41,6 +43,94 @@ afterEach(async () => {
 })
 
 describe('native conversation tree', () => {
+  it('runs branch sessions on separate journals and recovers public ancestry without touching the legacy journal', async () => {
+    const f = await createFixture()
+    const legacy = f.run('legacy-root', 'b0', 'legacy-question')
+    const old = await f.open(legacy)
+    await old.cursor.begin(old.session.session, legacy.id)
+    old.cursor.manager.appendMessage(assistant([{ type: 'text', text: 'LEGACY_PRIVATE_DETAIL' }]))
+    f.publish(legacy, 'legacy-answer', 'SHARED_PUBLIC_ANCESTRY')
+    old.cursor.finish()
+    f.complete(legacy)
+    await old.session.shutdown('quit')
+    const legacyBytes = await readFile(old.session.piSessionFile)
+    f.branch('b1', 'legacy-answer')
+    const makeRun = (id: string, branch: string) => {
+      const run = f.run(id, branch, `input-${id}`)
+      const thread = f.threads.ensureActor(run.conversationId, run.buddyId, run.startedAt, branch)
+      f.database.prepare('UPDATE runs SET thread_id = ? WHERE id = ?').run(thread.id, run.id)
+      return f.runs.findById(run.id)!
+    }
+    const a = makeRun('parallel-A', 'b0')
+    const b = makeRun('parallel-B', 'b1')
+    const [openedA, openedB] = await Promise.all([f.open(a), f.open(b)])
+    expect(openedA.session.piSessionFile).not.toBe(openedB.session.piSessionFile)
+    expect(openedA.session.piSessionFile).not.toBe(old.session.piSessionFile)
+    await Promise.all([openedA.cursor.begin(openedA.session.session, a.id), openedB.cursor.begin(openedB.session.session, b.id)])
+    await Promise.all([openedA.session.session.prompt('ONLY_BRANCH_A_INPUT'), openedB.session.session.prompt('ONLY_BRANCH_B_INPUT')])
+    const payloadA = f.requests.find(request => request.includes('ONLY_BRANCH_A_INPUT'))!
+    const payloadB = f.requests.find(request => request.includes('ONLY_BRANCH_B_INPUT'))!
+    expect(payloadA).toContain('SHARED_PUBLIC_ANCESTRY')
+    expect(payloadB).toContain('SHARED_PUBLIC_ANCESTRY')
+    expect(payloadA).not.toContain('ONLY_BRANCH_B_INPUT')
+    expect(payloadB).not.toContain('ONLY_BRANCH_A_INPUT')
+    expect(payloadA + payloadB).not.toContain('LEGACY_PRIVATE_DETAIL')
+    openedA.cursor.finish()
+    openedB.cursor.finish()
+    await Promise.all([openedA.session.shutdown('quit'), openedB.session.shutdown('quit')])
+    expect(await readFile(old.session.piSessionFile)).toEqual(legacyBytes)
+  })
+
+  it.each([
+    ['actor', 'none'],
+    ['npc', 'none'],
+    ['actor', 'selected'],
+    ['npc', 'selected'],
+    ['actor', 'conversation'],
+    ['npc', 'conversation'],
+  ] as const)('projects the admitted %s context policy %s into the actual Pi request', async (kind, policy) => {
+    const f = await createFixture()
+    const earlier = f.run('earlier', 'b0', 'q1')
+    f.publish(earlier, 'selected-material', 'SELECTED_PUBLIC_FACT_173')
+    f.complete(earlier)
+    const other = f.run('other', 'b0', 'q2')
+    f.publish(other, 'unrelated-material', 'UNRELATED_PUBLIC_FACT_981')
+    f.complete(other)
+    const parent = f.run('parent', 'b0', 'q3')
+    const child = kind === 'npc' ? f.npc(parent, 'child') : f.child(parent, 'child', f.actor('Isolated actor'))
+    createExecutionWorkRepository(f.database).configure(child.id, { contextMode: policy === 'conversation' ? 'conversation' : 'isolated', contextSourceIds: policy === 'selected' ? ['message:selected-material'] : [] })
+    f.database.prepare('UPDATE run_public_snapshots SET public_sequence = ? WHERE run_id = ?').run(f.repository.getPublicSnapshot(parent.id), child.id)
+    const opened = await f.open(child)
+    await opened.cursor.begin(opened.session.session, child.id)
+    await opened.session.session.prompt('Read only supplied task material')
+    const payload = f.requests.at(-1)!
+    expect(payload.includes('SELECTED_PUBLIC_FACT_173')).toBe(policy !== 'none')
+    expect(payload.includes('UNRELATED_PUBLIC_FACT_981')).toBe(policy === 'conversation')
+    await opened.session.shutdown('quit')
+  })
+
+  it('does not pull a later publication into a selected child admission snapshot', async () => {
+    const f = await createFixture()
+    const parent = f.run('parent', 'b0', 'q1')
+    const child = f.child(parent, 'child', f.actor('Reader'))
+    f.publish(parent, 'late', 'LATE_NOT_ADMITTED')
+    createExecutionWorkRepository(f.database).configure(child.id, { contextMode: 'isolated', contextSourceIds: ['message:late'] })
+    const opened = await f.open(child)
+    await opened.cursor.begin(opened.session.session, child.id)
+    await opened.session.session.prompt('Inspect supplied material')
+    expect(f.requests.at(-1)).not.toContain('LATE_NOT_ADMITTED')
+    await opened.session.shutdown('quit')
+  })
+
+  it('refuses to continue with another private thread instead of silently creating fresh context', async () => {
+    const f = await createFixture()
+    const parent = f.run('parent', 'b0', 'q1')
+    const first = f.npc(parent, 'first')
+    const next = f.npc(parent, 'next', first.buddyId)
+    createExecutionWorkRepository(f.database).configure(next.id, { previousRunId: first.id, contextMode: 'isolated', contextSourceIds: [] })
+    await expect(f.open(next)).rejects.toMatchObject({ code: 'SESSION_STORAGE_UNAVAILABLE' })
+  })
+
   it('skips quarantined native checkpoints and descendants without deleting private history', async () => {
     const quarantined = new Set<string>()
     const f = await createFixture(undefined, runId => !quarantined.has(runId))
@@ -71,6 +161,36 @@ describe('native conversation tree', () => {
     expect(JSON.stringify(fresh.cursor.manager.buildSessionContext().messages)).toContain('PRESERVED_PUBLIC_RECORD')
     expect((await readFile(inherited.session.piSessionFile)).subarray(0, originalBytes.length)).toEqual(originalBytes)
     await fresh.session.shutdown('quit')
+  })
+
+  it('delivers a host failure fact only after the failed checkpoint, without rewriting the failed answer', async () => {
+    const f = await createFixture()
+    const first = f.run('failed', 'b0', 'request')
+    const original = await f.open(first)
+    await original.cursor.begin(original.session.session, first.id)
+    original.cursor.manager.appendMessage(user('request', 'First request'))
+    original.cursor.finish()
+    const errorCode = 'MODEL_LAUNCH_QUOTA_EXCEEDED'
+    const location = '<profile>/cache/extensions/fixture.local/launches'
+    const launchFailure = { version: 1, code: errorCode, location }
+    new RunEventProjector(f.database).project([{ runId: first.id, sequence: 1, createdAt: new Date().toISOString(), type: 'run.failed', payload: { errorCode, launchFailure, errorMessage: 'PRIVATE_EXCEPTION_DETAIL' } }])
+    await original.session.shutdown('quit')
+
+    for (const position of ['after', 'before'] as const) {
+      const preview = await f.tree.snapshot(first.conversationId, first.branchId, f.root, first.id, position, first.threadId)
+      expect(JSON.stringify(preview.buildSessionContext().messages).includes('MODEL_LAUNCH_QUOTA_EXCEEDED')).toBe(position === 'after')
+      const next = f.run(`next-${position}`, 'b0', `question-${position}`)
+      f.source(next.id, first.id, position)
+      const opened = await f.open(next)
+      await opened.cursor.begin(opened.session.session, next.id)
+      await opened.session.session.prompt('What happened?')
+      const payload = f.requests.at(-1)!
+      expect(payload.includes('MODEL_LAUNCH_QUOTA_EXCEEDED')).toBe(position === 'after')
+      expect(payload.includes(location)).toBe(position === 'after')
+      expect(payload).not.toContain('PRIVATE_EXCEPTION_DETAIL')
+      await opened.session.shutdown('quit')
+    }
+    expect(f.conversations.listBranchMessages(first.conversationId, first.branchId).filter(message => message.role === 'assistant')).toEqual([])
   })
 
   it('includes new publications in later previews without changing earlier snapshots', async () => {
@@ -129,7 +249,8 @@ describe('native conversation tree', () => {
       runs: f.runs,
       usage: createUsageRepository(f.database),
     })
-    const materials = new SessionReferenceService({ conversations: f.conversations, publications: f.repository, attachments, artifacts: new ArtifactService({ repository: createArtifactRepository(f.database) }) })
+    const references = createSessionReferenceRepository(f.database)
+    const materials = new SessionReferenceService({ conversations: f.conversations, references, publications: f.repository, attachments, artifacts: new ArtifactService({ repository: createArtifactRepository(f.database) }) })
     const privateAnswer = 'PRIVATE_QUESTION_ANSWER_SENTINEL'
     const actorB = f.actor('Actor B')
     const a = f.run('actor-a-run', 'b0', 'q1')
@@ -176,7 +297,7 @@ describe('native conversation tree', () => {
     expect(f.repository.listPublications('conversation', 'b0')).toEqual(beforeReplay)
     expect(createMailboxRepository(f.database).findQuestion(question.questionId)?.answer?.text).toBe(privateAnswer)
     const materialTarget = materials.requireSession('conversation')
-    const materialSearch = await searchConversationHistory(f.conversations, materialTarget, { query: privateAnswer })
+    const materialSearch = await searchConversationHistory({ conversations: f.conversations, references }, materialTarget, { query: privateAnswer })
     expect(materialSearch.matches).toEqual([])
     const publicMaterial = materials.readMessage(materialTarget, { kind: 'message', messageId: 'a-answer' }, {})
     expect(publicMaterial.text).toBe('PUBLIC_A_ANSWER')
@@ -366,7 +487,6 @@ describe('native conversation tree', () => {
     expect(commits.map(event => event.kind)).toEqual(['file.created', 'binding.committed'])
     expect(commits[1]).toMatchObject({ reason: 'reconciled', treeId: commits[0]!.treeId })
     expect((await readFile(file, 'utf8')).startsWith(initial)).toBe(true)
-    expect(Reflect.set(commits[0]!, 'treeId', 'changed')).toBe(false)
     await opened.session.shutdown('quit')
   })
 
@@ -386,7 +506,6 @@ describe('native conversation tree', () => {
     const count = commits.length
     expect(commits.filter(event => event.kind === 'checkpoint.committed').map(event => event.position)).toEqual(['before', 'after'])
     const snapshot = await fixture.tree.preview('conversation', 'b0', fixture.root, actorThreadId('conversation', 'default'))
-    expect(snapshot?.getSessionFile()).toBeUndefined()
     snapshot!.appendMessage(user('private-preview', 'only in preview'))
     expect(await readFile(file, 'utf8')).toBe(saved)
     expect(JSON.stringify((await fixture.tree.preview('conversation', 'b0', fixture.root, actorThreadId('conversation', 'default')))!.getEntries())).not.toContain('only in preview')
@@ -394,42 +513,11 @@ describe('native conversation tree', () => {
     await opened.session.shutdown('quit')
   })
 
-  it('durably preserves the journal through checkpoints and reopening', async () => {
-    const fixture = await createFixture()
-    const first = fixture.run('first', 'b0', 'q1')
-    const opened = await fixture.open(first)
-    const file = opened.cursor.manager.getSessionFile()!
-    const initial = await readFile(file, 'utf8')
-    await opened.cursor.begin(opened.session.session, first.id)
-    opened.cursor.manager.appendMessage(user('q1', 'durable question'))
-    opened.cursor.manager.appendMessage(assistant([{ type: 'text', text: 'durable answer' }]))
-    opened.cursor.finish()
-    fixture.complete(first, 'a1')
-    fixture.runs.bindSession(first.id, file)
-    await opened.session.shutdown('quit')
-
-    const saved = await readFile(file, 'utf8')
-    expect(saved.startsWith(initial)).toBe(true)
-    const entries = saved.trim().split('\n').map(line => JSON.parse(line))
-    expect(entries.filter(entry => entry.customType === 'lexora.conversation.checkpoint.v1').map(entry => entry.data.position))
-      .toEqual(['before', 'after'])
-
-    const next = fixture.run('next', 'b0', 'q2')
-    const resumed = await fixture.open(next)
-    await resumed.cursor.begin(resumed.session.session, next.id)
-    expect(resumed.cursor.manager.getSessionFile()).toBe(file)
-    expect(JSON.stringify(resumed.session.session.messages)).toContain('durable answer')
-    resumed.cursor.finish()
-    await resumed.session.shutdown('quit')
-    expect((await readFile(file, 'utf8')).startsWith(saved)).toBe(true)
-  })
-
   it('keeps tool context and compaction across continuation, regeneration, another branch and restart', async () => {
     const fixture = await createFixture()
     const first = fixture.run('r1', 'b0', 'q1')
     const opened = await fixture.open(first)
     await opened.cursor.begin(opened.session.session, first.id)
-    expect(SessionManager.open(opened.cursor.manager.getSessionFile()!).getLeafEntry()?.type).toBe('custom')
     const userEntry = opened.cursor.manager.appendMessage(user('q1', 'original question'))
     opened.cursor.manager.appendMessage(assistant([{ type: 'toolCall', id: 'read-call', name: 'read', arguments: { path: 'fixture.txt' } }], 'toolUse'))
     opened.cursor.manager.appendMessage({ role: 'toolResult', toolCallId: 'read-call', toolName: 'read', content: [{ type: 'text', text: 'NATIVE_TOOL_CONTEXT' }], isError: false, timestamp: Date.now() })
@@ -614,7 +702,6 @@ describe('native conversation tree', () => {
       expect(commits.filter(event => event.kind === 'binding.committed').map(event => event.reason)).toEqual(['created', 'replaced'])
       expect(commits.find(event => event.kind === 'checkpoint.committed' && event.runId === first.id))
         .toMatchObject({ recovery: { source: 'product_history', missingAttachmentCount: 1, recoveredImageCount: 0 } })
-      expect(Reflect.set(recovered.cursor.recoveryDegradation!, 'recoveredImageCount', 9)).toBe(false)
     }
     finally {
       await recovered.session.shutdown('quit')

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { LocalConversationBranch, LocalConversationTimelineItem, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { UserQuestionRequest } from '@buddy-shared/questions/userQuestionApi'
 import type { LocalRun, LocalRunOutput } from '@buddy-shared/runs/runApi'
 
 import type { BuddyLocale } from '@/i18n/buddyI18n'
@@ -11,6 +13,7 @@ import type {
   ChatMessageScrollMetrics,
 } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
 import { computed, useTemplateRef } from 'vue'
+import { projectChatFollowupMessageIds } from '@/modules/tasks/model/transcript/chatMessageActions'
 import { createChatMessageBranchNavigatorProjector } from '@/modules/tasks/model/transcript/chatMessageBranches'
 import { createChatTranscriptDisplayRowProjector } from '@/modules/tasks/model/transcript/chatMessageTime'
 import { createChatRunTranscriptProjector } from '@/modules/tasks/model/transcript/chatRunTranscriptProjector'
@@ -23,12 +26,15 @@ import { useConversationOutline } from '../workspace/useConversationOutline'
 const props = defineProps<{
   activeBranchId: string
   actionsDisabled: boolean
+  branchNavigationDisabled?: boolean
   branches: ReadonlyArray<LocalConversationBranch>
   changeSets: ReadonlyArray<LocalChangeSetSummary>
   conversationId: string
   editingMessageId: string | null
+  followupMessageId?: string | null
   hasOlderMessages: boolean
   isLoadingOlderMessages: boolean
+  isRestoringPosition?: boolean
   language: BuddyLocale
   stoppingRunId?: string | null
   loadOutlineMessages: () => Promise<ReadonlyArray<LocalMessage>>
@@ -37,20 +43,26 @@ const props = defineProps<{
   runs: ReadonlyArray<LocalRun>
   showReturnToLatest: boolean
   timelineItems: ReadonlyArray<LocalConversationTimelineItem>
+  userQuestions?: readonly UserQuestionRequest[]
 }>()
 
 const emit = defineEmits<{
+  retryQuestion: [requestId: string]
   activateBranch: [branchId: string]
   contentResize: [metrics: ChatMessageScrollMetrics]
   editUserMessage: [messageId: string]
-  openArtifact: [artifactId: string]
+  openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
   readerLayoutIntent: []
+  readerScrollIntent: []
   regenerateAssistant: [sourceRunId: string]
+  followupAssistant: [assistantMessageId: string, branchId: string]
   returnToLatest: []
   selectOutlineMessage: [messageId: string]
   scroll: [metrics: ChatMessageScrollMetrics, options?: { userInitiated?: boolean }]
 }>()
+
+defineSlots<{ tail?: () => unknown }>()
 
 const messageList = useTemplateRef<BuddyChatMessageListHandle>('messageList')
 const { chat } = useDesktopUi()
@@ -65,8 +77,11 @@ const runProjections = computed(() => runTranscriptProjector.project(
   props.runEventBuckets,
   props.runs,
 ))
+const userQuestions = computed(() => props.userQuestions?.filter(request => request.conversationId === props.conversationId && request.branchId === props.activeBranchId))
 const transcriptProjection = computed(() => transcriptProjector.project({
   executionGroups: executionTree?.groups.value,
+  userQuestions: userQuestions.value,
+  executionInputs: executionTree?.conversationId.value === props.conversationId && executionTree.branchId.value === props.activeBranchId ? executionTree.inputs.value : undefined,
   changeSets: props.changeSets,
   outputs: props.runOutputs,
   runProjections: runProjections.value,
@@ -74,6 +89,10 @@ const transcriptProjection = computed(() => transcriptProjector.project({
   timelineItems: props.timelineItems,
 }))
 const displayRows = computed(() => displayRowProjector.project(transcriptProjection.value))
+const followupMessageIds = computed(() => projectChatFollowupMessageIds(
+  transcriptProjection.value.rows,
+  new Set(props.runs.filter(run => run.status === 'completed').map(run => run.id)),
+))
 const branchNavigators = computed(() => branchNavigatorProjector.project(
   transcriptProjection.value,
   props.branches,
@@ -90,8 +109,20 @@ const {
   transcriptProjection,
 })
 
+function prepareTurnReplacement(messageId: string, following: boolean) {
+  messageList.value?.prepareTurnReplacement(messageId, following)
+}
+
+function finishTurnReplacement() {
+  messageList.value?.finishTurnReplacement()
+}
+
 function captureScrollAnchor(): ChatMessageScrollAnchor | null {
   return messageList.value?.captureScrollAnchor() ?? null
+}
+
+function hasScrollAnchor(anchor: ChatMessageScrollAnchor): boolean {
+  return messageList.value?.hasScrollAnchor(anchor) ?? false
 }
 
 function highlightMessage(messageId: string) {
@@ -118,7 +149,10 @@ function scrollToTail(): ChatMessageScrollMetrics | null {
 }
 
 defineExpose<BuddyChatMessageListHandle>({
+  prepareTurnReplacement,
+  finishTurnReplacement,
   captureScrollAnchor,
+  hasScrollAnchor,
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
@@ -132,18 +166,23 @@ defineExpose<BuddyChatMessageListHandle>({
     ref="messageList"
     :active-branch-id="activeBranchId"
     :actions-disabled="actionsDisabled"
+    :branch-navigation-disabled="branchNavigationDisabled"
     :branch-navigators="branchNavigators"
     :conversation-id="conversationId"
     :display-rows="displayRows"
     :editing-message-id="editingMessageId"
+    :followup-message-id="followupMessageId"
+    :followup-message-ids="followupMessageIds"
     :has-older-messages="hasOlderMessages"
     :is-loading-older-messages="isLoadingOlderMessages"
+    :is-restoring-position="isRestoringPosition"
     :language="language"
     :stopping-run-id="stoppingRunId"
     :outline-items="outlineItems"
     :outline-position="chat.outlinePosition"
     :outline-loading="outlineLoading"
     :show-return-to-latest="showReturnToLatest"
+    @retry-question="emit('retryQuestion', $event)"
     @activate-branch="emit('activateBranch', $event)"
     @content-resize="emit('contentResize', $event)"
     @edit-user-message="emit('editUserMessage', $event)"
@@ -152,8 +191,14 @@ defineExpose<BuddyChatMessageListHandle>({
     @prepare-outline="prepareOutline"
     @reader-layout-intent="emit('readerLayoutIntent')"
     @regenerate-assistant="emit('regenerateAssistant', $event)"
+    @followup-assistant="(messageId, branchId) => emit('followupAssistant', messageId, branchId)"
+    @reader-scroll-intent="emit('readerScrollIntent')"
     @return-to-latest="emit('returnToLatest')"
     @select-outline-message="emit('selectOutlineMessage', $event)"
     @scroll="(metrics, options) => emit('scroll', metrics, options)"
-  />
+  >
+    <template v-if="$slots.tail" #tail>
+      <slot name="tail" />
+    </template>
+  </BuddyChatMessageList>
 </template>

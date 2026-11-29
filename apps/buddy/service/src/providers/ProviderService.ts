@@ -1,14 +1,19 @@
 import type {
+  Api,
   AuthType,
   LoginOptions,
+  Model,
   Provider,
 } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Event } from '../../../shared/events/Emitter'
+import type { ExtensionModel } from '../../../shared/extensions/extensionChat'
 import type { ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
+import type { ProviderCapabilityModel } from '../../../shared/providers/providerCapabilityModel'
 import type { ModelCatalogReference } from '../../../shared/providers/providerCatalog'
 import type { ProviderRequestHeader } from '../../../shared/providers/providerHeaders'
 import type { BuddyDefaultModel, CustomProviderInput, ProviderModelInput } from '../../../shared/providers/providerInput'
+import type { ProviderModelType } from '../../../shared/providers/providerModelType'
 import type { BuiltinProviderConfigRecord, BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
 import type { DefaultModelRepository } from '../storage/defaultModelRepository'
 import type {
@@ -16,6 +21,7 @@ import type {
   ProviderConfigRepository,
 } from '../storage/providerConfigRepository'
 import type { ProviderRepository } from '../storage/providerRepository'
+import type { ProviderResolutionRepository } from '../storage/providerResolutionRepository'
 import type { ProviderStateRepository } from '../storage/providerStateRepository'
 import type { AuthInteractionService } from './AuthInteractionService'
 import type { CredentialChange, HostCredentialStore } from './HostCredentialStore'
@@ -31,9 +37,12 @@ import { randomUUID } from 'node:crypto'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { Emitter } from '../../../shared/events/Emitter'
+import { pluginProviderPrefix } from '../../../shared/extensions/extensionChat'
 import { providerRequestHeadersSchema } from '../../../shared/providers/providerHeaders'
 import { customProviderInputSchema, defaultModelSchema, providerDisplayNameSchema } from '../../../shared/providers/providerInput'
 import { createBuiltinProviderInstance } from './createBuiltinProviderInstance'
+import { MODEL_RESOLUTION_VERSION, modelResolutionFingerprint } from './modelResolution'
+import { isCredentialStoreFailure } from './ProviderCredentialStatus'
 import { ProviderExecutionModelResolver } from './ProviderExecutionModelResolver'
 import {
   ProviderAuthenticationRequiredError,
@@ -50,20 +59,26 @@ import { ProviderRequestHeaders } from './ProviderRequestHeaders'
 import { buddyProviderSchema } from './providerSchemas'
 import { ProviderState } from './ProviderState'
 
+function isModelCredentialFailure(error: unknown): boolean {
+  return isCredentialStoreFailure(error) || (error instanceof Error && isCredentialStoreFailure(error.cause))
+}
+
 export interface ProviderModelRuntime extends ProviderModelCatalogRuntime {
   getProvider: (providerId: string) => Provider | undefined
   getProviders: () => readonly Provider[]
   login: ModelRuntime['login']
   logout: ModelRuntime['logout']
   refresh: ModelRuntime['refresh']
+  drainRefreshes?: () => Promise<void>
   registerNativeProvider: ModelRuntime['registerNativeProvider']
   unregisterProvider: (providerId: string) => void
   getAvailable: ModelRuntime['getAvailable']
 }
 
-type ModelSnapshot = Pick<ProviderModelSnapshotService, 'initialize' | 'getModels' | 'getProviders' | 'getStatus' | 'refresh'> & Partial<Pick<ProviderModelSnapshotService, 'onDidChange' | 'dispose'>>
+type ModelSnapshot = Pick<ProviderModelSnapshotService, 'initialize' | 'getModels' | 'getProviders' | 'getStatus' | 'refresh'> & Partial<Pick<ProviderModelSnapshotService, 'onDidChange' | 'dispose' | 'getMediaModels' | 'getFingerprint'>>
 
 export interface ProviderServiceOptions {
+  resolutionRepository?: ProviderResolutionRepository
   loginOptions?: LoginOptions
   requestHeaders?: ProviderRequestHeaders
   createBuiltinSource?: (providerId: string) => Provider | undefined
@@ -80,9 +95,14 @@ export interface ProviderServiceOptions {
 }
 
 export class ProviderService {
+  readonly #resolutionRepository: ProviderResolutionRepository | undefined
+  readonly #resolutions = new Emitter<{ readonly providerId: string, readonly restored: boolean }>(() => console.error('PROVIDER_RESOLUTION_OBSERVER_FAILED'))
+  readonly onDidResolve = this.#resolutions.event
+  #operationGeneration = 0
   readonly #loginOptions: LoginOptions | undefined
   readonly #requestHeaders: ProviderRequestHeaders
   readonly #builtins: BuiltinProviderConfigRepository
+  readonly #plugins = new Map<string, readonly ExtensionModel[]>()
   readonly #builtinTemplates: ReadonlyMap<string, Provider>
   readonly #createBuiltinSource: (providerId: string) => Provider | undefined
   readonly #authInteractions: AuthInteractionService
@@ -97,6 +117,7 @@ export class ProviderService {
   readonly #modelSnapshot: ModelSnapshot
   readonly #states: ProviderStateRepository
   readonly executionModels: ProviderExecutionModelResolver
+  readonly #transaction: ProviderRepository['transaction']
   readonly #state: ProviderState
   readonly #operations = new Emitter<{ readonly operationId: string, readonly operation: string, readonly stage: 'started' | 'completed' | 'failed' | 'cancelled' }>(() => console.error('PROVIDER_OPERATION_OBSERVER_FAILED'))
   readonly onDidOperate = this.#operations.event
@@ -113,7 +134,18 @@ export class ProviderService {
 
   get snapshot() { return this.#state.snapshot }
 
+  getCredentialMetadata(providerId: string): { readonly type: AuthType, readonly revision: number } | null {
+    const snapshot = this.#credentials?.snapshot
+    if (snapshot?.availability !== 'known')
+      return null
+    const credential = snapshot.providers.find(credential => credential.providerId === providerId)
+    if (credential?.presence !== 'present' || !credential.type)
+      return null
+    return { type: credential.type, revision: credential.revision }
+  }
+
   constructor(options: ProviderServiceOptions) {
+    this.#resolutionRepository = options.resolutionRepository
     this.#loginOptions = options.loginOptions
     this.#requestHeaders = options.requestHeaders ?? new ProviderRequestHeaders(options.providers.states)
     this.#builtins = options.providers.builtins
@@ -136,67 +168,120 @@ export class ProviderService {
       metadata: this.#modelSnapshot,
       modelRuntime: options.modelRuntime,
       models: options.providers.models,
+      supportsOperation: (providerId, type) => {
+        const source = this.#builtins.findById(providerId)?.builtinProviderId
+        return type === 'chat' || !((source === 'openai' || source === 'openai-codex') && this.#credentialStatus.type(providerId) === 'oauth')
+      },
     })
     this.#states = options.providers.states
+    this.#transaction = options.providers.transaction
     this.executionModels = new ProviderExecutionModelResolver({
+      isPluginAvailable: id => this.#plugins.has(id) && Boolean(this.#modelRuntime.getProvider(id)),
       builtins: options.providers.builtins,
+      configs: options.providers.configs,
       credentialStatus: options.credentialStatus,
       metadata: this.#modelSnapshot,
       modelCatalog: this.#modelCatalog,
       sessionRuntime: options.sessionRuntime,
       states: options.providers.states,
     })
-    this.#state = new ProviderState(() => this.#capture())
+    this.#state = new ProviderState(() => this.#capture(), { deferInitialRead: true })
   }
 
   async initializeProviders(): Promise<void> {
-    return this.#operate('initializeProviders', async () => {
+    return this.#operate('initializeProviders', async (generation) => {
+      this.#state.commit('initialize', () => {
+        for (const id of this.pluginProviderIds())
+          this.#modelCatalog.reconcilePluginModels(id, [])
+        this.#modelCatalog.reconcileCapabilityModels([])
+      })
       await this.#modelSnapshot.initialize()
-      const customProviderIds = new Set<string>()
-      for (const provider of this.#configs.list()) {
-        customProviderIds.add(provider.id)
-        this.#state.commit('initialize', () => {
-          this.#ensureProviderState(provider.id, provider.enabled)
-          this.#modelCatalog.seedStoredCustomModels(provider)
-          this.#modelCatalog.reconcileSyncedModelMetadata(provider)
-        })
-        this.#applyCatalog(provider.id, () => this.#modelCatalog.registerCustomProvider(provider))
-      }
-      const credentialProviderIds = new Set((await this.#credentialStatus.listOrEmpty())
-        .map(credential => credential.providerId))
+      const credentials = await this.#credentialStatus.refresh()
+      this.#assertOperationCurrent(generation)
+      const customProviders = this.#configs.list()
+      const customProviderIds = new Set(customProviders.map(provider => provider.id))
+      const instances = new Map(this.#builtins.list().map(instance => [instance.id, instance]))
       for (const provider of this.#builtinTemplates.values()) {
         const ids = provider.id === 'azure' ? [provider.id, 'azure-openai-responses'] : [provider.id]
         for (const id of ids) {
-          if (customProviderIds.has(id)
-            || (!this.#states.findByProviderId(id) && !credentialProviderIds.has(id))) {
+          if (instances.has(id) || customProviderIds.has(id)
+            || (!this.#states.findByProviderId(id) && (!credentials.storeKnown || credentials.lookup(id) === null))) {
             continue
           }
-          this.#state.commit('initialize', () => {
-            this.#ensureProviderState(id, false)
-            if (!this.#builtins.findById(id)) {
-              const now = new Date().toISOString()
-              this.#builtins.upsert({
-                id,
-                builtinProviderId: provider.id,
-                displayName: null,
-                createdAt: now,
-                updatedAt: now,
-              })
-            }
-          })
+          const now = new Date().toISOString()
+          instances.set(id, { id, builtinProviderId: provider.id, displayName: null, createdAt: now, updatedAt: now })
         }
       }
-      const instances = this.#builtins.list()
-      for (const instance of instances) {
-        this.#state.commit('initialize', () => this.#ensureProviderState(instance.id, false))
+      for (const instance of instances.values())
         this.#registerBuiltinInstance(instance)
+      const refreshable = [...instances.keys()].filter(id => credentials.lookup(id) !== 'unknown')
+      const refreshed = refreshable.length
+        ? await this.#modelRuntime.refresh({ signal: this.#shutdown.signal, allowNetwork: false, providers: refreshable })
+        : undefined
+      const prepared = new Map<string, readonly Model<Api>[]>()
+      for (const instance of instances.values()) {
+        const credential = credentials.lookup(instance.id)
+        if (credential === 'unknown' || !this.#modelRuntime.getProvider(instance.id) || isModelCredentialFailure(refreshed?.errors.get(instance.id)))
+          continue
+        try {
+          prepared.set(instance.id, credential !== null
+            ? await this.#modelRuntime.getAvailable(instance.id)
+            : this.#modelRuntime.getModels(instance.id))
+        }
+        catch (error) {
+          if (!isModelCredentialFailure(error))
+            throw error
+        }
       }
-      if (instances.length)
-        await this.#modelRuntime.refresh({ signal: this.#shutdown.signal, allowNetwork: false, providers: instances.map(instance => instance.id) })
-      for (const instance of instances) {
-        if (this.#modelRuntime.getProvider(instance.id))
-          await this.#reconcileBuiltinModels(instance, credentialProviderIds.has(instance.id))
-      }
+      this.#assertOperationCurrent(generation)
+      this.#state.commit('initialize', () => {
+        for (const provider of customProviders) {
+          this.#ensureProviderState(provider.id, provider.enabled)
+          this.#restoreResolution(provider.id, { kind: 'custom', api: provider.api, baseUrl: provider.baseUrl, models: provider.models }, () => {
+            this.#modelCatalog.seedStoredCustomModels(provider)
+            this.#modelCatalog.reconcileSyncedModelMetadata(provider)
+          })
+          this.#applyCatalog(provider.id, () => this.#modelCatalog.registerCustomProvider(provider))
+        }
+        for (const instance of instances.values()) {
+          this.#ensureProviderState(instance.id, false)
+          if (!this.#builtins.findById(instance.id))
+            this.#builtins.upsert(instance)
+          const models = prepared.get(instance.id)
+          if (!models)
+            continue
+          const authenticated = credentials.lookup(instance.id) !== null
+          this.#restoreResolution(instance.id, this.#builtinResolutionInput(instance, authenticated, models), () => this.#commitBuiltinModels(instance, authenticated, models, true))
+        }
+      })
+    })
+  }
+
+  resolvePluginModel(model: ExtensionModel) {
+    return this.#modelCatalog.resolvePluginModel(model)
+  }
+
+  pluginProviderIds(): string[] {
+    return [...new Set([...this.#plugins.keys(), ...this.#states.list().map(state => state.providerId).filter(id => id.startsWith(pluginProviderPrefix))])]
+  }
+
+  async applyPluginProvider(id: string, provider: Provider | undefined, descriptors: readonly ExtensionModel[] | undefined): Promise<void> {
+    if (!id.startsWith(pluginProviderPrefix) || this.#configs.findById(id) || this.#builtins.findById(id))
+      throw new ProviderIdConflictError()
+    return this.#operate('applyPluginProvider', async () => {
+      this.#state.commit('discovery', () => {
+        if (provider && descriptors?.length) {
+          this.#plugins.set(id, descriptors)
+          this.#ensureProviderState(id, true)
+          this.#applyCatalog(id, () => this.#modelRuntime.registerNativeProvider(provider))
+        }
+        else {
+          this.#plugins.delete(id)
+          this.#applyCatalog(id, () => this.#modelRuntime.unregisterProvider(id))
+        }
+        this.#modelCatalog.reconcilePluginModels(id, provider?.getModels() ?? [])
+      })
+      await this.#modelRuntime.refresh({ allowNetwork: false, providers: [id], signal: this.#shutdown.signal })
     })
   }
 
@@ -209,53 +294,119 @@ export class ProviderService {
     })).sort((left, right) => left.displayName.localeCompare(right.displayName))
   }
 
+  #capabilityModels: readonly ProviderCapabilityModel[] = []
+  #capabilitySources = new Map<string, readonly ProviderCapabilityModel[]>()
+  setCapabilityModels(models: readonly ProviderCapabilityModel[], source = 'speech'): void {
+    this.#capabilitySources.set(source, models)
+    const combined = [...this.#capabilitySources.values()].flat()
+    if (JSON.stringify(combined) === JSON.stringify(this.#capabilityModels))
+      return
+    this.#state.commit('discovery', () => {
+      this.#capabilityModels = combined
+      this.#modelCatalog.reconcileCapabilityModels(combined)
+      for (const model of combined) {
+        if (model.providerId?.startsWith('plugin:'))
+          this.#ensureProviderState(model.providerId, true)
+      }
+    })
+  }
+
   async listProviders(): Promise<readonly BuddyProvider[]> {
-    const credentialList = await this.#credentialStatus.listOrEmpty()
-    const credentials = new Map(credentialList
-      .map(credential => [credential.providerId, credential.type]))
+    const credentials = await this.#credentialStatus.refresh()
     const customProviders = new Map(this.#configs.list().map(provider => [provider.id, provider]))
     const providerStates = new Map(this.#states.list().map(state => [state.providerId, state]))
     const modelSummaries = this.#modelCatalog.summarize()
     const builtinInstances = new Map(this.#builtins.list().map(instance => [instance.id, instance]))
-    const instanceIds = new Set([...builtinInstances.keys(), ...customProviders.keys()])
+    const instanceIds = new Set([...builtinInstances.keys(), ...customProviders.keys(), ...this.pluginProviderIds(), ...this.#capabilityModels.flatMap(item => item.providerId?.startsWith('plugin:') ? [item.providerId] : [])])
     const providers = [...instanceIds].map((id) => {
       const provider = this.#modelRuntime.getProvider(id)
+      const capabilities = this.#capabilityModels.filter(item => item.providerId === id)
+      const capabilityPlugin = capabilities.find(item => item.plugin)?.plugin
+      const chatPlugin = this.#plugins.get(id)?.[0]
+      const plugin = id.startsWith(pluginProviderPrefix)
+        ? chatPlugin
+          ? { id: chatPlugin.extensionId, name: chatPlugin.providerName ?? chatPlugin.extensionName, managementPage: chatPlugin.managementPage }
+          : capabilityPlugin ?? { id: id.slice(pluginProviderPrefix.length), name: id.slice(pluginProviderPrefix.length), managementPage: false }
+        : undefined
       const builtin = builtinInstances.get(id)
       const custom = customProviders.get(id)
       const template = builtin ? this.#builtinTemplates.get(builtin.builtinProviderId) : undefined
       const state = providerStates.get(id)
-      const storedCredentialType = credentials.get(id) ?? null
+      const unauthenticated = custom?.authentication === 'none'
+      const credential = plugin || unauthenticated || custom?.credentialRef === null ? null : credentials.lookup(id)
+      const credentialUnavailable = credential === 'unknown'
+      const storedCredentialType = credentialUnavailable ? null : credential
       const modelSummary = modelSummaries.get(id)
       const enabled = state?.enabled ?? custom?.enabled ?? Boolean(storedCredentialType)
       const enabledModelCount = modelSummary?.enabledModelCount ?? 0
-      const syncUnavailableReason = this.#syncUnavailableReason(custom, storedCredentialType, provider)
+      const syncUnavailableReason = this.#syncUnavailableReason(custom, storedCredentialType, provider, credentialUnavailable)
       return buddyProviderSchema.parse({
+        plugin: plugin ? { id: plugin.id, managementPage: plugin.managementPage } : undefined,
         requestHeaders: this.#requestHeaders.list(id),
         id,
         builtinProviderId: builtin?.builtinProviderId ?? null,
         api: custom?.api ?? null,
         description: custom?.description ?? null,
-        displayName: custom?.displayName ?? builtin?.displayName ?? template?.name ?? id,
+        displayName: plugin?.name ?? custom?.displayName ?? builtin?.displayName ?? template?.name ?? id,
         baseUrl: custom?.baseUrl ?? provider?.baseUrl ?? null,
-        canSyncModels: Boolean(provider && syncUnavailableReason === null),
-        authTypes: provider ? providerAuthTypes(provider) : custom ? ['api_key'] : [],
+        canSyncModels: !plugin && Boolean(provider && syncUnavailableReason === null),
+        authTypes: plugin ? [] : provider ? providerAuthTypes(provider) : custom ? ['api_key'] : [],
+        authentication: custom?.authentication ?? storedCredentialType ?? 'api_key',
         storedCredentialType,
-        status: !provider || this.#credentialStatus.availability === 'unknown' ? 'unavailable' : storedCredentialType ? 'available' : 'authentication_required',
+        credentialUnavailable,
+        status: plugin ? provider || capabilities.some(item => item.available) ? 'available' : 'unavailable' : !provider ? 'unavailable' : unauthenticated ? 'available' : credentialUnavailable ? 'unavailable' : storedCredentialType ? 'available' : 'authentication_required',
         custom: Boolean(custom),
         activeRunCount: this.#activeRunsForProvider(id).length,
         added: true,
         enabled,
         enabledModelCount,
         modelCount: modelSummary?.modelCount ?? 0,
-        setupComplete: Boolean(provider && storedCredentialType !== null),
-        syncUnavailableReason: !provider && custom ? 'unsupported_api' : syncUnavailableReason,
+        setupComplete: Boolean((provider || capabilities.length) && (plugin || unauthenticated || storedCredentialType !== null)),
+        syncUnavailableReason: plugin ? 'unsupported_api' : !provider && custom ? 'unsupported_api' : syncUnavailableReason,
       })
     })
     return providers.sort((left, right) => left.displayName.localeCompare(right.displayName))
   }
 
+  isPluginModelEnabled(extensionId: string, modelId: string): boolean {
+    const providerId = `plugin:${extensionId}`
+    return this.#states.findByProviderId(providerId)?.enabled !== false && this.#modelCatalog.list(providerId).find(model => model.id === modelId)?.enabled !== false
+  }
+
+  getModelDisplayName(providerId: string, modelId: string): string | null {
+    return this.#modelCatalog.getDisplayName(providerId, modelId)
+  }
+
   async listModels(providerId?: string): Promise<readonly BuddyModel[]> {
+    await this.#credentialStatus.refresh()
     return this.#modelCatalog.list(providerId)
+  }
+
+  async prepareModelRequest(providerId: string, signal?: AbortSignal): Promise<{ baseUrl: string, headers: Record<string, string> }> {
+    const provider = await this.#requireListedProvider(providerId)
+    if (!provider.enabled || !provider.baseUrl || provider.plugin)
+      throw new ProviderUnavailableError()
+    const runtime = this.executionModels.getRuntime()
+    const auth = await runtime.getAuth(providerId, { signal })
+    if (!auth)
+      throw new ProviderAuthenticationRequiredError()
+    signal?.throwIfAborted()
+    const headers = new Headers()
+    if (auth.auth.apiKey)
+      headers.set('Authorization', `Bearer ${auth.auth.apiKey}`)
+    for (const [name, value] of Object.entries({ ...runtime.getProvider(providerId)?.headers, ...auth.auth.headers })) {
+      if (value === null)
+        headers.delete(name)
+      else
+        headers.set(name, value)
+    }
+    for (const [name, value] of Object.entries(this.#requestHeaders.resolve(providerId, Object.fromEntries(headers), auth.auth.apiKey))) {
+      if (value === null)
+        headers.delete(name)
+      else
+        headers.set(name, value)
+    }
+    return { baseUrl: auth.auth.baseUrl ?? provider.baseUrl, headers: Object.fromEntries(headers) }
   }
 
   getModelSnapshot(): Promise<ProviderModelSnapshotStatus> {
@@ -265,9 +416,15 @@ export class ProviderService {
   async refreshModelSnapshot(): Promise<ProviderModelSnapshotStatus> {
     return this.#operate('refreshModelSnapshot', async () => {
       await this.#modelSnapshot.refresh()
+      await this.#credentialStatus.refresh()
       for (const instance of this.#builtins.list()) {
         if (this.#modelRuntime.getProvider(instance.id))
           this.#state.commit('metadata', () => this.#modelCatalog.reconcileBuiltinModels(instance.id, instance.builtinProviderId, { metadataOnly: true }))
+      }
+      for (const instance of this.#builtins.list()) {
+        const baseUrl = this.#modelRuntime.getProvider(instance.id)?.baseUrl
+        if (baseUrl)
+          this.#state.commit('metadata', () => this.#modelCatalog.reconcileCatalogModels(instance.id, baseUrl, instance.builtinProviderId))
       }
       for (const provider of this.#configs.list()) {
         if (this.#state.commit('metadata', () => this.#modelCatalog.reconcileSyncedModelMetadata(provider)))
@@ -338,11 +495,13 @@ export class ProviderService {
   async upsertManualModel(providerId: string, input: ProviderModelInput): Promise<BuddyModel> {
     return this.#operate('upsertManualModel', async () => {
       const custom = this.#configs.findById(providerId)
-      if (!custom)
+      const builtin = this.#builtins.findById(providerId)
+      if (!custom && (!builtin || !input.type || input.type === 'chat'))
         throw new ProviderValidationError()
       this.#assertProviderIdle(providerId)
-      const model = this.#state.commit('configuration', () => this.#modelCatalog.upsertManualModel(custom, input))
-      this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(custom))
+      const model = this.#state.commit('configuration', () => this.#modelCatalog.upsertManualModel(custom ?? { id: providerId, api: 'openai-audio' }, input))
+      if (custom)
+        this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(custom))
       return model
     })
   }
@@ -355,6 +514,22 @@ export class ProviderService {
       this.#assertProviderIdle(providerId)
       const model = this.#state.commit('configuration', () => this.#modelCatalog.setCatalogSource(provider, modelId, source))
       this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(provider))
+      return model
+    })
+  }
+
+  async setModelType(providerId: string, modelId: string, type: ProviderModelType | null): Promise<BuddyModel> {
+    return this.#operate('setModelType', async () => {
+      this.#assertProviderIdle(providerId)
+      const model = this.#state.commit('configuration', () => {
+        const next = this.#modelCatalog.setType(providerId, modelId, type)
+        if (next.type !== 'chat')
+          this.#clearDefaultIfMatches(providerId, modelId)
+        return next
+      })
+      const custom = this.#configs.findById(providerId)
+      if (custom)
+        this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(custom))
       return model
     })
   }
@@ -390,6 +565,7 @@ export class ProviderService {
 
   async setModelEnabled(providerId: string, modelId: string, enabled: boolean): Promise<BuddyModel> {
     return this.#operate('setModelEnabled', async () => {
+      await this.#credentialStatus.refresh()
       this.#modelCatalog.assertCanSetEnabled(providerId, modelId, enabled)
       if (!enabled)
         this.#assertModelIdle(providerId, modelId)
@@ -402,8 +578,34 @@ export class ProviderService {
     })
   }
 
+  async setModelsEnabled(providerId: string, modelIds: readonly string[], enabled: boolean): Promise<BuddyModel[]> {
+    return this.#operate('setModelsEnabled', async () => {
+      await this.#credentialStatus.refresh()
+      const uniqueIds = [...new Set(modelIds)]
+      if (!uniqueIds.length)
+        return []
+      for (const modelId of uniqueIds)
+        this.#modelCatalog.assertCanSetEnabled(providerId, modelId, enabled)
+      if (!enabled) {
+        for (const modelId of uniqueIds)
+          this.#assertModelIdle(providerId, modelId)
+      }
+      const models = this.#transaction(() => {
+        const updated = this.#modelCatalog.setManyEnabled(providerId, uniqueIds, enabled)
+        if (!enabled) {
+          for (const modelId of uniqueIds)
+            this.#clearDefaultIfMatches(providerId, modelId)
+        }
+        return updated
+      })
+      // Failed transactions must not enter ProviderState's publish-on-exit boundary.
+      return this.#state.commit('configuration', () => models)
+    })
+  }
+
   async removeModel(providerId: string, modelId: string): Promise<void> {
     return this.#operate('removeModel', async () => {
+      await this.#credentialStatus.refresh()
       this.#assertModelIdle(providerId, modelId)
       this.#state.commit('configuration', () => {
         this.#modelCatalog.removeUnavailableModel(providerId, modelId)
@@ -423,9 +625,12 @@ export class ProviderService {
       if (!enabled)
         this.#assertProviderIdle(providerId)
       if (enabled) {
-        const credentials = await this.#credentialStatus.list()
-        if (!credentials.some(credential => credential.providerId === providerId))
-          throw new ProviderAuthenticationRequiredError()
+        const capabilities = this.#capabilityModels.filter(item => item.providerId === providerId && item.available)
+        if (!this.#plugins.has(providerId) && !capabilities.some(item => item.plugin) && this.#configs.findById(providerId)?.authentication !== 'none') {
+          if (this.#configs.findById(providerId)?.credentialRef === null)
+            throw new ProviderAuthenticationRequiredError()
+          await this.#credentialStatus.requireType(providerId)
+        }
         if (!this.#modelCatalog.hasEnabledAvailableModel(providerId))
           throw new ProviderUnavailableError()
       }
@@ -479,7 +684,7 @@ export class ProviderService {
   }
 
   async syncModels(providerId: string): Promise<readonly BuddyModel[]> {
-    return this.#operate('syncModels', async () => {
+    return this.#operate('syncModels', async (generation) => {
       if (!this.#states.findByProviderId(providerId))
         throw new ProviderUnavailableError()
       const custom = this.#configs.findById(providerId)
@@ -489,11 +694,11 @@ export class ProviderService {
         const provider = this.#modelRuntime.getProvider(providerId)
         if (!provider)
           throw new ProviderModelSyncUnsupportedError()
-        if (!(await this.#credentialStatus.list()).some(credential => credential.providerId === providerId))
-          throw new ProviderAuthenticationRequiredError()
+        await this.#credentialStatus.requireType(providerId)
         const result = await this.#modelRuntime.refresh({ signal: this.#shutdown.signal, allowNetwork: true, force: true, providers: [providerId] })
         if (result.aborted || result.errors.size)
           throw new ProviderModelSyncError()
+        this.#assertOperationCurrent(generation)
         if (JSON.stringify(this.#builtins.findById(providerId)) !== JSON.stringify(instance))
           throw new ProviderUnavailableError()
         this.#assertProviderIdle(providerId)
@@ -503,16 +708,19 @@ export class ProviderService {
       if (!custom || !this.#modelDiscovery.supports(custom.api))
         throw new ProviderModelSyncUnsupportedError()
       this.#assertProviderIdle(providerId)
-      const definitions = await this.#modelDiscovery.discover({
+      const discovery = await this.#modelDiscovery.discover({
         signal: this.#shutdown.signal,
         api: custom.api,
+        authentication: custom.authentication,
+        credentialRef: custom.credentialRef,
         baseUrl: custom.baseUrl,
         providerId,
       })
+      this.#assertOperationCurrent(generation)
       if (JSON.stringify(this.#configs.findById(providerId)) !== JSON.stringify(custom))
         throw new ProviderUnavailableError()
       this.#assertProviderIdle(providerId)
-      this.#state.commit('discovery', () => this.#modelCatalog.reconcileSyncedModels(custom, definitions))
+      this.#state.commit('discovery', () => this.#modelCatalog.reconcileSyncedModels(custom, discovery))
       this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(custom))
       return this.listModels(providerId)
     })
@@ -528,7 +736,14 @@ export class ProviderService {
       const handle = this.#authInteractions.beginLogin(providerId)
       let outcome: 'completed' | 'failed' | 'cancelled' = 'failed'
       try {
+        const custom = this.#configs.findById(providerId)
         await this.#modelRuntime.login(providerId, type, handle.interaction, this.#loginOptions)
+        if (custom) {
+          if (JSON.stringify(this.#configs.findById(providerId)) !== JSON.stringify(custom))
+            throw new ProviderUnavailableError()
+          const updated = this.#state.commit('configuration', () => this.#configs.upsert({ ...custom, authentication: 'api_key', credentialRef: providerId, updatedAt: new Date().toISOString() }))
+          this.#applyCatalog(providerId, () => this.#modelCatalog.registerCustomProvider(updated))
+        }
         const instance = this.#builtins.findById(providerId)
         if (instance) {
           if (provider.refreshModels)
@@ -570,6 +785,8 @@ export class ProviderService {
   }
 
   async removeProvider(providerId: string): Promise<void> {
+    if (providerId.startsWith(pluginProviderPrefix))
+      throw new ProviderValidationError()
     return this.#operate('removeProvider', async () => {
       this.#assertProviderIdle(providerId)
       await this.#modelRuntime.logout(providerId)
@@ -577,6 +794,7 @@ export class ProviderService {
       this.#state.commit('configuration', () => {
         this.#clearDefaultForProvider(providerId)
         this.#modelCatalog.removeForProvider(providerId)
+        this.#resolutionRepository?.remove(providerId)
         this.#states.remove(providerId)
         const builtin = this.#builtins.findById(providerId)
         if (builtin) {
@@ -624,7 +842,12 @@ export class ProviderService {
         api: parsed.data.api,
         baseUrl: parsed.data.baseUrl,
         models,
-        credentialRef: parsed.data.id,
+        authentication: parsed.data.authentication,
+        credentialRef: existing
+          ? (existing.authentication === 'none' || parsed.data.authentication === 'none') && (existing.api !== parsed.data.api || existing.baseUrl !== parsed.data.baseUrl)
+              ? null
+              : existing.credentialRef
+          : parsed.data.id,
         enabled: parsed.data.enabled,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -645,10 +868,12 @@ export class ProviderService {
 
   #ensureProviderState(providerId: string, enabled: boolean): void {
     const current = this.#states.findByProviderId(providerId)
+    if (current)
+      return
     const now = new Date().toISOString()
     this.#states.upsert({
-      createdAt: current?.createdAt ?? now,
-      enabled: current?.enabled ?? enabled,
+      createdAt: now,
+      enabled,
       providerId,
       updatedAt: now,
     })
@@ -676,28 +901,88 @@ export class ProviderService {
   }
 
   async #reconcileBuiltinModels(instance: BuiltinProviderConfigRecord, authenticated: boolean): Promise<void> {
+    const generation = this.#operationGeneration
+    const credentials = await this.#credentialStatus.refresh()
+    if (credentials.lookup(instance.id) === 'unknown')
+      return
     const models = authenticated
       ? await this.#modelRuntime.getAvailable(instance.id)
       : this.#modelRuntime.getModels(instance.id)
-    if (!this.#builtins.findById(instance.id))
+    this.#assertOperationCurrent(generation)
+    if (JSON.stringify(this.#builtins.findById(instance.id)) !== JSON.stringify(instance))
       throw new ProviderUnavailableError()
-    this.#state.commit('discovery', () => this.#modelCatalog.reconcileBuiltinModels(instance.id, instance.builtinProviderId, {
+    this.#state.commit('discovery', () => this.#restoreResolution(instance.id, this.#builtinResolutionInput(instance, authenticated, models), () => this.#commitBuiltinModels(instance, authenticated, models), true))
+  }
+
+  #commitBuiltinModels(instance: BuiltinProviderConfigRecord, authenticated: boolean, models: readonly Model<Api>[], preserveUnchanged = false): void {
+    this.#modelCatalog.reconcileBuiltinModels(instance.id, instance.builtinProviderId, {
       models,
       metadataOnly: !authenticated && this.#modelCatalog.hasModels(instance.id),
-    }))
+      preserveUnchanged,
+    })
+    const baseUrl = this.#modelRuntime.getProvider(instance.id)?.baseUrl
+    if (baseUrl)
+      this.#modelCatalog.reconcileCatalogModels(instance.id, baseUrl, instance.builtinProviderId, preserveUnchanged)
+  }
+
+  #builtinResolutionInput(instance: BuiltinProviderConfigRecord, authenticated: boolean, models: readonly Model<Api>[]) {
+    return {
+      kind: 'builtin',
+      builtinProviderId: instance.builtinProviderId,
+      authenticated,
+      credentialType: this.#credentialStatus.type(instance.id),
+      baseUrl: this.#modelRuntime.getProvider(instance.id)?.baseUrl,
+      channel: Boolean(this.#modelRuntime.getProvider(instance.id)?.auth.oauth),
+      models: models.map(model => ({
+        id: model.id,
+        name: model.name,
+        api: model.api,
+        baseUrl: model.baseUrl,
+        input: model.input,
+        reasoning: model.reasoning,
+        thinkingLevelMap: model.thinkingLevelMap,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        cost: model.cost,
+        compat: model.compat,
+        samplingParams: model.samplingParams,
+      })).sort((a, b) => a.id.localeCompare(b.id)),
+    }
+  }
+
+  #restoreResolution(providerId: string, input: unknown, reconcile: () => void, force = false): void {
+    const fingerprint = modelResolutionFingerprint({ version: MODEL_RESOLUTION_VERSION, catalog: this.#modelCatalog.getFingerprint(), input })
+    const restored = !force && this.#resolutionRepository?.find(providerId) === fingerprint
+    if (!restored) {
+      const apply = () => {
+        reconcile()
+        this.#modelCatalog.prepareResolutions(providerId)
+      }
+      if (this.#resolutionRepository)
+        this.#resolutionRepository.commit(providerId, fingerprint, apply)
+      else
+        apply()
+    }
+    this.#resolutions.fire(Object.freeze({ providerId, restored }))
+  }
+
+  #assertOperationCurrent(generation: number): void {
+    this.#shutdown.signal.throwIfAborted()
+    if (generation !== this.#operationGeneration)
+      throw new ProviderUnavailableError()
   }
 
   #capture() {
     const builtin = new Map(this.#builtins.list().map(provider => [provider.id, provider]))
     const custom = new Map(this.#configs.list().map(provider => [provider.id, provider]))
     return {
-      providers: [...new Set([...builtin.keys(), ...custom.keys()])].sort().map(id => ({
+      providers: [...new Set([...builtin.keys(), ...custom.keys(), ...this.pluginProviderIds()])].sort().map(id => ({
         id,
         enabled: this.#states.findByProviderId(id)?.enabled ?? false,
-        presentation: { name: custom.get(id)?.displayName ?? builtin.get(id)?.displayName, description: custom.get(id)?.description },
-        execution: { api: custom.get(id)?.api, baseUrl: custom.get(id)?.baseUrl, builtin: builtin.get(id)?.builtinProviderId, headers: this.#requestHeaders.list(id) },
+        presentation: { name: custom.get(id)?.displayName ?? builtin.get(id)?.displayName, description: custom.get(id)?.description, capabilities: this.#capabilityModels.filter(model => model.providerId === id).map(model => ({ modelId: model.modelId, available: model.available, plugin: model.plugin })) },
+        execution: { authentication: custom.get(id)?.authentication, credentialRef: custom.get(id)?.credentialRef, plugin: this.#plugins.get(id), api: custom.get(id)?.api, baseUrl: custom.get(id)?.baseUrl, builtin: builtin.get(id)?.builtinProviderId, headers: this.#requestHeaders.list(id) },
       })),
-      models: this.#modelCatalog.list().map(model => ({ model, execution: { ...this.#modelCatalog.executionSnapshot(model.providerId, model.id), serviceTiers: this.executionModels.getServiceTiers({ providerId: model.providerId, modelId: model.id, api: model.api }) } })),
+      models: this.#modelCatalog.capture().map(({ model, execution }) => ({ model, execution: { ...execution, serviceTiers: this.executionModels.getServiceTiers({ providerId: model.providerId, modelId: model.id, api: model.api }) } })),
       defaultModel: (() => {
         const value = this.#defaultModel.find()
         return value ? { providerId: value.providerId, modelId: value.modelId, reasoning: value.reasoning } : null
@@ -716,6 +1001,9 @@ export class ProviderService {
     try {
       this.#shutdown.signal.throwIfAborted()
       apply()
+      const custom = this.#configs.findById(providerId)
+      if (custom && this.#resolutionRepository)
+        this.#restoreResolution(providerId, { kind: 'custom', api: custom.api, baseUrl: custom.baseUrl, models: custom.models }, () => {})
       this.#applications.fire(Object.freeze({ ...identity, stage: 'applied' }))
     }
     catch (error) {
@@ -742,6 +1030,7 @@ export class ProviderService {
       }
       catch (error) { failures.push(error) }
       await this.whenIdle()
+      await this.#modelRuntime.drainRefreshes?.()
       try {
         await this.#credentials?.dispose()
       }
@@ -754,6 +1043,7 @@ export class ProviderService {
 
   dispose(): Promise<void> {
     this.#disposal ??= this.quiesce().finally(() => {
+      this.#resolutions.dispose()
       this.#operations.dispose()
       this.#applications.dispose()
       this.#state.dispose()
@@ -761,13 +1051,16 @@ export class ProviderService {
     return this.#disposal
   }
 
-  #operate<T>(operation: string, work: () => Promise<T>): Promise<T> {
+  #operate<T>(operation: string, work: (generation: number) => Promise<T>): Promise<T> {
     if (this.#stopping)
       return Promise.reject(new ProviderUnavailableError())
     const operationId = randomUUID()
+    const generation = ++this.#operationGeneration
     const result = Promise.resolve().then(() => {
       this.#shutdown.signal.throwIfAborted()
-      return work()
+      if (operation === 'initializeProviders')
+        this.#assertOperationCurrent(generation)
+      return work(generation)
     }).then((value) => {
       this.#operations.fire(Object.freeze({ operationId, operation, stage: 'completed' }))
       return value
@@ -785,12 +1078,13 @@ export class ProviderService {
     custom: ProviderConfigRecord | undefined,
     storedCredentialType: 'api_key' | 'oauth' | null,
     provider: Provider | undefined,
-  ): 'authentication_required' | 'unsupported_api' | null {
-    if (!custom)
-      return provider ? storedCredentialType ? null : 'authentication_required' : 'unsupported_api'
-    if (!this.#modelDiscovery.supports(custom.api))
+    credentialUnavailable: boolean,
+  ): BuddyProvider['syncUnavailableReason'] {
+    if (!provider || (custom && !this.#modelDiscovery.supports(custom.api)))
       return 'unsupported_api'
-    return storedCredentialType ? null : 'authentication_required'
+    if (credentialUnavailable)
+      return 'credential_unavailable'
+    return custom?.authentication === 'none' || storedCredentialType ? null : 'authentication_required'
   }
 
   async #requireListedProvider(providerId: string): Promise<BuddyProvider> {

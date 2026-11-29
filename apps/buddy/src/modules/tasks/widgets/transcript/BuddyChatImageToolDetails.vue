@@ -3,13 +3,29 @@ import type { BuddyToolPresentation } from '@buddy-shared/runs/runEventPresentat
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { tryUseChatContent } from './chatContentContext'
 
 const props = defineProps<{
   language: BuddyLocale
   presentation: Extract<BuddyToolPresentation, { card: 'image' }>
+  toolCallId?: string
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const imageRenderer = tryUseChatContent()?.toolImageRenderer
+const failureText = computed(() => {
+  const { status, failure } = props.presentation
+  if (status === 'running' || status === 'completed')
+    return ''
+  const outcome = status === 'blocked' ? 'blocked' : failure?.outcome ?? 'failed'
+  const lines = [t(`images.result.${outcome}Hint`)]
+  const diagnostic = failure?.diagnostic
+  if (diagnostic?.stage && diagnostic.stage !== 'blocked')
+    lines.push(t(`images.stage.${diagnostic.stage}`))
+  if (diagnostic?.httpStatus)
+    lines.push(t(status === 'blocked' ? 'images.originalHttpStatus' : 'images.httpStatus', { status: diagnostic.httpStatus }))
+  return lines.join('\n')
+})
 const outputs = computed(() => props.presentation.artifactIds.map(artifactId => ({
   artifactId,
   url: `lexora-artifact://preview/${encodeURIComponent(artifactId)}`,
@@ -32,26 +48,37 @@ const referenceLabel = computed(() => {
       <header>{{ t('desktop.chat.processToolInput') }}</header>
       <p>{{ presentation.prompt }}</p>
       <small v-if="referenceLabel">{{ referenceLabel }}</small>
+      <component
+        :is="imageRenderer" v-if="imageRenderer && presentation.reference?.mode === 'resources'"
+        :ids="presentation.reference.resourceIds" :tool-call-id="toolCallId" kind="reference"
+      />
+      <small v-if="presentation.source">
+        {{ t('desktop.chat.processToolImageModel', { model: `${presentation.source.title} · ${presentation.source.owner}` }) }}
+      </small>
     </section>
-    <section v-if="outputs.length" class="buddy-chat-image-tool-details__section is-output min-w-0 overflow-hidden border-1 border-solid border-border rounded-micro bg-raised">
+    <section v-if="failureText || outputs.length" class="buddy-chat-image-tool-details__section is-output min-w-0 overflow-hidden border-1 border-solid border-border rounded-micro bg-raised">
       <header>{{ t('desktop.chat.processToolOutput') }}</header>
-      <figure
-        v-for="output in outputs"
-        :key="output.artifactId"
-        class="buddy-chat-image-tool-details__output grid min-w-0 grid-cols-[5rem_minmax(0,_1fr)] items-center gap-3 m-0 py-[0.625rem] px-3"
-      >
-        <img
-          :alt="t('desktop.chat.processToolImageOutput')"
-          height="112"
-          loading="lazy"
-          :src="output.url"
-          width="160"
+      <pre v-if="failureText" role="status"><code>{{ failureText }}</code></pre>
+      <component :is="imageRenderer" v-if="imageRenderer" :ids="presentation.artifactIds" :tool-call-id="toolCallId" kind="artifact" />
+      <template v-else>
+        <figure
+          v-for="output in outputs"
+          :key="output.artifactId"
+          class="buddy-chat-image-tool-details__output grid min-w-0 grid-cols-[5rem_minmax(0,_1fr)] items-center gap-3 m-0 py-[0.625rem] px-3"
         >
-        <figcaption>
-          <span>{{ t('desktop.chat.processToolImageAddress') }}</span>
-          <code>{{ output.url }}</code>
-        </figcaption>
-      </figure>
+          <img
+            :alt="t('desktop.chat.processToolImageOutput')"
+            height="112"
+            loading="lazy"
+            :src="output.url"
+            width="160"
+          >
+          <figcaption>
+            <span>{{ t('desktop.chat.processToolImageAddress') }}</span>
+            <code>{{ output.url }}</code>
+          </figcaption>
+        </figure>
+      </template>
     </section>
   </div>
 </template>
@@ -83,6 +110,19 @@ const referenceLabel = computed(() => {
     color: var(--buddy-text-muted);
     font-size: var(--buddy-chat-caption-font-size);
     padding: 0 0.75rem 0.625rem;
+  }
+
+  > pre {
+    max-height: 15rem;
+    margin: 0;
+    overflow: auto;
+    color: var(--buddy-chat-code-color);
+    font-family: var(--buddy-font-mono);
+    font-size: var(--buddy-chat-code-font-size);
+    line-height: var(--buddy-chat-code-line-height);
+    padding: 0.625rem 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   &.is-output {

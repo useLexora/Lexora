@@ -16,13 +16,13 @@ Lexora is a personal AI agent that evolves through hands-on work on your desktop
 </p>
 
 <p align="center">
-  <a href="https://github.com/useLexora/Lexora/releases/latest">Download Lexora</a> · <a href="https://uselexora.app/en/">Website</a> · <a href="https://uselexora.app/en/guide/quick-start">Guide</a>
+  <a href="https://github.com/useLexora/Lexora/releases/latest">Download Lexora</a> · <a href="https://uselexora.app/en/">Website</a> · <a href="https://uselexora.app/en/guide/quick-start">Guide</a> · <a href="https://space.bilibili.com/35758871/lists/9170785">Bilibili</a> · <a href="https://www.youtube.com/@shanyuhai-m3j">YouTube</a>
 </p>
 
 <p align="center"><a href="./README.md">中文</a> · <strong>English</strong></p>
 
 <p align="center">
-  <img src="apps/website/src/public/landing/crew-cover-en.webp" width="1200" alt="Lexora delegates to DeepSeek, Claude, and ChatGPT companions, who can delegate subtasks to four NPCs" />
+  <a href="apps/website/src/public/landing/screenshots/readme-overview-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-overview-en.webp" width="1200" alt="The complete Lexora app with Compact navigation, an outline on the left, illustration notes above right, a draft below, and a portrait cottage illustration in the context panel" /></a>
 </p>
 
 ## Keep working toward your goals
@@ -34,38 +34,50 @@ Conversations and execution records stay with the task. Return later and pick up
 <table>
 <tr>
 <td width="50%" valign="top">
-<h3>Keep materials and tasks together</h3>
-<p>Open tasks, files, and previews side by side. Review and refine results while each task keeps its own context.</p>
-<a href="apps/website/src/public/landing/screenshots/workspace-en.webp"><img src="apps/website/src/public/landing/screenshots/workspace-en.webp" width="640" alt="Files and split views" /></a>
+<h3>Bring models onto your own computer.</h3>
+<p>Use the local models plugin to discover, download, and manage models for chat, image understanding, speech, and image generation.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-local-models-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-local-models-en.webp" width="640" alt="Local model discovery in the English app, browsing Hugging Face models; the plugin currently retains its Chinese interface" /></a>
 </td>
 <td width="50%" valign="top">
-<h3>Point to what needs changing</h3>
-<p>Quote part of a conversation, file, or web page with its source attached, then explain what to do next.</p>
-<a href="apps/website/src/public/landing/screenshots/references-en.webp"><img src="apps/website/src/public/landing/screenshots/references-en.webp" width="640" alt="Context references" /></a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<h3>Bring in the right companion</h3>
-<p>Work with several companions in one task. Let Lexora coordinate or ask a companion to take over.</p>
-<a href="apps/website/src/public/landing/screenshots/collaboration-zh.webp"><img src="apps/website/src/public/landing/screenshots/collaboration-zh.webp" width="640" alt="Companion collaboration" /></a>
-</td>
-<td width="50%" valign="top">
-<h3>Build your own crew</h3>
-<p>Choose each companion’s model, instructions, and capabilities. Recruit NPCs to help with subtasks.</p>
-<a href="apps/website/src/public/landing/screenshots/companions-en.webp"><img src="apps/website/src/public/landing/screenshots/companions-en.webp" width="640" alt="Your companion crew" /></a>
+<h3>From local chat to local image generation.</h3>
+<p>Qwen3.5-9B understands the request and calls the tool. Z-Image creates the picture locally, ready to preview beside the task.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-local-image-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-local-image-en.webp" width="640" alt="A real English task using Qwen3.5-9B and local Z-Image generation, with the resulting orange-and-white kitten illustration beside the conversation" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Turn an idea into a plugin</h3>
-<p>Describe it, confirm installation, and keep refining it. Shown here: Moonlight Record, made through conversation.</p>
-<a href="apps/website/src/public/landing/screenshots/plugin-moonlight.webp"><img src="apps/website/src/public/landing/screenshots/plugin-moonlight.webp" width="640" alt="Create plugins through chat" /></a>
+<h3>Turn research into useful deliverables.</h3>
+<p>Use the Office plugin for documents, spreadsheets, presentations, and PDFs. Keep the task discussion beside your files.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-office-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-office-en.webp" width="640" alt="Case discussion beside the Office home and recently used files in four formats" /></a>
 </td>
 <td width="50%" valign="top">
-<h3>Keep recurring work on schedule</h3>
-<p>Set a time and goal for recurring tasks, then review each run and its results.</p>
-<a href="apps/website/src/public/landing/screenshots/schedules-en.webp"><img src="apps/website/src/public/landing/screenshots/schedules-en.webp" width="640" alt="Scheduled tasks" /></a>
+<h3>Quote a passage. Keep refining it.</h3>
+<p>Select a passage in Word and bring the original text into your next instruction. Discuss changes with the document in view.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-office-word-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-office-word-en.webp" width="640" alt="Dark workspace with a real Word selection quoted into the conversation" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Meet your companion crew.</h3>
+<p>Let companions bring different strengths, then call on specialist NPCs for research, implementation, and review.</p>
+<a href="apps/website/src/public/landing/crew-cover-en.webp"><img src="apps/website/src/public/landing/crew-cover-en.webp" width="640" alt="Lexora, companions, and specialist NPCs working together" /></a>
+</td>
+<td width="50%" valign="top">
+<h3>Share the work. Bring an idea to life.</h3>
+<p>Lexora coordinates, Big Fish shapes the idea, and Xiaobai builds it. Follow the conversation beside the working star animation.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-collaboration-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-collaboration-en.webp" width="640" alt="Real companion collaboration beside a working HTML star animation" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Recruit NPCs for the task.</h3>
+<p>Choose exploration, research, execution, and review NPCs to give each companion the capabilities the task needs.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-npc-zh.webp"><img src="apps/website/src/public/landing/screenshots/readme-npc-zh.webp" width="640" alt="NPC recruitment dialog within companion settings" /></a>
+</td>
+<td width="50%" valign="top">
+<h3>Find the issue. Fix it. Follow through.</h3>
+<p>Read files and logs, run commands, and inspect changes while checking the project and pull request in the browser.</p>
+<a href="apps/website/src/public/landing/screenshots/readme-project-zh.webp"><img src="apps/website/src/public/landing/screenshots/readme-project-zh.webp" width="640" alt="Project repair conversation and execution records beside GitHub" /></a>
 </td>
 </tr>
 </table>
@@ -75,7 +87,9 @@ Conversations and execution records stay with the task. Return later and pick up
 - **Spaces and tasks**: Organize work by project or topic, pin frequent destinations, and search for existing tasks.
 - **Talk while work continues**: Add instructions during a run, queue them for later, or send them into the current run.
 - **Conversation branches**: Explore different directions from an existing conversation. View and continue each attempt on the branch canvas.
-- **Model choice**: Connect your own model services and choose models for different companions and tasks.
+- **Model choice**: Connect online services or use local models, choosing what fits each companion and task.
+- **Voice input and read-aloud**: Speak your ideas and listen to your companion’s replies.
+- **Interactive clarification**: Companions can ask questions when needed. Answer them one at a time to clarify the task before work continues.
 - **Skills**: Reuse writing guidelines, research workflows, and project conventions across tasks.
 - **MCP**: Bring tools from local or remote services into your work.
 - **Changes and execution records**: Inspect tool activity, command output, and recorded file changes.
@@ -103,6 +117,8 @@ Plugins use host capabilities within declared permissions. Scheduled commands ne
 
 **Lexora open-sources its own code. Yours stays yours.**
 
+Local first goes beyond storing files: the local models plugin can run chat and image generation on your own computer. Models and engines are prepared separately; support depends on your platform, hardware, and chosen models.
+
 Lexora does not bundle your entire project and upload it to our servers in the background. Here is where data stays and where requests go:
 
 | Data | Storage or destination |
@@ -110,16 +126,17 @@ Lexora does not bundle your entire project and upload it to our servers in the b
 | Project files | Read and written in your local directories |
 | Tasks, companions, and settings | Stored on your computer, with backup and restore |
 | API keys and login credentials | Encrypted locally using your operating system’s encryption facilities |
-| Model requests | Sent from your computer to the model endpoint you configure, without a Lexora cloud relay |
+| Local models | Models and engines stay on your computer, with inference running locally |
+| Remote model requests | Sent from your computer to the model endpoint you configure, without a Lexora cloud relay |
 | External tool calls | Sent to MCP services you enable or addresses a plugin is allowed to access |
 | Remote backups | Configured and enabled by you, using your chosen WebDAV or S3 storage |
 
-When you use a remote model, conversations, quoted material, and code or file contents read by tools and included in context are sent to that model service. External tools also receive the data their calls require. The services you choose determine how that data is handled.
+When you use a remote model, conversations, quoted material, and code or file contents read by tools and included in context are sent to that model service. External tools also receive the data their calls require. The services you choose determine how that data is handled. Local inference does not make every operation offline: web tools, remote MCP services, and backups may still use the network.
 
 ## Get started
 
 1. [Download the app](https://github.com/useLexora/Lexora/releases/latest): available for Windows, Ubuntu / Debian, Fedora, and Arch Linux on x64 / ARM64, and macOS 15+ on Apple Silicon.
-2. Connect a model service in settings using its API key or account authorization.
+2. Connect a model service, or install the local models plugin and prepare a model suited to your device.
 3. Start a task and give Lexora a goal. Choose a working directory when you want to work with files.
 
 No Lexora account is required. Model credits are not included; providers have their own terms and charges.

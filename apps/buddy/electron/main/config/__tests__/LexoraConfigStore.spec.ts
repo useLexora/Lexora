@@ -1,12 +1,17 @@
 import type { LexoraConfigPatch } from '../../../shared/desktopApi'
+import { Buffer } from 'node:buffer'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import process from 'node:process'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { parse } from 'smol-toml'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_BROWSER_PREFERENCES } from '../../../../shared/browser/browserPreferences'
 import { DEFAULT_TYPOGRAPHY } from '../../../../shared/typography/typographyPreferences'
+import { DESKTOP_CHAT_READING_WIDTHS } from '../../../shared/desktopApi'
 import { LexoraConfigStore } from '../LexoraConfigStore'
+
+const welcomePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/aU1cAAAAASUVORK5CYII='
+const welcomeGif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 
 async function createConfigStore(content?: string) {
   const directory = await createTemporaryDirectory('lexora-config-test-')
@@ -19,32 +24,125 @@ async function createConfigStore(content?: string) {
 }
 
 describe('lexoraConfigStore', () => {
-  it('defaults legacy profiles and preserves independent preferences, ordered pins and unknown fields across partial writes and restart', async () => {
-    const { configPath, store } = await createConfigStore('[api]\nbase_url="https://lexora.example"\n[desktop]\nnotify_when_focused=true\nfuture_setting=true\n[desktop.chat]\nwelcome="none"\nfuture=true\n[desktop.typography]\nfuture=true\n[browser]\nfuture=true\n')
-    const defaults = {
-      browser: DEFAULT_BROWSER_PREFERENCES,
-      runtime: { modelRetryLimit: 3 },
-      desktop: {
-        localBackupLimit: 3,
-        navigationLayout: 'full',
-        featureAnnouncementsEnabled: true,
-        featureDiscovery: { version: '', pending: [], notified: [] },
-        notificationsEnabled: true,
-        subtaskNotificationsEnabled: true,
-        pluginAuthor: '',
-        keybindings: {},
-        typography: DEFAULT_TYPOGRAPHY,
-        chat: { pasteTextAsAttachment: true, permissionMode: 'policy_approval' },
-      },
+  it('keeps Chinese input triggers opt-in and persists the choice across unrelated updates and restarts', async () => {
+    const content = '[desktop.chat]\npaste_text_as_attachment=false\nfuture=true\n'
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).desktop.chat.chineseInputTriggers).toBe(false)
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+    await store.update({ desktop: { chat: { chineseInputTriggers: true } } })
+    await store.update({ desktop: { language: 'en-US' } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat.chineseInputTriggers).toBe(true)
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+      desktop: { chat: { chinese_input_triggers: true, paste_text_as_attachment: false, future: true } },
+    })
+  })
+
+  it.each(['', '[desktop]\nlanguage="en-US"\n', '[desktop.chat]\noutline_position="bottom-left"\n'])('defaults missing reading width without rewriting existing configuration: %s', async (content) => {
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).desktop.chat.readingWidth).toBe('standard')
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+  })
+
+  it.each(DESKTOP_CHAT_READING_WIDTHS)('persists %s reading width independently of theme and other conversation preferences', async (readingWidth) => {
+    const { store, configPath } = await createConfigStore('[desktop.chat]\noutline_position="bottom-left"\nwelcome="none"\nfuture=true\n')
+    await store.update({ desktop: { chat: { readingWidth } } })
+    await store.update({ desktop: { theme: { id: 'lexora.themes.classic-dark' }, chat: { welcomeGreetingEnabled: false } } })
+    await store.update({ desktop: { theme: { id: 'system' } } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat).toMatchObject({
+      readingWidth,
+      outlinePosition: 'bottom-left',
+      welcome: 'none',
+      welcomeGreetingEnabled: false,
+    })
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+      desktop: { chat: { reading_width: readingWidth, future: true } },
+    })
+  })
+
+  it('rejects invalid reading widths without changing saved preferences', async () => {
+    const { store, configPath } = await createConfigStore('[desktop.chat]\nreading_width="wide"\n')
+    const before = await readFile(configPath, 'utf8')
+    await expect(store.update({ desktop: { chat: { readingWidth: '50rem' } } } as unknown as LexoraConfigPatch)).rejects.toThrow()
+    expect(await readFile(configPath, 'utf8')).toBe(before)
+    expect((await store.read()).desktop.chat.readingWidth).toBe('wide')
+  })
+
+  it('defaults existing installations to stable and preserves explicit Beta choice across writes and restarts', async () => {
+    const content = '[desktop]\nauto_download_updates=false\nfuture=true\n'
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).desktop).toMatchObject({ updateChannel: 'stable', autoDownloadUpdates: false })
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+    await store.update({ desktop: { updateChannel: 'beta' } })
+    await store.update({ desktop: { language: 'en-US' } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop).toMatchObject({ updateChannel: 'beta', autoDownloadUpdates: false })
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { update_channel: 'beta', future: true } })
+    await store.update({ desktop: { updateChannel: 'stable' } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.updateChannel).toBe('stable')
+  })
+
+  it('defaults legacy welcome images and preserves selections and animated GIF bytes across partial writes and restarts', async () => {
+    const { store, configPath } = await createConfigStore('[desktop.chat]\nwelcome_companion_enabled=false\nfuture=true\n')
+    expect((await store.read()).desktop.chat).toMatchObject({ welcomeCompanionEnabled: false, welcomeCompanionImage: 'lexora', welcomeCompanionImages: [] })
+    const header = '47494638396101000100800000000000ffffff'
+    const frame = '21f904000a0000002c0000000001000100000202440100'
+    const animatedGif = `data:image/gif;base64,${Buffer.from(`${header}${frame}${frame}3b`, 'hex').toString('base64')}`
+    for (const welcomeCompanionImage of ['whale', animatedGif, 'lexora']) {
+      await store.update({ desktop: { chat: { welcomeCompanionImage } } })
+      await store.update({ desktop: { language: 'en-US', chat: { welcomeGreetingEnabled: false } } })
+      expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat)
+        .toMatchObject({ welcomeCompanionImage, welcomeCompanionEnabled: false, welcomeGreetingEnabled: false })
+      expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+        desktop: { chat: { welcome_companion_image: welcomeCompanionImage, future: true } },
+      })
     }
-    expect(await store.read()).toMatchObject(defaults)
+  })
+
+  it('migrates the selected custom image and deduplicates stored galleries without writing on read', async () => {
+    for (const gallery of ['', `welcome_companion_images=["${welcomeGif}", "${welcomeGif}"]\n`]) {
+      const content = `[desktop.chat]\nwelcome_companion_image="${welcomePng}"\n${gallery}future=true\n`
+      const { store, configPath } = await createConfigStore(content)
+      const images = gallery ? [welcomeGif, welcomePng] : [welcomePng]
+      expect((await store.read()).desktop.chat).toMatchObject({ welcomeCompanionImage: welcomePng, welcomeCompanionImages: images })
+      expect(await readFile(configPath, 'utf8')).toBe(content)
+      await store.update({ desktop: { chat: { welcomeCompanionImage: 'lexora' } } })
+      expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat)
+        .toMatchObject({ welcomeCompanionImage: 'lexora', welcomeCompanionImages: images })
+      expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+        desktop: { chat: { welcome_companion_image: 'lexora', welcome_companion_images: images, future: true } },
+      })
+    }
+  })
+
+  it('saves and deduplicates galleries independently while disabled and preserves them across selection and restart', async () => {
+    const { store, configPath } = await createConfigStore('[desktop.chat]\nwelcome_companion_enabled=false\n')
+    await store.update({ desktop: { chat: { welcomeCompanionImages: [welcomeGif, welcomeGif] } } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat)
+      .toMatchObject({ welcomeCompanionEnabled: false, welcomeCompanionImage: 'lexora', welcomeCompanionImages: [welcomeGif] })
+    await store.update({ desktop: { chat: { welcomeCompanionImage: welcomePng } } })
+    expect((await store.read()).desktop.chat).toMatchObject({ welcomeCompanionImage: welcomePng, welcomeCompanionImages: [welcomeGif, welcomePng] })
+    await store.update({ desktop: { chat: { welcomeCompanionImages: [welcomeGif, welcomeGif] } } })
+    expect((await store.read()).desktop.chat).toMatchObject({ welcomeCompanionImage: welcomePng, welcomeCompanionImages: [welcomeGif, welcomePng] })
+    await store.update({ desktop: { chat: { welcomeCompanionImage: 'lexora' } } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat)
+      .toMatchObject({ welcomeCompanionEnabled: false, welcomeCompanionImage: 'lexora', welcomeCompanionImages: [welcomeGif, welcomePng] })
+    await store.update({ desktop: { chat: { welcomeCompanionImages: [welcomePng, welcomePng] } } })
+    expect((await store.read()).desktop.chat).toMatchObject({ welcomeCompanionImage: 'lexora', welcomeCompanionImages: [welcomePng] })
+    await store.update({ desktop: { chat: { welcomeCompanionImages: [] } } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat)
+      .toMatchObject({ welcomeCompanionImage: 'lexora', welcomeCompanionImages: [] })
+  })
+
+  it('preserves independent preferences, ordered pins and unknown fields across partial writes and restart', async () => {
+    const { configPath, store } = await createConfigStore('[api]\nbase_url="https://lexora.example"\n[desktop]\nnotify_when_focused=true\nsidebar_collapsed=true\nfuture_setting=true\n[desktop.chat]\nwelcome="none"\nfuture=true\n[desktop.typography]\nfuture=true\n[desktop.task_sidebar]\nfuture=true\n[browser]\nfuture=true\n')
+    expect((await store.read()).runtime).toMatchObject({ codemode: 'on', modelRetryLimit: 3 })
     const profile = { userName: 'Alice', deviceName: 'Alice-Laptop', avatar: 'data:image/png;base64,abc' }
     const preferences = {
-      runtime: { cacheWarming: 'streaming' },
+      runtime: { cacheWarming: 'streaming', codemode: 'off' },
       browser: { linkOpening: 'system', screenshotDestination: 'clipboard', defaultZoomFactor: 1.25, freezeBackground: false, freezeForeground: true, freezeDelaySeconds: 120 },
       proxy: { mode: 'custom', server: 'http://127.0.0.1:7890' },
       desktop: {
         localBackupLimit: 1,
+        navigationLayout: 'immersive',
         subtaskNotificationsEnabled: false,
         updateNotificationsEnabled: false,
         featureAnnouncementsEnabled: false,
@@ -54,7 +152,7 @@ describe('lexoraConfigStore', () => {
         keybindings: { 'task.new': 'Mod+Alt+N', 'view.close': '' },
         pluginAuthor: '山雨海 · Équipe 🎨',
         profile,
-        taskSidebar: { collapsed: true, collapsedSections: ['tasks'], collapsedSpaces: ['space-a'], width: 336 },
+        taskSidebar: { collapsed: false, collapsedSections: ['tasks', 'spaces'], collapsedSpaces: ['space-a'], width: 336 },
         taskSidebarPinnedItems: [{ id: 'space-a', kind: 'space' }, { id: 'conversation-a', kind: 'conversation' }],
         contextPanelMode: 'space',
         contextPanelGlobal: true,
@@ -62,7 +160,7 @@ describe('lexoraConfigStore', () => {
       },
       pet: { alwaysOnTop: false, enabled: false, rememberPosition: false },
     } satisfies LexoraConfigPatch
-    expect(await store.update(preferences)).toMatchObject(preferences)
+    await store.update(preferences)
     await store.update({
       proxy: { mode: 'direct', server: preferences.proxy.server },
       desktop: { localBackupLimit: 10, language: 'en-US', contextPanelGlobal: false, profile: { userName: 'Bob' }, taskSidebar: { collapsedSpaces: ['space-b'] }, typography: { codeFont: 'Consolas' } },
@@ -74,6 +172,7 @@ describe('lexoraConfigStore', () => {
       desktop: {
         ...preferences.desktop,
         localBackupLimit: 10,
+        sidebarCollapsed: true,
         notificationsEnabled: true,
         notifyWhenFocused: true,
         language: 'en-US',
@@ -94,41 +193,11 @@ describe('lexoraConfigStore', () => {
     })
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
       api: { base_url: 'https://lexora.example' },
-      desktop: { future_setting: true, subtask_notifications_enabled: false, chat: { future: true, paste_text_as_attachment: false }, typography: { future: true } },
+      desktop: { future_setting: true, subtask_notifications_enabled: false, sidebar_collapsed: true, navigation_layout: 'immersive', task_sidebar: { future: true }, chat: { future: true, paste_text_as_attachment: false }, typography: { future: true } },
       browser: { future: true },
     })
-    expect((await stat(configPath)).mode & 0o777).toBe(0o600)
-  })
-
-  it('defaults missing navigation layout to full and preserves independent legacy sidebar preferences', async () => {
-    const { configPath, store } = await createConfigStore(`
-[desktop]
-sidebar_collapsed = true
-[[desktop.task_sidebar_pinned_items]]
-id = "space-a"
-kind = "space"
-[desktop.task_sidebar]
-collapsed = false
-collapsed_sections = ["tasks", "spaces"]
-collapsed_spaces = ["space-a"]
-width = 336
-future = true
-`)
-    const legacy = {
-      sidebarCollapsed: true,
-      taskSidebarPinnedItems: [{ id: 'space-a', kind: 'space' }],
-      taskSidebar: { collapsed: false, collapsedSections: ['tasks', 'spaces'], collapsedSpaces: ['space-a'], width: 336 },
-    }
-    expect((await store.read()).desktop).toMatchObject({ ...legacy, navigationLayout: 'full' })
-    for (const navigationLayout of ['compact', 'immersive', 'full'] as const) {
-      await store.update({ desktop: { navigationLayout } })
-      await store.update({ desktop: { language: 'en-US' } })
-      expect((await new LexoraConfigStore({ configPath }).read()).desktop)
-        .toMatchObject({ ...legacy, navigationLayout })
-      expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
-        desktop: { navigation_layout: navigationLayout, sidebar_collapsed: true, task_sidebar: { future: true } },
-      })
-    }
+    if (process.platform !== 'win32')
+      expect((await stat(configPath)).mode & 0o777).toBe(0o600)
   })
 
   it('migrates paired and legacy themes without losing the selected appearance or custom themes', async () => {
@@ -147,14 +216,33 @@ future = true
     }
   })
 
-  it('preserves disabled, finite and unlimited model retry limits across unrelated updates and restart', async () => {
-    const { store, configPath } = await createConfigStore('[runtime]\ncache_warming="streaming"\nfuture=true\n')
-    for (const modelRetryLimit of [0, 7, 'unlimited'] as const) {
-      await store.update({ runtime: { modelRetryLimit } })
+  it.each([
+    ['', 'on'],
+    ['true', 'on'],
+    ['false', 'off'],
+    ['"on"', 'on'],
+    ['"only"', 'only'],
+    ['"off"', 'off'],
+  ] as const)('migrates Codemode %s to %s without rewriting on read or losing other preferences', async (stored, expected) => {
+    const content = `[runtime]\n${stored ? `codemode=${stored}\n` : ''}codemode_worker_limit=3\ncodemode_overflow="reject"\nfuture=true\n`
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).runtime).toMatchObject({ codemode: expected, codemodeWorkerLimit: 3, codemodeOverflow: 'reject' })
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+    await store.update({ desktop: { language: 'en-US' } })
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ runtime: { codemode: expected, future: true } })
+    expect((await new LexoraConfigStore({ configPath }).read()).runtime.codemode).toBe(expected)
+  })
+
+  it('preserves disabled runtime options and finite or unlimited limits across partial writes and restart', async () => {
+    const { store, configPath } = await createConfigStore('[runtime]\ncache_warming="streaming"\ncodemode=false\nfuture=true\n')
+    expect((await store.read()).runtime).toMatchObject({ codemode: 'off', codemodeWorkerLimit: 8, codemodeOverflow: 'wait', modelRetryLimit: 3 })
+    for (const [modelRetryLimit, codemodeWorkerLimit] of [[0, 1], [7, 16], ['unlimited', 'unlimited']] as const) {
+      await store.update({ runtime: { modelRetryLimit, codemodeWorkerLimit, codemodeOverflow: 'reject' } })
       await store.update({ desktop: { language: 'en-US' } })
-      expect((await new LexoraConfigStore({ configPath }).read()).runtime).toEqual({ cacheWarming: 'streaming', codemode: false, modelRetryLimit })
+      expect((await new LexoraConfigStore({ configPath }).read()).runtime)
+        .toMatchObject({ cacheWarming: 'streaming', codemode: 'off', modelRetryLimit, codemodeWorkerLimit, codemodeOverflow: 'reject' })
     }
-    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ runtime: { future: true, model_retry_limit: 'unlimited' } })
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ runtime: { future: true, model_retry_limit: 'unlimited', codemode_worker_limit: 'unlimited', codemode_overflow: 'reject' } })
   })
 
   it('restores active and saved preferences after an apply failure or an expired write', async () => {
@@ -224,11 +312,15 @@ text = "保留我的内容"
 
   it('rejects invalid patches and malformed stored configuration without overwriting previous data', async () => {
     const { configPath, store } = await createConfigStore()
-    const previous = await store.update({ desktop: { profile: { userName: 'Saved profile' } } })
+    const previous = await store.update({ desktop: { profile: { userName: 'Saved profile' }, chat: { welcomeCompanionImage: 'whale', welcomeCompanionImages: [welcomeGif] } } })
     const saved = await readFile(configPath, 'utf8')
     const invalidPatches = [
+      { desktop: { chat: { welcomeCompanionImage: 'https://example.com/image.gif' } } },
+      { desktop: { chat: { welcomeCompanionImage: 'lexora', welcomeCompanionImages: [welcomePng, 'whale'] } } },
       ...[0, 11, 1.5].map(localBackupLimit => ({ desktop: { localBackupLimit } })),
+      { desktop: { updateChannel: 'nightly' } },
       { runtime: { modelRetryLimit: -1 } },
+      ...[0, -1, 1.5].map(codemodeWorkerLimit => ({ runtime: { codemodeWorkerLimit } })),
       { runtime: { cacheWarming: 'idle' } },
       { browser: { linkOpening: 'external' } },
       { browser: { defaultZoomFactor: 0 } },
@@ -246,14 +338,34 @@ text = "保留我的内容"
     expect(await new LexoraConfigStore({ configPath }).read()).toEqual(previous)
     for (const content of [
       '[desktop\ntheme="dark"',
+      '[runtime]\ncodemode="automatic"\n',
       '[desktop]\nsubtask_notifications_enabled="false"\n',
       '[desktop]\nnavigation_layout="sidebar"\n',
       '[desktop.chat]\npaste_text_as_attachment="false"\n',
       '[desktop.chat]\npermission_mode="invalid"\n',
+      '[desktop.chat]\nwelcome_companion_image="https://example.com/image.gif"\n',
+      '[desktop.chat]\nwelcome_companion_images=["lexora"]\n',
     ]) {
       await writeFile(configPath, content)
       await expect(store.read()).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+      await expect(store.update({ desktop: { language: 'en-US' } })).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
       expect(await readFile(configPath, 'utf8')).toBe(content)
     }
   })
+})
+
+it('persists download proxy edits, order and deletion independently of the master switch and connection proxy', async () => {
+  const { configPath, store } = await createConfigStore('[proxy]\nmode="custom"\nserver="http://127.0.0.1:7890"\n')
+  const defaults = (await store.read()).downloads
+  expect(defaults.enabled).toBe(true)
+  const proxies = [...defaults.proxies].reverse().slice(1).map((proxy, index) => ({ ...proxy, name: `Edited ${index}`, enabled: index === 0 }))
+  await store.update({ downloads: { proxies } })
+  await store.update({ downloads: { enabled: false } })
+  expect((await new LexoraConfigStore({ configPath }).read()).downloads).toEqual({ enabled: false, proxies })
+  await store.update({ downloads: { enabled: true } })
+  expect((await store.read()).downloads).toEqual({ enabled: true, proxies })
+  await store.update({ downloads: { proxies: [] } })
+  await store.update({ desktop: { language: 'en-US' } })
+  expect((await new LexoraConfigStore({ configPath }).read()).downloads).toEqual({ enabled: true, proxies: [] })
+  expect(parse(await readFile(configPath, 'utf8')).proxy).toEqual({ mode: 'custom', server: 'http://127.0.0.1:7890' })
 })

@@ -55,6 +55,7 @@ pub enum Command {
     },
     Query {
         operation_id: String,
+        request: Option<Mutation>,
     },
     History {
         root: String,
@@ -105,6 +106,13 @@ pub struct Mutation {
 pub enum Action {
     Write {
         text: String,
+        expected: Option<String>,
+    },
+    WriteFile {
+        staging_root: String,
+        staging_path: String,
+        size: u64,
+        sha256: String,
         expected: Option<String>,
     },
     CreateFile,
@@ -169,6 +177,8 @@ pub enum Error {
     IdConflict,
     #[error("FILE_UNSUPPORTED")]
     Unsupported,
+    #[error("FILE_NOT_FOUND")]
+    NotFound,
     #[error(transparent)]
     NotApplied(Box<Error>),
     #[error("FILE_IO_FAILED")]

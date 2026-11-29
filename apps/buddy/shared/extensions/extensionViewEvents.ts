@@ -1,6 +1,7 @@
 import type { EventSnapshot } from '../events/eventTypes'
 import type { ReadonlyJsonValue } from '../workbench/workbenchState'
 import type { AnchorGeometry, MountGeometry } from '../workbench/workbenchUi'
+import type { ExtensionDataSnapshot } from './extensionData'
 
 export interface ViewEnvironment {
   readonly language: string
@@ -8,7 +9,11 @@ export interface ViewEnvironment {
   readonly themeRevision?: number
   readonly colors: Readonly<Record<string, string>>
 }
+export interface ExtensionDataEvents {
+  'data:changed': { readonly id: string, readonly snapshot: ExtensionDataSnapshot | null }
+}
 export interface ViewStateEvents {
+  'view:settings-header-action:activated': { readonly id: string }
   'view:visibility:changed': { readonly visible: boolean }
   'view:environment:changed': { readonly environment: ViewEnvironment }
 }

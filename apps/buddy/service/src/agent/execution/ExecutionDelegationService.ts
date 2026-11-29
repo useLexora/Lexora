@@ -12,14 +12,25 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { currentPlatform } from '../../../../platform/currentPlatform'
 import { MAX_BUDDY_MESSAGE_TEXT_LENGTH } from '../../../../shared/conversation/buddyMessageContent'
+import { executionBriefSchema, executionContextModeSchema, executionReviewSchema, executionSubmissionSchema, renderExecutionBrief } from '../../../../shared/executions/executionWork'
+import { readAvailableBuddy } from '../../buddies/readAvailableBuddy'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
-import { ExecutionAdmissionError, executionFence, hashChildAdmissionRequest } from '../../storage/executionRepository'
+import { ExecutionAdmissionError, executionFence, hashChildAdmissionRequest, MAX_CHILD_ATTEMPTS_PER_ROOT } from '../../storage/executionRepository'
 import { getRoleToolDenial } from '../extensions/discovery/SessionToolScope'
-import { isPiShellToolName } from '../extensions/piBuiltinTools'
+import { isPiShellToolName, isShellToolName } from '../extensions/piBuiltinTools'
 import { BuddySessionStorageError } from '../sessions/BuddySessionErrors'
+import { readClosedForwardTargets } from './executionForwardEvidence'
 import { readExecutionMailboxEntries } from './executionMailboxEntries'
+import { executionResultPage } from './executionResultPage'
 
 const delegationFields = z.object({
+  attachmentIds: z.array(z.string().min(1).max(256)).max(32).optional(),
+  brief: executionBriefSchema.optional(),
+  submission: executionSubmissionSchema.optional(),
+  review: executionReviewSchema.optional(),
+  contextMode: executionContextModeSchema.optional(),
+  contextSourceIds: z.array(z.string().min(1).max(256)).max(64).optional(),
+  inputSourceId: z.string().optional(),
   targetId: z.string().min(1).max(256).optional(),
   runId: z.string().min(1).max(256).optional(),
   text: z.string().trim().min(1).max(MAX_BUDDY_MESSAGE_TEXT_LENGTH).optional(),
@@ -30,7 +41,12 @@ const delegationFields = z.object({
 }).strict()
 
 export const delegationInputSchema = z.discriminatedUnion('operation', [
-  delegationFields.extend({ operation: z.enum(['list', 'delegate', 'status', 'result', 'report', 'send', 'wait', 'answer', 'cancel']) }),
+  z.object({
+    operation: z.literal('forward'),
+    runId: z.string().min(1).max(256),
+    inputSourceId: z.string().min(1).max(256),
+  }).strict(),
+  delegationFields.extend({ operation: z.enum(['list', 'context', 'history', 'delegate', 'resume', 'submit', 'review', 'status', 'result', 'report', 'send', 'wait', 'answer', 'cancel']) }),
   delegationFields.extend({
     operation: z.literal('question'),
     audience: z.enum(['caller', 'user'], { error: 'Required for question: use "user" to ask the human, or "caller" to ask the delegating agent.' }),
@@ -50,7 +66,7 @@ export interface ExecutionDelegationServiceOptions {
   definitions: Pick<BuddyDefinitionResolver, 'capture'>
   executions: ExecutionRepository
   mailbox: MailboxRepository
-  coordinator: Pick<ExecutionCoordinator, 'admitChild' | 'send' | 'wait' | 'answerQuestion' | 'cancel' | 'assertShellExecutionAllowed'>
+  coordinator: Pick<ExecutionCoordinator, 'admitChild' | 'send' | 'forward' | 'wait' | 'answerQuestion' | 'cancel' | 'assertShellExecutionAllowed'>
   readToolOptions: (signal: AbortSignal) => Promise<readonly BuddyToolOption[]>
   stopExecution: (runId: string) => Promise<boolean>
   readResult: (runId: string) => Promise<string>
@@ -72,11 +88,64 @@ export class ExecutionDelegationService {
     const input = delegationInputSchema.parse(value)
     signal.throwIfAborted()
     const source = this.#require(caller.run.runId)
+    if (input.operation === 'forward')
+      return this.#options.coordinator.forward(source.run.id, input.runId, input.inputSourceId)
     this.#options.executions.assertCurrent(executionFence(source, this.#require(source.run.rootRunId)))
+    if (input.operation === 'submit') {
+      if (!input.submission)
+        throw new ExecutionAdmissionError('conflict')
+      return this.#options.executions.submit(source.run.id, input.submission)
+    }
+    if (input.operation === 'review') {
+      if (!input.runId || !input.review)
+        throw new ExecutionAdmissionError('conflict')
+      return this.#options.executions.review(source.run.id, input.runId, input.review)
+    }
+    if (input.operation === 'history') {
+      const records = this.#options.executions.listOwnedWork(source.run.id, input.offset ?? 0, 12)
+      return { nextOffset: records.length === 12 ? (input.offset ?? 0) + 12 : null, work: records.map(record => ({
+        workId: record.work.workId,
+        runId: record.run.id,
+        actorId: record.run.buddyId,
+        status: record.run.status,
+        phase: record.phase,
+        review: record.work.review ? { verdict: record.work.review.verdict, reason: record.work.review.reason.slice(0, 160) } : null,
+        task: record.initialInput?.prompt.slice(0, 300) ?? '',
+        resumable: record.phase === 'closed' && record.cleanupState === 'clean',
+      })) }
+    }
+    if (input.operation === 'context') {
+      if (input.runId) {
+        const { work, reply } = this.#options.executions.readPublicWork(source.run.id, input.runId)
+        return executionResultPage({
+          sources: [],
+          attachmentIds: [],
+          inputs: [],
+          works: [{ ...work, actorName: this.#options.buddies.get(work.actorId).name }],
+          replySourceId: reply?.sourceId ?? null,
+          replyMessageId: reply?.messageId ?? null,
+        }, reply?.text ?? null, input.offset ?? 0)
+      }
+      const materials = this.#options.executions.listContext(source.run.id).filter(material => material.kind !== 'message' || material.text.trim() || material.references?.length)
+      const offset = input.offset ?? 0
+      const attachments = this.#options.executions.listAttachments(source.run.id)
+      const page = materials.slice(offset, offset + 12)
+      const inputs = this.#options.executions.listAcceptedUserInputs(source.run.id, offset, 13)
+      const works = this.#options.executions.listPublicWork(source.run.id, offset, 13)
+      return {
+        inputs: inputs.slice(0, 12).map(({ text: _text, ...input }) => input),
+        works: works.slice(0, 12).map(work => ({ ...work, actorName: this.#options.buddies.get(work.actorId).name })),
+        attachmentIds: attachments.slice(offset, offset + 12),
+        sources: page.map(material => material.kind === 'message'
+          ? { sourceId: material.sourceId, actorId: material.actorId, role: material.role, excerpt: material.text.slice(0, 240), referenceCount: material.references?.length ?? 0 }
+          : { sourceId: material.sourceId, actorId: material.actorId, artifactCount: material.artifacts.length, names: material.artifacts.slice(0, 3).map(artifact => artifact.name.slice(0, 80)) }),
+        nextOffset: inputs.length > 12 || works.length > 12 || offset + 12 < Math.max(materials.length, attachments.length) ? offset + 12 : null,
+      }
+    }
     if (input.operation === 'list')
       return this.#list(caller, source, signal)
-    if (input.operation === 'delegate')
-      return this.#delegate(caller, source, requestKey, input, signal)
+    if (input.operation === 'delegate' || input.operation === 'resume')
+      return this.#delegate(caller, source, requestKey, input, signal, entries)
     if (input.operation === 'report' || (input.operation === 'send' && input.runId === source.run.parentRunId)) {
       if (!source.run.parentRunId || !input.text || (input.operation === 'report' && (input.runId || input.targetId)))
         throw new ExecutionAdmissionError('unauthorized')
@@ -100,17 +169,17 @@ export class ExecutionDelegationService {
       await this.#options.coordinator.answerQuestion(source.run.id, input.questionId, input.text)
       return { questionId: input.questionId, status: 'accepted' }
     }
-    const target = input.runId ? this.#requireRelated(source, input.runId) : source
+    const target = input.runId ? input.operation === 'result' ? this.#requireOwned(source, input.runId) : this.#requireRelated(source, input.runId) : source
     if (input.operation === 'result') {
-      if (!input.runId || target.run.parentRunId !== source.run.id)
+      if (!input.runId)
         throw new ExecutionAdmissionError('unauthorized')
       const report = target.phase === 'closed' ? await this.#options.readResult(target.run.id) : null
       const offset = input.offset ?? 0
-      const end = Math.min(offset + 32000, report?.length ?? 0)
-      return { runId: target.run.id, phase: target.phase, status: target.run.status, errorCode: target.run.errorCode, result: report === null ? null : report.slice(offset, end), totalChars: report?.length ?? 0, nextOffset: report !== null && end < report.length ? end : null }
+      const { contextSourceIds: _sources, ...work } = target.work
+      return executionResultPage({ runId: target.run.id, work, phase: target.phase, status: target.run.status, errorCode: target.run.errorCode }, report, offset)
     }
     if (input.operation === 'send') {
-      if (!input.text)
+      if (!input.text || !input.runId || target.run.id === source.run.id)
         throw new ExecutionAdmissionError('conflict')
       await this.#options.coordinator.send(source.run.id, { messageId: createHash('sha256').update(JSON.stringify([source.run.id, requestKey])).digest('hex'), kind: 'supplement', targetRunId: target.run.id, targetGeneration: target.run.generation, text: input.text })
       return { runId: target.run.id, status: 'accepted' }
@@ -121,6 +190,17 @@ export class ExecutionDelegationService {
       await this.#options.coordinator.cancel(target.run.id, 'RUN_CANCELLED', this.#options.stopExecution)
     }
     if (input.operation === 'wait') {
+      if (target.run.id !== source.run.id && target.run.parentRunId !== source.run.id)
+        throw new ExecutionAdmissionError('unauthorized')
+      const questionsForCaller = this.#options.executions.listTree(source.run.rootRunId)
+        .filter(record => record.run.parentRunId === source.run.id)
+        .flatMap(record => this.#options.mailbox.listQuestions(record.run.id)
+          .flatMap(message => message.kind === 'question' && (message.audience ?? 'caller') === 'caller'
+            && message.targetRunId === source.run.id && this.#options.mailbox.findQuestion(message.questionId)?.open
+            ? [{ runId: record.run.id, questionId: message.questionId, text: message.text }]
+            : []))
+      if (questionsForCaller.length)
+        return { ...this.status(source.run.id, target.run.id, entries), waitStatus: 'needs_answer', questionsForCaller }
       const pending = this.pending(source.run.id, entries)
       const pendingResults = new Set(pending.filter(message => message.kind === 'result').map(message => message.sourceRunId))
       const targets = input.runId
@@ -158,6 +238,9 @@ export class ExecutionDelegationService {
     const target = this.#requireRelated(source, targetId)
     const summarize = (record: ExecutionStateRecord) => ({
       runId: record.run.id,
+      workId: record.work.workId,
+      previousRunId: record.work.previousRunId,
+      contextMode: record.work.contextMode,
       actorId: record.run.buddyId,
       kind: record.run.executionKind,
       parentRunId: record.run.parentRunId,
@@ -165,11 +248,13 @@ export class ExecutionDelegationService {
       status: record.run.status,
       errorCode: record.run.errorCode,
       cleanup: record.cleanupState,
-      questions: this.#options.mailbox.listQuestions(record.run.id).flatMap(question => question.kind === 'question' ? [{ questionId: question.questionId, text: question.text, audience: question.audience ?? 'caller', open: this.#options.mailbox.findQuestion(question.questionId)?.open ?? false }] : []),
+      questions: (record.run.id === source.run.id || record.run.parentRunId === source.run.id ? this.#options.mailbox.listQuestions(record.run.id) : []).flatMap(question => question.kind === 'question' ? [{ questionId: question.questionId, text: question.text, audience: question.audience ?? 'caller', open: this.#options.mailbox.findQuestion(question.questionId)?.open ?? false }] : []),
     })
     return {
       ...summarize(target),
+      budget: { childAttempts: MAX_CHILD_ATTEMPTS_PER_ROOT, remaining: Math.max(0, MAX_CHILD_ATTEMPTS_PER_ROOT - this.#options.executions.listTree(source.run.rootRunId).length + 1) },
       children: this.#options.executions.listTree(target.run.rootRunId).filter(record => record.run.parentRunId === target.run.id).map(summarize),
+      peers: this.#options.executions.listTree(source.run.rootRunId).filter(record => record.run.id !== source.run.id && record.run.parentRunId !== null && record.run.parentRunId === source.run.parentRunId).map(summarize),
       updates: this.pending(callerId, entries),
     }
   }
@@ -182,8 +267,8 @@ export class ExecutionDelegationService {
     const ids = [...npcIds, ...this.#options.members.list(source.run.conversationId).map(member => member.actorId)]
     const targets = this.#options.actorTargets?.(source.run.rootRunId) ?? []
     const available = [...new Set(ids)].flatMap((id) => {
-      const buddy = this.#options.buddies.get(id)
-      return buddy.enabled && !buddy.deletedAt && buddy.id !== source.run.buddyId
+      const buddy = readAvailableBuddy(id => this.#options.buddies.get(id), id)
+      return buddy && buddy.id !== source.run.buddyId
         && (buddy.kind === 'npc' || targets.length < 2 || targets.includes(buddy.id))
         ? [{ id: buddy.id, name: buddy.name, description: buddy.description, kind: buddy.kind }]
         : []
@@ -193,8 +278,12 @@ export class ExecutionDelegationService {
 
   async #list(caller: DelegationCaller, source: ExecutionStateRecord, signal: AbortSignal) {
     const catalog = this.#catalog(source)
+    const identity = caller.run.actorIdentity ?? source.run.actorSnapshot ?? { id: source.run.buddyId, kind: source.run.executionKind === 'npc_child' ? 'npc' : 'actor', name: undefined, description: undefined }
+    if (identity.id !== source.run.buddyId)
+      throw new ExecutionAdmissionError('stale')
+    const self = { id: identity.id, name: identity.name, description: identity.description, kind: identity.kind, executionKind: source.run.executionKind }
     if (!catalog.actors.length && !catalog.npcs.length)
-      return catalog
+      return { self, ...catalog }
     const toolOptions = await this.#options.readToolOptions(signal)
     signal.throwIfAborted()
     const permissions = caller.getPermissions()
@@ -204,27 +293,43 @@ export class ExecutionDelegationService {
       const selected = selection.mode === 'all' ? null : new Set(selection.mode === 'selected' ? selection.ids : [])
       const readOnly = permissions.executionProfile === 'read_only' || source.fileAccessCeiling === 'read_only'
         || source.run.actorSnapshot?.settings.limits.fileAccess === 'read_only' || buddy.settings.limits.fileAccess === 'read_only'
-      const executionProfile = readOnly ? 'read_only' : permissions.executionProfile
-      const tools = toolOptions.filter(tool => !getRoleToolDenial(tool.name, tool, selected, readOnly ? 'read_only' : 'inherit')
-        && (currentPlatform.hostShellSupervision || !isPiShellToolName(tool.name)))
-      const shell = resolveShellExecution(executionProfile)
+      const executionProfile = permissions.executionProfile
+      const roleTools = toolOptions.filter(tool => !getRoleToolDenial(tool.name, tool, selected, readOnly ? 'read_only' : 'inherit')
+        && (currentPlatform.hostShellSupervision || !isShellToolName(tool.name)))
+      const unifiedShell = roleTools.some(tool => tool.name === 'lexora_shell')
+      const tools = unifiedShell ? roleTools.filter(tool => !isPiShellToolName(tool.name)) : roleTools
+      const shell = resolveShellExecution(readOnly ? 'read_only' : executionProfile)
       return {
         ...target,
         revision: buddy.revision,
         tools: tools.map(tool => tool.name),
         unavailableToolIds: [...selected ?? []].filter(id => !toolOptions.some(tool => tool.id === id)),
         executionProfile,
-        shell: tools.some(tool => tool.name === shell.dialect) ? { tool: shell.dialect, boundary: shell.boundary, readOnly: shell.readOnly } : null,
+        fileAccessLimit: readOnly ? 'read_only' : 'inherit',
+        shell: unifiedShell || tools.some(tool => tool.name === shell.dialect) ? { tool: unifiedShell ? 'lexora_shell' : shell.dialect, boundary: shell.boundary, readOnly: shell.readOnly } : null,
       }
     }
-    return { actors: catalog.actors.map(describe), npcs: catalog.npcs.map(describe) }
+    const currentCatalog = this.#catalog(source)
+    return { self, actors: currentCatalog.actors.map(describe), npcs: currentCatalog.npcs.map(describe) }
   }
 
-  async #delegate(caller: DelegationCaller, source: ExecutionStateRecord, requestKey: string, input: DelegationInput, signal: AbortSignal) {
-    if (!input.targetId || !input.text || source.run.actorSnapshot?.kind !== 'actor' || !caller.run.requestModel)
+  async #delegate(caller: DelegationCaller, source: ExecutionStateRecord, requestKey: string, input: Exclude<DelegationInput, { operation: 'forward' }>, signal: AbortSignal, entries: readonly SessionEntry[]) {
+    const previous = input.operation === 'resume' && input.runId ? this.#require(input.runId) : null
+    const targetId = previous?.run.buddyId ?? input.targetId
+    if (!targetId || (!input.text && !input.brief) || source.run.actorSnapshot?.kind !== 'actor' || !caller.run.requestModel
+      || (input.operation === 'resume' && !previous)) {
       throw new ExecutionAdmissionError('unauthorized')
+    }
+    this.#options.executions.assertNoForwardFallback(source.run.id, targetId)
+    const latestInput = this.#options.executions.findForwardGuardInput(source.run.id)
+    if (latestInput) {
+      for (const runId of readClosedForwardTargets(entries, source.run.id, latestInput)) {
+        if (this.#options.executions.requirePublicWork(source.run.id, runId).run.buddyId === targetId)
+          throw new ExecutionAdmissionError('forward_closed')
+      }
+    }
     const catalog = this.#catalog(source)
-    const target = [...catalog.actors, ...catalog.npcs].find(item => item.id === input.targetId)
+    const target = [...catalog.actors, ...catalog.npcs].find(item => item.id === targetId)
     if (!target)
       throw new ExecutionAdmissionError('unauthorized')
     const rootGeneration = this.#require(source.run.rootRunId).run.generation
@@ -236,10 +341,16 @@ export class ExecutionDelegationService {
     })
     signal.throwIfAborted()
     const permissions = caller.getPermissions()
-    const readOnly = source.fileAccessCeiling === 'read_only' || source.run.actorSnapshot.settings.limits.fileAccess === 'read_only' || definition.settings.limits.fileAccess === 'read_only'
+    const readOnly = previous?.fileAccessCeiling === 'read_only' || previous?.run.executionProfile === 'read_only' || source.fileAccessCeiling === 'read_only' || source.run.actorSnapshot.settings.limits.fileAccess === 'read_only' || definition.settings.limits.fileAccess === 'read_only'
     const id = randomUUID()
     const request: AdmitChildExecutionInput = {
       callerId: source.run.id,
+      work: {
+        ...(previous ? { previousRunId: previous.run.id } : {}),
+        contextMode: input.contextMode ?? previous?.work.contextMode ?? 'isolated',
+        contextSourceIds: input.contextSourceIds ?? [],
+        ...(input.brief ? { brief: input.brief } : {}),
+      },
       expectedCallerGeneration: source.run.generation,
       expectedRootGeneration: rootGeneration,
       authorization: { ...permissions, ...(readOnly ? { fileAccessCeiling: 'read_only' as const } : {}) },
@@ -257,15 +368,15 @@ export class ExecutionDelegationService {
         model: definition.model.modelId,
         purpose: source.run.purpose,
         approvalPolicy: permissions.approvalPolicy,
-        executionProfile: readOnly ? 'read_only' : permissions.executionProfile,
+        executionProfile: previous?.run.executionProfile === 'read_only' ? 'read_only' : permissions.executionProfile,
         executionContext: source.run.executionContext,
         startedAt: new Date().toISOString(),
       },
-      initialInput: { prompt: input.text, attachmentIds: [], contextItems: [], reasoning: definition.model.reasoning, serviceTier: definition.model.serviceTier },
+      initialInput: { prompt: [input.text, input.brief ? renderExecutionBrief(input.brief) : null].filter(Boolean).join('\n\n'), attachmentIds: input.attachmentIds ?? [], contextItems: [], reasoning: definition.model.reasoning, serviceTier: definition.model.serviceTier },
     }
     request.requestHash = hashChildAdmissionRequest(request)
     const accepted = await this.#options.coordinator.admitChild(request)
-    return { runId: accepted.run.id, actorId: accepted.run.buddyId, kind: accepted.run.executionKind, status: accepted.run.status, phase: accepted.phase }
+    return { runId: accepted.run.id, workId: accepted.work.workId, previousRunId: accepted.work.previousRunId, contextMode: accepted.work.contextMode, actorId: accepted.run.buddyId, kind: accepted.run.executionKind, status: accepted.run.status, phase: accepted.phase }
   }
 
   #require(id: string): ExecutionStateRecord {
@@ -275,10 +386,22 @@ export class ExecutionDelegationService {
     return record
   }
 
+  #requireOwned(source: ExecutionStateRecord, id: string): ExecutionStateRecord {
+    const target = this.#require(id)
+    const parent = target.run.parentRunId ? this.#require(target.run.parentRunId) : null
+    if (!parent || parent.run.buddyId !== source.run.buddyId || target.run.conversationId !== source.run.conversationId
+      || target.run.branchId !== source.run.branchId || source.run.actorSnapshot?.kind !== 'actor') {
+      throw new ExecutionAdmissionError('unauthorized')
+    }
+    return target
+  }
+
   #requireRelated(source: ExecutionStateRecord, id: string): ExecutionStateRecord {
     const target = this.#require(id)
-    if (target.run.rootRunId !== source.run.rootRunId || (target.run.id !== source.run.id && target.run.parentRunId !== source.run.id))
+    if (target.run.rootRunId !== source.run.rootRunId || (target.run.id !== source.run.id && target.run.parentRunId !== source.run.id
+      && target.run.id !== source.run.parentRunId && !(source.run.parentRunId && target.run.parentRunId === source.run.parentRunId))) {
       throw new ExecutionAdmissionError('unauthorized')
+    }
     return target
   }
 }

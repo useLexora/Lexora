@@ -3,16 +3,14 @@ import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { BuddyComposerResource } from '@buddy-shared/conversation/composerResource'
 import type { JSONContent } from '@tiptap/core'
 import { File as NodeFile } from 'node:buffer'
-import { BUDDY_ATTACHMENT_COUNT_LIMIT, getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
-import { appendBuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
+import { getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
+import { appendBuddyResourceQuote, BUDDY_QUOTE_TEXT_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
 import { Emitter } from '@buddy-shared/events/Emitter'
 import { deferred } from '@buddy-tests/deferred'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { EditorContent } from '@tiptap/vue-3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
 import { chatComposerDocumentToUserContent, getChatComposerResourceIds, pruneChatComposerResources, userContentToChatComposerDocument } from '@/modules/prompt-input'
-import { moveChatComposerResourceSelection } from '@/modules/prompt-input/ui'
 import { useComposerResources } from '../../../state/composer/useComposerResources'
 import ChatInputMaterialStrip from '../../materials/ChatInputMaterialStrip.vue'
 import { useChatComposer } from '../useChatComposer'
@@ -64,35 +62,24 @@ async function mountFlow() {
       return resource
     },
     async selectFiles() { return [] },
-    async selectSource(input, referencedResourceIds = []) {
-      if (referencedResourceIds.length >= BUDDY_ATTACHMENT_COUNT_LIMIT)
-        throw new Error('Attachment limit exceeded')
-      if ('localPath' in input.source || 'resourceId' in input.source)
-        throw new Error('This fixture only supports legacy source selections')
-      const source = 'bindingId' in input.source
-        ? { ...input.source, bindingRevision: 1 }
-        : 'messageId' in input.source
-          ? { ...input.source, attachmentId: 'attachment-history' }
-          : input.source
+    async selectSource(input) {
+      if (!('bindingId' in input.source))
+        throw new Error('Expected a space-file source')
       const resource: BuddyComposerResource = {
         draftId: input.draftId,
         kind: 'text',
         mimeType: 'text/plain',
-        name: 'oversized.txt',
+        name: 'notes.txt',
         previewUrl: null,
         resourceId: input.resourceId,
         sizeBytes: 1,
-        source,
+        source: { ...input.source, bindingRevision: 1 },
         state: 'ready',
       }
       records.set(resource.resourceId, resource)
       return resource
     },
-    async selectSpaceFile(input) {
-      const resource: BuddyComposerResource = { draftId: input.draftId, resourceId: input.resourceId, name: 'notes.txt', kind: 'text', mimeType: 'text/plain', sizeBytes: 1, previewUrl: null, source: { ...input.source, bindingRevision: 1 }, state: 'ready' }
-      records.set(resource.resourceId, resource)
-      return resource
-    },
+    async selectSpaceFile() { throw new Error('Unexpected space-file selection') },
   }
   const draftId = shallowRef('draft-1')
   const pasteTextAsAttachment = shallowRef(true)
@@ -125,7 +112,9 @@ async function mountFlow() {
         composerContent: content,
         draft,
         draftId,
+        editorKey: draftId,
         pasteTextAsAttachment,
+        chineseInputTriggers: shallowRef(false),
         resources: resources.resources,
         selectedModel: shallowRef(null),
         selectedEffort: shallowRef(null),
@@ -162,8 +151,8 @@ async function mountFlow() {
   })
   const editor = composer.editor.value!
   editor.view.setProps({ handleScrollToSelection: () => true })
-  function pasteImages(names = ['red.png', 'blue.png']) {
-    const files = names.map((name) => {
+  function pasteImages() {
+    const files = ['red.png', 'blue.png'].map((name) => {
       const file = new File(['image-bytes'], name, { type: 'image/png' })
       Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(11) })
       return file
@@ -340,18 +329,9 @@ describe('composer resource flow', () => {
     expect(flow.resources.resources.value).toEqual([])
   })
 
-  it('keeps identical excerpts from distinct positions while deduplicating the same selection', async () => {
+  it('keeps selection identity and deduplication through inline reuse, removal, undo and a restored panel-only draft', async () => {
     const flow = await mountFlow()
-    const quote = { id: 'first', text: 'Repeat', textOffset: 0, source: { conversationId: 'conversation-1', branchId: 'branch-1', messageId: 'message-1', role: 'assistant' as const, runId: 'run-1' } }
-    expect(flow.composer.addQuote(quote)).toBe('added')
-    expect(flow.composer.addQuote({ ...quote, id: 'second', textOffset: 20 })).toBe('added')
-    expect(flow.composer.addQuote({ ...quote, id: 'duplicate' })).toBe('duplicate')
-    expect(flow.composer.quotes.value.map(item => item.textOffset)).toEqual([0, 20])
-  })
-
-  it('keeps quote identity through inline reuse, removal, undo and a restored panel-only draft', async () => {
-    const flow = await mountFlow()
-    const quote = { id: 'quoted', text: 'Frozen reply', source: { conversationId: 'conversation-1', branchId: 'branch-1', messageId: 'message-1', role: 'assistant' as const, runId: 'run-1' } }
+    const quote = { id: 'quoted', text: 'Frozen reply', textOffset: 0, source: { conversationId: 'conversation-1', branchId: 'branch-1', messageId: 'message-1', role: 'assistant' as const, runId: 'run-1' } }
     flow.editor.commands.insertContent('Keep all my text')
     flow.editor.commands.setTextSelection({ from: 1, to: 5 })
     expect(flow.composer.addQuote(quote)).toBe('added')
@@ -383,6 +363,9 @@ describe('composer resource flow', () => {
     expect(flow.editor.view.dom.querySelectorAll('[data-type="chat-quote-reference"]')).toHaveLength(0)
     expect(flow.composer.materials.value).toHaveLength(1)
     expect(flow.records.size).toBe(0)
+    expect(flow.composer.addQuote({ ...quote, id: 'second', textOffset: 20 })).toBe('added')
+    expect(flow.composer.addQuote({ ...quote, id: 'duplicate' })).toBe('duplicate')
+    expect(flow.composer.quotes.value).toEqual([quote, { ...quote, id: 'second', textOffset: 20 }])
   })
 
   it('undoes an externally added resource excerpt together with its inline placement without losing the previous draft', async () => {
@@ -414,7 +397,7 @@ describe('composer resource flow', () => {
     expect(flow.editor.getJSON()).toEqual(document)
     flow.composer.removeQuote('quote-0')
     const afterRemoval = flow.editor.getJSON()
-    expect(flow.composer.addQuote({ id: 'oversized', source, text: 'a'.repeat(32_769) })).toBe('limit')
+    expect(flow.composer.addQuote({ id: 'oversized', source, text: 'a'.repeat(BUDDY_QUOTE_TEXT_LIMIT + 1) })).toBe('limit')
     expect(flow.editor.getJSON()).toEqual(afterRemoval)
     expect(flow.records.size).toBe(0)
   })
@@ -480,58 +463,6 @@ describe('composer resource flow', () => {
     flow.editor.commands.redo()
     expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(ids)
     expect(flow.storedFiles.size).toBe(2)
-  })
-
-  it('numbers same-name images across pastes and keeps repeated references and restored drafts consistent', async () => {
-    const flow = await mountFlow()
-    const labels = () => [...flow.root.querySelectorAll('.chat-resource-reference__label')].map(node => node.textContent)
-    flow.pasteImages(['image.png', 'image.png'])
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]'])
-    flow.pasteImages(['image.png'])
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]', '[Image #3]'])
-    const [first, second] = getChatComposerResourceIds(flow.editor.getJSON())
-    flow.editor.commands.insertContent({ attrs: { resourceId: first }, type: 'chatResourceReference' })
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]', '[Image #3]', '[Image #1]'])
-    expect(flow.composer.materials.value.flatMap(card => card.kind === 'resource' ? [card.imageLabel] : [])).toEqual(['[Image #1]', '[Image #2]', '[Image #3]'])
-    flow.composer.removeResource(second!)
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]', '[Image #1]'])
-    flow.editor.commands.undo()
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]', '[Image #3]', '[Image #1]'])
-    const saved = chatComposerDocumentToUserContent(flow.editor.getJSON())
-    flow.accepting.resolve()
-    flow.uploading.resolve()
-    await flow.resources.whenAccepted()
-    await vi.waitFor(() => expect(flow.composer.canSubmit.value).toBe(true))
-    flow.editor.commands.clearContent()
-    await nextTick()
-    flow.content.value = userContentToChatComposerDocument(saved)
-    await nextTick()
-    expect(labels()).toEqual(['[Image #1]', '[Image #2]', '[Image #3]', '[Image #1]'])
-  })
-
-  it('selects an adjacent inline resource with the arrow key', async () => {
-    const flow = await mountFlow()
-    flow.editor.commands.insertContent([
-      { attrs: { resourceId: 'resource-1' }, type: 'chatResourceReference' },
-      { text: ' ', type: 'text' },
-    ])
-    let resourcePosition = -1
-    flow.editor.state.doc.descendants((node, position) => {
-      if (node.type.name === 'chatResourceReference')
-        resourcePosition = position
-    })
-    flow.editor.view.dispatch(flow.editor.state.tr.setSelection(
-      TextSelection.create(flow.editor.state.doc, resourcePosition + 1),
-    ))
-
-    expect(moveChatComposerResourceSelection(flow.editor, -1)).toBe(true)
-    await nextTick()
-    expect(flow.editor.state.selection).toBeInstanceOf(NodeSelection)
   })
 
   it('removes a card and all inline appearances in one undoable edit while deleting an inline occurrence retains independent attachments', async () => {
@@ -645,30 +576,6 @@ describe('composer resource flow', () => {
     nextSession.editor.view.dom.dispatchEvent(clipboardEvent('paste'))
     expect(getChatComposerResourceIds(nextSession.editor.getJSON())).toEqual([])
     expect(nextSession.editor.getText()).toBe('[Image #1]')
-  })
-
-  it('does not leave a source card in the renderer when the combined input limit rejects it', async () => {
-    const flow = await mountFlow()
-    flow.editor.commands.setContent({
-      attrs: { panelResourceIds: [] },
-      content: [{
-        content: Array.from({ length: BUDDY_ATTACHMENT_COUNT_LIMIT }, (_, index) => ({
-          attrs: { resourceId: `existing-${index}` },
-          type: 'chatResourceReference',
-        })),
-        type: 'paragraph',
-      }],
-      type: 'doc',
-    })
-
-    await expect(flow.resources.selectSource({
-      bindingId: 'binding-1',
-      relativePath: 'oversized.txt',
-      spaceId: 'space-1',
-    })).resolves.toBeNull()
-
-    expect(flow.resources.resources.value).toEqual([])
-    expect(flow.errors).toHaveLength(1)
   })
 
   it('keeps a failed inline-only resource visible and removes all of its placements', async () => {

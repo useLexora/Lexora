@@ -5,6 +5,8 @@ import type { ApplicationStartupState } from '../../shared/diagnostics/applicati
 import type { PerformanceDiagnosticApi } from '../../shared/diagnostics/performanceDiagnostic'
 import type { RendererDiagnosticApi } from '../../shared/diagnostics/rendererDiagnostic'
 import type { RendererLifecycleReport } from '../../shared/lifecycle/serviceLifecycle'
+import type { DesktopNotificationsApi } from '../../shared/notifications/desktopNotification'
+import type { NotificationSoundPreferences, NotificationSoundsApi } from '../../shared/notifications/notificationSound'
 import type { SandboxEnvironmentStatus, SandboxSetupResult } from '../../shared/permissions/shellSandbox'
 import type { BuddyCapabilities } from '../../shared/platform'
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
@@ -52,9 +54,12 @@ export const DESKTOP_IPC_CHANNELS = {
   appOpenFeedbackIssue: 'lexora:app:open-feedback-issue',
   appOpenReleasePage: 'lexora:app:open-release-page',
   appOpenTarget: 'lexora:app:open-target',
+  appOpenTargetRequest: 'lexora:app:open-target-request',
+  appOpenTargetAck: 'lexora:app:open-target-ack',
   appHidden: 'lexora:app:hidden',
   appPrepareQuit: 'lexora:app:prepare-quit',
   appPrepareQuitAck: 'lexora:app:prepare-quit-ack',
+  appCancelQuitPreparation: 'lexora:app:cancel-quit-preparation',
   browserPickElement: 'lexora:browser:pick-element',
   browserCancelElementPick: 'lexora:browser:cancel-element-pick',
   browserLocateElement: 'lexora:browser:locate-element',
@@ -71,15 +76,19 @@ export const DESKTOP_IPC_CHANNELS = {
   browserListGuests: 'lexora:browser:list-guests',
   browserNavigate: 'lexora:browser:navigate',
   browserOpenArtifact: 'lexora:browser:open-artifact',
+  browserOpenFile: 'lexora:browser:open-file',
   browserOpenExternal: 'lexora:browser:open-external',
   browserReload: 'lexora:browser:reload',
   browserSetProfileMode: 'lexora:browser:set-profile-mode',
   browserSetSurface: 'lexora:browser:set-surface',
+  browserAcquirePresentation: 'lexora:browser:acquire-presentation',
+  browserPresent: 'lexora:browser:present',
   browserShowFileInFolder: 'lexora:browser:show-file-in-folder',
   browserStateChanged: 'lexora:browser:state-changed',
   browserStop: 'lexora:browser:stop',
   browserTakeControl: 'lexora:browser:take-control',
   clipboardWriteText: 'lexora:clipboard:write-text',
+  clipboardWriteImage: 'lexora:clipboard:write-image',
   commandExecute: 'lexora:command:execute',
   settingsGet: 'lexora:settings:get',
   settingsUpdate: 'lexora:settings:update',
@@ -90,10 +99,7 @@ export const DESKTOP_IPC_CHANNELS = {
   windowToggleMaximize: 'lexora:window:toggle-maximize',
 } as const
 
-export interface DesktopOpenTarget {
-  conversationId: string
-  runId: string
-}
+export type DesktopOpenTarget = { conversationId: string, runId?: string } | { kind: 'settings' | 'tasks' }
 
 export interface DesktopWindowState {
   isMaximized: boolean
@@ -161,32 +167,46 @@ export const DESKTOP_CHAT_OUTLINE_POSITIONS = [
 
 export type DesktopChatOutlinePosition = typeof DESKTOP_CHAT_OUTLINE_POSITIONS[number]
 
+export const DESKTOP_CHAT_READING_WIDTHS = ['narrow', 'standard', 'wide'] as const
+export type DesktopChatReadingWidth = typeof DESKTOP_CHAT_READING_WIDTHS[number]
+
 export interface DesktopChatPreferences {
+  followUpBehavior: 'queue' | 'steer'
   outlinePosition: DesktopChatOutlinePosition
+  readingWidth: DesktopChatReadingWidth
   pasteTextAsAttachment: boolean
+  chineseInputTriggers: boolean
   permissionMode: import('../../shared/permissions/permissionMode').BuddyPermissionMode
   welcome: DesktopChatWelcomePreference
   welcomeEnabled: boolean
   welcomeItems: ReadonlyArray<DesktopChatWelcomeItem>
   welcomeGreetingEnabled: boolean
   welcomeCompanionEnabled: boolean
+  welcomeCompanionImage: string
+  welcomeCompanionImages: readonly string[]
 }
 
 export const DEFAULT_DESKTOP_CHAT_PREFERENCES: Readonly<DesktopChatPreferences> = {
+  followUpBehavior: 'steer',
   outlinePosition: 'top-right',
+  readingWidth: 'standard',
   pasteTextAsAttachment: true,
+  chineseInputTriggers: false,
   permissionMode: BUDDY_DEFAULT_PERMISSION_MODE,
   welcome: 'random',
   welcomeEnabled: true,
   welcomeItems: [...DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS],
   welcomeGreetingEnabled: true,
   welcomeCompanionEnabled: true,
+  welcomeCompanionImage: 'lexora',
+  welcomeCompanionImages: [],
 }
 
 export interface LexoraConfig {
   runtime: import('../../shared/runtime/runtimePreferences').RuntimePreferences
   browser: import('../../shared/browser/browserPreferences').BrowserPreferences
   proxy: import('../../shared/network/proxySettings').ProxySettings
+  downloads: import('../../shared/network/downloadSettings').DownloadSettings
   desktop: {
     featureDiscovery: import('../../shared/onboarding/featureDiscovery').FeatureDiscoveryState
     featureAnnouncementsEnabled: boolean
@@ -201,14 +221,19 @@ export interface LexoraConfig {
     taskSidebar: DesktopTaskSidebarPreferences
     developerToolsEnabled: boolean
     language: 'zh-CN' | 'en-US'
+    exitBehavior: import('../../shared/lifecycle/exitBehavior').DesktopExitBehavior
     launchAtLogin: boolean
     notificationsEnabled: boolean
+    notificationSound: NotificationSoundPreferences
     subtaskNotificationsEnabled: boolean
     updateNotificationsEnabled: boolean
     autoDownloadUpdates: boolean
+    updateChannel: import('./desktopUpdates').DesktopUpdateChannel
     localBackupLimit: number
     notifyWhenFocused: boolean
     profile: DesktopUserProfileConfig
+    images?: import('../../shared/images/imagePreferences').ImagePreferences
+    speech?: import('../../shared/speech/speechApi').SpeechPreferences
     pluginAuthor: string
     sidebarCollapsed: boolean
     navigationLayout: DesktopNavigationLayout
@@ -227,7 +252,9 @@ export interface LexoraConfigPatch {
   runtime?: Partial<LexoraConfig['runtime']>
   browser?: Partial<LexoraConfig['browser']>
   proxy?: LexoraConfig['proxy']
-  desktop?: Partial<Omit<LexoraConfig['desktop'], 'chat' | 'taskSidebar' | 'profile' | 'typography'>> & {
+  downloads?: Partial<LexoraConfig['downloads']>
+  desktop?: Partial<Omit<LexoraConfig['desktop'], 'chat' | 'taskSidebar' | 'profile' | 'typography' | 'notificationSound'>> & {
+    notificationSound?: Partial<Pick<NotificationSoundPreferences, 'selected' | 'volume'>>
     typography?: Partial<LexoraConfig['desktop']['typography']>
     chat?: Partial<DesktopChatPreferences>
     taskSidebar?: Partial<DesktopTaskSidebarPreferences>
@@ -237,6 +264,10 @@ export interface LexoraConfigPatch {
 }
 
 export interface LexoraDesktopApi {
+  notifications: DesktopNotificationsApi
+  notificationSounds: NotificationSoundsApi
+  images: import('../../shared/images/imagePreferences').ImageApi
+  speech: import('../../shared/speech/speechApi').SpeechApi
   sync: import('../../shared/sync/syncApi').SyncApi
   storage: import('../../shared/storage/storageApi').StorageApi
   fileIcons: import('../../shared/icons/fileIconThemeApi').FileIconThemeApi
@@ -257,16 +288,18 @@ export interface LexoraDesktopApi {
     getInfo: () => Promise<DesktopAppInfo>
     getSandboxStatus: () => Promise<SandboxEnvironmentStatus>
     setupSandbox: () => Promise<SandboxSetupResult>
-    onBeforeQuit: (listener: () => Promise<boolean>) => () => void
+    onBeforeQuit: (listener: (requestId: string) => Promise<boolean>) => () => void
+    onQuitPreparationCancelled: (listener: (requestId: string) => void) => () => void
     onHidden: (listener: () => void) => () => void
-    onOpenTarget: (listener: (target: DesktopOpenTarget) => void) => () => void
+    onOpenTarget: (listener: (target: DesktopOpenTarget) => Promise<boolean>) => () => void
     openFeedbackIssue: (feedback: string) => Promise<void>
     openReleasePage: (url: string) => Promise<void>
   }
   browser: DesktopBrowserApi
   clipboard: {
     getFilePath: (file: File) => string
-    writeText: (text: string) => Promise<void>
+    writeText: (text: string, html?: string) => Promise<void>
+    writeImage: (png: Uint8Array) => Promise<void>
   }
   commands: {
     execute: (commandId: DesktopCommandId) => Promise<void>

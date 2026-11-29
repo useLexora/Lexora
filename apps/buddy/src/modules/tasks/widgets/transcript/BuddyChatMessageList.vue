@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { DesktopChatOutlinePosition } from '@buddy-electron/shared/desktopApi'
-import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 
+import type { ChatTranscriptResultTarget } from '../../model/transcript/chatMessageActions'
 import type { ChatMessageBranchNavigator } from '../../model/transcript/chatMessageBranches'
 import type { ChatTranscriptDisplayRow } from '../../model/transcript/chatMessageTime'
 import type { ChatOutlineItem } from '../../model/transcript/chatOutline'
@@ -13,32 +14,43 @@ import type {
   ChatMessageScrollMetrics,
 } from './chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NSpin } from 'naive-ui'
+import { NButton, NSpin } from 'naive-ui'
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import {
   formatChatDayDividerLabel,
 } from '../../model/transcript/chatMessageTime'
+import { createChatTranscriptBindingProjector } from '../../model/transcript/chatTranscriptPresentation'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import BuddyExecutionGroup from '../executions/BuddyExecutionGroup.vue'
+import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
 import BuddyChatAgentTurn from './BuddyChatAgentTurn.vue'
 import BuddyChatAgentTurnFlow from './BuddyChatAgentTurnFlow.vue'
 import BuddyChatCompactionRow from './BuddyChatCompactionRow.vue'
+import BuddyChatExecutionInput from './BuddyChatExecutionInput.vue'
 import BuddyChatMessageRow from './BuddyChatMessageRow.vue'
 import BuddyChatOutline from './BuddyChatOutline.vue'
 import BuddyChatRunActivity from './BuddyChatRunActivity.vue'
 import BuddyChatTranscriptViewport from './BuddyChatTranscriptViewport.vue'
+import BuddyChatTurnChanges from './BuddyChatTurnChanges.vue'
+import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
+import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
+import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
 
 const props = defineProps<{
   activeBranchId: string
   actionsDisabled?: boolean
+  branchNavigationDisabled?: boolean
   branchNavigators: ReadonlyMap<string, ChatMessageBranchNavigator>
   conversationId: string
   displayRows: ReadonlyArray<ChatTranscriptDisplayRow>
   editingMessageId?: string | null
+  followupMessageId?: string | null
+  followupMessageIds?: ReadonlySet<string>
   hasOlderMessages?: boolean
   isLoadingOlderMessages?: boolean
+  isRestoringPosition?: boolean
   language: BuddyLocale
   stoppingRunId?: string | null
   outlineItems: ReadonlyArray<ChatOutlineItem>
@@ -48,20 +60,26 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  retryQuestion: [requestId: string]
   activateBranch: [branchId: string]
   editUserMessage: [messageId: string]
-  openArtifact: [artifactId: string]
+  openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
   prepareOutline: []
   readerLayoutIntent: []
+  readerScrollIntent: []
   regenerateAssistant: [sourceRunId: string]
+  followupAssistant: [assistantMessageId: string, branchId: string]
   returnToLatest: []
   selectOutlineMessage: [messageId: string]
   scroll: [metrics: ChatMessageScrollMetrics, options?: { userInitiated?: boolean }]
   contentResize: [metrics: ChatMessageScrollMetrics]
 }>()
 
+defineSlots<{ tail?: () => unknown }>()
+
 const { t } = useBuddyI18n(() => props.language)
+provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
 useWorkbenchAnchor('task.history', () => historyElement.value)
 const transcriptViewport = useTemplateRef<BuddyChatTranscriptViewportHandle>('transcriptViewport')
@@ -69,31 +87,14 @@ const OUTLINE_HIGHLIGHT_DURATION_MS = 1_200
 const activeOutlineMessageId = shallowRef<string | null>(null)
 const highlightedOutlineMessageId = shallowRef<string | null>(null)
 const executionTree = useExecutionTree()
-const executionAnchors = computed(() => {
-  const anchors = new Map<string, string>()
-  const seen = new Set<string>()
-  for (const row of props.displayRows) {
-    const runId = row.kind === 'agent-turn' || row.kind === 'activity'
-      ? row.turn.runId
-      : row.kind === 'message' && row.message.role === 'assistant' ? row.message.runId : null
-    const rootRunId = runId ? executionTree?.groups.value.byRun.get(runId)?.rootRunId ?? runId : null
-    if (rootRunId && !seen.has(rootRunId)) {
-      seen.add(rootRunId)
-      anchors.set(row.key, rootRunId)
-    }
-  }
-  return anchors
-})
+const bindingProjector = createChatTranscriptBindingProjector()
+const bindings = computed(() => bindingProjector.project(props.displayRows, executionTree?.groups.value))
+const executionAnchors = computed(() => bindings.value.executionAnchors)
 let outlineHighlightTimer: number | null = null
 watch([() => props.conversationId, () => props.activeBranchId], () => {
   activeOutlineMessageId.value = null
   clearOutlineHighlight()
 })
-
-function regenerateMessage(message: LocalMessage) {
-  if (message.runId)
-    emit('regenerateAssistant', message.runId)
-}
 
 function recoveryNoticeLabel(
   notice: Extract<ChatTranscriptRow, { kind: 'recovery-notice' }>['notice'],
@@ -107,8 +108,20 @@ function readScrollMetrics(): ChatMessageScrollMetrics | null {
   return transcriptViewport.value?.readScrollMetrics() ?? null
 }
 
+function prepareTurnReplacement(messageId: string, following: boolean) {
+  transcriptViewport.value?.prepareTurnReplacement(messageId, following)
+}
+
+function finishTurnReplacement() {
+  transcriptViewport.value?.finishTurnReplacement()
+}
+
 function captureScrollAnchor(): ChatMessageScrollAnchor | null {
   return transcriptViewport.value?.captureScrollAnchor() ?? null
+}
+
+function hasScrollAnchor(anchor: ChatMessageScrollAnchor): boolean {
+  return transcriptViewport.value?.hasScrollAnchor(anchor) ?? false
 }
 
 function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScrollMetrics | null {
@@ -123,12 +136,26 @@ function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
 ): ChatMessageScrollMetrics | null {
-  return transcriptViewport.value?.scrollToMessage(messageId, behavior) ?? null
+  return transcriptViewport.value?.scrollToMessage(resolveFollowupSourceId(messageId), behavior) ?? null
+}
+
+function resolveFollowupSourceId(messageId: string) {
+  return bindings.value.messageAliases.get(messageId) ?? messageId
+}
+
+function followup(target: ChatTranscriptResultTarget | undefined) {
+  if (target?.followupMessageId)
+    emit('followupAssistant', target.followupMessageId, target.branchId)
+}
+
+function regenerate(target: ChatTranscriptResultTarget | undefined) {
+  if (target?.regenerateRunId)
+    emit('regenerateAssistant', target.regenerateRunId)
 }
 
 function highlightMessage(messageId: string) {
   clearOutlineHighlight()
-  highlightedOutlineMessageId.value = messageId
+  highlightedOutlineMessageId.value = resolveFollowupSourceId(messageId)
   outlineHighlightTimer = window.setTimeout(() => {
     highlightedOutlineMessageId.value = null
     outlineHighlightTimer = null
@@ -152,7 +179,10 @@ function handleReaderLayoutIntent(event: MouseEvent) {
 }
 
 defineExpose<BuddyChatMessageListHandle>({
+  prepareTurnReplacement,
+  finishTurnReplacement,
   captureScrollAnchor,
+  hasScrollAnchor,
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
@@ -172,12 +202,15 @@ onBeforeUnmount(clearOutlineHighlight)
     @click.capture="handleReaderLayoutIntent"
   >
     <div
-      v-if="isLoadingOlderMessages"
-      class="buddy-chat-message-list__history-status absolute z-2 top-[0.45rem] left-[50%] flex items-center gap-[0.4rem] whitespace-nowrap border-1 border-solid border-border rounded-micro bg-raised text-muted text-[0.68rem] py-1 px-[0.6rem] pointer-events-none"
+      v-if="isRestoringPosition || isLoadingOlderMessages"
+      class="buddy-chat-message-list__history-status absolute z-2 top-[0.45rem] left-[50%] flex max-w-[calc(100%_-_1rem)] items-center gap-[0.4rem] border-1 border-solid border-border rounded-micro bg-raised text-muted text-[0.68rem] py-1 px-[0.6rem]"
       role="status"
     >
       <NSpin :size="14" />
-      <span>{{ t('desktop.chat.loadingOlder') }}</span>
+      <span>{{ t(isRestoringPosition ? 'desktop.chat.restoringPosition' : 'desktop.chat.loadingOlder') }}</span>
+      <NButton v-if="isRestoringPosition" size="tiny" text @click="emit('returnToLatest')">
+        {{ t('desktop.chat.returnToLatest') }}
+      </NButton>
     </div>
     <BuddyChatOutline
       :key="`${conversationId}:${activeBranchId}`"
@@ -191,16 +224,21 @@ onBeforeUnmount(clearOutlineHighlight)
       @scroll-transcript="scrollTranscript"
     />
     <BuddyChatTranscriptViewport
+      :key="`${conversationId}:${activeBranchId}`"
       ref="transcriptViewport"
+      :rows="displayRows"
+      :editing-message-id="editingMessageId"
       :has-older-messages="hasOlderMessages ?? false"
+      :has-tail="!!$slots.tail"
       :return-to-latest-label="t('desktop.chat.returnToLatest')"
       :show-return-to-latest="showReturnToLatest ?? false"
       @active-message-change="activeOutlineMessageId = $event"
       @content-resize="emit('contentResize', $event)"
+      @reader-scroll-intent="emit('readerScrollIntent')"
       @return-to-latest="emit('returnToLatest')"
       @scroll="(metrics, options) => emit('scroll', metrics, options)"
     >
-      <template v-for="item in displayRows" :key="item.key">
+      <template #default="{ item }">
         <div
           v-if="item.kind === 'day-divider'"
           class="buddy-chat-day-divider buddy-chat-transcript-row"
@@ -212,9 +250,10 @@ onBeforeUnmount(clearOutlineHighlight)
 
         <BuddyChatMessageRow
           v-else-if="item.kind === 'message'"
+          :branch-navigation-disabled="branchNavigationDisabled"
           :data-chat-row-key="item.key"
           :actions-disabled="actionsDisabled ?? false"
-          :branch-navigator="branchNavigators.get(item.message.id) ?? null"
+          :branch-navigator="branchNavigators.get(bindings.resultTargets.get(item.key)!.branchNavigatorId) ?? null"
           class="buddy-chat-transcript-row" :class="[
             { 'is-outline-highlighted': item.message.id === highlightedOutlineMessageId, 'is-speech-end': item.endsSpeech },
           ]"
@@ -224,17 +263,23 @@ onBeforeUnmount(clearOutlineHighlight)
           :action-messages="item.actionMessages"
           :process-run-id="item.processRunId"
           :result-run-id="item.resultRunId"
+          :result-target="bindings.resultTargets.get(item.key)!"
           :editing="item.message.id === editingMessageId"
+          :can-followup="followupMessageIds?.has(bindings.resultTargets.get(item.key)?.followupMessageId ?? '')"
+          :following-up="!!followupMessageId && bindings.resultTargets.get(item.key)?.followupMessageId === followupMessageId"
+          :execution-status="item.executionStatus"
           :language="language"
           :message="item.message"
           :streaming="item.streaming === true"
           :turn-outputs="item.turnOutputs"
           :turn-changes="item.turnChanges"
-          :turn-usage="item.turnUsage"
+          :turn-result="item.turnResult"
+          :turn-usage="bindings.resultUsage.get(item.key)"
           @activate-branch="emit('activateBranch', $event)"
           @open-artifact="emit('openArtifact', $event)"
           @open-changes="emit('openChanges', $event)"
-          @regenerate="regenerateMessage(item.message)"
+          @regenerate="emit('regenerateAssistant', $event)"
+          @followup="followup(bindings.resultTargets.get(item.key))"
           @start-edit="emit('editUserMessage', item.message.id)"
         >
           <template #before-actions>
@@ -247,20 +292,63 @@ onBeforeUnmount(clearOutlineHighlight)
           </template>
         </BuddyChatMessageRow>
 
+        <BuddyQuestionHistory
+          v-else-if="item.kind === 'user-question'"
+          :data-chat-row-key="item.key"
+          class="buddy-chat-transcript-row pb-[var(--buddy-chat-gap-section)]"
+          :request="item.request"
+          retryable
+          :language="language"
+          @retry="emit('retryQuestion', $event)"
+        />
+
+        <BuddyChatExecutionInput
+          v-else-if="item.kind === 'execution-input'"
+          :data-chat-row-key="item.key"
+          class="buddy-chat-transcript-row"
+          :input="item.input"
+          :language="language"
+        />
+
+        <BuddyChatTurnResult
+          v-else-if="item.kind === 'turn-result'"
+          :branch-navigation-disabled="branchNavigationDisabled"
+          :data-chat-row-key="item.key"
+          :data-message-id="item.turn.finalMessageId ?? undefined"
+          :actions-disabled="actionsDisabled ?? false"
+          :branch-navigator="branchNavigators.get(bindings.resultTargets.get(item.key)!.branchNavigatorId) ?? null"
+          class="buddy-chat-transcript-row"
+          :class="{ 'is-outline-highlighted': item.turn.finalMessageId === highlightedOutlineMessageId }"
+          :language="language"
+          :turn="item.turn"
+          :following-up="!!followupMessageId && bindings.resultTargets.get(item.key)?.followupMessageId === followupMessageId"
+          :can-followup="followupMessageIds?.has(bindings.resultTargets.get(item.key)?.followupMessageId ?? '')"
+          :usage="bindings.resultUsage.get(item.key) ?? null"
+          @activate-branch="emit('activateBranch', $event)"
+          @regenerate="regenerate(bindings.resultTargets.get(item.key))"
+          @followup="followup(bindings.resultTargets.get(item.key))"
+        />
+
         <BuddyChatAgentTurn
           v-else-if="item.kind === 'agent-turn'"
+          :branch-navigation-disabled="branchNavigationDisabled"
           :data-chat-row-key="item.key"
           :actions-disabled="actionsDisabled ?? false"
-          :branch-navigator="branchNavigators.get(item.turn.runId) ?? null"
+          :branch-navigator="branchNavigators.get(bindings.resultTargets.get(item.key)!.branchNavigatorId) ?? null"
           class="buddy-chat-transcript-row"
           :class="{ 'is-speech-end': item.endsSpeech }"
           :language="language"
           :owns-result-actions="item.ownsResultActions === true"
+          :following-up="!!followupMessageId && bindings.resultTargets.get(item.key)?.followupMessageId === followupMessageId"
+          :can-followup="followupMessageIds?.has(bindings.resultTargets.get(item.key)?.followupMessageId ?? '')"
+          :execution-status="item.executionStatus"
+          :result-usage="bindings.resultUsage.get(item.key) ?? null"
           :show-identity="item.showIdentity"
           :show-outcome="item.showOutcome"
           :turn="item.turn"
           @activate-branch="emit('activateBranch', $event)"
-          @regenerate="emit('regenerateAssistant', item.turn.runId)"
+          @regenerate="regenerate(bindings.resultTargets.get(item.key))"
+          @followup="followup(bindings.resultTargets.get(item.key))"
         >
           <template #before-actions>
             <BuddyExecutionGroup
@@ -270,6 +358,8 @@ onBeforeUnmount(clearOutlineHighlight)
               :root-run-id="executionAnchors.get(item.key)!"
               :language="language"
             />
+            <BuddyChatTurnOutputs v-if="item.turnOutputs?.artifacts.length" :data-task-result-run-id="item.turn.runId" :artifacts="item.turnOutputs.artifacts" :language="language" @open-artifact="emit('openArtifact', $event)" />
+            <BuddyChatTurnChanges v-if="item.turnChanges" :data-task-result-run-id="item.turn.runId" :change-set="item.turnChanges" :language="language" @open-changes="emit('openChanges', $event)" />
           </template>
         </BuddyChatAgentTurn>
 
@@ -280,7 +370,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :language="language"
           :turn="item.turn"
           :stopping="stoppingRunId === item.turn.runId"
-          :execution-group="executionTree?.groups.value.byRoot.get(item.turn.runId)"
+          :execution-group="bindings.activityGroups.get(item.key)"
         />
 
         <div
@@ -316,6 +406,11 @@ onBeforeUnmount(clearOutlineHighlight)
           :root-run-id="executionAnchors.get(item.key)!"
           :language="language"
         />
+      </template>
+      <template v-if="$slots.tail" #tail>
+        <div class="buddy-chat-transcript-row" data-chat-row-key="pending-user-questions">
+          <slot name="tail" />
+        </div>
       </template>
     </BuddyChatTranscriptViewport>
   </div>
@@ -374,16 +469,9 @@ onBeforeUnmount(clearOutlineHighlight)
   padding-bottom: var(--buddy-chat-gap-turn);
 }
 
-.buddy-chat-agent-turn.buddy-chat-transcript-row:has(+ .buddy-chat-execution-group),
-.buddy-chat-message.buddy-chat-transcript-row:has(+ .buddy-chat-execution-group),
-.buddy-chat-transcript-row:has(+ .buddy-chat-execution-group) {
-  padding-bottom: var(--buddy-chat-gap-section);
-}
-
-.buddy-chat-execution-group:has(+ .buddy-chat-message:not(.is-assistant-continuation)),
-.buddy-chat-execution-group:has(+ .buddy-chat-agent-turn:not(.is-assistant-continuation)),
-.buddy-chat-execution-group:has(+ .buddy-chat-day-divider) {
-  padding-bottom: 1.5rem;
+.buddy-chat-transcript-row:has(> .buddy-chat-execution-group):has(+ .buddy-chat-message.is-assistant:not(.is-assistant-continuation)),
+.buddy-chat-transcript-row:has(> .buddy-chat-execution-group):has(+ .buddy-chat-agent-turn:not(.is-assistant-continuation)) {
+  padding-bottom: 0;
 }
 
 .buddy-chat-system-event {

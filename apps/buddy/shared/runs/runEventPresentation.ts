@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { BROWSER_ACTION_KINDS } from '../browser'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '../conversation/attachmentPolicy'
+import { imageGenerationFailureSchema, imageRequestRefSchema } from '../images/imageGeneration'
+import { imageSourceSchema } from '../images/imagePreferences'
+import { shellDialectSchema } from '../shell/shellProgram'
 
 const legacyDirectoryScopeRelationSchema = z.enum([
   'ancestor',
@@ -36,6 +39,7 @@ export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
   }).strict(),
   previewSchema.extend({
     card: z.literal('terminal'),
+    shellDialect: shellDialectSchema.optional(),
     command: z.string().max(4 * 1024),
     cwd: pathSchema.nullable(),
     exitCode: z.number().int().nullable(),
@@ -71,6 +75,7 @@ export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
     card: z.literal('image'),
     description: z.string().min(1).max(4 * 1024).nullable(),
     generatedCount: z.number().int().nonnegative().nullable(),
+    source: imageSourceSchema.optional(),
     prompt: z.string().min(1).max(32 * 1024).nullable(),
     reference: z.discriminatedUnion('mode', [
       z.object({
@@ -81,7 +86,9 @@ export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
         mode: z.literal('latest'),
       }).strict(),
     ]).nullable(),
-    status: z.enum(['completed', 'failed', 'running']),
+    status: z.enum(['completed', 'failed', 'running', 'unknown', 'partial', 'blocked']),
+    failure: imageGenerationFailureSchema.optional(),
+    request: imageRequestRefSchema.optional(),
   }).strict(),
   z.object({
     card: z.literal('pet'),

@@ -9,6 +9,7 @@ import { useTimeoutFn } from '@vueuse/core'
 import { NButton, NTooltip, useMessage } from 'naive-ui'
 import { shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { SpeechReadAloud } from '@/modules/speech/ui'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { formatChatMessageTimeLabel } from '../../model/transcript/chatMessageTime'
@@ -17,18 +18,22 @@ import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
   actions: ChatMessageActions
+  branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   copyText: string
   createdAt: string
   language: BuddyLocale
   role: LocalMessage['role']
   targetKey: string
+  regenerateTargetKey?: string
+  followingUp?: boolean
   usage?: LocalRunTokenUsage | null
 }>()
 
 const emit = defineEmits<{
   activateBranch: [branchId: string]
   regenerate: []
+  followup: []
   startEdit: []
 }>()
 
@@ -81,6 +86,7 @@ async function copyContent() {
       </template>
       {{ t(copied ? 'desktop.chat.copied' : 'desktop.chat.copy') }}
     </NTooltip>
+    <SpeechReadAloud v-if="actions.showCopy && role === 'assistant' && copyText.trim()" :text="copyText" :owner="targetKey" :language="language" />
     <NTooltip v-if="actions.showEdit" placement="bottom">
       <template #trigger>
         <NButton
@@ -102,7 +108,7 @@ async function copyContent() {
     <NTooltip v-if="actions.showRegenerate" placement="bottom">
       <template #trigger>
         <NButton
-          :data-testid="`regenerate-${targetKey}`"
+          :data-testid="`regenerate-${regenerateTargetKey ?? targetKey}`"
           :disabled="actions.disabled"
           class="buddy-icon-button"
           quaternary
@@ -117,11 +123,31 @@ async function copyContent() {
       </template>
       {{ t('desktop.chat.regenerate') }}
     </NTooltip>
-    <div v-if="branchNavigator" class="buddy-chat-action-toolbar__branch inline-flex items-center gap-[0.05rem] ml-[0.1rem] text-muted">
+    <NTooltip v-if="actions.showFollowup" placement="bottom">
+      <template #trigger>
+        <NButton
+          :data-testid="`followup-${regenerateTargetKey ?? targetKey}`"
+          :disabled="actions.disabled"
+          :aria-pressed="followingUp === true"
+          class="buddy-icon-button buddy-chat-action-toolbar__followup-button"
+          :class="{ 'is-selected': followingUp }"
+          quaternary
+          size="tiny"
+          :aria-label="t('desktop.chat.followup')"
+          @click="emit('followup')"
+        >
+          <template #icon>
+            <DesktopIcon name="messageBranch" />
+          </template>
+        </NButton>
+      </template>
+      {{ t('desktop.chat.followup') }}
+    </NTooltip>
+    <div v-if="branchNavigator" class="buddy-chat-action-toolbar__branch inline-flex items-center gap-[0.05rem] ml-[0.1rem] text-muted" role="group" :aria-label="t('desktop.chat.branchPosition', { index: branchNavigator.index, count: branchNavigator.count })">
       <NTooltip placement="bottom">
         <template #trigger>
           <NButton
-            :disabled="actions.disabled || !branchNavigator.previousBranchId"
+            :disabled="branchNavigationDisabled || !branchNavigator.previousBranchId"
             class="buddy-icon-button buddy-chat-action-toolbar__branch-button"
             quaternary
             size="tiny"
@@ -135,11 +161,11 @@ async function copyContent() {
         </template>
         {{ t('desktop.chat.previousBranch') }}
       </NTooltip>
-      <span>{{ branchNavigator.index }} / {{ branchNavigator.count }}</span>
+      <span class="whitespace-nowrap">{{ branchNavigator.index }} / {{ branchNavigator.count }}</span>
       <NTooltip placement="bottom">
         <template #trigger>
           <NButton
-            :disabled="actions.disabled || !branchNavigator.nextBranchId"
+            :disabled="branchNavigationDisabled || !branchNavigator.nextBranchId"
             class="buddy-icon-button buddy-chat-action-toolbar__branch-button"
             quaternary
             size="tiny"
@@ -207,6 +233,11 @@ async function copyContent() {
     background: var(--buddy-accent-surface);
     color: var(--buddy-accent-text);
   }
+}
+
+.buddy-chat-action-toolbar__followup-button.is-selected {
+  background: var(--buddy-accent-surface);
+  color: var(--buddy-accent-text);
 }
 
 .buddy-chat-action-toolbar__branch-button {

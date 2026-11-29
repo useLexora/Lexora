@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -7,6 +9,19 @@ fn main() -> ExitCode {
         return ipc_result(lexora_buddy_host::sandbox_ipc::launch(arguments));
     }
     if let Some(command) = arguments.next() {
+        if command == "--launch-service" {
+            let path = arguments.next();
+            if let Some(path) = path.filter(|_| arguments.next().is_none()) {
+                return match lexora_buddy_host::service_launcher::run(std::path::Path::new(&path)) {
+                    Ok(never) => match never {},
+                    Err(_) => {
+                        eprintln!("SERVICE_LAUNCH_FAILED");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            return ExitCode::FAILURE;
+        }
         #[cfg(any(windows, target_os = "linux"))]
         if matches!(
             command.to_str(),
@@ -87,6 +102,16 @@ fn main() -> ExitCode {
                 }
             };
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if command == "--supervise-inference" && arguments.next().is_none() {
+            return match lexora_buddy_host::inference_process::run() {
+                Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+                Err(error) => {
+                    eprintln!("EXTENSION_INFERENCE_SUPERVISION_FAILED: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         #[cfg(windows)]
         if command == "--check-installation" && arguments.next().is_none() {
             return match lexora_buddy_host::installation_gate::installation_active() {
@@ -94,6 +119,21 @@ fn main() -> ExitCode {
                 Ok(true) => ExitCode::from(32),
                 Err(error) => {
                     eprintln!("INSTALLATION_CHECK_FAILED: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        #[cfg(windows)]
+        if command == "--wait-for-service-exit" && arguments.next().is_none() {
+            return match lexora_buddy_host::process_control::wait_for_service_exit(
+                io::stdin().lock(),
+            ) {
+                Ok(exited) => {
+                    println!("{}", if exited { "exited" } else { "timeout" });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
                     ExitCode::FAILURE
                 }
             };

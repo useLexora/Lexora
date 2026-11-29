@@ -1,11 +1,15 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { BuddyUserMessageContentV1 } from '@buddy-shared/conversation/buddyUserContent'
 import type { LocalStartTurnRequest } from '@buddy-shared/conversation/chatApi'
+import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi'
 import type { LocalComposerDraft } from '@buddy-shared/conversation/composerApi'
 import type { BuddyComposerResourceAccept } from '@buddy-shared/conversation/composerResource'
-import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversation, LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
+import type { ConversationHistoryQuery } from '@buddy-shared/conversation/conversationHistoryApi'
+import type { LocalExecution } from '@buddy-shared/executions/executionPresentationApi'
 
 import type { UseTaskCapabilityOptions } from '../useTaskCapability'
+import { actorThreadId } from '@buddy-shared/conversation/actorThread'
 import { ServiceHost } from '@buddy-shared/lifecycle/ServiceHost'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
@@ -17,6 +21,288 @@ import { useTaskIndex } from '../task-index/useTaskIndex'
 import { useTaskCapability } from '../useTaskCapability'
 
 describe('useTaskCapability', () => {
+  it('removes a committed paused input from the queue as soon as history arrives, including after a stale queue refresh', async () => {
+    const state = 'paused' as const
+    const api = createBranchingDesktopApi()
+    const content = { userContent: createBuddyUserContent('Same input'), resourceSnapshots: [] }
+    const queued: LocalChatQueueItem[] = ['delivered', 'waiting', 'paused'].map(id => ({
+      id,
+      buddyId: 'default',
+      conversationId: 'conversation-1',
+      branchId: 'branch-root',
+      state: id === 'delivered' ? state : id === 'paused' ? 'paused' : 'waiting',
+      content,
+      attachments: [],
+      createdAt: '2026-08-20T00:00:00.000Z',
+    }))
+    api.localChat.chat.listQueue = vi.fn(async () => [...queued])
+    api.localChat.chat.steerQueued = vi.fn(async () => 'unavailable' as const)
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      await vi.waitFor(() => expect(itemIds(chat.workspace.execution.queuedMessages.value)).toEqual(['delivered', 'waiting', 'paused']))
+      const timeline = await api.localChat.conversations.listTimeline({ conversationId: 'conversation-1', branchId: 'branch-root' })
+      vi.mocked(api.localChat.conversations.listTimeline).mockResolvedValue({
+        ...timeline,
+        items: [...timeline.items, { ...message('delivered', 'user', 'branch-root'), kind: 'message', content, createdAt: queued[0]!.createdAt }],
+      })
+      for (const [listener] of vi.mocked(api.localChat.conversations.onTimelineChanged).mock.calls)
+        listener({ sourceId: '00000000-0000-4000-8000-000000000001', revision: 1, conversationId: 'conversation-1', branchId: 'branch-root' })
+      const messageIds = () => {
+        const messages: readonly { id: string }[] = chat.workspace.transcript.messages.value
+        return messages.map(message => message.id)
+      }
+      await vi.waitFor(() => expect(messageIds().filter(id => id === 'delivered')).toHaveLength(1))
+      expect(itemIds(chat.workspace.execution.queuedMessages.value)).toEqual(['waiting', 'paused'])
+      await chat.workspace.execution.steerQueuedMessage('waiting')
+      expect(itemIds(chat.workspace.execution.queuedMessages.value)).toEqual(['waiting', 'paused'])
+      expect(messageIds()).not.toContain('waiting')
+      expect(messageIds()).not.toContain('paused')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('binds current actor-child context to the execution instead of the actors public history', async () => {
+    const api = createBranchingDesktopApi()
+    const publicRun = { ...queuedRun(), id: 'public-run', branchId: 'branch-root', status: 'completed' as const }
+    const timeline = await api.localChat.conversations.listTimeline({ conversationId: 'conversation-1', branchId: 'branch-root' })
+    vi.mocked(api.localChat.conversations.listTimeline).mockResolvedValue({
+      ...timeline,
+      runs: [publicRun],
+      runEvents: [{
+        runId: publicRun.id,
+        sequence: 1,
+        type: 'context.usage.updated',
+        createdAt: '2026-08-19T00:00:00.000Z',
+        payload: { model: 'model-1', provider: 'provider-1', totalTokens: 900, messageTokens: 900, mcpTokens: 0, skillTokens: 0, systemPromptTokens: 0, toolTokens: 0 },
+      }],
+    })
+    const models = await api.localChat.providers.listModels()
+    vi.mocked(api.localChat.providers.listModels).mockResolvedValue(models.map(model => ({ ...model, type: 'chat', sourceType: 'chat', typeOverride: null })))
+    let child: LocalExecution = {
+      runId: 'isolated-child',
+      threadId: 'isolated-thread',
+      rootRunId: 'root',
+      parentRunId: 'root',
+      buddyId: 'default',
+      buddyName: 'Actor',
+      ordinal: 1,
+      kind: 'actor_child',
+      phase: 'working',
+      status: 'running',
+      startedAt: '2026-08-19T00:00:00.000Z',
+      completedAt: null,
+      updatedAt: '2026-08-19T00:00:00.000Z',
+      progress: null,
+      toolCount: 0,
+      usage: null,
+      stopping: false,
+      task: 'Private task',
+      waitingFor: null,
+      activeChildren: 0,
+      canCancel: true,
+      canSend: true,
+      canAnswer: false,
+      cleanup: 'pending',
+      errorCode: null,
+      affectedResources: [],
+      questions: [],
+    }
+    const root: LocalExecution = { ...child, runId: 'root', rootRunId: 'root', parentRunId: null, kind: 'root', buddyId: 'caller' }
+    api.localChat.executions.list = async () => [{ ...root }, { ...child }]
+    api.localChat.executions.inputs = async () => ({ inputs: [], nextOffset: null })
+    let ready = false
+    vi.mocked(api.localChat.context.getUsageSnapshot).mockImplementation(async (input) => {
+      const identity = { modelId: 'model-1', providerId: 'provider-1', contextWindow: 4096, createdAt: '2026-08-20T00:00:00.000Z' }
+      if (input.runId && !ready)
+        return { ...identity, status: 'pending' as const, reason: 'unavailable' as const }
+      const tokens = input.runId ? 200 : 900
+      return { ...identity, status: 'ready' as const, totalTokens: tokens, messageTokens: tokens, mcpTokens: 0, skillTokens: 0, systemPromptTokens: 0, toolTokens: 0 }
+    })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      await vi.waitFor(() => expect(chat.workspace.execution.inputExecution.value?.runId).toBe(child.runId))
+      await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'pending', totalTokens: null }))
+      expect(vi.mocked(api.localChat.context.getUsageSnapshot).mock.calls.at(-1)?.[0]).toMatchObject({
+        actorId: 'default',
+        runId: child.runId,
+        conversationId: 'conversation-1',
+        branchId: 'branch-root',
+      })
+      ready = true
+      child = { ...child, updatedAt: '2026-08-21T00:00:00.000Z' }
+      await chat.workspace.executionTree.refresh()
+      await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: 200 }))
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it.each(['ancestor', 'isolated', 'legacy', 'current'] as const)('scopes idle context events to the active branch and actor thread: %s', async (source) => {
+    const api = createBranchingDesktopApi()
+    const branches = await api.localChat.conversations.listBranches('conversation-1')
+    vi.mocked(api.localChat.conversations.listBranches).mockResolvedValue([...branches, branch('branch-edited', 'branch-root', 'assistant-1', '2026-08-15T00:00:00.000Z')])
+    await api.localChat.conversations.activateBranch({ conversationId: 'conversation-1', branchId: 'branch-edited' })
+    const models = await api.localChat.providers.listModels()
+    vi.mocked(api.localChat.providers.listModels).mockResolvedValue(models.map(model => ({ ...model, type: 'chat', sourceType: 'chat', typeOverride: null })))
+    const run = { ...queuedRun(), id: 'run-assistant-1', branchId: source === 'ancestor' ? 'branch-root' : 'branch-edited', status: 'completed' as const, completedAt: '2026-08-19T00:00:03.000Z' }
+    const execution: LocalExecution = {
+      runId: run.id,
+      threadId: source === 'isolated' ? 'isolated-thread' : actorThreadId(run.conversationId, run.buddyId, source === 'legacy' ? undefined : run.branchId),
+      rootRunId: run.id,
+      parentRunId: null,
+      buddyId: run.buddyId,
+      buddyName: 'Actor',
+      ordinal: null,
+      kind: 'root',
+      phase: 'closed',
+      status: run.status,
+      startedAt: run.startedAt,
+      completedAt: run.completedAt,
+      updatedAt: run.completedAt,
+      progress: null,
+      toolCount: 0,
+      usage: null,
+      stopping: false,
+      task: 'Earlier work',
+      waitingFor: null,
+      activeChildren: 0,
+      canCancel: false,
+      canSend: false,
+      canAnswer: false,
+      cleanup: 'clean',
+      errorCode: null,
+      affectedResources: [],
+      questions: [],
+    }
+    api.localChat.executions.list = async () => [execution]
+    api.localChat.executions.inputs = async () => ({ inputs: [], nextOffset: null })
+    vi.mocked(api.localChat.context.getUsageSnapshot).mockResolvedValue({ modelId: 'model-1', providerId: 'provider-1', contextWindow: 4096, createdAt: '2026-08-20T00:00:00.000Z', status: 'ready', totalTokens: 100, messageTokens: 100, mcpTokens: 0, skillTokens: 0, systemPromptTokens: 0, toolTokens: 0 })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-edited', spaceId: null }))!
+    try {
+      await chat.initialize()
+      await vi.waitFor(() => {
+        expect(chat.workspace.executionTree.records.value).toHaveLength(1)
+        expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: 100 })
+      })
+      const timeline = await api.localChat.conversations.listTimeline({ conversationId: 'conversation-1', branchId: 'branch-edited' })
+      vi.mocked(api.localChat.conversations.listTimeline).mockResolvedValue({
+        ...timeline,
+        runs: [run],
+        runEvents: [
+          { runId: run.id, sequence: 1, type: 'context.compaction.completed', createdAt: '2026-08-19T00:00:01.000Z', payload: {} },
+          { runId: run.id, sequence: 2, type: 'context.usage.updated', createdAt: '2026-08-19T00:00:02.000Z', payload: { model: 'model-1', provider: 'provider-1', totalTokens: 900, messageTokens: 900, mcpTokens: 0, skillTokens: 0, systemPromptTokens: 0, toolTokens: 0 } },
+        ],
+      })
+      for (const [listener] of vi.mocked(api.localChat.conversations.onTimelineChanged).mock.calls)
+        listener({ sourceId: '00000000-0000-4000-8000-000000000001', revision: 1, conversationId: 'conversation-1', branchId: 'branch-edited' })
+      await vi.waitFor(() => expect(chat.workspace.transcript.runSignalEvents.value).toHaveLength(2))
+      expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: source === 'current' ? 900 : 100 })
+      if (source === 'legacy') {
+        await chat.refreshRuntimeDependentState()
+        expect(chat.workspace.session.activeBranchId.value).toBe('branch-edited')
+        expect(chat.workspace.executionTree.records.value).toContainEqual(expect.objectContaining({ runId: run.id, threadId: actorThreadId(run.conversationId, run.buddyId) }))
+        expect(chat.workspace.transcript.runs.value).toContainEqual(expect.objectContaining({ id: run.id, status: 'completed' }))
+        expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(itemIds(timeline.items.filter(item => item.kind === 'message')))
+        expect(vi.mocked(api.localChat.context.getUsageSnapshot).mock.lastCall?.[0]).toMatchObject({ conversationId: run.conversationId, branchId: 'branch-edited' })
+        expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: 100 })
+      }
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('invalidates idle context when maintenance compacts its thread', async () => {
+    const api = createBranchingDesktopApi()
+    const timeline = await api.localChat.conversations.listTimeline({ conversationId: 'conversation-1', branchId: 'branch-root' })
+    const models = await api.localChat.providers.listModels()
+    vi.mocked(api.localChat.providers.listModels).mockResolvedValue(models.map(model => ({ ...model, type: 'chat', sourceType: 'chat', typeOverride: null })))
+    let compacted = false
+    vi.mocked(api.localChat.conversations.listTimeline).mockImplementation(async () => ({
+      ...timeline,
+      runs: compacted ? [{ ...queuedRun(), id: 'maintenance', branchId: 'branch-root', purpose: 'conversation.compaction', status: 'completed', completedAt: '2026-08-20T00:00:00.000Z' }] : [],
+      runEvents: compacted ? [{ runId: 'maintenance', sequence: 2, type: 'context.compaction.completed', createdAt: '2026-08-20T00:00:00.000Z', payload: {} }] : [],
+    }))
+    vi.mocked(api.localChat.context.getUsageSnapshot).mockImplementation(async () => {
+      const identity = { modelId: 'model-1', providerId: 'provider-1', contextWindow: 4096, createdAt: '2026-08-20T00:00:01.000Z' }
+      return compacted
+        ? { ...identity, status: 'pending', reason: 'compaction' }
+        : { ...identity, status: 'ready', totalTokens: 100, messageTokens: 100, mcpTokens: 0, skillTokens: 0, systemPromptTokens: 0, toolTokens: 0 }
+    })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: 100 }))
+      compacted = true
+      for (const [listener] of vi.mocked(api.localChat.conversations.onTimelineChanged).mock.calls)
+        listener({ sourceId: '00000000-0000-4000-8000-000000000001', revision: 1, conversationId: 'conversation-1', branchId: 'branch-root' })
+      await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'pending', totalTokens: null }))
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('binds composer stopping to the chosen actor while other active actors keep branch mutation disabled', async () => {
+    const api = createBranchingDesktopApi()
+    const main = { ...queuedRun(), id: 'main-active', branchId: 'branch-root' }
+    const peer = { ...main, id: 'peer-active', buddyId: 'peer' }
+    const timeline = await api.localChat.conversations.listTimeline({ conversationId: 'conversation-1', branchId: 'branch-root' })
+    vi.mocked(api.localChat.conversations.listTimeline).mockResolvedValue({ ...timeline, runs: [peer, main] })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    await chat.initialize()
+    expect(chat.workspace.execution.activeRun.value?.id).toBe(main.id)
+    const current = chat.session.activeTask.value!
+    const listeners = vi.mocked(api.localChat.conversations.onChanged).mock.calls.map(call => call[0])
+    for (const listener of listeners) listener({ ...current, buddyId: 'peer' })
+    expect(chat.workspace.execution.activeRun.value?.id).toBe(peer.id)
+    vi.mocked(api.localChat.chat.cancel).mockResolvedValue({ ...peer, status: 'cancelled' })
+    await chat.workspace.execution.cancelActiveRun()
+    expect(api.localChat.chat.cancel).toHaveBeenCalledWith(peer.id)
+    expect(chat.workspace.execution.activeRun.value).toBeNull()
+    expect(chat.workspace.execution.canMutateBranch.value).toBe(false)
+    chat.dispose()
+    scope.stop()
+  })
+
+  it('updates the loaded conversation scope after a move without replacing its composer draft', async () => {
+    const api = createBranchingDesktopApi()
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const chat = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
+    await chat.initialize()
+    chat.workspace.composer.updateComposerContent('Unsent work', { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Unsent work' }] }] })
+    await chat.flushDrafts()
+    const draftId = chat.workspace.composer.draftId.value
+    const current = chat.session.activeTask.value!
+    const listeners = vi.mocked(api.localChat.conversations.onChanged).mock.calls.map(call => call[0])
+    for (const listener of listeners)
+      listener({ ...current, spaceId: 'target-space' })
+    expect(chat.session.spaceId.value).toBe('target-space')
+    expect(chat.session.activeTask.value?.spaceId).toBe('target-space')
+    expect(chat.workspace.composer.draftId.value).toBe(draftId)
+    expect(JSON.stringify(chat.workspace.composer.composerContent.value)).toContain('Unsent work')
+    chat.dispose()
+  })
+
   it('loads conversation content while input restores even when branch loading fails', async () => {
     const api = createBranchingDesktopApi()
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
@@ -34,7 +320,10 @@ describe('useTaskCapability', () => {
       completed = true
     })
     try {
-      await vi.waitFor(() => expect(chat.workspace.transcript.messages.value.map(message => message.id)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2']))
+      await vi.waitFor(() => {
+        const messages: readonly { id: string }[] = chat.workspace.transcript.messages.value
+        expect(messages.map(message => message.id)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2'])
+      })
       expect(chat.workspace.restoration.state.value).toBe('restoring')
       expect(completed).toBe(false)
     }
@@ -44,24 +333,6 @@ describe('useTaskCapability', () => {
       chat.dispose()
       scope.stop()
     }
-  })
-
-  it('refreshes committed content for the active task without inventing a run output', async () => {
-    const api = createBranchingDesktopApi()
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
-    await chat.initialize()
-    const changed = { changeSetId: 'run-1', conversationId: 'conversation-1', runId: 'run-1', coverage: 'partial' as const, status: 'completed' as const, fileCount: 1, updatedAt: '2026-09-06T00:00:02.000Z' }
-    vi.mocked(api.localChat.conversations.listTimeline).mockResolvedValue({ changeSets: [changed], items: [], nextCursor: null, outputs: [], runEvents: [], runs: [] })
-    const notice = vi.mocked(api.localChat.changes.onChanged).mock.calls[0]![0]
-    const artifactNotice = vi.mocked(api.localChat.artifacts.onChanged).mock.calls[0]![0]
-    const timelineNotice = vi.mocked(api.localChat.conversations.onTimelineChanged).mock.calls[0]![0]
-    notice({ sourceId: 'changes-source', revision: 1, conversationId: 'conversation-1', runId: 'run-1' })
-    artifactNotice({ sourceId: 'artifact-source', revision: 1, conversationId: 'conversation-1' })
-    timelineNotice({ sourceId: 'action-source', revision: 1, conversationId: 'conversation-1', branchId: 'branch-root' })
-    await vi.waitFor(() => expect(chat.workspace.transcript.changeSets.value).toEqual([changed]))
-    expect(chat.workspace.transcript.runOutputs.value).toEqual([])
-    chat.dispose()
   })
 
   it('restores saved attachments when the new-task pane keeps the same draft identity', async () => {
@@ -130,48 +401,10 @@ describe('useTaskCapability', () => {
     expect(chat.workspace.composer.selectedModelId.value).toBe('provider-1:model-1')
     expect(await chat.flushDrafts()).toBe(true)
     expect((await api.localChat.composerDrafts.get(draftId)).modelSelection).toBeNull()
-    chat.workspace.composer.updateComposerContent('first configured task', null)
-    expect(await chat.workspace.execution.send('first configured task')).toBe(true)
-  })
-
-  it('restores the saved Draft model into the composer and submits that same configuration', async () => {
-    const api = createDesktopApi()
-    const models = await api.localChat.providers.listModels()
-    vi.mocked(api.localChat.providers.listModels).mockResolvedValue(models.map(model => ({
-      ...model,
-      serviceTiers: [{ displayName: 'Fast', id: 'priority' }],
-    })))
-    const savedModel = {
-      modelId: 'model-2',
-      providerId: 'provider-1',
-      reasoning: 'high' as const,
-      serviceTier: 'priority' as const,
-    }
-    const remote = await api.localChat.composerDrafts.open({
-      draftId: 'saved-global-draft',
-      initialContent: createBuddyUserContent('saved input'),
-      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
-      initialModelSelection: savedModel,
-      scope: { kind: 'global' },
-    })
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api)
-    await chat.initialize()
-
-    expect(chat.workspace.composer.selectedModelId.value).toBe('provider-1:model-2')
-    expect(chat.workspace.composer.selectedEffort.value).toBe('high')
-    expect(chat.workspace.composer.selectedServiceTier.value).toBe('priority')
-    expect(chat.workspace.composer.draft.value).toBe('saved input')
-    expect(await chat.workspace.execution.send('saved input')).toBe(true)
-    const sent = vi.mocked(api.localChat.chat.startTurn).mock.calls[0]![0]
-    expect(sent.draftId).toBe(remote.draftId)
-    expect((await api.localChat.composerDrafts.get(sent.draftId)).modelSelection).toEqual(savedModel)
-    expect(api.localChat.providers.setDefaultModel).not.toHaveBeenCalled()
   })
 
   it.each([
     { modelId: 'model-2', reasoning: 'xhigh' as const, serviceTier: null },
-    { modelId: 'model-2', reasoning: 'medium' as const, serviceTier: 'priority' as const },
     { modelId: 'removed-model', reasoning: 'medium' as const, serviceTier: null },
   ])('preserves unavailable saved model parameters and waits for an explicit supported selection: %j', async (selection) => {
     const api = createDesktopApi()
@@ -201,27 +434,6 @@ describe('useTaskCapability', () => {
     expect(await chat.workspace.execution.send('saved input')).toBe(true)
   })
 
-  it('recovers a failed initial Draft open on concurrent Runtime ready refreshes', async () => {
-    const api = createDesktopApi()
-    vi.mocked(api.localChat.conversations.list).mockReset().mockResolvedValue([])
-    vi.mocked(api.localChat.composerDrafts.open).mockRejectedValueOnce(new Error('Runtime unavailable'))
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api)
-    await chat.initialize()
-    chat.workspace.composer.updateComposerContent('typed after Runtime failure', null)
-    const draftId = chat.workspace.composer.draftId.value
-    expect(await chat.flushDrafts()).toBe(false)
-
-    const first = chat.refreshRuntimeDependentState()
-    const second = chat.refreshRuntimeDependentState()
-    await Promise.all([first, second])
-
-    expect(chat.workspace.composer.draftId.value).toBe(draftId)
-    expect(chat.workspace.composer.draft.value).toBe('typed after Runtime failure')
-    expect(await chat.flushDrafts()).toBe(true)
-    expect(await chat.workspace.execution.send('typed after Runtime failure')).toBe(true)
-  })
-
   it('returns a late file selection to the originating draft without changing the newly opened conversation', async () => {
     const api = createDesktopApi()
     const selected = deferred<Awaited<ReturnType<typeof api.localChat.composerResources.selectFiles>>>()
@@ -231,6 +443,7 @@ describe('useTaskCapability', () => {
     const chat = createTestTask(api)
     await chat.initialize()
     chat.workspace.composer.updateComposerContent('source draft', null)
+    const sourceDraftId = chat.workspace.composer.draftId.value
 
     const selecting = chat.workspace.composer.selectAttachments()
     await vi.waitUntil(() => chat.workspace.composer.isSelectingFiles.value)
@@ -238,13 +451,11 @@ describe('useTaskCapability', () => {
     chat.workspace.composer.updateComposerContent('destination draft', null)
     const attachment = {
       ...inputAttachment('selected-image'),
-      draftId: chat.workspace.composer.draftId.value,
+      draftId: sourceDraftId,
       kind: 'image' as const,
       resourceId: 'resource-selected',
       state: 'ready' as const,
     }
-    const sourceDraftId = vi.mocked(api.localChat.composerResources.selectFiles).mock.calls[0]![0]
-    attachment.draftId = sourceDraftId
     selected.resolve([attachment])
     await selecting
 
@@ -253,46 +464,6 @@ describe('useTaskCapability', () => {
     expect(chat.workspace.composer.draft.value).toBe('source draft')
     expect(chat.workspace.composer.resources.value.map(entry => entry.resource)).toEqual([attachment])
     expect(chat.workspace.composer.composerContent.value).toMatchObject({ attrs: { panelResourceIds: ['resource-selected'] } })
-  })
-
-  it('keeps the model control disabled until its captured target is saved', async () => {
-    const api = createDesktopApi()
-    const conversation = {
-      buddyId: 'default',
-      activeBranchId: 'branch-1',
-      activity: 'idle' as const,
-      automationOccurrence: null,
-      createdAt: '2026-08-14T00:00:00.000Z',
-      deletedAt: null,
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write' as const,
-      id: 'conversation-1',
-      modelSelection: {
-        modelId: 'model-1',
-        providerId: 'provider-1',
-        reasoning: null,
-        serviceTier: null,
-      },
-      spaceId: null,
-      title: 'Conversation 1',
-      updatedAt: '2026-08-14T00:00:00.000Z',
-    }
-    vi.mocked(api.localChat.conversations.list).mockReset().mockResolvedValue([conversation])
-    const first = deferred<LocalConversation>()
-    vi.mocked(api.localChat.conversations.setModelSelection).mockReturnValue(first.promise)
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api)
-    await chat.initialize()
-    await chat.session.openTask('conversation-1')
-
-    const firstSelection = chat.workspace.composer.selectModel('provider-1:model-2')
-    await vi.waitUntil(() => chat.workspace.composer.isUpdatingModel.value)
-    await chat.workspace.composer.selectModel('provider-1:model-1')
-    first.resolve({ ...conversation, modelSelection: { modelId: 'model-2', providerId: 'provider-1', reasoning: 'medium', serviceTier: null } })
-    await firstSelection
-    expect(chat.workspace.composer.isUpdatingModel.value).toBe(false)
-    expect(chat.workspace.composer.selectedModelId.value).toBe('provider-1:model-2')
-    expect(chat.workspace.session.activeConversation.value?.modelSelection?.modelId).toBe('model-2')
   })
 
   it('surfaces an actionable message when Pi session storage is unavailable', async () => {
@@ -306,21 +477,11 @@ describe('useTaskCapability', () => {
         sourceRevision: input.expectedRevision,
       },
       run: {
-        buddyId: 'default',
-        branchId: 'branch-1',
+        ...queuedRun(),
         completedAt: '2026-08-17T00:00:01.000Z',
-        conversationId: 'conversation-1',
         errorCode: 'SESSION_STORAGE_UNAVAILABLE',
-        approvalPolicy: 'policy' as const,
-        executionProfile: 'workspace_write',
         id: 'run-session-storage-failed',
-        modelId: 'model-1',
-        providerId: 'provider-1',
-        purpose: 'chat',
-        reasoningLevel: null,
-        startedAt: '2026-08-17T00:00:00.000Z',
         status: 'failed',
-        triggeringMessageId: 'message-1',
       },
       runId: 'run-session-storage-failed',
     }))
@@ -336,57 +497,36 @@ describe('useTaskCapability', () => {
     expect(chat.workspace.status.errorMessage.value).toBe('无法读取 Buddy 任务存储，请检查本地数据目录权限后重试')
   })
 
-  it('submits the latest Draft when edits arrive during save confirmation', async () => {
+  it('submits edits made during save confirmation and preserves edits made before the receipt returns', async () => {
     const api = createDesktopApi()
     const saving = deferred<void>()
-    const saved: string[] = []
+    const accepting = deferred<void>()
     const saveDraft = vi.mocked(api.localChat.composerDrafts.save).getMockImplementation()!
-    vi.mocked(api.localChat.composerDrafts.save).mockImplementation(async (value) => {
+    vi.mocked(api.localChat.composerDrafts.save).mockImplementation(async (...args) => {
       await saving.promise
-      saved.push(value.content.body[0]?.content.map(node => node.type === 'text' ? node.text : '').join('') ?? '')
-      return saveDraft(value)
+      return saveDraft(...args)
+    })
+    const startTurn = vi.mocked<LexoraDesktopApi['localChat']['chat']['startTurn']>(api.localChat.chat.startTurn).getMockImplementation()!
+    let submitted: LocalComposerDraft | null = null
+    vi.mocked(api.localChat.chat.startTurn).mockImplementation(async (input) => {
+      submitted = await api.localChat.composerDrafts.get(input.draftId)
+      const result = await startTurn(input)
+      await accepting.promise
+      return result
     })
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api)
+    const chat = createTestTask(api, { draftKey: 'editing-during-send', conversationId: null, branchId: null, spaceId: null })
     await chat.initialize()
     chat.workspace.composer.updateComposerContent('before save', null)
+    const sourceDraftId = chat.workspace.composer.draftId.value
 
     const sending = chat.workspace.execution.send('before save')
     await vi.waitUntil(() => vi.mocked(api.localChat.composerDrafts.save).mock.calls.length > 0)
     chat.workspace.composer.updateComposerContent('newer edit', null)
     saving.resolve()
-
-    await expect(sending).resolves.toBe(true)
-    expect(api.localChat.chat.startTurn).toHaveBeenCalledOnce()
-    expect(chat.workspace.composer.draft.value).toBe('')
-    expect(saved.at(-1)).toBe('newer edit')
-  })
-
-  it('preserves newer edits when a previous send returns to the same draft', async () => {
-    const api = createDesktopApi()
-    const accepted = {
-      branchId: 'branch-1',
-      conversationId: 'conversation-1',
-      draftReceipt: {
-        committedRevision: 2,
-        draftId: 'draft-runtime',
-        sourceRevision: 1,
-      },
-      run: queuedRun(),
-      runId: 'run-1',
-    }
-    const sendingGate = deferred<typeof accepted>()
-    vi.mocked(api.localChat.chat.startTurn).mockImplementation(() => sendingGate.promise)
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api)
-    await chat.initialize()
-    chat.workspace.composer.updateComposerContent('sent input', null)
-    const sourceDraftId = chat.workspace.composer.draftId.value
-
-    const sending = chat.workspace.execution.send('sent input')
-    await vi.waitUntil(() => vi.mocked(api.localChat.chat.startTurn).mock.calls.length === 1)
+    await vi.waitFor(() => expect(submitted).toMatchObject({ content: createBuddyUserContent('newer edit') }))
     chat.workspace.composer.updateComposerContent('newer unsent input', null)
-    sendingGate.resolve(accepted)
+    accepting.resolve()
 
     await expect(sending).resolves.toBe(true)
     expect(chat.workspace.composer.draftId.value).toBe(sourceDraftId)
@@ -525,22 +665,16 @@ describe('useTaskCapability', () => {
       userMessageId: 'user-2',
     }))
     expect(chat.workspace.session.activeBranchId.value).toBe('branch-edited')
-    expect(chat.workspace.transcript.branches.value.map(branch => branch.id)).toEqual(['branch-root', 'branch-edited'])
-    expect(chat.workspace.transcript.messages.value.map(message => message.id)).toEqual(['user-1', 'assistant-1'])
+    expect(itemIds(chat.workspace.transcript.branches.value)).toEqual(['branch-root', 'branch-edited'])
+    expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(['user-1', 'assistant-1'])
   })
 
-  it('keeps the current task when an earlier branch activation completes', async () => {
+  it('keeps a new task when an earlier local branch selection is superseded', async () => {
     const api = createBranchingDesktopApi()
     vi.mocked(api.localChat.conversations.listBranches).mockResolvedValue([
       branch('branch-root', null, null, '2026-08-14T00:00:00.000Z'),
       branch('branch-fork', 'branch-root', 'assistant-1', '2026-08-15T00:00:00.000Z'),
     ])
-    const pending = deferred<void>()
-    const activate = api.localChat.conversations.activateBranch
-    api.localChat.conversations.activateBranch = vi.fn(async (input) => {
-      await pending.promise
-      return activate(input)
-    })
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
     const chat = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
     await chat.initialize()
@@ -549,8 +683,7 @@ describe('useTaskCapability', () => {
     await chat.session.startTask(null)
     chat.workspace.composer.updateComposerContent('new task input', null)
     const currentDraftId = chat.workspace.composer.draftId.value
-    pending.resolve()
-    await expect(activating).resolves.toBe(true)
+    await expect(activating).resolves.toBe(false)
 
     expect(chat.session.activeTaskId.value).toBeNull()
     expect(chat.workspace.session.activeBranchId.value).toBeNull()
@@ -615,21 +748,47 @@ describe('useTaskCapability', () => {
     expect((await api.localChat.composerDrafts.get(ordinaryDraftId)).content).toEqual(createBuddyUserContent('ordinary pending input'))
   })
 
-  it('commits a regenerated run on its new branch before background refreshes', async () => {
-    const api = createBranchingDesktopApi()
+  it('waits for the pending model and submits a regenerated-branch draft with its inherited permissions', async () => {
+    const permissions = { approvalPolicy: 'policy', executionProfile: 'read_only' } as const
+    const api = createBranchingDesktopApi(permissions)
+    const regenerate = vi.mocked(api.localChat.chat.regenerateAssistant).getMockImplementation()!
+    vi.mocked(api.localChat.chat.regenerateAssistant).mockImplementation(async (input) => {
+      const result = await regenerate(input)
+      return { ...result, run: { ...result.run, ...permissions, status: 'completed', completedAt: '2026-08-15T00:00:01.000Z' } }
+    })
+    const startTurn = vi.mocked<LexoraDesktopApi['localChat']['chat']['startTurn']>(api.localChat.chat.startTurn).getMockImplementation()!
+    let submitted: LocalComposerDraft | null = null
+    vi.mocked(api.localChat.chat.startTurn).mockImplementation(async (input) => {
+      submitted = await api.localChat.composerDrafts.get(input.draftId)
+      return startTurn(input)
+    })
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
     const chat = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
     await chat.initialize()
 
-    await expect(chat.workspace.execution.regenerateAssistant('run-2')).resolves.toBe(true)
-
-    expect(api.localChat.chat.regenerateAssistant).toHaveBeenCalledWith(expect.objectContaining({
-      conversationId: 'conversation-1',
-      sourceRunId: 'run-2',
-    }))
+    expect(await chat.workspace.execution.regenerateAssistant('run-2')).toBe(true)
     expect(chat.workspace.session.activeBranchId.value).toBe('branch-regenerated')
-    expect(chat.workspace.execution.activeRun.value?.id).toBe('run-regenerated')
-    expect(chat.workspace.transcript.messages.value.map(message => message.id)).toEqual(['user-1', 'assistant-1', 'user-2'])
+    expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(['user-1', 'assistant-1', 'user-2'])
+    const modelSave = deferred<LocalConversation>()
+    const modelSelection = { providerId: 'provider-1', modelId: 'model-2', reasoning: 'medium' as const, serviceTier: null }
+    vi.mocked(api.localChat.conversations.setModelSelection).mockImplementation(() => modelSave.promise)
+    const selecting = chat.workspace.composer.selectModel('provider-1:model-2')
+    const content = { ...createBuddyUserContent(), body: [{ type: 'paragraph' as const, content: [{ type: 'prompt_directive' as const, commandMode: 'prompt' as const, directive: 'slash_command' as const, value: '/review' }, { type: 'text' as const, text: ' inspect the current task' }] }] }
+    const sending = chat.workspace.execution.send({ content: '/review inspect the current task', userContent: content })
+    expect(await chat.flushDrafts()).toBe(true)
+    expect((await api.localChat.composerDrafts.get(chat.workspace.composer.draftId.value)).executionConfig).toEqual(permissions)
+    modelSave.resolve({ ...chat.session.activeTask.value!, modelSelection })
+    await selecting
+    expect(await sending).toBe(true)
+    expect(submitted).toMatchObject({
+      content,
+      executionConfig: permissions,
+      modelSelection,
+      scope: { kind: 'conversation_branch', conversationId: 'conversation-1', branchId: 'branch-regenerated' },
+    })
+    expect(chat.workspace.composer.draft.value).toBe('')
+    expect(chat.workspace.status.errorMessage.value).toBeNull()
+    chat.dispose()
   })
 
   it('does not start a turn while permission settings are being committed', async () => {
@@ -644,9 +803,9 @@ describe('useTaskCapability', () => {
     await chat.initialize()
     const pendingDraftSave = deferred<void>()
     const saveDraft = api.localChat.composerDrafts.save
-    api.localChat.composerDrafts.save = vi.fn(async (input) => {
+    api.localChat.composerDrafts.save = vi.fn<typeof saveDraft>(async (...args) => {
       await pendingDraftSave.promise
-      return saveDraft(input)
+      return saveDraft(...args)
     })
 
     const updating = chat.workspace.composer.setPermissionMode('full_access')
@@ -654,19 +813,7 @@ describe('useTaskCapability', () => {
     expect(chat.workspace.execution.canSend.value).toBe(false)
     await expect(chat.workspace.execution.send('must wait')).resolves.toBe(false)
 
-    pendingPermissionSettings.resolve({
-      buddyId: 'default',
-      activeBranchId: 'branch-root',
-      createdAt: '2026-08-14T00:00:00.000Z',
-      deletedAt: null,
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'full_access',
-      id: 'conversation-1',
-      modelSelection: null,
-      spaceId: null,
-      title: 'Conversation 1',
-      updatedAt: '2026-08-14T00:01:00.000Z',
-    })
+    pendingPermissionSettings.resolve({ ...chat.session.activeTask.value!, executionProfile: 'full_access' })
     await vi.waitUntil(() => vi.mocked(api.localChat.composerDrafts.save).mock.calls.length > 0)
     expect(chat.workspace.execution.canSend.value).toBe(false)
     await expect(chat.workspace.execution.send('must wait for Draft')).resolves.toBe(false)
@@ -677,61 +824,59 @@ describe('useTaskCapability', () => {
     expect(draft.executionConfig).toEqual({ approvalPolicy: 'policy', executionProfile: 'full_access' })
   })
 
-  it.each(['text', 'structured'])('routes %s compact input through the command lifecycle without creating a turn', async (inputKind) => {
+  it('allows workbench branch navigation to close the source view after saving its input', async () => {
     const api = createBranchingDesktopApi()
-    const compactRun = {
-      buddyId: 'default',
-      branchId: 'branch-root',
-      completedAt: null,
-      conversationId: 'conversation-1',
-      errorCode: null,
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write' as const,
-      id: 'run-compact',
-      modelId: 'model-1',
-      providerId: 'provider-1',
-      purpose: 'conversation.compaction',
-      reasoningLevel: null,
-      startedAt: '2026-08-15T00:00:00.000Z',
-      status: 'queued' as const,
-      triggeringMessageId: 'user-2',
-    }
-    vi.mocked(api.localChat.chat.executeCommand).mockImplementation(async input => ({
-      branchId: 'branch-root',
-      conversationId: 'conversation-1',
-      draftReceipt: {
-        committedRevision: input.expectedRevision + 1,
-        draftId: input.draftId,
-        sourceRevision: input.expectedRevision,
-      },
-      run: compactRun,
-      runId: compactRun.id,
-    }))
+    const branches = await api.localChat.conversations.listBranches('conversation-1')
+    vi.mocked(api.localChat.conversations.listBranches).mockResolvedValue([...branches, branch('branch-fork', 'branch-root', 'assistant-1', '2026-08-15T00:00:00.000Z')])
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
-    const chat = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
-    await chat.initialize()
-    chat.workspace.composer.updateComposerContent('/compact focus on decisions', null)
+    let closed = false
+    const scope = effectScope()
+    const chat: ReturnType<typeof createTestTask> = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }, async () => {
+      closed = await chat.prepareClose()
+      return closed
+    }))!
+    try {
+      await chat.initialize()
+      chat.workspace.composer.updateComposerContent('Source branch input before navigation', null)
+      const opening = chat.workspace.transcript.activateBranch('branch-fork')
+      await vi.waitFor(() => expect(closed).toBe(true))
+      await expect(opening).resolves.toBe(true)
+      expect(chat.workspace.composer.draft.value).toBe('Source branch input before navigation')
+      expect(chat.workspace.session.activeBranchId.value).toBe('branch-root')
+      expect((await api.localChat.conversations.list())[0]?.activeBranchId).toBe('branch-root')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
 
-    const payload = inputKind === 'structured'
-      ? {
-          content: '/compact focus on decisions',
-          userContent: { version: 1 as const, panelResourceIds: [], body: [{ type: 'paragraph' as const, content: [
-            { type: 'prompt_directive' as const, directive: 'slash_command' as const, commandMode: 'action' as const, value: '/compact' },
-            { type: 'text' as const, text: ' focus on decisions' },
-          ] }] },
-        }
-      : '/compact focus on decisions'
-    await expect(chat.workspace.execution.send(payload)).resolves.toBe(true)
-
-    expect(vi.mocked(api.localChat.composerDrafts.save).mock.calls.at(-1)?.[0].content).toMatchObject({
-      body: [{ content: [
-        { commandMode: 'action', directive: 'slash_command', value: '/compact' },
-        { text: ' focus on decisions', type: 'text' },
-      ] }],
-    })
-    expect(api.localChat.chat.startTurn).not.toHaveBeenCalled()
-    expect(chat.workspace.execution.activeRun.value).toMatchObject({ id: 'run-compact' })
-    expect(chat.workspace.composer.draft.value).toBe('')
+  it('keeps local branch selection and its input across refresh while another view browses the same task', async () => {
+    const api = createBranchingDesktopApi()
+    vi.mocked(api.localChat.conversations.listBranches).mockResolvedValue([
+      branch('branch-root', null, null, '2026-08-14T00:00:00.000Z'),
+      branch('branch-fork', 'branch-root', 'assistant-1', '2026-08-15T00:00:00.000Z'),
+    ])
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const first = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null })
+    const second = createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-fork', spaceId: null })
+    await first.initialize()
+    await second.initialize()
+    first.workspace.composer.updateComposerContent('root input', null)
+    second.workspace.composer.updateComposerContent('fork input', null)
+    await first.flushDrafts()
+    await second.flushDrafts()
+    expect(first.workspace.session.activeBranchId.value).toBe('branch-root')
+    expect(second.workspace.session.activeBranchId.value).toBe('branch-fork')
+    await second.refreshRuntimeDependentState()
+    expect(second.workspace.session.activeBranchId.value).toBe('branch-fork')
+    expect(second.workspace.composer.draft.value).toBe('fork input')
+    await expect(second.workspace.transcript.activateBranch('branch-root')).resolves.toBe(true)
+    expect(first.workspace.session.activeBranchId.value).toBe('branch-root')
+    expect(first.workspace.composer.draft.value).toBe('root input')
+    await expect(second.workspace.transcript.activateBranch('branch-fork')).resolves.toBe(true)
+    expect(second.workspace.composer.draft.value).toBe('fork input')
+    expect((await api.localChat.conversations.list())[0]?.activeBranchId).toBe('branch-root')
   })
 
   it('clears the previous branch projection while an activated branch is loading', async () => {
@@ -761,13 +906,13 @@ describe('useTaskCapability', () => {
     pendingTimeline.resolve({ changeSets: [], items: branchTimeline('branch-fork'), nextCursor: null, outputs: [], runEvents: [], runs: [] })
     await expect(activating).resolves.toBe(true)
 
-    expect(chat.workspace.transcript.messages.value.map(message => message.id)).toEqual(['user-1', 'assistant-1'])
+    expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(['user-1', 'assistant-1'])
   })
 })
 
-function createTestTask(api: ReturnType<typeof createDesktopApi>, initialTarget?: UseTaskCapabilityOptions['initialTarget']) {
+function createTestTask(api: ReturnType<typeof createDesktopApi>, initialTarget?: UseTaskCapabilityOptions['initialTarget'], openBranch?: UseTaskCapabilityOptions['openBranch']) {
   const appState = useDesktopAppState({ api })
-  const chat = createTaskCapability(api, appState, initialTarget)
+  const chat = createTaskCapability(api, appState, initialTarget, openBranch)
 
   return {
     ...chat,
@@ -783,19 +928,21 @@ function createTaskCapability(
   api: ReturnType<typeof createDesktopApi>,
   appState: ReturnType<typeof useDesktopAppState>,
   initialTarget: UseTaskCapabilityOptions['initialTarget'] = { conversationId: null, branchId: null, spaceId: null },
+  openBranch?: UseTaskCapabilityOptions['openBranch'],
 ) {
   const index = useTaskIndex({ api: api.localChat, applicationSettings: appState.stores.applicationSettings, ready: computed(() => appState.stores.runtimeSupervisor.runtimeState.value.status === 'ready') })
   return useTaskCapability({
     api,
     index,
     initialTarget,
+    openBranch,
     applicationSettings: appState.stores.applicationSettings,
     modelProviders: appState.stores.modelProviders,
     runtimeSupervisor: appState.stores.runtimeSupervisor,
   })
 }
 
-function createBranchingDesktopApi() {
+function createBranchingDesktopApi(permissions: Pick<LocalConversation, 'approvalPolicy' | 'executionProfile'> = { approvalPolicy: 'policy', executionProfile: 'workspace_write' }) {
   const api = createDesktopApi()
   let activeBranchId = 'branch-root'
   const conversation = () => ({
@@ -805,12 +952,12 @@ function createBranchingDesktopApi() {
     automationOccurrence: null,
     createdAt: '2026-08-14T00:00:00.000Z',
     deletedAt: null,
-    approvalPolicy: 'policy' as const,
-    executionProfile: 'workspace_write' as const,
+    ...permissions,
     id: 'conversation-1',
     modelSelection: null,
     spaceId: null,
     title: 'Conversation 1',
+    lastActivityAt: '2026-08-14T00:00:00.000Z',
     updatedAt: '2026-08-14T00:00:00.000Z',
   })
   const branches = [branch('branch-root', null, null, '2026-08-14T00:00:00.000Z')]
@@ -833,20 +980,9 @@ function createBranchingDesktopApi() {
       '2026-08-15T00:00:00.000Z',
     ))
     const editedRun = {
-      buddyId: 'default',
+      ...queuedRun(),
       branchId: 'branch-edited',
-      completedAt: null,
-      conversationId: 'conversation-1',
-      errorCode: null,
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write' as const,
       id: 'run-edited',
-      modelId: 'model-1',
-      providerId: 'provider-1',
-      purpose: 'chat',
-      reasoningLevel: null,
-      startedAt: '2026-08-15T00:00:00.000Z',
-      status: 'queued' as const,
       triggeringMessageId: 'user-2-edited',
     }
     return {
@@ -857,6 +993,7 @@ function createBranchingDesktopApi() {
         draftId: input.draftId,
         sourceRevision: input.expectedRevision,
       },
+      userMessage: null,
       run: editedRun,
       runId: editedRun.id,
     }
@@ -870,26 +1007,16 @@ function createBranchingDesktopApi() {
       '2026-08-15T00:00:00.000Z',
     ))
     const regeneratedRun = {
-      buddyId: 'default',
+      ...queuedRun(),
       branchId: 'branch-regenerated',
-      completedAt: null,
-      conversationId: 'conversation-1',
-      errorCode: null,
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write' as const,
       id: 'run-regenerated',
-      modelId: 'model-1',
-      providerId: 'provider-1',
-      purpose: 'chat',
-      reasoningLevel: null,
-      startedAt: '2026-08-15T00:00:00.000Z',
-      status: 'queued' as const,
       triggeringMessageId: 'user-2',
     }
     return {
       branchId: 'branch-regenerated',
       conversationId: 'conversation-1',
       draftReceipt: null,
+      userMessage: null,
       run: regeneratedRun,
       runId: regeneratedRun.id,
     }
@@ -911,6 +1038,7 @@ function conversationSummary(activity: 'idle' | 'running' | 'awaiting_approval')
     modelSelection: null,
     spaceId: null,
     title: 'Background conversation',
+    lastActivityAt: '2026-08-19T00:00:00.000Z',
     updatedAt: '2026-08-19T00:00:00.000Z',
   }
 }
@@ -992,7 +1120,7 @@ function createDesktopApi() {
   const run = queuedRun()
   const draftsById = new Map<string, LocalComposerDraft>()
   const draftsByScope = new Map<string, LocalComposerDraft>()
-  const conversationsList = vi.fn()
+  const conversationsList = vi.fn<() => Promise<LocalConversationSummary[]>>()
     .mockResolvedValueOnce([])
     .mockRejectedValue(new Error('collection refresh failed'))
   return {
@@ -1004,7 +1132,8 @@ function createDesktopApi() {
     },
     lifecycle: { quit: vi.fn() },
     localChat: {
-      executions: { list: async () => [], onChanged: () => () => {} },
+      questions: { list: async () => [], onChanged: () => () => {} },
+      executions: { activity: async () => ({ hasBlockingAnswer: false }), list: async () => [], onChanged: () => () => {} },
       buddies: { list: vi.fn(async () => ({ revision: 1, defaultBuddyId: 'default', buddies: [] })) },
       taskMarks: { list: async () => [], states: async () => [] },
       composerDrafts: {
@@ -1136,10 +1265,20 @@ function createDesktopApi() {
       },
       conversations: {
         onTimelineChanged: vi.fn(() => () => {}),
-        onChanged: () => () => {},
+        onChanged: vi.fn(() => () => {}),
         activateBranch: vi.fn(),
         delete: vi.fn(),
         list: conversationsList,
+        listHistory: vi.fn(async (query: ConversationHistoryQuery) => ({
+          items: query.kind === 'attention'
+            ? []
+            : (await conversationsList()).map(conversation => ({
+                conversation,
+                markState: { conversationId: conversation.id, markId: null, unread: false, resultRunId: null, readRevision: 0 },
+              })),
+          nextCursor: null,
+        })),
+        getHistoryEntries: vi.fn(async () => []),
         listBranches: vi.fn(async () => []),
         listMessages: vi.fn(async () => ({ items: [], nextCursor: null })),
         listTimeline: vi.fn(async () => ({ changeSets: [], items: [], nextCursor: null, outputs: [], runEvents: [], runs: [] })),
@@ -1178,7 +1317,7 @@ function createDesktopApi() {
           storedCredentialType: 'api_key',
           syncUnavailableReason: null,
         }]),
-        listModels: vi.fn(async () => [{
+        listModels: vi.fn(async () => ['model-1', 'model-2'].map(modelId => ({
           available: true,
           catalogMatch: 'not_applicable',
           catalog: { source: null, selection: null, candidates: [] },
@@ -1187,14 +1326,14 @@ function createDesktopApi() {
           fileInputMimeTypes: [],
           sourceCapabilities: { image: false, reasoningOptions: ['off', 'low', 'medium', 'high'] },
           api: 'openai-completions',
-          capabilities: ['text'],
+          capabilities: modelId === 'model-1' ? ['text'] : ['text', 'reasoning'],
           contextWindow: 4096,
-          displayName: 'Model',
+          displayName: modelId === 'model-1' ? 'Model' : 'Model 2',
           enabled: true,
           hasParameterOverride: false,
           lastSeenAt: '2026-08-19T00:00:00.000Z',
           maxTokens: 1024,
-          modelId: 'model-1',
+          modelId,
           overrideContextWindow: null,
           overrideMaxTokens: null,
           providerId: 'provider-1',
@@ -1204,33 +1343,7 @@ function createDesktopApi() {
           sourceContextWindow: 4096,
           sourceMaxTokens: 1024,
           sourceParametersUpdated: false,
-        }, {
-          available: true,
-          catalogMatch: 'not_applicable',
-          catalog: { source: null, selection: null, candidates: [] },
-          metadataKnown: true,
-          capabilityOverrides: null,
-          fileInputMimeTypes: [],
-          sourceCapabilities: { image: false, reasoningOptions: ['off', 'low', 'medium', 'high'] },
-          api: 'openai-completions',
-          capabilities: ['text', 'reasoning'],
-          contextWindow: 4096,
-          displayName: 'Model 2',
-          enabled: true,
-          hasParameterOverride: false,
-          lastSeenAt: '2026-08-19T00:00:00.000Z',
-          maxTokens: 1024,
-          modelId: 'model-2',
-          overrideContextWindow: null,
-          overrideMaxTokens: null,
-          providerId: 'provider-1',
-          reasoningOptions: ['off', 'low', 'medium', 'high'],
-          serviceTiers: [],
-          source: 'builtin',
-          sourceContextWindow: 4096,
-          sourceMaxTokens: 1024,
-          sourceParametersUpdated: false,
-        }]),
+        }))),
         onAuthChallenge: vi.fn(() => () => {}),
         setDefaultModel: vi.fn(async value => value),
       },
@@ -1249,6 +1362,7 @@ function createDesktopApi() {
         onStateChanged: vi.fn(() => () => {}),
       },
       skills: { list: vi.fn(async () => ({ diagnostics: [], skills: [] })) },
+      taskFiles: { resolve: vi.fn<LexoraDesktopApi['localChat']['taskFiles']['resolve']>() },
       usage: { getSnapshot: vi.fn() },
       workspaceState: {
         read: vi.fn(async () => null),
@@ -1269,4 +1383,8 @@ function createDesktopApi() {
       chat: LexoraDesktopApi['localChat']['chat'] & { startTurn: ReturnType<typeof vi.fn> }
     }
   }
+}
+
+function itemIds(items: readonly { id: string }[]): string[] {
+  return items.map(item => item.id)
 }

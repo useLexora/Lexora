@@ -7,6 +7,7 @@ import { ProviderAuthenticationRequiredError } from '../providers/ProviderFailur
 import { resolveInteractiveModelSelection } from '../providers/resolveInteractiveModelSelection'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { buddyExecutionDefinitionSchema } from './BuddyExecutionDefinition'
+import { readAvailableNpcIds } from './readAvailableBuddy'
 
 export interface ResolveBuddyDefinitionInput {
   buddyId: string
@@ -50,6 +51,20 @@ export class BuddyDefinitionResolver {
     return { ...captured, selection }
   }
 
+  resolveSnapshotIdentity(definition: BuddyExecutionDefinition): BuddyExecutionDefinition {
+    if (definition.name !== undefined && definition.description !== undefined)
+      return definition
+    try {
+      const profile = this.options.buddies.get(definition.id)
+      return { ...definition, name: definition.name ?? profile.name, description: definition.description ?? profile.description }
+    }
+    catch (error) {
+      if (error instanceof BuddyServiceError && error.code === 'BUDDY_NOT_FOUND')
+        return definition
+      throw error
+    }
+  }
+
   async capture(input: ResolveBuddyDefinitionInput) {
     const buddy = this.options.buddies.get(input.buddyId)
     if (buddy.deletedAt)
@@ -58,11 +73,6 @@ export class BuddyDefinitionResolver {
       throw new BuddyServiceError('BUDDY_DISABLED')
     if (buddy.kind !== input.kind)
       throw new BuddyServiceError('BUDDY_NOT_ACTOR')
-    for (const id of buddy.settings.npcTeamEnabled ? buddy.settings.npcIds : []) {
-      const target = this.options.buddies.get(id)
-      if (target.deletedAt || !target.enabled || target.kind !== 'npc')
-        throw new BuddyServiceError('BUDDY_INVALID_NPC_BINDING')
-    }
     const member = input.kind === 'actor' && input.conversationId
       ? this.options.members.find(input.conversationId, buddy.id)
       : null
@@ -87,6 +97,8 @@ export class BuddyDefinitionResolver {
       version: 1,
       id: buddy.id,
       kind: buddy.kind,
+      name: buddy.name,
+      description: buddy.description,
       revision: buddy.revision,
       settings: {
         ...buddy.settings,
@@ -108,11 +120,13 @@ export class BuddyDefinitionResolver {
     const current = this.options.buddies.get(definition.id)
     if (current.revision !== definition.revision)
       throw new BuddyServiceError('BUDDY_CONFLICT')
-    for (const id of definition.settings.npcTeamEnabled ? definition.settings.npcIds : []) {
-      const npc = this.options.buddies.get(id)
-      if (npc.deletedAt || !npc.enabled || npc.kind !== 'npc')
-        throw new BuddyServiceError('BUDDY_INVALID_NPC_BINDING')
-    }
+    if (current.deletedAt)
+      throw new BuddyServiceError('BUDDY_DELETED')
+    if (!current.enabled)
+      throw new BuddyServiceError('BUDDY_DISABLED')
+    definition.settings.npcIds = definition.settings.npcTeamEnabled
+      ? readAvailableNpcIds(id => this.options.buddies.get(id), definition.settings.npcIds)
+      : []
     if (input.kind === 'actor' && input.conversationId && this.options.members.find(input.conversationId, definition.id) === null)
       throw new BuddyServiceError('BUDDY_NOT_MEMBER')
     if (input.kind === 'actor' && input.conversationId && JSON.stringify(this.options.members.find(input.conversationId, definition.id)?.modelSelection ?? null) !== JSON.stringify(memberModelSelection))

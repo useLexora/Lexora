@@ -9,7 +9,7 @@ import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createAttachmentRepository } from './attachmentRepository'
 import { createComposerDraftCommitter } from './commitComposerDraft'
 import { withTransaction } from './database'
-import { assertTurnAttachmentBindings, TurnRequestAttachmentError } from './turnRequestRepository'
+import { assertTurnAttachmentBindings, assertTurnInputDelivery, findTurnInputDeliveryTarget, TurnRequestAttachmentError } from './turnRequestRepository'
 
 interface QueueRow {
   id: string
@@ -25,7 +25,7 @@ export type ChatQueueRepository = ReturnType<typeof createChatQueueRepository>
 
 export interface QueuedTurnRequestInput extends PrepareTurnRequestInput {
   queueRouting?: { mode: 'current_actor' } | { mode: 'actor', actorId: string }
-  queueActorBinding?: { currentBuddyId: string, modelSelectionJson: string | null, updatedAt: string }
+  queueActorBinding?: { currentBuddyId?: string, modelSelectionJson: string | null, updatedAt?: string }
 }
 
 export function createChatQueueRepository(database: DatabaseSync) {
@@ -34,6 +34,8 @@ export function createChatQueueRepository(database: DatabaseSync) {
   const find = (id: string) => database.prepare('SELECT * FROM chat_queue WHERE id = ?').get(id) as QueueRow | undefined
   const decode = (row: QueueRow) => JSON.parse(row.prepared_json) as QueuedTurnRequestInput
   const routing = (input: QueuedTurnRequestInput): NonNullable<QueuedTurnRequestInput['queueRouting']> => {
+    if (input.delivery)
+      return { mode: 'actor', actorId: input.delivery.actorId }
     if (input.queueRouting)
       return input.queueRouting
     const content = buddyUserMessageContentV1Schema.parse(input.userMessageContent)
@@ -47,7 +49,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
     const queueRouting = routing(input)
     const buddyId = queueRouting.mode === 'actor' ? queueRouting.actorId : current.buddy_id
     const member = database.prepare('SELECT model_selection_json FROM conversation_members WHERE conversation_id = ? AND actor_id = ?').get(input.conversationId, buddyId) as { model_selection_json: string | null } | undefined
-    return { ...input, approvalPolicy: current.approvalPolicy, executionProfile: current.executionProfile, ...(buddyId !== input.buddyId && queueRouting.mode === 'current_actor' ? { modelOverride: undefined } : {}), actorSnapshot: undefined, buddyId, queueRouting, queueActorBinding: { currentBuddyId: current.buddy_id, modelSelectionJson: member?.model_selection_json ?? null, updatedAt: current.updated_at } }
+    return { ...input, approvalPolicy: current.approvalPolicy, executionProfile: current.executionProfile, ...(buddyId !== input.buddyId && queueRouting.mode === 'current_actor' ? { modelOverride: undefined } : {}), actorSnapshot: undefined, buddyId, queueRouting, queueActorBinding: { ...(!input.delivery ? { currentBuddyId: current.buddy_id, updatedAt: current.updated_at } : {}), modelSelectionJson: member?.model_selection_json ?? null } }
   }
   const isCurrentInput = (input: QueuedTurnRequestInput) => {
     const current = bindActor(input)
@@ -62,10 +64,10 @@ export function createChatQueueRepository(database: DatabaseSync) {
   }
   const receipt = (row: QueueRow): LocalChatQueueReceipt => {
     const input = decode(row)
-    return { id: row.id, conversationId: row.conversation_id, branchId: row.branch_id, draftReceipt: { draftId: input.draft.draftId, sourceRevision: input.draft.expectedRevision, committedRevision: input.draft.expectedRevision + 1 } }
+    return { id: row.id, conversationId: row.conversation_id, branchId: row.branch_id, draftReceipt: input.draft ? { draftId: input.draft.draftId, sourceRevision: input.draft.expectedRevision, committedRevision: input.draft.expectedRevision + 1 } : null }
   }
   const assertScope = (scope: LocalChatQueueScope) => {
-    if (!database.prepare('SELECT id FROM conversations WHERE id = ? AND active_branch_id = ? AND deleted_at IS NULL').get(scope.conversationId, scope.branchId))
+    if (!database.prepare('SELECT c.id FROM conversations c JOIN conversation_branches b ON b.conversation_id = c.id WHERE c.id = ? AND b.id = ? AND c.deleted_at IS NULL').get(scope.conversationId, scope.branchId))
       throw new BuddyServiceError('VALIDATION_FAILED')
   }
   return {
@@ -80,15 +82,19 @@ export function createChatQueueRepository(database: DatabaseSync) {
     enqueue(input: PrepareTurnRequestInput) {
       return withTransaction(database, () => {
         assertScope(input)
+        assertTurnInputDelivery(database, input, 'enqueue')
+        const conversation = database.prepare('SELECT space_id FROM conversations WHERE id = ?').get(input.conversationId)
+        if (conversation?.space_id !== input.spaceId)
+          throw new BuddyServiceError('CONVERSATION_SPACE_CONFLICT')
         assertTurnAttachmentBindings(input)
         const id = input.userMessageId
         if (input.followup)
           throw new BuddyServiceError('VALIDATION_FAILED')
         for (const binding of input.attachmentBindings) {
           const source = attachments.findById(binding.sourceAttachmentId)
-          if (!source || (binding.sourceDraftId ? source.draftId !== input.draft.draftId : source.conversationId !== input.conversationId))
+          if (!source || (binding.sourceDraftId ? source.draftId !== binding.sourceDraftId : source.conversationId !== input.conversationId))
             throw new TurnRequestAttachmentError()
-          if (binding.sourceDraftId) {
+          if (binding.sourceDraftId && binding.id === source.id) {
             database.prepare('UPDATE attachments SET draft_id = ?, stored_path = ? WHERE id = ?').run(id, binding.storedPath, source.id)
           }
           else {
@@ -103,7 +109,8 @@ export function createChatQueueRepository(database: DatabaseSync) {
           queuedMessageId: id,
           attachmentBindings: input.attachmentBindings.map(binding => ({ ...binding, sourceDraftId: id, sourceAttachmentId: binding.id })),
         }
-        commitDraft({ ...input, draftId: input.draft.draftId, expectedRevision: input.draft.expectedRevision, updatedAt: input.createdAt })
+        if (input.draft)
+          commitDraft({ ...input, draftId: input.draft.draftId, expectedRevision: input.draft.expectedRevision, updatedAt: input.createdAt })
         database.prepare(`INSERT INTO chat_queue (id, conversation_id, branch_id, request_id, request_fingerprint, prepared_json, state, created_at)
           VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?)`).run(id, input.conversationId, input.branchId, input.requestId, input.requestFingerprint, JSON.stringify(prepared), input.createdAt)
         return receipt(find(id)!)
@@ -114,7 +121,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
         return []
       return (database.prepare('SELECT * FROM chat_queue WHERE conversation_id = ? AND branch_id = ? AND state IN (\'waiting\', \'paused\') ORDER BY rowid').all(scope.conversationId, scope.branchId) as unknown as QueueRow[]).map((row) => {
         const input = bindActor(decode(row))
-        return { buddyId: input.buddyId!, id: row.id, conversationId: row.conversation_id, branchId: row.branch_id, state: row.state as 'waiting' | 'paused', content: buddyUserMessageContentV1Schema.parse(input.userMessageContent), createdAt: row.created_at, attachments: input.runInput.attachmentIds.map((id) => {
+        return { buddyId: input.buddyId!, ...(input.delivery ? { delivery: input.delivery } : {}), id: row.id, conversationId: row.conversation_id, branchId: row.branch_id, state: row.state as 'waiting' | 'paused', content: buddyUserMessageContentV1Schema.parse(input.userMessageContent), createdAt: row.created_at, attachments: input.runInput.attachmentIds.map((id) => {
           const attachment = attachments.findById(id)
           if (!attachment)
             throw new TurnRequestAttachmentError()
@@ -122,20 +129,26 @@ export function createChatQueueRepository(database: DatabaseSync) {
         }) }
       })
     },
+    hasPending(conversationId: string): boolean {
+      return Boolean(database.prepare('SELECT 1 FROM chat_queue WHERE conversation_id = ? AND state IN (\'waiting\', \'paused\') LIMIT 1').get(conversationId))
+    },
+    hasWaiting(): boolean {
+      return Boolean(database.prepare(`SELECT 1 FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id
+        WHERE q.state = 'waiting' AND c.deleted_at IS NULL LIMIT 1`).get())
+    },
     continuationScopes(): LocalChatQueueScope[] {
       return database.prepare(`SELECT DISTINCT q.conversation_id AS conversationId, q.branch_id AS branchId
         FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id
-        WHERE q.state IN ('waiting', 'paused') AND c.deleted_at IS NULL AND c.active_branch_id = q.branch_id`).all() as unknown as LocalChatQueueScope[]
+        WHERE q.state IN ('waiting', 'paused') AND c.deleted_at IS NULL`).all() as unknown as LocalChatQueueScope[]
     },
-    continuationScope(conversationId: string): LocalChatQueueScope | null {
-      return database.prepare(`SELECT id AS conversationId, active_branch_id AS branchId FROM conversations c
-        WHERE id = ? AND deleted_at IS NULL AND EXISTS (
-          SELECT 1 FROM chat_queue q WHERE q.conversation_id = c.id AND q.branch_id = c.active_branch_id AND q.state IN ('waiting', 'paused')
-        )`).get(conversationId) as LocalChatQueueScope | undefined ?? null
+    continuationScope(scope: LocalChatQueueScope): LocalChatQueueScope | null {
+      return database.prepare(`SELECT q.conversation_id AS conversationId, q.branch_id AS branchId FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id
+        WHERE q.conversation_id = ? AND q.branch_id = ? AND c.deleted_at IS NULL AND q.state IN ('waiting', 'paused') LIMIT 1`).get(scope.conversationId, scope.branchId) as LocalChatQueueScope | undefined ?? null
     },
-    latestRun(scope: LocalChatQueueScope) {
-      return database.prepare('SELECT id, status FROM runs WHERE conversation_id = ? AND execution_kind IN (\'root\', \'maintenance\') ORDER BY rowid DESC LIMIT 1')
-        .get(scope.conversationId) as { id: string, status: string } | undefined
+    latestRun(scope: LocalChatQueueScope, actorId?: string) {
+      return database.prepare(`SELECT id, status FROM runs WHERE conversation_id = ? AND branch_id = ?
+        AND ((? IS NOT NULL AND buddy_id = ?) OR (? IS NULL AND scheduling_lane = 'conversation' AND execution_kind IN ('root', 'maintenance')))
+        ORDER BY rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string } | undefined
     },
     pending(target: LocalChatQueueTarget) {
       assertScope(target)
@@ -143,29 +156,57 @@ export function createChatQueueRepository(database: DatabaseSync) {
       return row && row.conversation_id === target.conversationId && row.branch_id === target.branchId && ['waiting', 'paused'].includes(row.state) ? bindActor(decode(row)) : null
     },
     isCurrentInput,
+    validateDelivery(input: PrepareTurnRequestInput) {
+      assertTurnInputDelivery(database, input, 'enqueue')
+      return findTurnInputDeliveryTarget(database, input)
+    },
+    canDispatchDelivery(input: PrepareTurnRequestInput): boolean {
+      const target = findTurnInputDeliveryTarget(database, input)
+      return !target || (input.delivery?.mode === 'next' && target.phase === 'closed' && target.cleanupState === 'clean')
+    },
+    pauseItem(target: LocalChatQueueTarget) {
+      return Number(database.prepare('UPDATE chat_queue SET state = \'paused\' WHERE id = ? AND conversation_id = ? AND branch_id = ? AND state = \'waiting\'').run(target.id, target.conversationId, target.branchId).changes)
+    },
     cancel(target: LocalChatQueueTarget) {
       const row = find(target.id)
       if (!row || row.conversation_id !== target.conversationId || row.branch_id !== target.branchId)
         return false
       return Number(database.prepare('UPDATE chat_queue SET state = \'cancelled\' WHERE id = ? AND state IN (\'waiting\', \'paused\')').run(target.id).changes) === 1
     },
-    activeRun(scope: LocalChatQueueScope) {
-      return database.prepare('SELECT id, purpose, model, provider FROM runs WHERE conversation_id = ? AND execution_kind IN (\'root\', \'maintenance\') AND status IN (\'queued\', \'running\') ORDER BY started_at DESC LIMIT 1').get(scope.conversationId) as { id: string, purpose: string, model: string, provider: string } | undefined
+    activeRun(scope: LocalChatQueueScope, actorId?: string) {
+      return database.prepare(`SELECT id, purpose, model, provider FROM runs WHERE conversation_id = ? AND branch_id = ?
+        AND ((? IS NOT NULL AND buddy_id = ?) OR (? IS NULL AND scheduling_lane = 'conversation' AND execution_kind IN ('root', 'maintenance')))
+        AND status IN ('queued', 'running') ORDER BY started_at DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, purpose: string, model: string, provider: string } | undefined
     },
-    pause(conversationId?: string) {
+    pauseActor(scope: LocalChatQueueScope, actorId: string) {
+      return withTransaction(database, () => {
+        let changed = 0
+        for (const row of database.prepare('SELECT * FROM chat_queue WHERE conversation_id = ? AND branch_id = ? AND state = \'waiting\'').all(scope.conversationId, scope.branchId) as unknown as QueueRow[]) {
+          if (bindActor(decode(row)).buddyId === actorId)
+            changed += Number(database.prepare('UPDATE chat_queue SET state = \'paused\' WHERE id = ?').run(row.id).changes)
+        }
+        return changed
+      })
+    },
+    pause(conversationId?: string, branchId?: string) {
+      if (conversationId && branchId)
+        return Number(database.prepare('UPDATE chat_queue SET state = \'paused\' WHERE conversation_id = ? AND branch_id = ? AND state = \'waiting\'').run(conversationId, branchId).changes)
       if (conversationId)
         return Number(database.prepare('UPDATE chat_queue SET state = \'paused\' WHERE conversation_id = ? AND state = \'waiting\'').run(conversationId).changes)
       return Number(database.prepare('UPDATE chat_queue SET state = \'paused\' WHERE state = \'waiting\'').run().changes)
     },
-    commitInRun(input: QueuedTurnRequestInput, runId: string, runPermissionCeiling: BuddyExecutionProfile | undefined) {
+    commitInRun(input: QueuedTurnRequestInput, runId: string, runPermissionCeiling: BuddyExecutionProfile | undefined, promoteNext = false) {
       return withTransaction(database, () => {
         assertScope(input)
         if (!isCurrentInput(input))
           throw new BuddyServiceError('BUDDY_CONFLICT')
-        if (!database.prepare('SELECT id FROM chat_queue WHERE id = ? AND state IN (\'waiting\', \'paused\')').get(input.queuedMessageId!))
+        const queued = find(input.queuedMessageId!)
+        const originalDelivery = promoteNext && input.delivery?.mode === 'current' ? { ...input.delivery, mode: 'next' } : input.delivery
+        if (!queued || !['waiting', 'paused'].includes(queued.state) || JSON.stringify(decode(queued).delivery) !== JSON.stringify(originalDelivery))
           throw new BuddyServiceError('VALIDATION_FAILED')
+        assertTurnInputDelivery(database, input, 'in_run', runId)
         const run = database.prepare(`SELECT r.id, r.actor_snapshot_json FROM runs r JOIN conversations c ON c.id = r.conversation_id
-          WHERE r.id = ? AND r.conversation_id = ? AND r.branch_id = ? AND r.status = 'running' AND r.purpose = 'chat' AND r.execution_kind = 'root'
+          WHERE r.id = ? AND r.conversation_id = ? AND r.branch_id = ? AND r.status = 'running' AND r.purpose = 'chat' AND r.execution_kind IN ('root', 'actor_child')
           AND c.approval_policy = ? AND c.execution_profile = ? AND r.buddy_id = ?`).get(runId, input.conversationId, input.branchId, input.approvalPolicy, input.executionProfile, input.buddyId!)
         if (!run || runPermissionCeiling !== input.runExecutionProfile)
           throw new BuddyServiceError('VALIDATION_FAILED')
@@ -173,17 +214,17 @@ export function createChatQueueRepository(database: DatabaseSync) {
         if (snapshot && input.actorSnapshot ? buddyExecutionFingerprint(snapshot) !== buddyExecutionFingerprint(input.actorSnapshot) : !!snapshot !== !!input.actorSnapshot)
           throw new BuddyServiceError('BUDDY_CONFLICT')
         if (input.modelOverride !== undefined) {
-          const now = new Date().toISOString()
           if (Number(database.prepare('UPDATE conversation_members SET model_selection_json = ?, model_selection_source = ? WHERE conversation_id = ? AND actor_id = ?').run(input.modelOverride ? JSON.stringify(input.modelOverride) : null, input.modelOverride ? 'explicit' : null, input.conversationId, input.buddyId!).changes) !== 1)
             throw new BuddyServiceError('BUDDY_CONFLICT')
-          database.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId)
         }
-        database.prepare('INSERT INTO messages (id, conversation_id, branch_id, run_id, role, content_json, created_at) VALUES (?, ?, ?, NULL, \'user\', ?, ?)').run(input.userMessageId, input.conversationId, input.branchId, JSON.stringify(input.userMessageContent), new Date().toISOString())
+        const now = new Date().toISOString()
+        database.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, input.conversationId)
+        database.prepare('INSERT INTO messages (id, conversation_id, branch_id, run_id, role, content_json, created_at) VALUES (?, ?, ?, NULL, \'user\', ?, ?)').run(input.userMessageId, input.conversationId, input.branchId, JSON.stringify(input.userMessageContent), now)
         for (const binding of input.attachmentBindings) {
           if (Number(database.prepare('UPDATE attachments SET draft_id = NULL, message_id = ? WHERE id = ? AND draft_id = ?').run(input.userMessageId, binding.id, input.queuedMessageId!).changes) !== 1)
             throw new TurnRequestAttachmentError()
         }
-        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ? WHERE id = ?').run(runId, input.queuedMessageId!)
+        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ?, prepared_json = ? WHERE id = ?').run(runId, JSON.stringify({ ...decode(queued), delivery: input.delivery }), input.queuedMessageId!)
       })
     },
   }

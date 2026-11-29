@@ -30,8 +30,19 @@ export function useChatWorkspace(
     timelineItems: computed(() => transcript.value.timelineItems.value),
   })
 
-  watch(() => execution.value.isSending.value, (sending) => {
-    if (sending)
+  function regenerateAssistant(sourceRunId: string) {
+    return execution.value.regenerateAssistant(sourceRunId, (turn) => {
+      viewport.prepareTurnReplacement(turn.run.triggeringMessageId, turn.branchId)
+    })
+  }
+
+  watch(() => execution.value.canMutateBranch.value, (canMutate) => {
+    if (canMutate)
+      viewport.finishTurnReplacement()
+  }, { flush: 'post' })
+
+  watch(() => [execution.value, execution.value.submissionRevision.value] as const, ([current, revision], [previous, previousRevision]) => {
+    if (current === previous && revision !== previousRevision)
       viewport.resetToTail()
   }, { flush: 'sync' })
 
@@ -46,8 +57,7 @@ export function useChatWorkspace(
     }
   })
 
-  const isLoading = computed(() => status.value.isLoading.value
-    || (props.viewMode !== 'canvas' && viewport.isPositioning.value))
+  const isLoading = computed(() => status.value.isLoading.value)
   const language = computed(() => workspace.value.language.value)
   const transcriptBindings = computed(() => {
     const currentSession = session.value
@@ -61,11 +71,13 @@ export function useChatWorkspace(
       activeBranchId,
       conversationId,
       actionsDisabled: !currentExecution.canMutateBranch.value,
+      branchNavigationDisabled: currentExecution.isSending.value || currentExecution.isMutatingBranch.value || currentExecution.editingMessageId.value !== null,
       editingMessageId: currentExecution.editingMessageId.value,
       branches: currentTranscript.branches.value,
       changeSets: currentTranscript.changeSets.value,
       hasOlderMessages: currentTranscript.hasOlderMessages.value,
       isLoadingOlderMessages: currentTranscript.isLoadingOlderMessages.value,
+      isRestoringPosition: viewport.isRestoringPosition.value,
       language: language.value,
       loadOutlineMessages: currentSession.listActiveConversationMessages,
       runEventBuckets: currentTranscript.runEventBuckets.value,
@@ -73,8 +85,9 @@ export function useChatWorkspace(
       runs: currentTranscript.runs.value,
       showReturnToLatest: viewport.showReturnToLatest.value,
       timelineItems: currentTranscript.timelineItems.value,
+      userQuestions: workspace.value.questions.records.value,
     }
   })
 
-  return { isEmpty, isLoading, language, transcriptBindings, viewport, welcomeVariant }
+  return { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant }
 }

@@ -14,6 +14,7 @@ export const contextUsageSnapshotIdentitySchema = z.object({
 export const contextUsageSnapshotSchema = z.discriminatedUnion('status', [
   contextUsageSnapshotIdentitySchema.extend({
     status: z.literal('pending'),
+    reason: z.enum(['unavailable', 'compaction']),
   }).strict(),
   contextUsageSnapshotIdentitySchema.extend({
     mcpTokens: z.number().int().nonnegative(),
@@ -38,6 +39,8 @@ export type LocalContextUsageSnapshotRequest = z.infer<typeof contextRequestSche
 
 export const contextRequestSchemas = {
   contextUsageSnapshot: z.object({
+    actorId: idSchema.optional(),
+    runId: idSchema.optional(),
     approvalPolicy: approvalPolicySchema,
     branchId: sessionIdentitySchema.nullable(),
     conversationId: sessionIdentitySchema.nullable(),
@@ -47,7 +50,9 @@ export const contextRequestSchemas = {
     spaceId: idSchema.nullable(),
   }).strict().refine(input => (
     (input.conversationId === null) === (input.branchId === null)
-  ), { path: ['branchId'] }),
+  ), { path: ['branchId'] }).refine(input => (
+    !input.runId || (input.actorId !== undefined && input.conversationId !== null && input.branchId !== null)
+  ), { path: ['runId'] }),
 } as const
 
 export const contextResponseSchemas = {

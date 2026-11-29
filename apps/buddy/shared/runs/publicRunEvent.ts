@@ -6,6 +6,7 @@ import {
   readBuddyInterruptedMessageContent,
 } from '../conversation/buddyMessageContent'
 import { approvalReviewPayloadSchema } from '../permissions/approvalReviewPayload'
+import { readModelLaunchFailure } from '../providers/modelLaunchFailure'
 import { buddyAssistantTextPhaseSchema } from './assistantTextPhase'
 import {
   buddyToolPresentationDeltaSchema,
@@ -13,6 +14,7 @@ import {
 } from './runEventPresentation'
 import { buddyRunOutputPayloadSchema } from './runOutput'
 import { buddyRunProgressSchema } from './runProgress'
+import { toolExecutionTimingSchema } from './toolExecutionPhase'
 import { isToolFailureCode } from './toolFailure'
 
 export interface RunEventLike {
@@ -71,7 +73,6 @@ const SCALAR_PAYLOAD_KEYS = new Map<string, readonly string[]>([
   ['message.started', ['messageId', 'role']],
   ['run.cancelled', ['errorCode']],
   ['run.completed', ['errorCode']],
-  ['run.failed', ['errorCode', 'errorMessage']],
   ['run.started', []],
   ['session.continuity.degraded', ['errorCode', 'source']],
   ['session.recovered', ['source']],
@@ -122,6 +123,13 @@ function publicPayload(type: string, value: unknown): Record<string, unknown> {
     return publicCompletedMessage(source)
   if (type === 'message.interrupted')
     return publicInterruptedMessage(source)
+  if (type === 'run.failed') {
+    const payload = selectScalars(source, ['errorCode', 'errorMessage'])
+    const launchFailure = readModelLaunchFailure(source.errorCode, source.launchFailure)
+    if (launchFailure)
+      payload.launchFailure = launchFailure
+    return payload
+  }
   if (type === 'run.progress')
     return publicRunProgress(source)
   if (type === 'desktop.panel.changed') {
@@ -135,6 +143,10 @@ function publicPayload(type: string, value: unknown): Record<string, unknown> {
       sourceToolName: source.sourceToolName,
     })
     return output.success ? output.data : {}
+  }
+  if (type === 'tool.phase') {
+    const timing = toolExecutionTimingSchema.safeParse(source.timing)
+    return timing.success ? { ...selectScalars(source, ['toolCallId', 'toolName']), timing: timing.data } : {}
   }
   if (type === 'tool.denied')
     return publicToolDenial(source)

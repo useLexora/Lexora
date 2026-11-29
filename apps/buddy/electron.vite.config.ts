@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { defineConfig } from 'electron-vite'
 import UnoCSS from 'unocss/vite'
 import { extensionRuntimePlugin } from './electron/extensionRuntimePlugin.ts'
+import corePackage from './service/package.json'
 
-const PRODUCTION_CONNECT_SRC = 'connect-src \'self\';'
+const PRODUCTION_CONNECT_SRC = 'connect-src \'self\' lexora-attachment://preview lexora-attachment://local-preview lexora-artifact://preview lexora-artifact://media;'
 const DEVELOPMENT_CONNECT_SRC
-  = 'connect-src \'self\' ws://localhost:* ws://127.0.0.1:*;'
+  = 'connect-src \'self\' lexora-attachment://preview lexora-attachment://local-preview lexora-artifact://preview lexora-artifact://media ws://localhost:* ws://127.0.0.1:*;'
 
 function allowDevelopmentWebSockets(): Plugin {
   return {
@@ -31,31 +32,37 @@ const electronCacheRoot = fileURLToPath(
   new URL('./.output/cache/electron-vite', import.meta.url),
 )
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   main: {
     cacheDir: join(electronCacheRoot, 'main'),
-    plugins: [extensionRuntimePlugin(), externalizeDepsPlugin({ exclude: ['typescript'] })],
+    plugins: [extensionRuntimePlugin()],
     build: {
+      externalizeDeps: {
+        // Bundle the desktop Host's high-fan-out parsers without deferring their consumers.
+        exclude: mode === 'desktop' ? ['typescript', 'zod', 'semver', 'yaml'] : ['typescript'],
+        include: mode === 'desktop' ? [] : Object.keys(corePackage.dependencies),
+      },
       outDir: join(electronOutputRoot, 'main'),
       rollupOptions: {
-        external: ['electron', '@silvia-odwyer/photon-node', 'fflate/node', /^@earendil-works\/pi-/],
+        external: ['electron', 'original-fs', '@silvia-odwyer/photon-node', 'fflate/node', /^@earendil-works\/pi-/],
         input: {
           'index': fileURLToPath(new URL('./electron/main/index.ts', import.meta.url)),
           'storage-worker': fileURLToPath(new URL('./service/src/storage/storageWorker.ts', import.meta.url)),
-          'buddy-service': fileURLToPath(new URL('./service/src/index.ts', import.meta.url)),
-          'extension-compiler': fileURLToPath(new URL('./electron/main/extensions/compilerProcess.ts', import.meta.url)),
+          ...(mode === 'desktop' ? {} : { 'buddy-service': fileURLToPath(new URL('./electron/main/runtime/serviceProcess.ts', import.meta.url)) }),
+          'extension-package-worker': fileURLToPath(new URL('./electron/main/extensions/packageWorker.ts', import.meta.url)),
         },
         output: {
+          // Desktop modules resolve sibling workers, preload and renderer relative to their own output.
+          chunkFileNames: '[name]-[hash].js',
           format: 'es',
-          banner: chunk => chunk.name === 'extension-compiler' ? 'import { fileURLToPath as compilerFilePath } from "node:url"; import { dirname as compilerDirname } from "node:path"; const __filename = compilerFilePath(import.meta.url); const __dirname = compilerDirname(__filename);' : '',
         },
       },
     },
   },
   preload: {
     cacheDir: join(electronCacheRoot, 'preload'),
-    plugins: [externalizeDepsPlugin()],
     build: {
+      externalizeDeps: false,
       outDir: join(electronOutputRoot, 'preload'),
       rollupOptions: {
         external: ['electron'],
@@ -100,4 +107,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

@@ -1,5 +1,7 @@
 import type { SurfaceLayout, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
 
+import { hiddenSurfaceGeometry } from '@/shared/ui/surfaces/surfaceLayout'
+
 interface SurfaceEntry {
   element: HTMLElement
   options: SurfaceLayoutOptions
@@ -9,11 +11,13 @@ interface SurfaceEntry {
 export class SurfaceLayoutController implements SurfaceLayout {
   readonly #entries = new Map<HTMLElement, SurfaceEntry>()
   readonly #observed = new Map<HTMLElement, number>()
+  readonly #transitions = new Map<Element, number>()
   #resize: ResizeObserver | null = null
   #mutation: MutationObserver | null = null
   #observationChanged = true
   #queued = false
   #started = false
+  #frame = 0
 
   start(): void {
     if (this.#started)
@@ -24,6 +28,9 @@ export class SurfaceLayoutController implements SurfaceLayout {
     for (const element of this.#observed.keys()) this.#resize.observe(element)
     window.addEventListener('resize', this.invalidate)
     document.addEventListener('scroll', this.invalidate, true)
+    document.addEventListener('transitionrun', this.#transitionStarted, true)
+    document.addEventListener('transitionend', this.#transitionStopped, true)
+    document.addEventListener('transitioncancel', this.#transitionStopped, true)
     this.invalidate()
   }
 
@@ -75,10 +82,71 @@ export class SurfaceLayoutController implements SurfaceLayout {
     })
   }
 
+  readonly #transitionStarted = (event: Event): void => {
+    const target = this.#layoutTransitionTarget(event)
+    if (!target)
+      return
+    this.#transitions.set(target, (this.#transitions.get(target) ?? 0) + 1)
+    this.#follow()
+  }
+
+  readonly #transitionStopped = (event: Event): void => {
+    const target = this.#layoutTransitionTarget(event)
+    if (!target)
+      return
+    const count = (this.#transitions.get(target) ?? 0) - 1
+    if (count > 0)
+      this.#transitions.set(target, count)
+    else
+      this.#transitions.delete(target)
+    if (target.parentElement)
+      this.#layoutScopes([target.parentElement])
+    if (!this.#transitions.size) {
+      cancelAnimationFrame(this.#frame)
+      this.#frame = 0
+    }
+  }
+
+  #layoutTransitionTarget(event: Event): Element | null {
+    const { propertyName, pseudoElement } = event as TransitionEvent
+    return !pseudoElement && event.target instanceof Element && event.target.getAttribute('data-workbench-layout-transition') === propertyName ? event.target : null
+  }
+
+  #follow(): void {
+    if (this.#frame || !this.#started)
+      return
+    this.#frame = requestAnimationFrame(() => {
+      this.#frame = 0
+      const scopes = new Set<Element>()
+      for (const element of this.#transitions.keys()) {
+        if (!element.isConnected || !element.parentElement)
+          this.#transitions.delete(element)
+        else
+          scopes.add(element.parentElement)
+      }
+      this.#layoutScopes([...scopes])
+      if (this.#transitions.size)
+        this.#follow()
+    })
+  }
+
+  #layoutScopes(scopes: readonly Element[]): void {
+    for (const entry of this.#entries.values()) {
+      if (entry.options.visible && entry.options.anchor && scopes.some(scope => scope.contains(entry.options.anchor)))
+        this.#layout(entry)
+    }
+  }
+
   dispose(): void {
     this.#started = false
     window.removeEventListener('resize', this.invalidate)
     document.removeEventListener('scroll', this.invalidate, true)
+    document.removeEventListener('transitionrun', this.#transitionStarted, true)
+    document.removeEventListener('transitionend', this.#transitionStopped, true)
+    document.removeEventListener('transitioncancel', this.#transitionStopped, true)
+    cancelAnimationFrame(this.#frame)
+    this.#frame = 0
+    this.#transitions.clear()
     this.#resize?.disconnect()
     this.#resize = null
     this.#mutation?.disconnect()
@@ -125,7 +193,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
   #park(element: HTMLElement, retainSize = false): void {
     const width = retainSize ? element.style.width || `${window.innerWidth}px` : '1px'
     const height = retainSize ? element.style.height || `${window.innerHeight}px` : '1px'
-    Object.assign(element.style, { position: 'fixed', visibility: 'hidden', pointerEvents: 'none', left: '-10000px', top: '0', width, height, clipPath: 'none' })
+    Object.assign(element.style, { position: 'fixed', visibility: retainSize ? 'visible' : 'hidden', opacity: retainSize ? '0' : '1', pointerEvents: 'none', left: retainSize ? '0' : '-10000px', top: '0', width, height, clipPath: 'none' })
     element.tabIndex = -1
     element.inert = true
     element.setAttribute('aria-hidden', 'true')
@@ -135,7 +203,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
     const anchor = options.anchor
     if (!options.visible || !anchor?.isConnected || anchor.closest('[hidden], [inert]') || getComputedStyle(anchor).visibility === 'hidden') {
       this.#park(element, options.retainSizeWhenHidden)
-      options.onLayout?.({ visible: false, width: 0, height: 0 })
+      options.onLayout?.(hiddenSurfaceGeometry)
       return
     }
     const bounds = anchor.getBoundingClientRect()
@@ -160,12 +228,13 @@ export class SurfaceLayoutController implements SurfaceLayout {
     }
     if (clip.right <= clip.left || clip.bottom <= clip.top) {
       this.#park(element, options.retainSizeWhenHidden)
-      options.onLayout?.({ visible: false, width: 0, height: 0 })
+      options.onLayout?.(hiddenSurfaceGeometry)
       return
     }
     Object.assign(element.style, {
       position: 'fixed',
       visibility: 'visible',
+      opacity: '1',
       pointerEvents: options.interactive && !options.childrenOnly ? 'auto' : 'none',
       left: `${bounds.left}px`,
       top: `${bounds.top}px`,
@@ -174,7 +243,11 @@ export class SurfaceLayoutController implements SurfaceLayout {
       zIndex: String(layer + (options.layer === 'decoration' ? 2 : 1)),
       clipPath: `inset(${clip.top - bounds.top}px ${bounds.right - clip.right}px ${bounds.bottom - clip.bottom}px ${clip.left - bounds.left}px)`,
     })
-    options.onLayout?.({ visible: true, width: bounds.width, height: bounds.height })
+    options.onLayout?.({
+      visible: true,
+      bounds: { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height },
+      clip: { x: clip.left, y: clip.top, width: clip.right - clip.left, height: clip.bottom - clip.top },
+    })
     element.tabIndex = options.interactive && !options.childrenOnly ? 0 : -1
     element.inert = !options.interactive
     if (options.interactive)

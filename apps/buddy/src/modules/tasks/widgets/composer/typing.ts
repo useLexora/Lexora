@@ -13,10 +13,12 @@ import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposer
 
 export interface UseChatComposerOptions {
   pasteTextAsAttachment: Readonly<Ref<boolean>>
+  chineseInputTriggers: Readonly<Ref<boolean>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
   draft: Readonly<Ref<string>>
   draftId: Readonly<Ref<string>>
+  editorKey: Readonly<Ref<string>>
   resources: Readonly<Ref<readonly ComposerResourceView[]>>
   rejectedResourceIds: () => ReadonlySet<string>
   isRunning: Readonly<Ref<boolean>>
@@ -38,9 +40,11 @@ export interface UseChatComposerOptions {
 
 export interface ChatComposerEditorOptions {
   pasteTextAsAttachment: Readonly<Ref<boolean>>
+  chineseInputTriggers: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
   draft: Readonly<Ref<string>>
   draftId: Readonly<Ref<string>>
+  editorKey: Readonly<Ref<string>>
   isSending: Readonly<Ref<boolean>>
   language: Readonly<Ref<BuddyLocale>>
   rejectedResourceIds: () => ReadonlySet<string>
@@ -56,19 +60,30 @@ export interface ChatComposerEditorOptions {
   onLocateQuote?: (reference: BuddyQuoteReference) => void
 }
 
+export interface DesktopComposerInputDelivery {
+  mode: 'current' | 'next'
+  answering: boolean
+}
+
 export interface DesktopChatComposerProps {
+  inputDelivery?: DesktopComposerInputDelivery
+  speechEnabled?: boolean
   isActorInput?: boolean
   isLoadingModel?: boolean
   isUpdatingModel?: boolean
   pasteTextAsAttachment: boolean
+  chineseInputTriggers: boolean
   manageSkills?: () => void
   hasQueuedMessages?: boolean
+  inlineMaterials?: boolean
+  welcomeLayout?: boolean
   canUpdatePermissionSettings: boolean
   canSend: boolean
   composerContent: JSONContent
   contextUsage: ChatContextUsage | null
   draft: string
   draftId: string
+  editorKey: string
   resources: readonly ComposerResourceView[]
   rejectedResourceIds: ReadonlySet<string>
   beginImport: (files: readonly File[], origin?: 'file' | 'clipboard') => readonly string[]

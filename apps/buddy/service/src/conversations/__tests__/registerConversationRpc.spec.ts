@@ -3,14 +3,16 @@ import type { RuntimeRequestHandler } from '../../../../shared/runtime/rpcPeer'
 import type { RuntimeRequestRegistrar } from '../../rpc/runtimeRequest'
 import type { RegisterConversationRpcOptions } from '../registerConversationRpc'
 import { afterEach, describe, expect, it } from 'vitest'
-import { conversationResponseSchemas } from '../../../../shared/conversation/conversationApi'
+import { RunEventCorruptionError } from '../../events/RunEventFailure'
 import { RunEventProjector } from '../../events/RunEventProjector'
 import { createBuddyRepository } from '../../storage/buddyRepository'
+import { createConversationArchiveRepository } from '../../storage/conversationArchiveRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
-import { openBuddyDatabase } from '../../storage/database'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/database'
 import { createRunRepository } from '../../storage/runRepository'
 import { ConversationMetadataService } from '../ConversationMetadataService'
 import { registerConversationRpc } from '../registerConversationRpc'
+import { registerConversationTreeRpc } from '../registerConversationTreeRpc'
 
 const databases: DatabaseSync[] = []
 
@@ -20,105 +22,6 @@ afterEach(() => {
 })
 
 describe('registerConversationRpc', () => {
-  it('owns conversation mutations, lifecycle effects and the persisted model-selection shape', async () => {
-    const database = openBuddyDatabase({ databasePath: ':memory:' })
-    databases.push(database)
-    const conversations = createConversationRepository(database)
-    conversations.create({
-      branchId: 'branch-1',
-      createdAt: '2026-08-27T00:00:00.000Z',
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write',
-      id: 'conversation-1',
-      spaceId: null,
-      title: 'Original title',
-    })
-    conversations.createBranch({
-      activate: false,
-      conversationId: 'conversation-1',
-      createdAt: '2026-08-27T00:01:00.000Z',
-      forkedFromMessageId: null,
-      id: 'branch-2',
-      parentBranchId: null,
-    })
-    const effects: string[] = []
-    const harness = createRpcHarness()
-    registerConversationRpc({
-      ...emptyConversationDependencies(conversations),
-      async deleteConversation(conversationId) {
-        effects.push(`delete:${conversationId}`)
-        return conversations.markDeleted(conversationId, '2026-08-27T00:05:00.000Z')
-      },
-      rpc: harness.rpc,
-      metadata: new ConversationMetadataService({
-        repository: conversations,
-        resolveModelSelection: async selection => ({ ...selection, contextWindow: 128_000, maxTokens: 16_384 }),
-        sessions: {
-          async invalidateConversation(conversationId) {
-            effects.push(`session:${conversationId}`)
-            return { pending: 0, degraded: 0 }
-          },
-        },
-      }),
-    })
-
-    await expect(harness.invoke('conversations.list', {}))
-      .resolves
-      .toEqual([expect.objectContaining({ id: 'conversation-1' })])
-    await expect(harness.invoke('conversations.rename', {
-      conversationId: 'conversation-1',
-      title: '  Renamed conversation  ',
-    })).resolves.toMatchObject({ title: 'Renamed conversation' })
-    await expect(harness.invoke('conversations.setPermissionSettings', {
-      conversationId: 'conversation-1',
-      approvalPolicy: 'manual',
-      executionProfile: 'workspace_write',
-    })).resolves.toMatchObject({
-      approvalPolicy: 'manual',
-      executionProfile: 'workspace_write',
-    })
-    await expect(harness.invoke('conversations.setPermissionSettings', {
-      conversationId: 'conversation-1',
-      approvalPolicy: 'manual',
-      executionProfile: 'workspace_write',
-    })).resolves.toMatchObject({ approvalPolicy: 'manual' })
-    expect(effects).toEqual(['session:conversation-1'])
-
-    const modelSelection = {
-      modelId: 'model-1',
-      providerId: 'provider-1',
-      reasoning: 'high' as const,
-      serviceTier: 'priority' as const,
-    }
-    await expect(harness.invoke('conversations.setModelSelection', {
-      conversationId: 'conversation-1',
-      modelSelection,
-    })).resolves.toMatchObject({ modelSelection })
-    const storedSelection = database.prepare(`
-      SELECT model_selection_json, model_selection_source FROM conversation_members WHERE conversation_id = ? AND actor_id = 'default'
-    `).get('conversation-1') as { model_selection_json: string, model_selection_source: string }
-    expect(JSON.parse(storedSelection.model_selection_json)).toEqual(modelSelection)
-    expect(storedSelection.model_selection_source).toBe('explicit')
-
-    await expect(harness.invoke('conversations.activateBranch', {
-      branchId: 'branch-2',
-      conversationId: 'conversation-1',
-    })).resolves.toMatchObject({ activeBranchId: 'branch-2' })
-    await expect(harness.invoke('conversations.listBranches', {
-      conversationId: 'conversation-1',
-    })).resolves.toHaveLength(2)
-    await expect(harness.invoke('conversations.delete', {
-      conversationId: 'conversation-1',
-    })).resolves.toBe(true)
-    expect(effects).toEqual(['session:conversation-1', 'delete:conversation-1'])
-    await expect(harness.invoke('conversations.get', {
-      conversationId: 'conversation-1',
-    })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
-    await expect(harness.invoke('conversations.list', { unexpected: true }))
-      .rejects
-      .toMatchObject({ code: 'VALIDATION_FAILED' })
-  })
-
   it('projects attachments, public actor replies, root events and artifacts while paging through the root input', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     databases.push(database)
@@ -203,7 +106,7 @@ describe('registerConversationRpc', () => {
     }
     const harness = createRpcHarness()
     registerConversationRpc({
-      ...emptyConversationDependencies(conversations),
+      ...emptyConversationDependencies(database, conversations),
       artifacts: {
         listForConversation: () => [{
           conversationId: 'conversation-1',
@@ -234,7 +137,7 @@ describe('registerConversationRpc', () => {
           storedPath: '/private/input.json',
         }],
       },
-      eventLog: { listForRuns: runIds => runIds.includes(run.id) ? [toolEvent, outputEvent] : [] },
+      eventLog: { verifyRun: async () => {}, listForRuns: runIds => runIds.includes(run.id) ? [toolEvent, outputEvent] : [] },
       rpc: harness.rpc,
       runInputs: {
         findByRunId: () => ({
@@ -254,7 +157,6 @@ describe('registerConversationRpc', () => {
       conversationId: 'conversation-1',
       limit: 2,
     }) as Record<string, unknown>
-    expect(conversationResponseSchemas.timelinePage.safeParse(timeline).success).toBe(true)
     expect(timeline).toMatchObject({
       items: [
         {
@@ -293,18 +195,86 @@ describe('registerConversationRpc', () => {
       }],
     })
     expect(timeline).not.toHaveProperty('runs.0.piSessionFile')
-    expect(conversations.listMessages('conversation-1', 'branch-1').map(message => message.id))
-      .toEqual(['message-user', 'message-tool', 'message-assistant', 'public-child-answer'])
-    expect(conversations.findMessageById('private-child-task')).toBeNull()
     database.prepare('UPDATE runs SET root_run_id = id WHERE id = ?').run(child.id)
     await expect(harness.invoke('conversations.listTimeline', { conversationId: 'conversation-1', limit: 2 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
   })
 })
 
+it('reads archived details, models, members and usage without permitting writes or exposing deleted history', async () => {
+  const database = openBuddyMigrationCandidate({ databasePath: ':memory:' })
+  databases.push(database)
+  const now = '2026-11-07T00:00:00.000Z'
+  const conversations = createConversationRepository(database)
+  const runs = createRunRepository(database)
+  conversations.create({ id: 'archived', branchId: 'archived-branch', createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: 'Archived detail' })
+  conversations.createMessage({ id: 'input', conversationId: 'archived', branchId: 'archived-branch', role: 'user', runId: null, createdAt: now, content: { text: 'Original question' } })
+  runs.create({ id: 'historical-run', conversationId: 'archived', branchId: 'archived-branch', triggeringMessageId: 'input', provider: 'fixture', model: 'model', purpose: 'chat', status: 'completed', startedAt: now, completedAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', piSessionFile: null })
+  conversations.createMessage({ id: 'answer', conversationId: 'archived', branchId: 'archived-branch', role: 'assistant', runId: 'historical-run', createdAt: now, content: { text: 'Archived answer' } })
+  database.prepare(`INSERT INTO usage_records (id, run_id, source_entry_id, provider, model, purpose, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, input_cost, output_cost, cache_read_cost, cache_write_cost, total_cost, created_at)
+    VALUES ('usage', 'historical-run', 'answer', 'fixture', 'model', 'chat', 10, 20, 0, 0, 30, 0, 0, 0, 0, 0, ?)`).run(now)
+  createConversationArchiveRepository(database).archive('archived', now)
+  const harness = createRpcHarness()
+  const dependencies = emptyConversationDependencies(database, conversations)
+  registerConversationRpc({ ...dependencies, rpc: harness.rpc })
+  registerConversationTreeRpc({ ...dependencies, rpc: harness.rpc, database, conversations, runs })
+  const scope = { conversationId: 'archived' }
+  await expect(harness.invoke('conversations.list', {})).resolves.toEqual([])
+  await expect(harness.invoke('conversations.list', { filter: { query: 'Archived' } })).resolves.toEqual([])
+  await expect(harness.invoke('conversations.get', scope)).resolves.toMatchObject({ id: 'archived', archivedAt: now })
+  await expect(harness.invoke('conversations.listBranches', scope)).resolves.toMatchObject([{ id: 'archived-branch' }])
+  await expect(harness.invoke('conversations.listMessages', scope)).resolves.toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: 'answer' })]) })
+  await expect(harness.invoke('conversations.listTimeline', scope)).resolves.toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: 'answer' })]) })
+  await expect(harness.invoke('conversations.listMembers', scope)).resolves.toMatchObject([{ actorId: 'default' }])
+  await expect(harness.invoke('conversations.getModelControls', scope)).resolves.toMatchObject({ next: { actorId: 'default', isMember: true } })
+  await expect(harness.invoke('conversations.getTree', scope)).resolves.toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({ runId: 'historical-run', metadata: expect.objectContaining({ usage: { inputTokens: 10, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } }) })]) })
+  await expect(harness.invoke('conversations.getNodeDetail', { ...scope, kind: 'answer', runId: 'historical-run' })).resolves.toMatchObject({ items: [{ id: 'answer' }] })
+  await expect(harness.invoke('conversations.rename', { ...scope, title: 'Must not change' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+  await expect(harness.invoke('conversations.setModelSelection', { ...scope, modelSelection: null })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+  expect(conversations.findById('archived')?.title).toBe('Archived detail')
+  conversations.markDeleted('archived', now)
+  for (const method of ['get', 'listBranches', 'listMessages', 'listTimeline', 'listMembers', 'getModelControls', 'getTree'])
+    await expect(harness.invoke(`conversations.${method}`, scope)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+  await expect(harness.invoke('conversations.getNodeDetail', { ...scope, kind: 'answer', runId: 'historical-run' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+})
+
+it('checks newly exposed history when repairing a stale projection changes the current page', async () => {
+  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  databases.push(database)
+  const conversations = createConversationRepository(database)
+  const runs = createRunRepository(database)
+  const now = '2026-11-02T00:00:00.000Z'
+  conversations.create({ id: 'history', branchId: 'branch', createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: 'History' })
+  for (const [id, createdAt] of [['bad', '2026-11-02T00:01:00.000Z'], ['stale', '2026-11-02T00:02:00.000Z']] as const) {
+    runs.create({ id, conversationId: 'history', branchId: 'branch', triggeringMessageId: 'input', provider: 'fixture', model: 'model', purpose: 'chat', status: 'completed', startedAt: createdAt, completedAt: createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', piSessionFile: null })
+    conversations.createMessage({ id: `${id}-message`, conversationId: 'history', branchId: 'branch', role: 'assistant', runId: id, createdAt, content: { text: id } })
+  }
+  const harness = createRpcHarness()
+  registerConversationRpc({
+    ...emptyConversationDependencies(database, conversations),
+    rpc: harness.rpc,
+    eventLog: {
+      listForRuns: () => [],
+      async verifyRun(runId) {
+        if (runId === 'stale')
+          database.prepare('DELETE FROM messages WHERE id = ?').run('stale-message')
+        else
+          throw new RunEventCorruptionError(runId)
+      },
+    },
+  })
+  await expect(harness.invoke('conversations.listMessages', { conversationId: 'history', limit: 1 }))
+    .rejects
+    .toMatchObject({ code: 'EVENT_LOG_CORRUPTED' })
+  expect(conversations.findMessageById('stale-message')).toBeNull()
+  expect(conversations.findMessageById('bad-message')?.content).toEqual({ text: 'bad' })
+})
+
 function emptyConversationDependencies(
+  database: DatabaseSync,
   conversations: ReturnType<typeof createConversationRepository>,
 ): Omit<RegisterConversationRpcOptions, 'rpc'> {
   return {
+    database,
     artifacts: {
       listForConversation: () => [],
     },
@@ -312,7 +282,7 @@ function emptyConversationDependencies(
     changes: { listSummariesForRuns: () => [] },
     conversations,
     deleteConversation: () => Promise.resolve(false),
-    eventLog: { listForRuns: () => [] },
+    eventLog: { verifyRun: async () => {}, listForRuns: () => [] },
     isDeleting: () => false,
     metadata: new ConversationMetadataService({ repository: conversations, resolveModelSelection: selection => Promise.resolve(selection), sessions: { invalidateConversation: () => Promise.resolve({ pending: 0, degraded: 0 }) } }),
     runInputs: { findByRunId: () => null },

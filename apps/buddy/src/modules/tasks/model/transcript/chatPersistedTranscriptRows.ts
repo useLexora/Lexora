@@ -2,16 +2,21 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { LocalConversationTimelineItem, LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { ExtensionActionTimelineItem } from '@buddy-shared/extensions/extensionActionApi'
+import type { UserQuestionRequest } from '@buddy-shared/questions/userQuestionApi'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
 
+import type { ExecutionGroups } from '../executions/executionGroups'
 import type { ChatAgentTurn } from './chatAgentTurn'
 import type { PersistedChatTranscriptRow, PresentedChatTranscriptRow } from './chatTranscriptActivities'
 import type {
   ChatTranscriptMessageRow,
   ChatTranscriptTurnOutputs,
+  ChatTranscriptTurnResultRow,
 } from './chatTranscriptTypes'
+import { readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
+import { projectUserQuestionHistory } from '@buddy-shared/questions/userQuestionHistory'
 import { projectConversationCompactionState } from './chatConversationTimeline'
-import { isVisibleChatMessage } from './chatMessageContent'
+import { getChatMessagePhase, isVisibleChatMessage } from './chatMessageContent'
 import { projectChatTurnExtensionActions } from './chatTranscriptActivities'
 import { interleaveChatTranscriptSegments } from './chatTranscriptSegments'
 
@@ -21,7 +26,9 @@ export function projectPersistedChatTranscriptRows(
   outputs: ReadonlyArray<LocalRunOutput> = [],
   changeSets: ReadonlyArray<LocalChangeSetSummary> = [],
   includeUnanchoredTurns = false,
-): PresentedChatTranscriptRow[] {
+  executions?: ExecutionGroups,
+  userQuestions: readonly UserQuestionRequest[] = [],
+): Array<PresentedChatTranscriptRow | ChatTranscriptTurnResultRow> {
   const rows: PersistedChatTranscriptRow[] = []
   const turnsByTrigger = new Map<string, ChatAgentTurn[]>()
   const turnsByRunId = new Map(turns.map(turn => [turn.runId, turn]))
@@ -29,21 +36,7 @@ export function projectPersistedChatTranscriptRows(
   const changesByRunId = new Map(changeSets
     .filter(changeSet => changeSet.fileCount > 0)
     .map(changeSet => [changeSet.runId, changeSet]))
-  const renderedResultRunIds = new Set(items.flatMap((item) => {
-    if (
-      item.kind !== 'message'
-      || !item.runId
-      || !isFinalTurnMessage(item, turnsByRunId)
-      || (
-        !isVisibleChatMessage(item)
-        && !outputsByRunId.has(item.runId)
-        && !changesByRunId.has(item.runId)
-      )
-    ) {
-      return []
-    }
-    return [item.runId]
-  }))
+
   const processMessageIds = new Set(turns.flatMap(turn => turn.processMessageIds))
   const timelineMessageIds = new Set(items.filter(item => item.kind === 'message').map(item => item.id))
   const visibleActions = items.filter(isVisibleExtensionAction)
@@ -51,17 +44,19 @@ export function projectPersistedChatTranscriptRows(
     turns.filter(turn => includeUnanchoredTurns || timelineMessageIds.has(turn.triggeringMessageId)),
     visibleActions,
     items.filter(item => item.kind === 'message'),
+    executions,
   )
+  const interruptedRunIds = new Set(activities.turns.filter(turn => turn.status === 'failed' || turn.status === 'cancelled').map(turn => turn.runId))
   const independentActionIds = new Set(activities.independentActions.map(action => action.id))
   for (const turn of activities.turns) {
-    if (!shouldShowAgentTurn(turn))
+    if (!shouldShowAgentTurn(turn) && turn.status !== 'completed')
       continue
     if (includeUnanchoredTurns && !timelineMessageIds.has(turn.triggeringMessageId)) {
       rows.push({
         key: `agent-turn:${turn.runId}`,
         kind: 'agent-turn',
         turn,
-        ...((turn.status === 'failed' || turn.status === 'cancelled') && !renderedResultRunIds.has(turn.runId) ? { ownsResultActions: true as const } : {}),
+        ...(turn.status === 'completed' || interruptedRunIds.has(turn.runId) ? { ownsResultActions: true as const } : {}),
       })
       continue
     }
@@ -88,7 +83,7 @@ export function projectPersistedChatTranscriptRows(
     }
     if (processMessageIds.has(item.id))
       continue
-    const ownsResult = isFinalTurnMessage(item, turnsByRunId) && item.runId
+    const ownsResult = isFinalTurnMessage(item, turnsByRunId) && item.runId && !interruptedRunIds.has(item.runId)
       && !['queued', 'running'].includes(turnsByRunId.get(item.runId)!.status)
     const turnOutputs = ownsResult && item.runId
       ? outputsByRunId.get(item.runId) ?? null
@@ -99,14 +94,17 @@ export function projectPersistedChatTranscriptRows(
     if (!isVisibleChatMessage(item) && turnOutputs === null && turnChanges === null)
       continue
     const row: ChatTranscriptMessageRow = {
-      ...(item.role === 'assistant' && item.runId && turnsByRunId.has(item.runId) && !ownsResult ? { isIntermediate: true as const } : {}),
+      ...(item.role === 'assistant' && !ownsResult && (getChatMessagePhase(item) === 'commentary' || (item.runId && turnsByRunId.has(item.runId))) ? { isIntermediate: true as const } : {}),
       key: `message:${item.id}`,
       kind: 'message',
       message: item,
       turnOutputs,
     }
-    if (ownsResult && item.runId)
+    if (ownsResult && item.runId) {
       row.resultRunId = item.runId
+      if (turnsByRunId.get(item.runId)?.status !== 'completed')
+        row.ownsResultActions = true
+    }
     if (turnChanges)
       row.turnChanges = turnChanges
     const turnUsage = ownsResult && item.runId
@@ -114,12 +112,11 @@ export function projectPersistedChatTranscriptRows(
       : null
     if (turnUsage)
       row.turnUsage = turnUsage
-    rows.push(row)
+    const questionReply = item.role === 'user' ? readBuddyUserMessageContent(item.content)?.questionReply : null
+    if (!questionReply || !userQuestions.some(request => request.id === questionReply.requestId))
+      rows.push(row)
     rows.push(...(turnsByTrigger.get(item.id) ?? []).map((turn) => {
-      const ownsResultActions = (
-        turn.status === 'failed'
-        || turn.status === 'cancelled'
-      ) && !renderedResultRunIds.has(turn.runId)
+      const ownsResultActions = turn.status === 'completed' || interruptedRunIds.has(turn.runId)
       return {
         ...(ownsResultActions ? { ownsResultActions: true as const } : {}),
         key: `agent-turn:${turn.runId}`,
@@ -128,7 +125,25 @@ export function projectPersistedChatTranscriptRows(
       }
     }))
   }
-  return interleaveChatTranscriptSegments(rows, new Map(turns.flatMap(turn => Object.entries(turn.messageStartedAt ?? {}))))
+  const visibleRuns = new Map(rows.flatMap(row => row.kind === 'agent-turn' ? [[row.turn.runId, row.turn.branchId] as const] : []))
+  for (const request of userQuestions) {
+    const history = projectUserQuestionHistory(request)
+    if (history && (visibleRuns.get(request.runId) === request.branchId || visibleRuns.get(request.rootRunId) === request.branchId || (request.delivery?.targetRunId && visibleRuns.get(request.delivery.targetRunId) === request.branchId)))
+      rows.push({ kind: 'user-question', key: `user-question:${request.id}`, request: history })
+  }
+  return interleaveChatTranscriptSegments(rows, new Map(turns.flatMap(turn => Object.entries(turn.messageStartedAt ?? {}))), executions).flatMap<PresentedChatTranscriptRow | ChatTranscriptTurnResultRow>((row) => {
+    if (row.kind !== 'agent-turn' || !row.ownsResultActions)
+      return [row]
+    if (interruptedRunIds.has(row.turn.runId)) {
+      const turnChanges = changesByRunId.get(row.turn.runId)
+      const turnOutputs = outputsByRunId.get(row.turn.runId)
+      return [{ ...row, ...(turnChanges ? { turnChanges } : {}), ...(turnOutputs ? { turnOutputs } : {}) }]
+    }
+    return [
+      ...(row.turn.nodes.length ? [{ ...row, ownsResultActions: undefined, showOutcome: false as const }] : []),
+      { key: `turn-result:${row.turn.runId}`, kind: 'turn-result', turn: row.turn },
+    ]
+  })
 }
 
 export function isVisibleExtensionAction(item: LocalConversationTimelineItem): item is ExtensionActionTimelineItem {

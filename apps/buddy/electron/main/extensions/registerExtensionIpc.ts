@@ -1,48 +1,83 @@
 import type { BrowserWindow, IpcMainEvent } from 'electron'
+import type { ExtensionInferencePorts } from '../../../platform/extensions/ExtensionInference'
+import type { ExtensionLaunchLocation } from '../../../platform/extensions/extensionLaunchDirectory'
+import type { ExtensionDocumentPorts } from '../../../platform/extensions/ExtensionWorkingCopyStore'
+import type { InferenceInvocation } from '../../../platform/extensions/NativeInferenceProcess'
 import type { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
+import type { SpeechBackend } from '../../../platform/speech/SpeechBackend'
 import type { ThemeService } from '../../../platform/themes/ThemeService'
+import type { ConversationCleanup } from '../../../shared/conversation/conversationCleanupApi'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import type { ExtensionTaskAction, ExtensionTaskActionInput, ExtensionTaskActionResult } from '../../../shared/extensions/extensionActionApi'
 import type { ExtensionAgentCatalog, ExtensionAgentDescriptor, ExtensionAgentInvocation } from '../../../shared/extensions/extensionAgent'
-import type { ExtensionReview, ExtensionReviewResult, ExtensionWorkbenchEvent } from '../../../shared/extensions/extensionApi'
+import type { ExtensionReview, ExtensionReviewResult, ExtensionWorkbenchEvent, ExtensionWorkbenchResult } from '../../../shared/extensions/extensionApi'
 import type { ExtensionInspection } from '../../../shared/extensions/extensionAuthoring'
+import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '../../../shared/extensions/extensionCapabilities'
 import type { ExtensionConditionRuntime } from '../../../shared/extensions/extensionConditionContext'
+import type { TaskFileTarget } from '../../../shared/files/taskFileApi'
 import type { SpaceFileTarget } from '../../../shared/spaces/spaceFileApi'
 import type { JsonValue } from '../../../shared/workbench/workbenchState'
 import { join } from 'node:path'
-import { dialog, ipcMain, Notification, powerMonitor, session, shell } from 'electron'
+import process from 'node:process'
+import { app, dialog, ipcMain, Notification, powerMonitor, session, shell } from 'electron'
+import inferenceBootstrap from 'virtual:extension-runtime/inference'
 import { z } from 'zod'
+import { createExtensionTaskCleanup } from '../../../platform/extensions/createExtensionTaskCleanup'
+import { ExtensionInferenceCredentials } from '../../../platform/extensions/ExtensionInferenceCredentials'
 import { ExtensionPackageStore } from '../../../platform/extensions/ExtensionPackageStore'
 import { ExtensionService } from '../../../platform/extensions/ExtensionService'
 import { observeExtensionDiagnostics } from '../../../platform/extensions/observeExtensionDiagnostics'
+import { resolveBuddyProcessControl } from '../../../platform/native/nativeHost'
+import shellSandbox from '../../../platform/native/shellSandbox.json'
+import { currentTarget } from '../../../platform/target'
 import { seedBundledThemes } from '../../../platform/themes/bundledThemes'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { EXTENSION_IPC, extensionError, extensionManagementSchema } from '../../../shared/extensions/extensionApi'
 import { ExtensionCompatibilityError } from '../../../shared/extensions/extensionCompatibility'
+import { extensionReferenceCaptureSchema } from '../../../shared/extensions/extensionReferences'
 import { assertTrustedSender } from '../ipc'
+import { createCredentialVault } from '../secrets/CredentialVault'
 import { compileExtension } from './compileExtension'
+import { createExtensionSpeechBackend } from './createExtensionSpeechBackend'
+import { createExtensionClipboard } from './ExtensionClipboard'
+import { processExtensionPackageInBackground } from './ExtensionPackageWorker'
 import { ExtensionProtocol } from './ExtensionProtocol'
+import { createInferenceHardwareProvider } from './inferenceHardware'
 import { SandboxedExtensionHost } from './SandboxedExtensionHost'
 
 export function registerExtensionIpc(options: {
+  documents: ExtensionDocumentPorts
+  conversationCleanup?: ConversationCleanup
+  inferenceAdmission: ExtensionInferencePorts['admit']
+  inferenceRequest: ExtensionInferencePorts['request']
   home: string
+  launchLocation: ExtensionLaunchLocation
   themes: ThemeService
   fileIcons: FileIconThemeService
   version: string
   getWindow: () => BrowserWindow | null
-  readResource: (target: SpaceFileTarget, signal: AbortSignal) => Promise<Response>
+  readResource: (target: SpaceFileTarget, signal: AbortSignal, request?: Request) => Promise<Response>
+  readArtifactResource?: (artifactId: string, signal: AbortSignal, request?: Request) => Promise<{ name: string, response: Response }>
+  readTaskFileResource?: (target: TaskFileTarget, signal: AbortSignal, request?: Request) => Promise<{ name: string, response: Response }>
   readText: (target: SpaceFileTarget, signal: AbortSignal) => Promise<string>
   get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
+  getDownloadSettings?: () => import('../../../shared/network/downloadSettings').DownloadSettings | undefined
   developmentDirectory?: string
   notificationsEnabled?: () => boolean
   taskActions: () => Promise<ExtensionTaskAction[]>
   invokeTaskAction: (input: ExtensionTaskActionInput) => Promise<ExtensionTaskActionResult>
+  modelsChanged?: () => void
+  shellsChanged?: () => void
+  skillsChanged?: () => void
+  capabilitiesChanged?: () => void
+  capabilityImpact?: (extensionId: string) => Promise<ExtensionCapabilityImpact>
+  syncCapabilities?: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId?: string) => Promise<void>
   agentChanged?: (catalog: ExtensionAgentCatalog) => void
   record?: ApplicationDiagnosticReporter
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
-}): { themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
-  const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version)
+}): { detachDesktop: () => Promise<void>, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
+  const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version, processExtensionPackageInBackground)
   async function reviewResult(operation: () => Promise<ExtensionReview>): Promise<ExtensionReviewResult> {
     try {
       return await operation()
@@ -56,14 +91,46 @@ export function registerExtensionIpc(options: {
   const protocol = new ExtensionProtocol(store)
   const stopProtocol = protocol.install(session.defaultSession, 'view')
   const hosts = new Set<SandboxedExtensionHost>()
-  const replies = new Map<string, (value: string | null) => void>()
-  const bound = new Set<BrowserWindow>()
+  const replies = new Map<string, { kind: ExtensionWorkbenchEvent['kind'], finish: (result: ExtensionWorkbenchResult) => void }>()
+  const bound = new Map<BrowserWindow, { hide: () => void, reset: () => void, navigate: (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => void }>()
+  let desktopOwner: BrowserWindow | null = null
   let resourcePickerOpen = false
+  let initializing = true
+  const vault = createCredentialVault({ buddyHome: options.home, reportDiagnostic: options.record })
+  const credentials = new ExtensionInferenceCredentials({
+    read: id => vault.read('extensions', id),
+    write: (id, value) => vault.write('extensions', id, value),
+    delete: id => vault.delete('extensions', id),
+  })
   const guardNavigation = (event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) => {
     if (!event.isMainFrame && !protocol.validViewUrl(event.url))
       event.preventDefault()
   }
+  const speechListeners = new Set<() => void>()
   const service = new ExtensionService(store, {
+    desktopAvailable: () => false,
+    documents: options.documents,
+    clipboard: createExtensionClipboard(options.getWindow),
+    taskCleanup: options.conversationCleanup ? createExtensionTaskCleanup(options.conversationCleanup) : undefined,
+    shellsChanged: options.shellsChanged,
+    skillsChanged: options.skillsChanged,
+    capabilitiesChanged: options.capabilitiesChanged,
+    syncCapabilities: async (descriptors, clearExtensionId) => {
+      if (!initializing)
+        await options.syncCapabilities?.(descriptors, clearExtensionId)
+    },
+    inference: {
+      ...options.launchLocation,
+      hardware: createInferenceHardwareProvider({ getGPUInfo: () => app.getGPUInfo('basic'), getSystemMemoryInfo: () => process.getSystemMemoryInfo() }),
+      bootstrap: inferenceBootstrap,
+      executable: process.execPath,
+      supervisor: resolveBuddyProcessControl({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+      sandbox: process.platform === 'linux' ? join(app.isPackaged ? process.resourcesPath : app.getAppPath(), app.isPackaged ? shellSandbox.resource.to : `${shellSandbox.resource.from}/${currentTarget.id}`, 'bwrap') : undefined,
+      admit: options.inferenceAdmission,
+      request: options.inferenceRequest,
+      record: options.record,
+      credentials,
+    },
     themes: options.themes,
     createHost: (pkg, broker, failed) => {
       const host = new SandboxedExtensionHost(pkg, protocol, broker, failed)
@@ -73,13 +140,16 @@ export function registerExtensionIpc(options: {
         hosts.delete(host)
       } }
     },
-    createView: pkg => protocol.register(pkg, 'view'),
+    createView: (pkg, readSelected) => protocol.register(pkg, 'view', readSelected),
     readText: options.readText,
     readResource: options.readResource,
+    readArtifactResource: options.readArtifactResource,
+    readTaskFileResource: options.readTaskFileResource,
     openExternal: url => shell.openExternal(url),
     agentRequest: options.agentRequest,
     conditionRuntime: options.conditionRuntime,
     get: options.get,
+    getDownloadSettings: options.getDownloadSettings,
     compile: compileExtension,
     selectResources: async (name, selection, signal) => {
       const owner = window()
@@ -95,6 +165,19 @@ export function registerExtensionIpc(options: {
         })
         signal.throwIfAborted()
         return result.canceled ? [] : result.filePaths
+      }
+      finally { resourcePickerOpen = false }
+    },
+    selectShellExecutable: async (name) => {
+      const owner = window()
+      if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || resourcePickerOpen)
+        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
+      resourcePickerOpen = true
+      try {
+        const result = await dialog.showOpenDialog(owner, { title: name, properties: ['openFile'] })
+        if (owner.isDestroyed() || window() !== owner)
+          throw new Error('EXTENSION_WINDOW_UNAVAILABLE')
+        return result.canceled ? null : result.filePaths[0] ?? null
       }
       finally { resourcePickerOpen = false }
     },
@@ -133,8 +216,8 @@ export function registerExtensionIpc(options: {
           current.webContents.send(EXTENSION_IPC.workbench, { kind: 'cancel', requestId: event.requestId } satisfies ExtensionWorkbenchEvent)
         finish(null)
       }
-      const timer = setTimeout(cancel, 10000)
-      function finish(value: string | null) {
+      const timer = event.kind === 'reference' || event.kind === 'reference-commit' ? undefined : setTimeout(cancel, 10000)
+      function finish(value: ExtensionWorkbenchResult) {
         if (settled)
           return
         settled = true
@@ -143,7 +226,7 @@ export function registerExtensionIpc(options: {
         replies.delete(event.requestId)
         resolve(value)
       }
-      replies.set(event.requestId, finish)
+      replies.set(event.requestId, { kind: event.kind, finish })
       signal.addEventListener('abort', cancel, { once: true })
       current.webContents.send(EXTENSION_IPC.workbench, event)
     }),
@@ -161,36 +244,53 @@ export function registerExtensionIpc(options: {
         return refreshThemes()
     }),
     options.themes.onDidChange(snapshot => service.notifyThemeChanged(snapshot.revision)),
-    service.onDidChange(() => {
+    service.onDidChange((change) => {
       const current = window()
       if (current && !current.isDestroyed())
-        current.webContents.send(EXTENSION_IPC.changed)
+        current.webContents.send(change.kind === 'installation-progress' ? EXTENSION_IPC.installationsChanged : EXTENSION_IPC.changed)
+      if (change.kind !== 'installation-progress') {
+        for (const listener of speechListeners) listener()
+      }
     }),
     service.onDidChange((change) => {
+      if (['inference-models', 'package', 'enabled', 'resources-revoked', 'configuration'].includes(change.kind) || (change.kind === 'host' && change.status === 'failed'))
+        options.modelsChanged?.()
       if (change.kind === 'contributions' && !change.initial)
         options.agentChanged?.(change.descriptors.map(({ id, revision, configurationRevision }) => ({ id, revision, configurationRevision })))
     }),
     observeExtensionDiagnostics(service, event => options.record?.(event)),
   ]
-  const resetHosts = () => {
+  const resetHosts = (owner: BrowserWindow) => {
+    if (desktopOwner !== owner)
+      return
+    desktopOwner = null
     options.themes.releaseOwner('desktop')
-    void service.resetHosts().catch(() => {})
-  }
-  const resetOnNavigation = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
-    if (event.isMainFrame && !event.isSameDocument)
-      resetHosts()
+    void service.detachDesktop().catch(() => {})
   }
   function window(): BrowserWindow | null {
     const current = options.getWindow()
     if (current && !current.isDestroyed() && !bound.has(current)) {
-      bound.add(current)
-      current.webContents.on('will-frame-navigate', guardNavigation)
-      current.webContents.on('did-start-navigation', resetOnNavigation)
-      current.webContents.on('render-process-gone', resetHosts)
-      current.webContents.once('destroyed', () => {
+      const reset = () => resetHosts(current)
+      const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+        if (event.isMainFrame && !event.isSameDocument)
+          reset()
+      }
+      const hide = () => {
+        if (desktopOwner === current)
+          service.cancelUnconfirmedTaskCleanup()
+      }
+      bound.set(current, { hide, reset, navigate })
+      current.on('hide', hide)
+      const contents = current.webContents
+      contents.on('will-frame-navigate', guardNavigation)
+      contents.on('did-start-navigation', navigate)
+      contents.on('render-process-gone', reset)
+      contents.once('destroyed', () => {
         bound.delete(current)
-        for (const reply of replies.values()) reply(null)
-        resetHosts()
+        if (desktopOwner === current) {
+          for (const reply of replies.values()) reply.finish(null)
+          reset()
+        }
       })
     }
     return current
@@ -210,6 +310,8 @@ export function registerExtensionIpc(options: {
       else
         await service.restart(review.manifest.id)
     }
+    initializing = false
+    options.capabilitiesChanged?.()
   })
   const record = safeDiagnosticReporter(options.record)
   void prepared.catch(error => record({ component: 'desktop.extensions', level: 'warn', event: 'extensions.initialize.failed', errorCode: extensionError(error) }))
@@ -220,7 +322,10 @@ export function registerExtensionIpc(options: {
   powerMonitor.on('suspend', suspend)
   powerMonitor.on('resume', resume)
   ipcMain.handle(EXTENSION_IPC.request, async (event, raw: unknown) => {
-    assertTrustedSender(event, window())
+    const current = window()
+    assertTrustedSender(event, current)
+    desktopOwner = current
+    service.attachDesktop()
     try {
       const input = extensionManagementSchema.parse(raw)
       await prepared
@@ -229,7 +334,13 @@ export function registerExtensionIpc(options: {
         case 'taskActions': return await options.taskActions()
         case 'invokeTaskAction': return await options.invokeTaskAction(input.input)
         case 'list': return await service.list()
+        case 'fileOpeners': return await service.fileOpeners()
+        case 'setFileOpener': return await service.setFileOpener(input.choice)
+        case 'prepareFileOpening': return await service.prepareFileOpening(input.input)
+        case 'prepareReferenceOpening': return await service.prepareReferenceOpening(input.input)
         case 'unavailable': return store.unavailable
+        case 'detectShells': return await service.detectShells(input.id)
+        case 'selectShellExecutable': return await service.selectShellExecutable(input.id, input.candidate)
         case 'configuration': return await service.configuration(input.id)
         case 'configurationSnapshot': return await service.configurationSnapshot(input.id)
         case 'settingConditions': return await service.conditions.settings(input.id, input.items, input.form)
@@ -245,16 +356,25 @@ export function registerExtensionIpc(options: {
           const result = await dialog.showOpenDialog(owner, { properties: input.development ? ['openDirectory'] : ['openFile'], ...(input.development ? {} : { filters: [{ name: 'Lexora Extension', extensions: ['lexora-extension', 'zip'] }] }) })
           return result.canceled || !result.filePaths[0] ? null : await reviewResult(() => service.review(result.filePaths[0]!, input.development))
         }
-        case 'install': return await service.install(input.token)
+        case 'install': return await service.install(input.token, input.choices, input.acceptUnverified)
         case 'cancelInstall': return service.cancelInstall(input.token)
         case 'enable': return await service.enable(input.id, input.enabled)
         case 'restart': return await service.restart(input.id)
         case 'applyUpdate': return await service.applyUpdate(input.id)
         case 'uninstall': return await service.uninstall(input.id, input.clearData)
+        case 'capabilityImpact': {
+          if (!options.capabilityImpact)
+            throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+          return await options.capabilityImpact(input.id)
+        }
         case 'devtools': return await service.devtools(input.id)
         case 'revokeResources': return await service.revokeResources(input.id)
         case 'execute': return await service.execute(input.id, input.command, input.resource)
-        case 'executeMenu': return await service.executeMenu(input.id, input.menu, input.invocation)
+        case 'executeMenu': {
+          const owner = window()
+          const userInitiated = !!owner && !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized() && owner.isFocused() && event.senderFrame === owner.webContents.mainFrame && owner.webContents.focusedFrame === owner.webContents.mainFrame
+          return await service.executeMenu(input.id, input.menu, input.invocation, userInitiated)
+        }
         case 'executeSlash': return await service.executeSlash(input.id, input.command, input.arguments, input.instanceId)
         case 'updatePanes': return service.updatePanes(input.panes)
         case 'endInteraction': return service.endInteraction(input.id)
@@ -271,9 +391,15 @@ export function registerExtensionIpc(options: {
     const current = window()
     if (!current || current.isDestroyed() || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame)
       return
-    const input = z.object({ requestId: z.string().uuid(), viewId: z.string().uuid().nullable() }).strict().safeParse(raw)
-    if (input.success)
-      replies.get(input.data.requestId)?.(input.data.viewId)
+    const input = z.object({ requestId: z.string().uuid(), result: z.unknown() }).strict().safeParse(raw)
+    if (!input.success)
+      return
+    const reply = replies.get(input.data.requestId)
+    if (!reply)
+      return
+    const result = (reply.kind === 'reference-capture' ? extensionReferenceCaptureSchema : z.string().uuid()).nullable().safeParse(input.data.result)
+    if (result.success)
+      reply.finish(result.data)
   }
   ipcMain.on(EXTENSION_IPC.workbenchReply, onWorkbenchReply)
   ipcMain.handle(EXTENSION_IPC.hostRequest, async (event, method: unknown, params: unknown) => {
@@ -297,13 +423,14 @@ export function registerExtensionIpc(options: {
     }
     finally {
       for (const subscription of subscriptions) subscription.dispose()
-      for (const reply of replies.values()) reply(null)
-      for (const current of bound) {
+      for (const reply of replies.values()) reply.finish(null)
+      for (const [current, binding] of bound) {
         if (current.isDestroyed())
           continue
+        current.off('hide', binding.hide)
         current.webContents.off('will-frame-navigate', guardNavigation)
-        current.webContents.off('did-start-navigation', resetOnNavigation)
-        current.webContents.off('render-process-gone', resetHosts)
+        current.webContents.off('did-start-navigation', binding.navigate)
+        current.webContents.off('render-process-gone', binding.reset)
       }
       stopProtocol()
       ipcMain.removeHandler(EXTENSION_IPC.request)
@@ -318,10 +445,77 @@ export function registerExtensionIpc(options: {
       owner.webContents.send(EXTENSION_IPC.conditionsChanged, event)
   }))
   return {
+    async detachDesktop() {
+      desktopOwner = null
+      options.themes.releaseOwner('desktop')
+      await service.detachDesktop()
+    },
+    skills: { list: async () => {
+      await prepared
+      return service.skillContributions()
+    } },
+    capabilities: { list: async () => {
+      await prepared
+      return service.capabilityContributions()
+    } },
+    shells: { list: async () => {
+      await prepared
+      return service.shellContributions()
+    } },
     themesReady,
+    speech: createExtensionSpeechBackend({
+      list: async () => {
+        await prepared
+        return service.inferenceSpeechModels()
+      },
+      prepare: async (...args) => {
+        await prepared
+        await service.prepareInference(...args)
+      },
+      invoke: async (...args) => {
+        await prepared
+        await service.invokeInference(...args)
+      },
+    }, (listener) => {
+      speechListeners.add(listener)
+      return () => {
+        speechListeners.delete(listener)
+      }
+    }),
+    inference: {
+      imageReaders: async () => {
+        await prepared
+        return service.inferenceImageReaders()
+      },
+      imageModels: async () => {
+        await prepared
+        return service.inferenceImageModels()
+      },
+      models: async () => {
+        await prepared
+        return service.inferenceModels()
+      },
+      prepare: async (...args) => {
+        await prepared
+        await service.prepareInference(...args)
+      },
+      list: async () => {
+        await prepared
+        return service.inferenceContributions()
+      },
+      invoke: async (id, revision, input) => {
+        await prepared
+        return service.invokeInference(id, revision, input)
+      },
+      reset: () => service.resetInference(),
+    },
+    withStoppedStorage: operation => prepared.then(() => service.withStoppedStorage(operation)),
     conditions: service.conditions,
     dispose,
     agent: {
+      releaseAllRuns: () => service.releaseAllRuns(),
+      releaseRun: runId => service.releaseRun(runId),
+      readResource: (input, signal) => service.readAgentResource(input, signal),
       list: async () => {
         await prepared
         return service.agentContributions()

@@ -1,9 +1,12 @@
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { ImagePreferencesSnapshot } from '../../../../shared/images/imagePreferences'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { NetworkOperation } from '../../../../shared/permissions/networkPermissions'
 import type { BuddySessionMode } from '../../../../shared/permissions/sessionMode'
 import type { BuddyToolClassification, BuddyToolClassificationResult } from '../../approvals/toolClassification'
+import type { CapturedFileWriterFactory } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
+import type { ImageGenerationMaterialWriter } from '../../images/ImageGenerationMaterialStore'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyMutationEffect } from './changeCaptureExtension'
 import type { BuddyToolDisclosurePolicy } from './discovery/toolDiscoveryContract'
@@ -26,11 +29,15 @@ export interface BuddyCapability {
 }
 
 export interface BuddyCapabilityContext {
+  writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
+  createFileWriter?: CapturedFileWriterFactory
   authorizeNetwork?: (input: { toolCallId: string, toolName: string, url: string, operation?: NetworkOperation, signal?: AbortSignal }) => Promise<void>
   conversationId: string
   executionProfile: BuddyExecutionProfile
   cwd: string
   getRunId: () => string | undefined
+  getActorId?: () => string | undefined
+  getImagePreferences?: () => ImagePreferencesSnapshot | undefined
   isCodemodeEnabled?: () => boolean
   grants: readonly DirectoryGrant[]
   getExecutionGrants?: (toolCallId: string) => readonly DirectoryGrant[]

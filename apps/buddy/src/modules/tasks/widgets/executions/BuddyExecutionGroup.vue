@@ -6,6 +6,7 @@ import { computed, defineAsyncComponent, onScopeDispose, shallowReactive, shallo
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { executionNeedsAttention, projectExecutionCanvas } from '../../model/executions/executionCanvas'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
+import { useChatTranscriptValue } from '../transcript/chatTranscriptPresentation'
 import { executionLabels } from './executionLabels'
 
 const props = defineProps<{ rootRunId: string, language: BuddyLocale }>()
@@ -20,12 +21,12 @@ const labels = computed(() => executionLabels(props.language, root.value?.errorC
 const children = computed(() => nodes.value.slice(1).map(node => node.execution))
 const collaborating = computed(() => group.value?.mode === 'collaboration')
 const npcCount = computed(() => group.value?.subtasks.length ?? 0)
-const visible = computed(() => children.value.length > 0 || (!!root.value && (root.value.questions.length > 0 || root.value.cleanup === 'degraded')))
+const visible = computed(() => children.value.length > 0 || (!!root.value && root.value.cleanup === 'degraded'))
 const unfinished = computed(() => children.value.filter(child => child.phase !== 'closed').length)
 const attention = computed(() => nodes.value.filter(node => node.execution.kind === 'npc_child' && executionNeedsAttention(node.execution)))
 const issues = computed(() => children.value.filter(child => child.status === 'failed' || child.cleanup === 'degraded'))
 const canStopAll = computed(() => !collaborating.value && root.value?.canCancel && children.value.some(child => child.canCancel))
-const expanded = shallowRef<boolean | null>(null)
+const expanded = useChatTranscriptValue<boolean | null>(() => `execution-group:${props.rootRunId}:expanded`, null)
 const canvasLoaded = shallowRef(false)
 const attentionTarget = shallowRef<string | null>(null)
 const stoppingAll = shallowRef(false)
@@ -94,7 +95,7 @@ async function stop(runId: string) {
 async function open(runId: string) {
   const record = nodes.value.find(node => node.execution.runId === runId)?.execution
   if (record) {
-    if (record.kind !== 'npc_child') {
+    if (record.kind === 'root' || record.kind === 'maintenance') {
       return
     }
     try {

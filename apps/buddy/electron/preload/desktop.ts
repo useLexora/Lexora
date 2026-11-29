@@ -11,13 +11,35 @@ import type { DesktopAppInfo, DesktopOpenTarget, DesktopWindowState, LexoraConfi
 import type { DesktopCommandId } from '../shared/desktopCommands'
 import type { DesktopUpdateAction, DesktopUpdateState } from '../shared/desktopUpdates'
 import { ipcRenderer, webUtils } from 'electron'
+import { DESKTOP_NOTIFICATION_CHANNEL } from '../../shared/notifications/desktopNotification'
+import { NOTIFICATION_SOUND_CHANNEL } from '../../shared/notifications/notificationSound'
+import { desktopTargetRequestSchema } from '../../shared/service/localServiceProtocol'
 import { STORAGE_CHANGED, STORAGE_CHANNEL } from '../../shared/storage/storageApi'
 import { SYNC_CHANGED, SYNC_CHANNEL } from '../../shared/sync/syncApi'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { subscribe } from './subscribe'
 
-export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contextPanel' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
+export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
+  const quitListeners = new Set<(requestId: string) => Promise<boolean>>()
+  async function prepareQuit(_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) {
+    const requestId = input?.requestId
+    if (typeof requestId !== 'string' || !requestId)
+      return
+    const results = await Promise.allSettled([...quitListeners].map(async listener => listener(requestId)))
+    const saved = results.every(result => result.status === 'fulfilled' && result.value === true)
+    ipcRenderer.send(DESKTOP_IPC_CHANNELS.appPrepareQuitAck, { requestId, saved })
+  }
+
   return {
+    notifications: Object.freeze({
+      test: () => ipcRenderer.invoke(DESKTOP_NOTIFICATION_CHANNEL, { action: 'test' }),
+    }),
+    notificationSounds: Object.freeze({
+      import: () => ipcRenderer.invoke(NOTIFICATION_SOUND_CHANNEL, { action: 'import' }),
+      remove: (id: string) => ipcRenderer.invoke(NOTIFICATION_SOUND_CHANNEL, { action: 'remove', id }),
+      preview: (id: string) => ipcRenderer.invoke(NOTIFICATION_SOUND_CHANNEL, { action: 'preview', id }),
+      stopPreview: () => ipcRenderer.invoke(NOTIFICATION_SOUND_CHANNEL, { action: 'stopPreview' }),
+    }),
     sync: Object.freeze({
       selectAdapter: (adapter: 'webdav' | 's3') => ipcRenderer.invoke(SYNC_CHANNEL, { action: 'selectAdapter', adapter }),
       setFrequency: (frequency: 'hourly' | 'daily' | 'weekly') => ipcRenderer.invoke(SYNC_CHANNEL, { action: 'frequency', frequency }),
@@ -93,24 +115,31 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       getInfo: (): Promise<DesktopAppInfo> => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetInfo),
       getSandboxStatus: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetSandboxStatus),
       setupSandbox: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appSetupSandbox),
-      onBeforeQuit: (listener: () => Promise<boolean>) => {
-        const handler = (_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) => {
-          const requestId = typeof input?.requestId === 'string' ? input.requestId : ''
-          if (!requestId)
-            return
-          void Promise.resolve()
-            .then(() => listener())
-            .catch(() => false)
-            .then((saved) => {
-              ipcRenderer.send(DESKTOP_IPC_CHANNELS.appPrepareQuitAck, { requestId, saved })
-            })
+      onQuitPreparationCancelled: (listener: (requestId: string) => void) => subscribe(DESKTOP_IPC_CHANNELS.appCancelQuitPreparation, (input: { requestId: string }) => listener(input.requestId)),
+      onBeforeQuit: (listener: (requestId: string) => Promise<boolean>) => {
+        if (!quitListeners.size)
+          ipcRenderer.on(DESKTOP_IPC_CHANNELS.appPrepareQuit, prepareQuit)
+        quitListeners.add(listener)
+        return () => {
+          quitListeners.delete(listener)
+          if (!quitListeners.size)
+            ipcRenderer.off(DESKTOP_IPC_CHANNELS.appPrepareQuit, prepareQuit)
         }
-        ipcRenderer.on(DESKTOP_IPC_CHANNELS.appPrepareQuit, handler)
-        return () => ipcRenderer.off(DESKTOP_IPC_CHANNELS.appPrepareQuit, handler)
       },
-      onOpenTarget: (listener: (target: DesktopOpenTarget) => void) => (
-        subscribe(DESKTOP_IPC_CHANNELS.appOpenTarget, listener)
-      ),
+      onOpenTarget: (listener: (target: DesktopOpenTarget) => Promise<boolean>) => {
+        const stopLegacy = subscribe<DesktopOpenTarget>(DESKTOP_IPC_CHANNELS.appOpenTarget, target => void listener(target).catch(() => {}))
+        const stopRequests = subscribe(DESKTOP_IPC_CHANNELS.appOpenTargetRequest, (raw) => {
+          const { requestId, intent } = desktopTargetRequestSchema.parse(raw)
+          const target: DesktopOpenTarget = intent.kind === 'tasks' && intent.conversationId ? { conversationId: intent.conversationId } : { kind: intent.kind }
+          void Promise.resolve().then(() => listener(target)).catch(() => false).then((opened) => {
+            ipcRenderer.send(DESKTOP_IPC_CHANNELS.appOpenTargetAck, { requestId, opened: opened === true })
+          })
+        })
+        return () => {
+          stopLegacy()
+          stopRequests()
+        }
+      },
       onHidden: (listener: () => void) => subscribe(DESKTOP_IPC_CHANNELS.appHidden, listener),
       openFeedbackIssue: (feedback: string) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.appOpenFeedbackIssue,
@@ -122,10 +151,11 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       ),
     }),
     clipboard: Object.freeze({
+      writeImage: (png: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardWriteImage, { png }),
       getFilePath: (file: File) => webUtils.getPathForFile(file),
-      writeText: (text: string) => ipcRenderer.invoke(
+      writeText: (text: string, html?: string) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.clipboardWriteText,
-        { text },
+        { text, ...(html === undefined ? {} : { html }) },
       ),
     }),
     commands: Object.freeze({

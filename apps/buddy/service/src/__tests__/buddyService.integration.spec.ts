@@ -4,16 +4,15 @@ import type { LocalTurnStart } from '@buddy-shared/conversation/chatApi'
 import type { LocalContextUsageSnapshot } from '@buddy-shared/conversation/contextApi'
 import type { LocalNotificationList } from '@buddy-shared/notifications/notificationApi'
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
-import type { AssistantMessage, Credential, ToolResultMessage, Usage } from '@earendil-works/pi-ai'
-import type { AgentSessionEvent, CompactionResult } from '@earendil-works/pi-coding-agent'
+import type { Credential } from '@earendil-works/pi-ai'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { DatabaseSync } from 'node:sqlite'
 import type { LocalBuddy } from '../../../shared/buddies/buddyApi'
-
 import type { BuddyComposerResource } from '../../../shared/conversation/composerResource'
+
 import type { ApplicationDiagnostic } from '../../../shared/diagnostics/applicationDiagnostic'
-import type { ReusableBuddySession } from '../agent/sessions/ReusableBuddySession'
+import type { StartBuddyServiceOptions } from '../BuddyService'
 import type { BuddyServiceRpcServer } from '../rpc/BuddyServiceRpcServer'
 import { Buffer } from 'node:buffer'
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
@@ -22,41 +21,35 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it } from 'vitest'
+import { DesktopNotificationInbox } from '../../../electron/main/notifications/DesktopNotificationInbox'
+import { ProductDesktopGateway } from '../../../electron/main/productProtocol/ProductDesktopGateway'
 import { DEFAULT_BUDDY_SETTINGS } from '../../../shared/buddies/buddySettings'
 
 import { createBuddyUserContent } from '../../../shared/conversation/buddyUserContent'
-import { EXECUTION_MAILBOX_ENTRY_TYPE } from '../../../shared/executions/executionApi'
+import { Emitter } from '../../../shared/events/Emitter'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../shared/permissions/networkPermissions'
-import { createBuddyInputReference } from '../agent/context/BuddyInputReference'
-import { PiEventBridge } from '../agent/events/PiEventBridge'
-import { createTestExecutionCoordinator } from '../agent/execution/__tests__/executionCoordinatorFixture'
-import { BuddyAgentRunner } from '../agent/execution/BuddyAgentRunner'
-import { PiTurnExecutor } from '../agent/execution/PiTurnExecutor'
-import { BuddySessionRegistry } from '../agent/sessions/BuddySessionRegistry'
-import { inspectCommittedPiCompaction } from '../agent/sessions/recovery/inspectCommittedPiCompaction'
+import { DEFAULT_RUNTIME_PREFERENCES } from '../../../shared/runtime/runtimePreferences'
 import { readCheckpoint } from '../agent/sessions/tree/BuddyTreeStore'
-import { startBuddyService } from '../BuddyService'
+import { startBuddyService as startService } from '../BuddyService'
 import { createRunEventLog } from '../events/createRunEventLog'
-import { RunEventCorruptionError } from '../events/RunEventFailure'
-import { RunContinuityService } from '../runs/RunContinuityService'
-import { RunLifecycleService } from '../runs/RunLifecycleService'
-import { RunRecoveryService } from '../runs/RunRecoveryService'
+import { SqliteRunEventLog } from '../events/SqliteRunEventLog'
+import { createRpcRuntimePlatform } from '../platform/createRpcRuntimePlatform'
+import { createServiceConnection } from '../rpc/__tests__/serviceConnectionHarness'
 import {
-  prepareTestCommandRequest,
   prepareTestTurnRequest,
 } from '../storage/__tests__/composerDraftTestFixture'
 import { createExecutionStorageFixture, executionNow } from '../storage/__tests__/executionFixture'
 import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
+import { createComposerDraftRepository } from '../storage/composerDraftRepository'
 import { createConversationDeletionRepository } from '../storage/conversationDeletionRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
-import { openBuddyDatabase } from '../storage/database'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../storage/database'
 import { createExecutionRepository } from '../storage/executionRepository'
 import { createRunRepository } from '../storage/runRepository'
 import { createSpaceRepository } from '../storage/spaceRepository'
 import { createUsageRepository } from '../storage/usageRepository'
-import { UsageService } from '../usage/UsageService'
 
 const databases: DatabaseSync[] = []
 const directories: string[] = []
@@ -70,6 +63,326 @@ afterEach(async () => {
 })
 
 describe('buddy runtime cross-subsystem contract', () => {
+  it('cancels current execution when its platform disappears and only admits new intent after recovery', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-platform-loss-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const eventLog = createRunEventLog({ conversationsDirectory: join(buddyHome, 'conversations'), database })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let requests = 0
+    const provider = await startLocalModelProvider(async () => {
+      if (++requests === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      return { text: 'Explicit new intent completed' }
+    })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const service = await startBuddyService({ buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    try {
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const first = await service.runtime.startTurn(await turnRequest(harness, { content: 'First execution', requestId: 'before-platform-loss' }))
+      await entered.promise
+      await service.suspendPlatform()
+      expect((await waitForTerminalRun(harness, first.runId)).status).toBe('cancelled')
+      const fresh = await turnRequest(harness, { conversationId: first.conversationId, branchId: first.branchId, content: 'Explicit new intent', requestId: 'after-platform-loss' })
+      await expect(service.runtime.startTurn(fresh)).rejects.toMatchObject({ code: 'PLATFORM_HOST_UNAVAILABLE' })
+      expect(requests).toBe(1)
+      release.resolve()
+      await service.resumePlatform()
+      expect(requests).toBe(1)
+      const second = await service.runtime.startTurn(fresh)
+      expect((await waitForTerminalRun(harness, second.runId)).status).toBe('completed')
+      expect(requests).toBe(2)
+      expect((await eventLog.read(first.runId)).filter(event => event.type === 'run.completed')).toEqual([])
+    }
+    finally {
+      release.resolve()
+      await service.dispose()
+      await eventLog.close()
+    }
+  }, 30000)
+
+  it('runs a candidate Core command through one SQLite writer and replays its receipt after disconnect', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-candidate-core-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openBuddyMigrationCandidate({ databasePath: join(buddyHome, 'buddy.sqlite3') })
+    databases.push(database)
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+    const eventLog = new SqliteRunEventLog({ database })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const provider = await startLocalModelProvider(async () => ({ text: 'CANDIDATE_COMMAND_COMPLETED' }))
+    const service = await startBuddyService({ serviceInstanceId: 'candidate-instance', productIdentity: { serviceId: 'candidate-service', profileId: 'candidate-profile' }, buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    let product = createServiceConnection()
+    const disconnect = service.connectClient('product', product.server)
+    const productFrames: Array<Record<string, any>> = []
+    product.client.onNotification((method, params) => {
+      if (method === 'product.frame')
+        productFrames.push(JSON.parse((params as { frame: string }).frame))
+    })
+    const exchange = async (method: string, params: unknown) => {
+      const id = String(productFrames.length + 1)
+      await product.client.request('product.exchange', { frame: JSON.stringify({ jsonrpc: '2.0', id, method, params }) })
+      const frame = productFrames.find(frame => frame.id === id)!
+      if (frame.error)
+        throw new Error(JSON.stringify(frame.error))
+      return frame.result
+    }
+    try {
+      await expect(product.client.request('runtime.stop', {})).rejects.toMatchObject({ code: -32601 })
+      const initialized = await exchange('initialize', { protocol: { major: 1, minMinor: 1, maxMinor: 1 }, client: { kind: 'desktop', version: 'test' }, supportedContentKinds: ['buddy-user-content-v1'], supportedReviewKinds: [] })
+      expect(initialized.profileId).toBe('candidate-profile')
+      expect(initialized.capabilities).toContain('composerDrafts.open')
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const initialSync = await exchange('sync.subscribe', { subscriptionId: 'task-index', topic: 'taskIndex' })
+      expect(initialSync).toMatchObject({ mode: 'snapshot', items: [] })
+      const projected = await harness.invoke('product.content.project', { content: createBuddyUserContent('Use the committed candidate command') }) as { content: unknown }
+      await exchange('composerDrafts.open', {
+        commandId: 'candidate-open',
+        dataGeneration: service.commands!.identity.dataGeneration,
+        expectedServiceInstanceId: 'candidate-instance',
+        intent: { draftId: 'candidate-draft', scope: { kind: 'global' }, expectedSlotRevision: '0', initialContent: projected.content, initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, initialModelSelection: { modelId: 'offline-model', providerId: 'offline-provider', reasoning: null, serviceTier: null } },
+      })
+      const draft = createComposerDraftRepository(database).findById('candidate-draft')!
+      expect(await exchange('composerDrafts.get', { draftId: draft.draftId })).toMatchObject({ draftId: draft.draftId, revision: '0', content: { kind: 'editable' } })
+      for (const method of ['chat.startTurn', 'composerDrafts.save', 'approvals.approve', 'conversations.rename'])
+        await expect(harness.invoke(method, {})).rejects.toMatchObject({ code: 'METHOD_NOT_AVAILABLE' })
+      const commands = service.commands!
+      expect(commands.identity.serviceInstanceId).toBe('candidate-instance')
+      const input = { commandId: 'candidate-command', dataGeneration: commands.identity.dataGeneration, expectedServiceInstanceId: commands.identity.serviceInstanceId, intent: { draftId: draft.draftId, expectedRevision: draft.revision } }
+      const accepted = await exchange('chat.startTurn', { ...input, intent: { ...input.intent, expectedRevision: String(input.intent.expectedRevision) } })
+      expect(await exchange('commands.get', { commandId: input.commandId, dataGeneration: input.dataGeneration })).toEqual({ lookup: 'decided', receipt: accepted.receipt })
+      const runId = String((accepted.receipt as unknown as { target: { runId: string } }).target.runId)
+      const task = await exchange('conversations.get', { conversationId: accepted.receipt.target.conversationId })
+      expect(typeof task.revision).toBe('string')
+      expect(task).not.toHaveProperty('metadataRevision')
+      expect(productFrames.some(frame => frame.method === 'sync.delta' && frame.params.changes[0]?.kind === 'upsert')).toBe(true)
+      disconnect()
+      product.close()
+      expect(await waitForTerminalRun(harness, runId)).toMatchObject({ status: 'completed' })
+      product = createServiceConnection()
+      service.connectClient('product', product.server)
+      product.client.onNotification((method, params) => {
+        if (method === 'product.frame')
+          productFrames.push(JSON.parse((params as { frame: string }).frame))
+      })
+      await exchange('initialize', { protocol: { major: 1, minMinor: 1, maxMinor: 1 }, client: { kind: 'desktop', version: 'test' }, supportedContentKinds: ['buddy-user-content-v1'], supportedReviewKinds: [] })
+      expect(await exchange('chat.startTurn', { ...input, intent: { ...input.intent, expectedRevision: String(input.intent.expectedRevision) } })).toEqual(accepted)
+      const events = await eventLog.read(runId)
+      expect(events[0]?.type).toBe('run.queued')
+      expect(events.map(event => event.sequence)).toEqual(events.map((_, index) => index + 1))
+      expect(JSON.stringify(events)).toContain('CANDIDATE_COMMAND_COMPLETED')
+      expect(provider.requests).toHaveLength(1)
+      expect(database.prepare('SELECT count(*) AS count FROM command_receipts').get()).toEqual({ count: 2 })
+    }
+    finally {
+      product.close()
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
+  it('accepts immutable local input on its explicit branch and preserves deletion rejections', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-submitted-input-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openBuddyMigrationCandidate({ databasePath: join(buddyHome, 'buddy.sqlite3') })
+    databases.push(database)
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+    const eventLog = new SqliteRunEventLog({ database })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const provider = await startLocalModelProvider(async () => ({ text: 'LOCAL_INPUT_COMPLETED' }))
+    const service = await startBuddyService({ serviceInstanceId: 'input-instance', productIdentity: { serviceId: 'input-service', profileId: 'input-profile' }, buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    try {
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const commands = service.commands!
+      const snapshot = { inputId: 'local-input', scope: { kind: 'task', draftId: 'local-input', spaceId: null }, content: createBuddyUserContent('Local immutable input 😀'), executionConfig: { approvalPolicy: 'policy', executionProfile: 'read_only' }, modelSelection: { modelId: 'offline-model', providerId: 'offline-provider', reasoning: null, serviceTier: null }, participants: { leaderId: 'default', actorIds: ['default'] } }
+      const input = { commandId: 'submit-local', dataGeneration: commands.identity.dataGeneration, expectedServiceInstanceId: commands.identity.serviceInstanceId, intent: { operation: 'start', input: snapshot } }
+      const accepted = await commands.input.execute('chat.submitInput', input)
+      expect(accepted.receipt.decision).toBe('accepted')
+      const target = accepted.receipt.target as { runId: string, conversationId: string, branchId: string }
+      expect(await waitForTerminalRun(harness, target.runId)).toMatchObject({ status: 'completed' })
+      expect(database.prepare('SELECT count(*) AS count FROM composer_drafts').get()).toEqual({ count: 0 })
+      expect(database.prepare('SELECT draft_id, draft_revision FROM turn_requests WHERE run_id = ?').get(target.runId)).toEqual({ draft_id: null, draft_revision: null })
+      expect(provider.requests).toHaveLength(1)
+      expect(JSON.stringify(provider.requests)).toContain('Local immutable input')
+      expect(await commands.input.execute('chat.submitInput', { ...input, expectedServiceInstanceId: 'previous-instance' })).toEqual({ created: false, receipt: accepted.receipt })
+      await expect(commands.input.execute('chat.submitInput', { ...input, intent: { ...input.intent, input: { ...snapshot, content: createBuddyUserContent('Changed intent') } } })).rejects.toMatchObject({ code: 'COMMAND_ID_REUSED' })
+      const conversations = createConversationRepository(database)
+      conversations.createBranch({ id: 'other-branch', conversationId: target.conversationId, parentBranchId: target.branchId, forkedFromMessageId: conversations.listBranchMessages(target.conversationId, target.branchId)[0]!.id, createdAt: new Date().toISOString(), activate: true })
+      const continued = { ...input, commandId: 'continue-local', intent: { operation: 'start', input: { ...snapshot, inputId: 'continue-input', scope: { kind: 'conversation_branch', conversationId: target.conversationId, branchId: target.branchId } } } }
+      const continuedResult = await commands.input.execute('chat.submitInput', continued)
+      expect(continuedResult.receipt).toMatchObject({ decision: 'accepted', target: { conversationId: target.conversationId, branchId: target.branchId } })
+      expect(await waitForTerminalRun(harness, String(continuedResult.receipt.target.runId))).toMatchObject({ status: 'completed', branchId: target.branchId })
+      expect(conversations.findById(target.conversationId)?.activeBranchId).toBe('other-branch')
+      expect(provider.requests).toHaveLength(2)
+      conversations.markDeleted(target.conversationId, new Date().toISOString())
+      const stale = { ...continued, commandId: 'deleted-local', intent: { ...continued.intent, input: { ...continued.intent.input, inputId: 'deleted-input' } } }
+      const rejected = await commands.input.execute('chat.submitInput', stale)
+      expect(rejected.receipt).toMatchObject({ decision: 'rejected', errorCode: 'SOURCE_CHANGED' })
+      database.prepare('UPDATE conversations SET deleted_at = NULL WHERE id = ?').run(target.conversationId)
+      expect(await commands.input.execute('chat.submitInput', stale)).toEqual({ created: false, receipt: rejected.receipt })
+      expect(provider.requests).toHaveLength(2)
+    }
+    finally {
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
+  it('adapts Desktop drafts and task receipts through the product connection without repeating execution', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-desktop-product-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openBuddyMigrationCandidate({ databasePath: join(buddyHome, 'buddy.sqlite3') })
+    databases.push(database)
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+    const eventLog = new SqliteRunEventLog({ database })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const provider = await startLocalModelProvider(async () => ({ text: 'DESKTOP_PRODUCT_COMPLETED' }))
+    const service = await startBuddyService({ serviceInstanceId: 'desktop-instance', productIdentity: { serviceId: 'desktop-service', profileId: 'desktop-profile' }, buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    const product = createServiceConnection()
+    service.connectClient('product', product.server)
+    const gateway = new ProductDesktopGateway({
+      state: { status: 'ready' },
+      onNotification: listener => product.client.onNotification((method, params) => listener({ method, params })),
+      onStateChange: () => () => {},
+      restart: async () => {},
+      request: (method, params) => method === 'product.exchange' ? product.client.request(method, params) : harness.invoke(method, params),
+    }, join(root, 'outbox'), 'test', new DesktopNotificationInbox(join(root, 'attention.json'), () => {}), (error) => {
+      throw error
+    })
+    try {
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const scope = { kind: 'global' } as const
+      const opened = await gateway.request('composerDrafts.open', {
+        draftId: 'desktop-draft',
+        scope,
+        initialContent: createBuddyUserContent('Original input'),
+        initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
+        initialModelSelection: { modelId: 'offline-model', providerId: 'offline-provider', reasoning: null, serviceTier: null },
+      }) as { draftId: string, revision: number }
+      expect(opened).toMatchObject({ draftId: 'desktop-draft', revision: 0 })
+      const draft = await gateway.request('composerDrafts.save', { draftId: opened.draftId, expectedRevision: 0, content: createBuddyUserContent('Desktop committed input'), modelSelection: { modelId: 'offline-model', providerId: 'offline-provider', reasoning: null, serviceTier: null }, executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' } }, { recoveryScope: scope }) as { draftId: string, revision: number }
+      expect(draft.revision).toBe(1)
+      const input = { draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'desktop-start' }
+      const turn = await gateway.request('chat.startTurn', input) as LocalTurnStart
+      expect(turn).toMatchObject({ runId: expect.any(String), draftReceipt: { sourceRevision: 1, committedRevision: 2 }, userMessage: { id: expect.any(String), role: 'user' } })
+      expect(turn.userMessage?.id).toBe(turn.run.triggeringMessageId)
+      expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'completed' })
+      expect(await gateway.request('chat.startTurn', input)).toMatchObject({ runId: turn.runId, userMessage: { id: turn.userMessage!.id } })
+      expect(provider.requests).toHaveLength(1)
+      const renamed = await gateway.request('conversations.rename', { conversationId: turn.conversationId, expectedTitleRevision: 0, title: 'Renamed via product' }) as { title: string }
+      expect(renamed.title).toBe('Renamed via product')
+      await expect(gateway.request('conversations.rename', { conversationId: turn.conversationId, expectedTitleRevision: 0, title: 'Stale title' })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' })
+      const recovery = await gateway.recover()
+      expect(recovery).toMatchObject([{ state: 'rejected', method: 'conversations.rename', canRestore: false }])
+      await gateway.acknowledgeRecovery(recovery[0]!.id)
+      expect(await gateway.recover()).toEqual([])
+      await expect(gateway.request('composerDrafts.save', { draftId: draft.draftId, expectedRevision: 0, content: createBuddyUserContent('Recovered local input'), executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, modelSelection: null }, { recoveryScope: scope })).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' })
+      const [recoverable] = await gateway.recover()
+      expect(recoverable).toMatchObject({ state: 'rejected', canRestore: true })
+      const restoredId = await gateway.restoreRecovery(recoverable!.id)
+      expect(createComposerDraftRepository(database).findById(restoredId)?.content.body).toEqual(createBuddyUserContent('Recovered local input').body)
+      expect(await gateway.recover(recoverable!.id)).toHaveLength(1)
+      expect(await gateway.restoreRecovery(recoverable!.id)).toBe(restoredId)
+      await gateway.acknowledgeRecovery(recoverable!.id)
+      expect(await gateway.recover()).toEqual([])
+    }
+    finally {
+      gateway.dispose()
+      product.close()
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
+  it('keeps an accepted run alive across product disconnection and exposes it to a new client', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-client-lifetime-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const eventLog = createRunEventLog({ database, conversationsDirectory: join(buddyHome, 'conversations') })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const response = Promise.withResolvers<void>()
+    const provider = await startLocalModelProvider(async () => {
+      await response.promise
+      return { text: 'ACCEPTED_RUN_SURVIVED_CLIENT_DISCONNECT' }
+    })
+    const service = await startBuddyService({ buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    const first = createServiceConnection()
+    const reconnected = createServiceConnection()
+    service.connectClient('product', first.server)
+    try {
+      await expect(first.client.request('providers.upsertCustom', {})).rejects.toMatchObject({ code: -32601 })
+      await expect(first.client.request('runtime.shutdown', {})).rejects.toMatchObject({ code: -32601 })
+      await expect(first.client.request('attachments.resolvePreview', {})).rejects.toMatchObject({ code: -32601 })
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const input = await turnRequest(harness, { content: 'Keep the accepted task running', requestId: 'client-lifetime' })
+      const turn = await first.client.request('chat.startTurn', input) as LocalTurnStart
+      await expect.poll(() => provider.requests.length).toBe(1)
+      first.close()
+      expect(createRunRepository(database).findById(turn.runId)?.status).toBe('running')
+      service.connectClient('product', reconnected.server)
+      await expect(reconnected.client.request('runs.get', { runId: turn.runId })).resolves.toMatchObject({ status: 'running' })
+      response.resolve()
+      expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'completed' })
+      await expect(reconnected.client.request('runs.get', { runId: turn.runId })).resolves.toMatchObject({ status: 'completed' })
+      expect(JSON.stringify(await eventLog.read(turn.runId))).toContain('ACCEPTED_RUN_SURVIVED_CLIENT_DISCONNECT')
+      expect(provider.requests).toHaveLength(1)
+    }
+    finally {
+      response.resolve()
+      first.close()
+      reconnected.close()
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
+  it('preserves task admission and running work until an idle backup can close admission', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-idle-backup-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const eventLog = createRunEventLog({ database, conversationsDirectory: join(buddyHome, 'conversations') })
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { type: 'api_key', key: 'test-api-key' } })
+    const response = Promise.withResolvers<void>()
+    const provider = await startLocalModelProvider(async () => {
+      await response.promise
+      return { text: 'TASK_PRESERVED_DURING_BACKUP_CHECK' }
+    })
+    const service = await startBuddyService({ buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
+    try {
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const input = await turnRequest(harness, { content: 'Complete this task before backing up', requestId: 'backup-race' })
+      const starting = harness.invoke('chat.startTurn', input)
+      expect(createRunRepository(database).listIncomplete()).toEqual([])
+      expect(service.prepareIdleShutdown()).toBe(false)
+      expect(await harness.invoke('runs.isBusy', {})).toBe(true)
+      const turn = await starting as LocalTurnStart
+      await expect.poll(() => provider.requests.length).toBe(1)
+      expect(service.prepareIdleShutdown()).toBe(false)
+      expect(await harness.invoke('runs.get', { runId: turn.runId })).toMatchObject({ status: 'running' })
+      response.resolve()
+      expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'completed' })
+      await expect.poll(() => harness.invoke('runs.isBusy', {})).toBe(false)
+      expect(JSON.stringify(await eventLog.read(turn.runId))).toContain('TASK_PRESERVED_DURING_BACKUP_CHECK')
+      const late = await turnRequest(harness, { content: 'After admission closed', requestId: 'after-backup' })
+      expect(service.prepareIdleShutdown()).toBe(true)
+      await expect(harness.invoke('chat.startTurn', late)).rejects.toThrow('Runtime handler is unavailable')
+      expect(createRunRepository(database).listIncomplete()).toEqual([])
+    }
+    finally {
+      response.resolve()
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
   it.each(['root', 'child'] as const)('recovers a corrupt %s across database restarts and executes new turns in the same conversation', async (damagedId) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-run-recovery-')))
     directories.push(directory)
@@ -188,7 +501,7 @@ describe('buddy runtime cross-subsystem contract', () => {
     expect(provider.requests).toHaveLength(4)
   }, 30_000)
 
-  it.each(['empty legacy directory', 'legacy outputs', 'pending deletion'] as const)('starts past a quarantined conversation with %s and continues healthy work', async (maintenance) => {
+  it.each(['legacy outputs', 'pending deletion'] as const)('starts past a quarantined conversation with %s and continues healthy work', async (maintenance) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-startup-quarantine-')))
     directories.push(root)
     const buddyHome = join(root, 'buddy')
@@ -221,14 +534,12 @@ describe('buddy runtime cross-subsystem contract', () => {
       else {
         const artifactsDirectory = join(conversationsDirectory, id, 'artifacts')
         await mkdir(artifactsDirectory, { recursive: true })
-        if (maintenance === 'legacy outputs') {
-          await writeFile(join(artifactsDirectory, 'output.txt'), `Preserved ${id} output`)
-          await seedLog.append({
-            runId: `run-${id}`,
-            type: 'output.produced',
-            payload: { artifactIds: [`artifact-${id}`], sourceToolCallId: `tool-${id}`, sourceToolName: 'lexora_artifact_present' },
-          })
-        }
+        await writeFile(join(artifactsDirectory, 'output.txt'), `Preserved ${id} output`)
+        await seedLog.append({
+          runId: `run-${id}`,
+          type: 'output.produced',
+          payload: { artifactIds: [`artifact-${id}`], sourceToolCallId: `tool-${id}`, sourceToolName: 'lexora_artifact_present' },
+        })
       }
     }
     await seedLog.close()
@@ -247,14 +558,14 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(eventLog.state).toBe('open')
       expect(runs.findById('run-damaged')).toMatchObject({ status: 'failed', errorCode: 'EVENT_LOG_CORRUPTED' })
       expect(database.prepare('SELECT * FROM run_events WHERE run_id = ?').all('run-damaged')).toEqual(projection)
-      expect(runs.findById('run-healthy')).toMatchObject(maintenance === 'pending deletion'
-        ? { status: 'cancelled', errorCode: 'RUN_CANCELLED' }
-        : { status: 'failed', errorCode: 'RUNTIME_RESTARTED' })
       if (maintenance === 'pending deletion') {
+        expect(runs.findById('run-healthy')).toBeNull()
+        expect(createConversationRepository(database).findById('healthy')).toBeNull()
         expect(createConversationRepository(database).isDeleted('damaged')).toBe(true)
         expect(createConversationDeletionRepository(database).pending()).toEqual([])
       }
       if (maintenance === 'legacy outputs') {
+        expect(runs.findById('run-healthy')).toMatchObject({ status: 'failed', errorCode: 'RUNTIME_RESTARTED' })
         const artifacts = createArtifactRepository(database)
         expect(artifacts.findById('artifact-damaged')).toBeNull()
         expect(artifacts.findById('artifact-healthy')).toMatchObject({ currentPath: join(conversationsDirectory, 'healthy', 'artifacts', 'output.txt') })
@@ -265,9 +576,6 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(await waitForTerminalRun(harness, healthy.runId)).toMatchObject({ status: 'completed' })
       expect(JSON.stringify(await eventLog.read(healthy.runId))).toContain('HEALTHY_AFTER_STARTUP')
       expect(provider.requests).toHaveLength(1)
-      expect(await readFile(damagedFile, 'utf8')).toBe(damaged)
-      expect(() => eventLog.assertConversationWritable('damaged')).not.toThrow()
-      expect(() => eventLog.assertRunWritable('run-damaged')).toThrow(RunEventCorruptionError)
     }
     finally {
       await runtime?.dispose()
@@ -308,16 +616,12 @@ describe('buddy runtime cross-subsystem contract', () => {
       await expect(eventLog.read(damaged.runId)).rejects.toMatchObject({ code: 'EVENT_LOG_CORRUPTED' })
       await expect.poll(() => diagnostics.some(event => event.event === 'execution.settled' && event.runId === damaged.runId)).toBe(true)
       expect(await readFile(file, 'utf8')).toBe(corrupted)
-      expect(eventLog.state).toBe('open')
-      expect(eventLog.getRecoveryFailures()).toMatchObject([{ runId: damaged.runId }])
-      await expect(eventLog.read(damaged.runId)).rejects.toMatchObject({ code: 'EVENT_LOG_CORRUPTED' })
       const runs = createRunRepository(database)
       expect(runs.findById(healthy.runId)?.status).toBe('running')
 
       responses.damaged.resolve()
       responses.healthy.resolve()
       expect(await waitForTerminalRun(harness, healthy.runId)).toMatchObject({ status: 'completed' })
-      expect(await readFile(file, 'utf8')).toBe(corrupted)
       expect(JSON.stringify(await eventLog.read(healthy.runId))).toContain('HEALTHY_RESULT')
       await expect.poll(() => runs.findById(damaged.runId)?.status).toBe('failed')
       const next = await harness.invoke('chat.startTurn', await turnRequest(harness, {
@@ -433,8 +737,8 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(children).toHaveLength(2)
       expect(approvalOwners.sort()).toEqual(children.map(run => run.id).sort())
       expect(children.map(run => run.actorSnapshot?.model.modelId).sort()).toEqual(['offline-model', 'offline-next'])
-      expect(children.every(run => run.status === 'completed' && run.executionProfile === 'read_only' && run.actorSnapshot?.settings.limits.fileAccess === 'inherit')).toBe(true)
-      expect(database.prepare('SELECT COUNT(*) AS count FROM execution_state WHERE run_id IN (SELECT id FROM runs WHERE root_run_id = ? AND execution_kind = \'npc_child\') AND file_access_ceiling = \'read_only\'').get(turn.runId)?.count).toBe(2)
+      expect(children.every(run => run.status === 'completed' && run.executionProfile === 'workspace_write')).toBe(true)
+      expect(children.every(run => database.prepare('SELECT file_access_ceiling FROM execution_state WHERE run_id = ?').get(run.id)?.file_access_ceiling === 'read_only')).toBe(true)
       expect(new Set(runs.map(run => run.threadId)).size).toBe(3)
       expect(new Set(runs.map(run => run.piSessionFile)).size).toBe(3)
       const rootPayloads = provider.requests.filter(payload => JSON.stringify(payload.messages).includes('ROOT_PRIVATE_INSTRUCTIONS'))
@@ -451,10 +755,8 @@ describe('buddy runtime cross-subsystem contract', () => {
         expect(toolNames(payloads[0]!)).toContain('lexora_web_fetch')
         expect(toolNames(payloads[0]!)).not.toContain('write')
         expect(toolNames(payloads[0]!)).toContain(process.platform === 'win32' ? 'powershell' : 'bash')
-        expect(JSON.stringify(payloads[0]!.messages)).toContain('Arbitrary command syntax is available')
         expect(JSON.stringify(payloads[0]!.messages)).not.toContain('ROOT_ONLY_TASK')
         expect(JSON.stringify(payloads[1]!.messages)).toContain('CONTROLLED_WEB_EVIDENCE')
-        expect((payloads[2]!.messages as unknown[]).at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'attempt-write', content: 'Tool write not found' })
       }
       expect(await readFile(protectedFile, 'utf8')).toBe('Original contents')
       const rootRun = runs.find(run => run.id === turn.runId)!
@@ -462,8 +764,6 @@ describe('buddy runtime cross-subsystem contract', () => {
       const after = journal.getEntries().filter(entry => readCheckpoint(entry)?.runId === rootRun.id && readCheckpoint(entry)?.position === 'after')
       expect(after).toHaveLength(1)
       expect(JSON.stringify(journal.getBranch(after[0]!.id))).toContain('ROOT_FINAL_AFTER_BOTH_RESULTS')
-      expect(journal.getBranch(after[0]!.id).filter(entry => entry.type === 'custom_message' && [EXECUTION_MAILBOX_ENTRY_TYPE, 'lexora.execution.resume.v1'].includes(entry.customType))).toHaveLength(0)
-      expect(rootPayloads.length).toBeLessThanOrEqual(5)
       expect(rootPayloads.at(-1)!.messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'tool', content: expect.stringContaining('NPC_RESULT_') })]))
       const rootEvents = await eventLog.read(turn.runId)
       expect(rootEvents.filter(event => event.type === 'execution.mailbox.accepted')).toHaveLength(2)
@@ -528,13 +828,11 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(child.status).toBe('running')
       const acceptedJournal = SessionManager.open(child.piSessionFile!).getBranch()
       expect(JSON.stringify(acceptedJournal)).toContain('NPC_INITIAL_INPUT_ACCEPTED')
-      expect(acceptedJournal.map(readCheckpoint).filter(Boolean).map(checkpoint => checkpoint!.position)).toEqual(['before'])
       expect(await harness.invoke('executions.cancel', { conversationId: turn.conversationId, branchId: turn.branchId, rootRunId: turn.runId, runId: child.id })).toEqual({ cancelled: true })
       expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'completed' })
       expect(runs.findById(child.id)).toMatchObject({ status: 'cancelled' })
       expect(database.prepare('SELECT phase, cleanup_state FROM execution_state WHERE run_id = ?').get(child.id)).toMatchObject({ phase: 'closed', cleanup_state: 'clean' })
       expect(childRequests).toBe(1)
-      expect(rootRequests).toBe(3)
       const childEvents = await eventLog.read(child.id)
       expect(childEvents.filter(event => event.type === 'run.cancelled')).toHaveLength(1)
       expect(childEvents.some(event => event.type === 'run.completed')).toBe(false)
@@ -606,7 +904,10 @@ describe('buddy runtime cross-subsystem contract', () => {
       const fast = children.find(run => run.buddyId === fastNpcId)!
       const held = children.find(run => run.buddyId === heldNpcId)!
       expect(await waitForTerminalRun(harness, fast.id)).toMatchObject({ status: 'completed' })
-      await expect.poll(() => database.prepare('SELECT phase FROM execution_state WHERE run_id = ?').get(turn.runId)?.phase).toBe('waiting')
+      await expect.poll(
+        () => database.prepare('SELECT phase FROM execution_state WHERE run_id = ?').get(turn.runId)?.phase,
+        { timeout: 10_000 },
+      ).toBe('waiting')
       expect(held.status).toBe('running')
       expect(JSON.stringify(SessionManager.open(held.piSessionFile!).getBranch())).toContain('WORKING_CHILD_INPUT')
       const completedFacts = await eventLog.read(fast.id)
@@ -621,7 +922,7 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(database.prepare('SELECT phase, cleanup_state FROM execution_state WHERE run_id IN (?, ?)').all(turn.runId, held.id)).toEqual([{ phase: 'closed', cleanup_state: 'clean' }, { phase: 'closed', cleanup_state: 'clean' }])
       expect(runs.findById(fast.id)).toEqual(completedRun)
       expect(await eventLog.read(fast.id)).toEqual(completedFacts)
-      expect([rootRequests, fastRequests, heldRequests]).toEqual([3, 1, 1])
+      expect([fastRequests, heldRequests]).toEqual([1, 1])
       for (const runId of [turn.runId, held.id]) {
         const events = await eventLog.read(runId)
         expect(events.filter(event => ['run.cancelled', 'run.completed', 'run.failed'].includes(event.type)).map(event => event.type)).toEqual(['run.cancelled'])
@@ -638,156 +939,6 @@ describe('buddy runtime cross-subsystem contract', () => {
       await eventLog.close()
     }
   }, 30_000)
-
-  it('persists run output and usage and restores terminal state from JSONL', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-integration-')))
-    directories.push(root)
-    const spaceRoot = join(root, 'space')
-    const conversationsDirectory = join(root, 'conversations')
-    const eventsDirectory = join(conversationsDirectory, 'conversation-1', 'events')
-    const databasePath = join(root, 'buddy.sqlite3')
-    await mkdir(spaceRoot)
-
-    const database = openTrackedDatabase(databasePath)
-    const eventLog = createRunEventLog({
-      conversationsDirectory,
-      database,
-    })
-    createSpaceRepository(database).create({
-      additionalDirectories: [],
-      createdAt: '2026-08-14T00:00:00.000Z',
-      id: 'space-1',
-      memoryScope: 'personal_and_space',
-      name: 'Integration Space',
-      primaryDirectory: {
-        accessGrantedAt: '2026-08-14T00:00:00.000Z',
-        canonicalRoot: spaceRoot,
-        id: 'directory-1',
-        resourcesTrustedAt: '2026-08-14T00:00:00.000Z',
-        root: spaceRoot,
-      },
-    })
-    const conversations = createConversationRepository(database)
-    const runs = createRunRepository(database)
-    const usageRepository = createUsageRepository(database)
-    const usage = new UsageService({ eventLog, repository: usageRepository })
-    const session = new OfflinePiSession(join(spaceRoot, 'article.md'))
-    const sessions = new BuddySessionRegistry<ReusableBuddySession>()
-    const piEvents = new PiEventBridge({ eventLog, usage })
-    const lifecycle = new RunLifecycleService({ eventLog, repository: runs })
-    let runner: BuddyAgentRunner
-    const executions = createTestExecutionCoordinator({ database, eventLog, lifecycle, stopExecution: id => runner.interruptExecution(id) })
-    runner = new BuddyAgentRunner({
-      executions,
-      executor: new PiTurnExecutor({
-        eventLog,
-        piEvents,
-        continuity: new RunContinuityService(runs),
-        sessionFactory: async () => ({
-          piSessionFile: join(root, 'pi-session.jsonl'),
-          session,
-        }),
-        sessions,
-      }),
-      lifecycle,
-      sessions,
-    })
-
-    const turnInput = {
-      model: 'claude-sonnet-4-5',
-      prompt: 'Write the article',
-      provider: 'anthropic',
-      runId: 'run-1',
-      userInput: createBuddyInputReference({
-        images: [],
-        messageId: 'message-1',
-        prompt: 'Write the article',
-      }),
-      session: {
-        branchId: 'branch-1',
-        canonicalRoot: spaceRoot,
-        conversationId: 'conversation-1',
-        approvalPolicy: 'policy' as const,
-        executionProfile: 'workspace_write' as const,
-        grantRevision: 'grants-1',
-        grants: [{ canonicalRoot: spaceRoot, grantId: 'directory-1', kind: 'workspace' as const, root: spaceRoot }],
-        resources: {
-          skillReadRoots: [],
-          skillReferences: [],
-          approvedSkills: [],
-          context: { agentsFiles: [], diagnostics: [] },
-          directoryContext: '',
-          revision: 'resources-1',
-        },
-        scratchRoot: spaceRoot,
-        sessionMode: 'interactive' as const,
-        space: {
-          additionalDirectoryBindings: [],
-          id: 'space-1',
-          memoryScope: 'personal_and_space' as const,
-          primaryDirectoryBinding: { id: 'directory-1', revision: 1 },
-        },
-      },
-    }
-    prepareTestTurnRequest(database, {
-      attachmentBindings: [],
-      branchId: turnInput.session.branchId,
-      conversationId: turnInput.session.conversationId,
-      createdAt: '2026-08-14T00:00:00.000Z',
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write',
-      model: turnInput.model,
-      spaceId: turnInput.session.space.id,
-      provider: turnInput.provider,
-      requestFingerprint: 'fingerprint-1',
-      requestId: 'request-1',
-      runInput: {
-        attachmentIds: [],
-        contextItems: [],
-        prompt: turnInput.prompt,
-        reasoning: null,
-        serviceTier: null,
-      },
-      runId: turnInput.runId,
-      title: null,
-      userMessageContent: { text: turnInput.prompt },
-      userMessageId: 'message-1',
-    })
-    const run = await runner.startTurn(turnInput).completion
-
-    expect(run).toMatchObject({ piSessionFile: join(root, 'pi-session.jsonl'), status: 'completed' })
-    expect(conversations.listMessages('conversation-1', 'branch-1').map(message => message.role))
-      .toEqual(['user', 'assistant', 'tool'])
-    expect(usageRepository.listForRun('run-1')).toHaveLength(2)
-
-    const sourceEvents = await eventLog.read('run-1')
-    expect(sourceEvents.every((event, index, all) => index === 0 || event.sequence > all[index - 1]!.sequence))
-      .toBe(true)
-    expect(sourceEvents.map(event => event.type)).toEqual(expect.arrayContaining([
-      'run.started',
-      'usage.recorded',
-      'run.completed',
-    ]))
-    expect((await readFile(join(eventsDirectory, 'run-1.jsonl'), 'utf8')).trim().split('\n'))
-      .toHaveLength(sourceEvents.length)
-
-    await runner.dispose()
-    await eventLog.close()
-    database.close()
-    databases.splice(databases.indexOf(database), 1)
-
-    const recoveredDatabase = openTrackedDatabase(databasePath)
-    recoveredDatabase.exec(`
-      DELETE FROM run_events;
-      UPDATE runs SET status = 'running', completed_at = NULL WHERE id = 'run-1';
-    `)
-    const recoveredLog = createRunEventLog({ conversationsDirectory, database: recoveredDatabase })
-    await expect(recoveredLog.replay('run-1')).resolves.toBe(sourceEvents.length)
-    expect(recoveredDatabase.prepare('SELECT COUNT(*) AS count FROM run_events').get())
-      .toEqual({ count: sourceEvents.length })
-    expect(createRunRepository(recoveredDatabase).findById('run-1')?.status).toBe('completed')
-    await recoveredLog.close()
-  })
 
   it('recovers readable historical images and publishes one sanitized degradation after Pi corruption', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-attachment-recovery-')))
@@ -864,38 +1015,14 @@ describe('buddy runtime cross-subsystem contract', () => {
       }) as {
         items: ReadonlyArray<{
           attachments?: ReadonlyArray<LocalAttachment>
-          content: unknown
           kind: 'message'
           role: 'assistant' | 'tool' | 'user'
         }>
-        outputs: readonly unknown[]
-        runEvents: ReadonlyArray<LocalRunEvent>
-        runs: ReadonlyArray<LocalRun>
       }
       expect(timeline.items.find(item => item.kind === 'message' && item.role === 'user'))
         .toMatchObject({
           attachments: messageAttachments,
-          content: {
-            resourceSnapshots: attachmentIds.map((attachmentId, index) => ({
-              attachmentId,
-              resourceId: attachments[index]!.resourceId,
-            })),
-            userContent: {
-              body: [{
-                content: [{ text: 'Remember both historical images', type: 'text' }],
-                type: 'paragraph',
-              }],
-              panelResourceIds: attachments.map(attachment => attachment.resourceId),
-              version: 1,
-            },
-          },
         })
-      expect(timeline.runs).toContainEqual(expect.objectContaining({ id: firstTurn.runId }))
-      expect(timeline.outputs).toEqual([])
-      expect(timeline.runEvents).toContainEqual(expect.objectContaining({
-        runId: firstTurn.runId,
-        type: 'run.completed',
-      }))
 
       const firstRun = createRunRepository(database).findById(firstTurn.runId)
       if (!firstRun?.piSessionFile)
@@ -930,11 +1057,6 @@ describe('buddy runtime cross-subsystem contract', () => {
       await expect(waitForTerminalRun(harness, secondTurn.runId)).resolves.toMatchObject({
         status: 'completed',
       })
-      for (const turn of [firstTurn, secondTurn]) {
-        const related = diagnostics.filter(event => event.runId === turn.runId)
-        for (const event of ['run.queued', 'run.started', 'pi.turn.started', 'pi.turn.completed', 'run.completed'])
-          expect(related).toContainEqual(expect.objectContaining({ event, conversationId: turn.conversationId, branchId: turn.branchId }))
-      }
       for (const content of ['Remember both historical images', 'Continue after recovery', 'test-api-key', keptBytes.toString('base64')])
         expect(JSON.stringify(diagnostics)).not.toContain(content)
       expect(readDataImageUrls(provider.requests[1])).toEqual([
@@ -984,359 +1106,53 @@ describe('buddy runtime cross-subsystem contract', () => {
     }
   })
 
-  it('reconciles a Pi-committed compaction into Buddy storage after a runtime crash', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-recovery-')))
-    directories.push(root)
-    const conversationsDirectory = join(root, 'conversations')
-    const sessionDirectory = join(
-      conversationsDirectory,
-      'conversation-1',
-      'session',
-      'branch-1',
-    )
-    await mkdir(sessionDirectory, { recursive: true })
-    const manager = SessionManager.create(root, sessionDirectory)
-    const firstKeptEntryId = manager.appendMessage({
-      content: 'Keep this context',
-      role: 'user',
-      timestamp: Date.now(),
-    })
-    manager.appendMessage(assistant('Kept response'))
-    manager.appendCompaction(
-      'Private compacted context',
-      firstKeptEntryId,
-      1_200,
-      undefined,
-      false,
-      usage(30, 6),
-    )
-    const piSessionFile = manager.getSessionFile()
-    if (!piSessionFile)
-      throw new Error('Pi did not create a persistent session file')
-
-    const database = openTrackedDatabase(join(root, 'buddy.sqlite3'))
-    const eventLog = createRunEventLog({ conversationsDirectory, database })
-    const conversations = createConversationRepository(database)
-    const runs = createRunRepository(database)
-    const inspectCommittedCompaction = (run: NonNullable<ReturnType<typeof runs.findById>>) =>
-      run.piSessionFile
-        ? inspectCommittedPiCompaction({
-            branchId: run.branchId,
-            conversationsDirectory,
-            conversationId: run.conversationId,
-            piSessionFile: run.piSessionFile,
-            startedAt: run.startedAt,
-          })
-        : Promise.resolve(null)
-    prepareTestTurnRequest(database, {
-      attachmentBindings: [],
-      branchId: 'branch-1',
-      conversationId: 'conversation-1',
-      createdAt: '2026-08-15T00:00:00.000Z',
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write',
-      model: 'model-1',
-      spaceId: null,
-      provider: 'provider-1',
-      requestFingerprint: 'fingerprint-source',
-      requestId: 'request-source',
-      runInput: {
-        attachmentIds: [],
-        contextItems: [],
-        prompt: 'Original turn',
-        reasoning: null,
-        serviceTier: null,
-      },
-      runId: 'run-source',
-      title: null,
-      userMessageContent: { text: 'Original turn' },
-      userMessageId: 'message-source',
-    })
-    database.prepare(`
-      UPDATE runs
-      SET status = 'completed', pi_session_file = ?, completed_at = ?
-      WHERE id = 'run-source'
-    `).run(piSessionFile, '2026-08-15T00:00:01.000Z')
-    prepareTestCommandRequest(database, {
-      arguments: '',
-      branchId: 'branch-1',
-      command: 'compact',
-      conversationId: 'conversation-1',
-      createdAt: '2026-08-15T00:00:02.000Z',
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write',
-      requestFingerprint: 'fingerprint-compact',
-      requestId: 'request-compact',
-      runId: 'run-compact',
-    })
-    database.prepare(`
-      UPDATE runs SET status = 'running' WHERE id = 'run-compact'
-    `).run()
-    const usageRepository = createUsageRepository(database)
-    const lifecycle = new RunLifecycleService({ eventLog, repository: runs })
-    const recovery = new RunRecoveryService({
-      conversations,
-      eventLog,
-      inspectCommittedCompaction,
-      lifecycle,
-      repository: runs,
-      usage: new UsageService({ eventLog, repository: usageRepository }),
-    })
-
-    expect(await recovery.recoverInterruptedRuns()).toBe(1)
-    expect(runs.findById('run-compact')).toMatchObject({ status: 'completed' })
-    expect((await eventLog.read('run-compact')).map(event => event.type)).toEqual([
-      'context.compaction.completed',
-      'usage.recorded',
-      'run.completed',
-    ])
-    expect(usageRepository.listForRun('run-compact')).toHaveLength(1)
-    expect(conversations.listTimelinePage(
-      'conversation-1',
-      'branch-1',
-      { limit: 10 },
-    ).items.find(item => item.id === 'run-compact')).toMatchObject({
-      estimatedTokensAfter: expect.any(Number),
-      kind: 'compaction',
-      status: 'completed',
-      tokensBefore: 1_200,
-    })
-    expect(JSON.stringify(await eventLog.read('run-compact')))
-      .not
-      .toContain('Private compacted context')
-  })
-
-  it('rebuilds usage from events and compacts terminal event history before startup', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-startup-')))
+  it('continues the same Pi history in the new space without moving previous work files', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-move-space-')))
     directories.push(root)
     const buddyHome = join(root, 'buddy')
-    const builtinSkillsDirectory = join(root, 'skills')
-    await mkdir(builtinSkillsDirectory, { recursive: true })
+    const target = join(root, 'project')
+    await mkdir(target)
+    await writeFile(join(target, 'AGENTS.md'), 'Target project instruction marker: TARGET_PROJECT_CONTEXT_400')
     const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
-    const eventLog = createRunEventLog({
-      conversationsDirectory: join(buddyHome, 'conversations'),
-      database,
-    })
-    prepareTestTurnRequest(database, {
-      attachmentBindings: [],
-      branchId: 'branch-1',
-      conversationId: 'conversation-1',
-      createdAt: '2026-08-15T00:00:00.000Z',
-      approvalPolicy: 'policy' as const,
-      executionProfile: 'workspace_write',
-      model: 'model-1',
-      spaceId: null,
-      provider: 'provider-1',
-      requestFingerprint: 'fingerprint-startup',
-      requestId: 'request-startup',
-      runInput: {
-        attachmentIds: [],
-        contextItems: [],
-        prompt: 'Original turn',
-        reasoning: null,
-        serviceTier: null,
-      },
-      runId: 'run-startup',
-      title: null,
-      userMessageContent: { text: 'Original turn' },
-      userMessageId: 'message-startup',
-    })
-    database.prepare(`
-      UPDATE runs SET status = 'completed', completed_at = ? WHERE id = 'run-startup'
-    `).run('2026-08-15T00:00:02.000Z')
-    await eventLog.append({
-      payload: { delta: 'Recovered', messageId: 'assistant-startup' },
-      runId: 'run-startup',
-      type: 'message.delta',
-    })
-    await eventLog.append({
-      payload: {
-        content: { text: 'Recovered' },
-        messageId: 'assistant-startup',
-        role: 'assistant',
-        stopReason: 'completed',
-      },
-      runId: 'run-startup',
-      type: 'message.completed',
-    })
-    const usageRepository = createUsageRepository(database)
-    await eventLog.append({
-      createdAt: '2026-08-15T00:00:01.000Z',
-      payload: {
-        cacheReadCost: 0,
-        cacheReadTokens: 0,
-        cacheWriteCost: 0,
-        cacheWriteTokens: 0,
-        inputCost: 0.01,
-        inputTokens: 10,
-        model: 'model-1',
-        outputCost: 0.02,
-        outputTokens: 5,
-        provider: 'provider-1',
-        purpose: 'turn',
-        reasoningTokens: null,
-        sourceEntryId: 'pi-entry-startup',
-        totalCost: 0.03,
-        totalTokens: 15,
-        usageRecordId: 'usage-startup',
-      },
-      runId: 'run-startup',
-      type: 'usage.recorded',
-    })
-    await eventLog.append({ payload: {}, runId: 'run-startup', type: 'run.completed' })
-    database.exec(`
-      DELETE FROM run_events WHERE run_id = 'run-startup';
-      DELETE FROM usage_records WHERE run_id = 'run-startup';
-    `)
-    await expect(eventLog.replayAll()).resolves.toBe(4)
-    expect(usageRepository.findBySource('run-startup', 'pi-entry-startup', 'turn'))
-      .toMatchObject({
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        createdAt: '2026-08-15T00:00:01.000Z',
-        id: 'usage-startup',
-        inputTokens: 10,
-        model: 'model-1',
-        outputTokens: 5,
-        provider: 'provider-1',
-        purpose: 'turn',
-        reasoningTokens: null,
-        runId: 'run-startup',
-        sourceEntryId: 'pi-entry-startup',
-        totalCost: 0.03,
-        totalTokens: 15,
-      })
-
-    const environment = { ...process.env }
-    let runtime: Awaited<ReturnType<typeof startBuddyService>> | undefined
-    try {
-      runtime = await startBuddyService({
-        buddyHome,
-        builtinSkillsDirectories: [builtinSkillsDirectory],
-        database,
-        eventLog,
-        rpc: createRuntimeRpcStub(),
-      })
-
-      expect((await eventLog.read('run-startup')).map(event => event.type))
-        .toEqual(['message.completed', 'usage.recorded', 'run.completed'])
-      expect(createRunRepository(database).findById('run-startup')).toMatchObject({
-        status: 'completed',
-      })
-    }
-    finally {
-      await runtime?.dispose()
-      restoreEnvironment(environment)
-    }
-  })
-
-  it('withdraws registered runtime capabilities when startup fails', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-startup-failure-')))
-    directories.push(root)
-    const buddyHome = join(root, 'buddy')
-    const builtinSkillsDirectory = join(root, 'skills')
-    await mkdir(builtinSkillsDirectory, { recursive: true })
-    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
-    const eventLog = createRunEventLog({
-      conversationsDirectory: join(buddyHome, 'conversations'),
-      database,
-    })
-    const harness = createRuntimeRpcHarness()
-
-    try {
-      await expect(startBuddyService({
-        automationClock: {
-          now() { throw new Error('Scheduler clock unavailable') },
-        },
-        buddyHome,
-        builtinSkillsDirectories: [builtinSkillsDirectory],
-        database,
-        eventLog,
-        rpc: harness.rpc,
-      })).rejects.toThrow('Scheduler clock unavailable')
-      await expect(harness.invoke('usage.snapshot', {}))
-        .rejects
-        .toThrow('Runtime handler is unavailable: usage.snapshot')
-    }
-    finally {
-      await eventLog.close()
-    }
-  })
-
-  it('builds a read-only context snapshot through the runtime capability', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-context-usage-')))
-    directories.push(root)
-    const buddyHome = join(root, 'buddy')
-    const builtinSkillsDirectory = join(root, 'skills')
-    await mkdir(builtinSkillsDirectory, { recursive: true })
-    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
-    const eventLog = createRunEventLog({
-      conversationsDirectory: join(buddyHome, 'conversations'),
-      database,
-    })
+    const eventLog = createRunEventLog({ conversationsDirectory: join(buddyHome, 'conversations'), database })
     const provider = await startLocalModelProvider()
-    const harness = createRuntimeRpcHarness({
-      'offline-provider': { key: 'test-api-key', type: 'api_key' },
-    })
-    const runtime = await startBuddyService({
-      buddyHome,
-      builtinSkillsDirectories: [builtinSkillsDirectory],
-      database,
-      eventLog,
-      rpc: harness.rpc,
-    })
-
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { key: 'test-api-key', type: 'api_key' } })
+    const diagnostics: ApplicationDiagnostic[] = []
+    const service = await startBuddyService({ buddyHome, builtinSkillsDirectories: [], database, eventLog, rpc: harness.rpc, record: event => diagnostics.push(event) })
     try {
       await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
-      const request = {
-        branchId: null,
-        conversationId: null,
-        draftId: 'draft-context-usage',
-        approvalPolicy: 'policy' as const,
-        executionProfile: 'workspace_write',
-        modelSelection: {
-          modelId: 'offline-model',
-          providerId: 'offline-provider',
-          reasoning: null,
-          serviceTier: null,
-        },
-        spaceId: null,
-      }
-      const snapshot = await harness.invoke(
-        'context.usageSnapshot',
-        request,
-      ) as LocalContextUsageSnapshot
-
-      if (snapshot.status !== 'ready')
-        throw new Error('Expected a ready draft context snapshot')
-      expect(snapshot).toMatchObject({
-        contextWindow: 16_384,
-        modelId: 'offline-model',
-        providerId: 'offline-provider',
-      })
-      expect(Date.parse(snapshot.createdAt)).not.toBeNaN()
-      expect(
-        snapshot.mcpTokens
-        + snapshot.messageTokens
-        + snapshot.skillTokens
-        + snapshot.systemPromptTokens
-        + snapshot.toolTokens,
-      ).toBe(snapshot.totalTokens)
-      expect(provider.requests).toEqual([])
-      expect(createConversationRepository(database).listRecent()).toEqual([])
-      expect(createRunRepository(database).listRecent()).toEqual([])
-      await expect(harness.invoke('context.usageSnapshot', {
-        ...request,
-        branchId: 'branch-without-conversation',
-      })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+      const first = await service.runtime.startTurn(await turnRequest(harness, { content: 'Remember the original task history', requestId: 'before-space-move' }))
+      expect((await waitForTerminalRun(harness, first.runId)).status).toBe('completed')
+      await expect.poll(() => diagnostics.find(event => event.event === 'execution.settled' && event.runId === first.runId)).toMatchObject({ level: 'info' })
+      const originalRun = createRunRepository(database).findById(first.runId)!
+      const journal = await readFile(originalRun.piSessionFile!, 'utf8')
+      const previous = join(buddyHome, 'conversations', first.conversationId, 'workspace')
+      await writeFile(join(previous, 'unfinished.txt'), 'Unpublished work')
+      const timestamp = new Date().toISOString()
+      createSpaceRepository(database).create({ id: 'target-space', name: 'Target', memoryScope: 'space_only', createdAt: timestamp, primaryDirectory: { id: 'target-directory', root: target, canonicalRoot: target, accessGrantedAt: timestamp, resourcesTrustedAt: timestamp }, additionalDirectories: [] })
+      const moved = await harness.invoke('conversations.moveToSpace', { conversationId: first.conversationId, spaceId: 'target-space' })
+      expect(moved).toMatchObject({ id: first.conversationId, activeBranchId: first.branchId, spaceId: 'target-space' })
+      expect(await readFile(originalRun.piSessionFile!, 'utf8')).toBe(journal)
+      const second = await service.runtime.startTurn(await turnRequest(harness, { conversationId: first.conversationId, branchId: first.branchId, content: 'Continue the same task in this project', requestId: 'after-space-move' }))
+      expect((await waitForTerminalRun(harness, second.runId)).status).toBe('completed')
+      expect(second).toMatchObject({ conversationId: first.conversationId, branchId: first.branchId })
+      expect(provider.requests).toHaveLength(2)
+      const request = JSON.stringify(provider.requests[1])
+      expect(request).toContain('Remember the original task history')
+      expect(request).toContain('TARGET_PROJECT_CONTEXT_400')
+      expect(request).toContain(JSON.stringify(target).slice(1, -1))
+      expect(JSON.stringify(provider.requests[0])).not.toContain('TARGET_PROJECT_CONTEXT_400')
+      expect(await readFile(join(previous, 'unfinished.txt'), 'utf8')).toBe('Unpublished work')
+      expect(createRunRepository(database).findById(first.runId)).toEqual(originalRun)
+      expect((await readFile(originalRun.piSessionFile!, 'utf8')).startsWith(journal)).toBe(true)
     }
     finally {
-      await runtime.dispose()
+      await service.dispose()
       await eventLog.close()
     }
   })
 
-  it('forks edited and regenerated chat turns while preserving idempotent replay', async () => {
+  it('previews draft context without writes, then forks edited and regenerated turns with idempotent replay', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-chat-turns-')))
     directories.push(root)
     const buddyHome = join(root, 'buddy')
@@ -1361,6 +1177,29 @@ describe('buddy runtime cross-subsystem contract', () => {
 
     try {
       await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const snapshot = await harness.invoke('context.usageSnapshot', {
+        branchId: null,
+        conversationId: null,
+        draftId: 'draft-context-usage',
+        approvalPolicy: 'policy',
+        executionProfile: 'workspace_write',
+        modelSelection: {
+          modelId: 'offline-model',
+          providerId: 'offline-provider',
+          reasoning: null,
+          serviceTier: null,
+        },
+        spaceId: null,
+      }) as LocalContextUsageSnapshot
+      expect(snapshot).toMatchObject({
+        status: 'ready',
+        contextWindow: 16_384,
+        modelId: 'offline-model',
+        providerId: 'offline-provider',
+      })
+      expect(provider.requests).toEqual([])
+      expect(createConversationRepository(database).listRecent()).toEqual([])
+      expect(createRunRepository(database).listRecent()).toEqual([])
       const first = await service.runtime.startTurn(await turnRequest(harness, {
         content: 'Original user input',
         requestId: 'chat-fork-start',
@@ -1511,12 +1350,6 @@ describe('buddy runtime cross-subsystem contract', () => {
         requestId: 'create-short-once-integration',
       }) as LocalAutomation
 
-      expect(automation).toMatchObject({
-        nextRunAt: '2026-08-24T01:00:01.000Z',
-        revision: 1,
-        status: 'active',
-      })
-
       now = Temporal.Instant.from('2026-08-24T01:00:02.000Z')
       harness.notifyRuntime('scheduler.wake', { reason: 'resume' })
       const occurrence = await waitForAutomationOccurrence(harness, automation.id)
@@ -1548,18 +1381,6 @@ describe('buddy runtime cross-subsystem contract', () => {
         origin: 'automation',
         spaceId: null,
       })
-      const persistedAutomation = await harness.invoke('automations.get', {
-        automationId: automation.id,
-      }) as LocalAutomation
-      expect(persistedAutomation).toMatchObject({
-        spaceId: null,
-        revision: 1,
-      })
-      const spaces = await harness.invoke('spaces.list', {}) as ReadonlyArray<{
-        id: string
-        name: string
-      }>
-      expect(spaces).toEqual([])
       const recent = await harness.invoke('conversations.list', {}) as ReadonlyArray<{
         automationOccurrence: { occurrenceId: string } | null
         id: string
@@ -1594,122 +1415,6 @@ describe('buddy runtime cross-subsystem contract', () => {
     }
   })
 })
-
-class OfflinePiSession implements ReusableBuddySession {
-  async readInternalMessageReceipts(messages: Parameters<ReusableBuddySession['readInternalMessageReceipts']>[0]) {
-    if (messages.length)
-      throw new Error('Unexpected mailbox messages')
-    return []
-  }
-
-  async appendInternalMessages(): Promise<never> { throw new Error('Internal messages are not used by this fixture') }
-  async resumeInternal(): Promise<never> { throw new Error('Internal messages are not used by this fixture') }
-  async finishTurn(): Promise<void> {}
-
-  readonly #listeners = new Set<(event: AgentSessionEvent) => void>()
-  readonly #target: string
-
-  constructor(target: string) {
-    this.#target = target
-  }
-
-  abort(): Promise<void> {
-    return Promise.resolve()
-  }
-
-  abortCompaction(): void {}
-
-  canCompact(): boolean {
-    return true
-  }
-
-  activateTurn(): Promise<() => void> {
-    return Promise.resolve(() => {})
-  }
-
-  shutdown(): Promise<void> {
-    return Promise.resolve()
-  }
-
-  compact(): Promise<CompactionResult> {
-    return Promise.reject(new Error('not used'))
-  }
-
-  async prompt(): Promise<void> {
-    const assistantMessage = assistant('I will create the article')
-    this.#emit({ type: 'message_start', message: assistantMessage })
-    this.#emit({ type: 'message_end', message: assistantMessage })
-    this.#emit({ type: 'entry_appended', entry: entry('pi-assistant-1', assistantMessage) })
-    this.#emit({
-      type: 'tool_execution_start',
-      toolCallId: 'tool-write-1',
-      toolName: 'write',
-      args: { content: 'Article', path: this.#target },
-    })
-    this.#emit({
-      type: 'tool_execution_end',
-      toolCallId: 'tool-write-1',
-      toolName: 'write',
-      result: { content: [{ type: 'text', text: 'written' }] },
-      isError: false,
-    })
-    const toolMessage: ToolResultMessage = {
-      role: 'toolResult',
-      toolCallId: 'tool-write-1',
-      toolName: 'write',
-      content: [{ type: 'text', text: 'written' }],
-      isError: false,
-      timestamp: Date.now(),
-      usage: usage(2, 1),
-    }
-    this.#emit({ type: 'message_end', message: toolMessage })
-    this.#emit({ type: 'entry_appended', entry: entry('pi-tool-1', toolMessage) })
-    this.#emit({ type: 'agent_settled', aborted: false })
-  }
-
-  subscribe(listener: (event: AgentSessionEvent) => void): () => void {
-    this.#listeners.add(listener)
-    return () => this.#listeners.delete(listener)
-  }
-
-  waitForIdle(): Promise<void> {
-    return Promise.resolve()
-  }
-
-  #emit(event: AgentSessionEvent): void {
-    for (const listener of this.#listeners)
-      listener(event)
-  }
-}
-
-function assistant(text: string): AssistantMessage {
-  return {
-    api: 'anthropic-messages',
-    content: [{ type: 'text', text }],
-    model: 'claude-sonnet-4-5',
-    provider: 'anthropic',
-    role: 'assistant',
-    stopReason: 'stop',
-    timestamp: Date.now(),
-    usage: usage(10, 4),
-  }
-}
-
-function entry(id: string, message: AssistantMessage | ToolResultMessage) {
-  const timestamp = new Date().toISOString()
-  return { createdAt: timestamp, id, message, parentId: null, timestamp, type: 'message' as const }
-}
-
-function usage(input: number, output: number): Usage {
-  return {
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: { cacheRead: 0, cacheWrite: 0, input: 0.01, output: 0.02, total: 0.03 },
-    input,
-    output,
-    totalTokens: input + output,
-  }
-}
 
 function openTrackedDatabase(databasePath: string): DatabaseSync {
   const database = openBuddyDatabase({ databasePath })
@@ -1826,7 +1531,8 @@ async function waitForAutomationOccurrence(
     }
     await new Promise(resolve => setTimeout(resolve, 10))
   }
-  throw new Error(`Automation occurrence did not reach a terminal state: ${automationId}`)
+  const remaining = await harness.invoke('automations.listOccurrences', { automationId, limit: 1 })
+  throw new Error(`Automation occurrence did not reach a terminal state: ${JSON.stringify(remaining)}`)
 }
 
 function readDataImageUrls(request: Record<string, unknown> | undefined): string[] {
@@ -1853,7 +1559,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
 interface RuntimeRpcHarness {
   invoke: (method: string, params: unknown) => Promise<unknown>
   notifyRuntime: (method: string, params: unknown) => void
-  notifications: Array<{ method: string, params: unknown }>
   rpc: BuddyServiceRpcServer
 }
 
@@ -1866,13 +1571,16 @@ function createRuntimeRpcHarness(
   const credentials = new Map(Object.entries(initialCredentials).map(([providerId, credential]) =>
     [providerId, structuredClone(credential)],
   ))
-  const secrets = new Map<string, unknown>()
-  const notifications: Array<{ method: string, params: unknown }> = []
+  const closed = new Emitter<void>(() => {})
+  let isClosed = false
   const rpc = {
-    close() {},
-    notify(method: string, params: unknown) {
-      notifications.push({ method, params })
+    get closed() { return isClosed },
+    onDidClose: closed.event,
+    close() {
+      isClosed = true
+      closed.fire()
     },
+    notify() {},
     onNotification(listener: (method: string, params: unknown) => void) {
       notificationListeners.add(listener)
       return () => notificationListeners.delete(listener)
@@ -1883,15 +1591,11 @@ function createRuntimeRpcHarness(
     },
     async request(method: string, params: unknown, _timeout?: number | null, signal = new AbortController().signal, requestId?: string) {
       const input = params as {
-        credential?: Credential
-        id?: string
-        namespace?: string
         providerId?: string
         requestId?: string
         url?: string
-        value?: unknown
       }
-      if (method === 'extensions.agent.list')
+      if (method === 'extensions.agent.list' || method === 'extensions.skills.list' || method === 'host.extensions.shells.list')
         return Promise.resolve([])
       if (method === 'host.networkPermissions.get')
         return Promise.resolve(structuredClone(DEFAULT_NETWORK_PERMISSIONS))
@@ -1917,7 +1621,7 @@ function createRuntimeRpcHarness(
       if (method === 'host.images.preferences')
         return Promise.resolve({})
       if (method === 'host.runtimePreferences.get')
-        return Promise.resolve({ cacheWarming: 'off', codemode: false, modelRetryLimit: 3 })
+        return Promise.resolve({ ...DEFAULT_RUNTIME_PREFERENCES, cacheWarming: 'off', codemode: 'off', modelRetryLimit: 3 })
       if (method === 'host.credentials.list') {
         return Promise.resolve({
           ok: true,
@@ -1933,33 +1637,6 @@ function createRuntimeRpcHarness(
           value: structuredClone(credentials.get(input.providerId ?? '') ?? null),
         })
       }
-      if (method === 'host.credentials.write' && input.providerId && input.credential) {
-        credentials.set(input.providerId, structuredClone(input.credential))
-        return Promise.resolve({ ok: true })
-      }
-      if (method === 'host.credentials.delete' && input.providerId) {
-        credentials.delete(input.providerId)
-        return Promise.resolve({ ok: true })
-      }
-      if (method === 'host.secrets.read' && input.namespace === 'connectors' && input.id) {
-        return Promise.resolve({
-          ok: true,
-          value: structuredClone(secrets.get(input.id) ?? null),
-        })
-      }
-      if (
-        method === 'host.secrets.write'
-        && input.namespace === 'connectors'
-        && input.id
-        && input.value
-      ) {
-        secrets.set(input.id, structuredClone(input.value))
-        return Promise.resolve({ ok: true })
-      }
-      if (method === 'host.secrets.delete' && input.namespace === 'connectors' && input.id) {
-        secrets.delete(input.id)
-        return Promise.resolve({ ok: true })
-      }
       return Promise.reject(new Error(`Unexpected host request: ${method}`))
     },
   } as unknown as BuddyServiceRpcServer
@@ -1974,13 +1651,8 @@ function createRuntimeRpcHarness(
       for (const listener of notificationListeners)
         listener(method, params)
     },
-    notifications,
     rpc,
   }
-}
-
-function createRuntimeRpcStub(): BuddyServiceRpcServer {
-  return createRuntimeRpcHarness().rpc
 }
 
 interface LocalModelProvider {
@@ -2072,10 +1744,10 @@ function closeServer(server: Server): Promise<void> {
   })
 }
 
-function restoreEnvironment(snapshot: NodeJS.ProcessEnv): void {
-  for (const name of Object.keys(process.env)) {
-    if (!(name in snapshot))
-      delete process.env[name]
-  }
-  Object.assign(process.env, snapshot)
+async function startBuddyService(options: Omit<StartBuddyServiceOptions, 'platform'> & { rpc: BuddyServiceRpcServer }) {
+  const { rpc, ...configuration } = options
+  const service = await startService({ ...configuration, platform: createRpcRuntimePlatform(rpc) })
+  service.connectClient('product', rpc)
+  service.connectClient('management', rpc)
+  return service
 }

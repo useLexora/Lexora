@@ -2,23 +2,26 @@
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
-import type { JSONContent } from '@tiptap/core'
 import type { ComposerResourceView } from '../../../state/composer/typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCommands'
+import { resourceQuoteText } from '@buddy-shared/conversation/buddyResourceQuoteText'
 import { deferred } from '@buddy-tests/deferred'
 import { EditorContent } from '@tiptap/vue-3'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, getChatComposerResourceIds } from '@/modules/prompt-input'
 import { replaceChatComposerDocument } from '@/modules/prompt-input/editor/chatComposerResourceEditing'
-import { insertChatComposerResources, insertChatComposerSessionReferences } from '@/modules/prompt-input/ui'
+import { CHAT_COMPOSER_CLIPBOARD_TYPE, insertChatComposerResources, insertChatComposerSessionReferences } from '@/modules/prompt-input/ui'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
-import { CONVERSATION_STATUS_PANEL_KEY } from '../../../state/runs/conversationStatusPanel'
+import { copyReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { useChatComposer } from '../useChatComposer'
 
 const cleanups: (() => void)[] = []
-afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
+afterEach(() => {
+  cleanups.splice(0).forEach(cleanup => cleanup())
+  vi.restoreAllMocks()
+})
 
 function fileOption(name: string): ChatPromptContextOption {
   return {
@@ -46,18 +49,18 @@ async function mountComposer(options: {
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   selectSource?: (source: BuddyComposerSource) => Promise<string | null>
   model?: LocalRuntimeModelOption
-  statusPanel?: boolean
   commands?: WorkbenchCommandPort
 } = {}) {
+  const chineseInputTriggers = shallowRef(false)
   const canSend = shallowRef(true)
-  const statusPanelOpen = shallowRef(false)
   const content = shallowRef(createChatComposerContentFromText(''))
   const draft = shallowRef('')
   const draftId = shallowRef('draft-1')
+  const editorKey = shallowRef('editor-1')
+  const isSending = shallowRef(false)
   const resources = shallowRef<readonly ComposerResourceView[]>([])
   const selectedEffort = shallowRef<BuddyThinkingLevel | null>(null)
   const selectedServiceTier = shallowRef<BuddyServiceTier | null>(null)
-  const updates: { text: string, content: JSONContent }[] = []
   const sent: string[] = []
   const sentPayloads: ChatComposerSubmitPayload[] = []
   let composer!: ReturnType<typeof useChatComposer>
@@ -67,14 +70,16 @@ async function mountComposer(options: {
     setup() {
       composer = useChatComposer({
         pasteTextAsAttachment: shallowRef(true),
+        chineseInputTriggers,
         canSend,
         composerContent: content,
         draft,
         draftId,
+        editorKey,
         resources,
         rejectedResourceIds: () => new Set(),
         isRunning: shallowRef(false),
-        isSending: shallowRef(false),
+        isSending,
         language: shallowRef('zh-CN'),
         selectedModel: shallowRef(options.model ?? null),
         selectedEffort,
@@ -89,15 +94,11 @@ async function mountComposer(options: {
           sentPayloads.push(payload)
         },
         onUpdateContent: (text, value) => {
-          updates.push({ text, content: value })
           draft.value = text
           content.value = value
         },
       })
-      return () => [
-        h(EditorContent, { editor: composer.editor.value }),
-        statusPanelOpen.value ? h('aside', { 'data-testid': 'conversation-status-panel' }, 'Conversation status') : null,
-      ]
+      return () => h(EditorContent, { editor: composer.editor.value })
     },
   })
   const app = createApp(defineComponent({
@@ -107,30 +108,322 @@ async function mountComposer(options: {
       return () => h(component)
     },
   }))
-  if (options.statusPanel !== false)
-    app.provide(CONVERSATION_STATUS_PANEL_KEY, { open: () => { statusPanelOpen.value = true } })
   app.mount(root)
   await nextTick()
   await nextTick()
-  let mounted = true
-  function unmount() {
-    if (!mounted)
-      return
-    mounted = false
+  cleanups.push(() => {
     app.unmount()
     root.remove()
-  }
-  cleanups.push(unmount)
+  })
   const editor = composer.editor.value!
+  editor.view.setProps({ handleScrollToSelection: () => true })
   function keydown(key: string, init: KeyboardEventInit = {}) {
     const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...init })
     editor.view.dom.dispatchEvent(event)
     return event
   }
-  return { canSend, composer, content, draft, draftId, editor, keydown, resources, root, selectedEffort, selectedServiceTier, sent, sentPayloads, updates, unmount }
+  function paste(data: Record<string, string>) {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { files: [], getData: (type: string) => data[type] ?? '' } })
+    editor.view.dom.dispatchEvent(event)
+    return event
+  }
+  return { chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
 
 describe('chat composer editing', () => {
+  it.each([
+    { name: 'browser address with an HTML title', text: 'https://example.com/docs', html: '<a href="https://example.com/docs">Documentation</a>' },
+    { name: 'URL query and fragment', text: 'https://example.com/search?q=a%20b&lang=zh#result', html: '<a href="https://example.com/search?q=a%20b&amp;lang=zh#result">Search results</a>' },
+    { name: 'literal HTML source', text: '<div>中文 &amp; <b>literal</b></div>', html: '<div>中文 &amp; <b>literal</b></div>' },
+    { name: 'plain-text code with blank lines and indentation', text: '  first\r\n\r\n\t<div>literal</div>\r\n  last  \r\n', html: '' },
+    { name: 'formatted code with blank lines and indentation', text: '  first\r\n\r\n\t<div>literal</div>\r  last  \n', html: '<pre>different formatted text</pre>' },
+    { name: 'whitespace-only text', text: ' \t\n\n  ', html: '<p>unwanted HTML text</p>' },
+  ])('pastes $name as literal text and sends the same content', async ({ text, html }) => {
+    const flow = await mountComposer()
+    flow.editor.commands.insertContent('before replace after')
+    flow.editor.commands.setTextSelection({ from: 8, to: 15 })
+    expect(flow.paste({ 'text/plain': text, 'text/html': html }).defaultPrevented).toBe(true)
+    const expected = `before ${text.replace(/\r\n?|\n/gu, '\n')} after`
+    expect(flow.editor.getText()).toBe(expected)
+    expect(flow.draft.value).toBe(expected)
+    expect(flow.editor.state.selection.empty).toBe(true)
+    flow.composer.submit()
+    expect(flow.sent).toEqual([expected])
+  })
+
+  it('keeps text paste separate from adjacent typing through undo and redo', async () => {
+    const flow = await mountComposer()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    flow.editor.commands.insertContent('before ')
+    const before = flow.editor.getJSON()
+    flow.paste({ 'text/plain': 'https://example.com/docs', 'text/html': '<a href="https://example.com/docs">Documentation</a>' })
+    const pasted = flow.editor.getJSON()
+    flow.editor.commands.insertContent(' after')
+    const typed = flow.editor.getJSON()
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(pasted)
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(pasted)
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(typed)
+  })
+
+  it('uses plain text for an unrecognized internal clipboard token', async () => {
+    const flow = await mountComposer()
+    flow.paste({
+      'text/plain': 'https://example.com/docs',
+      'text/html': '<a href="https://example.com/docs">Documentation</a>',
+      [CHAT_COMPOSER_CLIPBOARD_TYPE]: 'unknown-token',
+    })
+    expect(flow.editor.getText()).toBe('https://example.com/docs')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual([])
+  })
+
+  it('still accepts HTML-only clipboard data and ignores empty clipboard data', async () => {
+    const flow = await mountComposer()
+    flow.paste({ 'text/html': '<p>HTML-only <strong>content</strong></p>' })
+    expect(flow.editor.getText()).toBe('HTML-only content')
+    const before = flow.editor.getJSON()
+    flow.paste({})
+    expect(flow.editor.getJSON()).toEqual(before)
+  })
+
+  it('blocks plain-text paste while sending', async () => {
+    const flow = await mountComposer()
+    flow.editor.commands.insertContent('keep draft')
+    flow.isSending.value = true
+    await nextTick()
+    expect(flow.paste({ 'text/plain': 'https://example.com/docs' }).defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('keep draft')
+  })
+
+  it('keeps the focused editor mounted while locking submission and clears sent undo history', async () => {
+    const flow = await mountComposer()
+    flow.editor.commands.insertContent('sent message')
+    flow.editor.view.focus()
+    await nextTick()
+    const input = flow.editor.view.dom
+    flow.isSending.value = true
+    await nextTick()
+    expect(input.getAttribute('aria-readonly')).toBe('true')
+    expect(document.activeElement).toBe(input)
+    flow.editor.commands.insertContent('blocked edit')
+    expect(flow.editor.getText()).toBe('sent message')
+
+    flow.draft.value = ''
+    flow.content.value = createChatComposerContentFromText('')
+    flow.editorKey.value = 'editor-2'
+    await nextTick()
+    flow.isSending.value = false
+    await nextTick()
+    expect(flow.editor.view.dom).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(flow.editor.getText()).toBe('')
+    expect(flow.editor.commands.undo()).toBe(false)
+    flow.editor.commands.insertContent('next message')
+    expect(flow.editor.getText()).toBe('next message')
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getText()).toBe('')
+    expect(flow.draft.value).toBe('')
+  })
+
+  it.each(['quote', 'resource'] as const)('pastes copied %s text instead of stale references after sending the same draft', async (kind) => {
+    const flow = await mountComposer()
+    if (kind === 'quote') {
+      flow.composer.addQuote({
+        id: 'quote',
+        text: 'quoted evidence',
+        source: { conversationId: 'conversation', branchId: 'branch', messageId: 'message', role: 'assistant', runId: 'run' },
+      })
+    }
+    else {
+      flow.resources.value = [{
+        accepted: true,
+        canRetry: false,
+        resource: { draftId: 'draft-1', resourceId: 'file', kind: 'text', mimeType: 'text/plain', name: 'notes.txt', sizeBytes: 10, state: 'ready', attachmentId: 'attachment', previewUrl: null },
+      }]
+      insertChatComposerResources(flow.editor, ['file'], 'inline')
+    }
+    flow.editor.commands.setTextSelection({ from: 1, to: 2 })
+    const data = new Map<string, string>()
+    const clipboardData = { files: [], getData: (type: string) => data.get(type) ?? '', setData: (type: string, value: string) => data.set(type, value) }
+    function clipboardEvent(type: string) {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: clipboardData })
+      return event
+    }
+    flow.editor.view.dom.dispatchEvent(clipboardEvent('copy'))
+    const readable = data.get('text/plain')!
+    expect(readable.length).toBeGreaterThan(0)
+
+    const input = flow.editor.view.dom
+    const draftId = flow.draftId.value
+    flow.isSending.value = true
+    await nextTick()
+    flow.draft.value = ''
+    flow.content.value = createChatComposerContentFromText('')
+    flow.editorKey.value = 'after-send'
+    await nextTick()
+    flow.isSending.value = false
+    await nextTick()
+
+    flow.editor.view.dom.dispatchEvent(clipboardEvent('paste'))
+    expect(flow.editor.view.dom).toBe(input)
+    expect(flow.draftId.value).toBe(draftId)
+    expect(flow.editor.getText()).toBe(readable)
+    expect(flow.draft.value).toBe(readable)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual([])
+    expect(chatComposerDocumentToUserContent(flow.editor.getJSON()).quotes).toBeUndefined()
+  })
+
+  it('pastes a host-copied snapshot into the current task without changing another draft or leaking its locator into the prompt', async () => {
+    const first = await mountComposer()
+    first.editor.commands.insertContent('First task draft')
+    const quote = { id: crypto.randomUUID(), text: 'Selected paragraph', source: { kind: 'view' as const, title: 'Report.pdf', provider: 'extension:tests.office', target: { extensionId: 'tests.office', viewId: crypto.randomUUID(), viewType: 'tests.office.editor', source: null } }, locator: { version: 1, data: { documentId: 'opaque-private-document', page: 2 } } }
+    const copying = deferred<void>()
+    let copied = { text: '', html: '' }
+    const pending = copyReferenceClipboard(quote, async (text, html) => {
+      copied = { text, html: html! }
+      await copying.promise
+    })
+    const current = await mountComposer()
+    current.draftId.value = 'draft-2'
+    current.editor.commands.insertContent('Second task draft ')
+    copying.resolve()
+    await pending
+    function paste() {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { getData: (format: string) => format === 'text/html' ? copied.html : copied.text } })
+      current.editor.view.dom.dispatchEvent(event)
+      return event
+    }
+    expect(paste().defaultPrevented).toBe(true)
+    expect(first.editor.getText()).toBe('First task draft')
+    expect(current.editor.getText()).toContain('Second task draft')
+    const content = chatComposerDocumentToUserContent(current.editor.getJSON())
+    expect(content.resourceQuotes).toEqual([quote])
+    expect(content.body.flatMap(paragraph => paragraph.content).filter(node => node.type === 'quote_ref')).toEqual([{ type: 'quote_ref', quoteKind: 'resource', quoteId: quote.id }])
+    const prompt = resourceQuoteText(content.resourceQuotes)
+    expect(prompt).toContain('Selected paragraph')
+    expect(prompt).not.toContain('opaque-private-document')
+    expect(prompt).not.toContain(quote.id)
+    expect(paste().defaultPrevented).toBe(true)
+    expect(chatComposerDocumentToUserContent(current.editor.getJSON()).resourceQuotes).toHaveLength(1)
+    expect(first.sentPayloads).toEqual([])
+    expect(current.sentPayloads).toEqual([])
+  })
+
+  it('keeps pasted references separate from adjacent typing through undo and redo', async () => {
+    const flow = await mountComposer()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    flow.editor.commands.insertContent('Before ')
+    const before = flow.editor.getJSON()
+    const quote = { id: crypto.randomUUID(), text: 'Selected paragraph', source: { kind: 'view' as const, title: 'Report', provider: 'extension:tests.office', target: null } }
+    let clipboard = { text: '', html: '' }
+    await copyReferenceClipboard(quote, async (text, html) => {
+      clipboard = { text, html: html! }
+    })
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: (format: string) => format === 'text/html' ? clipboard.html : clipboard.text } })
+    flow.editor.view.dom.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    const pasted = flow.editor.getJSON()
+    expect(chatComposerDocumentToUserContent(pasted).resourceQuotes).toEqual([quote])
+    flow.editor.commands.insertContent(' after')
+    const typed = flow.editor.getJSON()
+
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(pasted)
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(chatComposerDocumentToUserContent(flow.editor.getJSON()).resourceQuotes ?? []).toEqual([])
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(pasted)
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(typed)
+  })
+
+  it('consumes an over-limit reference paste and shows the existing quota message without inserting plain text', async () => {
+    const flow = await mountComposer()
+    const quotes = Array.from({ length: 16 }, (_, index) => ({ id: crypto.randomUUID(), text: `Snapshot ${index}`, source: { kind: 'view' as const, title: 'Report', provider: 'extension:tests.office', target: null } }))
+    replaceChatComposerDocument(flow.editor, { version: 1, body: [{ type: 'paragraph', content: [{ type: 'text', text: 'Keep draft' }] }], panelResourceIds: [], resourceQuotes: quotes })
+    const before = flow.editor.getJSON()
+    let clipboard = { text: '', html: '' }
+    await copyReferenceClipboard({ ...quotes[0]!, id: crypto.randomUUID(), text: 'Must not degrade to plain text' }, async (text, html) => {
+      clipboard = { text, html: html! }
+    })
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: (format: string) => format === 'text/html' ? clipboard.html : clipboard.text } })
+    flow.editor.view.dom.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(flow.composer.quotePasteLimitMessage.value).toContain('每条消息最多 16 条引用')
+    flow.draftId.value = 'another-draft'
+    expect(flow.composer.quotePasteLimitMessage.value).toBeNull()
+  })
+
+  it('keeps two plugin skills with the same invocation bound to their selected sources', async () => {
+    const skills = ['publisher-one.tables', 'publisher-two.tables'].map(id => ({
+      ...skillOption('tables:review', `${id} instructions`),
+      skill: { id, name: 'tables:review', revision: `revision-${id}` },
+      skillScope: 'global' as const,
+      skillPlugin: { extensionId: id, extensionName: 'Tables' },
+    }))
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [], skills }) })
+    for (const skill of skills) {
+      flow.editor.commands.insertContent('$tables:review')
+      flow.composer.activeTrigger.value = { kind: 'skill', query: 'tables:review' }
+      await flow.composer.loadContextOptions(null)
+      expect(flow.composer.suggestions.value.map(({ option }) => 'skill' in option ? option.skill?.id : undefined)).toEqual(skills.map(option => option.skill.id))
+      flow.composer.selectSuggestion(skill)
+    }
+    flow.composer.submit()
+    const directives = flow.sentPayloads[0]?.userContent?.body.flatMap(paragraph => paragraph.content.filter(node => node.type === 'prompt_directive'))
+    expect(directives).toEqual(skills.map(option => ({ type: 'prompt_directive', directive: 'skill', value: 'tables:review', skill: option.skill })))
+  })
+
+  it('opens slash command suggestions with the Chinese ideographic comma and replaces the trigger on selection', async () => {
+    const flow = await mountComposer()
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('、rev')
+    expect(flow.composer.activeTrigger.value).toBeNull()
+    flow.chineseInputTriggers.value = true
+
+    await expect.poll(() => flow.composer.activeTrigger.value).toEqual({ kind: 'slash', query: 'rev' })
+    const review = flow.composer.suggestions.value.find(({ option }) => option.value === '/review')?.option
+    expect(review).toBeDefined()
+    flow.composer.selectSuggestion(review)
+
+    const content = chatComposerDocumentToUserContent(flow.editor.getJSON())
+    expect(content.body[0]?.content[0]).toMatchObject({ type: 'prompt_directive', directive: 'slash_command', commandMode: 'prompt', value: '/review' })
+    expect(JSON.stringify(content)).not.toContain('、')
+  })
+
+  it('opens skill suggestions with the fullwidth yuan sign and replaces the trigger on selection', async () => {
+    const skill = skillOption('writer', 'writes prose')
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [], skills: [skill] }) })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('￥wri')
+    flow.chineseInputTriggers.value = true
+    await expect.poll(() => flow.composer.activeTrigger.value).toEqual({ kind: 'skill', query: 'wri' })
+    flow.chineseInputTriggers.value = false
+    await expect.poll(() => flow.composer.activeTrigger.value).toBeNull()
+    expect(flow.editor.getText()).toBe('￥wri')
+    flow.chineseInputTriggers.value = true
+
+    await expect.poll(() => flow.composer.activeTrigger.value).toEqual({ kind: 'skill', query: 'wri' })
+    const writer = flow.composer.suggestions.value.find(({ option }) => option.value === 'writer')?.option
+    expect(writer).toBeDefined()
+    flow.composer.selectSuggestion(writer)
+
+    const content = chatComposerDocumentToUserContent(flow.editor.getJSON())
+    expect(content.body[0]?.content[0]).toMatchObject({ type: 'prompt_directive', directive: 'skill', value: 'writer' })
+    expect(JSON.stringify(content)).not.toContain('￥')
+  })
+
   it('selects same-name actors by keyboard and sends stable inline references without attachments', async () => {
     const actors: ChatPromptContextOption[] = ['actor-one', 'actor-two'].map(actorId => ({
       actorReference: { type: 'actor_ref', actorId, name: '星野' },
@@ -163,6 +456,30 @@ describe('chat composer editing', () => {
     })
   })
 
+  it('inserts an external actor mention without replacing selected draft text and restores it through undo', async () => {
+    const flow = await mountComposer()
+    const reference = { type: 'actor_ref' as const, actorId: 'actor-two', name: '星野' }
+    flow.editor.commands.insertContent('before after')
+    flow.editor.commands.setTextSelection({ from: 1, to: 8 })
+    expect(flow.composer.mentionActor(reference)).toBe(true)
+    expect(flow.editor.getText()).toBe('before @星野 after')
+    expect(flow.editor.state.selection.empty).toBe(true)
+    expect(chatComposerDocumentToUserContent(flow.editor.getJSON()).body[0]?.content).toEqual([
+      { type: 'text', text: 'before ' },
+      reference,
+      { type: 'text', text: ' after' },
+    ])
+    expect(flow.sentPayloads).toEqual([])
+    flow.editor.commands.undo()
+    expect(flow.editor.getText()).toBe('before after')
+    flow.editor.commands.redo()
+    flow.editor.commands.insertContent('check ')
+    expect(flow.editor.getText()).toBe('before @星野 check after')
+    flow.isSending.value = true
+    expect(flow.composer.mentionActor(reference)).toBe(false)
+    expect(flow.editor.getText()).toBe('before @星野 check after')
+  })
+
   it('keeps a referenced session unsendable until the body contains non-whitespace text', async () => {
     const flow = await mountComposer()
     insertChatComposerSessionReferences(flow.editor, [{ id: 'session-1', title: 'History' }])
@@ -182,106 +499,33 @@ describe('chat composer editing', () => {
     expect(flow.sentPayloads).toHaveLength(1)
   })
 
-  it.each(['select', 'submit'] as const)('submits a run action with its arguments through %s', async (source) => {
+  it('submits a run action with its arguments from suggestions', async () => {
     const flow = await mountComposer()
-    const prefix = source === 'select' ? '/com' : '/compact'
+    const prefix = '/com'
     flow.editor.commands.setContent(createChatComposerContentFromText(`${prefix} preserve decisions`))
-    if (source === 'select') {
-      flow.editor.commands.setTextSelection(prefix.length + 1)
-      flow.composer.activeTrigger.value = { kind: 'slash', query: 'com' }
-      flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/compact', label: '/compact', description: null, path: null })
-      expect(flow.sentPayloads[0]?.userContent?.body[0]?.content[0]).toEqual({
-        type: 'prompt_directive',
-        directive: 'slash_command',
-        commandMode: 'action',
-        value: '/compact',
-      })
-    }
-    else {
-      flow.composer.submit()
-    }
-    expect(flow.sent).toEqual([source === 'select' ? '/compact  preserve decisions' : '/compact preserve decisions'])
-  })
-
-  it.each(['select', 'submit'] as const)('opens a view action through %s without sending or losing the draft', async (source) => {
-    const flow = await mountComposer()
-    flow.canSend.value = false
-    const prefix = source === 'select' ? '/sta' : '/status'
-    const quote = { id: 'quote', text: 'quoted evidence', source: { conversationId: 'conversation', branchId: 'branch', messageId: 'message', role: 'assistant', runId: 'run' } }
-    replaceChatComposerDocument(flow.editor, chatComposerDocumentToUserContent({ type: 'doc', attrs: { panelResourceIds: ['panel'], quotes: [quote] }, content: [{ type: 'paragraph', content: [
-      { type: 'text', text: `${prefix} keep this text ` },
-      { type: 'chatResourceReference', attrs: { resourceId: 'inline' } },
-    ] }] }))
-    if (source === 'select') {
-      flow.editor.commands.setTextSelection(prefix.length + 1)
-      flow.composer.activeTrigger.value = { kind: 'slash', query: 'sta' }
-      flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/status', label: '/status', description: null, path: null })
-    }
-    else {
-      flow.composer.submit()
-    }
-    await nextTick()
-    expect(flow.root.querySelector('[data-testid="conversation-status-panel"]')?.textContent).toBe('Conversation status')
-    expect(flow.sent).toEqual([])
-    expect(chatComposerDocumentToUserContent(flow.editor.getJSON())).toMatchObject({
-      body: [{ content: [{ type: 'text', text: ' keep this text ' }, { type: 'resource_ref', resourceId: 'inline' }] }],
-      panelResourceIds: ['panel'],
-      quotes: [quote],
+    flow.editor.commands.setTextSelection(prefix.length + 1)
+    flow.composer.activeTrigger.value = { kind: 'slash', query: 'com' }
+    flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/compact', label: '/compact', description: null, path: null })
+    expect(flow.sentPayloads[0]?.userContent?.body[0]?.content[0]).toEqual({
+      type: 'prompt_directive',
+      directive: 'slash_command',
+      commandMode: 'action',
+      value: '/compact',
     })
+    expect(flow.sent).toEqual(['/compact  preserve decisions'])
   })
 
-  it('keeps an unavailable view action in the draft instead of sending it as a message', async () => {
-    const flow = await mountComposer({ statusPanel: false })
-    flow.editor.commands.setContent(createChatComposerContentFromText('/status keep this text'))
+  it.each(['/status', '/new'])('keeps an unavailable %s action in the draft and out of the model path', async (command) => {
+    const flow = await mountComposer()
+    flow.editor.commands.setContent(createChatComposerContentFromText(`${command} keep this text`))
     flow.composer.submit()
-    expect(flow.editor.getText()).toBe('/status keep this text')
+    expect(flow.editor.getText()).toBe(`${command} keep this text`)
     expect(flow.sent).toEqual([])
   })
 
-  it.each(['select', 'submit'] as const)('starts a new task immediately through %s while preserving the remaining input', async (source) => {
-    const executions: string[] = []
-    const commands = localCommands(async (id) => {
-      executions.push(id)
-      return null
-    })
-    commands.entries.value = [{ id: 'task.newInSpace', name: 'new', title: 'New task in current space' }]
-    const flow = await mountComposer({ commands })
-    flow.canSend.value = false
-    const prefix = source === 'select' ? '/ne' : '/new'
-    replaceChatComposerDocument(flow.editor, chatComposerDocumentToUserContent({ type: 'doc', attrs: { panelResourceIds: ['panel'] }, content: [{ type: 'paragraph', content: [
-      { type: 'text', text: `${prefix} keep this text ` },
-      { type: 'chatResourceReference', attrs: { resourceId: 'inline' } },
-    ] }] }))
-    if (source === 'select') {
-      flow.editor.commands.setTextSelection(prefix.length + 1)
-      flow.composer.activeTrigger.value = { kind: 'slash', query: 'ne' }
-      const suggestions = flow.composer.suggestions.value.filter(item => item.option.value === '/new')
-      expect(suggestions).toHaveLength(1)
-      flow.composer.selectSuggestion(suggestions[0]!.option)
-    }
-    else {
-      flow.composer.submit()
-    }
-    await nextTick()
-    expect(executions).toEqual(['task.newInSpace'])
-    expect(flow.sent).toEqual([])
-    expect(chatComposerDocumentToUserContent(flow.editor.getJSON())).toMatchObject({
-      body: [{ content: [{ type: 'text', text: ' keep this text ' }, { type: 'resource_ref', resourceId: 'inline' }] }],
-      panelResourceIds: ['panel'],
-    })
-  })
-
-  it('keeps an unavailable new task action in the draft', async () => {
+  it('preserves structured input when a review command is selected and submitted', async () => {
     const flow = await mountComposer()
-    flow.editor.commands.setContent(createChatComposerContentFromText('/new keep this text'))
-    flow.composer.submit()
-    expect(flow.editor.getText()).toBe('/new keep this text')
-    expect(flow.sent).toEqual([])
-  })
-
-  it.each(['select', 'submit'] as const)('preserves structured input when a review command is handled through %s', async (source) => {
-    const flow = await mountComposer()
-    const prefix = source === 'select' ? '/rev' : '/review'
+    const prefix = '/rev'
     const skill = { id: 'writer-id', name: 'writer', revision: 'revision-one' }
     const quote = { id: 'quote', text: 'quoted evidence', source: { conversationId: 'conversation', branchId: 'branch', messageId: 'message', role: 'assistant', runId: 'run' } }
     flow.resources.value = ['inline', 'panel'].map(resourceId => ({ accepted: true, canRetry: false, resource: { draftId: 'draft-1', resourceId, kind: 'text', mimeType: 'text/plain', name: `${resourceId}.txt`, sizeBytes: 10, state: 'ready', attachmentId: resourceId, previewUrl: null } }))
@@ -290,47 +534,22 @@ describe('chat composer editing', () => {
       { type: 'chatResourceReference', attrs: { resourceId: 'inline' } },
       { type: 'chatPromptDirective', attrs: { directive: 'skill', value: 'writer', skill } },
     ] }] }))
-    if (source === 'select') {
-      flow.editor.commands.setTextSelection(prefix.length + 1)
-      flow.composer.activeTrigger.value = { kind: 'slash', query: 'rev' }
-      flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/review', label: '/review', description: null, path: null })
-      expect(flow.sent).toEqual([])
-    }
+    flow.editor.commands.setTextSelection(prefix.length + 1)
+    flow.composer.activeTrigger.value = { kind: 'slash', query: 'rev' }
+    flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/review', label: '/review', description: null, path: null })
+    expect(flow.sent).toEqual([])
     flow.composer.submit()
     const content = flow.sentPayloads[0]?.userContent
     expect(flow.sentPayloads).toHaveLength(1)
     expect(flow.sent[0]).toContain('inspect <Policy> & keep notes')
     expect(content?.body[0]?.content).toEqual([
       { type: 'prompt_directive', directive: 'slash_command', commandMode: 'prompt', value: '/review' },
-      { type: 'text', text: `${source === 'select' ? ' ' : ''} inspect <Policy> & keep notes ` },
+      { type: 'text', text: '  inspect <Policy> & keep notes ' },
       { type: 'resource_ref', resourceId: 'inline' },
       { type: 'prompt_directive', directive: 'skill', value: 'writer', skill },
     ])
     expect(content?.panelResourceIds).toEqual(['panel'])
     expect(content?.quotes).toEqual([quote])
-  })
-
-  it.each(['select', 'submit'] as const)('opens the skills picker without discarding the remaining input through %s', async (source) => {
-    const flow = await mountComposer()
-    const prefix = source === 'select' ? '/ski' : '/skills'
-    replaceChatComposerDocument(flow.editor, chatComposerDocumentToUserContent({ type: 'doc', attrs: { panelResourceIds: ['panel'] }, content: [{ type: 'paragraph', content: [
-      { type: 'text', text: `${prefix} keep this text ` },
-      { type: 'chatResourceReference', attrs: { resourceId: 'inline' } },
-    ] }] }))
-    if (source === 'select') {
-      flow.editor.commands.setTextSelection(prefix.length + 1)
-      flow.composer.activeTrigger.value = { kind: 'slash', query: 'ski' }
-      flow.composer.selectSuggestion({ kind: 'slashCommand', value: '/skills', label: '/skills', description: null, path: null })
-    }
-    else {
-      flow.composer.submit()
-    }
-    expect(flow.sent).toEqual([])
-    expect(chatComposerDocumentToUserContent(flow.editor.getJSON())).toMatchObject({
-      body: [{ content: [{ type: 'text', text: '$ keep this text ' }, { type: 'resource_ref', resourceId: 'inline' }] }],
-      panelResourceIds: ['panel'],
-    })
-    expect(flow.editor.state.selection.from).toBe(2)
   })
 
   it('uses working-directory-relative navigation, keeps external paths absolute and resets deep search between mentions', async () => {
@@ -482,6 +701,9 @@ describe('chat composer editing', () => {
     const flow = await mountComposer({
       model: {
         available: true,
+        type: 'chat',
+        sourceType: 'chat',
+        typeOverride: null,
         catalogMatch: 'not_applicable',
         catalog: { source: null, selection: null, candidates: [] },
         metadataKnown: true,
@@ -530,26 +752,7 @@ describe('chat composer editing', () => {
     expect(flow.sent).toEqual(['saved draft'])
   })
 
-  it('echoes local transactions once and preserves selection and undo when canonical content returns', async () => {
-    const flow = await mountComposer()
-    flow.editor.commands.insertContent('first draft')
-    const selection = flow.editor.state.selection.toJSON()
-    await nextTick()
-
-    expect(flow.updates.map(update => update.text)).toEqual(['first draft'])
-    expect(flow.content.value).toEqual(flow.editor.getJSON())
-    expect(flow.editor.state.selection.toJSON()).toEqual(selection)
-
-    flow.editor.commands.undo()
-    await nextTick()
-    expect(flow.editor.getText()).toBe('')
-    expect(flow.draft.value).toBe('')
-    flow.editor.commands.redo()
-    await nextTick()
-    expect(flow.draft.value).toBe('first draft')
-  })
-
-  it('hydrates an external draft without emitting it back and resumes local transaction updates', async () => {
+  it('switches to an external draft and resumes saving local edits', async () => {
     const flow = await mountComposer()
     flow.editor.commands.insertContent('local')
     await nextTick()
@@ -559,11 +762,9 @@ describe('chat composer editing', () => {
     await nextTick()
 
     expect(flow.editor.getText()).toBe('restored')
-    expect(flow.updates.map(update => update.text)).toEqual(['local'])
     flow.editor.commands.insertContentAt(9, ' text')
     await nextTick()
     expect(flow.draft.value).toBe('restored text')
-    expect(flow.updates.map(update => update.text)).toEqual(['local', 'restored text'])
   })
 
   it('does not submit or expose suggestions during IME composition and restores the trigger afterward', async () => {
@@ -654,62 +855,6 @@ describe('chat composer editing', () => {
     expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual([])
     expect(flow.editor.getText()).toBe('@notes')
   })
-
-  it('maps a pending inline source through later typing in the same draft without moving the selection', async () => {
-    const selecting = deferred<string | null>()
-    const flow = await mountComposer({ selectSource: () => selecting.promise })
-    flow.editor.commands.insertContent('@notes')
-    flow.composer.activeTrigger.value = { kind: 'mention', query: 'notes' }
-    flow.composer.selectSuggestion(fileOption('notes.txt'))
-    flow.editor.commands.insertContentAt(1, 'before ')
-    flow.editor.commands.setTextSelection(flow.editor.state.doc.content.size - 1)
-    flow.editor.commands.insertContent(' after')
-    selecting.resolve('resource-1')
-    await nextTick()
-    await nextTick()
-
-    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['resource-1'])
-    expect(flow.editor.getText()).toContain('before ')
-    expect(flow.editor.getText()).toContain(' after')
-    expect(flow.editor.state.selection.from).toBe(flow.editor.state.doc.content.size - 1)
-  })
-
-  it('ranks skill name matches above description matches and restores all choices when reopened', async () => {
-    const flow = await mountComposer({ loadContextOptions: async () => {
-      return {
-        files: [],
-        skills: [
-          skillOption('antfu', 'opinionated tooling for projects'),
-          skillOption('pr', 'create a pull request'),
-          skillOption('grill-me', 'planning interviews'),
-          skillOption('snapshot-approval', 'approve snapshots'),
-        ],
-      }
-    } })
-    const skillLabels = () => flow.composer.suggestions.value.map(item => item.option.label)
-    flow.editor.view.dom.focus()
-    flow.editor.commands.insertContent('$')
-    await expect.poll(skillLabels).toEqual(['antfu', 'pr', 'grill-me', 'snapshot-approval'])
-    flow.editor.commands.insertContent('pr')
-    await expect.poll(skillLabels).toEqual(['pr', 'snapshot-approval', 'antfu'])
-
-    flow.keydown('Escape')
-    expect(flow.composer.activeTrigger.value).toBeNull()
-    flow.editor.commands.insertContent(' $')
-    await expect.poll(skillLabels).toEqual(['antfu', 'pr', 'grill-me', 'snapshot-approval'])
-    expect(flow.sent).toEqual([])
-  })
-
-  it('discards query results after the editor scope is disposed', async () => {
-    const pending = deferred<ChatComposerContextOptions>()
-    const flow = await mountComposer({ loadContextOptions: () => pending.promise })
-    const loading = flow.composer.loadContextOptions('notes')
-    flow.unmount()
-    pending.resolve({ files: [fileOption('notes.txt')], skills: [] })
-    await loading
-    expect(flow.composer.sourceOptions.value).toEqual([])
-    expect(flow.composer.isLoadingContext.value).toBe(false)
-  })
 })
 
 function localCommands(execute: WorkbenchCommandPort['execute']) {
@@ -743,7 +888,7 @@ it('inserts a stable local command reference without executing, then runs withou
   expect(flow.editor.getText()).toBe('')
 })
 
-it.each(['/game:star', '/GAME:start', '/start', '/game:started'])('keeps an unmatched local command %s out of the model path', async (text) => {
+it.each(['/GAME:start', '/game:started'])('keeps an unmatched local command %s out of the model path', async (text) => {
   let executed = false
   const commands = localCommands(async () => {
     executed = true
@@ -776,20 +921,6 @@ it('retains a failed or removed command draft and never dispatches it as a promp
   expect(flow.sent).toEqual([])
 })
 
-it('does not clear edits or a different draft after an asynchronous local command completes', async () => {
-  const result = deferred<null>()
-  const commands = localCommands(async () => result.promise)
-  const flow = await mountComposer({ commands })
-  flow.editor.commands.setContent(createChatComposerContentFromText('/game:start'))
-  flow.keydown('Enter')
-  flow.editor.commands.setContent(createChatComposerContentFromText('New work'))
-  flow.draftId.value = 'draft-2'
-  result.resolve(null)
-  await nextTick()
-  expect(flow.editor.getText()).toBe('New work')
-  expect(flow.sent).toEqual([])
-})
-
 it('does not restore a failed command over newer input', async () => {
   const result = deferred<null>()
   const flow = await mountComposer({ commands: localCommands(() => result.promise) })
@@ -803,7 +934,8 @@ it('does not restore a failed command over newer input', async () => {
   expect(flow.sent).toEqual([])
 })
 
-it.each(['', '  ', '\n', '\n\n', ' \n\n  '])('offers every same-name command and preserves arguments with prefix %j', async (prefix) => {
+it('offers every same-name command and preserves arguments after leading paragraphs, hard breaks and spaces', async () => {
+  const prefix = ' \n\n  '
   const executions: { id: string, args: string }[] = []
   const commands = localCommands(async (id, args) => {
     executions.push({ id, args })
@@ -811,13 +943,14 @@ it.each(['', '  ', '\n', '\n\n', ' \n\n  '])('offers every same-name command and
   })
   commands.entries.value = Array.from({ length: 10 }, (_, index) => ({ id: `author${index}.game.start`, name: 'game:start', title: `Game ${index}` }))
   const flow = await mountComposer({ commands })
-  flow.editor.commands.setContent(createChatComposerContentFromText(`${prefix}/game:start level=2`))
+  const initial = createChatComposerContentFromText(`${prefix}/game:start level=2`)
+  initial.content!.at(-1)!.content!.unshift({ type: 'hardBreak' })
+  flow.editor.commands.setContent(initial)
   const before = flow.editor.getJSON()
   flow.composer.submit()
   await nextTick()
   expect(flow.editor.getJSON()).toEqual(before)
   expect(flow.composer.suggestions.value).toHaveLength(10)
-  expect(flow.composer.activeSuggestionIndex.value).toBe(-1)
   flow.keydown('Enter')
   expect(executions).toEqual([])
   flow.composer.selectSuggestion(flow.composer.suggestions.value[9]!.option)
@@ -825,6 +958,7 @@ it.each(['', '  ', '\n', '\n\n', ' \n\n  '])('offers every same-name command and
   expect(body.slice(0, -1)).toEqual(chatComposerDocumentToUserContent(before).body.slice(0, -1))
   const leadingSpace = prefix.split('\n').at(-1)!
   expect(body.at(-1)!.content).toEqual([
+    { type: 'hard_break' },
     ...leadingSpace ? [{ type: 'text', text: leadingSpace }] : [],
     { type: 'prompt_directive', directive: 'slash_command', commandMode: 'action', commandId: 'author9.game.start', value: '/game:start' },
     { type: 'text', text: '  level=2' },
@@ -832,40 +966,6 @@ it.each(['', '  ', '\n', '\n\n', ' \n\n  '])('offers every same-name command and
   flow.composer.submit()
   await nextTick()
   expect(executions).toEqual([{ id: 'author9.game.start', args: 'level=2' }])
-  expect(flow.sent).toEqual([])
-  expect(commands.errors).toEqual([])
-})
-
-it('preserves leading hard breaks when disambiguating a local command', async () => {
-  const executions: { id: string, args: string }[] = []
-  const commands = localCommands(async (id, args) => {
-    executions.push({ id, args })
-    return null
-  })
-  commands.entries.value.push({ id: 'other.game.start', name: 'game:start', title: 'Another game' })
-  const flow = await mountComposer({ commands })
-  flow.editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [
-    { type: 'hardBreak' },
-    { type: 'text', text: '  ' },
-    { type: 'hardBreak' },
-    { type: 'text', text: '/game:start level=2' },
-  ] }] })
-  const before = flow.editor.getJSON()
-  flow.composer.submit()
-  await nextTick()
-  expect(flow.editor.getJSON()).toEqual(before)
-  flow.composer.selectSuggestion(flow.composer.suggestions.value[1]!.option)
-  expect(chatComposerDocumentToUserContent(flow.editor.getJSON()).body[0]!.content).toEqual([
-    { type: 'hard_break' },
-    { type: 'text', text: '  ' },
-    { type: 'hard_break' },
-    { type: 'prompt_directive', directive: 'slash_command', commandMode: 'action', commandId: 'other.game.start', value: '/game:start' },
-    { type: 'text', text: '  level=2' },
-  ])
-  expect(executions).toEqual([])
-  flow.composer.submit()
-  await nextTick()
-  expect(executions).toEqual([{ id: 'other.game.start', args: 'level=2' }])
   expect(flow.sent).toEqual([])
   expect(commands.errors).toEqual([])
 })

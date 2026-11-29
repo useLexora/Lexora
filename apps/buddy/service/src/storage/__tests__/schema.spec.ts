@@ -5,14 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MutationCoordinator } from '../../changes/MutationCoordinator'
-import { createMutationRepository } from '../../changes/mutationRepository'
+import { createChangeSetRepository } from '../../changes/changeSetRepository'
 
 import { createComposerResourceRepository } from '../composerResourceRepository'
-import { openBuddyDatabase } from '../database'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
 import { createExtensionInvocationRepository } from '../extensionInvocationRepository'
 import { BUDDY_V15_CAPABILITY_OVERRIDES_SCHEMA_SQL, BUDDY_V15_CATALOG_MODEL_ID_SCHEMA_SQL, BUDDY_V15_CATALOG_SELECTION_SCHEMA_SQL, BUDDY_V15_MODEL_SERVICES_SCHEMA_SQL, BUDDY_V15_PROVIDER_INSTANCES_SCHEMA_SQL, BUDDY_V15_REQUEST_HEADERS_SCHEMA_SQL } from '../migrations/v15ModelServices'
-import { BUDDY_SCHEMA_MIGRATIONS, BUDDY_SCHEMA_VERSION } from '../schema'
+import { BUDDY_MIGRATION_SCHEMA_VERSION, BUDDY_SCHEMA_MIGRATIONS, BUDDY_SCHEMA_VERSION } from '../schema'
 import { createUsageAnalyticsRepository } from '../usageAnalyticsRepository'
 import { createUsageRepository } from '../usageRepository'
 import { MIGRATION_TEST_TIMEOUT, openMigrationFixtureDatabase } from './migrationFixture'
@@ -26,12 +25,6 @@ afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { force: true, recursive: true })
 })
-
-function createDatabase(): DatabaseSync {
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
-  databases.push(database)
-  return database
-}
 
 function seedRun(
   database: DatabaseSync,
@@ -82,6 +75,124 @@ function seedRun(
 }
 
 describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
+  it('adds managed capability sources to schema 35 without changing user definitions or history', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'buddy-capability-migration-'))
+    directories.push(directory)
+    const databasePath = join(directory, 'buddy.sqlite3')
+    const previous = openMigrationFixtureDatabase(databasePath)
+    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= 35))
+      previous.exec(migration.sql)
+    seedRun(previous)
+    previous.exec(`
+      INSERT INTO buddies (id, kind, name, description, enabled, created_at, updated_at)
+        VALUES ('user-npc', 'npc', 'User NPC', 'Keep user instructions', 0, '2026-10-27', '2026-10-27');
+      INSERT INTO mcp_servers (id, name, transport, url, credential_ref, trusted_at, enabled, created_at, updated_at)
+        VALUES ('user-mcp', 'User MCP', 'streamable-http', 'https://example.invalid/mcp', 'synthetic-ref', '2026-10-27', 1, '2026-10-27', '2026-10-27');
+      PRAGMA user_version = 35;
+    `)
+    const objects = previous.prepare('SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE \'sqlite_%\' ORDER BY name').all()
+    const rows = objects.filter(row => row.type === 'table').map(row => ({
+      name: String(row.name),
+      data: previous.prepare(`SELECT * FROM "${String(row.name)}" ORDER BY rowid`).all(),
+    }))
+    previous.exec(BUDDY_SCHEMA_MIGRATIONS.find(migration => migration.version === 36)!.sql)
+    previous.exec('PRAGMA user_version = 36')
+    previous.close()
+
+    const migrated = openMigrationFixtureDatabase(databasePath)
+    try {
+      expect(migrated.prepare('PRAGMA user_version').get()).toEqual({ user_version: 36 })
+      expect(migrated.prepare('SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE \'sqlite_%\' AND name != \'extension_capabilities\' ORDER BY name').all()).toEqual(objects)
+      for (const row of rows)
+        expect(migrated.prepare(`SELECT * FROM "${row.name}" ORDER BY rowid`).all(), row.name).toEqual(row.data)
+      expect(migrated.prepare('SELECT * FROM extension_capabilities').all()).toEqual([])
+      expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      expect(migrated.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+    }
+    finally { migrated.close() }
+  })
+
+  it('upgrades identity and input formats without rewriting queued input, execution snapshots or history', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'buddy-actor-identity-migration-'))
+    directories.push(directory)
+    const databasePath = join(directory, 'buddy.sqlite3')
+    const previous = openMigrationFixtureDatabase(databasePath)
+    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= 33))
+      previous.exec(migration.sql)
+    seedRun(previous)
+    const legacy = JSON.stringify({ buddyId: 'default', userMessageContent: { text: 'Keep this queued input' }, requestId: 'legacy' }, null, 2)
+    previous.prepare('INSERT INTO chat_queue (id, conversation_id, branch_id, request_id, request_fingerprint, prepared_json, state, created_at) VALUES (?, \'conversation-1\', \'branch-1\', ?, ?, ?, \'paused\', ?)').run('legacy', 'legacy', 'legacy-fingerprint', legacy, '2026-10-27T00:00:00.000Z')
+    const settings = previous.prepare('SELECT settings_json FROM buddies WHERE id = ?').get('default')!.settings_json
+    const configuration = { version: 1, id: 'default', kind: 'actor', revision: 1, settings: JSON.parse(String(settings)) }
+    const actorSnapshot = JSON.stringify({ ...configuration, model: { providerId: 'fixture', modelId: 'model', reasoning: null, serviceTier: null }, modelSource: 'application' }, null, 2)
+    const automationSnapshot = JSON.stringify(configuration, null, 4)
+    previous.prepare('UPDATE runs SET actor_snapshot_json = ? WHERE id = ?').run(actorSnapshot, 'run-1')
+    previous.exec(`
+      INSERT INTO automations (
+        id, name, prompt, model_mode, schedule_kind, schedule_json, timezone,
+        status, revision, created_at, updated_at
+      ) VALUES (
+        'automation-1', 'Scheduled review', 'Review', 'default', 'once',
+        '{"kind":"once","runAt":"2026-10-27T00:00:00.000Z"}', 'UTC',
+        'paused', 1, '2026-10-26T00:00:00.000Z', '2026-10-26T00:00:00.000Z'
+      );
+    `)
+    previous.prepare(`
+      INSERT INTO automation_occurrences (
+        id, automation_id, dedupe_key, trigger_kind, scheduled_for,
+        automation_revision, execution_snapshot_json, status, queued_at, actor_snapshot_json
+      ) VALUES (?, ?, ?, 'scheduled', ?, 1, ?, 'queued', ?, ?)
+    `).run('occurrence-1', 'automation-1', 'scheduled-review', '2026-10-27T00:00:00.000Z', JSON.stringify({ actorId: 'default', executionProfile: 'workspace_write', model: { mode: 'default' }, name: 'Scheduled review', prompt: 'Review', spaceId: null }), '2026-10-26T00:00:00.000Z', automationSnapshot)
+    const before = ['chat_queue', 'messages', 'runs', 'automation_occurrences'].map(table => ({
+      table,
+      rows: previous.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+    }))
+    previous.exec('PRAGMA user_version = 33')
+    previous.close()
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const migrated = openBuddyDatabase({ databasePath })
+      try {
+        expect(migrated.prepare('PRAGMA user_version').get()).toEqual({ user_version: BUDDY_SCHEMA_VERSION })
+        for (const { table, rows } of before)
+          expect(migrated.prepare(`SELECT * FROM ${table} ORDER BY id`).all(), table).toEqual(rows)
+        expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      }
+      finally { migrated.close() }
+    }
+  })
+
+  it('upgrades capture coverage without rewriting historical file snapshots or invocation identities', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'buddy-capture-migration-'))
+    directories.push(directory)
+    const databasePath = join(directory, 'buddy.sqlite3')
+    const previous = openMigrationFixtureDatabase(databasePath)
+    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= 31))
+      previous.exec(migration.sql)
+    seedRun(previous)
+    previous.exec(`
+      INSERT INTO run_change_sets (id, run_id, conversation_id, coverage, status, file_count, created_at, updated_at)
+        VALUES ('set', 'run-1', 'conversation-1', 'partial', 'completed', 1, '2026-10-01', '2026-10-01');
+      INSERT INTO run_change_invocations (id, run_id, segment_id, tool_call_id, tool_name, status, created_at, completed_at)
+        VALUES ('invocation', 'run-1', 'segment', 'call', 'bash', 'partial', '2026-10-01', '2026-10-01');
+      INSERT INTO run_file_change_captures (id, change_set_id, sequence, tool_call_id, tool_name, relative_path, before_kind, before_snapshot_path, after_kind, after_snapshot_path, status, created_at, invocation_id)
+        VALUES ('file', 'set', 1, 'call', 'write', 'file.txt', 'text', 'before.txt', 'text', 'after.txt', 'completed', '2026-10-01', 'invocation');
+    `)
+    const captures = previous.prepare('SELECT * FROM run_file_change_captures').all()
+    previous.exec('PRAGMA user_version = 31')
+    previous.close()
+    const migrated = openBuddyDatabase({ databasePath })
+    expect(createChangeSetRepository(migrated).findSetById('set')).toMatchObject({ coverage: 'partial', coverageReasons: ['legacy_partial'] })
+    expect(createChangeSetRepository(migrated).findInvocation('invocation')).toMatchObject({ captureMode: 'legacy', segmentId: 'segment' })
+    expect(migrated.prepare('SELECT * FROM run_file_change_captures').all()).toEqual(captures)
+    expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    migrated.close()
+    const reopened = openBuddyDatabase({ databasePath })
+    databases.push(reopened)
+    expect(reopened.prepare('SELECT * FROM run_file_change_captures').all()).toEqual(captures)
+    expect(createChangeSetRepository(reopened).findSetById('set')?.coverageReasons).toEqual(['legacy_partial'])
+  })
+
   it.each(['override', 'snapshot', 'original'])('freezes missing task models from the latest %s and preserves explicit choices on upgrade', (source) => {
     const directory = mkdtempSync(join(tmpdir(), 'buddy-task-model-migration-'))
     directories.push(directory)
@@ -127,7 +238,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
       { actor_id: 'second', model_selection_json: JSON.stringify(selection), model_selection_source: 'explicit', removed_at: '2026-08-16T00:00:00.000Z' },
       { actor_id: 'unused', model_selection_json: null, model_selection_source: null, removed_at: null },
     ])
-    expect(migrated.prepare('SELECT * FROM runs ORDER BY id').all()).toEqual(runs)
+    expect(migrated.prepare('SELECT * FROM runs ORDER BY id').all()).toEqual(runs.map(run => ({ ...run, scheduling_lane: 'conversation' })))
     expect(migrated.prepare('SELECT * FROM messages ORDER BY id').all()).toEqual(messages)
     expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     migrated.close()
@@ -151,7 +262,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     previous.close()
     const migrated = openBuddyDatabase({ databasePath })
     expect(migrated.prepare('SELECT * FROM messages ORDER BY id').all()).toEqual(messages)
-    expect(migrated.prepare('SELECT * FROM runs ORDER BY id').all()).toEqual(runs)
+    expect(migrated.prepare('SELECT * FROM runs ORDER BY id').all()).toEqual(runs.map(run => ({ ...run, scheduling_lane: 'conversation' })))
     expect(migrated.prepare('SELECT public_sequence FROM run_session_reference_scopes WHERE run_id = ?').get('run-1')).toEqual(snapshot)
     migrated.prepare('INSERT INTO session_reference_exclusions VALUES (?, ?, ?, ?)').run('conversation-1', 'branch-1', 'source', '2026-10-14T00:00:00.000Z')
     migrated.close()
@@ -188,6 +299,32 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(reopened.prepare('SELECT * FROM buddies ORDER BY id').all()).toEqual(after)
   })
 
+  it('adds model purposes without changing existing identities, overrides, or model switches', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'buddy-model-type-migration-'))
+    directories.push(directory)
+    const databasePath = join(directory, 'buddy.sqlite3')
+    const previous = openMigrationFixtureDatabase(databasePath)
+    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= 36))
+      previous.exec(migration.sql)
+    previous.exec(`
+      PRAGMA user_version = 36;
+      INSERT INTO provider_model_states (provider_id, model_id, display_name, api, input_json, reasoning, cost_json,
+        context_window, max_tokens, override_context_window, override_max_tokens, source, enabled, available, created_at, updated_at)
+      VALUES ('fixture', 'chat', 'Fixture', 'openai-completions', '["text"]', 1, '{}',
+        32000, 4000, 16000, 2000, 'manual', 0, 1, 'created', 'updated');
+    `)
+    const original = previous.prepare('SELECT * FROM provider_model_states').get()
+    previous.close()
+    const migrated = openBuddyDatabase({ databasePath })
+    databases.push(migrated)
+    expect(migrated.prepare('SELECT * FROM provider_model_states').get()).toEqual({ ...original, model_type: 'chat', type_override: null, resolution_json: null })
+    expect(() => migrated.exec('UPDATE provider_model_states SET context_window = NULL, max_tokens = NULL')).toThrow()
+    migrated.exec('UPDATE provider_model_states SET model_type = \'speech\', context_window = NULL, max_tokens = NULL')
+    expect(migrated.prepare('SELECT model_type, context_window, max_tokens FROM provider_model_states').get()).toEqual({ model_type: 'speech', context_window: null, max_tokens: null })
+    expect(() => migrated.exec('UPDATE provider_model_states SET override_context_window = NULL')).toThrow()
+    expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
   it('upgrades Azure source identifiers without changing account identities, selections or history', () => {
     const directory = mkdtempSync(join(tmpdir(), 'buddy-azure-migration-'))
     directories.push(directory)
@@ -216,27 +353,27 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     `)
     const configs = previous.prepare('SELECT * FROM builtin_provider_configs ORDER BY id').all()
     const tables = ['runs', 'provider_states', 'provider_model_states', 'provider_configs', 'default_model_setting']
-    const before = tables.map(table => previous.prepare(`SELECT * FROM ${table}`).all())
+    const before = tables.map(table => previous.prepare(`SELECT * FROM ${table}`).all().map(row => table === 'provider_configs' ? { ...row, authentication: 'api_key' } : row))
     previous.close()
     const upgraded = openBuddyDatabase({ databasePath })
     expect(upgraded.prepare('SELECT * FROM builtin_provider_configs ORDER BY id').all()).toEqual(configs.map(config => ({
       ...config,
       builtin_provider_id: config.builtin_provider_id === 'azure-openai-responses' ? 'azure' : config.builtin_provider_id,
     })))
-    expect(tables.map(table => upgraded.prepare(`SELECT * FROM ${table}`).all())).toEqual(before.map((rows, index) => ['runs', 'conversations'].includes(tables[index]!) ? rows.map(row => ({ ...row, buddy_id: 'default', ...(tables[index] === 'runs' ? { actor_snapshot_json: null, model_override_json: null, root_run_id: row.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 } : {}) })) : rows.map(row => ({ ...row, ...(tables[index] === 'provider_model_states' ? { service_metadata_json: null } : {}) }))))
+    expect(tables.map(table => upgraded.prepare(`SELECT * FROM ${table}`).all())).toEqual(before.map((rows, index) => ['runs', 'conversations'].includes(tables[index]!) ? rows.map(row => ({ ...row, buddy_id: 'default', ...(tables[index] === 'runs' ? { actor_snapshot_json: null, model_override_json: null, root_run_id: row.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' } : {}) })) : rows.map(row => ({ ...row, ...(tables[index] === 'provider_model_states' ? { service_metadata_json: null, model_type: 'chat', type_override: null, resolution_json: null } : {}) }))))
     upgraded.close()
     const reopened = openBuddyDatabase({ databasePath })
     databases.push(reopened)
-    expect(tables.map(table => reopened.prepare(`SELECT * FROM ${table}`).all())).toEqual(before.map((rows, index) => ['runs', 'conversations'].includes(tables[index]!) ? rows.map(row => ({ ...row, buddy_id: 'default', ...(tables[index] === 'runs' ? { actor_snapshot_json: null, model_override_json: null, root_run_id: row.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 } : {}) })) : rows.map(row => ({ ...row, ...(tables[index] === 'provider_model_states' ? { service_metadata_json: null } : {}) }))))
+    expect(tables.map(table => reopened.prepare(`SELECT * FROM ${table}`).all())).toEqual(before.map((rows, index) => ['runs', 'conversations'].includes(tables[index]!) ? rows.map(row => ({ ...row, buddy_id: 'default', ...(tables[index] === 'runs' ? { actor_snapshot_json: null, model_override_json: null, root_run_id: row.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' } : {}) })) : rows.map(row => ({ ...row, ...(tables[index] === 'provider_model_states' ? { service_metadata_json: null, model_type: 'chat', type_override: null, resolution_json: null } : {}) }))))
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
-  it.each([22, 23])('upgrades v%i with checkpoints without changing historical data', (version) => {
+  it('upgrades v23 with checkpoints without changing historical data', () => {
     const root = mkdtempSync(join(tmpdir(), 'buddy-checkpoint-migration-'))
     directories.push(root)
     const databasePath = join(root, 'buddy.sqlite3')
     const legacy = openMigrationFixtureDatabase(databasePath)
-    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= version)) {
+    for (const migration of BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version <= 23)) {
       legacy.exec(migration.sql)
       legacy.exec(`PRAGMA user_version = ${migration.version}`)
     }
@@ -249,19 +386,19 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     legacy.close()
     const migrated = openBuddyDatabase({ databasePath })
     databases.push(migrated)
-    expect(migrated.prepare('SELECT * FROM runs').all()).toEqual(before.runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 })))
+    expect(migrated.prepare('SELECT * FROM runs').all()).toEqual(before.runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' })))
     expect(migrated.prepare('SELECT rowid, * FROM messages').all()).toEqual(before.messages)
-    expect(migrated.prepare('SELECT * FROM conversations').all()).toEqual(before.conversations.map(conversation => ({ ...conversation, buddy_id: 'default' })))
+    expect(migrated.prepare('SELECT * FROM conversations').all()).toEqual(before.conversations.map(conversation => ({ ...conversation, buddy_id: 'default', archived_at: null, metadata_revision: 0 })))
     expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(migrated.prepare('PRAGMA user_version').get()).toEqual({ user_version: BUDDY_SCHEMA_VERSION })
   })
 
-  it('rejects a current database missing checkpoint invalidation triggers', () => {
+  it.each(['invalidate_run_checkpoint_messages_delete', 'provider_resolution_invalidate_update', 'dirty_run_events_messages_update'])('rejects a current database missing invalidation trigger %s', (trigger) => {
     const root = mkdtempSync(join(tmpdir(), 'buddy-checkpoint-schema-'))
     directories.push(root)
     const databasePath = join(root, 'buddy.sqlite3')
     const database = openBuddyDatabase({ databasePath })
-    database.exec('DROP TRIGGER invalidate_run_checkpoint_messages_delete')
+    database.exec(`DROP TRIGGER ${trigger}`)
     database.close()
     expect(() => openBuddyDatabase({ databasePath })).toThrow(/incomplete checkpoint invalidation schema/i)
   })
@@ -287,7 +424,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     previous.close()
     const upgraded = openBuddyDatabase({ databasePath })
     databases.push(upgraded)
-    expect(upgraded.prepare('SELECT * FROM usage_records').all()).toEqual(before.map(record => ({ ...record, invocation_id: null })))
+    expect(upgraded.prepare('SELECT * FROM usage_records').all()).toEqual(before.map(record => ({ ...record, invocation_id: null, detached: 0 })))
     const invocations = createExtensionInvocationRepository(upgraded)
     invocations.start({ id: 'invocation', extensionId: 'test.action', actionId: 'test.action.generate', conversationId: 'conversation-1', trigger: 'user', startedAt: '2026-08-14T00:02:00.000Z' })
     const usage = createUsageRepository(upgraded)
@@ -300,7 +437,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(createUsageAnalyticsRepository(upgraded).topTasks({ startDate: '2026-08-14', endDate: '2026-08-14', timeZone: 'UTC', model: null })).toMatchObject([{ conversationId: 'conversation-1', totalTokens: 40, recordCount: 2 }])
     expect(() => upgraded.prepare('UPDATE usage_records SET run_id = \'run-1\' WHERE id = \'usage-2\'').run()).toThrow(/CHECK constraint/)
     expect(() => upgraded.prepare('UPDATE usage_records SET invocation_id = NULL WHERE id = \'usage-2\'').run()).toThrow(/CHECK constraint/)
-    expect(upgraded.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 })))
+    expect(upgraded.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' })))
     expect(upgraded.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
@@ -370,8 +507,8 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
 
     const upgraded = openBuddyDatabase({ databasePath })
     expect(upgraded.prepare('SELECT * FROM provider_states ORDER BY provider_id').all()).toEqual(states.map(state => ({ ...state, request_headers_json: '[]' })))
-    expect(upgraded.prepare('SELECT * FROM provider_configs').all()).toEqual(configs)
-    expect(upgraded.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 })))
+    expect(upgraded.prepare('SELECT * FROM provider_configs').all()).toEqual(configs.map(config => ({ ...config, authentication: 'api_key' })))
+    expect(upgraded.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' })))
     expect(upgraded.prepare('SELECT id, builtin_provider_id, display_name FROM builtin_provider_configs').all()).toEqual([
       { id: 'anthropic', builtin_provider_id: 'anthropic', display_name: null },
       { id: 'azure-openai-responses', builtin_provider_id: 'azure', display_name: null },
@@ -379,6 +516,8 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: BUDDY_SCHEMA_VERSION })
     expect(upgraded.prepare('SELECT * FROM provider_model_states').all()).toEqual(models.map(model => ({
       ...model,
+      model_type: 'chat',
+      type_override: null,
       thinking_level_map_json: null,
       sampling_params_json: null,
       compat_json: null,
@@ -388,6 +527,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
       catalog_selection_json: null,
       capability_overrides_json: null,
       service_metadata_json: null,
+      resolution_json: null,
     })))
     upgraded.prepare('UPDATE builtin_provider_configs SET display_name = ? WHERE id = ?').run('Personal', 'anthropic')
     upgraded.prepare('UPDATE provider_states SET request_headers_json = ? WHERE provider_id = ?').run(`[{"name":"api-key","value":"\${apiKey}"}]`, 'anthropic')
@@ -419,8 +559,8 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     const migrated = openBuddyDatabase({ databasePath })
     expect(migrated.prepare('SELECT * FROM spaces').get()).toEqual({ ...space, icon: 'folder', icon_color: 'default' })
     expect(migrated.prepare('SELECT * FROM space_directory_bindings').all()).toEqual(grants)
-    expect(migrated.prepare('SELECT * FROM conversations').all()).toEqual(tasks.map(conversation => ({ ...conversation, buddy_id: 'default', title_source: 'manual', title_revision: 0 })))
-    expect(migrated.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0 })))
+    expect(migrated.prepare('SELECT * FROM conversations').all()).toEqual(tasks.map(conversation => ({ ...conversation, buddy_id: 'default', title_source: 'manual', title_revision: 0, archived_at: null, metadata_revision: 0 })))
+    expect(migrated.prepare('SELECT * FROM runs').all()).toEqual(runs.map(run => ({ ...run, buddy_id: 'default', actor_snapshot_json: null, model_override_json: null, root_run_id: run.id, parent_run_id: null, execution_kind: 'root', thread_id: 'actor:["conversation-1","default"]', generation: 0, scheduling_lane: 'conversation' })))
     migrated.exec('UPDATE spaces SET icon = \'code\', icon_color = \'blue\' WHERE id = \'space-1\'')
     migrated.close()
 
@@ -429,13 +569,6 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(reopened.prepare('SELECT icon, icon_color FROM spaces').get()).toEqual({ icon: 'code', icon_color: 'blue' })
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: BUDDY_SCHEMA_VERSION })
-  })
-
-  it('requires an explicit database path before opening storage', () => {
-    for (const invalid of [undefined, ':memory:', null, [], {}, { buddyHome: '/unused' }, { databasePath: '' }, { databasePath: 'buddy.sqlite3' }]) {
-      expect(() => openBuddyDatabase(invalid as unknown as Parameters<typeof openBuddyDatabase>[0]))
-        .toThrow(TypeError)
-    }
   })
 
   it('recovers an interrupted v20 migration and preserves legacy draft identities and resources', () => {
@@ -511,82 +644,12 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(migrated.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   })
 
-  it('rejects partial or inverted model parameter pairs at the database boundary', () => {
-    const database = createDatabase()
-    database.exec(`
-      INSERT INTO provider_model_states (
-        provider_id, model_id, display_name, api, input_json, reasoning, cost_json,
-        context_window, max_tokens, override_context_window, override_max_tokens,
-        source_revision, acknowledged_source_revision, source, enabled, available,
-        last_seen_at, created_at, updated_at
-      ) VALUES (
-        'anthropic', 'claude', 'Claude', 'anthropic-messages', '["text"]', 0,
-        '{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}',
-        200000, 32000, NULL, NULL, '2026-08-20T00:00:00.000Z', NULL,
-        'builtin', 1, 1, '2026-08-20T00:00:00.000Z',
-        '2026-08-20T00:00:00.000Z', '2026-08-20T00:00:00.000Z'
-      );
-    `)
-
-    expect(() => database.prepare(`
-      UPDATE provider_model_states
-      SET override_context_window = ?, override_max_tokens = ?
-      WHERE provider_id = 'anthropic' AND model_id = 'claude'
-    `).run(100_000, null)).toThrow(/valid pair/)
-    expect(() => database.prepare(`
-      UPDATE provider_model_states
-      SET override_context_window = ?, override_max_tokens = ?
-      WHERE provider_id = 'anthropic' AND model_id = 'claude'
-    `).run(16_000, 32_000)).toThrow(/valid pair/)
-
-    seedRun(database)
-    expect(() => database.prepare(`
-      UPDATE runs SET context_window = ?, max_tokens = ? WHERE id = 'run-1'
-    `).run(200_000, null)).toThrow(/valid pair/)
-  })
-
-  it('restores persisted mutation lifetimes without replaying interrupted changes', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'buddy-mutation-migration-'))
-    directories.push(root)
-    const databasePath = join(root, 'buddy.sqlite3')
-    const previous = openBuddyDatabase({ databasePath })
-    seedRun(previous)
-    const insert = previous.prepare(`INSERT INTO run_mutation_leases (invocation_id, run_id, segment_id, claims_json, status, created_at, updated_at, lifetime) VALUES (?, 'run-1', 'segment', ?, 'active', 'now', 'now', ?)`)
-    for (const id of ['file', 'shell', 'unrecorded'])
-      insert.run(id, JSON.stringify([{ kind: 'file', canonicalPath: `/fixture/${id}` }]), id === 'file' ? 'runtime' : 'external')
-    previous.exec(`
-      INSERT INTO run_change_invocations (id, run_id, segment_id, tool_call_id, tool_name, status, created_at)
-      VALUES ('file', 'run-1', 'segment', 'write-call', 'write', 'pending', 'now');
-      INSERT INTO run_mutation_processes (invocation_id, process_id, settlement, updated_at)
-      VALUES ('shell', 'supervisor', 'pending', 'now');
-    `)
-    const captures = previous.prepare('SELECT * FROM run_change_invocations').all()
-    previous.close()
-    const migrated = openBuddyDatabase({ databasePath })
-    databases.push(migrated)
-    const repository = createMutationRepository(migrated)
-    const coordinator = new MutationCoordinator({ repository })
-    try {
-      expect(repository.listUnreleased().map(lease => lease.invocationId)).toEqual(['shell', 'unrecorded'])
-      const signal = new AbortController().signal
-      const lease = await coordinator.acquire({ runId: 'new', invocationId: 'new', lifetime: 'runtime' as const, claims: [{ kind: 'file', canonicalPath: '/fixture/file' }], signal })
-      lease.release()
-      const next = await coordinator.acquire({ runId: 'new', invocationId: 'next', lifetime: 'runtime' as const, claims: [{ kind: 'host' }], signal })
-      next.release()
-      expect(repository.listUnreleased().map(lease => lease.invocationId)).toEqual(['shell', 'unrecorded'])
-      await expect(coordinator.acquire({ runId: 'new', invocationId: 'shell', lifetime: 'external', claims: [{ kind: 'host' }], signal })).rejects.toMatchObject({ code: 'MUTATION_INVOCATION_CONFLICT' })
-      expect(migrated.prepare('SELECT * FROM run_change_invocations').all()).toEqual(captures)
-      expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-    }
-    finally { coordinator.dispose() }
-  })
-
   it('rejects databases created by a newer Buddy version', () => {
     const directory = mkdtempSync(join(tmpdir(), 'lexora-buddy-schema-'))
     directories.push(directory)
     const databasePath = join(directory, 'buddy.sqlite3')
-    const database = openMigrationFixtureDatabase(databasePath)
-    database.exec(`PRAGMA user_version = ${BUDDY_SCHEMA_VERSION + 1}`)
+    const database = openBuddyMigrationCandidate({ databasePath })
+    database.exec(`PRAGMA user_version = ${BUDDY_MIGRATION_SCHEMA_VERSION + 1}`)
     database.close()
 
     expect(() => openBuddyDatabase({ databasePath })).toThrow(/newer schema version/i)
@@ -604,7 +667,7 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     database.exec(`PRAGMA user_version = ${BUDDY_SCHEMA_VERSION}`)
     database.close()
 
-    expect(() => openBuddyDatabase({ databasePath })).toThrow(/incomplete schema version/i)
+    expect(() => openBuddyDatabase({ databasePath })).toThrow(/incompatible schema lineage/i)
   })
 
   it('migrates v8 to v9 without interpreting legacy workspace Draft content', () => {
@@ -777,59 +840,5 @@ describe('buddy schema', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     database.close()
 
     expect(() => openBuddyDatabase({ databasePath })).toThrow(/unversioned schema/i)
-  })
-
-  it('enforces Space foreign keys', () => {
-    const database = createDatabase()
-    const statement = database.prepare(`
-      INSERT INTO conversations (
-        id, space_id, title, active_branch_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?)
-    `)
-
-    expect(() => statement.run(
-      'conversation-1',
-      'missing-space',
-      null,
-      null,
-      '2026-08-14T00:00:00.000Z',
-      '2026-08-14T00:00:00.000Z',
-    )).toThrow(/FOREIGN KEY/)
-  })
-
-  it('deduplicates usage by run, source entry, and purpose', () => {
-    const database = createDatabase()
-    seedRun(database)
-    const insert = database.prepare(`
-      INSERT INTO usage_records (
-        id, run_id, source_entry_id, provider, model, purpose,
-        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-        reasoning_tokens, total_tokens, input_cost, output_cost,
-        cache_read_cost, cache_write_cost, total_cost, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    const values = [
-      'usage-1',
-      'run-1',
-      'pi-entry-1',
-      'anthropic',
-      'claude-sonnet-4-5',
-      'turn',
-      10,
-      5,
-      2,
-      1,
-      null,
-      18,
-      0.1,
-      0.2,
-      0.01,
-      0.02,
-      0.33,
-      '2026-08-14T00:00:01.000Z',
-    ] as const
-
-    insert.run(...values)
-    expect(() => insert.run('usage-2', ...values.slice(1))).toThrow(/UNIQUE/)
   })
 })

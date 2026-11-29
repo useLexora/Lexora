@@ -2,19 +2,21 @@
 import type { ModelProvidersStore } from '@/modules/models/state/typing'
 import { providerRequestHeadersSchema } from '@buddy-shared/providers/providerHeaders'
 
-import { Add20Regular } from '@vicons/fluent'
+import { Add20Regular, Search20Regular } from '@vicons/fluent'
 import { NButton, NCard, NCollapse, NCollapseItem, NEmpty, NForm, NInput, NModal, NSpace, NStep, NSteps, NSwitch, NTabPane, NTabs, NTooltip } from 'naive-ui'
 import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useProviderSetupWizard } from '@/modules/models/state/useProviderSetupWizard'
 import DesktopManualModelDialog from '@/modules/models/widgets/providers/DesktopManualModelDialog.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import ProviderIcon from '@/shared/ui/icon/ProviderIcon.vue'
 import DesktopCustomProviderForm from './DesktopCustomProviderForm.vue'
 import DesktopProviderHeadersEditor from './DesktopProviderHeadersEditor.vue'
 
 const props = defineProps<{
   providerSettings: ModelProvidersStore
   resumeProviderId: string | null
+  startAtConnection?: boolean
 }>()
 const show = defineModel<boolean>('show', { required: true })
 const language = computed(() => props.providerSettings.language.value)
@@ -26,6 +28,12 @@ const {
   builtinHeaders,
   canComplete,
   canLogin,
+  canContinueWithoutAuthentication,
+  connectionBusy,
+  continueWithoutAuthentication,
+  savingAuthentication,
+  canClearVisibleModels,
+  canSelectVisibleModels,
   closeDialog,
   continueFromModels,
   createCustom,
@@ -35,10 +43,13 @@ const {
   reservedCustomIds,
   updateCustomForm,
   filteredProviders,
+  filteredProviderModels,
   furthestStep,
   goToPreviousStep,
   login,
   manualFormKey,
+  modelQuery,
+  modelSelectionBusy,
   navigateToReachedStep,
   openManualModelDialog,
   providerModels,
@@ -51,9 +62,11 @@ const {
   step,
   stepCount,
   toggleModel,
+  setVisibleModelsEnabled,
 } = useProviderSetupWizard({
   providerSettings: () => props.providerSettings,
   resumeProviderId: toRef(props, 'resumeProviderId'),
+  startAtConnection: toRef(props, 'startAtConnection'),
   show,
 })
 const connectionForm = useTemplateRef('connectionForm')
@@ -119,9 +132,12 @@ async function connect(authType: 'api_key' | 'oauth') {
                 <div v-if="filteredProviders.length" class="desktop-provider-add-dialog__provider-list-frame overflow-hidden">
                   <div class="max-h-96 overflow-auto">
                     <div v-for="provider in filteredProviders" :key="provider.id" class="desktop-provider-add-dialog__provider-row">
-                      <div>
-                        <strong>{{ provider.displayName }}</strong>
-                        <small>{{ provider.authTypes.map(type => type === 'api_key' ? 'API Key' : 'OAuth').join(' / ') }}</small>
+                      <div class="desktop-provider-add-dialog__provider-label">
+                        <ProviderIcon :provider-id="provider.id" />
+                        <div class="desktop-provider-add-dialog__provider-info">
+                          <strong>{{ provider.displayName }}</strong>
+                          <small>{{ provider.authTypes.map(type => type === 'api_key' ? 'API Key' : 'OAuth').join(' / ') }}</small>
+                        </div>
                       </div>
                       <NButton size="small" type="primary" :disabled="addingBuiltin" @click="addBuiltin(provider)">
                         {{ provider.id === selectedProvider?.builtinProviderId && furthestStep > 1
@@ -163,7 +179,7 @@ async function connect(authType: 'api_key' | 'oauth') {
               v-for="authType in selectedProvider?.authTypes ?? []"
               :key="authType"
               type="primary"
-              :disabled="!canLogin || providerSettings.isAuthenticating.value"
+              :disabled="!canLogin || connectionBusy || (selectedProvider?.activeRunCount ?? 0) > 0"
               :loading="providerSettings.isAuthenticating.value && !providerSettings.authChallenge.value"
               @click="connect(authType)"
             >
@@ -219,12 +235,43 @@ async function connect(authType: 'api_key' | 'oauth') {
             </div>
           </div>
 
+          <div class="desktop-provider-add-dialog__model-toolbar flex items-center gap-2">
+            <NInput
+              v-model:value="modelQuery"
+              class="flex-1"
+              size="small"
+              clearable
+              :placeholder="t('desktop.chat.searchModels')"
+              :aria-label="t('desktop.chat.searchModels')"
+            >
+              <template #prefix>
+                <DesktopIcon :component="Search20Regular" />
+              </template>
+            </NInput>
+          </div>
+
           <div class="desktop-provider-add-dialog__models min-h-0 overflow-auto">
             <div class="sticky z-1 top-0 flex min-h-10 items-center justify-between border-b-1 border-b-solid border-b-border bg-surface text-muted text-[0.7rem] font-600 py-[0.55rem] px-[0.8rem]">
               <span>{{ t('desktop.providers.modelColumn') }}</span>
-              <span>{{ t('desktop.providers.enabledColumn') }}</span>
+              <div class="flex flex-wrap items-center justify-end gap-2">
+                <span>{{ t('desktop.providers.enabledColumn') }}</span>
+                <NButton
+                  size="tiny"
+                  :disabled="!canSelectVisibleModels"
+                  @click="setVisibleModelsEnabled(true)"
+                >
+                  {{ t('desktop.providers.selectAllModels') }}
+                </NButton>
+                <NButton
+                  size="tiny"
+                  :disabled="!canClearVisibleModels"
+                  @click="setVisibleModelsEnabled(false)"
+                >
+                  {{ t('desktop.providers.clearModelSelection') }}
+                </NButton>
+              </div>
             </div>
-            <div v-for="model in providerModels" :key="model.modelId" class="desktop-provider-add-dialog__model-row">
+            <div v-for="model in filteredProviderModels" :key="model.modelId" class="desktop-provider-add-dialog__model-row">
               <div>
                 <strong>{{ model.displayName }}</strong>
                 <small>{{ model.modelId }}</small>
@@ -233,17 +280,28 @@ async function connect(authType: 'api_key' | 'oauth') {
               <NSwitch
                 :round="false"
                 :value="model.enabled"
-                :disabled="!model.available"
+                :disabled="!model.available || modelSelectionBusy"
                 @update:value="toggleModel(model.modelId, $event)"
               />
             </div>
+            <p v-if="!filteredProviderModels.length" class="m-0 py-8 text-center text-muted text-sm" role="status">
+              {{ t(providerModels.length ? 'desktop.chat.noMatchingModels' : 'desktop.providers.noModels') }}
+            </p>
           </div>
         </div>
       </div>
 
       <div v-if="step > 1" class="desktop-provider-add-dialog__footer flex items-center justify-between border-t-1 border-t-solid border-t-border mt-[0.8rem] pt-[0.8rem]">
-        <NButton @click="goToPreviousStep">
+        <NButton :disabled="connectionBusy" @click="goToPreviousStep">
           {{ t('desktop.providers.previous') }}
+        </NButton>
+        <NButton
+          v-if="step === 2 && canContinueWithoutAuthentication"
+          :disabled="connectionBusy || (selectedProvider?.activeRunCount ?? 0) > 0"
+          :loading="savingAuthentication"
+          @click="continueWithoutAuthentication"
+        >
+          {{ t('desktop.providers.continueWithoutAuthentication') }}
         </NButton>
         <NButton
           v-if="step === 3"
@@ -343,7 +401,12 @@ async function connect(authType: 'api_key' | 'oauth') {
   width: 100%;
   min-height: 0;
   flex: 1;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.desktop-provider-add-dialog__model-toolbar {
+  display: flex;
+  align-items: center;
 }
 
 .desktop-provider-add-dialog__provider-list-frame,
@@ -364,7 +427,22 @@ async function connect(authType: 'api_key' | 'oauth') {
   border-bottom: 0;
 }
 
-.desktop-provider-add-dialog__provider-row > div,
+.desktop-provider-add-dialog__provider-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.desktop-provider-add-dialog__provider-info strong {
+  overflow-wrap: anywhere;
+}
+
+.desktop-provider-add-dialog__provider-row > .n-button {
+  flex: none;
+}
+
+.desktop-provider-add-dialog__provider-info,
 .desktop-provider-add-dialog__model-row > div {
   display: grid;
   min-width: 0;

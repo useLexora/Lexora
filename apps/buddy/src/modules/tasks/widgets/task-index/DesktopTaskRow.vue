@@ -1,33 +1,35 @@
 <script setup lang="ts">
-import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalTaskMark, LocalTaskMarkState } from '@buddy-shared/conversation/taskMarkApi'
 import type { DropdownOption } from 'naive-ui'
-
+import type { TaskActivity } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
 import {
-  ApprovalsApp20Regular,
+  Archive20Regular,
   MoreHorizontal20Regular,
-  SpinnerIos20Regular,
 } from '@vicons/fluent'
 import { NDropdown, NTooltip } from 'naive-ui'
 import { computed, h, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import BuddyChatActivitySpinner from '../transcript/BuddyChatActivitySpinner.vue'
+import DesktopTaskActivity from './DesktopTaskActivity.vue'
 import DesktopTaskMarkSwatch from './DesktopTaskMarkSwatch.vue'
 import { formatTaskRelativeTime } from './taskRelativeTime'
 import { useTaskHistoryDrag } from './useTaskHistoryDrag'
 import { useTaskMenuActions } from './useTaskMenuActions'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   taskId: string
   active: boolean
   loading?: boolean
   marks: readonly LocalTaskMark[]
   markState?: LocalTaskMarkState
   marksBusy: boolean
-  activity: LocalConversationSummary['activity']
+  activity: TaskActivity
+  moveToSpaceAvailable?: boolean
   dragging?: boolean
   dropPosition?: DesktopTaskPinnedDropPosition
   language: BuddyLocale
@@ -38,14 +40,18 @@ const props = defineProps<{
   reorderable?: boolean
   reorderTarget?: boolean
   title: string
-}>()
+}>(), {
+  moveToSpaceAvailable: undefined,
+})
 
 const emit = defineEmits<{
   delete: []
+  archive: []
   assignMark: [markId: string]
   clearMarks: []
   setRead: [read: boolean]
   manageMarks: []
+  moveToSpace: []
   dragEnd: []
   dragOver: [position: DesktopTaskPinnedDropPosition]
   dragStart: []
@@ -67,12 +73,6 @@ watch(() => props.loading, (loading, _, cleanup) => {
 const relativeTimeLabel = computed(() => (
   formatTaskRelativeTime(props.occurredAt, props.now, props.language)
 ))
-const activityIcon = computed(() => props.activity === 'awaiting_approval'
-  ? ApprovalsApp20Regular
-  : SpinnerIos20Regular)
-const activityLabel = computed(() => props.activity === 'awaiting_approval'
-  ? t('activity.approval')
-  : t('run.status.running'))
 const pinLabel = computed(() => props.pinMode === 'pin'
   ? t('desktop.tasks.pin')
   : t('desktop.tasks.unpin'))
@@ -85,11 +85,15 @@ const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
   clearMarks: () => emit('clearMarks'),
   setRead: (_, read) => emit('setRead', read),
   manageMarks: () => emit('manageMarks'),
+  moveToSpaceAvailable: () => props.moveToSpaceAvailable,
+  moveToSpace: () => emit('moveToSpace'),
 })
 const actions = computed<DropdownOption[]>(() => [
   ...taskActions.value,
   { icon: () => h(DesktopIcon, { name: 'edit' }), key: 'rename', label: t('desktop.tasks.renameTask') },
-  { icon: () => h(DesktopIcon, { name: 'delete' }), key: 'delete', label: t('desktop.tasks.deleteTask') },
+  { icon: () => h(DesktopIcon, { component: Archive20Regular }), key: 'archive', label: t('desktop.archive.archive') },
+  { type: 'divider', key: 'delete-divider' },
+  { icon: () => h(DesktopIcon, { name: 'delete', class: 'text-danger' }), key: 'delete', label: () => h('span', { class: 'text-danger' }, t('desktop.tasks.deleteTask')) },
 ])
 
 function handleAction(action: string | number) {
@@ -98,6 +102,24 @@ function handleAction(action: string | number) {
     emit('rename')
   if (action === 'delete')
     emit('delete')
+  if (action === 'archive')
+    emit('archive')
+}
+
+// 右键行弹出与“更多”相同的菜单，位置跟随鼠标。
+// 位置单独保存：关闭时保留最后的坐标，菜单才会在原位消失，而不是飞到左上角。
+const contextMenuOpen = shallowRef(false)
+const contextMenuPosition = shallowRef({ x: 0, y: 0 })
+function openContextMenu(event: MouseEvent) {
+  contextMenuPosition.value = { x: event.clientX, y: event.clientY }
+  contextMenuOpen.value = true
+}
+function closeContextMenu() {
+  contextMenuOpen.value = false
+}
+function handleContextAction(action: string | number) {
+  handleAction(action)
+  closeContextMenu()
 }
 
 const dragId = useId()
@@ -108,7 +130,10 @@ useTaskHistoryDrag({
   element,
   handle,
   type: 'workbench-task',
-  data: () => ({ title: props.title, resource: { scheme: 'task', id: props.taskId, data: {} } }),
+  data: () => ({
+    title: props.title,
+    resource: { scheme: 'task', id: props.taskId, data: {} },
+  }),
   disabled: () => false,
   reorderable: () => !!props.reorderable,
   reorderTarget: () => !!props.reorderTarget,
@@ -133,7 +158,19 @@ useTaskHistoryDrag({
       'pl-[var(--buddy-task-sidebar-scrollbar-gutter,_0)]': !spaceTask,
       'is-reorderable cursor-grab': reorderable,
     }"
+    @contextmenu.prevent="openContextMenu"
   >
+    <NDropdown
+      class="buddy-spaced-submenus"
+      trigger="manual"
+      placement="bottom-start"
+      :show="contextMenuOpen"
+      :x="contextMenuPosition.x"
+      :y="contextMenuPosition.y"
+      :options="actions"
+      @clickoutside="closeContextMenu"
+      @select="handleContextAction"
+    />
     <div
       class="desktop-task-row__surface relative flex h-full min-w-0 items-center pl-[6px] rounded-[var(--buddy-task-sidebar-state-radius,_8px)] transition-state-colors"
       :class="[active ? 'is-active bg-nav-selected text-nav-foreground hover:bg-nav-selected-hover active:bg-nav-pressed' : 'text-fg hover:bg-hover focus-within:bg-hover active:bg-pressed', { 'is-space': spaceTask }]"
@@ -158,7 +195,7 @@ useTaskHistoryDrag({
         :aria-busy="loading || undefined"
         @click="emit('open')"
       >
-        <span v-if="opening" class="desktop-task-row__opening flex flex-none mr-[6px]" :class="active ? 'text-inherit' : 'text-muted'" aria-hidden="true"><DesktopIcon :size="16" :component="SpinnerIos20Regular" /></span>
+        <span v-if="opening" class="desktop-task-row__opening flex flex-none items-center mr-[6px]" aria-hidden="true"><BuddyChatActivitySpinner /></span>
         <DesktopOverflowingLabel class="flex-1" :paused="dragging" :text="title" />
       </button>
       <div class="grid w-[calc(2_*_var(--buddy-task-sidebar-action-size,_1.75rem)_+_var(--buddy-task-sidebar-action-gap,_0.125rem)_+_var(--buddy-task-sidebar-action-inset,_0.25rem))] flex-none items-center pr-[var(--buddy-task-sidebar-action-inset,_0.25rem)]">
@@ -168,18 +205,13 @@ useTaskHistoryDrag({
           :class="active ? 'text-inherit' : 'text-muted'"
           :datetime="occurredAt"
         >{{ relativeTimeLabel }}</time>
-        <span
+        <DesktopTaskActivity
           v-else
-          class="desktop-task-row__activity grid w-[var(--buddy-task-sidebar-action-size,_1.75rem)] h-[var(--buddy-task-sidebar-action-size,_1.75rem)] place-items-center pointer-events-none [grid-area:1/1] justify-self-end"
-          :class="[{
-            'is-awaiting-approval text-warning': activity === 'awaiting_approval',
-            'is-running': activity === 'running',
-          }, activity === 'running' ? active ? 'text-inherit' : 'text-muted' : '']"
-          role="status"
-          :aria-label="activityLabel"
-        >
-          <DesktopIcon :size="16" :component="activityIcon" />
-        </span>
+          class="desktop-task-row__activity grid w-[var(--buddy-task-sidebar-action-size,_1.75rem)] h-[var(--buddy-task-sidebar-action-size,_1.75rem)] place-items-center [grid-area:1/1] justify-self-end"
+          :class="activity === 'running' ? active ? 'text-inherit' : 'text-muted' : ''"
+          :activity="activity"
+          :language="language"
+        />
         <div class="desktop-task-row__actions flex items-center gap-[var(--buddy-task-sidebar-action-gap,_0.125rem)] opacity-0 pointer-events-none [grid-area:1/1] justify-self-end">
           <NDropdown class="buddy-spaced-submenus" trigger="click" placement="bottom-start" :options="actions" @select="handleAction">
             <button
@@ -237,18 +269,5 @@ useTaskHistoryDrag({
       pointer-events: auto;
     }
   }
-}
-
-.desktop-task-row__activity.is-running .n-icon,
-.desktop-task-row__opening .n-icon {
-  animation: desktop-task-row-spin 1s linear infinite;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-
-@keyframes desktop-task-row-spin {
-  to { transform: rotate(360deg); }
 }
 </style>

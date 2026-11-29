@@ -1,4 +1,4 @@
-import type { ExtensionApi, ExtensionStatus, ExtensionWorkbenchEvent } from '@buddy-shared/extensions/extensionApi'
+import type { ExtensionApi, ExtensionStatus, ExtensionWorkbenchEvent, ExtensionWorkbenchResult } from '@buddy-shared/extensions/extensionApi'
 import type { Ref } from 'vue'
 import type { ExtensionUiContributions, ExtensionViews } from '@/modules/extensions'
 import type { ViewRendererRegistry } from '@/workbench/browser/ViewRendererRegistry'
@@ -6,6 +6,8 @@ import type { ViewLocation } from '@/workbench/common/workbench'
 import type { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import type { WorkbenchPersistence } from '@/workbench/services/WorkbenchPersistence'
 import { extensionCommandNamespace } from '@buddy-shared/extensions/extensionCommands'
+import { extensionDocumentInfoSchema } from '@buddy-shared/extensions/extensionDocumentInfo'
+import { extensionFileOpeningProviders } from '@buddy-shared/extensions/extensionFileOpening'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { qualifyWorkbenchCommand } from '@buddy-shared/workbench/workbenchCommand'
 import { matchesWorkbenchContext } from '@buddy-shared/workbench/workbenchContext'
@@ -13,7 +15,7 @@ import { parseWorkbenchUiSelection, workbenchUiSelectionKey, workbenchUiTargetCa
 import { nextTick, onScopeDispose, watch } from 'vue'
 import { DesktopExtensionView } from '@/modules/extensions/ui'
 
-export function useExtensionContributions(options: { controller: WorkbenchController, renderers: ViewRendererRegistry, persistence: WorkbenchPersistence, installed: Readonly<Ref<ExtensionStatus[]>>, api: ExtensionApi, views: ExtensionViews, ui: ExtensionUiContributions, ready: () => boolean }) {
+export function useExtensionContributions(options: { controller: WorkbenchController, renderers: ViewRendererRegistry, persistence: WorkbenchPersistence, installed: Readonly<Ref<ExtensionStatus[]>>, api: ExtensionApi, views: ExtensionViews, ui: ExtensionUiContributions, ready: () => boolean, receiveReference?: (event: Extract<ExtensionWorkbenchEvent, { kind: 'reference' | 'reference-capture' | 'reference-commit' | 'reference-release' }>, signal: AbortSignal) => Promise<boolean | Exclude<ExtensionWorkbenchResult, string>> }) {
   const { controller, renderers, persistence, installed, api, views, ui } = options
   onScopeDispose(renderers.register('extensions.view', DesktopExtensionView))
   const owners = new Map<string, { revision: string, dispose: () => void }>()
@@ -33,6 +35,40 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
         for (const view of item.manifest.contributes.views.filter(view => view.location === 'context')) {
           const locations: [ViewLocation, ...ViewLocation[]] = ['context', ...new Set(item.manifest.contributes.placements.flatMap(placement => placement.kind === 'view' && placement.view === view.id ? ['mount' as const] : []))]
           scope.view({ id: view.id, label: view.title, renderer: 'extensions.view', multiple: true, locations, when: view.when, supports: resource => resource.scheme === 'extension' && resource.data.extensionId === id && resource.data.viewType === view.id })
+        }
+        for (const provider of extensionFileOpeningProviders(item.manifest, true))
+          scope.fileOpener(provider)
+        for (const launcher of item.manifest.contributes.launchers) {
+          const view = item.manifest.contributes.views.find(view => view.id === launcher.view)
+          if (!view)
+            continue
+          scope.launcher({
+            id: launcher.id,
+            label: launcher.title,
+            icon: item.iconUrl ? { url: item.iconUrl } : 'extension',
+            when: values => matchesWorkbenchContext(view.when, values),
+            command: launcher.id,
+          })
+          scope.command({
+            id: launcher.id,
+            label: launcher.title,
+            hidden: true,
+            enabled: context => options.ready() && matchesWorkbenchContext(view.when, context.values),
+            execute: async () => {
+              try {
+                const prepared = await api.prepareFileOpening({ providerId: launcher.id, location: 'standalone', source: null })
+                if (scope.signal.aborted || !options.ready() || !matchesWorkbenchContext(view.when, controller.contextKeys.snapshot()))
+                  return
+                const viewId = await controller.open({ scheme: 'extension', id: `${prepared.extensionId}:${prepared.viewType}:${crypto.randomUUID()}`, data: { extensionId: prepared.extensionId, viewType: prepared.viewType, resource: prepared.resource } }, launcher.title, { signal: scope.signal, viewType: prepared.viewType, duplicate: true, state: { version: view.stateVersion, value: {} } })
+                if (viewId)
+                  await persistence.flush()
+              }
+              catch (error) {
+                if (!scope.signal.aborted)
+                  throw error
+              }
+            },
+          })
         }
         for (const placement of item.manifest.contributes.placements) {
           if (placement.kind === 'view')
@@ -63,8 +99,10 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
       if (!descriptor || placement?.kind !== 'view')
         continue
       const mountInstanceId = placement.target === 'workbench.pane' ? view.mountInstanceId ?? controller.layout.activePane : undefined
-      if (view.type !== descriptor.id || view.location !== 'mount' || view.placement !== placement.id || view.title !== descriptor.title || view.mountInstanceId !== mountInstanceId) {
-        controller.rebindAuxiliary(view.id, { type: descriptor.id, placement: placement.id, title: descriptor.title, location: 'mount', mountInstanceId, resource: { ...view.resource, data: { ...view.resource.data, viewType: descriptor.id } } })
+      const info = extensionDocumentInfoSchema.safeParse(view.state.documentInfo)
+      const title = info.success ? info.data.title : descriptor.title
+      if (view.type !== descriptor.id || view.location !== 'mount' || view.placement !== placement.id || view.title !== title || view.mountInstanceId !== mountInstanceId) {
+        controller.rebindAuxiliary(view.id, { type: descriptor.id, placement: placement.id, title, location: 'mount', mountInstanceId, resource: { ...view.resource, data: { ...view.resource.data, viewType: descriptor.id } } })
       }
     }
   }
@@ -108,7 +146,7 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
     drain()
   }, { flush: 'sync' })
   async function handle(event: RequestEvent, signal: AbortSignal) {
-    let viewId: string | null = null
+    let result: ExtensionWorkbenchResult = null
     try {
       if (signal.aborted)
         return
@@ -129,7 +167,11 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
         }
         controller.configuration.restore(configuration)
         await persistence.checkpoint()
-        viewId = event.requestId
+        result = event.requestId
+      }
+      else if (event.kind === 'reference' || event.kind === 'reference-capture' || event.kind === 'reference-commit' || event.kind === 'reference-release') {
+        const received = await options.receiveReference?.(event, signal)
+        result = typeof received === 'object' ? received : received ? event.viewId : null
       }
       else if (event.kind === 'interaction') {
         if (event.title === null) {
@@ -141,23 +183,44 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
             void api.endInteraction(event.interactionId).catch(() => {})
           })
         }
-        viewId = event.interactionId
+        result = event.interactionId
       }
       else if (event.kind === 'message') {
         views.broadcast(event.extensionId, event.generation, event.message)
       }
+      else if (event.kind === 'settings-header-actions') {
+        if (views.setSettingsHeaderActions(event.viewId, event.generation, event.token, event.actions))
+          result = event.viewId
+      }
+      else if (event.kind === 'document-info') {
+        const surface = views.surfaces.get(event.viewId)
+        const session = surface?.session
+        if (!surface || session?.generation !== event.generation || session.token !== event.token)
+          return
+        surface.documentInfo = event.info
+        const view = controller.layout.views[event.viewId]
+        if (view) {
+          if (view.resource.scheme !== 'extension')
+            return
+          controller.updateView(view.id, { title: event.info.title, state: { ...view.state, documentInfo: event.info } })
+          await persistence.flush()
+        }
+        if (signal.aborted || surface.session !== session)
+          return
+        result = event.viewId
+      }
       else if (event.kind === 'regions') {
         if (views.setRegions(event.viewId, event.generation, event.token, event.regions))
-          viewId = event.viewId
+          result = event.viewId
       }
       else if (event.kind === 'control') {
         if (views.proposeControl(event.viewId, event.generation, event.token, event.proposal))
-          viewId = event.viewId
+          result = event.viewId
       }
       else if (event.kind === 'activity') {
         if (views.setActive(event.viewId, event.generation, event.token, event.active)) {
           await nextTick()
-          viewId = event.viewId
+          result = event.viewId
         }
       }
       else if (event.kind === 'placement') {
@@ -165,12 +228,12 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
         const placement = plugin?.manifest.contributes.placements.find(placement => placement.id === event.placementId)
         const descriptor = plugin?.manifest.contributes.views.find(view => view.id === placement?.view)
         if ((placement?.kind === 'slot' || placement?.kind === 'control') && !event.instanceId && !event.interactionId) {
-          const result = ui.setEnabled(event.extensionId, event.generation, placement.id, event.visible)
-          if (result) {
-            if (result.changed && event.visible && placement.kind === 'control')
+          const updated = ui.setEnabled(event.extensionId, event.generation, placement.id, event.visible)
+          if (updated) {
+            if (updated.changed && event.visible && placement.kind === 'control')
               views.retryControl(placement.id)
             await nextTick()
-            viewId = event.requestId
+            result = event.requestId
           }
           return
         }
@@ -181,10 +244,10 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
           return
         const existing = Object.values(controller.layout.views).find(view => view.resource.scheme === 'extension' && view.resource.data.extensionId === event.extensionId && view.resource.data.placementId === placement.id && view.mountInstanceId === instanceId && view.interactionId === event.interactionId)
         if (event.visible) {
-          viewId = await controller.open({ scheme: 'extension', id: placement.id, data: { extensionId: event.extensionId, viewType: placement.view, resource: null, placementId: placement.id } }, descriptor.title, { signal, placement: placement.id, mountInstanceId: instanceId, interactionId: event.interactionId, viewType: placement.view, location: 'mount', focus: false, state: { version: descriptor.stateVersion, value: {} } })
+          result = await controller.open({ scheme: 'extension', id: placement.id, data: { extensionId: event.extensionId, viewType: placement.view, resource: null, placementId: placement.id } }, descriptor.title, { signal, placement: placement.id, mountInstanceId: instanceId, interactionId: event.interactionId, viewType: placement.view, location: 'mount', focus: false, state: { version: descriptor.stateVersion, value: {} } })
         }
         else if (existing && (await controller.close(existing.id, signal)).committed) {
-          viewId = existing.id
+          result = existing.id
         }
         await persistence.flush()
       }
@@ -192,8 +255,8 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
         const descriptor = installed.value.find(item => item.manifest.id === event.extensionId)?.manifest.contributes.views.find(view => view.id === event.viewType)
         if (!descriptor)
           return
-        viewId = await controller.open({ scheme: 'extension', id: `${event.extensionId}:${event.viewType}:${event.resource?.id ?? crypto.randomUUID()}`, data: { extensionId: event.extensionId, viewType: event.viewType, resource: event.resource } }, event.resource?.name ?? descriptor.title, { signal, viewType: event.viewType, duplicate: true, state: { version: event.stateVersion, value: event.state } })
-        if (viewId)
+        result = await controller.open({ scheme: 'extension', id: `${event.extensionId}:${event.viewType}:${event.resource?.id ?? crypto.randomUUID()}`, data: { extensionId: event.extensionId, viewType: event.viewType, resource: event.resource } }, event.resource?.name ?? descriptor.title, { signal, viewType: event.viewType, duplicate: true, state: { version: event.stateVersion, value: event.state } })
+        if (result)
           await persistence.flush()
       }
       else {
@@ -213,16 +276,16 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
           controller.updateView(view.id, { state: { ...view.state, version: event.stateVersion, value: event.state } })
         }
         await persistence.flush()
-        viewId = view.id
+        result = view.id
       }
     }
     catch {
-      viewId = null
+      result = null
     }
     finally {
       requests.delete(event.requestId)
       if (!signal.aborted)
-        api.replyWorkbench(event.requestId, viewId)
+        api.replyWorkbench(event.requestId, result)
     }
   }
   onScopeDispose(() => {

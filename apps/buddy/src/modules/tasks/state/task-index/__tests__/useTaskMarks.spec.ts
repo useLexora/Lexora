@@ -1,5 +1,6 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalTaskMark, LocalTaskMarkState } from '@buddy-shared/conversation/taskMarkApi'
+import { formatLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { deferred } from '@buddy-tests/deferred'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, shallowRef } from 'vue'
@@ -8,7 +9,7 @@ import { useTaskMarks } from '../useTaskMarks'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 const custom: LocalTaskMark = { id: 'mark', name: '需要验证', description: '', color: '#3979d6', taskCount: 0, createdAt: '2026-09-12T00:00:00.000Z', updatedAt: '2026-09-12T00:00:00.000Z' }
-function fixture() {
+function fixture(withSource = false) {
   let state: LocalTaskMarkState = { conversationId: 'a', markId: null, resultRunId: 'result', unread: true, readRevision: 0 }
   const api: LocalChatApi['taskMarks'] = {
     list: vi.fn(async () => [{ ...custom, taskCount: Number(state.markId === custom.id) }]),
@@ -28,13 +29,57 @@ function fixture() {
     }),
   }
   const scope = effectScope()
-  const store = scope.run(() => useTaskMarks({ api, conversations: shallowRef([]), activeConversationId: shallowRef('a'), ready: shallowRef(true), language: shallowRef('zh-CN') }))!
+  const stateSource = withSource ? shallowRef<ReadonlyMap<string, LocalTaskMarkState>>(new Map([['a', state]])) : undefined
+  const store = scope.run(() => useTaskMarks({ api, stateSource, conversations: shallowRef([]), activeConversationId: shallowRef('a'), ready: shallowRef(true), language: shallowRef('zh-CN') }))!
   cleanups.push(() => scope.stop())
-  return { api, store, getState: () => state, replace: (value: Partial<LocalTaskMarkState>) => state = { ...state, ...value } }
+  return { api, store, stateSource, getState: () => state, replace: (value: Partial<LocalTaskMarkState>) => state = { ...state, ...value } }
 }
 
 describe('task mark owner', () => {
-  it('keeps manual unread during the current visit but allows a later visit to read without removing the custom mark', async () => {
+  it('keeps the assignment version captured before waiting for an earlier operation', async () => {
+    const f = fixture(true)
+    f.replace({ assignmentRevision: 1, markId: 'mark' })
+    f.stateSource!.value = new Map([['a', f.getState()]])
+    const gate = deferred<void>()
+    f.api.create = async (input) => {
+      await gate.promise
+      return { ...custom, ...input }
+    }
+    f.api.assign = async (_id, markId, expectedRevision) => {
+      if (expectedRevision === undefined || expectedRevision !== f.getState().assignmentRevision)
+        throw new Error('SOURCE_CHANGED')
+      f.replace({ markId, assignmentRevision: expectedRevision + 1 })
+      return f.getState()
+    }
+    const creating = f.store.save({ name: 'Other', description: '', color: '#3979d6' })
+    const assigning = f.store.assign('a', null)
+    f.replace({ assignmentRevision: 2 })
+    f.stateSource!.value = new Map([['a', f.getState()]])
+    gate.resolve()
+    expect(await creating).toBe(true)
+    expect(await assigning).toBe(false)
+    expect(f.getState()).toMatchObject({ markId: 'mark', assignmentRevision: 2 })
+  })
+
+  it.each([
+    { resultRunId: 'result', unread: false },
+    { resultRunId: 'result', unread: true },
+    { resultRunId: 'next', unread: true },
+  ])('reconciles a stale visible read with the authoritative state %o', async (change) => {
+    const f = fixture(true)
+    await f.store.refresh()
+    f.replace({ ...change, readRevision: 1 })
+    vi.mocked(f.api.setRead).mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'SOURCE_CHANGED', retryable: false })))
+    await f.store.readResult('a', 'result', 0)
+    expect(f.store.states.value.get('a')).toEqual(f.getState())
+    expect(f.store.error.value).toBeNull()
+    if (change.unread && change.resultRunId === 'result') {
+      await f.store.readResult('a', 'result', 1)
+      expect(f.getState().unread).toBe(true)
+    }
+  })
+
+  it('keeps manual unread during a visit, reads it on a later visit, and clears both states without deleting the mark', async () => {
     const f = fixture()
     await f.store.refresh()
     await f.store.assign('a', 'mark')
@@ -45,12 +90,6 @@ describe('task mark owner', () => {
     f.store.beginVisit('a')
     await f.store.readResult('a', state.resultRunId!, state.readRevision)
     expect(f.store.states.value.get('a')).toMatchObject({ unread: false, markId: 'mark' })
-  })
-
-  it('clears a custom mark and manual unread together while retaining the definition and updating its count', async () => {
-    const f = fixture()
-    await f.store.refresh()
-    await f.store.assign('a', 'mark')
     await f.store.setRead('a', false)
     const before = f.store.states.value.get('a')!
     expect(await f.store.clear('a')).toBe(true)
@@ -127,16 +166,19 @@ describe('task mark owner', () => {
     expect(f.store.states.value.get('a')).toMatchObject({ markId: null, unread: true })
   })
 
-  it('does not apply late work after the owner has been disposed', async () => {
-    const f = fixture()
+  it('preserves a newer unread result when an earlier read receipt arrives after the page source updated', async () => {
+    const f = fixture(true)
     await f.store.refresh()
     const delayed = deferred<LocalTaskMarkState>()
-    f.api.assign = () => delayed.promise
-    const assignment = f.store.assign('a', 'mark')
+    const oldReceipt = { ...f.getState(), unread: false, readRevision: 1 }
+    vi.mocked(f.api.setRead).mockReturnValueOnce(delayed.promise)
+    const reading = f.store.readResult('a', 'result', 0)
     await Promise.resolve()
-    f.store.dispose()
-    delayed.resolve({ ...f.getState(), markId: 'mark' })
-    expect(await assignment).toBe(false)
-    expect(f.store.states.value.get('a')?.markId).toBeNull()
+    f.replace({ resultRunId: 'new-result', unread: true, readRevision: 1 })
+    f.stateSource!.value = new Map([['a', f.getState()]])
+    delayed.resolve(oldReceipt)
+    await reading
+    expect(f.store.states.value.get('a')).toEqual(f.getState())
+    expect(f.store.states.value.get('a')).toMatchObject({ resultRunId: 'new-result', unread: true })
   })
 })

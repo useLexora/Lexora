@@ -1,15 +1,18 @@
 import type { JSONContent } from '@tiptap/core'
 import type { ChatComposerEditorOptions } from './typing'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
+import { appendBuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
+import { Extension } from '@tiptap/core'
 import Placeholder from '@tiptap/extension-placeholder'
-import { NodeSelection } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { useEditor } from '@tiptap/vue-3'
 import { computed, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
-import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
+import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
+import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { getChatImageLabels } from '../../model/attachments/chatAttachmentView'
 import { shouldAttachPastedText } from '../../model/composer/pastedText'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
@@ -22,13 +25,23 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry.resource])))
   const imageLabels = computed(() => getChatImageLabels(getChatComposerResourceIds(contentJSON.value)
     .flatMap(id => resourceById.value.get(id) ?? [])))
+  const quotePasteLimitReached = shallowRef(false)
+  const quotePasteLimitMessage = computed(() => quotePasteLimitReached.value ? t('desktop.chat.quoteLimit') : null)
+  watch([options.draftId, options.editorKey], () => {
+    quotePasteLimitReached.value = false
+  }, { flush: 'sync' })
   let isComposing = false
   let isHydrating = false
 
   const editor = useEditor({
-    editable: !options.isSending.value,
     content: contentJSON.value,
     extensions: [
+      Extension.create({
+        name: 'composerInputGuard',
+        addProseMirrorPlugins: () => [new Plugin({
+          filterTransaction: transaction => !options.isSending.value || isHydrating || !transaction.docChanged,
+        })],
+      }),
       StarterKit.configure({
         document: false,
         bold: false,
@@ -72,16 +85,18 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       ChatComposerActorReference,
       ChatComposerResourceClipboard.configure({
         draftId: () => options.draftId.value,
+        editorKey: () => options.editorKey.value,
         rejectedIds: options.rejectedResourceIds,
       }),
     ],
     editorProps: {
-      attributes: {
+      attributes: () => ({
         'aria-label': t('desktop.chat.messageInput'),
+        'aria-readonly': String(options.isSending.value),
         'class': 'desktop-chat-composer__prosemirror',
         'data-lexora-composer': '',
         'spellcheck': 'false',
-      },
+      }),
       handleKeyDown: (_view, event) => handleEditorKeydown(event),
       handlePaste: (_view, event) => handleEditorPaste(event),
       handleClickOn: (_view, _position, node, _nodePosition, _event, direct) => {
@@ -92,6 +107,9 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         return false
       },
       handleDOMEvents: {
+        beforeinput: blockPendingInput,
+        paste: blockPendingInput,
+        drop: blockPendingInput,
         compositionend: () => {
           isComposing = false
           queueMicrotask(refreshActiveTrigger)
@@ -108,6 +126,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     onFocus: refreshActiveTrigger,
     onSelectionUpdate: refreshActiveTrigger,
     onUpdate: ({ editor }) => {
+      quotePasteLimitReached.value = false
       const nextContent = normalizeComposerContent(editor.getJSON())
       contentJSON.value = nextContent
       refreshActiveTrigger()
@@ -116,7 +135,11 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     },
   })
 
-  watch(options.isSending, locked => editor.value?.setEditable(!locked, false))
+  watch(options.isSending, () => {
+    const current = editor.value
+    if (current)
+      current.view.updateState(current.state)
+  })
   watch(() => [...options.rejectedResourceIds()], () => {
     const current = editor.value
     if (current)
@@ -124,10 +147,11 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   }, { flush: 'sync' })
 
   watch(
-    [options.draft, options.composerContent],
-    ([draft, composerContent]) => {
+    [options.editorKey, options.draftId, options.draft, options.composerContent],
+    ([editorKey, draftId, draft, composerContent], [previousEditorKey, previousDraftId]) => {
+      const reset = editorKey !== previousEditorKey || draftId !== previousDraftId
       if (
-        draft === serializedContent.value.content
+        !reset && draft === serializedContent.value.content
         && JSON.stringify(composerContent) === JSON.stringify(contentJSON.value)
       ) {
         return
@@ -145,7 +169,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         const quotesChanged = JSON.stringify(current.state.doc.attrs.quotes) !== JSON.stringify(document.attrs.quotes)
           || JSON.stringify(current.state.doc.attrs.resourceQuotes) !== JSON.stringify(document.attrs.resourceQuotes)
         const sessionReferencesChanged = JSON.stringify(current.state.doc.attrs.sessionReferences) !== JSON.stringify(document.attrs.sessionReferences)
-        if (!bodyChanged && !panelChanged && !quotesChanged && !sessionReferencesChanged)
+        if (!reset && !bodyChanged && !panelChanged && !quotesChanged && !sessionReferencesChanged)
           return
       }
 
@@ -163,10 +187,18 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
             .setDocAttribute('quotes', document.attrs.quotes)
             .setDocAttribute('resourceQuotes', document.attrs.resourceQuotes)
             .setDocAttribute('sessionReferences', document.attrs.sessionReferences)
-          if (isQuoteInsertion(current.getJSON(), nextContent))
+          if (reset) {
+            const nextState = EditorState.create({ doc: document, plugins: current.state.plugins })
+            current.emit('beforeTransaction', { editor: current, transaction, nextState })
+            current.view.updateState(nextState)
+            current.emit('transaction', { editor: current, transaction, appendedTransactions: [] })
+          }
+          else if (isQuoteInsertion(current.getJSON(), nextContent)) {
             replaceChatComposerDocument(current, chatComposerDocumentToUserContent(nextContent))
-          else
+          }
+          else {
             current.view.dispatch(transaction.setMeta('addToHistory', false))
+          }
         }
         options.onTrigger(null)
       }
@@ -176,7 +208,21 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     },
   )
 
+  function blockPendingInput(_view: unknown, event: Event) {
+    if (!options.isSending.value)
+      return false
+    event.preventDefault()
+    return true
+  }
+
   function handleEditorKeydown(event: KeyboardEvent) {
+    if (options.isSending.value) {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        return true
+      }
+      return false
+    }
     if (options.onSuggestionKeydown(event))
       return true
 
@@ -221,6 +267,28 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   }
 
   function handleEditorPaste(event: ClipboardEvent) {
+    quotePasteLimitReached.value = false
+    const reference = readReferenceClipboard(event.clipboardData?.getData('text/html') ?? '')
+    if (reference && editor.value && !editor.value.isDestroyed && editor.value.isEditable) {
+      const content = chatComposerDocumentToUserContent(editor.value.getJSON())
+      const appended = appendBuddyResourceQuote(content, reference)
+      if (appended.result === 'added') {
+        event.preventDefault()
+        dispatchComposerEdit(editor.value, editor.value.state.tr
+          .setDocAttribute('resourceQuotes', appended.content.resourceQuotes)
+          .replaceSelectionWith(editor.value.schema.nodes.chatQuoteReference!.create({ quoteId: reference.id, quoteKind: 'resource' })))
+        return true
+      }
+      if (appended.result === 'limit') {
+        event.preventDefault()
+        quotePasteLimitReached.value = true
+        return true
+      }
+      if (appended.result === 'duplicate') {
+        event.preventDefault()
+        return true
+      }
+    }
     const clipboardText = event.clipboardData?.getData('text/plain')
     if (clipboardText) {
       const parsed = parseSessionReferenceClipboard(clipboardText)
@@ -244,6 +312,8 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     return false
   }
 
+  watch(options.chineseInputTriggers, refreshActiveTrigger)
+
   function refreshActiveTrigger() {
     const currentEditor = editor.value
     if (
@@ -260,10 +330,11 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     const { from } = currentEditor.state.selection
     options.onTrigger(findChatComposerTrigger(
       currentEditor.state.doc.textBetween(0, from, '\n', '\n'),
+      options.chineseInputTriggers.value,
     ))
   }
 
-  return { contentJSON, editor, imageLabels, serializedContent }
+  return { contentJSON, editor, imageLabels, serializedContent, quotePasteLimitMessage }
 }
 
 function resolveComposerContent(

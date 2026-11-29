@@ -1,12 +1,14 @@
 import type { ImageContent } from '@earendil-works/pi-ai'
 import type { Buffer } from 'node:buffer'
+import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type {
   ArtifactRecord,
   ArtifactRepository,
 } from '../storage/artifactRepository'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
 import {
   basename,
   dirname,
@@ -15,10 +17,16 @@ import {
   resolve,
   sep,
 } from 'node:path'
+import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
 import { relativeCanonicalPath } from '../../../platform/filesystem/filePaths'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { inferFileMimeType, isImageMimeType } from '../../../shared/files/fileMimeTypes'
+import { FileReadError } from '../../../shared/files/fileReadError'
 import { resolveGrantedPath } from '../directories/resolveGrantedPath'
+import { resolveMediaFile } from '../files/resolveMediaPreview'
+import { runNativeImage } from '../images/runNativeImage'
+import { readArtifactFile, resolveArtifactFile } from './ArtifactFileAccess'
 
 export const BUDDY_ARTIFACT_COUNT_LIMIT = 512
 export const BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT = 32 * 1024 * 1024
@@ -107,9 +115,35 @@ export class ArtifactService {
     return this.#batch(request.conversationId, 'presentation', request.paths.length, batch => this.#presentOutputs(request, batch))
   }
 
-  registerGeneratedImages(input: GeneratedImagesInput): Promise<ArtifactRecord[]> {
+  registerGeneratedImages(input: GeneratedImagesInput, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord[]> {
     const request = { ...copyEventSnapshot({ conversationId: input.conversationId, cwd: input.cwd, grants: input.grants, outputPath: input.outputPath, sourceArtifactId: input.sourceArtifactId }), images: input.images.map(image => ({ bytes: Uint8Array.from(image.bytes), mimeType: image.mimeType })) }
-    return this.#batch(request.conversationId, 'generated', request.images.length, batch => this.#registerGeneratedImages(request, batch))
+    return this.#batch(request.conversationId, 'generated', request.images.length, batch => this.#registerGeneratedImages(request, batch, writeFiles))
+  }
+
+  registerGeneratedFile(input: { conversationId: string, cwd: string, grants: readonly DirectoryGrant[], outputPath: string, bytes: Uint8Array | AsyncIterable<Uint8Array>, size?: number, assertCurrent: () => void | Promise<void> }, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord> {
+    const bytes = input.bytes instanceof Uint8Array ? Uint8Array.from(input.bytes) : input.bytes
+    const size = bytes instanceof Uint8Array ? bytes.byteLength : input.size
+    if (!Number.isSafeInteger(size) || size! < 0 || size! > 64 * 1024 * 1024)
+      return Promise.reject(new ArtifactError('ARTIFACT_SIZE_LIMIT'))
+    const request = copyEventSnapshot({ conversationId: input.conversationId, cwd: input.cwd, grants: input.grants, outputPath: input.outputPath })
+    return this.#batch(request.conversationId, 'generated', 1, async (batch) => {
+      await input.assertCurrent()
+      const location = await resolveArtifactLocation(request.grants, request.outputPath, 'create')
+      if (!writeFiles)
+        throw new ArtifactError('ARTIFACT_PUBLICATION_FAILED')
+      await writeFiles([location.canonicalPath], async (publish) => {
+        batch.stage = 'file'
+        batch.unconfirmedWrites++
+        await publish({ path: location.canonicalPath, bytes, size: size!, assertCurrent: input.assertCurrent })
+        batch.unconfirmedWrites--
+        batch.written++
+        this.#publish(batch, 'file-written')
+      })
+      await input.assertCurrent()
+      batch.stage = 'catalogue'
+      const [record] = await this.#presentOutputs({ ...request, paths: [location.canonicalPath] }, batch)
+      return record!
+    })
   }
 
   recoverLegacyRecords(records: readonly ArtifactRecord[]): Promise<number> {
@@ -186,8 +220,6 @@ export class ArtifactService {
         ? requestedPath
         : resolve(input.cwd, requestedPath)
       const location = await resolveArtifactLocation(input.grants, absolutePath)
-      if (isSensitivePath(location.relativePath))
-        throw new ArtifactError('ARTIFACT_SENSITIVE_PATH')
       const metadata = await stat(location.canonicalPath)
       if (!metadata.isFile() && !metadata.isDirectory())
         throw new ArtifactError('VALIDATION_FAILED')
@@ -235,7 +267,7 @@ export class ArtifactService {
     })
   }
 
-  async #registerGeneratedImages(input: GeneratedImagesInput, batch: ArtifactBatch): Promise<ArtifactRecord[]> {
+  async #registerGeneratedImages(input: GeneratedImagesInput, batch: ArtifactBatch, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord[]> {
     if (
       input.images.length === 0
       || input.images.length > BUDDY_ARTIFACT_COUNT_LIMIT
@@ -266,19 +298,19 @@ export class ArtifactService {
     if (new Set(outputPaths).size !== outputPaths.length)
       throw new ArtifactError('VALIDATION_FAILED')
 
-    for (const [index, image] of input.images.entries()) {
-      const outputPath = outputPaths[index]!
-      const location = await resolveArtifactLocation(input.grants, outputPath, 'create')
-      if (isSensitivePath(location.relativePath))
-        throw new ArtifactError('ARTIFACT_SENSITIVE_PATH')
-      batch.stage = 'file'
-      await mkdir(dirname(location.canonicalPath), { mode: 0o700, recursive: true })
-      batch.unconfirmedWrites += 1
-      await writeFile(location.canonicalPath, image.bytes, { mode: 0o600 })
-      batch.unconfirmedWrites -= 1
-      batch.written += 1
-      this.#publish(batch, 'file-written')
-    }
+    if (!writeFiles)
+      throw new ArtifactError('ARTIFACT_PUBLICATION_FAILED')
+    await writeFiles(outputPaths, async (publish) => {
+      for (const [index, image] of input.images.entries()) {
+        const location = await resolveArtifactLocation(input.grants, outputPaths[index]!, 'create')
+        batch.stage = 'file'
+        batch.unconfirmedWrites += 1
+        await publish({ path: location.canonicalPath, bytes: image.bytes, size: image.bytes.byteLength, overwrite: true })
+        batch.unconfirmedWrites -= 1
+        batch.written += 1
+        this.#publish(batch, 'file-written')
+      }
+    })
     batch.stage = 'catalogue'
     return this.#presentOutputs({
       conversationId: input.conversationId,
@@ -320,12 +352,7 @@ export class ArtifactService {
     const artifact = this.#requireConversationArtifact(conversationId, artifactId)
     if (artifact.kind !== 'file')
       throw new ArtifactError('VALIDATION_FAILED')
-    const metadata = await stat(artifact.currentPath)
-    if (metadata.size > BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT)
-      throw new ArtifactError('ARTIFACT_SIZE_LIMIT')
-    const bytes = await readFile(artifact.currentPath)
-    if (bytes.byteLength > BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT)
-      throw new ArtifactError('ARTIFACT_SIZE_LIMIT')
+    const bytes = await readArtifactFile(artifact, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT)
     return {
       bytes,
       resource: toArtifactResource(artifact),
@@ -345,19 +372,31 @@ export class ArtifactService {
     ) {
       throw new ArtifactError('VALIDATION_FAILED')
     }
-    return {
-      entryPath: artifact.currentPath,
-      rootPath: artifact.directoryRoot === artifact.currentPath
-        ? dirname(artifact.currentPath)
-        : artifact.directoryRoot,
-    }
+    const target = await resolveArtifactFile(artifact)
+    if (target.kind !== 'file')
+      throw new FileReadError('FILE_UNSUPPORTED')
+    return { entryPath: target.path, rootPath: artifact.directoryRoot === target.path ? dirname(target.path) : artifact.directoryRoot }
   }
 
-  resolvePreview(id: string): { mimeType: string, path: string } {
+  async resolvePreview(id: string): Promise<{ mimeType: string, path: string }> {
+    const preview = await this.resolveMedia(id)
+    if (!isImageMimeType(preview.mimeType))
+      throw new FileReadError('FILE_UNSUPPORTED')
+    return { mimeType: preview.mimeType, path: preview.path }
+  }
+
+  async locate(id: string): Promise<{ path: string, kind: 'file' | 'directory' }> {
     const artifact = this.#requireVisibleArtifact(id)
-    if (artifact.kind !== 'file' || !artifact.mimeType.startsWith('image/'))
-      throw new ArtifactError('VALIDATION_FAILED')
-    return { mimeType: artifact.mimeType, path: artifact.currentPath }
+    const target = await resolveArtifactFile(artifact)
+    return { path: target.path, kind: target.kind }
+  }
+
+  async resolveMedia(id: string) {
+    const artifact = this.#requireVisibleArtifact(id)
+    const target = await resolveArtifactFile(artifact)
+    if (target.kind !== 'file')
+      throw new FileReadError('FILE_UNSUPPORTED')
+    return resolveMediaFile(target.root, target.path, isImageMimeType(artifact.mimeType) ? { mimeType: artifact.mimeType } : {})
   }
 
   async readText(id: string): Promise<{
@@ -368,20 +407,17 @@ export class ArtifactService {
     const artifact = this.#requireVisibleArtifact(id)
     if (
       artifact.kind !== 'file'
-      || (!isTextArtifact(artifact.mimeType) && inferArtifactMimeType(artifact.name) !== 'text/markdown')
-      || artifact.sizeBytes > BUDDY_ARTIFACT_TEXT_BYTES_LIMIT
+      || (!isTextArtifact(artifact.mimeType) && !['text/markdown', 'image/svg+xml'].includes(inferArtifactMimeType(artifact.name)))
     ) {
-      throw new ArtifactError('VALIDATION_FAILED')
+      throw new FileReadError('FILE_UNSUPPORTED')
     }
-    const bytes = await readFile(artifact.currentPath)
-    if (bytes.byteLength > BUDDY_ARTIFACT_TEXT_BYTES_LIMIT)
-      throw new ArtifactError('ARTIFACT_SIZE_LIMIT')
+    const bytes = await readArtifactFile(artifact, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT)
     let text: string
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     }
     catch {
-      throw new ArtifactError('VALIDATION_FAILED')
+      throw new FileReadError('FILE_UNSUPPORTED')
     }
     return {
       artifactId: artifact.id,
@@ -393,7 +429,10 @@ export class ArtifactService {
   async materializeConversationImages(
     conversationId: string,
     ids?: readonly string[],
+    access?: { cwd: string, grants: readonly DirectoryGrant[], signal?: AbortSignal },
   ): Promise<{ images: ImageContent[], records: ArtifactRecord[] }> {
+    if (!access)
+      throw new ArtifactError('DIRECTORY_NOT_AUTHORIZED')
     const available = this.#repository.listForConversation(conversationId)
       .filter(record => record.kind === 'file' && record.mimeType.startsWith('image/'))
     const selected = ids === undefined
@@ -404,11 +443,15 @@ export class ArtifactService {
               throw new ArtifactError('ARTIFACT_NOT_FOUND')
             return true
           })
-    const images = await Promise.all(selected.map(async (artifact): Promise<ImageContent> => ({
-      data: (await readFile(artifact.currentPath)).toString('base64'),
-      mimeType: artifact.mimeType,
-      type: 'image',
-    })))
+    const images = await Promise.all(selected.map(async (artifact): Promise<ImageContent> => {
+      access.signal?.throwIfAborted()
+      const location = await resolveGrantedPath(access.grants, resolve(access.cwd, artifact.currentPath), 'existing')
+      if (location.canonicalPath !== artifact.currentPath)
+        throw new ArtifactError('DIRECTORY_NOT_AUTHORIZED')
+      const bytes = await readBoundedFile(location.root, location.canonicalPath, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT, access.signal)
+      await runNativeImage(bytes, { operation: 'validate', options: { mimeType: artifact.mimeType } }, access.signal)
+      return { data: bytes.toString('base64'), mimeType: artifact.mimeType, type: 'image' }
+    }))
     return { images, records: selected }
   }
 
@@ -430,8 +473,8 @@ export class ArtifactService {
 export class ArtifactError extends Error {
   readonly code: string
 
-  constructor(code: string) {
-    super('Lexora Buddy artifact operation failed')
+  constructor(code: string, options?: ErrorOptions) {
+    super('Lexora Buddy artifact operation failed', options)
     this.name = 'ArtifactError'
     this.code = code
   }
@@ -444,7 +487,7 @@ export class ArtifactPublicationError extends ArtifactError {
     const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code)
       ? error.code
       : 'ARTIFACT_PUBLICATION_FAILED'
-    super(code)
+    super(code, { cause: error })
     this.name = 'ArtifactPublicationError'
     this.receipt = copyEventSnapshot(receipt)
   }
@@ -477,6 +520,42 @@ async function resolveArtifactLocation(
   }
 }
 
+export async function preflightGeneratedImageOutput(input: Pick<GeneratedImagesInput, 'cwd' | 'grants' | 'outputPath'>, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  if (!input.outputPath.trim())
+    throw new ArtifactError('VALIDATION_FAILED')
+  const basePath = isAbsolute(input.outputPath) ? input.outputPath : resolve(input.cwd, input.outputPath)
+  const location = await resolveArtifactLocation(input.grants, generatedImagePath(basePath, 0, 'image/png'), 'create')
+  signal?.throwIfAborted()
+  const target = await stat(location.canonicalPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT')
+      throw error
+    return null
+  })
+  if (target) {
+    if (!target.isFile())
+      throw new ArtifactError('VALIDATION_FAILED')
+    await access(location.canonicalPath, constants.R_OK | constants.W_OK)
+  }
+  let parent = dirname(location.canonicalPath)
+  while (true) {
+    signal?.throwIfAborted()
+    const metadata = await stat(parent).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' || dirname(parent) === parent)
+        throw error
+      return null
+    })
+    if (metadata) {
+      if (!metadata.isDirectory())
+        throw new ArtifactError('VALIDATION_FAILED')
+      await access(parent, constants.W_OK | constants.X_OK)
+      signal?.throwIfAborted()
+      return
+    }
+    parent = dirname(parent)
+  }
+}
+
 function generatedImagePath(basePath: string, index: number, mimeType: string): string {
   const expectedExtension = extensionForImageMimeType(mimeType)
   const extension = extname(basePath).toLowerCase()
@@ -504,50 +583,8 @@ function extensionForImageMimeType(mimeType: string): string {
   return extension
 }
 
-function isSensitivePath(path: string): boolean {
-  return path.split('/').some((segment) => {
-    const name = segment.toLowerCase()
-    const extension = extname(name)
-    const isEnv = name === '.env' || name.startsWith('.env.')
-    const isTemplate = /\.(?:example|sample|template|defaults?|dist|schema)$/i.test(name)
-    return (isEnv && !isTemplate)
-      || ['.credential', '.key', '.p12', '.pem'].includes(extension)
-      || ['id_dsa', 'id_ecdsa', 'id_ed25519', 'id_rsa'].includes(name)
-  })
-}
-
 export function inferArtifactMimeType(path: string): string {
-  return new Map([
-    ['.css', 'text/css'],
-    ['.csv', 'text/csv'],
-    ['.gif', 'image/gif'],
-    ['.htm', 'text/html'],
-    ['.html', 'text/html'],
-    ['.jpeg', 'image/jpeg'],
-    ['.jpg', 'image/jpeg'],
-    ['.js', 'text/javascript'],
-    ['.json', 'application/json'],
-    ['.md', 'text/markdown'],
-    ['.markdown', 'text/markdown'],
-    ['.pdf', 'application/pdf'],
-    ['.png', 'image/png'],
-    ['.py', 'text/x-python'],
-    ['.rs', 'text/x-rust'],
-    ['.scss', 'text/x-scss'],
-    ['.svg', 'image/svg+xml'],
-    ['.toml', 'application/toml'],
-    ['.ts', 'text/typescript'],
-    ['.tsx', 'text/typescript-jsx'],
-    ['.tsv', 'text/tab-separated-values'],
-    ['.txt', 'text/plain'],
-    ['.vue', 'text/x-vue'],
-    ['.webp', 'image/webp'],
-    ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-    ['.xml', 'application/xml'],
-    ['.yaml', 'application/yaml'],
-    ['.yml', 'application/yaml'],
-    ['.zip', 'application/zip'],
-  ]).get(extname(path).toLowerCase()) ?? 'application/octet-stream'
+  return inferFileMimeType(path)
 }
 
 function isTextArtifact(mimeType: string): boolean {

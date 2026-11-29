@@ -109,6 +109,124 @@ fn id() -> String {
 }
 
 #[test]
+fn read_distinguishes_missing_targets_from_revoked_roots_and_recovers() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let parent = root.join("nested");
+    std::fs::create_dir(&root).unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+
+    for path in ["note.md", "nested/note.md"] {
+        assert_eq!(
+            engine.call(json!({"type":"read","root":"root","path":path}))["error"],
+            "FILE_NOT_FOUND"
+        );
+    }
+    assert_eq!(
+        engine.call(json!({"type":"list","root":"root","path":"nested"}))["error"],
+        "FILE_IO_FAILED"
+    );
+
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(parent.join("note.md"), "original").unwrap();
+    let original = engine.call(json!({"type":"read","root":"root","path":"nested/note.md"}));
+    assert_eq!(original["result"]["text"], "original");
+    std::fs::remove_file(parent.join("note.md")).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"nested/note.md"}))["error"],
+        "FILE_NOT_FOUND"
+    );
+    std::fs::remove_dir(&parent).unwrap();
+    std::fs::write(&parent, "not a directory").unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"nested/note.md"}))["error"],
+        "FILE_NOT_FOUND"
+    );
+    assert_eq!(
+        engine.call(json!({"type":"acquire","leaseId":id(),"external":false,"claims":[{"root":"root","path":"nested/note.md","subtree":false}]}))["error"],
+        "FILE_IO_FAILED"
+    );
+
+    std::fs::remove_file(&parent).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(parent.join("note.md"), "restored").unwrap();
+    let restored = engine.call(json!({"type":"read","root":"root","path":"nested/note.md"}));
+    assert_eq!(restored["result"]["text"], "restored");
+    assert_ne!(restored["result"]["etag"], original["result"]["etag"]);
+
+    engine.call(json!({"type":"revoke","key":"root"}));
+    for key in ["root", "unknown"] {
+        assert_eq!(
+            engine.call(json!({"type":"read","root":key,"path":"missing.md"}))["error"],
+            "FILE_PERMISSION_REVOKED"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn read_does_not_classify_unavailable_or_replaced_roots_as_missing_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let offline = directory.path().join("offline");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("note.md"), "retained").unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+
+    std::fs::rename(&root, &offline).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"note.md"}))["error"],
+        "FILE_IO_FAILED"
+    );
+    std::fs::write(&root, "not a root directory").unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"note.md"}))["error"],
+        "FILE_IO_FAILED"
+    );
+    std::fs::remove_file(&root).unwrap();
+    std::fs::rename(&offline, &root).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"note.md"}))["result"]["text"],
+        "retained"
+    );
+
+    std::fs::rename(&root, &offline).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"missing.md"}))["error"],
+        "FILE_PERMISSION_REVOKED"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_preserves_permission_errors_for_files_and_inaccessible_parents() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    std::fs::create_dir_all(root.join("private")).unwrap();
+    std::fs::write(root.join("note.md"), "private").unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+
+    for (restricted, target) in [("note.md", "note.md"), ("private", "private/missing.md")] {
+        let path = root.join(restricted);
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let response = engine.call(json!({"type":"read","root":"root","path":target}));
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert_eq!(response["error"], "FILE_IO_FAILED");
+    }
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"note.md"}))["result"]["text"],
+        "private"
+    );
+}
+
+#[test]
 fn journal_deduplicates_mutations_and_never_overwrites_a_destination() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("root");
@@ -227,7 +345,7 @@ fn shared_roots_and_hardlinks_share_the_same_resource_lease() {
 }
 
 #[test]
-fn restart_preserves_unknown_outcomes_without_blocking_new_operations() {
+fn acknowledging_an_interrupted_operation_preserves_later_file_changes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("root");
     std::fs::create_dir(&root).unwrap();
@@ -247,41 +365,10 @@ fn restart_preserves_unknown_outcomes_without_blocking_new_operations() {
     )
     .unwrap();
     drop(db);
+    std::fs::rename(root.join("a"), root.join("b")).unwrap();
+
     let mut engine = Engine::new(&journal);
     engine.register("root", &root);
-    assert_eq!(
-        engine.call(json!({"type":"query","operationId":operation}))["result"]["status"],
-        "needs-recovery"
-    );
-    assert_eq!(
-        engine.mutate(&operation, "root", "a", json!({"kind":"createFile"}))["result"]["status"],
-        "needs-recovery"
-    );
-    assert_eq!(
-        engine.mutate(
-            &id(),
-            "root",
-            "a",
-            json!({"kind":"rename","destination":"b"})
-        )["result"]["status"],
-        "applied"
-    );
-    assert!(!root.join("a").exists());
-    assert!(root.join("b").exists());
-    assert_eq!(
-        engine.mutate(&operation, "root", "a", json!({"kind":"createFile"}))["result"]["status"],
-        "needs-recovery"
-    );
-    assert!(!root.join("a").exists());
-    assert_eq!(
-        engine.mutate(
-            &operation,
-            "root",
-            "a",
-            json!({"kind":"write","text":"replay"})
-        )["error"],
-        "FILE_OPERATION_ID_CONFLICT"
-    );
     assert_eq!(
         engine.call(json!({"type":"acknowledge","root":"root","operationId":operation}))["result"]
             ["status"],
@@ -304,11 +391,20 @@ fn capabilities_reject_symlink_escape_and_revoked_roots() {
     std::os::unix::fs::symlink(root.join("inside"), root.join("alias")).unwrap();
     let mut engine = Engine::new(&directory.path().join("journal"));
     engine.register("root", &root);
-    assert!(
-        engine
-            .call(json!({"type":"read","root":"root","path":"alias/local"}))
-            .get("error")
-            .is_some()
+    for path in [
+        "alias/local",
+        "alias/missing",
+        "escape/outside",
+        "escape/missing",
+    ] {
+        assert_eq!(
+            engine.call(json!({"type":"read","root":"root","path":path}))["error"],
+            "FILE_UNSUPPORTED"
+        );
+    }
+    assert_eq!(
+        engine.call(json!({"type":"read","root":"root","path":"../missing"}))["error"],
+        "FILE_INVALID_REQUEST"
     );
     assert!(
         engine
@@ -506,4 +602,135 @@ fn browsed_directories_notify_shared_roots_after_revocation() {
     std::fs::write(root.join("unopened/new.txt"), "now browsed").unwrap();
     let change = engine.output.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(change["roots"], json!(["second"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn newly_created_files_and_directories_are_private() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let staging = directory.path().join("staging");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let bytes = b"private\x00binary";
+    std::fs::write(staging.join("upload"), bytes).unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+    engine.register("staging", &staging);
+    for (path, action) in [
+        ("outputs", json!({"kind":"createDirectory"})),
+        ("empty", json!({"kind":"createFile"})),
+        (
+            "outputs/nested/note.txt",
+            json!({"kind":"write","text":"private text"}),
+        ),
+        (
+            "outputs/image.bin",
+            json!({"kind":"writeFile","stagingRoot":"staging","stagingPath":"upload","size":bytes.len(),"sha256":format!("{:x}", Sha256::digest(bytes))}),
+        ),
+    ] {
+        assert_eq!(
+            engine.mutate(&id(), "root", path, action)["result"]["status"],
+            "applied"
+        );
+    }
+    for (path, expected) in [
+        ("", 0o750),
+        ("outputs", 0o700),
+        ("outputs/nested", 0o700),
+        ("empty", 0o600),
+        ("outputs/nested/note.txt", 0o600),
+        ("outputs/image.bin", 0o600),
+    ] {
+        assert_eq!(
+            std::fs::metadata(root.join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            expected,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(root.join("outputs/image.bin")).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("outputs/nested/note.txt")).unwrap(),
+        "private text"
+    );
+}
+
+#[test]
+fn binary_save_checks_staged_bytes_versions_and_replays_receipts_without_writing() {
+    use sha2::{Digest, Sha256};
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let staging = directory.path().join("staging");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    let original = b"PK\x00\xfforiginal";
+    let updated = b"PK\x00\xfeupdated";
+    std::fs::write(root.join("report.xlsx"), original).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("report.xlsx"),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+    }
+    std::fs::write(staging.join("upload"), updated).unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+    engine.register("staging", &staging);
+    let operation = id();
+    let request = json!({"type":"mutate","request":{"operationId":operation,"root":"root","path":"report.xlsx","action":{"kind":"writeFile","stagingRoot":"staging","stagingPath":"upload","size":updated.len(),"sha256":digest(updated),"expected":digest(original)}}});
+    let saved = engine.call(request.clone());
+    assert_eq!(saved["result"]["status"], "applied");
+    assert_eq!(saved["result"]["receipt"]["etag"], digest(updated));
+    let query = json!({"type":"query","operationId":operation,"request":request["request"]});
+    assert_eq!(engine.call(query.clone())["result"]["status"], "applied");
+    let mut mismatched = query;
+    mismatched["request"]["action"]["sha256"] = json!(digest(b"different"));
+    assert_eq!(
+        engine.call(mismatched)["error"],
+        "FILE_OPERATION_ID_CONFLICT"
+    );
+    assert_eq!(std::fs::read(root.join("report.xlsx")).unwrap(), updated);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(root.join("report.xlsx"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+    }
+    std::fs::write(root.join("report.xlsx"), b"external").unwrap();
+    assert_eq!(engine.call(request.clone())["result"]["status"], "applied");
+    assert_eq!(
+        std::fs::read(root.join("report.xlsx")).unwrap(),
+        b"external"
+    );
+    let mut stale = request.clone();
+    stale["request"]["operationId"] = json!(id());
+    assert_eq!(engine.call(stale)["error"], "FILE_CONFLICT");
+    std::fs::write(staging.join("upload"), b"tampered").unwrap();
+    let mut tampered = request;
+    tampered["request"]["operationId"] = json!(id());
+    assert_eq!(engine.call(tampered)["error"], "FILE_INVALID_REQUEST");
+    assert_eq!(
+        std::fs::read(root.join("report.xlsx")).unwrap(),
+        b"external"
+    );
 }

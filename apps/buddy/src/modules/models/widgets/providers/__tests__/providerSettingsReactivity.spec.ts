@@ -2,10 +2,12 @@
 import type { LocalBuiltinProviderPreset, LocalCustomProviderModel, LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ModelProvidersStore } from '@/modules/models/state/typing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, effectScope, h, nextTick, shallowReactive, shallowRef } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { useProviderSetupWizard } from '@/modules/models/state/useProviderSetupWizard'
+import OnboardingModelStep from '@/modules/onboarding/widgets/OnboardingModelStep.vue'
+import { resolveProviderIcon } from '@/shared/ui/icon/providerIcons'
 import DesktopModelsSettings from '../DesktopModelsSettings.vue'
 import DesktopProviderAddDialog from '../DesktopProviderAddDialog.vue'
 import DesktopProviderDetail from '../DesktopProviderDetail.vue'
@@ -62,6 +64,276 @@ describe('provider settings prop reactivity', () => {
     expect(document.body.textContent).toContain('Gamma')
     expect(document.body.textContent).not.toContain('Stale store')
     expect(document.body.textContent).toContain(translateBuddy('zh-CN', heading))
+  })
+
+  it('keeps provider logos paired with their names when the add dialog is filtered', async () => {
+    const store = createStore('OpenAI')
+    store.builtinPresets.value = [
+      { ...provider('OpenAI'), id: 'openai' },
+      { ...provider('DeepSeek'), id: 'deepseek' },
+      { ...provider('Radius'), id: 'radius' },
+    ]
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      setup: () => () => h(DesktopProviderAddDialog, { show: true, resumeProviderId: null, providerSettings: store }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await nextTick()
+
+    const rows = () => [...document.body.querySelectorAll('.desktop-provider-add-dialog__provider-row')]
+    expect(rows()).toHaveLength(3)
+    expect(rows()[0]?.querySelector('.provider-icon__brand')?.getAttribute('style')).toContain(resolveProviderIcon('openai'))
+    expect(rows()[1]?.querySelector('.provider-icon__brand')?.getAttribute('style')).toContain(resolveProviderIcon('deepseek'))
+    expect(rows()[2]?.querySelector('svg.provider-icon__fallback')).not.toBeNull()
+    expect(rows().every(row => row.querySelector('button')?.textContent?.trim())).toBe(true)
+
+    const search = document.body.querySelector('.desktop-provider-add-dialog__catalog input') as HTMLInputElement
+    search.value = 'Deep'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]?.textContent).toContain('DeepSeek')
+    expect(rows()[0]?.querySelector('.provider-icon__brand')?.getAttribute('style')).toContain(resolveProviderIcon('deepseek'))
+
+    search.value = 'no-such-provider'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(rows()).toHaveLength(0)
+    expect(document.body.querySelector('.desktop-provider-add-dialog .n-empty')).not.toBeNull()
+  })
+
+  it('filters wizard models by name and id and resets the query when reopened', async () => {
+    const store = createStore('Alpha')
+    store.providers.value = [{ ...provider('Alpha'), modelCount: 4 }]
+    store.registeredModels.value = [
+      { ...model('Alpha One'), modelId: 'alpha-one' },
+      { ...model('Beta Two'), modelId: 'beta-two' },
+      { ...model('Gamma Three'), modelId: 'gamma-three' },
+      { ...model('Other Provider'), modelId: 'other', providerId: 'other' },
+    ]
+    const show = shallowRef(true)
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      setup: () => () => h(DesktopProviderAddDialog, {
+        'onUpdate:show': (visible: boolean) => {
+          show.value = visible
+        },
+        'providerSettings': store,
+        'resumeProviderId': 'service',
+        'show': show.value,
+      }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await nextTick()
+
+    const searchInput = document.body.querySelector('.desktop-provider-add-dialog__model-toolbar input') as HTMLInputElement
+    expect(searchInput).not.toBeNull()
+    expect(document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')).toHaveLength(3)
+
+    for (const [query, expected] of [['Beta', 'Beta Two'], ['BETA-TWO', 'Beta Two'], ['Gamma', 'Gamma Three']] as const) {
+      searchInput.value = query
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      const matchedRows = [...document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')]
+      expect(matchedRows).toHaveLength(1)
+      expect(matchedRows[0]?.textContent).toContain(expected)
+    }
+
+    searchInput.value = 'no-such-model'
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')).toHaveLength(0)
+    expect(document.body.querySelector('.desktop-provider-add-dialog__models [role="status"]')?.textContent)
+      .toContain(translateBuddy('zh-CN', 'desktop.chat.noMatchingModels'))
+
+    searchInput.value = ''
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')).toHaveLength(3)
+
+    searchInput.value = 'Alpha'
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')).toHaveLength(1)
+    show.value = false
+    await nextTick()
+    show.value = true
+    await nextTick()
+    const reopenedSearch = document.body.querySelector('.desktop-provider-add-dialog__model-toolbar input') as HTMLInputElement
+    expect(reopenedSearch.value).toBe('')
+    expect(document.body.querySelectorAll('.desktop-provider-add-dialog__model-row')).toHaveLength(3)
+  })
+
+  it('can clear a partial selection directly and then enable all available model types', async () => {
+    const store = createStore('Alpha')
+    store.providers.value = [{ ...provider('Alpha'), modelCount: 4 }]
+    store.registeredModels.value = [
+      { ...model('Alpha'), modelId: 'alpha', enabled: true },
+      { ...model('Beta'), modelId: 'beta', enabled: false },
+      { ...model('Gamma'), modelId: 'gamma', enabled: true, type: 'speech' },
+      { ...model('Delta'), modelId: 'delta', enabled: true, available: false },
+      { ...model('Other provider'), modelId: 'other', providerId: 'other', enabled: true },
+    ]
+    const calls: Array<{ enabled: boolean, modelIds: string[], providerId: string }> = []
+    store.setProviderModelsEnabled = async (providerId, modelIds, enabled) => {
+      calls.push({ enabled, modelIds: [...modelIds], providerId })
+      const selected = new Set(modelIds)
+      store.registeredModels.value = store.registeredModels.value.map(item => (
+        item.providerId === providerId && selected.has(item.modelId)
+          ? { ...item, enabled }
+          : item
+      ))
+      return true
+    }
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      setup: () => () => h(DesktopProviderAddDialog, { show: true, resumeProviderId: 'service', providerSettings: store }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await nextTick()
+
+    const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('.desktop-provider-add-dialog__models button')]
+    const selectAll = buttons.find(button => button.textContent?.trim() === translateBuddy('zh-CN', 'desktop.providers.selectAllModels'))!
+    const clearAll = buttons.find(button => button.textContent?.trim() === translateBuddy('zh-CN', 'desktop.providers.clearModelSelection'))!
+    expect(selectAll.disabled).toBe(false)
+    expect(clearAll.disabled).toBe(false)
+
+    clearAll.click()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ enabled: false, modelIds: ['alpha', 'gamma'], providerId: 'service' })
+    expect(store.registeredModels.value.filter(item => item.enabled).map(item => item.modelId)).toEqual(['delta', 'other'])
+    await nextTick()
+    expect(selectAll.disabled).toBe(false)
+    expect(clearAll.disabled).toBe(true)
+
+    selectAll.click()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1]).toEqual({ enabled: true, modelIds: ['alpha', 'beta', 'gamma'], providerId: 'service' })
+    expect(store.registeredModels.value.filter(item => item.enabled).map(item => item.modelId)).toEqual(['alpha', 'beta', 'gamma', 'delta', 'other'])
+    await nextTick()
+    expect(selectAll.disabled).toBe(true)
+    expect(clearAll.disabled).toBe(false)
+  })
+
+  it('scopes both bulk actions to the search result and disables them without available matches', async () => {
+    const store = createStore('Alpha')
+    store.providers.value = [{ ...provider('Alpha'), modelCount: 3 }]
+    store.registeredModels.value = [
+      { ...model('Alpha'), modelId: 'alpha', enabled: true },
+      { ...model('Beta Two'), modelId: 'beta', enabled: false },
+      { ...model('Gamma'), modelId: 'gamma', enabled: true, available: false },
+    ]
+    const calls: Array<{ enabled: boolean, modelIds: string[], providerId: string }> = []
+    store.setProviderModelsEnabled = async (providerId, modelIds, enabled) => {
+      calls.push({ enabled, modelIds: [...modelIds], providerId })
+      const selected = new Set(modelIds)
+      store.registeredModels.value = store.registeredModels.value.map(item => (
+        item.providerId === providerId && selected.has(item.modelId)
+          ? { ...item, enabled }
+          : item
+      ))
+      return true
+    }
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      setup: () => () => h(DesktopProviderAddDialog, { show: true, resumeProviderId: 'service', providerSettings: store }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await nextTick()
+
+    const searchInput = document.body.querySelector('.desktop-provider-add-dialog__model-toolbar input') as HTMLInputElement
+    searchInput.value = 'Beta'
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('.desktop-provider-add-dialog__models button')]
+    const selectAll = buttons.find(button => button.textContent?.trim() === translateBuddy('zh-CN', 'desktop.providers.selectAllModels'))!
+    const clearAll = buttons.find(button => button.textContent?.trim() === translateBuddy('zh-CN', 'desktop.providers.clearModelSelection'))!
+    selectAll.click()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ enabled: true, modelIds: ['beta'], providerId: 'service' })
+    expect(store.registeredModels.value.filter(item => item.enabled).map(item => item.modelId)).toEqual(['alpha', 'beta', 'gamma'])
+    await nextTick()
+    clearAll.click()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1]).toEqual({ enabled: false, modelIds: ['beta'], providerId: 'service' })
+    expect(store.registeredModels.value.filter(item => item.enabled).map(item => item.modelId)).toEqual(['alpha', 'gamma'])
+
+    for (const query of ['Gamma', 'no matches']) {
+      searchInput.value = query
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(selectAll.disabled).toBe(true)
+      expect(clearAll.disabled).toBe(true)
+    }
+  })
+
+  it('locks both bulk actions and switches until a failed request completes without changing the selection', async () => {
+    const pending = deferred<boolean>()
+    const mutatingProviderId = shallowRef<string | null>(null)
+    const store = {
+      ...createStore('Alpha'),
+      mutatingProviderId,
+      async setProviderModelsEnabled(providerId: string) {
+        mutatingProviderId.value = providerId
+        try {
+          return await pending.promise
+        }
+        finally {
+          mutatingProviderId.value = null
+        }
+      },
+    }
+    store.registeredModels.value = [
+      { ...model('Alpha'), modelId: 'alpha', enabled: true },
+      { ...model('Beta'), modelId: 'beta', enabled: false },
+    ]
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      setup: () => () => h(DesktopProviderAddDialog, { show: true, resumeProviderId: 'service', providerSettings: store }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await nextTick()
+
+    const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('.desktop-provider-add-dialog__models button')]
+    const clearAll = buttons.find(button => button.textContent?.trim() === translateBuddy('zh-CN', 'desktop.providers.clearModelSelection'))!
+    clearAll.click()
+    await nextTick()
+    expect(buttons.every(button => button.disabled)).toBe(true)
+    buttons.forEach(button => button.click())
+    await nextTick()
+    expect(store.registeredModels.value.map(item => item.enabled)).toEqual([true, false])
+
+    pending.resolve(false)
+    await vi.waitFor(() => expect(buttons.every(button => !button.disabled)).toBe(true))
+    expect(store.registeredModels.value.map(item => item.enabled)).toEqual([true, false])
+    const modelSwitch = document.body.querySelector<HTMLButtonElement>('.desktop-provider-add-dialog__models .n-switch')!
+    modelSwitch.click()
+    await vi.waitFor(() => expect(store.registeredModels.value.map(item => item.enabled)).toEqual([false, false]))
   })
 
   it('saves model parameters and provider connections through the replacement store', async () => {
@@ -210,6 +482,75 @@ describe('provider settings prop reactivity', () => {
     expect(switchEl?.classList.contains('n-switch--disabled')).toBe(true)
   })
 
+  it.each(['settings', 'onboarding'] as const)('keeps unreadable credentials distinct from incomplete setup in %s', async (surface) => {
+    const store = createStore('Configured')
+    const incomplete = { ...provider('New'), setupComplete: false, storedCredentialType: null }
+    store.providers.value = [
+      { ...incomplete, id: 'locked', displayName: 'Existing', credentialUnavailable: true },
+      incomplete,
+      { ...provider('Ready'), id: 'ready' },
+    ]
+    const manage = vi.fn()
+    const root = document.createElement('div')
+    const app = createApp({ setup: () => () => surface === 'settings'
+      ? h(DesktopModelsSettings, { providerSettings: store, onManageProvider: manage })
+      : h(OnboardingModelStep, { providers: store }) })
+    app.mount(root)
+    cleanups.push(() => app.unmount())
+    await nextTick()
+
+    const [locked, pending, ready] = root.querySelectorAll('article')
+    expect(locked?.textContent).toContain('凭据暂不可读取')
+    expect(locked?.textContent).not.toMatch(/继续配置|删除/)
+    expect(locked?.querySelector('[role="switch"]')).toBeNull()
+    expect(pending?.textContent).toContain('继续配置')
+    if (surface === 'settings') {
+      const view = locked?.querySelector('button')
+      expect(view?.textContent).toContain('查看配置')
+      view?.click()
+      expect(manage).toHaveBeenCalledWith('locked')
+      expect(ready?.querySelector('[role="switch"]')).not.toBeNull()
+    }
+    else {
+      expect(locked?.querySelector('button')).toBeNull()
+      expect(ready?.textContent).toContain(translateBuddy('zh-CN', 'onboarding.connected'))
+    }
+  })
+
+  it('keeps connection settings readable without save, login or model cleanup during credential failure', async () => {
+    const store = createStore('Configured')
+    const source: LocalProvider = { ...provider('Configured'), custom: true, api: 'openai-responses', baseUrl: 'https://example.invalid/v1' }
+    store.providers.value = [source]
+    store.registeredModels.value = [{ ...model('Existing model'), available: false }]
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({ setup: () => () => h(DesktopProviderDetail, { providerSettings: store, providerId: source.id }) })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    Array.from(root.querySelectorAll('button')).find(button => button.textContent?.includes('编辑'))?.click()
+    await nextTick()
+    const dialog = document.querySelector('.desktop-provider-connection-dialog')
+    expect(dialog?.textContent).toContain('保存')
+
+    store.providers.value = [{ ...source, credentialUnavailable: true, setupComplete: false }]
+    await nextTick()
+    expect(root.textContent).toContain('凭据暂不可读取')
+    expect(root.textContent).toContain('Existing model')
+    expect(root.textContent).not.toMatch(/继续配置|清除认证|修改认证/)
+    expect(root.querySelector('[aria-label="清理不可用模型"]')).toBeNull()
+    expect(dialog?.textContent).not.toContain('保存')
+    const endpoint = Array.from(dialog!.querySelectorAll('input')).find(input => input.value === source.baseUrl)
+    expect(endpoint?.disabled).toBe(true)
+
+    store.providers.value = [source]
+    await nextTick()
+    expect(dialog?.textContent).toContain('保存')
+    expect(root.querySelector('[aria-label="清理不可用模型"]')).not.toBeNull()
+  })
+
   it('displays continue setup and delete buttons for incomplete providers', async () => {
     const store = createStore('Beta')
     store.providers.value = [{
@@ -241,6 +582,98 @@ describe('provider settings prop reactivity', () => {
 })
 
 describe('provider wizard ownership', () => {
+  it('saves explicit no-auth before advancing, resumes it and preserves it when editing the service', async () => {
+    const store = createStore('Local')
+    store.builtinPresets.value = []
+    store.providers.value = [{ ...provider('Local'), custom: true, api: 'openai-completions', baseUrl: 'http://127.0.0.1:8000/v1', storedCredentialType: null }]
+    const show = shallowRef(true)
+    const scope = effectScope()
+    cleanups.push(() => scope.stop())
+    const wizard = scope.run(() => useProviderSetupWizard({ providerSettings: () => store, show, resumeProviderId: shallowRef('service') }))!
+    expect(wizard.step.value).toBe(2)
+    expect(wizard.canComplete.value).toBe(false)
+    expect(wizard.canContinueWithoutAuthentication.value).toBe(true)
+    const save = deferred<boolean>()
+    const persist = store.upsertCustomProvider
+    store.upsertCustomProvider = async (input) => {
+      if (!await save.promise)
+        return false
+      return persist(input)
+    }
+    const pending = wizard.continueWithoutAuthentication()
+    expect(wizard.connectionBusy.value).toBe(true)
+    wizard.goToPreviousStep()
+    expect(wizard.step.value).toBe(2)
+    save.resolve(true)
+    await pending
+    expect(wizard.step.value).toBe(3)
+    expect(wizard.selectedProvider.value?.authentication).toBe('none')
+    expect(wizard.canComplete.value).toBe(true)
+    show.value = false
+    show.value = true
+    expect(wizard.step.value).toBe(3)
+    wizard.navigateToReachedStep(1)
+    wizard.customForm.displayName = 'Renamed local'
+    await wizard.createCustom()
+    expect(wizard.selectedProvider.value?.authentication).toBe('none')
+    expect(wizard.selectedProvider.value?.displayName).toBe('Renamed local')
+  })
+
+  it('keeps failed and stale no-auth saves from advancing the wizard', async () => {
+    const store = createStore('Local')
+    store.providers.value = [{ ...provider('Local'), custom: true, api: 'openai-responses', baseUrl: 'http://127.0.0.1:8000/v1', storedCredentialType: null }]
+    const show = shallowRef(true)
+    const scope = effectScope()
+    cleanups.push(() => scope.stop())
+    const wizard = scope.run(() => useProviderSetupWizard({ providerSettings: () => store, show, resumeProviderId: shallowRef('service') }))!
+    store.upsertCustomProvider = async () => false
+    await wizard.continueWithoutAuthentication()
+    expect(wizard.step.value).toBe(2)
+    expect(wizard.connectionBusy.value).toBe(false)
+    const save = deferred<boolean>()
+    store.upsertCustomProvider = () => save.promise
+    const pending = wizard.continueWithoutAuthentication()
+    show.value = false
+    show.value = true
+    save.resolve(true)
+    await pending
+    expect(wizard.step.value).toBe(2)
+    expect(wizard.selectedProvider.value?.authentication).toBe('api_key')
+    expect(wizard.connectionBusy.value).toBe(false)
+  })
+
+  it('closes a resumed wizard if its own credentials become unreadable', async () => {
+    const store = createStore('Configured')
+    const show = shallowRef(true)
+    const scope = effectScope()
+    cleanups.push(() => scope.stop())
+    scope.run(() => useProviderSetupWizard({ providerSettings: () => store, show, resumeProviderId: shallowRef('service') }))
+    store.providers.value = [provider('Configured'), { ...provider('Other'), id: 'other', credentialUnavailable: true }]
+    await nextTick()
+    expect(show.value).toBe(true)
+    store.providers.value = [{ ...provider('Configured'), credentialUnavailable: true }]
+    await nextTick()
+    expect(show.value).toBe(false)
+  })
+
+  it('only offers no-auth on supported custom APIs and resumes authentication edits at connection', () => {
+    const store = createStore('Local')
+    const scope = effectScope()
+    cleanups.push(() => scope.stop())
+    const show = shallowRef(false)
+    const startAtConnection = shallowRef(false)
+    const wizard = scope.run(() => useProviderSetupWizard({ providerSettings: () => store, show, resumeProviderId: shallowRef('service'), startAtConnection }))!
+    show.value = true
+    startAtConnection.value = true
+    expect(wizard.step.value).toBe(2)
+    expect(wizard.canContinueWithoutAuthentication.value).toBe(false)
+    store.providers.value = [{ ...provider('Local'), custom: true, api: 'anthropic-messages' }]
+    expect(wizard.canContinueWithoutAuthentication.value).toBe(false)
+    store.providers.value = [{ ...provider('Local'), custom: true, api: 'openai-responses', authentication: 'none', storedCredentialType: null }]
+    expect(wizard.canContinueWithoutAuthentication.value).toBe(true)
+    expect(wizard.canComplete.value).toBe(true)
+  })
+
   it('creates another instance of an already added preset and resumes only its own setup', async () => {
     const store = createStore('DeepSeek')
     const show = shallowRef(true)
@@ -353,6 +786,7 @@ function manualModel(): LocalCustomProviderModel {
 function provider(displayName: string): LocalProvider {
   return {
     activeRunCount: 0,
+    authentication: 'api_key',
     requestHeaders: [],
     added: true,
     api: null,
@@ -377,6 +811,9 @@ function provider(displayName: string): LocalProvider {
 function model(displayName: string): LocalRuntimeModelOption {
   return {
     available: true,
+    type: 'chat',
+    sourceType: 'chat',
+    typeOverride: null,
     catalogMatch: 'not_applicable',
     catalog: { source: null, selection: null, candidates: [] },
     metadataKnown: true,
@@ -453,6 +890,7 @@ function createStore(name: string, locale: BuddyLocale = 'zh-CN') {
     respondToAuth: succeed,
     restoreModelSourceParameters: succeed,
     setModelCatalogSource: succeed,
+    setModelType: vi.fn(async () => true),
     setModelCapabilities: succeed,
     setDefaultEffort: succeed,
     setDefaultModel: succeed,
@@ -467,8 +905,13 @@ function createStore(name: string, locale: BuddyLocale = 'zh-CN') {
       registeredModels.value = registeredModels.value.map(item => item.providerId === providerId && item.modelId === modelId ? { ...item, enabled } : item)
       return true
     },
-    upsertCustomProvider: async (input) => {
-      providers.value = providers.value.map(item => item.id === input.id ? { ...item, displayName: input.displayName } : item)
+    setProviderModelsEnabled: async (providerId, modelIds, enabled) => {
+      const selected = new Set(modelIds)
+      registeredModels.value = registeredModels.value.map(item => item.providerId === providerId && selected.has(item.modelId) ? { ...item, enabled } : item)
+      return true
+    },
+    upsertCustomProvider: async (input): Promise<boolean> => {
+      providers.value = providers.value.map(item => item.id === input.id ? { ...item, displayName: input.displayName, authentication: input.authentication ?? 'api_key' } : item)
       return true
     },
   } satisfies ModelProvidersStore

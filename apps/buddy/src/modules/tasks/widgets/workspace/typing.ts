@@ -16,18 +16,21 @@ export interface ChatWorkspaceProps {
 export interface ChatWorkspaceEmits {
   ready: []
   showCanvas: []
+  showChat: []
   openNodeArtifact: [artifact: LocalArtifact]
   openNodeChanges: [changes: LocalChangeSetSummary]
-  openArtifact: [artifactId: string]
+  openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
   openSettings: [category: DesktopSettingsCategory]
 }
 
 export interface TaskComposerHostProps {
+  inlineMaterials?: boolean
+  welcomeLayout?: boolean
   skillScopeId?: string | null
   composer: TaskComposer
   focusReady: boolean
-  execution: Pick<TaskExecution, 'isActorInput' | 'activeRun' | 'stoppingRunId' | 'canSend' | 'editingMessageId' | 'isMutatingBranch' | 'isSending' | 'cancelActiveRun' | 'send' | 'submitEditedMessage' | 'queuedMessages' | 'pendingQueueActions' | 'cancelQueuedMessage' | 'steerQueuedMessage'>
+  execution: Pick<TaskExecution, 'inputDelivery' | 'inputExecution' | 'queueRecipientNames' | 'isActorInput' | 'activeRun' | 'stoppingRunId' | 'canSend' | 'editingMessageId' | 'isMutatingBranch' | 'isSending' | 'cancelActiveRun' | 'send' | 'submitEditedMessage' | 'queuedMessages' | 'pendingQueueActions' | 'cancelQueuedMessage' | 'steerQueuedMessage'>
   language: BuddyLocale
 }
 

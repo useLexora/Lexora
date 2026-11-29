@@ -12,12 +12,13 @@ function createTask(
     spaceId,
     title: id,
     updatedAt: '2026-09-29T00:00:00.000Z',
+    lastActivityAt: '2026-09-29T00:00:00.000Z',
     activity,
   } as LocalConversationSummary
 }
 
 describe('resolveSpaceActivities', () => {
-  it('summarizes each Space with its most urgent activity', () => {
+  it('summarizes each Space with its most urgent activity regardless of task order', () => {
     const tasks = [
       createTask('task-a1', 'space-a', 'running'),
       createTask('task-a2', 'space-a', 'awaiting_approval'),
@@ -28,11 +29,14 @@ describe('resolveSpaceActivities', () => {
       createTask('task-d1', 'space-d', 'idle'),
       createTask('task-global', null, 'awaiting_approval'),
     ]
-
-    expect(Object.fromEntries(resolveSpaceActivities(tasks))).toEqual({
+    const activities = new Map([['task-b1', 'awaiting_answer' as const]])
+    const expected = {
       'space-a': 'awaiting_approval',
-      'space-b': 'running',
+      'space-b': 'awaiting_answer',
       'space-c': 'awaiting_approval',
-    })
+    }
+
+    expect(Object.fromEntries(resolveSpaceActivities(tasks, activities))).toEqual(expected)
+    expect(Object.fromEntries(resolveSpaceActivities(tasks.toReversed(), activities))).toEqual(expected)
   })
 })

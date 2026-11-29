@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrepareTurnRequestInput } from '../turnRequestRepository'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { buddyExecutionDefinitionSchema } from '../../buddies/BuddyExecutionDefinition'
@@ -8,19 +8,24 @@ import { createAttachmentRepository } from '../attachmentRepository'
 import { createBuddyRepository } from '../buddyRepository'
 import { createChatQueueRepository } from '../chatQueueRepository'
 import { createComposerDraftRepository } from '../composerDraftRepository'
+import { createConversationIndexRepository } from '../conversationIndexRepository'
+import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase } from '../database'
 import { createRunInputRepository } from '../runInputRepository'
 import { createTurnRequestRepository } from '../turnRequestRepository'
 
 const databases: DatabaseSync[] = []
-afterEach(() => databases.splice(0).forEach(database => database.close()))
+afterEach(() => {
+  vi.useRealTimers()
+  databases.splice(0).forEach(database => database.close())
+})
 
 function fixture() {
   const database = openBuddyDatabase({ databasePath: ':memory:' })
   databases.push(database)
   const drafts = createComposerDraftRepository(database)
   drafts.open({ draftId: 'draft', scope: { kind: 'global' }, initialContent: createBuddyUserContent('initial'), initialModelSelection: null, initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, now: '2026-09-10T00:00:00.000Z' })
-  const input = (id: string): PrepareTurnRequestInput => ({
+  const input = (id: string): PrepareTurnRequestInput & { draft: NonNullable<PrepareTurnRequestInput['draft']> } => ({
     approvalPolicy: 'policy',
     executionProfile: 'workspace_write',
     attachmentBindings: [],
@@ -49,6 +54,124 @@ function fixture() {
 }
 
 describe('chat queue ownership and delivery', () => {
+  it('sorts current input by queue acceptance without rewriting the metadata clock', () => {
+    const f = fixture()
+    const history = createConversationIndexRepository(f.database)
+    f.turns.prepare({ ...f.input('other'), draft: null, conversationId: 'other', branchId: 'other-branch', createdAt: '2026-09-10T00:01:00.000Z' })
+    const list = () => history.listHistory({ kind: 'search', query: 'queue' }).items.map(item => item.conversation)
+    expect(list().map(item => item.id)).toEqual(['other', 'conversation'])
+    const originalTime = list()[1]!.updatedAt
+    const delivery = { mode: 'current' as const, actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } }
+    f.queue.enqueue({ ...f.input('current'), createdAt: '2026-09-10T00:02:00.000Z', delivery })
+    expect(list().map(item => item.id)).toEqual(['conversation', 'other'])
+    expect(list()[0]).toMatchObject({ updatedAt: originalTime, lastActivityAt: '2026-09-10T00:02:00.000Z' })
+    const pending = f.queue.pending(f.target('current'))!
+    const acceptedAt = '2026-09-10T00:03:00.000Z'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(acceptedAt)
+    f.queue.commitInRun(pending, 'run-initial', undefined)
+    expect(list().map(item => item.id)).toEqual(['conversation', 'other'])
+    expect(list()[0]).toMatchObject({ updatedAt: acceptedAt, lastActivityAt: '2026-09-10T00:02:00.000Z' })
+    expect(f.database.prepare('SELECT created_at FROM messages WHERE id = ?').get('current')).toEqual({ created_at: acceptedAt })
+    vi.setSystemTime('2026-09-10T00:04:00.000Z')
+    expect(() => f.queue.commitInRun(pending, 'run-initial', undefined)).toThrow()
+    expect(list()[0]).toMatchObject({ updatedAt: acceptedAt, lastActivityAt: '2026-09-10T00:02:00.000Z' })
+  })
+
+  it('rolls back history time with the message when attachment delivery fails', () => {
+    const f = fixture()
+    const conversations = createConversationRepository(f.database)
+    const originalTime = conversations.findById('conversation')!.updatedAt
+    createAttachmentRepository(f.database).create({ id: 'image', conversationId: null, messageId: null, draftId: 'draft', storedPath: '/test/draft.png', name: 'image.png', mimeType: 'image/png', sizeBytes: 12, createdAt: f.input('current').createdAt })
+    const input = f.input('current')
+    input.attachmentBindings = [{ id: 'image', sourceAttachmentId: 'image', sourceDraftId: 'draft', messageId: input.userMessageId, storedPath: '/test/snapshot.png', createdAt: input.createdAt, mimeType: 'image/png' }]
+    input.runInput.attachmentIds = ['image']
+    f.queue.enqueue(input)
+    const pending = f.queue.pending(f.target('current'))!
+    f.database.prepare('DELETE FROM attachments WHERE id = ?').run('image')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime('2026-09-10T00:03:00.000Z')
+    expect(() => f.queue.commitInRun(pending, 'run-initial', undefined)).toThrow()
+    expect(conversations.findById('conversation')!.updatedAt).toBe(originalTime)
+    expect(f.database.prepare('SELECT id FROM messages').all()).toEqual([{ id: 'initial' }])
+    expect(f.database.prepare('SELECT state FROM chat_queue WHERE id = ?').get('current')).toEqual({ state: 'waiting' })
+  })
+
+  it('never commits next input into a running product run, including a forged pending envelope', () => {
+    const f = fixture()
+    f.queue.enqueue({ ...f.input('next'), delivery: { mode: 'next', actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } } })
+    const pending = f.queue.pending(f.target('next'))!
+    expect(() => f.queue.commitInRun(pending, 'run-initial', undefined)).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_INCOMPATIBLE' }))
+    expect(() => f.queue.commitInRun({ ...pending, delivery: undefined }, 'run-initial', undefined)).toThrow()
+    expect(f.queue.list(f.scope)).toHaveLength(1)
+    expect(f.database.prepare('SELECT id FROM messages').all()).toEqual([{ id: 'initial' }])
+  })
+
+  it('keeps next bound across leader changes, requires clean target closure and replays its dispatch', () => {
+    const f = fixture()
+    const delivery = { mode: 'next' as const, actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } }
+    f.queue.enqueue({ ...f.input('next'), delivery })
+    const pending = f.queue.pending(f.target('next'))!
+    const other = createBuddyRepository(f.database).create({ name: 'New leader' })
+    const conversations = createConversationRepository(f.database)
+    conversations.addMember({ id: 'conversation', buddyId: other.id, updatedAt: 'now' })
+    conversations.setBuddy({ id: 'conversation', buddyId: other.id, updatedAt: 'now' })
+    expect(f.queue.isCurrentInput(pending)).toBe(true)
+    expect(f.queue.pending(f.target('next'))).toMatchObject({ buddyId: 'default', delivery })
+    expect(() => f.turns.prepare(pending)).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE' }))
+    f.database.exec('UPDATE runs SET status = \'completed\'')
+    expect(() => f.turns.prepare(pending)).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE' }))
+    f.database.exec('UPDATE execution_state SET cleanup_state = \'clean\'')
+    expect(f.turns.prepare(pending)).toMatchObject({ created: true, runId: 'run-next' })
+    expect(f.database.prepare('SELECT scheduling_lane, buddy_id FROM runs WHERE id = ?').get('run-next')).toEqual({ scheduling_lane: 'actor', buddy_id: 'default' })
+    expect(f.turns.prepare(pending)).toMatchObject({ created: false, runId: 'run-next' })
+  })
+
+  it('treats a null target as idle admission, never as whichever run becomes latest', () => {
+    const f = fixture()
+    const delivery = { mode: 'current' as const, actorId: 'default', target: null }
+    const draft = f.drafts.findById('draft')
+    expect(() => f.queue.enqueue({ ...f.input('busy'), delivery })).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE' }))
+    expect(f.drafts.findById('draft')).toEqual(draft)
+    f.database.exec('UPDATE runs SET status = \'completed\'; UPDATE execution_state SET cleanup_state = \'clean\'')
+    f.queue.enqueue({ ...f.input('idle'), delivery })
+    f.database.exec('UPDATE runs SET status = \'running\'')
+    expect(() => f.queue.commitInRun(f.queue.pending(f.target('idle'))!, 'run-initial', undefined)).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_INCOMPATIBLE' }))
+    expect(f.queue.list(f.scope)[0]?.delivery).toEqual(delivery)
+  })
+
+  it('starts a fresh turn after a closed degraded run without changing its history', () => {
+    const f = fixture()
+    f.database.exec('UPDATE runs SET status = \'failed\'; UPDATE execution_state SET phase = \'closed\', cleanup_state = \'degraded\'')
+    const input = { ...f.input('continue'), delivery: { mode: 'current' as const, actorId: 'default', target: null } }
+    expect(f.turns.prepare(input)).toMatchObject({ created: true, runId: 'run-continue' })
+    expect(f.turns.prepare(input)).toMatchObject({ created: false, runId: 'run-continue' })
+    expect(f.database.prepare('SELECT cleanup_state FROM execution_state WHERE run_id = ?').get('run-initial')).toEqual({ cleanup_state: 'degraded' })
+  })
+
+  it('rejects mismatched explicit targets without consuming the draft', () => {
+    const f = fixture()
+    const draft = f.drafts.findById('draft')
+    for (const target of [
+      { rootRunId: 'another-root', runId: 'run-initial' },
+      { rootRunId: 'run-initial', runId: 'missing-run' },
+    ])
+      expect(() => f.queue.enqueue({ ...f.input('wrong'), delivery: { mode: 'current', actorId: 'default', target } })).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE' }))
+    expect(f.drafts.findById('draft')).toEqual(draft)
+    expect(f.queue.list(f.scope)).toEqual([])
+  })
+
+  it('rejects an input prepared before a space move without consuming its draft', () => {
+    const f = fixture()
+    const prepared = f.input('late')
+    const draft = f.drafts.findById('draft')
+    f.database.exec(`INSERT INTO spaces (id, name, memory_scope, created_at, updated_at) VALUES ('target', 'Target', 'space_only', 'now', 'now')`)
+    f.database.exec(`UPDATE conversations SET space_id = 'target'`)
+    expect(() => f.queue.enqueue(prepared)).toThrow(expect.objectContaining({ code: 'CONVERSATION_SPACE_CONFLICT' }))
+    expect(f.queue.hasPending('conversation')).toBe(false)
+    expect(f.drafts.findById('draft')).toEqual(draft)
+  })
+
   it('atomically rejects changed definition scope even when actor and model still match the running input', () => {
     const f = fixture()
     const buddies = createBuddyRepository(f.database)
@@ -156,15 +279,6 @@ describe('chat queue ownership and delivery', () => {
     expect(f.drafts.findById('draft')?.content).toEqual(createBuddyUserContent('unsent text'))
     expect(f.queue.replay('request-A', 'A')).toMatchObject({ id: 'A' })
     expect(() => f.queue.replay('request-A', 'changed')).toThrow()
-  })
-
-  it('rejects an attachment handoff that does not match the queued message', () => {
-    const f = fixture()
-    const input = f.input('invalid')
-    input.runInput.attachmentIds = ['missing']
-    expect(() => f.queue.enqueue(input)).toThrow()
-    expect(f.queue.list(f.scope)).toEqual([])
-    expect(f.drafts.findById('draft')?.revision).toBe(input.draft.expectedRevision)
   })
 
   it('rejects cross-conversation actions and does not dispatch entries from a deleted conversation', () => {

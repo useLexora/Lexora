@@ -18,6 +18,10 @@ export function isChatToolActive(node: ChatAgentToolNode): boolean {
   return node.status === 'preparing' || node.status === 'running' || node.status === 'awaiting_approval'
 }
 
+export function getChatToolWaitPhase(node: Pick<ChatAgentToolNode, 'status' | 'executionPhase'>): 'queued' | 'resource' | null {
+  return (node.status === 'running' || node.status === 'preparing') && (node.executionPhase === 'queued' || node.executionPhase === 'resource') ? node.executionPhase : null
+}
+
 export function isChatToolIssue(node: ChatAgentToolNode): boolean {
   return node.status === 'failed' || node.status === 'denied' || node.status === 'interrupted'
 }
@@ -81,7 +85,7 @@ function toolTarget(node: ChatAgentToolNode, t: BuddyTranslate): string {
     case 'connector': return p.connector
     case 'browser': return p.origin ?? ''
     case 'pet': return p.macro
-    case 'image': return p.generatedCount === null ? '' : t('desktop.chat.processToolImageCount', { count: p.generatedCount })
+    case 'image': return p.status !== 'completed' || p.generatedCount === null ? '' : t('desktop.chat.processToolImageCount', { count: p.generatedCount })
     case 'automation': return p.name ?? (p.itemCount === null ? '' : t('desktop.chat.processToolAutomationCount', { count: p.itemCount }))
     case 'system': return ['action-expired', 'target-ambiguous', 'target-changed', 'target-not-found'].includes(p.status ?? '')
       ? ''
@@ -96,6 +100,10 @@ function toolStatus(node: ChatAgentToolNode, language: BuddyLocale, t: BuddyTran
     return t('run.status.cancelled')
   if (node.status === 'skipped')
     return t('desktop.chat.processToolSkipped')
+  if (node.errorCode === 'SHELL_RESOURCE_TIMEOUT')
+    return t('desktop.chat.processToolResourceTimeout')
+  if (node.errorCode === 'SHELL_COMMAND_TIMEOUT')
+    return t('desktop.chat.processToolCommandTimeout')
   if (node.errorCode === 'PATH_NOT_FOUND') {
     if (node.toolName === 'ls' || node.toolName === 'find')
       return t('desktop.chat.processToolDirectoryNotFound')
@@ -115,11 +123,17 @@ function toolStatus(node: ChatAgentToolNode, language: BuddyLocale, t: BuddyTran
     return t('desktop.chat.processToolApprovalDenied')
   if (node.status === 'interrupted')
     return t('desktop.chat.processToolInterrupted')
+  if (getChatToolWaitPhase(node) === 'resource')
+    return t('desktop.chat.processToolResourceWaiting')
+  if (getChatToolWaitPhase(node) === 'queued')
+    return t('desktop.chat.processToolQueued')
   if (node.status === 'preparing')
     return t('desktop.chat.processToolPreparing')
   if (node.status === 'running')
     return t('desktop.chat.processToolRunning')
   const p = node.presentation
+  if (p.card === 'image' && ['unknown', 'partial', 'blocked'].includes(p.status))
+    return t(`images.result.${p.status as 'unknown' | 'partial' | 'blocked'}`)
   if (p.card === 'system')
     return translateSystemToolStatus(language, p.status)
   if (node.status === 'failed') {

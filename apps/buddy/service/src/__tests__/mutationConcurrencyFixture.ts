@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { LocalBuddy } from '../../../shared/buddies/buddyApi'
 import type { LocalTurnStart } from '../../../shared/conversation/chatApi'
+import type { ExtensionShellDescriptor } from '../../../shared/extensions/extensionShell'
+import type { StartBuddyServiceOptions } from '../BuddyService'
+import type { MutationLease } from '../changes/MutationCoordinator'
 import type { BuddyServiceRpcServer } from '../rpc/BuddyServiceRpcServer'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
@@ -13,11 +16,14 @@ import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { expect, vi } from 'vitest'
 import { DEFAULT_BUDDY_SETTINGS } from '../../../shared/buddies/buddySettings'
 import { createBuddyUserContent } from '../../../shared/conversation/buddyUserContent'
+import { Emitter } from '../../../shared/events/Emitter'
+import { DEFAULT_RUNTIME_PREFERENCES } from '../../../shared/runtime/runtimePreferences'
 import { readCheckpoint } from '../agent/sessions/tree/BuddyTreeStore'
-import { startBuddyService } from '../BuddyService'
+import { startBuddyService as startService } from '../BuddyService'
 import { createChangeSetRepository } from '../changes/changeSetRepository'
 import { MutationCoordinator } from '../changes/MutationCoordinator'
 import { createRunEventLog } from '../events/createRunEventLog'
+import { createRpcRuntimePlatform } from '../platform/createRpcRuntimePlatform'
 import { openBuddyDatabase } from '../storage/database'
 import { createRunRepository } from '../storage/runRepository'
 
@@ -39,7 +45,7 @@ export function tool(id: string, name: string, args: Record<string, unknown>): T
   return { id, name, arguments: args }
 }
 
-export function deferred() {
+function deferred() {
   return Promise.withResolvers<void>()
 }
 
@@ -63,10 +69,17 @@ function requestRole(payload: Payload): Role {
   return task
 }
 
-function rpcHarness() {
+function rpcHarness(shells: readonly ExtensionShellDescriptor[]) {
   const handlers = new Map<string, Parameters<BuddyServiceRpcServer['onRequest']>[1]>()
+  const closed = new Emitter<void>(() => {})
+  let isClosed = false
   const rpc = {
-    close() {},
+    get closed() { return isClosed },
+    onDidClose: closed.event,
+    close() {
+      isClosed = true
+      closed.fire()
+    },
     notify() {},
     onNotification() { return () => {} },
     onRequest(method: string, handler: Parameters<BuddyServiceRpcServer['onRequest']>[1]) {
@@ -76,9 +89,11 @@ function rpcHarness() {
     async request(method: string) {
       switch (method) {
         case 'extensions.agent.list': return []
+        case 'extensions.skills.list': return []
+        case 'host.extensions.shells.list': return shells
         case 'host.images.preferences': return {}
         case 'host.networkPermissions.get': return { defaults: { access: 'ask', download: 'ask', upload: 'ask' }, rules: [] }
-        case 'host.runtimePreferences.get': return { cacheWarming: 'off', codemode: false, modelRetryLimit: 0 }
+        case 'host.runtimePreferences.get': return { ...DEFAULT_RUNTIME_PREFERENCES, cacheWarming: 'off', codemode: 'off', modelRetryLimit: 0 }
         case 'host.credentials.list': return { ok: true, providers: [{ providerId: 'mutation-local', type: 'api_key' }] }
         case 'host.credentials.read': return { ok: true, value: { type: 'api_key', key: 'local-test-only' } }
         default: throw new Error(`Unexpected host RPC: ${method}`)
@@ -100,7 +115,8 @@ export async function createConcurrencyRuntime(options: {
   steps: (role: Role) => ToolCall[]
   readOnly?: boolean
   fullAccess?: boolean
-  prepare?: (database: DatabaseSync, buddyHome: string) => Promise<void>
+  shells?: readonly ExtensionShellDescriptor[]
+  prepare?: (database: DatabaseSync) => Promise<void>
 }) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'lexora-mutation-tree-')))
   const buddyHome = join(directory, 'buddy')
@@ -110,8 +126,7 @@ export async function createConcurrencyRuntime(options: {
   const eventLog = createRunEventLog({ conversationsDirectory: join(buddyHome, 'conversations'), database })
   const events: Awaited<ReturnType<typeof eventLog.read>> = []
   const subscription = eventLog.onDidCommit(event => events.push(event))
-  const harness = rpcHarness()
-  const ready = deferred()
+  const harness = rpcHarness(options.shells ?? [])
   const begin = deferred()
   const requests: { role: Role, payload: Payload }[] = []
   const errors: unknown[] = []
@@ -134,10 +149,8 @@ export async function createConcurrencyRuntime(options: {
       requests.push({ role, payload })
       const cursor = cursors.get(role) ?? 0
       cursors.set(role, cursor + 1)
-      if (role === 'root' && cursor === 0) {
-        ready.resolve()
+      if (role === 'root' && cursor === 0)
         await begin.promise
-      }
       const delegation = role === 'root'
         ? [
             tool('root-delegate-actor', 'lexora_agents', { operation: 'delegate', targetId: actorId, text: 'MUTATION_TASK:actor' }),
@@ -197,7 +210,7 @@ export async function createConcurrencyRuntime(options: {
     const address = server.address()
     if (!address || typeof address === 'string')
       throw new Error('Local Provider did not bind TCP')
-    await options.prepare?.(database, buddyHome)
+    await options.prepare?.(database)
     runtime = await startBuddyService({ buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [skills] })
     await harness.invoke('providers.upsertCustom', {
       api: 'openai-completions',
@@ -212,6 +225,7 @@ export async function createConcurrencyRuntime(options: {
     const root = await harness.invoke('buddies.get', { buddyId: 'default' }) as LocalBuddy
     npcId = npc.id
     actorId = actor.id
+    const shellTool = options.shells?.length ? ['builtin', 'shell', 'lexora_shell'] : ['builtin', 'core', process.platform === 'win32' ? 'powershell' : 'bash']
     for (const [buddy, role] of [[npc, 'NPC'], [actor, 'ACTOR'], [root, 'ROOT']] as const) {
       await harness.invoke('buddies.update', {
         buddyId: buddy.id,
@@ -221,7 +235,7 @@ export async function createConcurrencyRuntime(options: {
           instructions: `MUTATION_ROLE_${role}`,
           model: role === 'ACTOR' ? { modelId: 'mutation-model', providerId: 'mutation-local', reasoning: null, serviceTier: null } : null,
           skills: { mode: 'none' },
-          tools: { mode: 'selected', ids: ['read', 'write', 'edit', ...(options.fullAccess ? [process.platform === 'win32' ? 'powershell' : 'bash'] : [])].map(name => JSON.stringify(['builtin', 'core', name])) },
+          tools: { mode: 'selected', ids: [...['read', 'write', 'edit'].map(name => JSON.stringify(['builtin', 'core', name])), ...options.fullAccess ? [JSON.stringify(shellTool)] : []] },
           limits: { fileAccess: options.readOnly && role === 'ROOT' ? 'read_only' : 'inherit' },
           npcIds: role === 'NPC' ? [] : [npcId],
         },
@@ -250,13 +264,10 @@ export async function createConcurrencyRuntime(options: {
       requestId: 'mutation-turn',
     }) as LocalTurnStart
     await expect.poll(() => requests.some(request => request.role === 'root'), { timeout: 15000 }).toBe(true)
-    await ready.promise
     await harness.invoke('conversations.addMember', { conversationId: turn.conversationId, buddyId: actorId })
     const workspace = join(buddyHome, 'conversations', turn.conversationId, 'workspace')
     const runs = createRunRepository(database)
     return {
-      directory,
-      buddyHome,
       database,
       eventLog,
       events,
@@ -295,23 +306,28 @@ export type ConcurrencyRuntime = Awaited<ReturnType<typeof createConcurrencyRunt
 export function mutationTiming() {
   const original = MutationCoordinator.prototype.acquire
   type Admission = Parameters<MutationCoordinator['acquire']>[0]
-  const gates: { match: (input: Admission) => boolean, release: ReturnType<typeof deferred>, admissions: { input: Admission, coordinator: MutationCoordinator }[] }[] = []
+  interface ObservedAdmission { input: Admission, coordinator: MutationCoordinator, lease?: MutationLease }
+  const gates: { match: (input: Admission) => boolean, release: ReturnType<typeof deferred>, admissions: ObservedAdmission[] }[] = []
   const spy = vi.spyOn(MutationCoordinator.prototype, 'acquire').mockImplementation(async function (this: MutationCoordinator, input) {
     const gate = gates.find(gate => gate.match(input))
     const acquiring = original.call(this, input)
-    gate?.admissions.push({ input, coordinator: this })
+    const admission: ObservedAdmission = { input, coordinator: this }
+    gate?.admissions.push(admission)
     const lease = await acquiring
+    admission.lease = lease
     if (gate)
       await gate.release.promise
     return lease
   })
   return {
     gate(match: (input: Admission) => boolean) {
-      const gate = { match, release: deferred(), admissions: [] as { input: Admission, coordinator: MutationCoordinator }[] }
+      const gate = { match, release: deferred(), admissions: [] as ObservedAdmission[] }
       gates.push(gate)
       return {
         release: () => gate.release.resolve(),
-        admissions: gate.admissions,
+        async waitForAcquired(count: number) {
+          await expect.poll(() => gate.admissions.filter(admission => admission.lease).length, { timeout: 15000 }).toBe(count)
+        },
         async waitFor(active: number, pending: number) {
           await expect.poll(() => {
             const states = [...new Map(gate.admissions.map(({ input, coordinator }) => [input.runId, coordinator.getRunState(input.runId)])).values()]
@@ -343,14 +359,12 @@ export function treeByRole(f: ConcurrencyRuntime) {
   expect([npcA.buddyId, npcB.buddyId]).toEqual([f.npcId, f.npcId])
   expect(new Set(tree.map(run => run.threadId)).size).toBe(4)
   expect(new Set(tree.map(run => run.piSessionFile)).size).toBe(4)
-  for (const run of tree) {
+  for (const run of tree)
     expect(run.rootRunId).toBe(root.id)
-    expect(run.actorSnapshot?.settings.npcConcurrency).toEqual({ mode: 'limited', limit: 5 })
-  }
   return { root, actor, 'npc-a': npcA, 'npc-b': npcB }
 }
 
-export async function assertDurableTree(f: ConcurrencyRuntime, cancelled: Role[] = []) {
+export async function assertDurableTree(f: ConcurrencyRuntime, cancelled: Role[] = [], partial: Role[] = []) {
   const tree = treeByRole(f)
   for (const role of roles) {
     const run = tree[role]
@@ -367,7 +381,10 @@ export async function assertDurableTree(f: ConcurrencyRuntime, cancelled: Role[]
     }
   }
   expect(f.database.prepare('SELECT COUNT(*) AS count FROM run_mutation_leases WHERE run_id IN (?, ?, ?, ?) AND status <> \'released\'').get(...Object.values(tree).map(run => run.id))?.count).toBe(0)
-  expect(f.database.prepare('SELECT COUNT(*) AS count FROM run_change_invocations WHERE status = \'pending\' OR (tool_name IN (\'write\', \'edit\') AND status <> \'completed\')').get()?.count).toBe(0)
+  expect(f.database.prepare('SELECT COUNT(*) AS count FROM run_change_invocations WHERE status = \'pending\'').get()?.count).toBe(0)
+  const partialRuns = partial.map(role => tree[role].id)
+  for (const invocation of f.database.prepare('SELECT run_id, status FROM run_change_invocations WHERE tool_name IN (\'write\', \'edit\')').all())
+    expect(invocation.status).toBe(partialRuns.includes(String(invocation.run_id)) ? 'partial' : 'completed')
   return tree
 }
 
@@ -398,4 +415,12 @@ export async function assertCaptureChain(f: ConcurrencyRuntime, path: string, be
     }
   }
   return chain
+}
+
+async function startBuddyService(options: Omit<StartBuddyServiceOptions, 'platform'> & { rpc: BuddyServiceRpcServer }) {
+  const { rpc, ...configuration } = options
+  const service = await startService({ ...configuration, platform: createRpcRuntimePlatform(rpc) })
+  service.connectClient('product', rpc)
+  service.connectClient('management', rpc)
+  return service
 }

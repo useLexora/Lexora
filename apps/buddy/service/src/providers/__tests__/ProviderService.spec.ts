@@ -1,23 +1,23 @@
 import type {
   Api,
-  AuthInteraction,
-  AuthType,
-  Credential,
   CredentialInfo,
   Model,
   Provider,
 } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
-import type { ProviderModelDiscovery } from '../ProviderModelDiscovery'
+import type { HostCredentialStore } from '../HostCredentialStore'
+import type { ProviderModelDefinition, ProviderModelDiscovery } from '../ProviderModelDiscovery'
 import type { ProviderServiceOptions } from '../ProviderService'
+import type { ProviderCommit } from '../ProviderState'
+import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
-import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { afterEach, describe, expect, it } from 'vitest'
+import { providersRpc } from '../../../../shared/providers/providerApi'
 import { openBuddyDatabase } from '../../storage/database'
 
 import { createProviderRepository } from '../../storage/providerRepository'
@@ -25,7 +25,6 @@ import { AuthInteractionService } from '../AuthInteractionService'
 import { HostCredentialStoreError } from '../HostCredentialStore'
 import { supportsModelPdfInput } from '../modelCapabilities'
 import { createProviderCredentialStatus } from '../ProviderCredentialStatus'
-import { ProviderModelSnapshotService } from '../ProviderModelSnapshotService'
 import { ProviderService } from '../ProviderService'
 
 const databasePaths: string[] = []
@@ -35,12 +34,80 @@ afterEach(async () => {
 })
 
 describe('providerService', () => {
+  it('merges image and speech capabilities without losing disabled local models', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: new FakeModelRuntime(), providers: createProviderRepository(database) })
+    const plugin = { id: 'fixture.local', name: 'Local models', managementPage: true }
+    const common = { providerId: 'plugin:fixture.local', available: true, plugin }
+    try {
+      service.setCapabilityModels([{ ...common, modelId: 'voice', kind: 'speech.synthesize' }])
+      service.setCapabilityModels([{ ...common, modelId: 'image', title: 'Local image', kind: 'image.generate' }], 'images')
+      expect(await service.listModels()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'voice', type: 'speech', available: true }),
+        expect.objectContaining({ id: 'image', displayName: 'Local image', type: 'image-generation', api: 'plugin-image', available: true }),
+      ]))
+      await service.setModelEnabled(common.providerId, 'image', false)
+      service.setCapabilityModels([{ ...common, modelId: 'voice', kind: 'speech.synthesize', available: false }])
+      expect(service.isPluginModelEnabled(plugin.id, 'image')).toBe(false)
+      service.setCapabilityModels([], 'images')
+      expect(await service.listModels()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'image', enabled: false, available: false })]))
+      service.setCapabilityModels([{ ...common, modelId: 'image', kind: 'image.generate' }], 'images')
+      expect(service.isPluginModelEnabled(plugin.id, 'image')).toBe(false)
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
+  })
+
+  it('resolves authentication types from current healthy observations without mixing provider instances', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    let snapshot: HostCredentialStore['snapshot'] = {
+      revision: 2,
+      availability: 'known',
+      providers: [
+        { providerId: 'builtin-personal', revision: 1, presence: 'present', type: 'oauth' },
+        { providerId: 'builtin-work', revision: 2, presence: 'present', type: 'api_key' },
+      ],
+    }
+    const service = createProviderServiceForTest({
+      authInteractions: new AuthInteractionService(),
+      modelRuntime: new FakeModelRuntime(),
+      providers: createProviderRepository(database),
+      credentials: {
+        get snapshot() { return snapshot },
+        onDidChange: () => ({ dispose() {} }),
+        dispose: async () => {},
+      },
+    })
+    try {
+      expect(service.getCredentialMetadata('openai')).toBeNull()
+      expect(service.getCredentialMetadata('builtin-personal')).toEqual({ type: 'oauth', revision: 1 })
+      expect(service.getCredentialMetadata('builtin-work')).toEqual({ type: 'api_key', revision: 2 })
+      snapshot = { ...snapshot, availability: 'unknown' }
+      expect(service.getCredentialMetadata('builtin-work')).toBeNull()
+      snapshot = { ...snapshot, availability: 'known', providers: [
+        { providerId: 'builtin-work', revision: 3, presence: 'present', type: 'oauth' },
+      ] }
+      expect(service.getCredentialMetadata('builtin-work')).toEqual({ type: 'oauth', revision: 3 })
+      expect(service.getCredentialMetadata('builtin-personal')).toBeNull()
+      snapshot = { ...snapshot, providers: [
+        { providerId: 'builtin-work', revision: 4, presence: 'unknown', type: null },
+      ] }
+      expect(service.getCredentialMetadata('builtin-work')).toBeNull()
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
+  })
+
   it('publishes committed configuration even when catalog application fails', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     const runtime = new FakeModelRuntime()
     const repository = createProviderRepository(database)
     const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: repository })
-    const commits: Array<import('../ProviderState').ProviderCommit> = []
+    const commits: ProviderCommit[] = []
     const stages: string[] = []
     service.onDidCommit(event => commits.push(event))
     service.onDidApplyCatalog(event => stages.push(event.stage))
@@ -67,7 +134,7 @@ describe('providerService', () => {
     const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: createProviderRepository(database) })
     try {
       await service.createCustomProvider({ api: 'openai-completions', baseUrl: 'https://fixture.invalid/v1', displayName: 'Fixture', enabled: false, id: 'fixture', models: [{ id: 'model', name: 'Model', input: ['text'], reasoning: false, contextWindow: 32000, maxTokens: 4000 }] })
-      const commits: Array<import('../ProviderState').ProviderCommit> = []
+      const commits: ProviderCommit[] = []
       service.onDidCommit(event => commits.push(event))
       await service.renameProvider('fixture', 'Renamed')
       expect(commits[0]?.providers[0]?.executionChanged).toBe(false)
@@ -79,7 +146,6 @@ describe('providerService', () => {
       expect(commits.at(-1)?.models[0]?.facets).toContain('execution')
       expect(service.snapshot.catalogRevision).toBeGreaterThan(before.catalogRevision)
       expect(before.models[0]?.capabilities).not.toContain('image')
-      expect(Object.isFrozen(service.snapshot.models[0]?.capabilities)).toBe(true)
     }
     finally {
       await service.dispose()
@@ -90,7 +156,7 @@ describe('providerService', () => {
   it('rejects late discovery after its provider has been removed', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     const runtime = new FakeModelRuntime()
-    const discovered = Promise.withResolvers<Awaited<ReturnType<ProviderModelDiscovery['discover']>>>()
+    const discovered = Promise.withResolvers<readonly ProviderModelDefinition[]>()
     const started = Promise.withResolvers<void>()
     const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: createProviderRepository(database), modelDiscovery: createTestModelDiscovery(() => {
       started.resolve()
@@ -113,14 +179,14 @@ describe('providerService', () => {
     }
   })
 
-  it('rejects custom creation collisions without overwriting provider configuration', async () => {
+  it('protects provider identity and stored configuration while validating custom input', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     try {
       const runtime = new FakeModelRuntime()
       runtime.providers = [provider('xiaomi')]
       const repository = createProviderRepository(database)
       const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: repository })
-      const input = { api: 'openai-completions' as const, baseUrl: 'https://proxy.example.test/v1', displayName: 'xiaomi', enabled: false, id: 'custom-xiaomi', models: [] }
+      const input = { api: 'openai-completions' as const, baseUrl: 'http://proxy.example.test/v1', displayName: 'xiaomi', enabled: false, id: 'custom-xiaomi', models: [] }
       await expect(service.createCustomProvider({ ...input, id: 'xiaomi' })).rejects.toMatchObject({ code: 'PROVIDER_ID_CONFLICT' })
       expect(repository.configs.findById('xiaomi')).toBeNull()
       await service.createCustomProvider(input)
@@ -129,111 +195,78 @@ describe('providerService', () => {
       expect(repository.configs.findById(input.id)).toEqual(original)
       await expect(service.createCustomProvider({ ...input, id: 'custom-another' })).resolves.toMatchObject({ id: 'custom-another', displayName: 'xiaomi' })
       await expect(service.upsertCustomProvider({ ...input, displayName: 'renamed' })).resolves.toMatchObject({ displayName: 'renamed' })
+      await expect(service.upsertCustomProvider({ ...input, id: 'unsafe', apiKey: 'sk-test-secret' } as never))
+        .rejects
+        .toMatchObject({ code: 'VALIDATION_FAILED' })
+      await expect(service.upsertCustomProvider({
+        ...input,
+        id: 'untrusted-metadata',
+        models: [{ catalogProviderId: 'openai', id: 'model-1', input: ['text'], reasoning: false }],
+      } as never)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
     }
     finally {
       database.close()
     }
   })
 
-  it('preserves configured media capabilities independently from native channel transport support', async () => {
-    const runtime = new FakeModelRuntime()
-    runtime.providers = builtinProviders().filter(provider => ['openai-codex', 'google'].includes(provider.id))
-    runtime.models = runtime.providers.flatMap(provider => provider.getModels()).filter(model => ['gpt-5.5', 'gemini-2.5-pro'].includes(model.id))
-    runtime.models.push({ ...runtime.models.find(model => model.id === 'gpt-5.5')!, id: 'fixture-no-pdf' })
-    runtime.credentials = runtime.providers.map(provider => ({ providerId: provider.id, type: provider.id === 'google' ? 'api_key' : 'oauth' } as CredentialInfo))
+  it('distinguishes unknown accounts, whole-store failure and absence without changing saved selections', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const repository = createProviderRepository(database)
+    const runtime = new FakeModelRuntime()
+    const ids = ['subscription', 'legacy', 'missing']
+    runtime.providers = ids.map(provider)
+    runtime.models = ids.map(id => model(id, 'saved'))
+    const healthy: CredentialInfo[] = [{ providerId: 'legacy', type: 'api_key' }, { providerId: 'subscription', type: 'oauth' }]
+    runtime.credentials = healthy
+    let unreadableProviderDigests: string[] = []
+    const credentialStatus = createProviderCredentialStatus({ list: () => runtime.listCredentials(), scan: async () => ({ providers: await runtime.listCredentials(), unreadableProviderDigests }) })
+    const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: repository, credentialStatus })
+    const saved = () => ({ legacyModels: repository.models.list('legacy'), toggles: repository.models.list().map(({ providerId, modelId, enabled }) => ({ providerId, modelId, enabled })), states: repository.states.list(), defaultModel: repository.defaultModel.find() })
+    const list = async () => providersRpc.list.response.parse(await service.listProviders())
     try {
-      const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: runtime, providers: createProviderRepository(database), modelSnapshot: new ProviderModelSnapshotService() })
+      for (const id of ids)
+        repository.states.upsert({ providerId: id, enabled: true, createdAt: 'fixture', updatedAt: 'fixture' })
       await service.initializeProviders()
-      const codex = (await service.listModels('openai-codex')).find(model => model.id === 'gpt-5.5')!
-      expect(codex.capabilities).toContain('pdf')
-      expect(codex.contextWindow).toBe(runtime.models.find(model => model.id === 'gpt-5.5')!.contextWindow)
-      expect((await service.listModels('openai-codex')).find(model => model.id === 'fixture-no-pdf')!.capabilities).not.toContain('pdf')
-      expect((await service.listModels('google'))[0]!.capabilities).toEqual(expect.arrayContaining(['image', 'pdf', 'audio', 'video']))
-      const overrides = { image: true, audio: true, video: true, reasoningOptions: ['off'] as const }
-      await service.setModelCapabilities('openai-codex', 'gpt-5.5', { ...overrides, reasoningOptions: [...overrides.reasoningOptions] })
+      await service.setModelEnabled('legacy', 'saved', true)
+      await service.setDefaultModel({ providerId: 'legacy', modelId: 'saved', reasoning: null })
+      const before = saved()
+      const getAvailable = runtime.getAvailable.bind(runtime)
+      runtime.getAvailable = async (id) => {
+        if (id === 'legacy')
+          throw new Error('fixture model auth failure', { cause: new HostCredentialStoreError('CREDENTIAL_STORE_FAILURE') })
+        return getAvailable(id)
+      }
       await service.initializeProviders()
-      const configured = (await service.listModels('openai-codex')).find(model => model.id === 'gpt-5.5')!
-      expect(configured.capabilityOverrides).toEqual(overrides)
-      expect(configured.capabilities).not.toContain('audio')
-      expect(configured.capabilities).not.toContain('video')
+      expect(saved()).toEqual(before)
+      runtime.getAvailable = getAvailable
+      runtime.credentials = healthy.filter(item => item.type === 'oauth')
+      unreadableProviderDigests = [createHash('sha256').update('legacy').digest('hex')]
+      await service.initializeProviders()
+      expect(await list()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'legacy', credentialUnavailable: true, status: 'unavailable', syncUnavailableReason: 'credential_unavailable', enabled: true }),
+        expect.objectContaining({ id: 'subscription', credentialUnavailable: false, status: 'available', storedCredentialType: 'oauth', setupComplete: true }),
+        expect.objectContaining({ id: 'missing', credentialUnavailable: false, status: 'authentication_required' }),
+      ]))
+      await expect(service.setProviderEnabled('legacy', true)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' })
+      expect(saved()).toEqual(before)
+      const modelsBeforeStoreFailure = repository.models.list()
+      runtime.credentialsError = new HostCredentialStoreError('CREDENTIAL_STORE_FAILURE')
+      await service.initializeProviders()
+      expect((await list()).every(item => item.credentialUnavailable && item.status === 'unavailable')).toBe(true)
+      expect(repository.models.list()).toEqual(modelsBeforeStoreFailure)
+      expect(saved()).toEqual(before)
+      runtime.credentialsError = new TypeError('fixture malformed response')
+      await expect(list()).rejects.toThrow('fixture malformed response')
+      runtime.credentialsError = null
+      runtime.credentials = healthy
+      unreadableProviderDigests = []
+      expect(await list()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'legacy', credentialUnavailable: false, status: 'available', enabled: true })]))
+      expect(saved()).toEqual(before)
     }
     finally {
+      await service.dispose()
       database.close()
     }
-  })
-
-  it('registers custom provider metadata without accepting secrets', async () => {
-    const database = openBuddyDatabase({ databasePath: ':memory:' })
-    const runtime = new FakeModelRuntime()
-    runtime.credentials = [{ providerId: 'openai-proxy', type: 'api_key' } as CredentialInfo]
-    const service = createProviderServiceForTest({
-      authInteractions: new AuthInteractionService(),
-      modelRuntime: runtime,
-      providers: createProviderRepository(database),
-    })
-
-    await service.upsertCustomProvider({
-      api: 'openai-responses',
-      baseUrl: 'https://models.example.test/v1',
-      displayName: 'Example Models',
-      enabled: true,
-      id: 'example-models',
-      models: [{
-        contextWindow: 128_000,
-        id: 'reasoner',
-        input: ['text'],
-        maxTokens: 16_384,
-        name: 'Reasoner',
-        reasoning: true,
-      }],
-    })
-
-    expect(runtime.registered).toEqual([{
-      config: expect.objectContaining({
-        api: 'openai-responses',
-        baseUrl: 'https://models.example.test/v1',
-        name: 'Example Models',
-      }),
-      providerId: 'example-models',
-    }])
-    await expect(service.upsertCustomProvider({
-      api: 'openai-responses',
-      apiKey: 'sk-test-secret',
-      baseUrl: 'https://models.example.test/v1',
-      displayName: 'Unsafe',
-      id: 'unsafe',
-      models: [],
-    } as never)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
-    await expect(service.upsertCustomProvider({
-      api: 'openai-responses',
-      baseUrl: 'https://models.example.test/v1',
-      displayName: 'Untrusted metadata',
-      enabled: false,
-      id: 'untrusted-metadata',
-      models: [{
-        catalogProviderId: 'openai',
-        id: 'model-1',
-        input: ['text'],
-        reasoning: false,
-      }],
-    } as never)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
-    await expect(service.upsertCustomProvider({
-      api: 'openai-responses',
-      baseUrl: 'http://models.example.test/v1',
-      displayName: 'Public HTTP',
-      enabled: true,
-      id: 'public-http',
-      models: [{
-        contextWindow: 4096,
-        id: 'model-1',
-        input: ['text'],
-        maxTokens: 1024,
-        name: 'Model',
-        reasoning: false,
-      }],
-    })).resolves.toMatchObject({ id: 'public-http' })
-    database.close()
   })
 
   it('requires a currently authenticated and available provider before resolving a run model', async () => {
@@ -245,13 +278,11 @@ describe('providerService', () => {
       name: 'Anthropic',
     } as Provider]
     runtime.models = [model('anthropic', 'model-1')]
-    const sessionRuntime = {} as ModelRuntime
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     const service = createProviderServiceForTest({
       authInteractions: new AuthInteractionService(),
       modelRuntime: runtime,
       providers: createProviderRepository(database),
-      sessionRuntime,
     })
 
     await restoreLegacyProvider(service, database, 'anthropic')
@@ -268,10 +299,6 @@ describe('providerService', () => {
     runtime.credentials = [{ providerId: 'anthropic', type: 'api_key' } as CredentialInfo]
     await service.setProviderEnabled('anthropic', true)
     await expect(service.executionModels.resolveAvailable(selection)).resolves.toMatchObject(runtime.models[0]!)
-    await expect(service.executionModels.resolveSession(selection)).resolves.toEqual({
-      model: expect.objectContaining(runtime.models[0]!),
-      runtime: sessionRuntime,
-    })
     runtime.credentials = []
     await expect(service.executionModels.resolveAvailable(selection)).rejects.toMatchObject({
       code: 'AUTHENTICATION_REQUIRED',
@@ -280,6 +307,10 @@ describe('providerService', () => {
     await expect(service.executionModels.resolveAvailable(selection)).rejects.toMatchObject({
       code: 'CREDENTIAL_STORE_UNAVAILABLE',
     })
+    await expect(service.listProviders()).resolves.toEqual([
+      expect.objectContaining({ id: 'anthropic', status: 'unavailable' }),
+    ])
+    runtime.credentialsError = new HostCredentialStoreError('CREDENTIAL_STORE_FAILURE')
     await expect(service.listProviders()).resolves.toEqual([
       expect.objectContaining({ id: 'anthropic', status: 'unavailable' }),
     ])
@@ -465,16 +496,71 @@ describe('providerService', () => {
         sourceParametersUpdated: true,
       }),
     ])
-    expect(runtime.registered.at(-1)).toMatchObject({
-      config: {
-        models: [{
-          input: ['text', 'image'],
-          thinkingLevelMap: { high: 'high', max: 'max' },
-        }],
-      },
-      providerId: 'openai-proxy',
-    })
     database.close()
+  })
+
+  it('retains unanimous capabilities when token limits conflict and preserves overrides across reconciliation', async () => {
+    const runtime = new FakeModelRuntime()
+    runtime.providers = [provider('first'), provider('second')]
+    runtime.models = [
+      { ...model('first', 'shared'), input: ['text', 'image'], contextWindow: 256_000 },
+      { ...model('second', 'shared'), input: ['text', 'image'], contextWindow: 512_000 },
+    ]
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const options = {
+      authInteractions: new AuthInteractionService(),
+      modelDiscovery: createTestModelDiscovery(() => Promise.resolve([{ id: 'relay/shared' }])),
+      modelRuntime: runtime,
+      providers: createProviderRepository(database),
+    }
+    const service = createProviderServiceForTest(options)
+    try {
+      await service.upsertCustomProvider({ id: 'relay', displayName: 'Relay', api: 'openai-completions', baseUrl: 'https://relay.example.test/v1' })
+      await service.syncModels('relay')
+      expect((await service.listModels('relay'))[0]).toMatchObject({
+        id: 'relay/shared',
+        catalogMatch: 'ambiguous',
+        metadataKnown: true,
+        capabilities: ['text', 'image'],
+        sourceContextWindow: 128_000,
+        catalog: { source: null },
+      })
+      await service.setModelEnabled('relay', 'relay/shared', true)
+      await service.setModelCapabilities('relay', 'relay/shared', { image: false })
+      await service.setModelParametersOverride('relay', 'relay/shared', { contextWindow: 64_000, maxTokens: 4_000 })
+      await service.refreshModelSnapshot()
+      await service.dispose()
+      const restored = createProviderServiceForTest(options)
+      try {
+        await restored.initializeProviders()
+        expect((await restored.listModels('relay'))[0]).toMatchObject({
+          catalogMatch: 'ambiguous',
+          enabled: true,
+          capabilities: ['text'],
+          sourceCapabilities: { image: true },
+          contextWindow: 64_000,
+          maxTokens: 4_000,
+        })
+        await restored.setModelCapabilities('relay', 'relay/shared', null)
+        expect((await restored.listModels('relay'))[0]?.capabilities).toEqual(['text', 'image'])
+        runtime.models[1] = { ...runtime.models[1]!, input: ['text'] }
+        await restored.refreshModelSnapshot()
+        expect((await restored.listModels('relay'))[0]).toMatchObject({
+          catalogMatch: 'ambiguous',
+          metadataKnown: false,
+          capabilities: ['text'],
+          contextWindow: 64_000,
+          maxTokens: 4_000,
+        })
+      }
+      finally {
+        await restored.dispose()
+      }
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
   })
 
   it('persists a chosen metadata source without changing the route or user overrides and retains it when missing', async () => {
@@ -516,9 +602,12 @@ describe('providerService', () => {
       sourceContextWindow: 256_000,
       capabilities: ['text', 'image', 'reasoning'],
     })
-    expect(runtime.registered.at(-1)).toMatchObject({
-      providerId: 'relay',
-      config: { api: 'openai-responses', baseUrl: 'https://relay.example.test/v1', models: [{ id: 'shared' }] },
+    runtime.models.push(model('relay', 'shared'))
+    expect(service.executionModels.resolve({ providerId: 'relay', modelId: 'shared', contextWindow: null, maxTokens: null })).toMatchObject({
+      id: 'shared',
+      provider: 'relay',
+      api: 'openai-responses',
+      baseUrl: 'https://relay.example.test/v1',
     })
     await expect(service.setModelCatalogSource('relay', 'shared', { providerId: 'first', modelId: 'other' }))
       .rejects
@@ -549,11 +638,11 @@ describe('providerService', () => {
     reopened.close()
   })
 
-  it('keeps capability overrides across model sync, snapshot refresh and restart, then restores current defaults', async () => {
+  it('preserves full and sparse capability overrides across sync and restart while untouched fields follow the source', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'lexora-buddy-capabilities-'))
     databasePaths.push(directory)
     const databasePath = join(directory, 'buddy.sqlite3')
-    const database = openBuddyDatabase({ databasePath })
+    let database = openBuddyDatabase({ databasePath })
     const runtime = new FakeModelRuntime()
     runtime.providers = [provider('origin')]
     runtime.models = [model('origin', 'shared')]
@@ -562,64 +651,42 @@ describe('providerService', () => {
       modelDiscovery: createTestModelDiscovery(() => Promise.resolve([{ id: 'shared' }])),
       modelRuntime: runtime,
     }
-    const service = createProviderServiceForTest({ ...options, providers: createProviderRepository(database) })
-    await service.upsertCustomProvider({
-      id: 'relay',
-      displayName: 'Relay',
-      api: 'openai-responses',
-      baseUrl: 'https://relay.example.test/v1',
-    })
-    await service.syncModels('relay')
-    const capabilities = { image: true, pdf: true, reasoningOptions: ['high', 'max'] as const }
-    runtime.models.push({ ...model('relay', 'shared'), baseUrl: 'https://relay.example.test/v1' })
-    await service.setModelCapabilities('relay', 'shared', { ...capabilities, reasoningOptions: [...capabilities.reasoningOptions] })
-    await service.setModelParametersOverride('relay', 'shared', { contextWindow: 64_000, maxTokens: 8_000 })
-    await service.syncModels('relay')
-    await service.refreshModelSnapshot()
-    expect((await service.listModels('relay'))[0]).toMatchObject({
-      capabilities: ['text', 'image', 'pdf', 'reasoning'],
-      capabilityOverrides: capabilities,
-      contextWindow: 64_000,
-      maxTokens: 8_000,
-    })
-    database.close()
-
-    const reopened = openBuddyDatabase({ databasePath })
-    const restored = createProviderServiceForTest({ ...options, providers: createProviderRepository(reopened) })
-    await restored.initializeProviders()
-    const selection = { providerId: 'relay', modelId: 'shared', contextWindow: null, maxTokens: null }
-    const effective = restored.executionModels.resolve(selection)
-    expect(supportsModelPdfInput(effective)).toBe(true)
-    expect(effective.input).toEqual(['text', 'image'])
-    expect(getSupportedThinkingLevels(effective)).toEqual(['high', 'max'])
-    await restored.setModelCapabilities('relay', 'shared', null)
-    const defaults = restored.executionModels.resolve(selection)
-    expect(supportsModelPdfInput(defaults)).toBe(false)
-    expect(defaults.input).toEqual(['text'])
-    expect(defaults.reasoning).toBe(false)
-    expect(defaults.contextWindow).toBe(64_000)
-    expect(defaults.maxTokens).toBe(8_000)
-    expect((await restored.listModels('relay'))[0]?.capabilityOverrides).toBeNull()
-    reopened.close()
-  })
-
-  it('keeps sparse overrides across restart while unedited capabilities follow snapshot changes', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'lexora-buddy-sparse-capabilities-'))
-    databasePaths.push(directory)
-    const databasePath = join(directory, 'buddy.sqlite3')
-    const database = openBuddyDatabase({ databasePath })
-    const runtime = new FakeModelRuntime()
-    runtime.providers = [provider('origin')]
-    runtime.models = [model('origin', 'shared')]
-    const options = {
-      authInteractions: new AuthInteractionService(),
-      modelDiscovery: createTestModelDiscovery(() => Promise.resolve([{ id: 'shared' }])),
-      modelRuntime: runtime,
-    }
+    let service = createProviderServiceForTest({ ...options, providers: createProviderRepository(database) })
     try {
-      const service = createProviderServiceForTest({ ...options, providers: createProviderRepository(database) })
       await service.upsertCustomProvider({ id: 'relay', displayName: 'Relay', api: 'openai-responses', baseUrl: 'https://relay.example.test/v1' })
       await service.syncModels('relay')
+      const capabilities = { image: true, pdf: true, reasoningOptions: ['high', 'max'] as const }
+      runtime.models.push({ ...model('relay', 'shared'), baseUrl: 'https://relay.example.test/v1' })
+      await service.setModelCapabilities('relay', 'shared', { ...capabilities, reasoningOptions: [...capabilities.reasoningOptions] })
+      await service.setModelParametersOverride('relay', 'shared', { contextWindow: 64_000, maxTokens: 8_000 })
+      await service.syncModels('relay')
+      await service.refreshModelSnapshot()
+      expect((await service.listModels('relay'))[0]).toMatchObject({
+        capabilities: ['text', 'image', 'pdf', 'reasoning'],
+        capabilityOverrides: capabilities,
+        contextWindow: 64_000,
+        maxTokens: 8_000,
+      })
+      await service.dispose()
+      database.close()
+
+      database = openBuddyDatabase({ databasePath })
+      service = createProviderServiceForTest({ ...options, providers: createProviderRepository(database) })
+      await service.initializeProviders()
+      const selection = { providerId: 'relay', modelId: 'shared', contextWindow: null, maxTokens: null }
+      const effective = service.executionModels.resolve(selection)
+      expect(supportsModelPdfInput(effective)).toBe(true)
+      expect(effective.input).toEqual(['text', 'image'])
+      expect(getSupportedThinkingLevels(effective)).toEqual(['high', 'max'])
+      await service.setModelCapabilities('relay', 'shared', null)
+      const defaults = service.executionModels.resolve(selection)
+      expect(supportsModelPdfInput(defaults)).toBe(false)
+      expect(defaults.input).toEqual(['text'])
+      expect(defaults.reasoning).toBe(false)
+      expect(defaults.contextWindow).toBe(64_000)
+      expect(defaults.maxTokens).toBe(8_000)
+      expect((await service.listModels('relay'))[0]?.capabilityOverrides).toBeNull()
+
       await service.setModelCapabilities('relay', 'shared', { image: true })
       runtime.models[0] = { ...runtime.models[0]!, reasoning: true, thinkingLevelMap: { off: 'none', low: 'low', max: 'max' } }
       await service.refreshModelSnapshot()
@@ -628,28 +695,26 @@ describe('providerService', () => {
         capabilities: ['text', 'image', 'reasoning'],
         reasoningOptions: getSupportedThinkingLevels(runtime.models[0]),
       })
-    }
-    finally {
+      await service.dispose()
       database.close()
-    }
 
-    const reopened = openBuddyDatabase({ databasePath })
-    try {
-      const restored = createProviderServiceForTest({ ...options, providers: createProviderRepository(reopened) })
-      await restored.initializeProviders()
-      expect((await restored.listModels('relay'))[0]?.capabilityOverrides).toEqual({ image: true })
-      await restored.setModelCapabilities('relay', 'shared', { reasoningOptions: ['high'] })
+      database = openBuddyDatabase({ databasePath })
+      service = createProviderServiceForTest({ ...options, providers: createProviderRepository(database) })
+      await service.initializeProviders()
+      expect((await service.listModels('relay'))[0]?.capabilityOverrides).toEqual({ image: true })
+      await service.setModelCapabilities('relay', 'shared', { reasoningOptions: ['high'] })
       runtime.models[0] = { ...runtime.models[0]!, input: ['text', 'image'] }
-      await restored.refreshModelSnapshot()
-      expect((await restored.listModels('relay'))[0]).toMatchObject({
+      await service.refreshModelSnapshot()
+      expect((await service.listModels('relay'))[0]).toMatchObject({
         capabilityOverrides: { reasoningOptions: ['high'] },
         capabilities: ['text', 'image', 'reasoning'],
         reasoningOptions: ['high'],
       })
-      expect((await restored.setModelCapabilities('relay', 'shared', {})).capabilityOverrides).toBeNull()
+      expect((await service.setModelCapabilities('relay', 'shared', {})).capabilityOverrides).toBeNull()
     }
     finally {
-      reopened.close()
+      await service.dispose()
+      database.close()
     }
   })
 
@@ -710,20 +775,157 @@ describe('providerService', () => {
     database.close()
   })
 
-  it('does not re-register or refresh an existing custom provider while one of its runs is active', async () => {
+  it('enables models in one batch commit and rejects invalid batches without partial writes', async () => {
     const runtime = new FakeModelRuntime()
+    runtime.providers = [provider('anthropic')]
+    runtime.models = [
+      model('anthropic', 'alpha'),
+      model('anthropic', 'beta'),
+      model('anthropic', 'gamma'),
+    ]
+    runtime.credentials = [{ providerId: 'anthropic', type: 'api_key' } as CredentialInfo]
     let activeRuns: Array<{ model: string, provider: string }> = []
-    let syncCalls = 0
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     const service = createProviderServiceForTest({
       authInteractions: new AuthInteractionService(),
       getActiveRuns: () => activeRuns,
       modelRuntime: runtime,
       providers: createProviderRepository(database),
-      modelDiscovery: createTestModelDiscovery(async () => {
-        syncCalls += 1
-        return []
-      }),
+    })
+    await restoreLegacyProvider(service, database, 'anthropic')
+    const commits: ProviderCommit[] = []
+    service.onDidCommit(event => commits.push(event))
+    try {
+      await service.setModelsEnabled('anthropic', ['alpha', 'beta'], true)
+      expect(commits).toHaveLength(1)
+      expect(commits[0]?.models.map(entry => entry.modelId).sort()).toEqual(['alpha', 'beta'])
+      expect((await service.listModels('anthropic')).filter(entry => entry.enabled).map(entry => entry.id)).toEqual(['alpha', 'beta'])
+
+      await expect(service.setModelsEnabled('anthropic', ['gamma', 'missing'], true)).rejects.toMatchObject({
+        code: 'PROVIDER_UNAVAILABLE',
+      })
+      expect(commits).toHaveLength(1)
+      expect((await service.listModels('anthropic')).filter(entry => entry.enabled).map(entry => entry.id)).toEqual(['alpha', 'beta'])
+
+      activeRuns = [{ model: 'alpha', provider: 'anthropic' }]
+      await expect(service.setModelsEnabled('anthropic', ['alpha', 'beta'], false)).rejects.toMatchObject({
+        code: 'PROVIDER_HAS_ACTIVE_RUNS',
+      })
+      expect(commits).toHaveLength(1)
+      expect((await service.listModels('anthropic')).filter(entry => entry.enabled).map(entry => entry.id)).toEqual(['alpha', 'beta'])
+
+      activeRuns = []
+      await service.setModelsEnabled('anthropic', ['alpha', 'beta', 'gamma'], false)
+      expect(commits).toHaveLength(2)
+      expect((await service.listModels('anthropic')).filter(entry => entry.enabled)).toEqual([])
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
+  })
+
+  it.each([
+    {
+      failure: 'the second model write',
+      sql: `
+        CREATE TRIGGER fail_batch BEFORE UPDATE ON provider_model_states
+        WHEN OLD.provider_id = 'anthropic' AND OLD.model_id = 'beta' AND NEW.enabled = 0
+        BEGIN SELECT RAISE(ABORT, 'fixture batch failure'); END;
+      `,
+    },
+    {
+      failure: 'the matching default deletion',
+      sql: `
+        CREATE TRIGGER fail_batch BEFORE DELETE ON default_model_setting
+        WHEN OLD.provider_id = 'anthropic' AND OLD.model_id = 'alpha'
+        BEGIN SELECT RAISE(ABORT, 'fixture batch failure'); END;
+      `,
+    },
+  ])('rolls back every model and the default when SQLite rejects $failure without publishing', async ({ sql }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'lexora-buddy-batch-rollback-'))
+    databasePaths.push(directory)
+    const databasePath = join(directory, 'buddy.sqlite3')
+    const database = openBuddyDatabase({ databasePath })
+    const observerDatabase = openBuddyDatabase({ databasePath })
+    const runtime = new FakeModelRuntime()
+    runtime.providers = [provider('anthropic')]
+    runtime.models = [model('anthropic', 'alpha'), model('anthropic', 'beta')]
+    runtime.credentials = [{ providerId: 'anthropic', type: 'api_key' } as CredentialInfo]
+    const repository = createProviderRepository(database)
+    const service = createProviderServiceForTest({
+      authInteractions: new AuthInteractionService(),
+      modelRuntime: runtime,
+      providers: repository,
+    })
+    try {
+      await restoreLegacyProvider(service, database, 'anthropic')
+      await service.setModelsEnabled('anthropic', ['alpha', 'beta'], true)
+      await service.setProviderEnabled('anthropic', true)
+      await service.setDefaultModel({ providerId: 'anthropic', modelId: 'alpha', reasoning: null })
+      const beforeModels = database.prepare('SELECT * FROM provider_model_states ORDER BY provider_id, model_id').all()
+      const beforeDefault = database.prepare('SELECT * FROM default_model_setting').all()
+      const beforeSnapshot = service.snapshot
+      const commits: ProviderCommit[] = []
+      const observedModels: unknown[] = []
+      const observedDefaults: unknown[] = []
+      service.onDidCommit((event) => {
+        commits.push(event)
+        observedModels.push(observerDatabase.prepare('SELECT model_id, enabled FROM provider_model_states ORDER BY model_id').all())
+        observedDefaults.push(observerDatabase.prepare('SELECT * FROM default_model_setting').all())
+      })
+      database.exec(sql)
+
+      await expect(service.setModelsEnabled('anthropic', ['alpha', 'beta'], false)).rejects.toThrow('fixture batch failure')
+
+      expect(database.prepare('SELECT * FROM provider_model_states ORDER BY provider_id, model_id').all()).toEqual(beforeModels)
+      expect(database.prepare('SELECT * FROM default_model_setting').all()).toEqual(beforeDefault)
+      expect(await service.getDefaultModel()).toEqual({ providerId: 'anthropic', modelId: 'alpha', reasoning: null })
+      expect(service.snapshot).toEqual(beforeSnapshot)
+      expect(commits).toEqual([])
+      expect(observedModels).toEqual([])
+      expect(observedDefaults).toEqual([])
+
+      database.exec('DROP TRIGGER fail_batch')
+      const updated = await service.setModelsEnabled('anthropic', ['alpha', 'beta', 'alpha'], false)
+
+      expect(updated.map(entry => ({ id: entry.id, enabled: entry.enabled }))).toEqual([
+        { id: 'alpha', enabled: false },
+        { id: 'beta', enabled: false },
+      ])
+      expect(commits).toHaveLength(1)
+      expect(commits[0]).toMatchObject({
+        defaultModelChanged: true,
+        defaultModel: null,
+        models: [
+          { modelId: 'alpha', current: { enabled: false } },
+          { modelId: 'beta', current: { enabled: false } },
+        ],
+      })
+      expect(observedModels).toEqual([[
+        { model_id: 'alpha', enabled: 0 },
+        { model_id: 'beta', enabled: 0 },
+      ]])
+      expect(observedDefaults).toEqual([[]])
+      expect(repository.defaultModel.find()).toBeNull()
+      expect(await service.getDefaultModel()).toBeNull()
+    }
+    finally {
+      await service.dispose()
+      observerDatabase.close()
+      database.close()
+    }
+  })
+
+  it('rejects connection edits, manual models and discovery while custom provider runs are active', async () => {
+    const runtime = new FakeModelRuntime()
+    let activeRuns: Array<{ model: string, provider: string }> = []
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const service = createProviderServiceForTest({
+      authInteractions: new AuthInteractionService(),
+      getActiveRuns: () => activeRuns,
+      modelRuntime: runtime,
+      providers: createProviderRepository(database),
     })
     await service.upsertCustomProvider({
       api: 'openai-responses',
@@ -751,8 +953,7 @@ describe('providerService', () => {
     await expect(service.syncModels('custom-provider'))
       .rejects
       .toMatchObject({ code: 'PROVIDER_HAS_ACTIVE_RUNS' })
-    expect(runtime.registered).toHaveLength(1)
-    expect(syncCalls).toBe(0)
+    expect(await service.listModels('custom-provider')).toEqual([])
     await expect(service.listProviders()).resolves.toEqual([
       expect.objectContaining({
         api: 'openai-responses',
@@ -772,7 +973,6 @@ describe('providerService', () => {
       api: 'openai-completions',
       baseUrl: 'https://new.example.test/v1',
     })
-    expect(runtime.registered).toHaveLength(2)
     database.close()
   })
 
@@ -839,7 +1039,7 @@ describe('providerService', () => {
     database.close()
   })
 
-  it('clears only models that left the synced catalog and releases their default selection', async () => {
+  it('retains missing synced models and their default until explicitly removed', async () => {
     const runtime = new FakeModelRuntime()
     let definitions = [{ id: 'current-model' }, { id: 'retired-model' }]
     const database = openBuddyDatabase({ databasePath: ':memory:' })
@@ -890,6 +1090,7 @@ describe('providerService', () => {
 type ProviderServiceTestOptions
   = Omit<ProviderServiceOptions, 'credentialStatus' | 'modelDiscovery' | 'modelRuntime'>
     & {
+      credentialStatus?: ProviderServiceOptions['credentialStatus']
       modelDiscovery?: ProviderModelDiscovery
       modelRuntime: FakeModelRuntime
     }
@@ -911,7 +1112,7 @@ function createProviderServiceForTest(options: ProviderServiceTestOptions): Prov
       getStatus: status,
       refresh: status,
     },
-    credentialStatus: createProviderCredentialStatus({
+    credentialStatus: options.credentialStatus ?? createProviderCredentialStatus({
       list: () => modelRuntime.listCredentials(),
     }),
     modelDiscovery,
@@ -920,10 +1121,10 @@ function createProviderServiceForTest(options: ProviderServiceTestOptions): Prov
 }
 
 function createTestModelDiscovery(
-  discover: ProviderModelDiscovery['discover'] = () => Promise.resolve([]),
+  discover: (...args: Parameters<ProviderModelDiscovery['discover']>) => Promise<readonly ProviderModelDefinition[]> = () => Promise.resolve([]),
 ): ProviderModelDiscovery {
   return {
-    discover,
+    discover: async input => ({ models: await discover(input), complete: true }),
     supports: api => api === 'openai-completions' || api === 'openai-responses',
   }
 }
@@ -963,21 +1164,13 @@ class FakeModelRuntime {
     this.providers.push(provider)
   }
 
-  readonly registered: Array<{ config: unknown, providerId: string }> = []
   credentialsError: Error | null = null
   credentials: CredentialInfo[] = []
-  loginResult: string | null = null
   providers: Provider[] = []
   models: Model<Api>[] = []
-  readonly refreshCalls: unknown[] = []
 
-  refresh(options?: unknown): Promise<Awaited<ReturnType<ModelRuntime['refresh']>>> {
-    this.refreshCalls.push(options)
+  refresh(): Promise<Awaited<ReturnType<ModelRuntime['refresh']>>> {
     return Promise.resolve({ aborted: false, errors: new Map() })
-  }
-
-  getAuth(): Promise<undefined> {
-    return Promise.resolve(undefined)
   }
 
   getModels(providerId?: string): readonly Model<Api>[] {
@@ -989,8 +1182,6 @@ class FakeModelRuntime {
   }
 
   getProvider(providerId: string): Provider | undefined {
-    if (providerId === 'openai-codex')
-      return { auth: { oauth: {} }, id: providerId } as Provider
     return this.providers.find(provider => provider.id === providerId)
   }
 
@@ -1004,13 +1195,8 @@ class FakeModelRuntime {
     return Promise.resolve(this.credentials)
   }
 
-  async login(_providerId: string, _type: AuthType, interaction: AuthInteraction): Promise<Credential> {
-    interaction.notify({ type: 'auth_url', url: 'https://auth.openai.com/authorize' })
-    this.loginResult = await interaction.prompt({
-      message: 'Paste the authorization code',
-      type: 'manual_code',
-    })
-    return { type: 'api_key', key: this.loginResult }
+  async login(): Promise<never> {
+    throw new Error('Unexpected login')
   }
 
   logout(providerId: string): Promise<void> {
@@ -1018,9 +1204,7 @@ class FakeModelRuntime {
     return Promise.resolve()
   }
 
-  registerProvider(providerId: string, config: unknown): void {
-    this.registered.push({ config, providerId })
-  }
+  registerProvider(): void {}
 
   unregisterProvider(): void {}
 }

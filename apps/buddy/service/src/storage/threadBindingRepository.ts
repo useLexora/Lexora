@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { actorThreadId } from '../../../shared/conversation/actorThread'
+
+export { actorThreadId } from '../../../shared/conversation/actorThread'
 
 export interface ExecutionThreadRecord {
   id: string
@@ -15,11 +18,15 @@ export interface ExecutionThreadBinding {
   rootEntryId: string
 }
 
-export function actorThreadId(conversationId: string, actorId: string): string {
-  return `actor:${JSON.stringify([conversationId, actorId])}`
-}
-
 export function createThreadBindingRepository(database: DatabaseSync) {
+  const previousSession = database.prepare(`
+    SELECT pi_session_file FROM runs
+    WHERE thread_id = ? AND branch_id = ?
+      AND status IN ('completed', 'failed', 'cancelled')
+      AND pi_session_file IS NOT NULL
+    ORDER BY started_at DESC, id DESC
+    LIMIT 1
+  `)
   function find(id: string): ExecutionThreadRecord | null {
     return database.prepare('SELECT id, conversation_id AS conversationId, actor_id AS actorId, kind, created_at AS createdAt FROM execution_threads WHERE id = ?')
       .get(id) as unknown as ExecutionThreadRecord | undefined ?? null
@@ -27,12 +34,22 @@ export function createThreadBindingRepository(database: DatabaseSync) {
 
   return {
     find,
-    ensureActor(conversationId: string, actorId: string, createdAt: string): ExecutionThreadRecord {
+    findPreviousSession(threadId: string, branchId: string): string | null {
+      const previous = previousSession.get(threadId, branchId) as { pi_session_file: string } | undefined
+      return previous?.pi_session_file ?? null
+    },
+    ensureActor(conversationId: string, actorId: string, createdAt: string, branchId?: string): ExecutionThreadRecord {
       if (!database.prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND actor_id = ?').get(conversationId, actorId))
         throw new Error('Actor thread requires conversation membership')
-      const id = actorThreadId(conversationId, actorId)
+      const id = actorThreadId(conversationId, actorId, branchId)
       database.prepare('INSERT OR IGNORE INTO execution_threads (id, conversation_id, actor_id, kind, created_at) VALUES (?, ?, ?, \'actor\', ?)')
         .run(id, conversationId, actorId, createdAt)
+      return find(id)!
+    },
+    createIsolated(conversationId: string, actorId: string, kind: 'actor' | 'npc', createdAt: string): ExecutionThreadRecord {
+      const id = randomUUID()
+      database.prepare('INSERT INTO execution_threads (id, conversation_id, actor_id, kind, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, conversationId, actorId, kind, createdAt)
       return find(id)!
     },
     createNpc(conversationId: string, actorId: string, createdAt: string): ExecutionThreadRecord {

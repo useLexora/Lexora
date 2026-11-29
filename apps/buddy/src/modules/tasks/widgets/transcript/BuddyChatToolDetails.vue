@@ -3,7 +3,7 @@ import type { BuddyToolPresentation } from '@buddy-shared/runs/runEventPresentat
 import type { ToolFailureCode } from '@buddy-shared/runs/toolFailure'
 import type { ChatAgentToolNode } from '../../model/transcript/chatAgentTurn'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { computed, inject } from 'vue'
+import { computed, defineAsyncComponent, inject } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { sessionReferenceNavigationKey } from '../references/sessionReferenceNavigation'
 import BuddyChatImageToolDetails from './BuddyChatImageToolDetails.vue'
@@ -12,7 +12,6 @@ import BuddyChatToolRead from './BuddyChatToolRead.vue'
 import BuddyChatToolSearch from './BuddyChatToolSearch.vue'
 import BuddyChatToolToolbar from './BuddyChatToolToolbar.vue'
 import { useChatContent } from './chatContentContext'
-import DesktopTerminalTranscript from './DesktopTerminalTranscript.vue'
 
 const props = defineProps<{
   errorCode?: ToolFailureCode
@@ -20,7 +19,10 @@ const props = defineProps<{
   presentation: BuddyToolPresentation
   status: ChatAgentToolNode['status']
   toolName: string
+  toolCallId?: string
 }>()
+
+const DesktopTerminalTranscript = defineAsyncComponent(() => import('./DesktopTerminalTranscript.vue'))
 
 const { t } = useBuddyI18n(() => props.language)
 const actions = useChatContent()
@@ -49,7 +51,7 @@ const directoryRelation = computed(() => {
     default: return null
   }
 })
-const terminalShell = computed(() => props.toolName === 'powershell' ? 'powershell' : 'bash')
+const terminalShell = computed(() => terminal.value?.shellDialect ?? (props.toolName === 'powershell' ? 'powershell' : props.toolName === 'bash' ? 'bash' : null))
 const terminalOutput = computed(() => props.status === 'denied'
   ? null
   : terminal.value?.output ?? null)
@@ -83,6 +85,7 @@ const output = computed(() => {
       v-if="image"
       :language="language"
       :presentation="image"
+      :tool-call-id="toolCallId"
     />
     <section
       v-if="directoryAuthorization"
@@ -124,7 +127,8 @@ const output = computed(() => {
         :language="language" :title="t('desktop.chat.processToolCommand')"
         :copy-text="terminal.command" :copy-label="t('desktop.chat.processToolCopyCommand')"
       />
-      <DesktopTerminalTranscript
+      <component
+        :is="actions.terminalRenderer ?? DesktopTerminalTranscript"
         :command="terminal.command"
         :output="terminalOutput"
         :shell="terminalShell"

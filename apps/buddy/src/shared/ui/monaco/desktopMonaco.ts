@@ -13,6 +13,7 @@ interface MonacoEnvironmentGlobal {
 let monacoPromise: Promise<typeof Monaco> | null = null
 let stopTheme: (() => void) | null = null
 let themeSubscribers = 0
+let appliedTheme: (typeof desktopThemeSnapshot.value)['active'] | null = null
 
 export function loadDesktopMonaco(): Promise<typeof Monaco> {
   if (!monacoPromise) {
@@ -22,6 +23,7 @@ export function loadDesktopMonaco(): Promise<typeof Monaco> {
       import('monaco-editor/features/codicon/register.js'),
       import('monaco-editor/features/contextmenu/register.js'),
       import('monaco-editor/features/clipboard/register.js'),
+      import('monaco-editor/languages/definitions/bat/register.js'),
       import('monaco-editor/languages/definitions/css/register.js'),
       import('monaco-editor/languages/definitions/html/register.js'),
       import('monaco-editor/languages/definitions/javascript/register.js'),
@@ -40,13 +42,18 @@ export function loadDesktopMonaco(): Promise<typeof Monaco> {
       registrations,
       import('monaco-editor/languages/definitions/powershell/powershell.js'),
       import('monaco-editor/languages/definitions/shell/shell.js'),
-    ]).then(([monaco, , powershell, shell]) => {
+      import('monaco-editor/languages/definitions/bat/bat.js'),
+    ]).then(([monaco, , powershell, shell, bat]) => {
       monaco.languages.setMonarchTokensProvider('powershell', powershell.language)
       monaco.languages.setMonarchTokensProvider('shell', shell.language)
+      monaco.languages.setMonarchTokensProvider('bat', bat.language)
       return monaco
     })
   }
-  return monacoPromise
+  return monacoPromise.then((monaco) => {
+    syncDesktopMonacoTheme(monaco)
+    return monaco
+  })
 }
 
 export function observeDesktopMonacoTheme(monaco: typeof Monaco, editor: Monaco.editor.IStandaloneCodeEditor | Monaco.editor.IStandaloneDiffEditor): () => void {
@@ -68,7 +75,10 @@ export function observeDesktopMonacoTheme(monaco: typeof Monaco, editor: Monaco.
 }
 
 function syncDesktopMonacoTheme(monaco: typeof Monaco): void {
-  const { colors: c, descriptor } = desktopThemeSnapshot.value.active
+  const theme = desktopThemeSnapshot.value.active
+  if (appliedTheme === theme)
+    return
+  const { colors: c, descriptor } = theme
   monaco.editor.defineTheme('buddy', {
     base: descriptor.appearance === 'dark' ? 'vs-dark' : 'vs',
     inherit: true,
@@ -95,4 +105,5 @@ function syncDesktopMonacoTheme(monaco: typeof Monaco): void {
     },
   })
   monaco.editor.setTheme('buddy')
+  appliedTheme = theme
 }

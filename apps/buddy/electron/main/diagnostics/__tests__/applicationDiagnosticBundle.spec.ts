@@ -1,9 +1,11 @@
 import type { ApplicationLogRecord } from '../../../../shared/diagnostics/applicationLog'
 import { appendFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { strFromU8, unzipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
+import { observeInferenceDiagnostics } from '../../../../platform/extensions/inferenceDiagnostics'
 import { DesktopDiagnosticLogger } from '../../desktopDiagnostics'
 import { createApplicationDiagnosticBundle } from '../applicationDiagnosticBundle'
 import { ApplicationLogReader } from '../ApplicationLogReader'
@@ -26,6 +28,51 @@ function unpack(bytes: Uint8Array) {
 }
 
 describe('application diagnostic bundles', () => {
+  it('retains platform host disconnect metadata in the application log and export', async () => {
+    const directory = await createTemporaryDirectory('lexora-host-disconnect-')
+    const logger = new DesktopDiagnosticLogger({ directory, appVersion: '0.22.0', userHome: '/fixture' })
+    const fact = {
+      scope: 'desktop',
+      level: 'error',
+      event: 'platform_host.connection_closed',
+      component: 'desktop.platform_host',
+      generation: crypto.randomUUID(),
+      rpcDisconnect: { reason: 'SERVICE_WRITE_QUEUE_LIMIT', frameBytes: 65536, pendingWriteBytes: 4136960, pendingBinaryBytes: 0, lastSentMethod: 'host.sandbox.output' },
+    } as const
+    expect(logger.record(fact)).toBe(true)
+    expect(logger.record({ ...fact, rpcDisconnect: { ...fact.rpcDisconnect, lastSentMethod: '/fixture/private' } })).toBe(false)
+    await logger.close()
+    const reader = new ApplicationLogReader(directory, logger.launchId, '/fixture')
+    const bundle = unpack((await createApplicationDiagnosticBundle(reader, 'current'))!.bytes)
+    expect(bundle.errors).toContainEqual(expect.objectContaining(fact))
+  })
+
+  it('makes native inference facts available to log queries and exports without raw stderr or private data', async () => {
+    const directory = await createTemporaryDirectory('lexora-inference-diagnostic-bundle-')
+    const logger = new DesktopDiagnosticLogger({ directory, appVersion: '0.21.0', userHome: '/fixture' })
+    const stderr = new PassThrough()
+    const operationId = crypto.randomUUID()
+    const requestId = crypto.randomUUID()
+    observeInferenceDiagnostics(stderr, 'fixture.inference', operationId, event => logger.record({ ...event, scope: 'desktop' }))
+    const facts = { engine: { name: 'llama.cpp', version: 'b9999' }, backend: { requested: 'cuda', observed: ['cuda'] }, device: [{ backend: 'cuda', index: 0 }], architecture: 'llama', offload: { layers: 32, total: 33 }, timings: { prompt: { tokens: 12, ms: 30 }, decode: { tokens: 4, ms: 40, tokensPerSecond: 100 } } }
+    stderr.write('private stderr /fixture/private-model Bearer fixture-secret\n')
+    stderr.write(`${JSON.stringify({ event: 'chat.gpu.done', id: requestId, ...facts, usage: { input: 12, output: 4 }, reason: 'stop', ms: 70, input: 'fixture-private-prompt' })}\n`)
+    stderr.write(`${JSON.stringify({ event: 'chat.gpu.error', id: requestId, code: 'EXTENSION_INFERENCE_ENGINE_TOO_OLD', ...facts, path: '/fixture/private-model' })}\n`)
+    stderr.end()
+    await logger.close()
+    const reader = new ApplicationLogReader(directory, logger.launchId, '/fixture')
+    const page = await reader.query({ search: 'chat.gpu' })
+    expect(page.skippedRecords).toBe(0)
+    expect(page.records).toHaveLength(2)
+    expect(page.records[0]).toMatchObject({ event: 'chat.gpu.error', operationId, requestId, extensionId: 'fixture.inference', errorCode: 'EXTENSION_INFERENCE_ENGINE_TOO_OLD', inference: facts })
+    const bundle = unpack((await createApplicationDiagnosticBundle(reader, 'current'))!.bytes)
+    expect(bundle.errors).toHaveLength(1)
+    expect(bundle.errors[0]).toMatchObject({ event: 'chat.gpu.error', inference: facts })
+    expect(bundle.context.map(record => record.event)).toEqual(['chat.gpu.done', 'chat.gpu.error'])
+    expect(bundle.context[0]).toMatchObject({ requestId, inference: { ...facts, usage: { input: 12, output: 4 }, reason: 'stop', ms: 70 } })
+    expect(JSON.stringify({ page, errors: bundle.errors, context: bundle.context })).not.toMatch(/fixture-private|fixture-secret|\/fixture\//)
+  })
+
   it('preserves space and directory identities through encoding, reading and export without admitting file details', async () => {
     const directory = await createTemporaryDirectory('lexora-space-diagnostic-bundle-')
     const logger = new DesktopDiagnosticLogger({ directory, appVersion: '0.9.2', userHome: '/fixture' })
@@ -82,6 +129,30 @@ describe('application diagnostic bundles', () => {
     expect(context.map(record => record.sequence)).toEqual([1, 2, 3])
     expect(context[0].failure).toEqual({ kind: 'network_startup', operation: 'listen', systemCode: 'UNKNOWN', errno: -4094 })
   })
+
+  it('keeps upgrade checkpoint evidence in the diagnostic export', async () => {
+    const failure = {
+      kind: 'storage_history',
+      step: 'checkpoints',
+      reason: 'maintenance_pending',
+      identityChanges: ['fileId', 'creationTime'],
+      runId: '09f11898-9ca1-402b-bd38-a71d5fa85cc8',
+      checkpointVersion: 3,
+      checkpointLastSequence: 5,
+      sourceEventCount: 4,
+      projectedEventCount: 4,
+      sourceLastSequence: 5,
+      projectedLastSequence: 5,
+      firstUnverifiedSequence: 3,
+    } as const satisfies NonNullable<ApplicationLogRecord['failure']>
+    const { reader } = await fixture([
+      record(1, { runId: undefined, scope: 'desktop', operationId: 'upgrade-fixture', event: 'storage.migration.worker_failed', errorCode: 'MIGRATION_EVENT_GAP_UNVERIFIED', failure: { ...failure, identityChanges: [...failure.identityChanges] } }),
+    ])
+    const { errors, context } = unpack((await createApplicationDiagnosticBundle(reader, 'current'))!.bytes)
+    expect(errors[0]).toMatchObject({ errorCode: 'MIGRATION_EVENT_GAP_UNVERIFIED', failure })
+    expect(context[0].failure).toEqual(failure)
+  })
+
   it('exports related activity before and after errors without free-form content or unrelated user files', async () => {
     const { reader } = await fixture([
       record(1, { launchId: 'launch-history' }),

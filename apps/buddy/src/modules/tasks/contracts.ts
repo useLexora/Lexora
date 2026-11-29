@@ -1,18 +1,24 @@
 import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference, DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { ChangeRecoveryResolveRequest, LocalChangeRecoveryItem, LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
+import type { BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyInputDelivery, LocalTurnStart } from '@buddy-shared/conversation/chatApi'
 import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi'
 import type { BuddyComposerDraftScope } from '@buddy-shared/conversation/composerDraft'
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
+import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
 import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversationHistoryPage } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalConversationTree } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkInput } from '@buddy-shared/conversation/taskMarkApi'
+import type { LocalExecutionInputReceipt } from '@buddy-shared/executions/executionInputReceipt'
 import type { ExecutionTarget, LocalExecution } from '@buddy-shared/executions/executionPresentationApi'
 import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { LocalRun, LocalRunEvent, LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
 import type { LocalBuddyServiceSupervisorState } from '@buddy-shared/runtime/serviceState'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { JSONContent } from '@tiptap/core'
@@ -21,7 +27,8 @@ import type { ExecutionGroups } from './model/executions/executionGroups'
 import type { ChatApprovalDecision, ChatContextUsage, ChatRunEventBuckets } from './model/runs/typing'
 import type { ChatBlocker } from './model/status/typing'
 import type { ChatComposerInteraction, ComposerResourceView } from './state/composer/typing'
-import type { DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
+import type { DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
+import type { UserQuestionsController } from './state/runs/useUserQuestions'
 import type { TaskSpaceInput } from './state/task-index/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload } from '@/modules/prompt-input'
@@ -35,8 +42,8 @@ export interface TaskMarks {
   loading: State<boolean>
   error: State<string | null>
   refresh: () => Promise<void>
-  save: (input: TaskMarkInput, id?: string) => Promise<boolean>
-  remove: (id: string) => Promise<boolean>
+  save: (input: TaskMarkInput, id?: string, expectedRevision?: number) => Promise<boolean>
+  remove: (id: string, expectedRevision?: number) => Promise<boolean>
   assign: (conversationId: string, markId: string | null) => Promise<boolean>
   clear: (conversationId: string) => Promise<boolean>
   setRead: (conversationId: string, read: boolean) => Promise<boolean>
@@ -44,7 +51,45 @@ export interface TaskMarks {
   beginVisit: (conversationId: string) => void
 }
 
+export interface TaskHistoryScopeState {
+  initialized: boolean
+  loading: boolean
+  hasMore: boolean
+}
+
+export interface TaskHistoryAnchor {
+  rowKey: string
+  offsetWithinRow: number
+}
+
+export interface TaskHistory {
+  scopes: State<ReadonlyMap<string, TaskHistoryScopeState>>
+  anchors: State<Readonly<Record<DesktopTaskSidebarSection, TaskHistoryAnchor | null>>>
+  ensureScope: (spaceId: string | null) => Promise<void>
+  loadMore: (spaceId: string | null) => Promise<void>
+  setActiveTask: (id: string | null) => Promise<void>
+  search: (query: string, cursor?: string) => Promise<LocalConversationHistoryPage>
+  recordAnchor: (section: DesktopTaskSidebarSection, anchor: TaskHistoryAnchor | null) => void
+}
+
+export type TaskActivity = LocalConversationSummary['activity'] | 'awaiting_answer'
+
+export interface TaskArchiveActions {
+  ready: State<boolean>
+  onChanged: (listener: () => void) => () => void
+  archive: (id: string, expectedRevision?: number) => Promise<boolean>
+  restore: (id: string, expectedRevision?: number) => Promise<boolean>
+  delete: (id: string, expectedRevision?: number) => Promise<boolean>
+  list: LocalChatApi['conversations']['listArchived']
+  get: LocalChatApi['conversations']['get']
+  getPolicy: LocalChatApi['conversations']['getArchivePolicy']
+  setPolicy: LocalChatApi['conversations']['setArchivePolicy']
+}
+
 export interface TaskIndex {
+  archive: TaskArchiveActions
+  activities: Readonly<Ref<ReadonlyMap<string, TaskActivity>>>
+  history: TaskHistory
   marks: TaskMarks
   pinnedItems: State<readonly DesktopTaskPinnedItem[]>
   setPinnedItems: (items: DesktopTaskPinnedItem[]) => Promise<boolean>
@@ -52,10 +97,8 @@ export interface TaskIndex {
     collapsed: State<boolean>
     collapsedSections: State<ReadonlySet<DesktopTaskSidebarSection>>
     collapsedSpaceIds: State<ReadonlySet<string>>
-    scrollAnchors: State<Readonly<Record<DesktopTaskSidebarSection, number>>>
     width: State<number | null>
     pruneSpaces: (validSpaceIds: ReadonlySet<string>) => void
-    recordScrollAnchor: (section: DesktopTaskSidebarSection, index: number) => void
     setCollapsed: (collapsed: boolean) => Promise<boolean>
     setSectionExpanded: (section: DesktopTaskSidebarSection, expanded: boolean) => Promise<boolean>
     setSpaceExpanded: (spaceId: string, expanded: boolean) => Promise<boolean>
@@ -66,8 +109,9 @@ export interface TaskIndex {
   createSpace: (input: TaskSpaceInput) => Promise<boolean>
   updateSpace: (input: TaskSpaceInput & { spaceId: string }) => Promise<boolean>
   deleteSpace: (spaceId: string) => Promise<boolean>
-  deleteTask: (taskId: string) => Promise<void>
-  renameTask: (taskId: string, title: string) => Promise<boolean>
+  deleteTask: (taskId: string, expectedRevision?: number) => Promise<void>
+  renameTask: (taskId: string, title: string, expectedTitleRevision?: number) => Promise<boolean>
+  moveTaskToSpace: (taskId: string, spaceId: string, expectedRevision?: number) => Promise<boolean>
   selectSpaceDirectory: () => Promise<string | null>
   openSpaceDirectory: (spaceId: string) => Promise<boolean>
   refresh: () => Promise<void>
@@ -91,7 +135,7 @@ export interface TaskWorkspaceSession {
     error: State<string>
     refresh: () => Promise<void>
     add: (id: string) => Promise<boolean>
-    remove: (id: string) => Promise<boolean>
+    remove: (id: string, expectedRevision?: number) => Promise<boolean>
   }
   selectedBuddyId: State<string | null>
   isSelectingBuddy: State<boolean>
@@ -108,6 +152,8 @@ export interface TaskWorkspaceSession {
 
 export interface TaskComposer {
   target: State<BuddyComposerDraftScope>
+  content: Readonly<Ref<BuddyUserContentV1>>
+  hasUnsentContent: State<boolean>
   composerContent: Readonly<Ref<JSONContent>>
   contextUsage: State<ChatContextUsage | null>
   draft: State<string>
@@ -130,6 +176,7 @@ export interface TaskComposer {
   permissionMode: State<BuddyPermissionMode>
   beginImport: (files: readonly File[], origin?: 'file' | 'clipboard') => readonly string[]
   importPastedText: (text: string) => Promise<string | null>
+  importFileSnapshot: (file: File) => Promise<string | null>
   readResourceText: (resourceId: string) => Promise<string>
   dismissInteraction: (id: string) => void
   listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
@@ -144,9 +191,12 @@ export interface TaskComposer {
 }
 
 export interface TaskExecution {
+  inputDelivery: State<BuddyInputDelivery | undefined>
   isActorInput: State<boolean>
+  inputExecution: State<LocalExecution | null>
   stoppingRunId: State<string | null>
   queuedMessages: State<readonly LocalChatQueueItem[]>
+  queueRecipientNames: State<ReadonlyMap<string, string>>
   pendingQueueActions: State<ReadonlySet<string>>
   cancelQueuedMessage: (id: string) => Promise<void>
   steerQueuedMessage: (id: string) => Promise<void>
@@ -159,12 +209,13 @@ export interface TaskExecution {
   editingMessageId: State<string | null>
   isMutatingBranch: State<boolean>
   isSending: State<boolean>
+  submissionRevision: State<number>
   resolvingApprovalActions: State<ReadonlyMap<string, ChatApprovalDecision>>
   resolvingApprovalIds: State<ReadonlySet<string>>
   cancelActiveRun: () => Promise<void>
   cancelEditUserMessage: () => void
   editUserMessage: (messageId: string, sourceBranchId?: string) => Promise<boolean>
-  regenerateAssistant: (runId: string) => Promise<boolean>
+  regenerateAssistant: (runId: string, beforeApply?: (turn: LocalTurnStart) => void) => Promise<boolean>
   resolveApproval: (approvalId: string, decision: ChatApprovalDecision) => Promise<void>
   send: (payload: ChatComposerSubmitPayload | string) => Promise<boolean>
   submitEditedMessage: (payload: ChatComposerSubmitPayload) => Promise<boolean>
@@ -181,7 +232,8 @@ export interface TaskTranscript {
   runOutputs: State<readonly LocalRunOutput[]>
   runs: State<readonly LocalRun[]>
   timelineItems: State<readonly LocalConversationTimelineItem[]>
-  activateBranch: (branchId: string) => Promise<boolean>
+  activateBranch: (branchId: string, beside?: boolean) => Promise<boolean>
+  refreshBranches: () => Promise<void>
   loadOlderMessages: () => Promise<boolean>
 }
 
@@ -202,7 +254,7 @@ export interface TaskDraftRestoration {
   state: State<DraftRestorationState>
   conflict: State<DraftRestorationConflict | null>
   restore: () => Promise<void>
-  resolveRemote: (targetKey: string) => Promise<boolean>
+  resolveConflict: (targetKey: string, choice: DraftRestorationChoice, reviewed?: ProductRecoveryItem) => Promise<boolean>
 }
 
 export interface TaskConversationTree {
@@ -216,6 +268,7 @@ export interface TaskConversationTree {
 export interface TaskExecutionTree {
   groups: State<ExecutionGroups>
   records: State<readonly LocalExecution[]>
+  inputs: State<readonly LocalExecutionInputReceipt[]>
   revision: State<number>
   ready: State<boolean>
   conversationId: State<string | null>
@@ -239,6 +292,7 @@ export interface TaskChangeRecovery {
 }
 
 export interface TaskChatWorkspace {
+  questions: UserQuestionsController
   changeRecovery: TaskChangeRecovery
   executionTree: TaskExecutionTree
   marks: TaskMarks
@@ -250,6 +304,7 @@ export interface TaskChatWorkspace {
     getNodeDetail: LocalChatApi['conversations']['getNodeDetail']
     getChangeSet: LocalChatApi['changes']['get']
     readArtifactText: LocalChatApi['artifacts']['readText']
+    resolveTaskFile?: LocalChatApi['taskFiles']['resolve']
   }
   composer: TaskComposer
   execution: TaskExecution
@@ -260,11 +315,13 @@ export interface TaskChatWorkspace {
   welcomeEnabled: State<boolean>
   welcomeGreetingEnabled: State<boolean>
   welcomeCompanionEnabled: State<boolean>
+  welcomeCompanionImage: State<string>
   status: TaskStatus
   transcript: TaskTranscript
 }
 
 export interface TaskCapability {
+  contextTarget: Readonly<Ref<LocalContextUsageSnapshotRequest | null>>
   prepareClose: () => Promise<boolean>
   cancelClose: () => void
   index: TaskIndex
@@ -272,8 +329,11 @@ export interface TaskCapability {
   session: TaskSession
   workspace: TaskChatWorkspace
   initialize: () => Promise<void>
-  refreshRuntimeDependentState: () => Promise<void>
+  refreshRuntimeDependentState: (generationChanged?: boolean) => Promise<void>
   flushDrafts: () => Promise<boolean>
   dispose: () => void
 }
+export type { ChatAgentTurn } from './model/transcript/chatAgentTurn'
+
+export type { DesktopTerminalShell } from './model/transcript/typing'
 export type { TaskResourcePanel } from './state/context-panel/useTaskResourcePanel'

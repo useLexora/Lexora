@@ -1,17 +1,30 @@
 import type { ExtensionCompatibilityIssue } from './extensionCompatibility'
 import { z } from 'zod'
 import { extensionIconUrlSchema, extensionManifestSchema, extensionMetadataSchema } from './extensionManifest'
+import { EXTENSION_ARCHIVE_LIMIT } from './extensionPackageBudget'
 
 export const EXTENSION_CATALOG_URL = 'https://raw.githubusercontent.com/useLexora/plugins/main/catalog/v1/index.json'
 const httpsUrl = z.string().url().max(2048).refine((value) => {
   const url = new URL(value)
   return url.protocol === 'https:' && !url.username && !url.password
 })
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
+export const extensionSourceSchema = z.object({
+  catalog: z.string().url(),
+  artifact: z.string().url(),
+  sha256: sha256Schema,
+  mismatch: z.object({
+    expectedSha256: sha256Schema,
+    expectedSize: z.number().int().positive().max(EXTENSION_ARCHIVE_LIMIT),
+    actualSize: z.number().int().nonnegative().max(EXTENSION_ARCHIVE_LIMIT),
+  }).strict().optional(),
+}).strict()
+export type ExtensionSource = z.infer<typeof extensionSourceSchema>
 export const extensionCatalogListingSchema = z.object({
   manifest: extensionMetadataSchema,
   iconUrl: extensionIconUrlSchema.optional(),
   repository: httpsUrl,
-  artifact: z.object({ url: httpsUrl, sha256: z.string().regex(/^[a-f0-9]{64}$/), size: z.number().int().positive().max(16 * 1024 * 1024) }).strict(),
+  artifact: z.object({ url: httpsUrl, sha256: z.string().regex(/^[a-f0-9]{64}$/), size: z.number().int().positive().max(EXTENSION_ARCHIVE_LIMIT) }).strict(),
 }).strict()
 export const extensionCatalogEntrySchema = extensionCatalogListingSchema.extend({ manifest: extensionManifestSchema })
 export const extensionCatalogSchema = z.object({ schemaVersion: z.literal(1), plugins: z.array(z.unknown()).max(2000) }).strict().superRefine((catalog, context) => {

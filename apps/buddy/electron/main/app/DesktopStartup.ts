@@ -46,6 +46,7 @@ export class DesktopStartup {
   #state: ApplicationStartupState = {
     revision: 0,
     generation: null,
+    maintenance: null,
     hasBeenReady: false,
     status: 'starting',
     stages: REQUIRED_HOSTS.map(stage => ({ stage, status: 'pending' })),
@@ -129,6 +130,13 @@ export class DesktopStartup {
     return true
   }
 
+  detachRenderer(): void {
+    if (this.#renderer)
+      this.#retiredRenderers.add(this.#renderer.sourceId)
+    this.#renderer = null
+    this.#update()
+  }
+
   stopping(): void {
     if (this.#terminalStatus)
       return
@@ -167,6 +175,7 @@ export class DesktopStartup {
       status: COMPONENT_STATUSES[component.status],
       operationId: component.operationId,
       ...(component.durationMs === undefined ? {} : { durationMs: component.durationMs }),
+      ...(component.progress ? { progress: component.progress } : {}),
       ...(component.failure?.errorCode ? { errorCode: component.failure.errorCode } : {}),
     }))
     for (const required of REQUIRED_HOSTS) {
@@ -184,7 +193,7 @@ export class DesktopStartup {
     const failed = this.#failure !== null || stages.some(stage => stage.status === 'failed')
     const ready = !failed && REQUIRED_HOSTS.every(id => stages.some(stage => stage.stage === id && stage.status === 'completed'))
     const status = failed ? 'failed' : ready ? 'ready' : 'starting'
-    const next: ApplicationStartupState = { ...this.#state, generation: runtime?.generation ?? null, stages, status, hasBeenReady: this.#state.hasBeenReady || ready }
+    const next: ApplicationStartupState = { ...this.#state, generation: runtime?.generation ?? null, maintenance: runtime?.maintenance ?? null, stages, status, hasBeenReady: this.#state.hasBeenReady || ready }
     const transition: Omit<StartupChange, 'state'> = {}
     if (ready && this.#state.status !== 'ready') {
       Object.assign(transition, { transition: this.#state.hasBeenReady ? 'recovered' : 'ready', durationMs: Math.round(performance.now() - this.#startedAt) })

@@ -9,9 +9,10 @@ import type { TaskIndexController } from './task-index/useTaskIndex'
 import type { ModelProvidersStore } from '@/modules/models'
 import type { ApplicationSettings } from '@/modules/settings'
 import type { ChatBlockerKind } from '@/modules/tasks/model/status/typing'
+import type { createUserQuestionInteractionState } from '@/modules/tasks/state/runs/useUserQuestions'
 import type { RuntimeSupervisorStore } from '@/platform/runtime/useRuntimeSupervisorStore'
 import { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS } from '@buddy-electron/shared/desktopApi'
-import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
+import { hasBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { BUDDY_DEFAULT_PERMISSION_MODE } from '@buddy-shared/permissions/permissionMode'
 import { until } from '@vueuse/core'
 import { computed, readonly, shallowRef, watch } from 'vue'
@@ -28,10 +29,11 @@ import { useComposerContextOptions } from '@/modules/tasks/state/composer/useCom
 import { useComposerResources } from '@/modules/tasks/state/composer/useComposerResources'
 import { useChangeRecovery } from '@/modules/tasks/state/runs/useChangeRecovery'
 import { useChatApprovals } from '@/modules/tasks/state/runs/useChatApprovals'
-import { useChatContextUsage } from '@/modules/tasks/state/runs/useChatContextUsage'
 import { useChatExecution } from '@/modules/tasks/state/runs/useChatExecution'
 import { useChatExecutionTree } from '@/modules/tasks/state/runs/useChatExecutionTree'
 import { useChatRunSync } from '@/modules/tasks/state/runs/useChatRunSync'
+import { useTaskContextUsage } from '@/modules/tasks/state/runs/useTaskContextUsage'
+import { useUserQuestions } from '@/modules/tasks/state/runs/useUserQuestions'
 import { useTaskSpaces } from '@/modules/tasks/state/task-index/useTaskSpaces'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { createSessionContextOptions } from '../model/composer/sessionContextOptions'
@@ -40,25 +42,30 @@ import { useChatConversations } from './conversations/useChatConversations'
 import { useChatSession } from './conversations/useChatSession'
 import { useConversationTree } from './conversations/useConversationTree'
 import { useTaskMembers } from './conversations/useTaskMembers'
+import { createDraftConflictResolver } from './drafts/matchedDraftRecovery'
 import { useChatDrafts } from './drafts/useChatDrafts'
 import { useChatPermissionSettings } from './drafts/useChatPermissionSettings'
 import { useTaskActorModel } from './drafts/useTaskActorModel'
 import { useTaskDraftModelBinding } from './drafts/useTaskDraftModelBinding'
-import { useTaskModelPersistence } from './drafts/useTaskModelPersistence'
 
+import { useTaskModelPersistence } from './drafts/useTaskModelPersistence'
 import { useTaskModelSelection } from './drafts/useTaskModelSelection'
 import { useTaskWorkspacePersistence } from './drafts/useTaskWorkspacePersistence'
+
 import { useTaskLifecycle } from './useTaskLifecycle'
 
 export interface UseTaskCapabilityOptions {
+  questionInteraction?: ReturnType<typeof createUserQuestionInteractionState>
   buddyCatalog?: Readonly<Ref<BuddyCatalog | null>>
   index: TaskIndexController
+  initialConversation?: LocalConversation | null
   initialTarget: { draftKey?: string, conversationId: string | null, branchId: string | null, spaceId: string | null }
   api: LexoraDesktopApi
   applicationSettings: ApplicationSettings
   modelProviders: ModelProvidersStore
   runtimeSupervisor: RuntimeSupervisorStore
   onDraftCommitted?: (draftId: string, conversationId: string) => void
+  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean }) => Promise<boolean>
 }
 
 export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapability {
@@ -81,6 +88,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   } = chatSession
   const isSelectingFiles = shallowRef(false)
   const isClosing = shallowRef(false)
+  const cancellingInput = shallowRef<{ runId: string, scopeKey: string } | null>(null)
   const errorMessage = shallowRef<string | null>(null)
   const dismissedChatBlockerKind = shallowRef<ChatBlockerKind | null>(null)
   const { language } = applicationSettings
@@ -97,6 +105,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   const welcomeCompanionEnabled = computed(() => (
     applicationSettings.config.value?.desktop.chat.welcomeCompanionEnabled ?? true
   ))
+  const welcomeCompanionImage = computed(() => applicationSettings.config.value?.desktop.chat.welcomeCompanionImage ?? 'lexora')
   const { t } = useBuddyI18n(language)
   const taskMarks = options.index.index.marks
   const getRunTerminationMessage = (errorCode: string | null) =>
@@ -134,9 +143,13 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     api: api.localChat.executions,
     onError: setError,
   })
-  const activeRun = computed(() => runs.value.find(
-    run => run.status === 'queued' || run.status === 'running',
-  ) ?? null)
+  const questions = useUserQuestions({
+    interaction: options.questionInteraction,
+    api: api.localChat.questions,
+    conversationId: activeConversationId,
+    branchId: activeBranchId,
+    ready: computed(() => runtimeSupervisor.runtimeState.value.status === 'ready'),
+  })
   const hasAvailableProvider = computed(() => modelProviders.providers.value.some(
     provider => provider.enabled && provider.status === 'available',
   ))
@@ -162,29 +175,19 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     spaceId: spaceId.value,
   }))
   let persistDraftChanges = () => {}
+  let persistLocalDraftChanges = () => {}
   const defaultPermissionMode = computed(() => (
     applicationSettings.config.value?.desktop.chat.permissionMode ?? BUDDY_DEFAULT_PERMISSION_MODE
   ))
   const drafts = useChatDrafts({
     defaultPermissionMode,
     onChange: () => persistDraftChanges(),
+    onLocalChange: () => persistLocalDraftChanges(),
     targetKey: draftScopeKey,
     defaultActorId: getDefaultActorId,
   })
   const { composerContent, draft, draftId } = drafts
   const draftBuddyId = computed(() => drafts.participants.value?.leaderId ?? null)
-  const addressedActorId = computed(() => {
-    const actors = getBuddyUserContentActorReferences(drafts.load(drafts.targetKey.value).content)
-    return actors.length === 1 ? actors[0]!.actorId : null
-  })
-  const actorInput = useActorInputTarget({ content: computed(() => drafts.load(drafts.targetKey.value).content), scopeKey: drafts.targetKey, tree: executionTree })
-  const resolvedActorModel = shallowRef<{ conversationId: string | null, actorId: string | null, model: LocalConversation['modelSelection'] } | null>(null)
-  const draftModelBinding = useTaskDraftModelBinding({
-    drafts,
-    isModelCatalogReady: computed(() => !modelProviders.isLoadingModelCatalog.value && modelProviders.models.value.length > 0),
-    selection: taskModels,
-    conversationModel: getActiveConversationModel,
-  })
   const composerResources = useComposerResources({
     api: api.localChat.composerResources,
     draftId,
@@ -206,15 +209,52 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     openConversation,
     refreshBranches,
   } = useChatConversations({
+    initialConversation: options.initialConversation,
     api: api.localChat,
     taskIndexData,
     clearError: () => errorMessage.value = null,
     onError: setError,
     persistWorkspaceState,
-    restoreConversationModelSelection: draftModelBinding.restoreScope,
+    restoreConversationModelSelection: restoreScopeModel,
     runSync,
-    selectDefaultModel: () => draftModelBinding.restoreScope(),
+    selectDefaultModel: restoreScopeModel,
     session: chatSession,
+  })
+  const actorInput = useActorInputTarget({
+    content: drafts.content,
+    scopeKey: drafts.targetKey,
+    defaultActorId: computed(getDefaultActorId),
+    followUpBehavior: computed(() => applicationSettings.config.value?.desktop.chat.followUpBehavior ?? 'steer'),
+    tree: executionTree,
+  })
+  const { addressedActorId } = actorInput
+  const actorModel = useTaskActorModel({
+    activeConversation,
+    api: api.localChat.conversations,
+    buddyCatalog: options.buddyCatalog,
+    actorId: actorInput.actorId,
+    restoreModel: (selection) => {
+      if (drafts.modelSelection.value === null)
+        taskModels.restoreConversationModelSelection(selection)
+    },
+    onError: setError,
+  })
+  const draftModelBinding = useTaskDraftModelBinding({
+    drafts,
+    isModelCatalogReady: computed(() => !modelProviders.isLoadingModelCatalog.value && modelProviders.models.value.length > 0),
+    selection: taskModels,
+    conversationModel: () => actorModel.modelSelection.value,
+  })
+  const activeRun = computed(() => {
+    const actorId = actorInput.actorId.value
+    const active = runs.value.filter(run => run.status === 'queued' || run.status === 'running')
+    return actorId ? active.find(run => run.buddyId === actorId) ?? null : active.length === 1 ? active[0]! : null
+  })
+  const stopSpaceFollow = api.localChat.conversations.onChanged((conversation) => {
+    if (conversation.id !== activeConversationId.value)
+      return
+    applyConversation(conversation)
+    chatSession.setSpaceId(conversation.spaceId)
   })
   const workspacePersistence = useTaskWorkspacePersistence({
     beforePersist: composerResources.whenAccepted,
@@ -229,21 +269,18 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     session: chatSession,
   })
   persistDraftChanges = workspacePersistence.persistIfHydrated
+  persistLocalDraftChanges = workspacePersistence.persistLocalChanges
   watch(spaceId, () => persistDraftChanges())
   function persistWorkspaceState() {
     return workspacePersistence.persist()
   }
+  function restoreScopeModel(selection?: LocalConversation['modelSelection']) {
+    draftModelBinding.restoreScope(selection)
+  }
   function getDefaultActorId() {
     return activeConversation.value?.buddyId ?? draftBuddyId.value ?? options.buddyCatalog?.value?.defaultBuddyId ?? null
   }
-  function getActiveConversationModel() {
-    const catalog = options.buddyCatalog?.value
-    const id = addressedActorId.value ?? activeConversation.value?.buddyId ?? draftBuddyId.value ?? catalog?.defaultBuddyId
-    const resolved = resolvedActorModel.value
-    const memberModel = id === activeConversation.value?.buddyId ? activeConversation.value?.modelSelection : resolved?.conversationId === activeConversationId.value && resolved?.actorId === id ? resolved?.model : null
-    return memberModel ?? catalog?.buddies.find(buddy => buddy.id === id)?.settings.model ?? null
-  }
-  watch(addressedActorId, () => draftModelBinding.restoreScope(getActiveConversationModel()), { flush: 'sync' })
+  watch(addressedActorId, () => draftModelBinding.restoreScope(actorModel.modelSelection.value), { flush: 'sync' })
   watch(() => [activeConversation.value?.buddyId ?? draftBuddyId.value, draftId.value] as const, ([actorId, id], [previousActorId, previousId]) => {
     if (id === previousId && actorId !== previousActorId && !addressedActorId.value)
       drafts.setModelSelection(null)
@@ -255,7 +292,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     onError: setError,
     persistWorkspaceState,
     spaceId,
-    selectDefaultModel: () => draftModelBinding.restoreScope(),
+    selectDefaultModel: restoreScopeModel,
   })
   const {
     activeSpace,
@@ -283,7 +320,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     sessionOptions: async (query, scope) => createSessionContextOptions({
       conversations: scope
         ? await api.localChat.conversations.list(101, { spaceId: scope.spaceId, query, excludeConversationId: activeConversationId.value ?? undefined })
-        : conversations.value,
+        : await api.localChat.conversations.list(),
       spaces: taskIndexData.spaces.value,
       activeConversationId: activeConversationId.value,
       query,
@@ -306,18 +343,19 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       drafts.setParticipants({ leaderId: buddyId, actorIds: [...taskMembers.memberIds.value] })
       if (!addressedActorId.value)
         drafts.setModelSelection(null)
-      draftModelBinding.restoreScope(getActiveConversationModel())
+      draftModelBinding.restoreScope(actorModel.modelSelection.value)
       return persistWorkspaceState()
     }
     isSelectingBuddy.value = true
     try {
-      const conversation = await api.localChat.conversations.setBuddy(conversationId, buddyId)
+      const expectedRevision = activeConversation.value?.metadataRevision
+      const conversation = await api.localChat.conversations.setBuddy(conversationId, buddyId, ...expectedRevision !== undefined ? [expectedRevision] as const : [])
       applyConversation(conversation)
       if (activeConversationId.value !== conversationId || drafts.draftId.value !== sourceDraftId)
         return true
       if (!addressedActorId.value)
         drafts.setModelSelection(null)
-      draftModelBinding.restoreScope(getActiveConversationModel())
+      draftModelBinding.restoreScope(actorModel.modelSelection.value)
       return true
     }
     catch (error) {
@@ -326,7 +364,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     }
     finally { isSelectingBuddy.value = false }
   }
-  watch(() => options.buddyCatalog?.value?.revision, () => draftModelBinding.restoreScope(getActiveConversationModel()))
+  watch(() => options.buddyCatalog?.value?.revision, () => draftModelBinding.restoreScope(actorModel.modelSelection.value))
   const currentTitle = computed(() => activeConversation.value?.title?.trim()
     || t('desktop.tasks.newTask'))
   const permissionSettingsState = useChatPermissionSettings({
@@ -346,11 +384,14 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     resolvingApprovalIds,
   } = useChatApprovals({
     api: api.localChat,
-    approvals,
+    approvals: computed(() => activeConversation.value?.archivedAt ? [] : approvals.value),
     onError: setError,
     refresh: runSync.refreshActiveConversation,
   })
-  const contextUsageTracker = useChatContextUsage({
+  const contextUsageTracker = useTaskContextUsage({
+    actorInput,
+    executionTree,
+    runs,
     activeBranchId,
     activeConversationId,
     approvalPolicy: permissionSettingsState.approvalPolicy,
@@ -373,19 +414,6 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     resources: composerResources.resources.value,
   }))
   const composerInteractions = useChatComposerInteractions({ runs })
-  const actorModel = useTaskActorModel({
-    activeConversation,
-    api: api.localChat.conversations,
-    buddyCatalog: options.buddyCatalog,
-    draftBuddyId,
-    addressedActorId,
-    restoreModel: (selection) => {
-      resolvedActorModel.value = { conversationId: activeConversationId.value, actorId: addressedActorId.value ?? activeConversation.value?.buddyId ?? draftBuddyId.value, model: selection }
-      if (drafts.modelSelection.value === null)
-        taskModels.restoreConversationModelSelection(selection)
-    },
-    onError: setError,
-  })
   const { selectChatModel, setChatEffort, setChatServiceTier, flushModelSelection, isUpdating: isUpdatingModel } = useTaskModelPersistence({
     target: actorModel.target,
     canUpdate: actorModel.canUpdate,
@@ -399,13 +427,15 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     selection: taskModels,
   })
   const execution = useChatExecution({
+    activeConversation,
+    branchActiveRun: computed(() => runs.value.find(run => run.status === 'queued' || run.status === 'running') ?? null),
     actorInput,
     getNewBuddyId: () => activeConversationId.value ? undefined : draftBuddyId.value ?? undefined,
     flushModelSelection,
     activeRun,
     approvalPolicy: permissionSettingsState.approvalPolicy,
     api: api.localChat,
-    canSendDraft: computed(() => !isSelectingBuddy.value && !isClosing.value && workspacePersistence.restorationState.value === 'ready' && composerModelInputIssue.value === null),
+    canSendDraft: computed(() => !activeConversation.value?.archivedAt && !isSelectingBuddy.value && !isClosing.value && workspacePersistence.restorationState.value === 'ready' && composerModelInputIssue.value === null),
     taskIndexData,
     session: chatSession,
     drafts,
@@ -419,6 +449,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     modelSelection: taskModels,
     onActionCommandRunStarted: composerInteractions.trackActionCommand,
     onDraftCommitted: options.onDraftCommitted,
+    openBranch: options.openBranch,
     refreshBranches,
     selectComposerSource: composerResources.selectSource,
     runSync,
@@ -430,7 +461,6 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     activateBranch,
     canMutateBranch,
     canSend,
-    queuedMessages,
     pendingQueueActions,
     cancelQueuedMessage,
     steerQueuedMessage,
@@ -444,8 +474,21 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     send,
     submitEditedMessage,
   } = execution
+  const queuedMessages = computed<typeof execution.queuedMessages.value>(() => {
+    const items = execution.queuedMessages.value
+    if (!items.length)
+      return items
+    const committedIds = new Set(messages.value.filter(message => message.role === 'user').map(message => message.id))
+    const pending: (typeof items)[number][] = []
+    for (const item of items) {
+      if (!committedIds.has(item.id))
+        pending.push(item)
+    }
+    return pending
+  })
   const canUpdatePermissionSettings = computed(() => (
-    permissionSettingsState.canUpdate.value
+    !activeConversation.value?.archivedAt
+    && permissionSettingsState.canUpdate.value
     && !isSending.value
     && !isMutatingBranch.value
   ))
@@ -498,11 +541,35 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     }
   }
 
+  async function cancelInputWork() {
+    const record = actorInput.execution.value
+    const target = actorInput.target.value
+    if (!target || record?.kind !== 'actor_child') {
+      await cancelActiveRun()
+      return
+    }
+    if (!record.canCancel || cancellingInput.value)
+      return
+    const pending = { runId: target.runId, scopeKey: draftScopeKey.value }
+    cancellingInput.value = pending
+    try {
+      await api.localChat.executions.cancel(target)
+    }
+    catch (error) {
+      if (!isClosing.value && draftScopeKey.value === pending.scopeKey)
+        setError(error)
+    }
+    finally {
+      cancellingInput.value = null
+    }
+  }
+
   function setError(error: unknown) {
     errorMessage.value = resolveLocalChatErrorMessage(error, language.value)
   }
 
   function dispose() {
+    stopSpaceFollow()
     composerResources.dispose()
     lifecycle.dispose()
     workspacePersistence.dispose()
@@ -582,6 +649,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   const workspace = {
     changeRecovery,
     executionTree,
+    questions,
     marks: taskMarks,
     tree,
     context: {
@@ -590,9 +658,12 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       getNodeDetail: api.localChat.conversations.getNodeDetail,
       getChangeSet: api.localChat.changes.get,
       readArtifactText: api.localChat.artifacts.readText,
+      resolveTaskFile: api.localChat.taskFiles.resolve,
     },
     composer: {
       target: execution.composerTarget.current,
+      content: computed(() => structuredClone(drafts.content.value)),
+      hasUnsentContent: computed(() => hasBuddyUserContent(drafts.content.value) || composerResources.resources.value.length > 0),
       composerContent,
       contextUsage: readonly(contextUsage),
       dismissInteraction: composerInteractions.dismissInteraction,
@@ -605,6 +676,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       importPastedText: (text: string) => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.importText(text) : Promise.resolve(null),
       readResourceText: composerResources.readText,
       selectSource: composerResources.selectSource,
+      importFileSnapshot: (file: File) => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.importFileSnapshot(file) : Promise.resolve(null),
       retryResource: composerResources.retry,
       canUpdatePermissionSettings: readonly(canUpdatePermissionSettings),
       isUpdatingPermissionSettings: permissionSettingsState.isUpdating,
@@ -631,16 +703,22 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       },
     },
     execution: {
-      isActorInput: computed(() => actorInput.target.value !== null),
+      isActorInput: computed(() => actorInput.mailboxTarget.value !== null),
+      inputExecution: actorInput.execution,
+      inputDelivery: actorInput.delivery,
       activeRun: readonly(activeRun),
       approvalViews: readonly(approvalViews),
       canMutateBranch: readonly(canMutateBranch),
       canSend: readonly(canSend),
       queuedMessages,
+      queueRecipientNames: computed(() => new Map([
+        ...executionTree.records.value.map(record => [record.buddyId, record.buddyName] as const),
+        ...(options.buddyCatalog?.value?.buddies ?? []).map(buddy => [buddy.id, buddy.name] as const),
+      ])),
       pendingQueueActions,
       cancelQueuedMessage,
       steerQueuedMessage,
-      cancelActiveRun,
+      cancelActiveRun: cancelInputWork,
       cancelEditUserMessage,
       editUserMessage,
       beginFollowup: execution.beginFollowup,
@@ -648,7 +726,11 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       editingMessageId,
       isMutatingBranch: readonly(isMutatingBranch),
       isSending: readonly(isSending),
-      stoppingRunId: readonly(execution.stoppingRunId),
+      submissionRevision: execution.submissionRevision,
+      stoppingRunId: computed(() => cancellingInput.value?.scopeKey === draftScopeKey.value
+        && cancellingInput.value.runId === actorInput.target.value?.runId
+        ? cancellingInput.value.runId
+        : execution.stoppingRunId.value),
       regenerateAssistant,
       resolveApproval,
       resolvingApprovalActions: readonly(resolvingApprovalActions),
@@ -663,11 +745,18 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     welcomeEnabled: readonly(welcomeEnabled),
     welcomeGreetingEnabled: readonly(welcomeGreetingEnabled),
     welcomeCompanionEnabled: readonly(welcomeCompanionEnabled),
+    welcomeCompanionImage: readonly(welcomeCompanionImage),
     restoration: {
       state: workspacePersistence.restorationState,
       conflict: workspacePersistence.restorationConflict,
       restore: lifecycle.refreshRuntimeDependentState,
-      resolveRemote: workspacePersistence.resolveRemote,
+      resolveConflict: createDraftConflictResolver({
+        conflict: workspacePersistence.restorationConflict,
+        resolve: workspacePersistence.resolveConflict,
+        runtime: api.localChat.runtime,
+        source: () => ({ conversationId: activeConversationId.value, branchId: activeBranchId.value, spaceId: spaceId.value }),
+        onError: setError,
+      }),
     },
     status: {
       isClosing: readonly(isClosing),
@@ -683,6 +772,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     },
     transcript: {
       activateBranch,
+      refreshBranches,
       branches: readonly(branches),
       changeSets: readonly(changeSets),
       hasOlderMessages: readonly(hasOlderMessages),
@@ -698,6 +788,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   } as const
 
   return {
+    contextTarget: contextUsageTracker.target,
     prepareClose,
     cancelClose: () => isClosing.value = false,
     dispose,

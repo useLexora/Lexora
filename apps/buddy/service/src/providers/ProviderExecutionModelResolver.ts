@@ -2,11 +2,13 @@ import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTierOption } from '../../../shared/conversation/modelSelection'
 import type { BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
+import type { ProviderConfigRepository } from '../storage/providerConfigRepository'
 import type { ProviderStateRepository } from '../storage/providerStateRepository'
 import type { ModelMetadataCatalog } from './ModelsDevCatalog'
 import type { ProviderCredentialStatus } from './ProviderCredentialStatus'
 import type { ProviderModelCatalog } from './ProviderModelCatalog'
 import { BUDDY_FAST_SERVICE_TIER } from '../../../shared/conversation/modelSelection'
+import { pluginChatApi, pluginProviderPrefix } from '../../../shared/extensions/extensionChat'
 import {
   ProviderAuthenticationRequiredError,
   ProviderUnavailableError,
@@ -27,7 +29,9 @@ export interface ResolvedProviderSessionModel {
 }
 
 export interface ProviderExecutionModelResolverOptions {
+  isPluginAvailable?: (providerId: string) => boolean
   builtins: Pick<BuiltinProviderConfigRepository, 'findById'>
+  configs?: Pick<ProviderConfigRepository, 'findById'>
   credentialStatus: ProviderCredentialStatus
   metadata: Pick<ModelMetadataCatalog, 'getModels'>
   modelCatalog: Pick<
@@ -39,7 +43,9 @@ export interface ProviderExecutionModelResolverOptions {
 }
 
 export class ProviderExecutionModelResolver {
+  readonly #isPluginAvailable: NonNullable<ProviderExecutionModelResolverOptions['isPluginAvailable']>
   readonly #builtins: ProviderExecutionModelResolverOptions['builtins']
+  readonly #configs: ProviderExecutionModelResolverOptions['configs']
   readonly #credentialStatus: ProviderCredentialStatus
   readonly #metadata: ProviderExecutionModelResolverOptions['metadata']
   readonly #modelCatalog: ProviderExecutionModelResolverOptions['modelCatalog']
@@ -47,7 +53,9 @@ export class ProviderExecutionModelResolver {
   readonly #states: ProviderExecutionModelResolverOptions['states']
 
   constructor(options: ProviderExecutionModelResolverOptions) {
+    this.#isPluginAvailable = options.isPluginAvailable ?? (() => false)
     this.#builtins = options.builtins
+    this.#configs = options.configs
     this.#credentialStatus = options.credentialStatus
     this.#metadata = options.metadata
     this.#modelCatalog = options.modelCatalog
@@ -65,6 +73,8 @@ export class ProviderExecutionModelResolver {
     })
     if (!parameters.success)
       throw new ProviderValidationError()
+    if (model.api === pluginChatApi && (parameters.data.contextWindow > model.contextWindow || parameters.data.maxTokens > model.maxTokens))
+      throw new ProviderUnavailableError()
     return { ...model, ...parameters.data }
   }
 
@@ -77,9 +87,15 @@ export class ProviderExecutionModelResolver {
       throw new ProviderUnavailableError()
     }
     input = { ...input }
-    const credentials = await this.#credentialStatus.list()
-    if (!credentials.some(credential => credential.providerId === input.providerId))
-      throw new ProviderAuthenticationRequiredError()
+    if (input.providerId.startsWith(pluginProviderPrefix)) {
+      if (!this.#isPluginAvailable(input.providerId))
+        throw new ProviderUnavailableError()
+    }
+    else if (this.#configs?.findById(input.providerId)?.authentication !== 'none') {
+      if (this.#configs?.findById(input.providerId)?.credentialRef === null)
+        throw new ProviderAuthenticationRequiredError()
+      await this.#credentialStatus.requireType(input.providerId)
+    }
     if (!this.#states.findByProviderId(input.providerId)?.enabled || !this.#modelCatalog.isEnabledAvailable(input.providerId, input.modelId))
       throw new ProviderUnavailableError()
     return this.resolve(input)

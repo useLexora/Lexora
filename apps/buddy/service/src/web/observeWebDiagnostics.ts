@@ -17,12 +17,14 @@ export function observeWebDiagnostics(service: WebCapabilityService, report: App
   }))
 }
 
-export function observeWebHostDiagnostics(client: WebHostClient, report: ApplicationDiagnosticReporter) {
+export function observeWebHostDiagnostics(client: Pick<WebHostClient, 'onDidChange'>, report: ApplicationDiagnosticReporter) {
   return client.onDidChange(change => report({
     event: `web.transport.${change.kind}.${change.phase.replaceAll('-', '_')}${change.outcome ? `_${change.outcome}` : ''}${change.cancelled ? '_after_cancel' : ''}`,
     component: 'runtime.web_host',
     level: change.outcome === 'unknown' || change.outcome === 'rejected' || change.phase === 'cancel-unconfirmed' ? 'warn' : 'info',
     requestId: change.requestId,
+    ...(change.operationId ? { operationId: change.operationId } : {}),
+    ...(change.durationMs === undefined ? {} : { durationMs: change.durationMs }),
     revision: change.revision,
     ...(change.count === undefined ? {} : { count: change.count }),
   }))

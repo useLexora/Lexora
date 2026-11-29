@@ -3,9 +3,11 @@ import type { BuddyServiceTier, BuddyThinkingLevel } from '../../../../shared/co
 import type { ExecutionMailboxMessage, ExecutionMailboxReceipt } from '../../../../shared/executions/executionApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import type { LocalCacheWarmingStatus } from '../../../../shared/runs/conversationStatusApi'
+import type { ToolExecutionPhaseChange } from '../../../../shared/runs/toolExecutionPhase'
 import type { SkillReference } from '../../../../shared/skills/skillApi'
+import type { BuddyExecutionIdentity } from '../../buddies/BuddyExecutionDefinition'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
-import type { BuddyContextUsageBreakdown } from '../context/contextUsageBreakdown'
+import type { BuddyContextUsageBreakdown, BuddyEstimatedContextUsage } from '../context/contextUsageBreakdown'
 
 export interface BuddySessionModelSelection {
   provider: string
@@ -20,6 +22,7 @@ export type BuddySessionShutdownReason = 'evict' | 'invalidate' | 'quit' | 'reso
 
 export interface BuddySessionEventSource {
   getToolLabel?: (name: string) => string | undefined
+  getContextUsageEstimate?: () => BuddyEstimatedContextUsage | null
   getContextUsageBreakdown?: (
     totalTokens: number,
   ) => BuddyContextUsageBreakdown | null | Promise<BuddyContextUsageBreakdown | null>
@@ -34,6 +37,9 @@ export interface ReusableBuddySession extends BuddySessionEventSource {
   getInputContext?: () => { messages: AgentSession['messages'] }
   steer?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
   followUp?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
+  hasPendingInput: () => boolean
+  hasPendingSteering: () => boolean
+  resumeInput: () => Promise<void>
   abort: () => Promise<void>
   abortCompaction: () => void
   activateTurn: (input: BuddySessionTurnContext) => Promise<() => void>
@@ -53,9 +59,11 @@ export interface ReusableBuddySession extends BuddySessionEventSource {
 }
 
 export interface BuddySessionTurnContext extends BuddySessionModelSelection {
+  actorIdentity?: BuddyExecutionIdentity
   generation: number
   deferQueuedInputs?: boolean
   flushProjectedEvents: () => Promise<void>
+  onToolExecutionPhase?: (event: ToolExecutionPhaseChange) => void
   onToolExecutionAuthorized: (event: {
     arguments: unknown
     toolCallId: string

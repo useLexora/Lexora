@@ -1,9 +1,14 @@
-import type { ExtensionCatalogEntry, ExtensionCatalogListing, ExtensionCatalogSnapshot } from '../../shared/extensions/extensionCatalog'
+import type { ExtensionCatalogEntry, ExtensionCatalogListing, ExtensionCatalogSnapshot, ExtensionSource } from '../../shared/extensions/extensionCatalog'
+import type { DownloadSettings } from '../../shared/network/downloadSettings'
+import { Buffer } from 'node:buffer'
 import { join } from 'node:path'
 import { rcompare } from 'semver'
 import { z } from 'zod'
 import { EXTENSION_CATALOG_URL, extensionCatalogEntrySchema, extensionCatalogListingSchema, extensionCatalogSchema } from '../../shared/extensions/extensionCatalog'
 import { ExtensionCompatibilityError, extensionCompatibilityIssue } from '../../shared/extensions/extensionCompatibility'
+import { validateExtensionArchiveSize } from '../../shared/extensions/extensionPackageBudget'
+import { downloadRoutes } from '../../shared/network/downloadMirrors'
+import { downloadBytes, DownloadRouteError } from '../network/downloadBytes'
 import { publicWebUrl, readResponseBytes } from '../network/publicWebTransport'
 import { readExtensionJson, sha256, writeExtensionJson } from './extensionFiles'
 
@@ -16,11 +21,15 @@ export class ExtensionCatalogService {
   #loading: Promise<void> | null = null
   #refreshing: Promise<ExtensionCatalogSnapshot> | null = null
   readonly #abort = new AbortController()
+  readonly #checksum: (bytes: Uint8Array, signal: AbortSignal) => Promise<string>
+  readonly #getDownloadSettings: (() => DownloadSettings | undefined) | undefined
 
-  constructor(root: string, version: string, get: (url: string, init: { signal: AbortSignal }) => Promise<Response>) {
+  constructor(root: string, version: string, get: (url: string, init: { signal: AbortSignal }) => Promise<Response>, checksum: (bytes: Uint8Array, signal: AbortSignal) => Promise<string> = async bytes => sha256(bytes), getDownloadSettings?: () => DownloadSettings | undefined) {
     this.#path = join(root, 'catalog.json')
     this.#version = version
     this.#get = get
+    this.#checksum = checksum
+    this.#getDownloadSettings = getDownloadSettings
   }
 
   async list(refresh = false): Promise<ExtensionCatalogSnapshot> {
@@ -34,7 +43,7 @@ export class ExtensionCatalogService {
     })
   }
 
-  async download(id: string, version: string, signal: AbortSignal): Promise<{ entry: ExtensionCatalogEntry, bytes: Uint8Array }> {
+  async download(id: string, version: string, signal: AbortSignal): Promise<{ entry: ExtensionCatalogEntry, bytes: Uint8Array, source: ExtensionSource }> {
     await this.list()
     if (this.#snapshot(false, null).plugins.find(item => item.manifest.id === id)?.manifest.version !== version)
       throw new Error('EXTENSION_CATALOG_ENTRY_UNAVAILABLE')
@@ -52,10 +61,50 @@ export class ExtensionCatalogService {
     if (!parsed.success)
       throw new Error('EXTENSION_MANIFEST_INVALID')
     const entry = parsed.data
-    const bytes = await this.#fetch(entry.artifact.url, entry.artifact.size, signal)
-    if (bytes.byteLength !== entry.artifact.size || sha256(bytes) !== entry.artifact.sha256)
-      throw new Error('EXTENSION_DOWNLOAD_CHECKSUM_FAILED')
-    return { entry, bytes }
+    const checking = AbortSignal.any([signal, this.#abort.signal])
+    let failure: unknown
+    for (const route of downloadRoutes(entry.artifact.url, this.#getDownloadSettings?.())) {
+      checking.throwIfAborted()
+      try {
+        const chunks: Uint8Array[] = []
+        let length = 0
+        for await (const chunk of downloadBytes({
+          url: route,
+          get: this.#get,
+          signal: checking,
+          timeoutMs: route === entry.artifact.url ? 30_000 : 15_000,
+          validateUrl: (url) => {
+            if (publicWebUrl(url).protocol !== 'https:')
+              throw new Error('EXTENSION_DOWNLOAD_URL_DENIED')
+          },
+        })) {
+          length += chunk.byteLength
+          validateExtensionArchiveSize(length)
+          chunks.push(chunk)
+        }
+        const bytes = Buffer.concat(chunks, length)
+        checking.throwIfAborted()
+        const sha256 = await this.#checksum(bytes, checking)
+        const mismatch = length !== entry.artifact.size || sha256 !== entry.artifact.sha256
+        if (mismatch && route !== entry.artifact.url)
+          throw new DownloadRouteError('integrity')
+        checking.throwIfAborted()
+        return { entry, bytes, source: {
+          catalog: EXTENSION_CATALOG_URL,
+          artifact: entry.artifact.url,
+          sha256,
+          ...(mismatch ? { mismatch: { expectedSha256: entry.artifact.sha256, expectedSize: entry.artifact.size, actualSize: length } } : {}),
+        } }
+      }
+      catch (error) {
+        checking.throwIfAborted()
+        if (!(error instanceof DownloadRouteError))
+          throw error
+        const code = error.kind === 'integrity' ? 'EXTENSION_DOWNLOAD_CHECKSUM_FAILED' : error.kind === 'url' ? 'EXTENSION_DOWNLOAD_URL_DENIED' : 'EXTENSION_DOWNLOAD_FAILED'
+        failure = new Error(code, { cause: error })
+      }
+    }
+    throw failure
   }
 
   dispose(): void {

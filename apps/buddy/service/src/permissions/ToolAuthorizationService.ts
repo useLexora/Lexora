@@ -171,11 +171,13 @@ export class ToolAuthorizationService {
         forceAsk: declared.forceAsk,
         requireApproval: declared.requireApproval,
         shellBoundary: declared.shellBoundary,
+        shellDialect: declared.shellDialect,
         grants: options.getGrants(),
         sandboxDirectories: options.getSandboxDirectories?.(run),
         owner: options.owner,
         paths: declared.paths,
-        profile: options.fileAccessLimit === 'read_only' ? 'read_only' : settings.executionProfile,
+        profile: settings.executionProfile,
+        fileAccessLimit: options.fileAccessLimit,
         toolName: event.toolName,
       })
       signal.throwIfAborted()
@@ -250,6 +252,7 @@ export class ToolAuthorizationService {
             cwd: options.cwd,
             grants: options.getGrants(),
             paths: executionPaths,
+            profile: settings.executionProfile,
             reviewedPaths: decision.type === 'ask' ? decision.paths : undefined,
           })
         }

@@ -28,12 +28,14 @@ it('clips to its container while retaining the surface identity and uncut layout
   Object.defineProperties(parent, { clientWidth: { value: 200 }, clientHeight: { value: 100 }, offsetWidth: { value: 200 }, offsetHeight: { value: 100 } })
   parent.getBoundingClientRect = () => new DOMRect(100, 50, 200, 100)
   anchor.getBoundingClientRect = () => new DOMRect(80, 60, 240, 100)
-  const lease = layout.attach(surface, { anchor, visible: true, interactive: true, layer: 'content' })
+  const onLayout = vi.fn()
+  const lease = layout.attach(surface, { anchor, visible: true, interactive: true, layer: 'content', onLayout })
   layout.start()
   try {
     await vi.advanceTimersByTimeAsync(20)
     expect(surface.style.visibility).toBe('visible')
     expect(surface.style.width).toBe('240px')
+    expect(onLayout).toHaveBeenLastCalledWith({ visible: true, bounds: { x: 80, y: 60, width: 240, height: 100 }, clip: { x: 100, y: 60, width: 200, height: 90 } })
     expect(surface.style.clipPath).toBe('inset(0px 20px 10px 20px)')
     expect(surface.style.pointerEvents).toBe('auto')
     const originalParent = surface.parentElement
@@ -42,7 +44,8 @@ it('clips to its container while retaining the surface identity and uncut layout
     await vi.advanceTimersByTimeAsync(20)
     expect(surface.parentElement).toBe(originalParent)
     expect(surface.style.left).toBe('120px')
-    expect(surface.style.clipPath).toBe('inset(0px 0px 0px 0px)')
+    const uncut = { x: 120, y: 70, width: 100, height: 60 }
+    expect(onLayout).toHaveBeenLastCalledWith({ visible: true, bounds: uncut, clip: uncut })
     lease.update({ anchor, visible: false, interactive: true, layer: 'content' })
     expect(surface.style.visibility).toBe('hidden')
     expect(surface.tabIndex).toBe(-1)
@@ -101,17 +104,19 @@ it('keeps a control above its popup and publishes hidden geometry when its ancho
   popup.append(anchor)
   document.body.append(popup, surface)
   anchor.getBoundingClientRect = () => new DOMRect(40, 50, 240, 64)
-  let geometry = { visible: false, width: 0, height: 0 }
-  layout.attach(surface, { anchor, visible: true, interactive: true, layer: 'content', onLayout: next => geometry = next })
+  const onLayout = vi.fn()
+  layout.attach(surface, { anchor, visible: true, interactive: true, layer: 'content', onLayout })
   layout.start()
   try {
     await vi.advanceTimersByTimeAsync(20)
     expect(surface.style.position).toBe('fixed')
     expect(surface.style.zIndex).toBe('2001')
-    expect(geometry).toEqual({ visible: true, width: 240, height: 64 })
+    const bounds = { x: 40, y: 50, width: 240, height: 64 }
+    expect(onLayout).toHaveBeenLastCalledWith({ visible: true, bounds, clip: bounds })
     popup.hidden = true
     await vi.advanceTimersByTimeAsync(20)
-    expect(geometry).toEqual({ visible: false, width: 0, height: 0 })
+    const empty = { x: 0, y: 0, width: 0, height: 0 }
+    expect(onLayout).toHaveBeenLastCalledWith({ visible: false, bounds: empty, clip: empty })
     expect(surface.style.pointerEvents).toBe('none')
   }
   finally {
@@ -162,11 +167,110 @@ it('retains a browser viewport while hidden without exposing input or focus', as
     await Promise.resolve()
     expect(surface.style.width).toBe('640px')
     expect(surface.style.height).toBe('480px')
-    expect(surface.style.visibility).toBe('hidden')
+    expect(surface.style.visibility).toBe('visible')
+    expect(surface.style.opacity).toBe('0')
+    expect(surface.style.left).toBe('0px')
+    expect(surface.style.top).toBe('0px')
     expect(surface.style.pointerEvents).toBe('none')
     expect(surface.inert).toBe(true)
     expect(surface.tabIndex).toBe(-1)
     expect(surface.getAttribute('aria-hidden')).toBe('true')
+    lease.update({ ...options, visible: true })
+    await Promise.resolve()
+    expect(surface.style.opacity).toBe('1')
+    expect(surface.style.pointerEvents).toBe('auto')
+    expect(surface.inert).toBe(false)
+    expect(surface.tabIndex).toBe(0)
+    expect(surface.hasAttribute('aria-hidden')).toBe(false)
+  }
+  finally {
+    layout.dispose()
+  }
+})
+
+function transition(type: 'transitionrun' | 'transitionend' | 'transitioncancel', target: Element, propertyName = 'width') {
+  target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { propertyName }))
+}
+
+function movableAnchor(layout = new SurfaceLayoutController()) {
+  const scope = document.createElement('section')
+  const sidebar = document.createElement('div')
+  const anchor = document.createElement('div')
+  const surface = document.createElement('iframe')
+  sidebar.dataset.workbenchLayoutTransition = 'width'
+  scope.append(sidebar, anchor)
+  document.body.append(scope, surface)
+  const position = { left: 190, measured: 0 }
+  anchor.getBoundingClientRect = () => {
+    position.measured++
+    return new DOMRect(position.left, 0, 700, 400)
+  }
+  layout.attach(surface, { anchor, visible: true, interactive: true, layer: 'content' })
+  layout.start()
+  return { layout, scope, sidebar, surface, position }
+}
+
+it('follows declared sibling layout transitions without measuring unrelated animations or scopes', async () => {
+  const { layout, sidebar, surface, position } = movableAnchor()
+  const other = movableAnchor(layout)
+  const label = document.createElement('span')
+  sidebar.append(label)
+  try {
+    await vi.advanceTimersByTimeAsync(20)
+    const measured = position.measured
+    const otherMeasured = other.position.measured
+    transition('transitionrun', label, 'transform')
+    transition('transitionrun', sidebar, 'opacity')
+    transition('transitionend', label, 'transform')
+    await vi.advanceTimersByTimeAsync(32)
+    expect(position.measured).toBe(measured)
+    expect(vi.getTimerCount()).toBe(0)
+
+    transition('transitionrun', sidebar)
+    position.left = 100
+    await vi.advanceTimersByTimeAsync(16)
+    expect(surface.style.left).toBe('100px')
+    position.left = 40
+    await vi.advanceTimersByTimeAsync(16)
+    expect(surface.style.left).toBe('40px')
+    position.left = 0
+    transition('transitionend', sidebar)
+    expect(surface.style.left).toBe('0px')
+    expect(other.position.measured).toBe(otherMeasured)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+  finally {
+    layout.dispose()
+  }
+})
+
+it('settles interrupted transitions and releases frame work when detached or disposed', async () => {
+  const { layout, scope, sidebar, surface, position } = movableAnchor()
+  try {
+    await vi.advanceTimersByTimeAsync(20)
+    transition('transitionrun', sidebar)
+    transition('transitionrun', sidebar)
+    transition('transitioncancel', sidebar)
+    position.left = 60
+    await vi.advanceTimersByTimeAsync(16)
+    expect(surface.style.left).toBe('60px')
+    position.left = 40
+    transition('transitioncancel', sidebar)
+    expect(surface.style.left).toBe('40px')
+    expect(vi.getTimerCount()).toBe(0)
+
+    transition('transitionrun', sidebar)
+    sidebar.remove()
+    await vi.advanceTimersByTimeAsync(16)
+    expect(vi.getTimerCount()).toBe(0)
+    scope.append(sidebar)
+    transition('transitionrun', sidebar)
+    layout.dispose()
+    const measured = position.measured
+    transition('transitionrun', sidebar)
+    await vi.advanceTimersByTimeAsync(32)
+    expect(position.measured).toBe(measured)
+    expect(vi.getTimerCount()).toBe(0)
   }
   finally {
     layout.dispose()

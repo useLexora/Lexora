@@ -14,9 +14,10 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
-const { providerSettings, ready } = useSettingsContext()
+const { providerSettings, ready, registry } = useSettingsContext()
 const { t } = useBuddyI18n(providerSettings.language)
 const showAddDialog = shallowRef(false)
+const startAtConnection = shallowRef(false)
 const provider = computed(() => providerSettings.providers.value.find(
   item => item.id === props.providerId,
 ) ?? null)
@@ -24,12 +25,12 @@ const providerSummary = computed(() => {
   const value = provider.value
   return value ? [value.builtinProviderId ?? value.id, value.description].filter(Boolean).join(' | ') : ''
 })
-const authProviderName = computed(() => providerSettings.providers.value.find(
+const authProvider = computed(() => providerSettings.providers.value.find(
   item => item.id === providerSettings.authChallenge.value?.providerId,
-)?.displayName ?? null)
+) ?? null)
 const removeDisabled = computed(() => {
   const value = provider.value
-  return !value || value.activeRunCount > 0 || providerSettings.mutatingProviderId.value === value.id
+  return !value || value.credentialUnavailable || value.activeRunCount > 0 || providerSettings.mutatingProviderId.value === value.id
 })
 watch(
   [() => props.providerId, provider],
@@ -43,13 +44,24 @@ watch(
   { immediate: true },
 )
 
-function continueSetup() {
+function continueSetup(_providerId: string, connection = false) {
   providerSettings.clearModelProviderError()
+  startAtConnection.value = connection
   showAddDialog.value = true
 }
 
+function managePlugin() {
+  const plugin = provider.value?.plugin
+  if (!plugin)
+    return
+  return router.push(plugin.managementPage
+    ? desktopRouteLocations.extensionPage(plugin.id)
+    : registry.extensionLocation(plugin.id) ?? desktopRouteLocations.extensions())
+}
+
 async function removeProvider() {
-  await providerSettings.removeProvider(props.providerId)
+  if (!removeDisabled.value)
+    await providerSettings.removeProvider(props.providerId)
 }
 
 async function leaveProvider() {
@@ -72,8 +84,8 @@ const { authChallenge, language } = providerSettings
     <template #description>
       {{ providerSummary }}
     </template>
-    <template v-if="provider" #actions>
-      <NTooltip :delay="350">
+    <template v-if="provider && !provider.credentialUnavailable" #actions>
+      <NTooltip v-if="!provider.plugin" :delay="350">
         <template #trigger>
           <span class="inline-flex">
             <NPopconfirm
@@ -100,7 +112,7 @@ const { authChallenge, language } = providerSettings
         </template>
         {{ t('desktop.providers.removeService') }}
       </NTooltip>
-      <span class="w-[1px] h-[14px] bg-border" aria-hidden="true" />
+      <span v-if="!provider.plugin" class="w-[1px] h-[14px] bg-border" aria-hidden="true" />
       <NSwitch
         :round="false"
         :value="provider.enabled"
@@ -114,15 +126,17 @@ const { authChallenge, language } = providerSettings
       :provider-id="providerId"
       :provider-settings="providerSettings"
       @continue-setup="continueSetup"
+      @manage-plugin="managePlugin"
     />
     <DesktopProviderAddDialog
       v-model:show="showAddDialog"
       :provider-settings="providerSettings"
       :resume-provider-id="providerId"
+      :start-at-connection="startAtConnection"
     />
     <DesktopProviderAuthDialog
       :challenge="authChallenge"
-      :provider-name="authProviderName"
+      :provider="authProvider"
       :language="language"
       @cancel="providerSettings.cancelAuth"
       @submit="providerSettings.respondToAuth"

@@ -1,4 +1,5 @@
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { BuddyAssistantTextPhase } from '@buddy-shared/runs/assistantTextPhase'
 
 import { readBuddyInterruptedMessageContent } from '@buddy-shared/conversation/buddyMessageContent'
 import { buddyUserContentToText, getBuddyUserContentResourceIds, readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
@@ -21,6 +22,13 @@ export function getChatMessageInterruption(
     return null
   const content = readBuddyInterruptedMessageContent(message.content)
   return content ? { truncated: content.truncated } : null
+}
+
+export function getChatMessagePhase(message: LocalMessage): BuddyAssistantTextPhase | null {
+  if (message.role !== 'assistant' || !message.content || typeof message.content !== 'object' || Array.isArray(message.content))
+    return null
+  const phase = (message.content as Record<string, unknown>).phase
+  return phase === 'commentary' || phase === 'final_answer' ? phase : null
 }
 
 export function getChatMessageText(message: LocalMessage): string {
@@ -127,8 +135,9 @@ function normalizeLinkPath(value: string): string {
 }
 
 export function isVisibleChatMessage(message: LocalMessage): boolean {
+  const structured = getChatMessageUserContent(message)
   return message.role !== 'tool'
-    && (getChatMessageText(message).trim().length > 0 || message.attachments.length > 0 || Boolean(getChatMessageUserContent(message)?.userContent.quotes?.length) || Boolean(getChatMessageUserContent(message)?.userContent.resourceQuotes?.length) || Boolean(getChatMessageUserContent(message)?.userContent.sessionReferences?.length))
+    && (getChatMessageText(message).trim().length > 0 || message.attachments.length > 0 || Boolean(structured?.resourceSnapshots.length) || Boolean(structured?.userContent.quotes?.length) || Boolean(structured?.userContent.resourceQuotes?.length) || Boolean(structured?.userContent.sessionReferences?.length))
 }
 
 function escapeRegExp(value: string): string {

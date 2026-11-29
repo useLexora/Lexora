@@ -1,5 +1,7 @@
 import type { ZodError } from 'zod'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
+import type { ImagePreferences } from '../../../shared/images/imagePreferences'
+import type { NotificationSoundAsset } from '../../../shared/notifications/notificationSound'
 import type { NetworkOperation } from '../../../shared/permissions/networkPermissions'
 import type { LexoraConfig, LexoraConfigPatch } from '../../shared/desktopApi'
 import { randomUUID } from 'node:crypto'
@@ -14,19 +16,27 @@ import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { extensionAuthorSchema } from '../../../shared/extensions/extensionIdentity'
 import { BUILTIN_FILE_ICON_THEME, fileIconPreferenceSchema } from '../../../shared/icons/fileIconTheme'
+import { imagePreferencesSchema } from '../../../shared/images/imagePreferences'
+import { DEFAULT_DESKTOP_EXIT_BEHAVIOR, desktopExitBehaviorSchema } from '../../../shared/lifecycle/exitBehavior'
+import { downloadSettingsSchema } from '../../../shared/network/downloadSettings'
 import { DEFAULT_PROXY_SETTINGS, proxySettingsSchema } from '../../../shared/network/proxySettings'
+import { DEFAULT_NOTIFICATION_SOUND_PREFERENCES, notificationSoundAssetIdSchema, notificationSoundAssetSchema, notificationSoundPreferencesPatchSchema, notificationSoundPreferencesSchema } from '../../../shared/notifications/notificationSound'
 import { EMPTY_FEATURE_DISCOVERY, featureDiscoverySchema } from '../../../shared/onboarding/featureDiscovery'
 import { upsertNetworkPermission } from '../../../shared/permissions/networkPermissions'
 import { BUDDY_PERMISSION_MODES } from '../../../shared/permissions/permissionMode'
 import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesSchema } from '../../../shared/runtime/runtimePreferences'
 import { keybindingsSchema } from '../../../shared/shortcuts/keybindingSchema'
+import { speechPreferencesSchema } from '../../../shared/speech/speechApi'
 import { DEFAULT_LOCAL_BACKUP_LIMIT, localBackupLimitSchema } from '../../../shared/storage/backupRetention'
 import { DESKTOP_ACCENT_COLORS, legacyThemePreferenceSchema, migrateThemePreference, themePreferenceSchema } from '../../../shared/theme/themePreferences'
 import { DEFAULT_TYPOGRAPHY, typographyPreferencesSchema } from '../../../shared/typography/typographyPreferences'
-import { DEFAULT_DESKTOP_CHAT_PREFERENCES, DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS, DESKTOP_CHAT_OUTLINE_POSITIONS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH, DESKTOP_TASK_SIDEBAR_SECTIONS } from '../../shared/desktopApi'
-
+import { DEFAULT_DESKTOP_CHAT_PREFERENCES, DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS, DESKTOP_CHAT_OUTLINE_POSITIONS, DESKTOP_CHAT_READING_WIDTHS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH, DESKTOP_TASK_SIDEBAR_SECTIONS } from '../../shared/desktopApi'
 import { desktopChatWelcomeItemsSchema } from '../../shared/desktopApiSchemas'
+
 import { isPresetWelcomeId, normalizeDesktopChatWelcomePreference } from '../../shared/desktopChatWelcome'
+import { desktopUpdateChannelSchema } from '../../shared/desktopUpdates'
+import { isWelcomeCompanionImageDataUrl, welcomeCompanionImageSchema, welcomeCompanionImagesSchema } from '../../shared/welcomeCompanionImage'
+import { runProfileWrite } from '../storage/profileWrites'
 
 function migrateWelcomeItems(value: unknown): unknown {
   if (!Array.isArray(value))
@@ -73,17 +83,24 @@ const desktopConfigSchema = z.object({
     code_font: typographyPreferencesSchema.shape.codeFont.default(DEFAULT_TYPOGRAPHY.codeFont),
     body_size: typographyPreferencesSchema.shape.bodySize.default(DEFAULT_TYPOGRAPHY.bodySize),
   }).passthrough().prefault({}),
+  images: imagePreferencesSchema.optional(),
+  speech: speechPreferencesSchema.optional(),
   plugin_author: extensionAuthorSchema.default(''),
   background_close_notice_shown: z.boolean().default(false),
   chat: z.object({
+    follow_up_behavior: z.enum(['queue', 'steer']).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.followUpBehavior),
     outline_position: z.enum(DESKTOP_CHAT_OUTLINE_POSITIONS).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.outlinePosition),
+    reading_width: z.enum(DESKTOP_CHAT_READING_WIDTHS).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth),
     paste_text_as_attachment: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment),
+    chinese_input_triggers: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers),
     permission_mode: z.enum(BUDDY_PERMISSION_MODES).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode),
     welcome: z.string().max(64).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome).transform(val => val === 'orchestrating' ? 'writing' : val),
     welcome_items: z.preprocess(migrateWelcomeItems, desktopChatWelcomeItemsSchema.default([...DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS])),
     welcome_enabled: z.boolean().optional(),
     welcome_greeting_enabled: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeGreetingEnabled),
     welcome_companion_enabled: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionEnabled),
+    welcome_companion_image: welcomeCompanionImageSchema.default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionImage),
+    welcome_companion_images: welcomeCompanionImagesSchema.default([]),
   }).passthrough().prefault({}),
   context_panel_mode: z.enum(['task', 'space', 'independent']).default('task'),
   context_panel_global: z.boolean().default(false),
@@ -105,11 +122,14 @@ const desktopConfigSchema = z.object({
   }),
   developer_tools_enabled: z.boolean().default(false),
   language: z.enum(['zh-CN', 'en-US']).default('zh-CN'),
+  exit_behavior: desktopExitBehaviorSchema.default(DEFAULT_DESKTOP_EXIT_BEHAVIOR),
   launch_at_login: z.boolean().default(false),
   notifications_enabled: z.boolean().default(true),
+  notification_sound: notificationSoundPreferencesSchema.prefault({}),
   subtask_notifications_enabled: z.boolean().default(true),
   update_notifications_enabled: z.boolean().default(true),
   auto_download_updates: z.boolean().default(true),
+  update_channel: desktopUpdateChannelSchema.default('stable'),
   local_backup_limit: localBackupLimitSchema.default(DEFAULT_LOCAL_BACKUP_LIMIT),
   notify_when_focused: z.boolean().default(false),
   sidebar_collapsed: z.boolean().default(false),
@@ -125,14 +145,19 @@ const desktopConfigSchema = z.object({
   typography: { ui_font: '', body_font: '', code_font: '', body_size: DEFAULT_TYPOGRAPHY.bodySize },
   plugin_author: '',
   chat: {
+    follow_up_behavior: DEFAULT_DESKTOP_CHAT_PREFERENCES.followUpBehavior,
     outline_position: DEFAULT_DESKTOP_CHAT_PREFERENCES.outlinePosition,
+    reading_width: DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth,
     paste_text_as_attachment: DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment,
+    chinese_input_triggers: DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers,
     permission_mode: DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode,
     welcome: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome,
     welcome_items: [...DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS],
     welcome_enabled: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeEnabled,
     welcome_greeting_enabled: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeGreetingEnabled,
     welcome_companion_enabled: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionEnabled,
+    welcome_companion_image: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionImage,
+    welcome_companion_images: [],
   },
   context_panel_mode: 'task',
   context_panel_global: false,
@@ -143,11 +168,14 @@ const desktopConfigSchema = z.object({
   profile: { user_name: '', device_name: '', avatar: '' },
   developer_tools_enabled: false,
   language: 'zh-CN',
+  exit_behavior: DEFAULT_DESKTOP_EXIT_BEHAVIOR,
   launch_at_login: false,
   notifications_enabled: true,
+  notification_sound: DEFAULT_NOTIFICATION_SOUND_PREFERENCES,
   subtask_notifications_enabled: true,
   update_notifications_enabled: true,
   auto_download_updates: true,
+  update_channel: 'stable',
   local_backup_limit: DEFAULT_LOCAL_BACKUP_LIMIT,
   notify_when_focused: false,
   sidebar_collapsed: false,
@@ -170,7 +198,9 @@ const petConfigSchema = z.object({
 const lexoraConfigFileSchema = z.object({
   runtime: z.object({
     cache_warming: runtimePreferencesSchema.shape.cacheWarming.default(DEFAULT_RUNTIME_PREFERENCES.cacheWarming),
-    codemode: runtimePreferencesSchema.shape.codemode.default(DEFAULT_RUNTIME_PREFERENCES.codemode),
+    codemode: z.preprocess(value => typeof value === 'boolean' ? value ? 'on' : 'off' : value, runtimePreferencesSchema.shape.codemode.default(DEFAULT_RUNTIME_PREFERENCES.codemode)),
+    codemode_worker_limit: runtimePreferencesSchema.shape.codemodeWorkerLimit.default(DEFAULT_RUNTIME_PREFERENCES.codemodeWorkerLimit),
+    codemode_overflow: runtimePreferencesSchema.shape.codemodeOverflow.default(DEFAULT_RUNTIME_PREFERENCES.codemodeOverflow),
     model_retry_limit: runtimePreferencesSchema.shape.modelRetryLimit.default(DEFAULT_RUNTIME_PREFERENCES.modelRetryLimit),
   }).passthrough().prefault({}),
   browser: z.object({
@@ -183,6 +213,7 @@ const lexoraConfigFileSchema = z.object({
     network_permissions: browserPreferencesSchema.shape.networkPermissions,
   }).passthrough().prefault({}),
   proxy: proxySettingsSchema.default(DEFAULT_PROXY_SETTINGS),
+  downloads: downloadSettingsSchema.prefault({}),
   desktop: desktopConfigSchema,
   pet: petConfigSchema,
 }).passthrough()
@@ -217,33 +248,90 @@ export class LexoraConfigStore {
   }
 
   async read(): Promise<LexoraConfig> {
-    await this.#writeQueue
     const config = decodeConfig(await this.#readFile())
     this.#persisted = structuredClone(config)
     return config
+  }
+
+  initializeExitBehavior(): Promise<LexoraConfig> {
+    return runProfileWrite(dirname(this.#configPath), () => this.#initializeExitBehavior())
+  }
+
+  #initializeExitBehavior(): Promise<LexoraConfig> {
+    const operation = this.#writeQueue.then(async () => {
+      const raw = await this.#readFile() as Record<string, unknown>
+      const config = decodeConfig(raw)
+      const desktop = raw.desktop as Record<string, unknown> | undefined
+      if (desktop?.exit_behavior === undefined)
+        await this.#write({ ...raw, desktop: { ...desktop, exit_behavior: DEFAULT_DESKTOP_EXIT_BEHAVIOR } }, () => {}, () => {})
+      this.#persisted = structuredClone(config)
+      return config
+    })
+    this.#writeQueue = operation.then(() => undefined, () => undefined)
+    return operation
   }
 
   get snapshot() { return copyEventSnapshot({ revision: this.#revision, persisted: this.#persisted, applied: this.#applied }) }
 
   update(patch: LexoraConfigPatch, apply?: (config: LexoraConfig) => Promise<void> | void, assertCurrent: () => void = () => {}): Promise<LexoraConfig> {
     const input = structuredClone(patch)
-    return this.#update(() => input, apply, assertCurrent)
+    return this.#update(current => mergeConfig(current, input), apply, assertCurrent)
   }
 
   allowNetworkPermission(host: string, operation: NetworkOperation, assertCurrent: () => void): Promise<LexoraConfig> {
-    return this.#update(current => ({
+    return this.#update(current => mergeConfig(current, {
       browser: { networkPermissions: upsertNetworkPermission(current.browser.networkPermissions, host, operation) },
     }), undefined, assertCurrent)
   }
 
-  #update(patch: (current: LexoraConfig) => LexoraConfigPatch, apply: ((config: LexoraConfig) => Promise<void> | void) | undefined, assertCurrent: () => void): Promise<LexoraConfig> {
+  addNotificationSound(asset: NotificationSoundAsset, apply: (config: LexoraConfig) => Promise<void> | void): Promise<LexoraConfig> {
+    const input = notificationSoundAssetSchema.parse(asset)
+    return this.#update(current => ({
+      ...current,
+      desktop: {
+        ...current.desktop,
+        notificationSound: notificationSoundPreferencesSchema.parse({
+          ...current.desktop.notificationSound,
+          sounds: [...current.desktop.notificationSound.sounds, input],
+        }),
+      },
+    }), apply, () => {})
+  }
+
+  removeNotificationSound(id: string, apply: (config: LexoraConfig) => Promise<void> | void): Promise<LexoraConfig> {
+    const selectedId = notificationSoundAssetIdSchema.parse(id)
+    return this.#update((current) => {
+      const sound = current.desktop.notificationSound
+      return {
+        ...current,
+        desktop: {
+          ...current.desktop,
+          notificationSound: {
+            ...sound,
+            selected: sound.selected === selectedId ? 'system' : sound.selected,
+            sounds: sound.sounds.filter(asset => asset.id !== selectedId),
+          },
+        },
+      }
+    }, apply, () => {})
+  }
+
+  updateImages(transform: (current: ImagePreferences) => ImagePreferences, apply?: (config: LexoraConfig) => Promise<void> | void): Promise<LexoraConfig> {
+    return this.#update(current => ({ ...current, desktop: { ...current.desktop, images: imagePreferencesSchema.parse(transform(current.desktop.images ?? {})) } }), apply, () => {})
+  }
+
+  #update(transform: (current: LexoraConfig) => LexoraConfig, apply: ((config: LexoraConfig) => Promise<void> | void) | undefined, assertCurrent: () => void): Promise<LexoraConfig> {
+    return runProfileWrite(dirname(this.#configPath), () => this.#updateWritable(transform, apply, assertCurrent))
+  }
+
+  #updateWritable(transform: (current: LexoraConfig) => LexoraConfig, apply: ((config: LexoraConfig) => Promise<void> | void) | undefined, assertCurrent: () => void): Promise<LexoraConfig> {
     if (this.#disposing)
       return Promise.reject(new Error('CONFIG_STORE_STOPPED'))
     const operation = this.#writeQueue.then(async () => {
       assertCurrent()
       const file = await this.#readFile()
       const current = decodeConfig(file)
-      const next = mergeConfig(current, patch(current))
+      const next = transform(current)
       const groups = (Object.keys(next) as (keyof LexoraConfig)[]).filter(group => JSON.stringify(current[group]) !== JSON.stringify(next[group]))
       const operationId = randomUUID()
       const publish = (kind: Exclude<LexoraConfigChange['kind'], 'committed'>) => this.#changes.fire(copyEventSnapshot({ kind, revision: ++this.#revision, operationId, groups }))
@@ -356,7 +444,7 @@ function decodeConfig(value: unknown): LexoraConfig {
   }
 
   return {
-    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit },
+    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
@@ -367,21 +455,29 @@ function decodeConfig(value: unknown): LexoraConfig {
       networkPermissions: config.browser.network_permissions,
     },
     proxy: config.proxy,
+    downloads: config.downloads,
     desktop: {
       featureDiscovery: config.desktop.feature_discovery,
       featureAnnouncementsEnabled: config.desktop.feature_announcements_enabled,
       onboardingCompleted: config.desktop.onboarding_completed,
       backgroundCloseNoticeShown: config.desktop.background_close_notice_shown,
+      images: config.desktop.images,
+      speech: config.desktop.speech,
       pluginAuthor: config.desktop.plugin_author,
       chat: {
         outlinePosition: config.desktop.chat.outline_position,
+        readingWidth: config.desktop.chat.reading_width,
         pasteTextAsAttachment: config.desktop.chat.paste_text_as_attachment,
+        chineseInputTriggers: config.desktop.chat.chinese_input_triggers,
+        followUpBehavior: config.desktop.chat.follow_up_behavior,
         permissionMode: config.desktop.chat.permission_mode,
         welcome: normalizeDesktopChatWelcomePreference(config.desktop.chat.welcome, config.desktop.chat.welcome_items),
         welcomeItems: config.desktop.chat.welcome_items,
         welcomeEnabled: config.desktop.chat.welcome_enabled ?? config.desktop.chat.welcome !== 'none',
         welcomeGreetingEnabled: config.desktop.chat.welcome_greeting_enabled,
         welcomeCompanionEnabled: config.desktop.chat.welcome_companion_enabled,
+        welcomeCompanionImage: config.desktop.chat.welcome_companion_image,
+        welcomeCompanionImages: normalizeWelcomeCompanionImages(config.desktop.chat.welcome_companion_images, config.desktop.chat.welcome_companion_image),
       },
       contextPanelMode: config.desktop.context_panel_mode,
       contextPanelGlobal: config.desktop.context_panel_global,
@@ -401,11 +497,14 @@ function decodeConfig(value: unknown): LexoraConfig {
       },
       developerToolsEnabled: config.desktop.developer_tools_enabled,
       language: config.desktop.language,
+      exitBehavior: config.desktop.exit_behavior,
       launchAtLogin: config.desktop.launch_at_login,
       notificationsEnabled: config.desktop.notifications_enabled,
+      notificationSound: config.desktop.notification_sound,
       subtaskNotificationsEnabled: config.desktop.subtask_notifications_enabled,
       updateNotificationsEnabled: config.desktop.update_notifications_enabled,
       autoDownloadUpdates: config.desktop.auto_download_updates,
+      updateChannel: config.desktop.update_channel,
       localBackupLimit: config.desktop.local_backup_limit,
       notifyWhenFocused: config.desktop.notify_when_focused,
       sidebarCollapsed: config.desktop.sidebar_collapsed,
@@ -429,7 +528,7 @@ function decodeConfig(value: unknown): LexoraConfig {
 
 function encodeConfig(config: LexoraConfig) {
   return {
-    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit },
+    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
@@ -440,21 +539,29 @@ function encodeConfig(config: LexoraConfig) {
       network_permissions: config.browser.networkPermissions,
     },
     proxy: config.proxy,
+    downloads: config.downloads,
     desktop: {
       feature_discovery: config.desktop.featureDiscovery,
       feature_announcements_enabled: config.desktop.featureAnnouncementsEnabled,
       onboarding_completed: config.desktop.onboardingCompleted,
       background_close_notice_shown: config.desktop.backgroundCloseNoticeShown,
+      images: config.desktop.images,
+      speech: config.desktop.speech,
       plugin_author: config.desktop.pluginAuthor,
       chat: {
         outline_position: config.desktop.chat.outlinePosition,
+        reading_width: config.desktop.chat.readingWidth,
         paste_text_as_attachment: config.desktop.chat.pasteTextAsAttachment,
+        chinese_input_triggers: config.desktop.chat.chineseInputTriggers,
+        follow_up_behavior: config.desktop.chat.followUpBehavior,
         permission_mode: config.desktop.chat.permissionMode,
         welcome: config.desktop.chat.welcome,
         welcome_items: config.desktop.chat.welcomeItems,
         welcome_enabled: config.desktop.chat.welcomeEnabled,
         welcome_greeting_enabled: config.desktop.chat.welcomeGreetingEnabled,
         welcome_companion_enabled: config.desktop.chat.welcomeCompanionEnabled,
+        welcome_companion_image: config.desktop.chat.welcomeCompanionImage,
+        welcome_companion_images: config.desktop.chat.welcomeCompanionImages,
       },
       context_panel_mode: config.desktop.contextPanelMode,
       context_panel_global: config.desktop.contextPanelGlobal,
@@ -474,11 +581,14 @@ function encodeConfig(config: LexoraConfig) {
       },
       developer_tools_enabled: config.desktop.developerToolsEnabled,
       language: config.desktop.language,
+      exit_behavior: config.desktop.exitBehavior,
       launch_at_login: config.desktop.launchAtLogin,
       notifications_enabled: config.desktop.notificationsEnabled,
+      notification_sound: config.desktop.notificationSound,
       subtask_notifications_enabled: config.desktop.subtaskNotificationsEnabled,
       update_notifications_enabled: config.desktop.updateNotificationsEnabled,
       auto_download_updates: config.desktop.autoDownloadUpdates,
+      update_channel: config.desktop.updateChannel,
       local_backup_limit: config.desktop.localBackupLimit,
       notify_when_focused: config.desktop.notifyWhenFocused,
       sidebar_collapsed: config.desktop.sidebarCollapsed,
@@ -500,27 +610,47 @@ function encodeConfig(config: LexoraConfig) {
   }
 }
 
+function normalizeWelcomeCompanionImages(images: readonly string[], selected: string): string[] {
+  return [...new Set(isWelcomeCompanionImageDataUrl(selected) ? [...images, selected] : images)]
+}
+
 function mergeConfig(current: LexoraConfig, patch: LexoraConfigPatch): LexoraConfig {
   const welcomeItems = desktopChatWelcomeItemsSchema.parse(patch.desktop?.chat?.welcomeItems ?? current.desktop.chat.welcomeItems)
+  const welcomeCompanionImage = welcomeCompanionImageSchema.parse(patch.desktop?.chat?.welcomeCompanionImage ?? current.desktop.chat.welcomeCompanionImage)
+  const welcomeCompanionImages = welcomeCompanionImagesSchema.parse(patch.desktop?.chat?.welcomeCompanionImages === undefined
+    ? current.desktop.chat.welcomeCompanionImages
+    : patch.desktop.chat.welcomeCompanionImages)
   return {
     runtime: runtimePreferencesSchema.parse({ ...current.runtime, ...patch.runtime }),
     browser: browserPreferencesSchema.parse({ ...current.browser, ...patch.browser }),
     proxy: proxySettingsSchema.parse(patch.proxy ?? current.proxy),
+    downloads: downloadSettingsSchema.parse({ ...current.downloads, ...patch.downloads }),
     desktop: {
       ...current.desktop,
       ...patch.desktop,
       featureDiscovery: featureDiscoverySchema.parse(patch.desktop?.featureDiscovery ?? current.desktop.featureDiscovery),
       localBackupLimit: localBackupLimitSchema.parse(patch.desktop?.localBackupLimit ?? current.desktop.localBackupLimit),
+      updateChannel: desktopUpdateChannelSchema.parse(patch.desktop?.updateChannel ?? current.desktop.updateChannel),
+      notificationSound: notificationSoundPreferencesSchema.parse({
+        ...current.desktop.notificationSound,
+        ...notificationSoundPreferencesPatchSchema.parse(patch.desktop?.notificationSound ?? {}),
+      }),
       navigationLayout: z.enum(DESKTOP_NAVIGATION_LAYOUTS).parse(patch.desktop?.navigationLayout ?? current.desktop.navigationLayout),
       fileIconTheme: fileIconPreferenceSchema.parse(patch.desktop?.fileIconTheme ?? current.desktop.fileIconTheme),
       theme: themePreferenceSchema.parse(patch.desktop?.theme ?? current.desktop.theme),
       typography: typographyPreferencesSchema.parse({ ...current.desktop.typography, ...patch.desktop?.typography }),
+      images: imagePreferencesSchema.parse(patch.desktop?.images ?? current.desktop.images ?? {}),
+      speech: speechPreferencesSchema.parse({ ...current.desktop.speech, ...patch.desktop?.speech }),
       pluginAuthor: extensionAuthorSchema.parse(patch.desktop?.pluginAuthor ?? current.desktop.pluginAuthor),
       chat: {
         ...current.desktop.chat,
         ...patch.desktop?.chat,
         welcomeItems,
+        welcomeCompanionImage,
+        welcomeCompanionImages: normalizeWelcomeCompanionImages(welcomeCompanionImages, welcomeCompanionImage),
         welcome: normalizeDesktopChatWelcomePreference(patch.desktop?.chat?.welcome ?? current.desktop.chat.welcome, welcomeItems),
+        followUpBehavior: z.enum(['queue', 'steer']).parse(patch.desktop?.chat?.followUpBehavior ?? current.desktop.chat.followUpBehavior),
+        readingWidth: z.enum(DESKTOP_CHAT_READING_WIDTHS).parse(patch.desktop?.chat?.readingWidth ?? current.desktop.chat.readingWidth),
         permissionMode: z.enum(BUDDY_PERMISSION_MODES).parse(
           patch.desktop?.chat?.permissionMode ?? current.desktop.chat.permissionMode,
         ),
@@ -572,6 +702,7 @@ function mergeConfigFile(file: unknown, config: LexoraConfig): Record<string, un
     runtime: { ...asRecord(root.runtime), ...encoded.runtime },
     browser: { ...asRecord(root.browser), ...encoded.browser },
     proxy: encoded.proxy,
+    downloads: encoded.downloads,
     desktop: nextDesktop,
     pet: {
       ...pet,

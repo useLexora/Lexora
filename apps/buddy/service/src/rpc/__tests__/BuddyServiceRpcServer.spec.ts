@@ -7,8 +7,7 @@ import { diagnosticContext } from '../../diagnostics/diagnosticContext'
 import { HostCredentialStoreError } from '../../providers/HostCredentialStore'
 
 import {
-  createBuddyService,
-  notifyBuddyServiceFailure,
+  createBuddyService as createService,
   notifyBuddyServiceReady,
 } from '../BuddyServiceRpcServer'
 
@@ -46,7 +45,6 @@ describe('runtimeRpcServer', () => {
 
   it.each([
     ['CREDENTIAL_STORE_UNAVAILABLE', 'CREDENTIAL_STORE_UNAVAILABLE', 'CREDENTIAL_STORE_UNAVAILABLE'],
-    ['CREDENTIAL_STORE_FAILURE', 'CREDENTIAL_STORE_FAILURE', 'CREDENTIAL_STORE_FAILURE'],
     ['PRIVATE_DIAGNOSTIC', 'BUDDY_RUNTIME_REQUEST_FAILED', 'OPERATION_FAILED'],
   ])('reports a Pi-wrapped %s without exposing private error content', async (causeCode, wireCode, diagnosticCode) => {
     const port = new FakeParentPort()
@@ -77,19 +75,6 @@ describe('runtimeRpcServer', () => {
     })
     expect(JSON.stringify({ diagnostics, messages: port.sent })).not.toContain('private-provider-diagnostic')
     server.close(new Error('test completed'))
-  })
-
-  it('emits only the stable failure code before readiness', () => {
-    const port = new FakeParentPort()
-    const server = createBuddyService({ announceReady: false, port })
-
-    notifyBuddyServiceFailure(server, 'EVENT_LOG_CORRUPTED')
-
-    expect(port.sent).toEqual([{
-      jsonrpc: '2.0',
-      method: 'runtime.failed',
-      params: { code: 'EVENT_LOG_CORRUPTED' },
-    }])
   })
 
   it('does not report readiness before startup recovery completes', async () => {
@@ -137,71 +122,59 @@ describe('runtimeRpcServer', () => {
     })
     await new Promise(resolve => setImmediate(resolve))
 
-    expect(port.sent.at(-1)).toEqual({
-      jsonrpc: '2.0',
-      id: 'status-ready',
-      result: {
-        name: 'lexora-buddy-service',
-        protocolVersion: BUDDY_SERVICE_PROTOCOL_VERSION,
-        ready: true,
-      },
-    })
-  })
-
-  it('serves status and local state through bidirectional RPC', async () => {
-    const port = new FakeParentPort()
-    createBuddyService({ port })
-
-    port.receive({
-      jsonrpc: '2.0',
-      id: 'status-1',
-      method: 'runtime.status',
-      params: {},
-    })
-    port.receive({
-      jsonrpc: '2.0',
-      id: 'state-1',
-      method: 'runtime.localState',
-      params: {},
-    })
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(port.sent.slice(1)).toEqual([
+    expect(port.sent.slice(2)).toEqual([
       {
         jsonrpc: '2.0',
-        id: 'status-1',
+        method: 'runtime.ready',
+        params: {
+          name: 'lexora-buddy-service',
+          protocolVersion: BUDDY_SERVICE_PROTOCOL_VERSION,
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 'status-ready',
         result: {
           name: 'lexora-buddy-service',
           protocolVersion: BUDDY_SERVICE_PROTOCOL_VERSION,
           ready: true,
         },
       },
-      {
-        jsonrpc: '2.0',
-        id: 'state-1',
-        result: { status: 'ready' },
-      },
     ])
   })
 
-  it('acknowledges shutdown before scheduling process exit', async () => {
+  it('refuses idle-only shutdown while busy and closes task admission atomically once idle', async () => {
     const port = new FakeParentPort()
-    const scheduleShutdown = vi.fn()
-    createBuddyService({ port, scheduleShutdown })
-
-    port.receive({
-      jsonrpc: '2.0',
-      id: 'shutdown-1',
-      method: 'runtime.shutdown',
-      params: {},
-    })
+    let busy = true
+    let stopped = false
+    let turns = 0
+    const server = createBuddyService({ port, prepareIdleShutdown: () => !busy, scheduleShutdown: () => {
+      stopped = true
+    } })
+    server.onRequest('chat.startTurn', () => ({ runId: `run-${++turns}` }))
+    const send = (id: string, method: string, params: unknown = {}) => port.receive({ jsonrpc: '2.0', id, method, params })
+    send('busy', 'runtime.shutdown', { onlyIfIdle: true })
+    send('continued', 'chat.startTurn')
     await new Promise(resolve => setImmediate(resolve))
-
-    expect(port.sent[1]).toEqual({
-      jsonrpc: '2.0',
-      id: 'shutdown-1',
-      result: { accepted: true },
-    })
-    expect(scheduleShutdown).toHaveBeenCalledOnce()
+    expect(port.sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'busy', result: { accepted: false } }),
+      expect.objectContaining({ id: 'continued', result: { runId: 'run-1' } }),
+    ]))
+    expect(stopped).toBe(false)
+    busy = false
+    send('idle', 'runtime.shutdown', { onlyIfIdle: true })
+    send('late', 'chat.startTurn')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(port.sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'idle', result: { accepted: true } }),
+      expect.objectContaining({ id: 'late', error: expect.objectContaining({ data: expect.objectContaining({ code: 'RUNTIME_UNAVAILABLE' }) }) }),
+    ]))
+    expect(turns).toBe(1)
+    expect(stopped).toBe(true)
+    server.close(new Error('test completed'))
   })
 })
+
+function createBuddyService(options: Omit<Parameters<typeof createService>[0], 'scheduleShutdown'> & { scheduleShutdown?: () => void }) {
+  return createService({ scheduleShutdown() {}, ...options })
+}

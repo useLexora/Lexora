@@ -23,8 +23,10 @@ const dateFormatter = computed(() => new Intl.DateTimeFormat(props.language, {
   month: 'short',
 }))
 const title = computed(() => {
+  if ('presentation' in props.notification)
+    return t(props.notification.presentation.title)
   if (props.notification.kind === 'app.update-available')
-    return t('desktop.update.notificationTitle', { version: props.notification.payload.version })
+    return t(/-beta\.\d+$/.test(props.notification.payload.version) ? 'desktop.update.betaNotificationTitle' : 'desktop.update.notificationTitle', { version: props.notification.payload.version })
   if (props.notification.kind === 'model.source-parameters-updated') {
     return t('desktop.notifications.modelSourceUpdatedTitle', {
       count: props.notification.payload.modelCount,
@@ -33,6 +35,8 @@ const title = computed(() => {
   return props.notification.payload.automationName
 })
 const description = computed(() => {
+  if ('presentation' in props.notification)
+    return props.notification.presentation.preview || t(props.notification.presentation.description)
   if (props.notification.kind === 'app.update-available')
     return t('desktop.update.notificationDescription')
   if (props.notification.kind === 'model.source-parameters-updated')
@@ -40,6 +44,19 @@ const description = computed(() => {
   return t(props.notification.kind === 'automation.run.completed'
     ? 'desktop.notifications.automationCompletedDescription'
     : 'desktop.notifications.automationFailedDescription')
+})
+const source = computed(() => {
+  const notification = props.notification
+  if (notification.kind === 'operation.recovery') {
+    const { sourceTitle, sourceKind } = notification.presentation
+    if (sourceTitle)
+      return sourceTitle
+    if (sourceKind === 'draft')
+      return t('desktop.tasks.newTask')
+    if (sourceKind === 'conversation')
+      return ''
+  }
+  return t(`desktop.notifications.origin.${notification.origin}`)
 })
 const icon = computed(() => {
   if (props.notification.kind === 'app.update-available')
@@ -63,14 +80,18 @@ const icon = computed(() => {
     @click="emit('open', notification)"
   >
     <span class="desktop-notification-item__icon grid w-[28px] h-[28px] place-items-center rounded-[6px] bg-accent-surface text-accent-text text-[16px]" aria-hidden="true">
-      <DesktopIcon :component="icon" />
+      <DesktopIcon v-if="'presentation' in notification" :name="notification.presentation.icon" />
+      <DesktopIcon v-else :component="icon" />
     </span>
     <span class="desktop-notification-item__copy grid min-w-0">
       <strong>{{ title }}</strong>
       <span>{{ description }}</span>
-      <small>
-        {{ t(`desktop.notifications.origin.${notification.origin}`) }}
-        · {{ dateFormatter.format(new Date(notification.occurredAt)) }}
+      <small class="flex items-baseline gap-1">
+        <template v-if="source">
+          <span class="min-w-0 truncate" :title="source">{{ source }}</span>
+          ·
+        </template>
+        <time class="shrink-0" :datetime="notification.occurredAt">{{ dateFormatter.format(new Date(notification.occurredAt)) }}</time>
       </small>
     </span>
     <i v-if="notification.attention === 'unseen'" aria-hidden="true" />

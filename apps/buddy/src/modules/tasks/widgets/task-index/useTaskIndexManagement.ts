@@ -10,11 +10,11 @@ export interface TaskIndexManagementOptions {
   spaces: Readonly<Ref<readonly LocalSpace[]>>
   getUntitledLabel: () => string
   onCreateSpace: (input: TaskSpaceInput) => Promise<boolean>
-  onDeleteTask: (conversationId: string) => void
+  onDeleteTask: (conversationId: string, expectedRevision?: number) => void
   onDeleteSpace: (spaceId: string) => void
   onNewTask: (spaceId: string) => void
   onOpenSpaceDirectory: (spaceId: string) => void
-  onRenameTask: (conversationId: string, title: string) => void
+  onRenameTask: (conversationId: string, title: string, expectedTitleRevision?: number) => void
   onUpdateSpace: (input: TaskSpaceInput & { spaceId: string }) => Promise<boolean>
 }
 
@@ -56,14 +56,14 @@ export function useTaskIndexManagement(options: TaskIndexManagementOptions) {
     const title = taskTitleDraft.value.trim()
     if (!target || !title)
       return
-    options.onRenameTask(target.id, title)
+    options.onRenameTask(target.id, title, target.titleRevision)
     taskRenameTarget.value = null
   }
 
   function confirmTaskDelete() {
     if (!taskDeleteTarget.value)
       return
-    options.onDeleteTask(taskDeleteTarget.value.id)
+    options.onDeleteTask(taskDeleteTarget.value.id, taskDeleteTarget.value.metadataRevision)
     taskDeleteTarget.value = null
   }
 

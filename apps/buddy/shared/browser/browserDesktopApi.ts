@@ -1,6 +1,8 @@
+import type { TaskFileTarget } from '../files/taskFileApi'
 import type { BrowserClearDataInput, BrowserClearDataResult, BrowserDataSummary } from './browserData'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
 import type { BrowserFailureReason } from './primitives'
+import type { BrowserPageOwner } from './session'
 
 export type BrowserScreenshotResult = 'saved' | 'copied' | 'canceled'
 
@@ -46,6 +48,7 @@ export type DesktopBrowserSecurityState = {
 }
 
 export interface DesktopBrowserState {
+  owner?: BrowserPageOwner
   documentVersion?: number
   zoomFactor: number
   canGoBack: boolean
@@ -65,8 +68,22 @@ export interface DesktopBrowserState {
 }
 
 export interface DesktopBrowserGuestDescriptor {
+  pageId?: string
+  owner?: BrowserPageOwner
+  conversationId?: string
   partition: string
   sessionId: string
+}
+
+export interface DesktopBrowserPresentationInput {
+  presentationId: string
+  sessionId: string
+  pageId: string
+  visible: boolean
+  /** Read a frame for an overlapping workbench menu without changing the native view. */
+  previewOnly?: boolean
+  bounds: { x: number, y: number, width: number, height: number }
+  clip: { x: number, y: number, width: number, height: number }
 }
 
 export interface DesktopBrowserAttachGuestInput {
@@ -104,6 +121,8 @@ export interface DesktopBrowserSetSurfaceInput {
 }
 
 export interface DesktopBrowserApi {
+  acquirePresentation: () => Promise<string>
+  present: (input: DesktopBrowserPresentationInput) => Promise<string | null>
   pickElement: (sessionId: string, requestId: string) => Promise<BrowserPickResult>
   cancelElementPick: (sessionId: string, requestId: string) => Promise<void>
   locateElement: (input: BrowserLocateElementInput) => Promise<boolean>
@@ -121,6 +140,7 @@ export interface DesktopBrowserApi {
   onGuestsChanged: (listener: () => void) => () => void
   onStateChanged: (listener: (state: DesktopBrowserState) => void) => () => void
   openArtifact: (sessionId: string, artifactId: string) => Promise<DesktopBrowserState>
+  openFile: (sessionId: string, target: TaskFileTarget) => Promise<DesktopBrowserState>
   openExternal: (sessionId: string) => Promise<boolean>
   reload: (sessionId: string) => Promise<void>
   setProfileMode: (

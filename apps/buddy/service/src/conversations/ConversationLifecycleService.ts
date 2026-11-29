@@ -11,9 +11,12 @@ const conversationIdentityPattern = /^[A-Z0-9][\w-]{0,127}$/i
 export interface ConversationLifecycleServiceOptions {
   conversations: Pick<ConversationRepository, 'findById' | 'isDeleted'>
   deletion: ConversationDeletionRepository
+  assertWritable?: (conversationId: string) => void
   runner: { cancelAndWaitForConversation: (conversationId: string) => Promise<number> }
   cancelQueuedRuns: (conversationId: string) => Promise<void>
   sessions: { invalidateConversation: (conversationId: string) => Promise<{ pending: number, degraded: number }> }
+  stopWriters?: (conversationId: string) => Promise<void>
+  purge?: (conversationId: string) => Promise<void>
   onObserverError?: (error: unknown) => void
 }
 
@@ -52,6 +55,7 @@ export class ConversationLifecycleService {
       return current
     if (this.#completed.has(conversationId))
       return Promise.resolve(false)
+    this.#options.assertWritable?.(conversationId)
     const result = Promise.withResolvers<boolean>()
     this.#deleting.set(conversationId, result.promise)
     void this.#delete(conversationId, reason).then((deleted) => {
@@ -64,14 +68,80 @@ export class ConversationLifecycleService {
     return result.promise
   }
 
+  commitDelete(conversationId: string): ConversationDeletionCommit {
+    if (this.#stopping || !conversationIdentityPattern.test(conversationId))
+      throw new ConversationLifecycleError()
+    this.#options.assertWritable?.(conversationId)
+    const now = new Date().toISOString()
+    const committed = this.#options.deletion.commit(conversationId, now)
+    if (!committed)
+      throw new ConversationLifecycleError()
+    this.#options.deletion.retry(conversationId, now)
+    return committed
+  }
+
+  commitLegacyRemoved(conversationId: string): ConversationDeletionCommit {
+    if (this.#stopping || !conversationIdentityPattern.test(conversationId))
+      throw new ConversationLifecycleError()
+    this.#options.assertWritable?.(conversationId)
+    const now = new Date().toISOString()
+    const committed = this.#options.deletion.commitLegacyRemoved(conversationId, now)
+    if (!committed)
+      throw new ConversationLifecycleError()
+    this.#options.deletion.retry(conversationId, now)
+    return committed
+  }
+
+  async suspendConversation(conversationId: string): Promise<void> {
+    await this.#options.stopWriters?.(conversationId)
+    await this.#options.runner.cancelAndWaitForConversation(conversationId)
+    await this.#options.cancelQueuedRuns(conversationId)
+    const cleanup = await this.#options.sessions.invalidateConversation(conversationId)
+    if (cleanup.pending || cleanup.degraded)
+      throw new ConversationCleanupError(cleanup.degraded ? 'CONVERSATION_CLEANUP_FAILED' : 'CONVERSATION_CLEANUP_PENDING')
+    await this.#options.stopWriters?.(conversationId)
+  }
+
+  async settleDeletion(conversationId: string): Promise<void> {
+    await this.#deleting.get(conversationId)
+  }
+
+  get hasPendingOperations(): boolean {
+    return this.#deleting.size > 0
+  }
+
+  finishDeletion(committed: ConversationDeletionCommit): Promise<boolean> {
+    if (committed.tombstoned || committed.revokedGrantIds.length)
+      this.#committed.fire(copyEventSnapshot({ ...committed, commitId: randomUUID() }))
+    return this.delete(committed.conversationId)
+  }
+
   isDeleting(conversationId: string): boolean {
     return this.#deleting.has(conversationId) || this.#options.conversations.isDeleted(conversationId)
   }
 
+  async recover(conversationId: string): Promise<boolean> {
+    if (this.#options.deletion.has(conversationId))
+      return this.delete(conversationId, 'recovery')
+    const committed = this.#options.deletion.recoverLegacy(conversationId, new Date().toISOString())
+    if (!committed)
+      return false
+    if (committed.revokedGrantIds.length)
+      this.#committed.fire(copyEventSnapshot({ ...committed, commitId: randomUUID() }))
+    await this.suspendConversation(conversationId)
+    return false
+  }
+
   async recoverPendingDeletions(): Promise<number> {
-    const pending = this.#options.deletion.pending()
-    for (const conversationId of pending)
-      await this.delete(conversationId, 'recovery')
+    const pending = [...new Set([...this.#options.deletion.legacyPending(), ...this.#options.deletion.pending()])]
+    for (const conversationId of pending) {
+      try {
+        await this.recover(conversationId)
+      }
+      catch (error) {
+        this.#options.onObserverError?.(error)
+      }
+    }
     return pending.length
   }
 
@@ -84,24 +154,25 @@ export class ConversationLifecycleService {
   }
 
   async #delete(conversationId: string, reason: ConversationCleanupFact['reason']): Promise<boolean> {
-    const committed = this.#options.deletion.commit(conversationId, new Date().toISOString())
+    const now = new Date().toISOString()
+    const committed = this.#options.deletion.commit(conversationId, now)
     if (!committed)
       return false
+    if (reason === 'delete')
+      this.#options.deletion.retry(conversationId, now)
     if (committed.tombstoned || committed.revokedGrantIds.length)
       this.#committed.fire(copyEventSnapshot({ ...committed, commitId: randomUUID() }))
     const operationId = randomUUID()
     this.#cleanup.fire(copyEventSnapshot({ conversationId, operationId, reason, status: 'started' }))
     try {
-      await this.#options.runner.cancelAndWaitForConversation(conversationId)
-      await this.#options.cancelQueuedRuns(conversationId)
-      const cleanup = await this.#options.sessions.invalidateConversation(conversationId)
-      if (cleanup.pending || cleanup.degraded)
-        throw new ConversationCleanupError(cleanup.degraded ? 'CONVERSATION_CLEANUP_FAILED' : 'CONVERSATION_CLEANUP_PENDING')
+      await this.suspendConversation(conversationId)
+      await this.#options.purge?.(conversationId)
       this.#completed.add(conversationId)
       this.#cleanup.fire(copyEventSnapshot({ conversationId, operationId, reason, status: 'completed' }))
       return committed.tombstoned
     }
     catch (error) {
+      this.#options.deletion.failed(conversationId, readDiagnosticErrorCode(error), new Date().toISOString())
       this.#cleanup.fire(copyEventSnapshot({ conversationId, operationId, reason, status: 'failed', errorCode: readDiagnosticErrorCode(error) }))
       throw error
     }

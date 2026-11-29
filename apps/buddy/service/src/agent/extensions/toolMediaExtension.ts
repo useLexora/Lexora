@@ -21,8 +21,10 @@ export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessE
           images.push({ ...await store.put(block.data), contentIndex, mimeType: block.mimeType })
           content.push({ ...block, data: '' })
         }
-        if (images.length)
+        if (images.length) {
+          content.push({ type: 'text' as const, text: `Inspection-only image handles (in order): ${images.map(image => `image:${image.sha256}`).join(', ')}. These handles work only with lexora_image_read, not with lexora_image_generate.referenceIds. For generation, keep the original attachmentId/artifactId values or use lexora_image_list; reading an image does not create a generation reference ID.` })
           return { message: { ...message, content, buddyToolMedia: { version: 1, images } } satisfies ToolMediaReferenceMessage }
+        }
       })
     },
   }

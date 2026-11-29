@@ -1,5 +1,6 @@
 import type { ArtifactChangeNotice } from '../../../shared/artifacts/artifactApi'
 import type { ChangeSetChangeNotice } from '../../../shared/changes/changeApi'
+import type { TaskMetricsChanged } from '../../../shared/runs/taskMetricsApi'
 import type { LocalChatApi } from '../../shared/localChatApi'
 import { ipcRenderer } from 'electron'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
@@ -8,6 +9,7 @@ import { subscribe } from '../subscribe'
 export function createActivityApi(): Pick<LocalChatApi, 'artifacts' | 'notifications' | 'changes' | 'runs' | 'approvals' | 'usage'> {
   return {
     artifacts: Object.freeze({
+      revealFile: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.artifactsRevealFile, { artifactId: input.artifactId }),
       onChanged: listener => subscribe<ArtifactChangeNotice>(LOCAL_CHAT_IPC_CHANNELS.artifactsChanged, listener),
       readText: artifactId => ipcRenderer.invoke(
         LOCAL_CHAT_IPC_CHANNELS.artifactsReadText,
@@ -41,17 +43,19 @@ export function createActivityApi(): Pick<LocalChatApi, 'artifacts' | 'notificat
       get: changeSetId => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.changesGet, { changeSetId }),
     }),
     runs: Object.freeze({
+      onMetricsChanged: listener => subscribe<TaskMetricsChanged>(LOCAL_CHAT_IPC_CHANNELS.runsMetricsChanged, listener),
       list: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.runsList, input ?? {}),
       get: runId => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.runsGet, { runId }),
       listEvents: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.runsListEvents, input),
       status: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.runsStatus, { ...input }),
+      metrics: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.runsMetrics, { conversationId: input.conversationId, branchId: input.branchId }),
     }),
     approvals: Object.freeze({
       list: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.approvalsList, input ?? {}),
-      approve: (approvalId, scope) =>
-        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.approvalsApprove, { approvalId, scope }),
-      deny: approvalId =>
-        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.approvalsDeny, { approvalId }),
+      approve: (approvalId, scope, conditions) =>
+        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.approvalsApprove, { approvalId, scope, ...(conditions ? { conditions } : {}) }),
+      deny: (approvalId, conditions) =>
+        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.approvalsDeny, { approvalId, ...(conditions ? { conditions } : {}) }),
     }),
     usage: Object.freeze({
       getSnapshot: () => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.usageSnapshot),

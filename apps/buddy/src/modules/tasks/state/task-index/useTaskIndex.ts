@@ -5,9 +5,11 @@ import type { TaskIndex } from '../../contracts'
 import type { TaskSpaceInput } from './typing'
 import type { ApplicationSettings } from '@/modules/settings'
 import { useDebounceFn } from '@vueuse/core'
-import { onScopeDispose, readonly, shallowRef } from 'vue'
+import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { migrateLegacyTaskDrafts } from '../drafts/migrateLegacyTaskDrafts'
+import { createTaskArchiveActions } from './createTaskArchiveActions'
+import { useTaskActivities } from './useTaskActivities'
 import { useTaskIndexData } from './useTaskIndexData'
 import { useTaskMarks } from './useTaskMarks'
 import { useTaskPinnedItems } from './useTaskPinnedItems'
@@ -18,6 +20,7 @@ interface TaskIndexOptions {
   applicationSettings: ApplicationSettings
   ready: Readonly<Ref<boolean>>
   beforeTaskDelete?: (id: string) => Promise<boolean>
+  beforeTaskMove?: (id: string) => Promise<boolean>
   onTaskDeleted?: (id: string) => void
   onSpaceCreated?: (id: string) => Promise<void>
 }
@@ -26,17 +29,29 @@ const activityEvents = new Set(['approval.requested', 'approval.resolved', 'run.
 
 export function useTaskIndex(options: TaskIndexOptions) {
   const { api, applicationSettings } = options
-  const data = useTaskIndexData({ api })
-  const stopConversationChanges = api.conversations.onChanged(conversation => data.applyConversation(conversation))
-  const pins = useTaskPinnedItems(applicationSettings)
-  const sidebar = useTaskSidebarPreferences(applicationSettings)
-  const marks = useTaskMarks({ api: api.taskMarks, conversations: data.conversations, language: applicationSettings.language, ready: options.ready })
   const errorMessage = shallowRef<string | null>(null)
   let disposed = false
   function setError(error: unknown) {
     if (!disposed)
       errorMessage.value = resolveLocalChatErrorMessage(error, applicationSettings.language.value)
   }
+  const data = useTaskIndexData({ api, onError: setError })
+  const activity = useTaskActivities({ api: api.executions, tasks: data.conversations, onError: setError })
+  const stopConversationChanges = api.conversations.onChanged(conversation => data.applyConversation(conversation))
+  const pins = useTaskPinnedItems(applicationSettings)
+  const sidebar = useTaskSidebarPreferences(applicationSettings)
+  const marks = useTaskMarks({
+    api: api.taskMarks,
+    conversations: data.conversations,
+    language: applicationSettings.language,
+    ready: options.ready,
+    stateSource: data.markStates,
+    onStateChanged: state => void data.applyMarkState(state).catch(setError),
+    onMarkRemoved: () => void data.refreshAttention().catch(setError),
+  })
+  const stopPins = watch(pins.pinnedItems, (value) => {
+    void data.setPinnedIds(value.filter(item => item.kind === 'conversation').map(item => item.id)).catch(setError)
+  }, { immediate: true })
   async function refreshAfterMutation() {
     await data.refreshIndex().catch(setError)
   }
@@ -55,6 +70,15 @@ export function useTaskIndex(options: TaskIndexOptions) {
     }
   }
   const index: TaskIndex = {
+    archive: createTaskArchiveActions({
+      api: api.conversations,
+      ready: options.ready,
+      beforeClose: options.beforeTaskDelete,
+      onClosed: id => !disposed && options.onTaskDeleted?.(id),
+      refresh: refreshAfterMutation,
+    }),
+    activities: activity.activities,
+    history: data.history,
     marks,
     pinnedItems: pins.pinnedItems,
     setPinnedItems: pins.setPinnedItems,
@@ -93,22 +117,23 @@ export function useTaskIndex(options: TaskIndexOptions) {
         return false
       }
     },
-    async deleteTask(id) {
+    async deleteTask(id, expectedRevision) {
       try {
         if (options.beforeTaskDelete && !await options.beforeTaskDelete(id))
           return
-        await api.conversations.delete(id)
+        if (!options.ready.value || !await api.conversations.delete(id, ...expectedRevision !== undefined ? [expectedRevision] as const : []))
+          return
         if (!disposed)
           options.onTaskDeleted?.(id)
-        await refreshAfterMutation()
+        await Promise.all([data.refreshConversations(), marks.refresh()]).catch(setError)
       }
       catch (error) {
         setError(error)
       }
     },
-    async renameTask(id, title) {
+    async renameTask(id, title, expectedTitleRevision) {
       try {
-        const conversation = await api.conversations.rename(id, title)
+        const conversation = await api.conversations.rename(id, title, ...expectedTitleRevision !== undefined ? [expectedTitleRevision] as const : [])
         if (!disposed)
           data.applyConversation(conversation)
         return true
@@ -117,6 +142,14 @@ export function useTaskIndex(options: TaskIndexOptions) {
         setError(error)
         return false
       }
+    },
+    async moveTaskToSpace(id, spaceId, expectedRevision) {
+      if (options.beforeTaskMove && !await options.beforeTaskMove(id))
+        return false
+      const conversation = await api.conversations.moveToSpace(id, spaceId, ...expectedRevision !== undefined ? [expectedRevision] as const : [])
+      if (!disposed)
+        data.applyConversation(conversation)
+      return true
     },
     async selectSpaceDirectory() {
       try {
@@ -141,7 +174,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
       }
     },
   }
-  const refreshActivity = useDebounceFn(() => disposed ? undefined : data.refreshIndex().catch(setError), 100)
+  const refreshActivity = useDebounceFn(() => disposed ? undefined : data.refreshAttention().catch(setError), 100)
   const spaceRevisions = new Map<string, number>()
   const refreshSpaces = useDebounceFn(() => disposed ? undefined : data.refreshSpaces().catch(setError), 50)
   const stopSpaceChanges = api.spaces.onChanged((event) => {
@@ -159,8 +192,10 @@ export function useTaskIndex(options: TaskIndexOptions) {
   function dispose() {
     disposed = true
     stopEvents()
+    activity.dispose()
     stopConversationChanges()
     stopSpaceChanges()
+    stopPins()
     marks.dispose()
     data.dispose()
   }

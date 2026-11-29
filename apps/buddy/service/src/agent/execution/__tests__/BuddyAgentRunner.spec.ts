@@ -3,7 +3,9 @@ import type { AgentSessionEvent, CompactionResult } from '@earendil-works/pi-cod
 import type { DatabaseSync } from 'node:sqlite'
 import type { BuddySessionBlueprint } from '../../sessions/BuddySessionBlueprint'
 import type { BuddySessionTurnContext, ReusableBuddySession } from '../../sessions/ReusableBuddySession'
+import type { BuddyAgentRunnerOptions } from '../BuddyAgentRunner'
 import type { PiTurnExecutorOptions } from '../PiTurnExecutor'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +23,7 @@ import { createConversationRepository } from '../../../storage/conversationRepos
 import { openBuddyDatabase } from '../../../storage/database'
 import { createExecutionRepository } from '../../../storage/executionRepository'
 import { createRunRepository } from '../../../storage/runRepository'
+import { getStorageIsolation } from '../../../storage/StorageIsolation'
 import { createUsageRepository } from '../../../storage/usageRepository'
 import { UsageService } from '../../../usage/UsageService'
 import { createBuddyInputReference } from '../../context/BuddyInputReference'
@@ -42,6 +45,64 @@ afterEach(async () => {
 })
 
 describe('buddyAgentRunner', () => {
+  it('releases execution without starting Pi or inventing a terminal state when storage fails during start', async () => {
+    const fixture = await createFixture()
+    const storage = getStorageIsolation(fixture.database)
+    const started = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    const lifecycle = new RunLifecycleService({ eventLog: fixture.eventLog, repository: fixture.runs })
+    const output = join(fixture.root, 'must-not-exist.md')
+    let released = false
+    const runner = fixture.createRunnerFromFactory(async () => ({
+      piSessionFile: join(fixture.root, 'session.jsonl'),
+      session: new OfflineSession(output),
+    }), undefined, {}, {
+      assertStorageAvailable: storage.assertAvailable,
+      releaseRunResources: () => { released = true },
+      lifecycle: {
+        find: lifecycle.find.bind(lifecycle),
+        async start(input) {
+          const run = await lifecycle.start(input)
+          started.resolve()
+          await waiting.promise
+          return run
+        },
+      },
+    })
+    const input = {
+      branchId: 'branch-1',
+      canonicalRoot: fixture.root,
+      conversationId: 'conversation-1',
+      cwd: fixture.root,
+      model: 'claude-sonnet-4-5',
+      prompt: 'Write output',
+      provider: 'anthropic',
+      runId: 'run-isolation',
+      resources: emptyResources(),
+      spaceId: null,
+      userInput: createBuddyInputReference({ images: [], messageId: 'message-isolation', prompt: 'Write output' }),
+    }
+    fixture.prepareTurn(input, 'message-isolation')
+    const handle = runner.startTurn(withSession(input))
+    const rejected = expect(handle.completion).rejects.toThrow('Storage is isolated')
+    try {
+      await started.promise
+      storage.isolate(new Error('Storage read failed'))
+      waiting.resolve()
+      await rejected
+      expect(fixture.runs.findById(input.runId)).toMatchObject({ status: 'running', errorCode: null, piSessionFile: null })
+      expect((await fixture.eventLog.read(input.runId)).map(event => event.type)).toEqual(['run.started'])
+      expect(existsSync(output)).toBe(false)
+      expect(released).toBe(true)
+      expect(runner.hasActiveExecutions).toBe(false)
+    }
+    finally {
+      waiting.resolve()
+      await expect(runner.dispose()).rejects.toThrow('Execution backend cleanup failed')
+      await lifecycle.dispose()
+    }
+  })
+
   it('bounds automation background session startup and records a stable timeout', async () => {
     const fixture = await createFixture()
     const startupSignal: { current: AbortSignal | null } = { current: null }
@@ -486,9 +547,30 @@ describe('buddyAgentRunner', () => {
     expect(prompt).not.toHaveBeenCalled()
   })
 
-  it('persists the redacted Pi model failure reason on the terminal run event', async () => {
+  it.each([
+    {
+      reason: 'redacted provider error',
+      diagnostics: undefined,
+      provider: 'provider-1',
+      api: 'openai-completions',
+      errorMessage: 'The configured model does not exist; api_key=private-key',
+      payload: { errorCode: 'MODEL_NOT_SUPPORTED', errorMessage: 'The configured model does not exist; api_key=[redacted]' },
+    },
+    {
+      reason: 'structured launch failure',
+      provider: 'plugin:fixture.local',
+      api: 'lexora-plugin-chat',
+      errorMessage: 'EXTENSION_INFERENCE_LAUNCH_NO_SPACE',
+      diagnostics: [{ type: 'plugin.launch-storage.failure', timestamp: 1, details: { error: 'EXTENSION_INFERENCE_LAUNCH_NO_SPACE', location: '<profile>/cache/extensions/fixture.local/launches' } }],
+      payload: {
+        errorCode: 'MODEL_LAUNCH_NO_SPACE',
+        errorMessage: 'EXTENSION_INFERENCE_LAUNCH_NO_SPACE',
+        launchFailure: { version: 1, code: 'MODEL_LAUNCH_NO_SPACE', location: '<profile>/cache/extensions/fixture.local/launches' },
+      },
+    },
+  ])('persists the $reason on the terminal run event', async ({ provider, api, errorMessage, diagnostics, payload }) => {
     const fixture = await createFixture()
-    const runner = fixture.createRunner(new ModelFailureSession())
+    const runner = fixture.createRunner(new ModelFailureSession({ api, provider, errorMessage, diagnostics }))
     const input = {
       branchId: 'branch-1',
       canonicalRoot: fixture.root,
@@ -497,23 +579,19 @@ describe('buddyAgentRunner', () => {
       model: 'model-1',
       spaceId: null,
       prompt: 'Fail with a visible reason',
-      provider: 'provider-1',
+      provider,
       resources: emptyResources(),
       runId: 'run-model-failed',
     }
     fixture.prepareTurn(input, 'message-user-model-failed')
 
     await expect(runner.startTurn(withSession(input)).completion).resolves.toMatchObject({
-      errorCode: 'MODEL_NOT_SUPPORTED',
+      errorCode: payload.errorCode,
       status: 'failed',
     })
-    expect((await fixture.eventLog.read(input.runId)).at(-1)).toMatchObject({
-      payload: {
-        errorCode: 'MODEL_NOT_SUPPORTED',
-        errorMessage: 'The configured model does not exist; api_key=[redacted]',
-      },
-      type: 'run.failed',
-    })
+    const terminal = (await fixture.eventLog.read(input.runId)).at(-1)
+    expect(terminal?.type).toBe('run.failed')
+    expect(terminal?.payload).toEqual(payload)
   })
 
   it('persists degraded cleanup after CodeMode quarantine without discarding session history', async () => {
@@ -643,41 +721,6 @@ describe('buddyAgentRunner', () => {
       }),
     ]))
     expect(events.some(event => event.type === 'session.continuity.degraded')).toBe(false)
-  })
-
-  it('resumes the latest bound Pi session after the in-memory session is invalidated', async () => {
-    const fixture = await createFixture()
-    const sessions = new BuddySessionRegistry<ReusableBuddySession>()
-    const sessionFactory = vi.fn(async (input: { piSessionFile: string | null, runId: string }) => ({
-      piSessionFile: input.piSessionFile ?? join(fixture.root, `${input.runId}.jsonl`),
-      session: new IdleSession(),
-    }))
-    const runner = fixture.createRunnerFromFactory(sessionFactory, sessions)
-    const base = {
-      branchId: 'branch-1',
-      canonicalRoot: fixture.root,
-      conversationId: 'conversation-1',
-      cwd: fixture.root,
-      model: 'claude-sonnet-4-5',
-      spaceId: null,
-      provider: 'anthropic',
-      resources: emptyResources(),
-    }
-    const first = { ...base, prompt: 'First turn', runId: 'run-first' }
-    fixture.prepareTurn(first, 'message-user-first')
-    await runner.startTurn(withSession(first)).completion
-    await sessions.invalidateRoot(fixture.root)
-
-    const second = { ...base, prompt: 'Second turn', runId: 'run-second' }
-    fixture.prepareTurn(second, 'message-user-second')
-    await runner.startTurn(withSession(second)).completion
-
-    expect(sessionFactory.mock.calls[1]?.[0]).toMatchObject({
-      piSessionFile: join(fixture.root, 'run-first.jsonl'),
-      runId: 'run-second',
-    })
-    expect(fixture.runs.findById('run-second')?.piSessionFile)
-      .toBe(join(fixture.root, 'run-first.jsonl'))
   })
 
   it('runs manual compaction as an audited Buddy run and records Pi usage', async () => {
@@ -867,32 +910,6 @@ describe('buddyAgentRunner', () => {
     expect(shutdownFailedSession).toHaveBeenCalledOnce()
   })
 
-  it('fails an ineligible manual compaction without activating the provider or calling Pi compact', async () => {
-    const fixture = await createFixture()
-    fixture.prepareCompletedTurn()
-    fixture.prepareCompaction('run-compact-not-needed')
-    const session = new IneligibleCompactionSession()
-    const runner = fixture.createRunner(session)
-
-    const run = await runner.startCompaction(withSession({
-      branchId: 'branch-1',
-      canonicalRoot: fixture.root,
-      conversationId: 'conversation-1',
-      customInstructions: '',
-      cwd: fixture.root,
-      spaceId: null,
-      resources: emptyResources(),
-      runId: 'run-compact-not-needed',
-    })).completion
-
-    expect(run).toMatchObject({
-      errorCode: 'CONTEXT_COMPACTION_NOT_NEEDED',
-      status: 'failed',
-    })
-    expect(session.activationCount).toBe(0)
-    expect(session.compactionInstructions).toEqual([])
-  })
-
   it('cancels Pi compaction before closing the Buddy run', async () => {
     const fixture = await createFixture()
     fixture.prepareCompletedTurn()
@@ -921,6 +938,9 @@ describe('buddyAgentRunner', () => {
 })
 
 class IdleSession implements ReusableBuddySession {
+  hasPendingInput = () => false
+  hasPendingSteering = () => false
+  resumeInput = async () => { throw new Error('Unexpected input') }
   readInternalMessageReceipts: ReusableBuddySession['readInternalMessageReceipts'] = async (messages) => {
     if (messages.length)
       throw new Error('Unexpected mailbox messages')
@@ -1146,16 +1166,22 @@ class WaitingSession extends IdleSession {
   }
 }
 
+type ModelFailureDetails = Pick<AssistantMessage, 'api' | 'provider' | 'errorMessage' | 'diagnostics'>
+
 class ModelFailureSession extends IdleSession {
   readonly #listeners = new Set<(event: AgentSessionEvent) => void>()
+  readonly #failure: ModelFailureDetails
+
+  constructor(failure: ModelFailureDetails) {
+    super()
+    this.#failure = failure
+  }
 
   prompt(): Promise<void> {
     const message: AssistantMessage = {
-      api: 'openai-completions',
+      ...this.#failure,
       content: [],
-      errorMessage: 'The configured model does not exist; api_key=private-key',
       model: 'model-1',
-      provider: 'provider-1',
       role: 'assistant',
       stopReason: 'error',
       timestamp: Date.now(),
@@ -1273,19 +1299,6 @@ class CompactionStorageFailureSession extends IdleSession {
   #emit(event: AgentSessionEvent): void {
     for (const listener of this.#listeners)
       listener(event)
-  }
-}
-
-class IneligibleCompactionSession extends CompactionSession {
-  activationCount = 0
-
-  canCompact(): boolean {
-    return false
-  }
-
-  override activateTurn = async (): Promise<() => void> => {
-    this.activationCount += 1
-    return () => {}
   }
 }
 
@@ -1456,6 +1469,7 @@ async function createFixture(options: { onCommit?: () => void } = {}) {
       sessionFactory: PiTurnExecutorOptions['sessionFactory'],
       sessions = new BuddySessionRegistry<ReusableBuddySession>(),
       executorOptions: Pick<PiTurnExecutorOptions, 'automationSessionStartupTimeoutMs'> = {},
+      runnerOptions: Partial<Pick<BuddyAgentRunnerOptions, 'assertStorageAvailable' | 'lifecycle' | 'releaseRunResources'>> = {},
     ) {
       const piEvents = new PiEventBridge({ eventLog, usage: usageService })
       const lifecycle = new RunLifecycleService({ eventLog, repository: runs })
@@ -1473,6 +1487,7 @@ async function createFixture(options: { onCommit?: () => void } = {}) {
         }),
         lifecycle,
         sessions,
+        ...runnerOptions,
       })
       return runner
     },

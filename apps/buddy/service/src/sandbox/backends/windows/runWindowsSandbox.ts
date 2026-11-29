@@ -8,11 +8,17 @@ import { createHttpProxyServer } from '@anthropic-ai/sandbox-runtime/dist/sandbo
 import { resolveParentProxy } from '@anthropic-ai/sandbox-runtime/dist/sandbox/parent-proxy.js'
 import { createResolvedAddressGuard } from '@anthropic-ai/sandbox-runtime/dist/sandbox/resolved-address-guard.js'
 import { createWindowsSandboxEnvironment } from '../../../../../platform/process/sandboxEnvironment'
+import { buildShellInvocation } from '../../../../../platform/process/shellPrograms'
 import { runWindowsSandboxProcess } from '../../../../../platform/process/windowsSandboxProcess'
 import { ShellSandboxError } from '../../../../../shared/permissions/shellSandbox'
 import { createWindowsSandboxPolicy } from './createPolicy'
 
 export async function runWindowsSandbox(input: SandboxBackendInput<typeof SHELL_SANDBOX_BACKEND.Windows>, options: SandboxExecutionOptions): Promise<number | null> {
+  const environment = options.environment ?? process.env
+  const httpProxy = environment.HTTP_PROXY ?? environment.http_proxy ?? ''
+  const httpsProxy = environment.HTTPS_PROXY ?? environment.https_proxy ?? httpProxy
+  const program = input.shell ?? { dialect: 'powershell' as const, executable: input.backend.shell }
+  buildShellInvocation(program, input.command)
   const { grants, path } = await createWindowsSandboxPolicy(input, options.signal)
   const token = randomBytes(32).toString('hex')
   const guard = createResolvedAddressGuard({ deniedResolvedAddresses: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7'] })
@@ -21,7 +27,7 @@ export async function runWindowsSandbox(input: SandboxBackendInput<typeof SHELL_
     filter: (port, host) => options.signal.aborted ? false : options.approveNetwork({ host, port }),
     lookupFor: port => guard.lookupFor(port),
     proxyAuthToken: token,
-    parentProxy: resolveParentProxy(),
+    parentProxy: resolveParentProxy({ http: httpProxy, https: httpsProxy, noProxy: environment.NO_PROXY ?? environment.no_proxy ?? '' }),
   })
   proxy.on('connection', (socket) => {
     connections.add(socket)
@@ -39,13 +45,16 @@ export async function runWindowsSandbox(input: SandboxBackendInput<typeof SHELL_
     return await runWindowsSandboxProcess(input.backend.executable, {
       command: input.command,
       cwd: input.cwd,
-      shell: input.backend.shell,
+      shell: program.executable,
+      ...(input.shell ? { dialect: program.dialect } : {}),
       privateRoot: input.privateRoot,
       grants,
       denyReadScope: input.backend.protectionScope,
       proxyPort: address.port,
-      environment: createWindowsSandboxEnvironment(process.env, {
+      environment: createWindowsSandboxEnvironment(environment, {
         ...input.backend,
+        shell: program.executable,
+        dialect: program.dialect,
         privateRoot: input.privateRoot,
         path,
         proxyUrl: `http://srt:${token}@127.0.0.1:${address.port}`,

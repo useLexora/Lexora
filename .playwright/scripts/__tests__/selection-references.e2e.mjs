@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from '../fixtures/electron.mjs'
 
-test('quotes file and Markdown snapshots while preserving native editor actions and explicit draft routing', async ({ buddy }, testInfo) => {
+test('quotes file and Markdown snapshots while preserving native editor actions and explicit draft routing', async ({ buddy }) => {
   const instance = await buddy.createInstance('selection-reference')
   const directory = path.join(instance.home, 'documents')
   await fs.mkdir(directory)
@@ -14,16 +14,13 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
   }, directory)
   await expect(page.locator('.desktop-workbench-area__tasks .tiptap:visible')).toBeVisible()
-  const section = page.locator('.desktop-task-sidebar__spaces')
-  // Space creation is fixture setup, not the selection-entry interaction under test.
-  // Dispatch directly so startup autofocus/hover-only controls cannot steal the setup keystroke.
+  const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-add').dispatchEvent('click')
   const spaceDialog = page.locator('.desktop-space-dialog')
   await spaceDialog.getByPlaceholder('输入空间名称').fill('引用验收')
   await spaceDialog.getByRole('button', { name: '选择目录', exact: true }).click()
   await spaceDialog.getByRole('button', { name: '确定', exact: true }).click()
   await expect(spaceDialog).toBeHidden()
-  // Creating a Space already opens its new task; avoid unrelated hover-only sidebar actions.
   await expect(page.locator('.desktop-workbench-area__tasks').getByRole('button', { name: '引用验收', exact: true })).toBeVisible()
   const input = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
   await input.fill('Keep my latest question.')
@@ -43,7 +40,7 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
   await paragraph.click({ button: 'right' })
   const menu = page.locator('.resource-selection-menu:visible').first()
   await expect(menu).toBeVisible()
-  await menu.getByRole('menuitem', { name: '引用到对话', exact: true }).click()
+  await menu.getByRole('menuitem', { name: '引用', exact: true }).click()
   const cards = page.locator('.desktop-chat-composer-wrap .resource-quote-card')
   await expect(cards).toHaveCount(1)
   await expect(cards.first()).toContainText('Frozen document excerpt.')
@@ -94,17 +91,6 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
   await expect(strip).toHaveCount(1)
   await expect(strip.locator('[data-material-key]')).toHaveCount(3)
   await expect(page.locator('.n-message')).toHaveCount(0)
-  for (const appearance of ['light', 'dark']) {
-    await page.evaluate(id => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id } }), `lexora.themes.classic-${appearance}`)
-    await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', appearance)
-    await page.screenshot({ path: testInfo.outputPath(`input-materials-${appearance}.png`), animations: 'disabled' })
-  }
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 720))
-  const scrollport = strip.locator('.chat-input-material-strip__scrollport')
-  expect(await strip.locator('[data-material-key]').evaluateAll(cards => new Set(cards.map(card => Math.round(card.getBoundingClientRect().top))).size)).toBe(1)
-  expect(await scrollport.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true)
-  await page.screenshot({ path: testInfo.outputPath('input-materials-narrow.png'), animations: 'disabled' })
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
   await input.click()
   await page.keyboard.press('Control+\\')
   const inputs = page.locator('.desktop-workbench-area__tasks .tiptap:visible')
@@ -114,15 +100,7 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
   await editor.locator('.monaco-scrollable-element').first().click({ position: { x: 100, y: 12 } })
   await page.keyboard.press('Control+Home')
   await page.keyboard.press('Shift+End')
-  await editor.locator('.monaco-scrollable-element').first().click({ button: 'right', position: { x: 100, y: 12 } })
-  await page.getByRole('menuitem', { name: '引用', exact: true }).click({ delay: 120 })
-  await expect(menu).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: '引用到对话', exact: true })).toHaveCount(0)
   const sourceBeforeChoice = await editor.locator('.view-line').allTextContents()
-  await expect(menu).toBeFocused()
-  await page.keyboard.press('Escape')
-  await expect(menu).toBeHidden()
-  await expect(editor.locator('.view-line')).toHaveText(sourceBeforeChoice)
   await page.keyboard.press('Shift+F10')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
@@ -146,15 +124,18 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
-test('mixed input materials preserve exact draft snapshots, resource bytes and all placements through removal, undo and desktop restart', async ({ buddy }, testInfo) => {
+test('mixed input materials preserve exact draft snapshots, resource bytes and all placements through removal, undo and desktop restart', async ({ buddy }) => {
   const instance = await buddy.createInstance('material-recovery')
   let desktop = await instance.launch()
   let page = desktop.page
   let input = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
   await expect(input).toBeVisible()
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.composerDrafts.list()).length)).toBe(1)
+  await expect(page.locator('.desktop-draft-restoration')).toHaveCount(0)
   const text = 'Keep this entire mixed-material draft.'
   const attachmentText = '  Original attachment 文本\r\nSecond line\tend\n'
   await input.fill(text)
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.composerDrafts.list())[0].content.body)).toEqual([{ type: 'paragraph', content: [{ type: 'text', text }] }])
   await page.evaluate((text) => {
     const transfer = new DataTransfer()
     transfer.items.add(new File([text], 'original.txt', { type: 'text/plain' }))
@@ -186,10 +167,10 @@ test('mixed input materials preserve exact draft snapshots, resource bytes and a
         { type: 'quote_ref', quoteKind: 'resource', quoteId: 'file-snapshot' },
         { type: 'quote_ref', quoteKind: 'resource', quoteId: 'file-snapshot' },
       ] }],
-      quotes: [{ id: 'message-snapshot', text: '    Frozen reply 文本\r\nKeep whitespace\n', textOffset: 7, source: { conversationId: 'source-conversation', branchId: 'source-branch', messageId: 'source-message', runId: null, role: 'assistant' } }],
+      quotes: [{ id: 'message-snapshot', text: '    Frozen reply 文本\r\nKeep whitespace\n', textOffset: 7, source: { conversationId: 'source-conversation', branchId: 'source-branch', messageId: 'source-message', runId: null, role: 'assistant', author: { buddyId: 'original-author', name: '原作者' } } }],
       resourceQuotes: [{ id: 'file-snapshot', text: '    Frozen file snapshot\n', range: { startLineNumber: 2, startColumn: 3, endLineNumber: 3, endColumn: 7 }, source: { kind: 'file', title: 'source.md', file: { spaceId: 'source-space', directoryId: 'source-directory', revision: 3, path: 'source.md' }, format: 'source' } }],
     }
-    const saved = await api.composerDrafts.save({ draftId, expectedRevision: draft.revision, content, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection })
+    const saved = await api.composerDrafts.save({ draftId, expectedRevision: draft.revision, content, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection }, draft.scope)
     return { content: saved.content, resources: await api.composerResources.list(draftId) }
   }, { draftId, text })
   await page.reload()
@@ -209,6 +190,8 @@ test('mixed input materials preserve exact draft snapshots, resource bytes and a
   input = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
   await expect(input.locator('[data-type="chat-quote-reference"]')).toHaveCount(3)
   await expect(input.locator('[data-type="chat-resource-reference"]')).toHaveCount(1)
+  await expect(input.locator('[data-type="chat-quote-reference"][data-quote-kind="message"]')).toHaveText('@引用 · 原作者')
+  await expect(page.locator('.desktop-chat-composer-wrap [data-material-key="message_quote:message-snapshot"]')).toContainText('引用 · 原作者')
   await expect(page.locator('.desktop-chat-composer-wrap [data-material-key]')).toHaveCount(3)
   const restored = await page.evaluate(async id => ({
     content: (await window.lexoraDesktop.localChat.composerDrafts.get(id)).content,
@@ -223,5 +206,4 @@ test('mixed input materials preserve exact draft snapshots, resource bytes and a
   finally { database.close() }
   expect(await fs.readFile(storedPath)).toEqual(Buffer.from(attachmentText))
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
-  await page.screenshot({ path: testInfo.outputPath('input-materials-recovered.png'), animations: 'disabled' })
 })

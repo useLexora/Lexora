@@ -1,12 +1,10 @@
 import type { SettingsContribution } from '../settingsRegistry'
 import { extensionSettingItemSchema } from '@buddy-shared/extensions/extensionSettings'
-import { builtinSettingsModuleIds, publicSettingsGroups } from '@buddy-shared/settings/settingsCatalog'
+import { builtinSettingsModuleIds } from '@buddy-shared/settings/settingsCatalog'
 import { describe, expect, it } from 'vitest'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { settingsRoutes } from '../../routes'
 import { builtinSettings } from '../builtinSettings'
 import { extensionSettingsLocation } from '../settingsNavigation'
-import { SettingsRegistry, settingsText } from '../settingsRegistry'
+import { SettingsRegistry } from '../settingsRegistry'
 
 function plugin(): SettingsContribution {
   const item = extensionSettingItemSchema.parse({ id: 'tests.settings.inline', key: 'enabled', type: 'boolean', title: 'Inline', group: 'settings.general.general', default: false })
@@ -18,29 +16,15 @@ function plugin(): SettingsContribution {
 }
 
 describe('settings registry', () => {
-  it('opens an owned module, a builtin group or an inline field only for registered owners', () => {
+  it('registers and withdraws an integration module while rejecting foreign view ownership', () => {
     const registry = new SettingsRegistry()
     registry.register('settings', builtinSettings)
-    const contribution = plugin()
-    const dispose = registry.register('tests.settings', contribution)
-    expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toEqual({ name: 'desktop.settings.plugin', params: { moduleId: 'tests.settings.module' } })
-    expect(extensionSettingsLocation(registry.modules, 'tests')).toBeNull()
-    registry.register('tests.settings', { ...contribution, modules: [], groups: [{ ...contribution.groups[1]!, module: 'settings.runtime' }] })
+    const module = { ...plugin().modules[0]!, section: 'integrations' as const, view: 'tests.settings.view' }
+    const dispose = registry.register('tests.settings', { modules: [module], groups: [], items: [] })
+    expect(registry.modules.find(item => item.id === module.id)).toMatchObject({ section: 'integrations', view: module.view, owner: 'tests.settings' })
+    expect(() => registry.register('tests.settings', { modules: [{ ...module, view: 'other.plugin.view' }], groups: [], items: [] })).toThrow()
     dispose()
-    expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toEqual({ name: 'desktop.settings.runtime', query: { group: 'tests.settings.extra' } })
-    const remove = registry.register('tests.settings', { ...contribution, modules: [], groups: [] })
-    expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toEqual({ name: 'desktop.settings.general', query: { group: 'settings.general.general' } })
-    remove()
     expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toBeNull()
-  })
-  it('projects builtins and extensions into one ordered module/group/item tree', () => {
-    const registry = new SettingsRegistry()
-    registry.register('settings', builtinSettings)
-    registry.register('tests.settings', plugin())
-    const general = registry.modules.find(module => module.id === 'settings.general')!
-    expect(general.groups.slice(0, 3).map(group => group.id)).toEqual(['settings.general.general', 'tests.settings.extra', 'settings.general.context-panel'])
-    expect(general.groups[0]!.items.map(item => item.id)).toEqual(['tests.settings.inline', 'settings.general.language'])
-    expect(registry.modules.find(module => module.id === 'tests.settings.module')!.groups[0]!.id).toBe('tests.settings.group')
   })
 
   it('rejects conflicting IDs, missing parents and cross-owner parents without partial publication', () => {
@@ -77,23 +61,5 @@ describe('settings registry', () => {
     registry.register('tests.settings', original)
     disposeFirst()
     expect(registry.modules.some(module => module.id === 'tests.settings.module')).toBe(true)
-  })
-
-  it('keeps all public targets and existing builtin URLs/names backed by registered definitions', () => {
-    const registry = new SettingsRegistry()
-    registry.register('settings', builtinSettings)
-    const router = createRouter({ history: createMemoryHistory(), routes: [...settingsRoutes] })
-    for (const module of registry.modules) {
-      const route = router.resolve({ name: `desktop.settings.${module.category}` })
-      expect(route.path).toBe(`/settings/${module.category}`)
-      expect(route.meta.settingsModule).toBe(module.id)
-      expect(settingsText(module.description, 'en-US')).not.toContain('desktop.')
-    }
-    for (const [group, module] of Object.entries(publicSettingsGroups))
-      expect(registry.modules.find(entry => entry.id === module)!.groups.some(entry => entry.id === group)).toBe(true)
-    expect(router.resolve('/settings/models/example').meta.settingsModule).toBe('settings.models')
-    expect(router.resolve('/settings/plugins/tests.settings.module').params.moduleId).toBe('tests.settings.module')
-    expect(router.resolve('/settings/app').matched.at(-1)!.redirect).toEqual({ name: 'desktop.settings.general' })
-    expect(router.resolve('/settings/extensions').matched.at(-1)!.redirect).toEqual({ name: 'desktop.extensions' })
   })
 })

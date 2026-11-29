@@ -7,9 +7,12 @@ import { idSchema, timestampSchema, validationRequestSchemas, validationResponse
 import { modelCapabilitiesSchema, modelCapabilityOverridesSchema } from './providerCapabilities'
 import { modelCatalogReferenceSchema, modelCatalogResolutionSchema } from './providerCatalog'
 import { providerRequestHeadersSchema } from './providerHeaders'
-import { customProviderInputSchema, defaultModelSchema, providerBaseUrlSchema, providerDisplayNameSchema, providerModelInputSchema } from './providerInput'
+import { customProviderAuthenticationSchema, customProviderInputSchema, defaultModelSchema, providerBaseUrlSchema, providerDisplayNameSchema, providerModelInputSchema, supportsUnauthenticatedProviderApi } from './providerInput'
+import { providerModelTypeSchema } from './providerModelType'
 
 export const providerSchema = z.object({
+  authentication: z.enum(['api_key', 'oauth', 'none']).default('api_key'),
+  plugin: z.object({ id: z.string(), managementPage: z.boolean() }).strict().optional(),
   requestHeaders: providerRequestHeadersSchema.default([]),
   activeRunCount: z.number().int().nonnegative(),
   added: z.boolean(),
@@ -27,8 +30,9 @@ export const providerSchema = z.object({
   modelCount: z.number().int().nonnegative(),
   setupComplete: z.boolean(),
   status: z.enum(['available', 'authentication_required', 'unavailable']),
+  credentialUnavailable: z.boolean().optional(),
   storedCredentialType: z.enum(['api_key', 'oauth']).nullable(),
-  syncUnavailableReason: z.enum(['authentication_required', 'unsupported_api']).nullable(),
+  syncUnavailableReason: z.enum(['authentication_required', 'credential_unavailable', 'unsupported_api']).nullable(),
 }).strict()
 
 export const builtinProviderPresetSchema = providerSchema.pick({
@@ -50,6 +54,10 @@ export const modelSnapshotSchema = z.object({
 }).strict()
 
 export const modelSchema = z.object({
+  type: providerModelTypeSchema.default('chat'),
+  sourceType: providerModelTypeSchema.default('chat'),
+  typeOverride: providerModelTypeSchema.nullable().default(null),
+  toolCalling: z.boolean().optional(),
   api: z.string().min(1),
   available: z.boolean(),
   catalogMatch: z.enum(['matched', 'ambiguous', 'unmatched', 'not_applicable']),
@@ -59,12 +67,12 @@ export const modelSchema = z.object({
   fileInputMimeTypes: z.array(z.enum(BUDDY_DOCUMENT_MIME_TYPES)),
   capabilityOverrides: modelCapabilityOverridesSchema.nullable(),
   sourceCapabilities: modelCapabilitiesSchema,
-  contextWindow: z.number().int().positive(),
+  contextWindow: z.number().int().positive().nullable(),
   displayName: z.string().min(1),
   enabled: z.boolean(),
   hasParameterOverride: z.boolean(),
   lastSeenAt: timestampSchema.nullable(),
-  maxTokens: z.number().int().positive(),
+  maxTokens: z.number().int().positive().nullable(),
   modelId: idSchema,
   overrideContextWindow: z.number().int().positive().nullable(),
   overrideMaxTokens: z.number().int().positive().nullable(),
@@ -75,10 +83,19 @@ export const modelSchema = z.object({
     id: z.enum(BUDDY_SERVICE_TIERS),
   }).strict()),
   source: z.enum(['builtin', 'manual', 'synced']),
-  sourceContextWindow: z.number().int().positive(),
-  sourceMaxTokens: z.number().int().positive(),
+  sourceContextWindow: z.number().int().positive().nullable(),
+  sourceMaxTokens: z.number().int().positive().nullable(),
   sourceParametersUpdated: z.boolean(),
 }).strict().superRefine((model, context) => {
+  if (model.type !== 'chat') {
+    if ([model.contextWindow, model.maxTokens, model.sourceContextWindow, model.sourceMaxTokens, model.overrideContextWindow, model.overrideMaxTokens].some(value => value !== null) || model.hasParameterOverride)
+      context.addIssue({ code: 'custom', message: 'Non-chat models do not use chat token parameters' })
+    return
+  }
+  if (model.sourceContextWindow === null || model.sourceMaxTokens === null) {
+    context.addIssue({ code: 'custom', message: 'Chat models require token parameters' })
+    return
+  }
   const hasOverridePair = model.overrideContextWindow !== null && model.overrideMaxTokens !== null
   const hasPartialOverride = (model.overrideContextWindow === null) !== (model.overrideMaxTokens === null)
   if (hasPartialOverride || model.hasParameterOverride !== hasOverridePair) {
@@ -116,6 +133,7 @@ export const modelParametersOverrideSchema = z.object({
 }).strict().refine(value => value.maxTokens <= value.contextWindow)
 
 export const customProviderModelSchema = z.object({
+  type: providerModelTypeSchema.optional(),
   contextWindow: z.number().int().positive().optional(),
   id: z.string().trim().min(1).max(200),
   input: z.array(z.enum(['text', 'image'])).min(1),
@@ -129,6 +147,7 @@ export const customProviderModelSchema = z.object({
 ))
 
 export const customProviderSchema = z.object({
+  authentication: customProviderAuthenticationSchema,
   requestHeaders: providerRequestHeadersSchema.optional(),
   api: z.enum([
     'anthropic-messages',
@@ -149,6 +168,8 @@ export const customProviderSchema = z.object({
   id: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
   models: z.array(customProviderModelSchema).default([]),
 }).strict().superRefine((provider, context) => {
+  if (provider.authentication === 'none' && !supportsUnauthenticatedProviderApi(provider.api))
+    context.addIssue({ code: 'custom', message: 'This API requires authentication', path: ['authentication'] })
   const ids = new Set<string>()
   for (const [index, model] of provider.models.entries()) {
     if (ids.has(model.id)) {
@@ -261,6 +282,11 @@ export const providersRequestSchemas = {
     modelId: idSchema,
     providerId: idSchema,
   }).strict(),
+  providerModelsEnabled: z.object({
+    enabled: z.boolean(),
+    modelIds: z.array(idSchema).min(1).max(2_000),
+    providerId: idSchema,
+  }).strict(),
   providerUpsert: z.object({ provider: customProviderSchema }).strict(),
   defaultModel: z.object({
     model: defaultModelSelectionSchema.nullable(),
@@ -294,8 +320,14 @@ export const providersRpc = {
   remove: { method: 'providers.remove', input: providersRequestSchemas.providerId, response: validationResponseSchemas.mutation },
   setEnabled: { method: 'providers.setEnabled', input: providersRequestSchemas.providerEnabled, response: providersResponseSchemas.provider },
   setModelEnabled: { method: 'providers.setModelEnabled', input: providersRequestSchemas.providerModelEnabled, response: providersResponseSchemas.model },
+  setModelsEnabled: { method: 'providers.setModelsEnabled', input: providersRequestSchemas.providerModelsEnabled, response: providersResponseSchemas.models },
   removeModel: { method: 'providers.removeModel', input: providersRequestSchemas.providerModel, response: validationResponseSchemas.mutation },
   setModelParameters: { method: 'providers.setModelParameters', input: providersRequestSchemas.providerModelParameters, response: providersResponseSchemas.model },
+  setModelType: {
+    method: 'providers.setModelType',
+    input: z.object({ providerId: idSchema, modelId: idSchema, type: providerModelTypeSchema.nullable() }).strict(),
+    response: modelSchema,
+  },
   setModelCapabilities: { method: 'providers.setModelCapabilities', input: providersRequestSchemas.providerModelCapabilities, response: providersResponseSchemas.model },
   setModelCatalogSource: { method: 'providers.setModelCatalogSource', input: providersRequestSchemas.providerModelCatalogSource, response: providersResponseSchemas.model },
   acknowledgeModelSourceUpdate: { method: 'providers.acknowledgeModelSourceUpdate', input: providersRequestSchemas.providerModel, response: providersResponseSchemas.model },

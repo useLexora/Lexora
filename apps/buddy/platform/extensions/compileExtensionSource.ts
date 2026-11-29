@@ -1,7 +1,9 @@
 import type { ExtensionManifest } from '../../shared/extensions/extensionManifest'
 import { posix } from 'node:path'
 import ts from 'typescript'
-import { extensionPathSchema } from '../../shared/extensions/extensionManifest.ts'
+import { extensionPackageManifest, extensionPathSchema } from '../../shared/extensions/extensionManifest.ts'
+import { validateExtensionFiles } from '../../shared/extensions/extensionPackageBudget.ts'
+import { extensionSkillRoots } from '../../shared/extensions/extensionSkills.ts'
 import { EXTENSION_UNO_STYLESHEET } from '../../shared/extensions/extensionStyles.ts'
 import { compileExtensionStyles } from './compileExtensionStyles.ts'
 
@@ -9,14 +11,17 @@ export type ExtensionCompiler = (files: Map<string, Uint8Array>, manifest: Exten
 const outputPath = (path: string) => path.replace(/\.(?:ts|mts)$/, '.js')
 
 export async function compileExtensionSource(files: Map<string, Uint8Array>, manifest: ExtensionManifest, report: (message: string) => void): Promise<Map<string, Uint8Array>> {
+  validateExtensionFiles(files)
   const output = new Map<string, Uint8Array>()
   const text = new TextDecoder('utf-8', { fatal: true })
   const encode = new TextEncoder()
   const names = new Set<string>()
+  const skillRoots = extensionSkillRoots(manifest.contributes.skills)
+  const isSkillResource = (name: string) => skillRoots.some(root => name.startsWith(root))
   for (const name of files.keys()) {
-    if (/\.d\.[cm]?ts$/.test(name))
+    if (!isSkillResource(name) && /\.d\.[cm]?ts$/.test(name))
       continue
-    const destination = outputPath(name)
+    const destination = isSkillResource(name) ? name : outputPath(name)
     if (names.has(destination.toLowerCase()))
       throw new Error('EXTENSION_SOURCE_OUTPUT_COLLISION')
     names.add(destination.toLowerCase())
@@ -30,13 +35,19 @@ export async function compileExtensionSource(files: Map<string, Uint8Array>, man
     const target = [path, `${path}.ts`, `${path}.js`, `${path}/index.ts`, `${path}/index.js`, path.replace(/\.js$/, '.ts')].find(next => files.has(next) && /\.(?:[cm]?js|[cm]?ts)$/.test(next) && !/\.d\.[cm]?ts$/.test(next))
     if (!target)
       throw new Error('EXTENSION_SOURCE_IMPORT_MISSING')
+    if (isSkillResource(target))
+      throw new Error('EXTENSION_SOURCE_IMPORT_DENIED')
     const relative = posix.relative(posix.dirname(outputPath(importer)), outputPath(target))
     return relative.startsWith('.') ? relative : `./${relative}`
   }
   for (const [name, bytes] of files) {
+    if (isSkillResource(name)) {
+      output.set(name, bytes)
+      continue
+    }
     if (/\.d\.[cm]?ts$/.test(name) || name === 'extension.json')
       continue
-    if (!/\.(?:js|mjs|ts|mts)$/.test(name)) {
+    if ((name.startsWith('native/') && manifest.contributes.inference) || !/\.(?:js|mjs|ts|mts)$/.test(name)) {
       output.set(name, bytes)
       continue
     }
@@ -88,6 +99,7 @@ export async function compileExtensionSource(files: Map<string, Uint8Array>, man
     output.set(EXTENSION_UNO_STYLESHEET, styles)
   }
   const compiledManifest: ExtensionManifest = { ...manifest, format: 'compiled', ...(manifest.entry ? { entry: outputPath(manifest.entry) } : {}), contributes: { ...manifest.contributes, views: manifest.contributes.views.map(view => ({ ...view, entry: outputPath(view.entry) })) } }
-  output.set('extension.json', encode.encode(JSON.stringify(compiledManifest)))
+  output.set('extension.json', encode.encode(JSON.stringify(extensionPackageManifest(compiledManifest))))
+  validateExtensionFiles(output)
   return output
 }

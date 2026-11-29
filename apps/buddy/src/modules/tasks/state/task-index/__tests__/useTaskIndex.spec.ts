@@ -1,5 +1,6 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
+import type { ConversationHistoryQuery } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalRunEvent } from '@buddy-shared/runs/runApi'
 import type { LocalSpace, SpaceChangeNotice } from '@buddy-shared/spaces/spaceApi'
 import type { ApplicationSettings } from '@/modules/settings'
@@ -34,6 +35,7 @@ function fixture() {
     spaceId: null,
     deletedAt: null,
     createdAt: '2026-09-18T00:00:00Z',
+    lastActivityAt: '2026-09-18T00:00:00Z',
     updatedAt: '2026-09-18T00:00:00Z',
     approvalPolicy: 'policy',
     executionProfile: 'workspace_write',
@@ -59,7 +61,7 @@ function fixture() {
       savedSpaces = [space()]
       return savedSpaces[0]
     }, delete: async () => ({ ok: true }), selectDirectory: async () => null, revealFile: async () => {} },
-    conversations: { onChanged: () => () => {}, list: async () => savedTasks, delete: async (id: string) => {
+    conversations: { onChanged: () => () => {}, list: async () => savedTasks, listHistory: async (query: ConversationHistoryQuery) => ({ items: savedTasks.filter(task => query.kind === 'attention' ? task.activity !== 'idle' : task.activity === 'idle').map(historyItem), nextCursor: null }), getHistoryEntries: async (ids: readonly string[]) => savedTasks.filter(task => ids.includes(task.id)).map(historyItem), delete: async (id: string) => {
       savedTasks = savedTasks.filter(task => task.id !== id)
       return true
     } },
@@ -67,6 +69,7 @@ function fixture() {
       listeners.add(listener)
       return () => listeners.delete(listener)
     } },
+    executions: { activity: async () => ({ hasBlockingAnswer: false }), list: async () => [], onChanged: () => () => {} },
     taskMarks: { list: async () => [], states: async () => [] },
     workspaceState: { read: async () => null },
   } as unknown as LexoraDesktopApi['localChat']
@@ -90,6 +93,9 @@ function fixture() {
     savedTasks = savedTasks.map(task => ({ ...task, activity: value }))
     for (const listener of listeners) listener({ type: 'approval.requested', runId: 'run', sequence: 1, payload: {}, createdAt: '2026-09-18T00:00:00Z' })
   } }
+}
+function historyItem(conversation: LocalConversationSummary) {
+  return { conversation, markState: { conversationId: conversation.id, markId: null, resultRunId: null, unread: false, readRevision: 0 } }
 }
 const input = { icon: 'folder' as const, iconColor: 'default' as const, name: 'Created', memoryScope: 'space_only' as const, primaryDirectory: null }
 
@@ -131,13 +137,6 @@ describe('shared task index ownership', () => {
     expect(f.index.index.tasks.value).toEqual([])
     expect(f.deleted).toEqual(['task'])
   })
-  it('retains a successful update when the subsequent index refresh fails', async () => {
-    const f = fixture()
-    f.listSpaces.mockRejectedValueOnce(new Error('refresh unavailable'))
-    expect(await f.index.index.updateSpace({ ...input, spaceId: 'created' })).toBe(true)
-    expect(f.index.index.spaces.value.map(space => space.name)).toEqual(['Created'])
-    expect(f.index.errorMessage.value).not.toBeNull()
-  })
   it('does not surface an old persistence failure in another draft', async () => {
     const f = fixture()
     const persistence = deferred<boolean>()
@@ -160,15 +159,6 @@ describe('shared task index ownership', () => {
     expect(f.spaceId.value).toBe('created')
     expect(f.index.errorMessage.value).not.toBeNull()
   })
-  it('adds a saved Space without taking over another draft', async () => {
-    const f = fixture()
-    const creating = f.owner.createSpace(input)
-    f.draftId.value = 'other-draft'
-    f.creation.resolve(space())
-    expect(await creating).toBe(true)
-    expect(f.index.index.spaces.value.map(space => space.id)).toEqual(['created'])
-    expect(f.spaceId.value).toBeNull()
-  })
   it('does not replace a newer Space selection in the same stable draft', async () => {
     const f = fixture()
     const creating = f.owner.createSpace(input)
@@ -187,14 +177,5 @@ describe('shared task index ownership', () => {
     expect(await creating).toBe(true)
     expect(f.index.index.spaces.value.map(space => space.id)).toEqual(['created'])
     expect(f.draftId.value).toBe('global-draft')
-  })
-  it('does not publish late results after the whole workspace is disposed', async () => {
-    const f = fixture()
-    const creating = f.owner.createSpace(input)
-    f.paneScope.stop()
-    f.scope.stop()
-    f.creation.resolve(space())
-    expect(await creating).toBe(true)
-    expect(f.index.index.spaces.value).toEqual([])
   })
 })

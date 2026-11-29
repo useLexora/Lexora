@@ -5,8 +5,9 @@ export interface ChatMessageScrollMetrics {
 }
 
 export interface ChatMessageScrollAnchor {
-  firstLoadedItemId?: string
   rowKey?: string
+  rowSize?: number
+  contentOffsetTop?: number
   messageId: string
   messageOffsetTop: number
   metrics: ChatMessageScrollMetrics
@@ -15,7 +16,10 @@ export interface ChatMessageScrollAnchor {
 export type ChatReadingPositions = Map<string, ChatMessageScrollAnchor | null>
 
 interface ChatMessageViewportHandle {
+  prepareTurnReplacement: (messageId: string, following: boolean) => void
+  finishTurnReplacement: () => void
   captureScrollAnchor: () => ChatMessageScrollAnchor | null
+  hasScrollAnchor: (anchor: ChatMessageScrollAnchor) => boolean
   readScrollMetrics: () => ChatMessageScrollMetrics | null
   restoreScrollAnchor: (anchor: ChatMessageScrollAnchor) => ChatMessageScrollMetrics | null
   scrollToMessage: (messageId: string, behavior?: ScrollBehavior) => ChatMessageScrollMetrics | null

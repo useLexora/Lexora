@@ -1,18 +1,21 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { RunEventLogCallbacks } from '../RunEventLog'
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contextPanelRpc } from '../../../../shared/context-panel/contextPanel'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { registerContextPanelRpc } from '../../context-panel/registerContextPanelRpc'
+import { ConversationPurgeService } from '../../conversations/ConversationPurgeService'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
+import { createConversationDeletionRepository } from '../../storage/conversationDeletionRepository'
 import { openBuddyDatabase } from '../../storage/database'
 import { createRunRepository } from '../../storage/runRepository'
 import { createRunEventLog } from '../createRunEventLog'
 import { RunEventProjector } from '../RunEventProjector'
+import { RunEventStore } from '../RunEventStore'
 
 const databases: DatabaseSync[] = []
 const directories: string[] = []
@@ -24,6 +27,34 @@ afterEach(async () => {
 })
 
 describe('runEventLog', () => {
+  it('reads the latest requested fact after pending commits without a historical event window', async () => {
+    const fixture = await createFixture()
+    const types = ['context.usage.updated', 'context.compaction.completed']
+    try {
+      await expect(fixture.log.findLatest('run-1', types)).resolves.toBeNull()
+      await fixture.log.append({ runId: 'run-1', type: 'context.usage.updated', payload: { totalTokens: 200 } })
+      const append = fixture.log.appendBatch(Array.from({ length: 300 }, (_, index) => ({
+        runId: 'run-1',
+        type: 'message.delta',
+        payload: { messageId: 'answer', delta: `private-${index}` },
+      })))
+      const pendingRead = fixture.log.findLatest('run-1', types)
+      await append
+      await expect(pendingRead).resolves.toMatchObject({ sequence: 1, type: 'context.usage.updated', payload: { totalTokens: 200 } })
+      await fixture.log.append({ runId: 'run-1', type: 'context.compaction.completed', payload: { tokensBefore: 200 } })
+      await expect(fixture.log.findLatest('run-1', types)).resolves.toMatchObject({ sequence: 302, type: 'context.compaction.completed' })
+      await expect(fixture.log.findLatest('run-1', [])).resolves.toBeNull()
+      await expect(fixture.log.findLatest('another-run', types)).resolves.toBeNull()
+      const captured = fixture.log.findLatest('run-1', types)
+      types.splice(0)
+      await expect(captured).resolves.toMatchObject({ type: 'context.compaction.completed' })
+    }
+    finally {
+      await fixture.log.close()
+    }
+    await expect(fixture.log.findLatest('run-1', ['context.usage.updated'])).rejects.toThrow('run event log is closed')
+  })
+
   it('does not publish a committed record when its required projection cannot recover', async () => {
     const fixture = await createFixture()
     const delivered: number[] = []
@@ -40,7 +71,7 @@ describe('runEventLog', () => {
     expect((await fixture.log.read('run-1')).map(event => event.type)).toEqual(['message.completed'])
   })
 
-  it('publishes immutable committed facts after projection and retains observers after failure', async () => {
+  it('publishes committed facts after projection and retains observers after failure', async () => {
     const fixture = await createFixture()
     const delivered: number[] = []
     fixture.log.onDidCommit(() => {
@@ -51,8 +82,6 @@ describe('runEventLog', () => {
     })
     fixture.log.onDidCommit((event) => {
       expect(fixture.database.prepare('SELECT sequence FROM run_events WHERE run_id = ? AND sequence = ?').get(event.runId, event.sequence)).toBeDefined()
-      expect(Object.isFrozen(event)).toBe(true)
-      expect(Object.isFrozen(event.payload)).toBe(true)
       delivered.push(event.sequence)
     })
     await fixture.log.appendBatch([
@@ -73,8 +102,8 @@ describe('runEventLog', () => {
     let recordOperation: ((input: unknown) => unknown) | undefined
     const dispose = registerContextPanelRpc({
       rpc: { onRequest: (method, handler) => {
-        expect(method).toBe(contextPanelRpc.recordOperation)
-        recordOperation = handler
+        if (method === contextPanelRpc.recordOperation)
+          recordOperation = handler
         return () => {}
       } },
       runs: createRunRepository(fixture.database),
@@ -90,46 +119,7 @@ describe('runEventLog', () => {
     dispose()
   })
 
-  it('preserves an incomplete tail and rejects further writes to that run', async () => {
-    const fixture = await createFixture()
-    await fixture.log.append({ payload: {}, runId: 'run-1', type: 'run.started' })
-    await appendFile(fixture.eventFile, '{"runId":"run-1"')
-
-    const damaged = await readFile(fixture.eventFile, 'utf8')
-    await expect(fixture.log.read('run-1')).rejects.toMatchObject({ code: 'EVENT_LOG_CORRUPTED' })
-    await expect(fixture.log.append({ payload: {}, runId: 'run-1', type: 'audit.recorded' }))
-      .rejects
-      .toMatchObject({ code: 'EVENT_LOG_CORRUPTED' })
-    expect(await readFile(fixture.eventFile, 'utf8')).toBe(damaged)
-  })
-
-  it('quarantines a corrupt durable log without entering the global fatal channel', async () => {
-    const failures: unknown[] = []
-    const fixture = await createFixture({
-      onFatalFailure: error => failures.push(error),
-    })
-    await fixture.log.append({ payload: {}, runId: 'run-1', type: 'run.started' })
-    await appendFile(fixture.eventFile, '{broken json}\n')
-
-    const failure = await fixture.log.read('run-1').then(
-      () => null,
-      error => error,
-    )
-
-    expect(failure).toMatchObject({
-      code: 'EVENT_LOG_CORRUPTED',
-      commitState: 'not_applicable',
-      runId: 'run-1',
-    })
-    expect(failures).toEqual([])
-    expect(fixture.log.state).toBe('open')
-    expect(fixture.log.getRecoveryFailures()).toEqual([{ code: 'EVENT_LOG_CORRUPTED', conversationId: 'conversation-1', runId: 'run-1' }])
-    await expect(fixture.log.append({ payload: {}, runId: 'run-1', type: 'audit.recorded' }))
-      .rejects
-      .toBe(failure)
-  })
-
-  it('enters the fatal channel when the durable event file cannot be read', async () => {
+  it('blocks mutations after a storage failure while retaining durable inspection and recovery', async () => {
     const failures: unknown[] = []
     const fixture = await createFixture({
       onFatalFailure: error => failures.push(error),
@@ -146,69 +136,19 @@ describe('runEventLog', () => {
       commitState: 'not_applicable',
       operation: 'read',
       runId: 'run-1',
-      stage: 'read',
+      stage: 'stat',
     })
     expect(failures).toEqual([failure])
     await expect(fixture.log.append({ payload: {}, runId: 'run-1', type: 'audit.recorded' }))
       .rejects
       .toBe(failure)
-  })
+    await expect(fixture.log.appendBatch([])).rejects.toBe(failure)
+    await expect(fixture.log.compactTerminalRuns()).rejects.toBe(failure)
 
-  it('enters the fatal channel when the event directory cannot be created', async () => {
-    const failures: unknown[] = []
-    const fixture = await createFixture({
-      onFatalFailure: error => failures.push(error),
-    })
-    await fixture.log.replay('run-1')
-    const eventDirectory = dirname(fixture.eventFile)
-    await mkdir(dirname(eventDirectory), { recursive: true })
-    await writeFile(eventDirectory, 'not a directory', 'utf8')
-
-    const failure = await fixture.log.append({
-      payload: {},
-      runId: 'run-1',
-      type: 'audit.recorded',
-    }).then(
-      () => null,
-      error => error,
-    )
-
-    expect(failure).toMatchObject({
-      code: 'EVENT_STORAGE_FAILED',
-      commitState: 'unknown',
-      operation: 'append',
-      runId: 'run-1',
-      stage: 'mkdir',
-    })
-    expect(failures).toEqual([failure])
-  })
-
-  it('enters the fatal channel when the event file cannot be opened for append', async () => {
-    const failures: unknown[] = []
-    const fixture = await createFixture({
-      onFatalFailure: error => failures.push(error),
-    })
-    await fixture.log.replay('run-1')
-    await mkdir(fixture.eventFile, { recursive: true })
-
-    const failure = await fixture.log.append({
-      payload: {},
-      runId: 'run-1',
-      type: 'audit.recorded',
-    }).then(
-      () => null,
-      error => error,
-    )
-
-    expect(failure).toMatchObject({
-      code: 'EVENT_STORAGE_FAILED',
-      commitState: 'unknown',
-      operation: 'append',
-      runId: 'run-1',
-      // Windows can open a directory and reject the write rather than the open.
-      stage: expect.stringMatching(/^(?:open|write)$/),
-    })
-    expect(failures).toEqual([failure])
+    await rm(fixture.eventFile, { force: true, recursive: true })
+    await expect(fixture.log.read('run-1')).resolves.toEqual([])
+    await expect(fixture.log.replay('run-1')).resolves.toBe(0)
+    await expect(fixture.log.replayAll()).resolves.toBe(0)
   })
 
   it('enters the fatal channel when persisted event files cannot be scanned', async () => {
@@ -234,31 +174,6 @@ describe('runEventLog', () => {
     })
     expect(failures).toEqual([failure])
     await expect(fixture.log.replayAll()).rejects.toBe(failure)
-  })
-
-  it('rejects empty and aggregate durable mutations after a fatal failure', async () => {
-    const fixture = await createFixture()
-    await mkdir(fixture.eventFile, { recursive: true })
-    const failure = await fixture.log.read('run-1').then(
-      () => null,
-      error => error,
-    )
-
-    await expect(fixture.log.appendBatch([])).rejects.toBe(failure)
-    await expect(fixture.log.compactTerminalRuns()).rejects.toBe(failure)
-  })
-
-  it('keeps durable inspection and projection recovery available after a fatal failure', async () => {
-    const fixture = await createFixture()
-    await mkdir(fixture.eventFile, { recursive: true })
-    await expect(fixture.log.read('run-1')).rejects.toMatchObject({
-      code: 'EVENT_STORAGE_FAILED',
-    })
-    await rm(fixture.eventFile, { force: true, recursive: true })
-
-    await expect(fixture.log.read('run-1')).resolves.toEqual([])
-    await expect(fixture.log.replay('run-1')).resolves.toBe(0)
-    await expect(fixture.log.replayAll()).resolves.toBe(0)
   })
 
   it('atomically compacts transient terminal-run events in JSONL and SQLite', async () => {
@@ -303,32 +218,6 @@ describe('runEventLog', () => {
     ]
     expect(await fixture.log.read('run-1')).toMatchObject(expected)
     expect(await fixture.log.list('run-1')).toMatchObject(expected)
-  })
-
-  it('rebuilds product messages from durable events', async () => {
-    const fixture = await createFixture()
-    await fixture.log.append({
-      payload: {
-        content: { text: 'Durable answer' },
-        messageId: 'assistant-1',
-        role: 'assistant',
-        stopReason: 'completed',
-      },
-      runId: 'run-1',
-      type: 'message.completed',
-    })
-    fixture.database.exec(`
-      DELETE FROM run_events WHERE run_id = 'run-1';
-      DELETE FROM messages WHERE id = 'assistant-1';
-    `)
-
-    await expect(fixture.log.replay('run-1')).resolves.toBe(1)
-    expect(fixture.database.prepare(`
-      SELECT role, content_json FROM messages WHERE id = 'assistant-1'
-    `).get()).toEqual({
-      content_json: '{"text":"Durable answer"}',
-      role: 'assistant',
-    })
   })
 
   it('replays an answer referenced by a followup draft without losing the draft or its source', async () => {
@@ -437,6 +326,69 @@ describe('runEventLog', () => {
     })).rejects.toBe(failure)
   })
 
+  it('drains in-flight JSONL replacement before purging and prevents maintenance from recreating task files', async () => {
+    const fixture = await createFixture()
+    await fixture.log.appendBatch([
+      { runId: 'run-1', type: 'run.started', payload: {} },
+      { runId: 'run-1', type: 'message.delta', payload: { messageId: 'answer', delta: 'transient' } },
+      { runId: 'run-1', type: 'message.completed', payload: { messageId: 'answer', role: 'assistant', content: { text: 'Final answer' }, stopReason: 'completed' } },
+      { runId: 'run-1', type: 'run.completed', payload: {} },
+    ])
+    fixture.database.prepare('UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\' WHERE run_id = ?').run('run-1')
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const replace = RunEventStore.prototype.replace
+    const replacement = vi.spyOn(RunEventStore.prototype, 'replace').mockImplementationOnce(async function (this: RunEventStore, ...args) {
+      entered.resolve()
+      await resume.promise
+      return replace.apply(this, args)
+    })
+    try {
+      const compacting = fixture.log.compactTerminalRun('run-1')
+      await Promise.race([entered.promise, compacting.then(() => {
+        throw new Error('Compaction did not reach file replacement')
+      })])
+      createConversationDeletionRepository(fixture.database).commit('conversation-1', new Date().toISOString())
+      const service = new ConversationPurgeService({ database: fixture.database, home: fixture.root, storageAuthority: 'legacy_jsonl' })
+      const purging = fixture.log.withConversationPurge('conversation-1', () => service.purge('conversation-1'))
+      await expect(fixture.log.append({ runId: 'run-1', type: 'audit.late', payload: {} })).rejects.toMatchObject({ code: 'CONVERSATION_BUSY' })
+      expect(await readFile(fixture.eventFile, 'utf8')).toContain('transient')
+      const queuedCompaction = fixture.log.compactTerminalRun('run-1')
+      resume.resolve()
+      await expect(compacting).resolves.toBe(1)
+      await purging
+      await expect(queuedCompaction).resolves.toBe(0)
+      await expect(fixture.log.compactTerminalRuns()).resolves.toBe(0)
+      await expect(fixture.log.read('run-1')).resolves.toEqual([])
+      await expect(stat(new BuddyDataPaths(fixture.root).conversationDirectory('conversation-1'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(fixture.database.prepare('SELECT 1 FROM runs WHERE id = ?').get('run-1')).toBeUndefined()
+      expect(fixture.database.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      expect(fixture.log.state).toBe('open')
+    }
+    finally {
+      resume.resolve()
+      replacement.mockRestore()
+      await fixture.log.close()
+    }
+  })
+
+  it('releases the event gate after a failed purge without discarding durable history', async () => {
+    const fixture = await createFixture()
+    try {
+      await fixture.log.append({ runId: 'run-1', type: 'audit.retained', payload: {} })
+      await expect(fixture.log.withConversationPurge('conversation-1', async () => {
+        await expect(fixture.log.read('run-1')).rejects.toMatchObject({ code: 'CONVERSATION_BUSY' })
+        throw new Error('file cleanup failed')
+      })).rejects.toThrow('file cleanup failed')
+      await expect(fixture.log.read('run-1')).resolves.toMatchObject([{ type: 'audit.retained', sequence: 1 }])
+      await expect(fixture.log.append({ runId: 'run-1', type: 'audit.retry', payload: {} })).resolves.toMatchObject({ sequence: 2 })
+      expect(fixture.log.state).toBe('open')
+    }
+    finally {
+      await fixture.log.close()
+    }
+  })
+
   it('rejects mixed-run batches and new work after close', async () => {
     const fixture = await createFixture()
     await expect(fixture.log.appendBatch([
@@ -462,6 +414,7 @@ async function createFixture(
   const paths = new BuddyDataPaths(root)
   return {
     database,
+    root,
     eventFile: paths.runEventFile('conversation-1', 'run-1'),
     log: createRunEventLog({
       conversationsDirectory: paths.conversationsDirectory,

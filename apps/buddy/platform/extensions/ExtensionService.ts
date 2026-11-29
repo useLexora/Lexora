@@ -1,48 +1,86 @@
 import type { ExtensionAgentDescriptor, ExtensionAgentInvocation } from '../../shared/extensions/extensionAgent'
-import type { ExtensionMenuInvocation, ExtensionResource, ExtensionStatus, ExtensionViewInput, ExtensionViewSession, ExtensionWorkbenchEvent } from '../../shared/extensions/extensionApi'
+import type { ExtensionAgentResourceRequest, ExtensionAgentResourceResponse } from '../../shared/extensions/extensionAgentResources'
+import type { ExtensionFileOpeningInput, ExtensionFileOpeningSource, ExtensionMenuInvocation, ExtensionPreparedFileOpening, ExtensionResource, ExtensionStatus, ExtensionViewInput, ExtensionViewSession, ExtensionWorkbenchEvent, ExtensionWorkbenchResult } from '../../shared/extensions/extensionApi'
 import type { ExtensionInspection } from '../../shared/extensions/extensionAuthoring'
+import type { ExtensionCapabilityDescriptor } from '../../shared/extensions/extensionCapabilities'
+import type { ExtensionClipboardData } from '../../shared/extensions/extensionClipboard'
 import type { ExtensionConditionRuntime } from '../../shared/extensions/extensionConditionContext'
 import type { ExtensionConditionState } from '../../shared/extensions/extensionConditions'
 import type { ExtensionDiagnostic, ExtensionHostFailure } from '../../shared/extensions/extensionDiagnostic'
+import type { ExtensionNetworkResponse } from '../../shared/extensions/extensionNetwork'
+import type { ExtensionReferenceInput, ExtensionReferenceMaterial, ExtensionReferenceOpening } from '../../shared/extensions/extensionReferences'
 import type { ExtensionFileSource, ExtensionResourceSelection } from '../../shared/extensions/extensionResources'
 import type { ExtensionConfiguration, ExtensionConfigurationSnapshot } from '../../shared/extensions/extensionSettings'
+import type { ExtensionShellDescriptor } from '../../shared/extensions/extensionShell'
+import type { ExtensionSkillDescriptor } from '../../shared/extensions/extensionSkills'
+import type { ExtensionTaskCleanup } from '../../shared/extensions/extensionTaskCleanup'
+import type { FileOpeningChoice, FileOpeningSnapshot } from '../../shared/files/fileOpening'
+import type { TaskFileTarget } from '../../shared/files/taskFileApi'
+import type { ShellCandidate, ShellCandidateId } from '../../shared/shell/shellProgram'
 import type { SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
 import type { WorkbenchPaneSnapshot } from '../../shared/workbench/workbenchInteraction'
 import type { JsonValue } from '../../shared/workbench/workbenchState'
 import type { ThemeService } from '../themes/ThemeService'
 import type { ExtensionCompiler } from './compileExtensionSource'
+import type { ExtensionInferencePorts } from './ExtensionInference'
+import type { InferenceResourceSource } from './ExtensionInferenceResources'
 import type { ExtensionPackage, ExtensionPackageStore } from './ExtensionPackageStore'
 import type { ExtensionConfigurationApplication, ExtensionServiceChange, ExtensionServiceFact, ExtensionServiceSnapshot } from './ExtensionServiceEvents'
-import { randomUUID } from 'node:crypto'
+import type { ExtensionTaskCleanupBatchResult } from './ExtensionTaskCleanupBatch'
+import type { ExtensionDocumentPorts } from './ExtensionWorkingCopyStore'
+import type { InferenceInvocation } from './NativeInferenceProcess'
+import { Buffer } from 'node:buffer'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { z } from 'zod'
+import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../shared/conversation/attachmentPolicy'
+import { buddyViewQuoteSchema } from '../../shared/conversation/buddyUserContent'
+import { sameReferenceJson } from '../../shared/conversation/referenceMaterial'
 import { Emitter } from '../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../shared/events/eventSnapshot'
 import { extensionAgentInvocationLimits, extensionAgentRequestSchema } from '../../shared/extensions/extensionAgent'
 import { extensionAgentCapabilities } from '../../shared/extensions/extensionAgentCapabilities'
-import { extensionError, extensionJsonSchema, extensionResourceSchema, parseExtensionRequestParams } from '../../shared/extensions/extensionApi'
-import { EXTENSION_CATALOG_URL } from '../../shared/extensions/extensionCatalog'
+import { EXTENSION_ARTIFACT_BYTES_LIMIT, extensionAgentResourceRequestSchema } from '../../shared/extensions/extensionAgentResources'
+import { extensionError, extensionFileOpeningInputSchema, extensionJsonSchema, extensionResourceSchema, parseExtensionRequestParams } from '../../shared/extensions/extensionApi'
+import { extensionClipboardSchema, extensionClipboardWriteSchema } from '../../shared/extensions/extensionClipboard'
 import { ExtensionCompatibilityError, extensionCompatibilityIssue } from '../../shared/extensions/extensionCompatibility'
 import { extensionConditionInvalidationSchema } from '../../shared/extensions/extensionConditions'
 import { extensionDiagnostic, ExtensionRequestError } from '../../shared/extensions/extensionDiagnostic'
-import { extensionCompatible, extensionManifestSchema, extensionPathSchema } from '../../shared/extensions/extensionManifest'
-import { extensionDirectoryScanSchema, extensionResourceSelectionSchema } from '../../shared/extensions/extensionResources'
+import { extensionDocumentInfoSchema } from '../../shared/extensions/extensionDocumentInfo'
+import { extensionFileHandlerBindings } from '../../shared/extensions/extensionFileOpening'
+import { extensionCompatible, extensionPathSchema } from '../../shared/extensions/extensionManifest'
+import { projectExtensionNetworkHeaders } from '../../shared/extensions/extensionNetwork'
+import { extensionReferenceCaptureSchema, extensionReferenceCommitSchema, extensionReferenceInputSchema, extensionReferenceOpeningSchema, extensionReferenceTargetSchema } from '../../shared/extensions/extensionReferences'
+import { extensionDirectoryScanSchema, extensionResourceCreateSchema, extensionResourceHashRequestSchema, extensionResourceSelectionSchema } from '../../shared/extensions/extensionResources'
 import { extensionNotificationSchema, extensionScheduleIdSchema, extensionScheduleInputSchema } from '../../shared/extensions/extensionSchedule'
 import { extensionConfigurationAppliedSchema, resolveExtensionConfiguration, validateExtensionSetting } from '../../shared/extensions/extensionSettings'
+import { extensionSettingsHeaderActionsSchema } from '../../shared/extensions/extensionSettingsHeaderActions'
+import { extensionSkillRoots } from '../../shared/extensions/extensionSkills'
 import { EXTENSION_UNO_STYLESHEET } from '../../shared/extensions/extensionStyles'
 import { windowStyleIdSchema, windowStyleSchema } from '../../shared/extensions/extensionWindowStyles'
+import { fileOpeningExtension } from '../../shared/files/fileOpening'
 import { themeRequestSchema, themeTransportSchema } from '../../shared/theme/themeApi'
 import { workbenchHitRegionsSchema } from '../../shared/workbench/workbenchInteraction'
 import { controlProposalSchema, extensionPresentationRequestSchema } from '../../shared/workbench/workbenchUi'
 import { publicWebUrl, readResponseBytes } from '../network/publicWebTransport'
+import { detectShellPrograms } from '../process/shellPrograms'
 import { ExtensionCatalogService } from './ExtensionCatalogService'
 import { ExtensionConditionInvalidatedError } from './ExtensionConditionEvaluator'
 import { ExtensionConditions } from './ExtensionConditions'
-import { sha256, unpackExtension, verifiedExtensionAsset } from './extensionFiles'
+import { ExtensionDocuments } from './ExtensionDocuments'
+import { ExtensionDownloads } from './ExtensionDownloads'
+import { sha256, verifiedExtensionAsset } from './extensionFiles'
+import { ExtensionInference } from './ExtensionInference'
+import { ExtensionInferenceRequests } from './ExtensionInferenceRequests'
 import { ExtensionInstallations } from './ExtensionInstallations'
+import { ExtensionInvocationScope } from './ExtensionInvocationScope'
 import { extensionActivationOrder } from './ExtensionPackageStore'
-import { ExtensionResourceWriter } from './ExtensionResourceWriter'
 import { ExtensionScheduler } from './ExtensionScheduler'
+import { ExtensionSelectedResources } from './ExtensionSelectedResources'
+import { ExtensionTaskCleanupController } from './ExtensionTaskCleanupController'
+import { ExtensionUploads } from './ExtensionUploads'
+import { ExtensionViewExports } from './ExtensionViewExports'
+import { hashResourceResponse } from './hashResourceResponse'
 
 export interface ExtensionHost {
   call: (method: string, params: JsonValue, signal?: AbortSignal) => Promise<JsonValue>
@@ -50,24 +88,41 @@ export interface ExtensionHost {
   devtools: () => void
 }
 export interface ExtensionServicePorts {
+  desktopAvailable?: () => boolean
+  documents?: ExtensionDocumentPorts
+  clipboard?: {
+    read: (session: ExtensionViewSession, assertCurrent: () => void) => Promise<ExtensionClipboardData>
+    write: (session: ExtensionViewSession, data: ExtensionClipboardData, assertCurrent: () => void) => Promise<void>
+  }
+  taskCleanup?: ExtensionTaskCleanup
+  inference?: ExtensionInferencePorts
   themes?: ThemeService
   createHost: (pkg: ExtensionPackage, broker: (method: string, params: unknown) => Promise<JsonValue>, failed: (failure?: ExtensionHostFailure) => void) => ExtensionHost
-  createView: (pkg: ExtensionPackage) => { token: string, url: string, dispose: () => void }
-  workbench: (event: ExtensionWorkbenchEvent, signal: AbortSignal) => Promise<string | null>
+  createView: (pkg: ExtensionPackage, readSelected?: (id: string, request: Request, signal: AbortSignal) => Promise<Response>) => { token: string, url: string, dispose: () => void }
+  workbench: (event: ExtensionWorkbenchEvent, signal: AbortSignal) => Promise<ExtensionWorkbenchResult>
   readText: (target: SpaceFileTarget, signal: AbortSignal) => Promise<string>
   openExternal?: (url: string) => Promise<void>
-  readResource?: (target: SpaceFileTarget, signal: AbortSignal) => Promise<Response>
-  get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
+  readResource?: (target: SpaceFileTarget, signal: AbortSignal, request?: Request) => Promise<Response>
+  readArtifactResource?: (artifactId: string, signal: AbortSignal, request?: Request) => Promise<{ name: string, response: Response }>
+  readTaskFileResource?: (target: TaskFileTarget, signal: AbortSignal, request?: Request) => Promise<{ name: string, response: Response }>
+  get: (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
+  getDownloadSettings?: () => import('../../shared/network/downloadSettings').DownloadSettings | undefined
   changed?: () => void
   agentChanged?: () => void
+  shellsChanged?: () => void
+  skillsChanged?: () => void
+  capabilitiesChanged?: () => void
+  syncCapabilities?: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId?: string) => Promise<void>
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
   notify?: (id: string, notification: { title: string, body: string }) => boolean
   compile?: ExtensionCompiler
   selectResources?: (name: string, selection: ExtensionResourceSelection & { directory?: boolean }, signal: AbortSignal) => Promise<string[]>
   selectSavePath?: (name: string, suggestedName: string, signal: AbortSignal) => Promise<string | null>
+  selectShellExecutable?: (name: string) => Promise<string | null>
 }
 interface RunningExtension {
+  registeredCommands?: string[]
   package: ExtensionPackage
   generation: string
   abort: AbortController
@@ -77,10 +132,16 @@ interface RunningExtension {
   windowStyles?: Map<string, string>
   resourceEndpoint?: { url: string, dispose: () => void }
   inFlight: number
+  users: number
+  runUsers: Set<string>
+  idleTimer?: ReturnType<typeof setTimeout>
+  inference?: ExtensionInference
+  inferencePreparations: Set<Promise<unknown>>
   drained: Set<() => void>
   panesPending?: boolean
 }
 interface RunningView {
+  referenceCapture?: string
   input: ExtensionViewInput
   session: ExtensionViewSession
   running: RunningExtension
@@ -88,7 +149,7 @@ interface RunningView {
   abort: AbortController
   ready: boolean
   error: string | null
-  writers: Map<string, ExtensionResourceWriter>
+  exports: ExtensionViewExports
 }
 
 export class ExtensionService {
@@ -102,20 +163,31 @@ export class ExtensionService {
   readonly installations: ExtensionInstallations
   readonly catalog: ExtensionCatalogService
   readonly #reviews = new Map<string, string>()
+  readonly #selected: ExtensionSelectedResources
+  readonly #documents?: ExtensionDocuments
   readonly #ports: ExtensionServicePorts
   readonly #running = new Map<string, RunningExtension>()
+  #taskCleanupVisibilityGeneration = 0
+  readonly #taskCleanup = new ExtensionTaskCleanupController()
+  readonly #cleanupInvocations = new Map<string, { running: RunningExtension, menuId: string, abort: AbortController, used: boolean, result?: ExtensionTaskCleanupBatchResult }>()
+  readonly #pendingStops = new Map<string, RunningExtension>()
   readonly #viewOpenings = new Map<string, symbol>()
   readonly #views = new Map<string, RunningView>()
   readonly #diagnostics = new Map<string, Pick<ExtensionStatus, 'error' | 'activationMs' | 'logs'>>()
-  readonly #downloads = new Map<string, { running: RunningExtension, owner: string, abort: AbortController }>()
+  readonly #downloads = new ExtensionDownloads()
+  readonly #inferenceRequests: ExtensionInferenceRequests
+  readonly #uploads = new ExtensionUploads()
   readonly #notificationTimes = new Map<string, number>()
   readonly #interactions = new Map<string, { running: RunningExtension, title: string, abort: AbortController }>()
-  readonly #agentInvocations = new Map<string, { running: RunningExtension, signal: AbortSignal, abort: AbortController }>()
+  readonly #agentInvocations = new Map<string, ExtensionInvocationScope & { running: RunningExtension, access?: 'read' | 'write' }>()
+  readonly #commandInvocations = new Map<string, ExtensionInvocationScope & { running: RunningExtension }>()
   readonly #stopping = new Set<Promise<void>>()
   readonly #retired = new Set<RunningExtension>()
   readonly #viewRequests = new Set<Promise<JsonValue>>()
   readonly #viewCleanups = new Set<Promise<void>>()
   #viewCleanupError: Error | undefined
+  readonly #shellDetections = new Map<string, { fingerprint: string, abort: AbortController, promise: Promise<ShellCandidate[]>, settled: boolean, completedAt: number }>()
+  #shellFingerprint = '[]'
   #agentDescriptors: ExtensionAgentDescriptor[] = []
   #agentFingerprint = ''
   #agentRefreshing = Promise.resolve()
@@ -124,12 +196,20 @@ export class ExtensionService {
   #mutating = Promise.resolve()
   #compiling = Promise.resolve()
   #disposed = false
+  #maintenance = false
   #disposal: Promise<void> | undefined
   #epoch = 0
+  #desktopAttached: boolean
+  #desktopAbort = new AbortController()
 
   constructor(store: ExtensionPackageStore, ports: ExtensionServicePorts) {
     this.store = store
+    this.#selected = new ExtensionSelectedResources(store, ports)
+    this.#desktopAttached = ports.desktopAvailable?.() ?? true
     this.#ports = ports
+    this.#inferenceRequests = new ExtensionInferenceRequests(store, ports.inference, this.#downloads)
+    if (ports.documents)
+      this.#documents = new ExtensionDocuments(store.root, { files: ports.documents, selectResources: ports.selectResources, selectSavePath: ports.selectSavePath })
     this.conditions = new ExtensionConditions({
       package: async (id) => {
         await this.initialize()
@@ -147,12 +227,22 @@ export class ExtensionService {
       workbench: () => this.#panes.map(({ id, active, visible }) => ({ id, active, visible })),
     })
     this.onDidChange((change) => {
+      if (change.kind === 'package' || change.kind === 'enabled') {
+        ports.skillsChanged?.()
+        ports.capabilitiesChanged?.()
+      }
+      if (change.kind === 'package' || change.kind === 'enabled' || (change.kind === 'configuration' && change.application.status === 'committed'))
+        this.#refreshShellFingerprint()
+      if (change.kind === 'resources-revoked') {
+        this.#shellDetections.get(change.extensionId)?.abort.abort()
+        this.#shellDetections.delete(change.extensionId)
+      }
       ports.changed?.()
       if (change.kind === 'contributions' && !change.initial)
         ports.agentChanged?.()
     })
     this.installations = new ExtensionInstallations(store.root, () => this.#publish({ kind: 'installation-progress' }))
-    this.catalog = new ExtensionCatalogService(store.root, store.appVersion, ports.get)
+    this.catalog = new ExtensionCatalogService(store.root, store.appVersion, ports.get, (bytes, signal) => store.processPackage({ kind: 'hash', bytes }, signal), ports.getDownloadSettings)
     this.scheduler = new ExtensionScheduler(store.root, {
       available: (id, command) => {
         if (this.#disposed || this.#diagnostics.get(id)?.error)
@@ -201,12 +291,15 @@ export class ExtensionService {
       await this.installations.load()
       await this.scheduler.load()
       await this.#refreshAgentContributions(false)
+      this.#refreshShellFingerprint(false)
     }))
   }
 
   async list(): Promise<ExtensionStatus[]> {
     await this.initialize()
     return Promise.all(Object.entries(this.store.installed).map(async ([id, record]): Promise<ExtensionStatus> => {
+      if (record.enabled && record.current.manifest.contributes.menus.some(menu => menu.target === 'extension.actions') && !this.#running.has(id) && !this.#diagnostics.get(id)?.error)
+        void this.#activate(id).catch(() => {})
       const diagnostics = this.#diagnostics.get(id) ?? { error: null, activationMs: null, logs: [] }
       const running = this.#running.get(id)
       let blocked: string | null = null
@@ -221,7 +314,7 @@ export class ExtensionService {
             incompatibility = error.review.incompatibility
         }
       }
-      return { windowStyles: [...running?.windowStyles ?? []].map(([id, css]) => ({ id, css })), source: record.current.source ?? undefined, manifest: record.current.manifest, iconUrl: await this.store.icon(record.current), revision: record.current.revision, enabled: record.enabled, development: record.development, compatible: extensionCompatible(record.current.manifest, this.store.appVersion), incompatibility, pending: record.pending ? { manifest: record.pending.manifest, revision: record.pending.revision, incompatibility: extensionCompatibilityIssue(record.pending.manifest, this.store.appVersion) } : null, ...diagnostics, error: blocked ?? diagnostics.error, generation: running?.generation ?? null, state: !record.enabled ? 'disabled' : blocked ? 'blocked' : running ? running.active ? 'active' : 'activating' : diagnostics.error ? 'failed' : 'inactive' }
+      return { registeredCommands: running?.active ? [...running.registeredCommands ?? []] : [], windowStyles: [...running?.windowStyles ?? []].map(([id, css]) => ({ id, css })), source: record.current.source ?? undefined, manifest: record.current.manifest, iconUrl: await this.store.icon(record.current), revision: record.current.revision, enabled: record.enabled, development: record.development, compatible: extensionCompatible(record.current.manifest, this.store.appVersion), incompatibility, pending: record.pending ? { manifest: record.pending.manifest, revision: record.pending.revision, incompatibility: extensionCompatibilityIssue(record.pending.manifest, this.store.appVersion) } : null, ...diagnostics, error: blocked ?? diagnostics.error, generation: running?.generation ?? null, state: !record.enabled ? 'disabled' : blocked ? 'blocked' : running ? running.active ? 'active' : 'activating' : diagnostics.error ? 'failed' : 'inactive' }
     }))
   }
 
@@ -287,7 +380,7 @@ export class ExtensionService {
         if (invocation.running.package.manifest.id === id)
           invocation.abort.abort()
       }
-      if (running?.active && !resolveExtensionConfiguration(manifest.contributes.settings.items, current).invalidKeys.length) {
+      if (running?.active && !manifest.contributes.inference && !resolveExtensionConfiguration(manifest.contributes.settings.items, current).invalidKeys.length) {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
           const result = await Promise.race([
@@ -324,6 +417,58 @@ export class ExtensionService {
     return structuredClone(this.#agentDescriptors)
   }
 
+  async skillContributions(): Promise<ExtensionSkillDescriptor[]> {
+    await this.initialize()
+    await this.#mutating
+    if (this.#disposed)
+      return []
+    return Object.entries(this.store.installed).flatMap(([extensionId, record]) => {
+      const { manifest, revision, hashes } = record.current
+      const skills = manifest.contributes.skills
+      if (!skills.length)
+        return []
+      let enabled = record.enabled
+      try {
+        this.#order(extensionId)
+      }
+      catch { enabled = false }
+      const roots = extensionSkillRoots(skills)
+      return [{
+        extensionId,
+        extensionName: manifest.name,
+        revision,
+        root: this.store.packageRoot(record.current),
+        enabled,
+        skills: structuredClone(skills),
+        hashes: Object.fromEntries(Object.entries(hashes).filter(([path]) => roots.some(root => path.startsWith(root)))),
+      }]
+    })
+  }
+
+  /** MCP connectors and sub-agents that installed packages declare; the service process turns them into its own records. */
+  async capabilityContributions(): Promise<ExtensionCapabilityDescriptor[]> {
+    await this.initialize()
+    await this.#mutating
+    if (this.#disposed)
+      throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+    return this.#capabilityDescriptors()
+  }
+
+  #capabilityDescriptors(): ExtensionCapabilityDescriptor[] {
+    return Object.entries(this.store.installed).flatMap(([extensionId, record]) => {
+      const { manifest, revision } = record.current
+      const { mcpConnectors, subagents } = manifest.contributes
+      if (!mcpConnectors.length && !subagents.length)
+        return []
+      let enabled = record.enabled
+      try {
+        this.#order(extensionId)
+      }
+      catch { enabled = false }
+      return [{ extensionId, extensionName: manifest.name, revision, enabled, mcpConnectors: structuredClone(mcpConnectors), subagents: structuredClone(subagents), skills: manifest.contributes.skills.map(skill => skill.id) }]
+    })
+  }
+
   async #readAgentContributions(): Promise<ExtensionAgentDescriptor[]> {
     if (this.#disposed)
       return []
@@ -357,6 +502,271 @@ export class ExtensionService {
     })
     this.#agentRefreshing = refresh
     return refresh
+  }
+
+  #refreshShellFingerprint(notify = true): void {
+    const fingerprint = JSON.stringify(Object.values(this.store.installed).filter(record => record.current.manifest.contributes.shells).map(({ current, enabled }) => {
+      let dependencies: unknown = null
+      try {
+        dependencies = this.#order(current.manifest.id).map(id => this.store.installed[id]!.current.revision)
+      }
+      catch {}
+      return [current.manifest.id, current.revision, enabled, dependencies, this.#configurationApplications.get(current.manifest.id)?.configurationRevision ?? '']
+    }).sort())
+    if (fingerprint === this.#shellFingerprint)
+      return
+    this.#shellFingerprint = fingerprint
+    for (const detection of this.#shellDetections.values())
+      detection.abort.abort()
+    this.#shellDetections.clear()
+    if (notify)
+      this.#ports.shellsChanged?.()
+  }
+
+  #shellAccess(id: string) {
+    if (this.#disposed || this.#maintenance)
+      throw new Error('EXTENSION_HOST_STOPPED')
+    const dependencies = this.#order(id)
+    const pkg = this.store.installed[id]!.current
+    if (!pkg.manifest.permissions.shells || !pkg.manifest.contributes.shells)
+      throw new Error('EXTENSION_PERMISSION_DENIED')
+    const epoch = this.#epoch
+    let invalidated: string | undefined
+    const dispose = this.onDidChange((change) => {
+      if (!('extensionId' in change) || !dependencies.includes(change.extensionId))
+        return
+      if (change.kind === 'configuration' && change.application.status === 'committed')
+        invalidated = 'EXTENSION_CONFIGURATION_UPDATE_STALE'
+      else if (change.kind === 'resources-revoked' || (change.kind === 'enabled' && !change.enabled) || (change.kind === 'package' && change.action !== 'installed'))
+        invalidated = 'EXTENSION_HOST_STOPPED'
+    })
+    const assertCurrent = () => {
+      if (invalidated)
+        throw new Error(invalidated)
+      if (this.#disposed || this.#maintenance || epoch !== this.#epoch || this.store.installed[id]?.current.revision !== pkg.revision)
+        throw new Error('EXTENSION_HOST_STOPPED')
+      this.#order(id)
+      if (!this.store.installed[id]!.current.manifest.permissions.shells)
+        throw new Error('EXTENSION_PERMISSION_DENIED')
+    }
+    return { pkg, assertCurrent, dispose: () => dispose.dispose() }
+  }
+
+  async detectShells(id: string): Promise<ShellCandidate[]> {
+    await this.initialize()
+    await this.#mutating
+    return (await this.#detectShells(id, true)).candidates
+  }
+
+  async selectShellExecutable(id: string, candidate: ShellCandidateId): Promise<string | null> {
+    await this.initialize()
+    await this.#mutating
+    const access = this.#shellAccess(id)
+    try {
+      if (!access.pkg.manifest.contributes.shells!.candidates.some(item => item.id === candidate))
+        throw new Error('EXTENSION_INVALID_ARGUMENT')
+      if (!this.#ports.selectShellExecutable)
+        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
+      const selected = await this.#ports.selectShellExecutable(access.pkg.manifest.name)
+      await this.#mutating
+      access.assertCurrent()
+      return selected
+    }
+    finally { access.dispose() }
+  }
+
+  async #detectShells(id: string, refresh = false): Promise<{ candidates: ShellCandidate[], configuration: ExtensionConfiguration, configurationRevision: string }> {
+    const access = this.#shellAccess(id)
+    try {
+      return await this.#readShellDetection(id, refresh, access)
+    }
+    finally { access.dispose() }
+  }
+
+  async #readShellDetection(id: string, refresh: boolean, access: { pkg: ExtensionPackage, assertCurrent: () => void }): Promise<{ candidates: ShellCandidate[], configuration: ExtensionConfiguration, configurationRevision: string }> {
+    const { manifest, revision } = access.pkg
+    const shells = manifest.contributes.shells!
+    const configuration = await this.store.configuration(id)
+    access.assertCurrent()
+    const configurationRevision = sha256(JSON.stringify(configuration))
+    const fingerprint = `${revision}:${configurationRevision}`
+    let detection = this.#shellDetections.get(id)
+    if (!detection || detection.fingerprint !== fingerprint || (refresh && detection.settled && Date.now() - detection.completedAt >= 1000)) {
+      const previous = detection
+      previous?.abort.abort()
+      const configured: Partial<Record<ShellCandidateId, string>> = {}
+      for (const candidate of shells.candidates) {
+        const executable = configuration[candidate.executable]
+        if (typeof executable === 'string' && executable.trim())
+          configured[candidate.id] = executable.trim()
+      }
+      const abort = new AbortController()
+      const next = { fingerprint, abort, settled: false, completedAt: 0, promise: Promise.resolve([] as ShellCandidate[]) }
+      next.promise = detectShellPrograms({ configured, signal: abort.signal }).then((candidates) => {
+        abort.signal.throwIfAborted()
+        const filtered = candidates.filter(candidate => shells.candidates.some(item => item.id === candidate.id))
+        if (refresh && previous) {
+          void previous.promise.then((value) => {
+            if (JSON.stringify(value) !== JSON.stringify(filtered))
+              this.#ports.shellsChanged?.()
+          }).catch(() => {})
+        }
+        return filtered
+      }).finally(() => {
+        next.settled = true
+        next.completedAt = Date.now()
+      })
+      this.#shellDetections.set(id, next)
+      detection = next
+    }
+    try {
+      const candidates = await detection.promise
+      detection.abort.signal.throwIfAborted()
+      if (this.store.installed[id]?.current.revision !== revision || !this.store.installed[id]?.enabled)
+        throw new Error('EXTENSION_HOST_STOPPED')
+      if (sha256(JSON.stringify(await this.store.configuration(id))) !== configurationRevision)
+        throw new Error('EXTENSION_CONFIGURATION_UPDATE_STALE')
+      access.assertCurrent()
+      return { candidates: structuredClone(candidates), configuration, configurationRevision }
+    }
+    catch (error) {
+      if (this.#shellDetections.get(id) === detection)
+        this.#shellDetections.delete(id)
+      throw error
+    }
+  }
+
+  async shellContributions(): Promise<ExtensionShellDescriptor[]> {
+    await this.initialize()
+    await this.#mutating
+    if (this.#disposed || this.#maintenance)
+      return []
+    const descriptors = await Promise.all(Object.values(this.store.installed).filter(record => record.enabled && record.current.manifest.contributes.shells).map(async ({ current }) => {
+      try {
+        const { candidates, configuration, configurationRevision } = await this.#detectShells(current.manifest.id)
+        const enabled = current.manifest.contributes.shells!.candidates.filter(candidate => configuration[candidate.enabled] === true)
+        return {
+          extensionId: current.manifest.id,
+          revision: current.revision,
+          configurationRevision,
+          candidates: candidates.filter(candidate => enabled.some(item => item.id === candidate.id)),
+          preferred: enabled.filter(candidate => Number(configuration[candidate.priority]) > 0).sort((a, b) => Number(configuration[a.priority]) - Number(configuration[b.priority])).map(candidate => candidate.id),
+        }
+      }
+      catch { return null }
+    }))
+    return descriptors.filter((descriptor): descriptor is ExtensionShellDescriptor => descriptor !== null)
+  }
+
+  async inferenceContributions() {
+    await this.initialize()
+    return Object.values(this.store.installed).filter(record => record.enabled).flatMap(({ current }) => (current.manifest.contributes.inference?.capabilities ?? []).map(capability => ({ ...capability, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation), platforms: current.manifest.contributes.inference!.runtimes.find(runtime => runtime.id === capability.runtime)!.platforms })))
+  }
+
+  async inferenceSpeechModels() {
+    await this.initialize()
+    const models = []
+    for (const { current, enabled } of Object.values(this.store.installed)) {
+      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'speech.transcribe' || capability.kind === 'speech.synthesize'))
+        continue
+      try {
+        const running = await this.#activate(current.manifest.id)
+        this.#assertCurrent(running)
+        models.push(...(await running.inference?.speechModels() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation), platforms: current.manifest.contributes.inference!.runtimes.find(runtime => runtime.id === model.runtime)!.platforms })))
+      }
+      catch { continue }
+    }
+    return models
+  }
+
+  async inferenceModels() {
+    await this.initialize()
+    const models = []
+    for (const { current, enabled } of Object.values(this.store.installed)) {
+      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'chat.completion'))
+        continue
+      try {
+        const running = await this.#activate(current.manifest.id)
+        this.#assertCurrent(running)
+        models.push(...(await running.inference?.models() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
+      }
+      catch { continue }
+    }
+    return models
+  }
+
+  async inferenceImageModels() {
+    await this.initialize()
+    const models = []
+    for (const { current, enabled } of Object.values(this.store.installed)) {
+      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'image.generate'))
+        continue
+      try {
+        const running = await this.#activate(current.manifest.id)
+        this.#assertCurrent(running)
+        models.push(...(await running.inference?.imageModels() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
+      }
+      catch { continue }
+    }
+    return models
+  }
+
+  async inferenceImageReaders() {
+    await this.initialize()
+    const models = []
+    for (const { current, enabled } of Object.values(this.store.installed)) {
+      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'image.read'))
+        continue
+      try {
+        const running = await this.#activate(current.manifest.id)
+        this.#assertCurrent(running)
+        models.push(...(await running.inference?.imageReaders() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
+      }
+      catch { continue }
+    }
+    return models
+  }
+
+  async prepareInference(extensionId: string, revision: string, capabilityId: string): Promise<void> {
+    const running = await this.#activate(extensionId)
+    const capability = running.package.manifest.contributes.inference?.capabilities.find(item => item.id === capabilityId)
+    if (!capability || running.package.revision !== revision || !running.inference)
+      throw new Error('EXTENSION_INFERENCE_NOT_CONFIGURED')
+    await running.inference.assertConfigured(capability.runtime)
+    this.#assertCurrent(running)
+  }
+
+  async invokeInference(extensionId: string, revision: string, input: InferenceInvocation): Promise<void> {
+    input.signal.throwIfAborted()
+    const running = await this.#activate(extensionId)
+    input.signal.throwIfAborted()
+    const capability = running.package.manifest.contributes.inference?.capabilities.find(item => item.id === input.capability)
+    if (!capability || running.package.revision !== revision || !running.inference || (input.generation && input.generation !== running.generation))
+      throw new Error('EXTENSION_INFERENCE_UNAVAILABLE')
+    z.uuid().parse(input.id)
+    extensionJsonSchema.parse(input.input)
+    running.users++
+    this.#scheduleIdle()
+    try {
+      await running.inference.invoke(capability, input)
+      this.#assertCurrent(running)
+    }
+    finally {
+      running.users--
+      this.#scheduleIdle()
+    }
+  }
+
+  async resetInference(): Promise<void> {
+    await Promise.all([...this.#running.values()].map(running => running.inference?.reset()))
+  }
+
+  #inferenceSource(running: RunningExtension): InferenceResourceSource {
+    return this.#inferenceRequests.source(running.package.manifest, running.inference, {
+      assertCurrent: () => this.#assertCurrent(running),
+      authorizeDownload: (url) => { this.#networkUrl(running, url) },
+      networkResponse: (url, signal, headers) => this.#networkResponse(running, url, signal, headers),
+    })
   }
 
   async invokeAgent(input: ExtensionAgentInvocation, signal: AbortSignal): Promise<JsonValue> {
@@ -400,12 +810,21 @@ export class ExtensionService {
     }
     if (references.length && (await this.agentContributions()).find(item => item.id === input.extensionId)?.configurationRevision !== input.configurationRevision)
       throw new Error('EXTENSION_AGENT_UNAVAILABLE')
-    const controller = new AbortController()
-    const abort = AbortSignal.any([signal, running.abort.signal, controller.signal])
+    const invocation = Object.assign(new ExtensionInvocationScope([signal, running.abort.signal]), { running, ...'tool' in input ? { access: current.agent.tools.find(tool => tool.id === input.tool)!.access ?? 'read' as const } : {} })
+    const abort = invocation.signal
     abort.throwIfAborted()
     if (this.#agentInvocations.has(input.invocationId) || [...this.#agentInvocations.values()].filter(item => item.running === running).length >= extensionAgentInvocationLimits.concurrentPerExtension)
       throw new Error('EXTENSION_REQUEST_LIMIT')
-    this.#agentInvocations.set(input.invocationId, { running, signal: abort, abort: controller })
+    this.#agentInvocations.set(input.invocationId, invocation)
+    if ('tool' in input && input.context?.runId) {
+      for (const id of this.#order(input.extensionId)) {
+        const owner = this.#running.get(id)
+        if (owner) {
+          owner.runUsers.add(input.context.runId)
+          this.#scheduleIdle()
+        }
+      }
+    }
     const cancel = () => {
       void running.host.call('agent.cancel', { invocationId: input.invocationId }).catch(() => {})
     }
@@ -423,16 +842,39 @@ export class ExtensionService {
     }
     finally {
       abort.removeEventListener('abort', cancel)
+      await invocation.finish()
       this.#agentInvocations.delete(input.invocationId)
+      this.#scheduleIdle()
     }
+  }
+
+  async readAgentResource(request: ExtensionAgentResourceRequest, signal: AbortSignal): Promise<ExtensionAgentResourceResponse> {
+    const input = extensionAgentResourceRequestSchema.parse(request)
+    const invocation = this.#agentInvocations.get(input.invocationId)
+    if (!invocation?.access || invocation.running.package.manifest.id !== input.extensionId)
+      throw new Error('EXTENSION_AGENT_UNAVAILABLE')
+    const abort = AbortSignal.any([signal, invocation.signal])
+    const assertCurrent = () => {
+      abort.throwIfAborted()
+      this.#assertCurrent(invocation.running)
+      if (this.#agentInvocations.get(input.invocationId) !== invocation)
+        throw new Error('EXTENSION_AGENT_UNAVAILABLE')
+    }
+    assertCurrent()
+    const resource = (await this.store.resources.list(input.extensionId, false)).find(resource => resource.id === input.resourceId)
+    if (!resource || resource.size > EXTENSION_ARTIFACT_BYTES_LIMIT)
+      throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
+    const bytes = await this.store.resources.readBytes(input.extensionId, resource.id, input.offset, input.length, abort, false)
+    assertCurrent()
+    return { resource, ...bytes }
   }
 
   async review(path: string, development = false) {
     await this.initialize()
     const job = this.installations.begin(basename(path), 'validate')
     try {
-      const review = await this.store.review(path, development)
-      this.installations.identify(job.id, review.manifest.id, review.manifest.version)
+      const review = await this.store.review(path, development, job.signal)
+      this.installations.identify(job.id, review.manifest.id, review.manifest.version, review.manifest.executionScope)
       job.signal.throwIfAborted()
       this.#reviews.set(review.token, job.id)
       this.installations.log(job.id, 'review', 'permissions')
@@ -456,16 +898,11 @@ export class ExtensionService {
     await this.initialize()
     const job = this.installations.begin(id, 'download')
     try {
-      const { entry, bytes } = await this.catalog.download(id, version, job.signal)
+      const { entry, bytes, source } = await this.catalog.download(id, version, job.signal)
       this.installations.log(job.id, 'validate', 'checksum')
-      const files = unpackExtension(bytes)
-      const manifest = extensionManifestSchema.parse(JSON.parse(new TextDecoder().decode(files.get('extension.json'))))
-      if (JSON.stringify(manifest) !== JSON.stringify(entry.manifest))
-        throw new Error('EXTENSION_CATALOG_MANIFEST_MISMATCH')
       job.signal.throwIfAborted()
-      const source = { catalog: EXTENSION_CATALOG_URL, artifact: entry.artifact.url, sha256: entry.artifact.sha256 }
-      const review = await this.store.reviewFiles(files, false, source)
-      this.installations.identify(job.id, review.manifest.id, review.manifest.version)
+      const review = await this.store.reviewArchive(bytes, source, entry.manifest, job.signal)
+      this.installations.identify(job.id, review.manifest.id, review.manifest.version, review.manifest.executionScope)
       this.#reviews.set(review.token, job.id)
       this.installations.log(job.id, 'review', 'permissions')
       return { ...review, installationId: job.id, source }
@@ -476,22 +913,23 @@ export class ExtensionService {
     }
   }
 
-  async install(token: string): Promise<void> {
+  async install(token: string, choices?: FileOpeningChoice[], acceptUnverified = false): Promise<void> {
     await this.initialize()
     const job = this.#reviews.get(token) ?? this.installations.begin('Plugin', 'compile').id
     try {
       const signal = this.installations.signal(job)
       this.installations.log(job, 'compile', 'checking')
-      const preparing = this.#compiling.then(() => this.store.prepare(token, this.#ports.compile, signal, message => this.installations.log(job, 'compile', message)))
+      const preparing = this.#compiling.then(() => this.store.prepare(token, this.#ports.compile, signal, message => this.installations.log(job, 'compile', message), acceptUnverified))
       this.#compiling = preparing.then(() => {}, () => {})
       const compiled = await preparing
       this.installations.log(job, 'compile', compiled ? 'compiled' : 'skipped')
       await this.#mutate(async () => {
         signal.throwIfAborted()
         this.installations.log(job, 'install', 'installing')
-        const id = await this.store.install(token, signal)
+        const id = await this.store.install(token, signal, choices, acceptUnverified)
         const installed = this.store.installed[id]!
         this.#publish({ kind: 'package', action: 'installed', extensionId: id, packageRevision: installed.current.revision, ...(installed.pending ? { pendingRevision: installed.pending.revision } : {}) })
+        await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
         this.#log(id, 'installed')
       })
       this.installations.log(job, 'completed', 'installed')
@@ -512,8 +950,10 @@ export class ExtensionService {
       await this.store.enable(id, enabled)
       if (previous !== enabled)
         this.#publish({ kind: 'enabled', extensionId: id, enabled })
-      if (!enabled)
-        await this.#stopClosure(id)
+      if (enabled)
+        await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
+      else
+        await this.#stopAndSyncCapabilities(id)
       this.#clearError(id)
       await this.scheduler.resume()
       this.#log(id, enabled ? 'enabled' : 'disabled')
@@ -543,6 +983,7 @@ export class ExtensionService {
         throw new ExtensionCompatibilityError(installed.pending.manifest, incompatibility)
       await this.#stopClosure(id)
       await this.store.promote(id)
+      await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
       this.#publish({ kind: 'package', action: 'promoted', extensionId: id, packageRevision: this.store.installed[id]!.current.revision })
       this.#clearError(id)
       await this.scheduler.resume()
@@ -552,9 +993,11 @@ export class ExtensionService {
 
   revokeResources(id: string): Promise<void> {
     return this.#mutate(async () => {
-      await this.store.resources.revoke(id)
-      this.#publish({ kind: 'resources-revoked', extensionId: id })
       await this.#stopClosure(id)
+      await this.store.resources.revoke(id)
+      await this.#documents?.forget(id)
+      await this.store.revokeFileOpeningGrants(id)
+      this.#publish({ kind: 'resources-revoked', extensionId: id })
       this.#log(id, 'resources.revoked')
     })
   }
@@ -567,8 +1010,9 @@ export class ExtensionService {
       await this.store.enable(id, false)
       if (record.enabled)
         this.#publish({ kind: 'enabled', extensionId: id, enabled: false })
-      await this.#stopClosure(id)
+      await this.#stopAndSyncCapabilities(id, clearData)
       await this.store.resources.revoke(id)
+      await this.store.revokeFileOpeningGrants(id)
       this.#publish({ kind: 'resources-revoked', extensionId: id })
       await this.scheduler.remove(id)
       if (clearData) {
@@ -576,10 +1020,12 @@ export class ExtensionService {
         const cleared = await this.#ports.workbench({ kind: 'clear-data', requestId, extensionId: id }, AbortSignal.timeout(10000))
         if (cleared !== requestId)
           throw new Error('EXTENSION_DATA_CLEANUP_FAILED')
+        await this.#ports.inference?.credentials?.clear(id)
         await this.store.removeData(id)
       }
       await this.store.removePackages(id)
       await this.store.uninstall(id)
+      await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
       this.#diagnostics.delete(id)
       this.#configurationApplications.delete(id)
       this.#publish({ kind: 'package', action: 'uninstalled', extensionId: id })
@@ -591,6 +1037,119 @@ export class ExtensionService {
       throw new Error('EXTENSION_METHOD_DENIED')
     const running = await this.#activate(id)
     running.host.devtools()
+  }
+
+  async fileOpeners(): Promise<FileOpeningSnapshot> {
+    await this.initialize()
+    const snapshot = this.store.fileOpeners()
+    for (const provider of snapshot.providers) {
+      if (provider.extensionId && provider.available) {
+        try {
+          this.#order(provider.extensionId)
+        }
+        catch { provider.available = false }
+        if (this.#diagnostics.get(provider.extensionId)?.error)
+          provider.available = false
+      }
+    }
+    return snapshot
+  }
+
+  async setFileOpener(choice: FileOpeningChoice): Promise<FileOpeningSnapshot> {
+    await this.#mutate(async () => {
+      if (choice.providerId !== null && !(await this.fileOpeners()).providers.some(provider => provider.id === choice.providerId && provider.available))
+        throw new Error('EXTENSION_FILE_ASSOCIATION_DENIED')
+      await this.store.setFileOpener(choice)
+      this.#publish({ kind: 'file-associations' })
+    })
+    return this.fileOpeners()
+  }
+
+  async prepareFileOpening(raw: ExtensionFileOpeningInput): Promise<ExtensionPreparedFileOpening> {
+    const input = extensionFileOpeningInputSchema.parse(raw)
+    const snapshot = await this.fileOpeners()
+    if (!input.source) {
+      if (input.location !== 'standalone')
+        throw new Error('EXTENSION_FILE_OPENER_UNAVAILABLE')
+      const record = Object.values(this.store.installed).find(record => record.current.manifest.contributes.launchers.some(launcher => launcher.id === input.providerId))
+      const launcher = record?.current.manifest.contributes.launchers.find(launcher => launcher.id === input.providerId)
+      if (!record || !launcher)
+        throw new Error('EXTENSION_FILE_OPENER_UNAVAILABLE')
+      const running = await this.#activate(record.current.manifest.id)
+      const current = running.package.manifest.contributes.launchers.find(item => item.id === launcher.id)
+      if (!current)
+        throw new Error('EXTENSION_FILE_OPENER_UNAVAILABLE')
+      return { extensionId: running.package.manifest.id, viewType: current.view, resource: null }
+    }
+    const provider = snapshot.providers.find(item => item.id === input.providerId && item.available && !item.builtin && item.locations.includes(input.location))
+    if (!provider?.extensionId)
+      throw new Error('EXTENSION_FILE_OPENER_UNAVAILABLE')
+    const running = await this.#activate(provider.extensionId)
+    const handler = running.package.manifest.contributes.fileHandlers.find(item => item.id === input.providerId)
+    const binding = handler && extensionFileHandlerBindings(handler).find(target => target.location === input.location)
+    if (!handler || !binding)
+      throw new Error('EXTENSION_FILE_OPENER_UNAVAILABLE')
+    const { name, response } = await this.#selected.sourceResponse(input.source, running.abort.signal)
+    await response.body?.cancel()
+    this.#assertCurrent(running)
+    const extension = fileOpeningExtension(name, [provider])
+    if (!extension || !handler.extensions.includes(extension))
+      throw new Error('EXTENSION_FILE_ASSOCIATION_DENIED')
+    let resource: ExtensionResource
+    if (input.text !== undefined) {
+      resource = this.#selected.snapshot(this.#selectedAccess(running), input.source, name, input.text, id => [...this.#views.values()].some(view => view.input.resource?.id === id))
+    }
+    else {
+      resource = await this.store.grantFileOpening(provider.extensionId, input.source, name, () => this.#assertCurrent(running))
+    }
+    resource = { ...resource, sourceId: createHash('sha256').update(JSON.stringify([provider.extensionId, input.source])).digest('hex') }
+    return { extensionId: provider.extensionId, viewType: binding.view, resource }
+  }
+
+  async prepareReferenceOpening(raw: ExtensionReferenceOpening): Promise<ExtensionPreparedFileOpening> {
+    const input = extensionReferenceOpeningSchema.parse(raw)
+    const running = await this.#activate(input.extensionId)
+    const view = running.package.manifest.contributes.views.find(view => view.id === input.viewType)
+    if (!view || (view.location !== 'context' && !(view.location === 'page' && running.package.manifest.contributes.navigation?.view === view.id)))
+      throw new Error('EXTENSION_REFERENCE_UNAVAILABLE')
+    if (view.location === 'page' && input.source)
+      throw new Error('EXTENSION_RESOURCE_DENIED')
+    if (!input.source && view.resource === 'selected-file')
+      throw new Error('EXTENSION_RESOURCE_REQUIRED')
+    if (input.reuse) {
+      const reuse = input.reuse
+      const current = this.#views.get(reuse.id)
+      const valid = () => current && this.#views.get(reuse.id) === current && current.running === running
+        && current.input.viewType === input.viewType && current.session.generation === reuse.generation
+        && current.session.token === reuse.token && !current.abort.signal.aborted
+      if (!valid() || !current)
+        throw new Error('EXTENSION_REFERENCE_UNAVAILABLE')
+      const resource = current.input.resource
+      if (input.source) {
+        const source = resource ? await this.#selected.resolve(this.#selectedAccess(running), resource.id) : null
+        if (!sameReferenceJson(source, input.source))
+          throw new Error('EXTENSION_RESOURCE_DENIED')
+        if (resource) {
+          const response = await this.#selected.response(this.#selectedAccess(running), resource.id, current.abort.signal)
+          await response.body?.cancel()
+        }
+      }
+      this.#assertCurrent(running)
+      if (!valid())
+        throw new Error('EXTENSION_REFERENCE_UNAVAILABLE')
+      return { extensionId: input.extensionId, viewType: view.id, resource }
+    }
+    if (!input.source)
+      return { extensionId: input.extensionId, viewType: view.id, resource: null }
+    if (view.resource === 'none' || running.package.manifest.permissions.selectedResource !== 'read')
+      throw new Error('EXTENSION_RESOURCE_DENIED')
+    const { name, response } = await this.#selected.sourceResponse(input.source, running.abort.signal)
+    await response.body?.cancel()
+    this.#assertCurrent(running)
+    const granted = await this.store.grantFileOpening(input.extensionId, input.source, name, () => this.#assertCurrent(running))
+    const resource = { ...granted, sourceId: createHash('sha256').update(JSON.stringify([input.extensionId, input.source])).digest('hex') }
+    this.#assertCurrent(running)
+    return { extensionId: input.extensionId, viewType: view.id, resource }
   }
 
   async execute(id: string, command: string, target: SpaceFileTarget | null): Promise<void> {
@@ -649,16 +1208,47 @@ export class ExtensionService {
     await removing
   }
 
-  async executeMenu(id: string, menuId: string, input: ExtensionMenuInvocation): Promise<JsonValue> {
+  async executeMenu(id: string, menuId: string, input: ExtensionMenuInvocation, userInitiated = false): Promise<JsonValue> {
+    const cleanupVisibilityGeneration = this.#taskCleanupVisibilityGeneration
     const running = await this.#activate(id)
     const menu = running.package.manifest.contributes.menus.find(menu => menu.id === menuId && menu.target === input.target)
-    if (!menu)
+    if (!menu || (input.target === 'extension.actions' && !running.registeredCommands?.includes(menu.command)))
       throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
     const invocation = { target: input.target, instanceId: input.instanceId ?? null, ...(running.package.manifest.permissions.selectedContent && ['composer.actions', 'message.actions'].includes(input.target) && input.content !== undefined ? { content: input.content } : {}) }
-    return this.#executeCommand(running, menu.command, input.target === 'resource.actions' ? input.resource : null, invocation)
+    const cleanupToken = input.target === 'extension.actions' && userInitiated && cleanupVisibilityGeneration === this.#taskCleanupVisibilityGeneration && running.package.manifest.permissions.legacyTaskCleanup ? randomUUID() : null
+    const cleanupAbort = new AbortController()
+    if (cleanupToken)
+      this.#cleanupInvocations.set(cleanupToken, { running, menuId: menu.id, abort: cleanupAbort, used: false })
+    try {
+      const result = await this.#executeCommand(running, menu.command, input.target === 'resource.actions' ? input.resource : null, invocation, null, cleanupToken)
+      const cleanupResult = cleanupToken ? this.#cleanupInvocations.get(cleanupToken)?.result : undefined
+      return cleanupResult ? { taskCleanup: { ...cleanupResult, summary: { ...cleanupResult.summary } } } : input.target === 'extension.actions' ? null : result
+    }
+    finally {
+      if (cleanupToken) {
+        this.#cleanupInvocations.delete(cleanupToken)
+        cleanupAbort.abort()
+      }
+    }
   }
 
-  async #executeCommand(running: RunningExtension, command: string, target: SpaceFileTarget | null, invocation: JsonValue = null, argumentsValue: JsonValue = null): Promise<JsonValue> {
+  cancelUnconfirmedTaskCleanup(): void {
+    this.#taskCleanupVisibilityGeneration++
+    this.#cancelUnconfirmedTaskCleanup()
+  }
+
+  #cancelUnconfirmedTaskCleanup(running?: RunningExtension): void {
+    this.#taskCleanup.cancelUnconfirmed(running?.package.manifest.id)
+    for (const [token, invocation] of this.#cleanupInvocations) {
+      if (!invocation.used && (!running || invocation.running === running)) {
+        this.#cleanupInvocations.delete(token)
+        invocation.abort.abort()
+      }
+    }
+  }
+
+  async #executeCommand(running: RunningExtension, command: string, target: SpaceFileTarget | null, invocation: JsonValue = null, argumentsValue: JsonValue = null, cleanupToken: string | null = null): Promise<JsonValue> {
+    this.#requireDesktop()
     if (!running.package.manifest.contributes.commands.some(item => item.id === command))
       throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
     let resource: ExtensionResource | null = null
@@ -673,7 +1263,7 @@ export class ExtensionService {
     }
     this.#assertCurrent(running)
     try {
-      const result = await this.#callCommand(running, { command, resource, arguments: argumentsValue, invocation })
+      const result = await this.#callCommand(running, { command, resource, arguments: argumentsValue, invocation, ...(cleanupToken ? { cleanupToken } : {}) })
       this.#assertCurrent(running)
       return result
     }
@@ -684,14 +1274,29 @@ export class ExtensionService {
   }
 
   async #callCommand(running: RunningExtension, params: JsonValue): Promise<JsonValue> {
-    const result = await running.host.call('command', params)
-    const parsed = extensionJsonSchema.safeParse(result)
-    if (!parsed.success)
-      throw new ExtensionRequestError('EXTENSION_INVALID_RESULT', 'command', parsed.error, 'result')
-    return parsed.data
+    const invocationId = randomUUID()
+    const invocation = Object.assign(new ExtensionInvocationScope([running.abort.signal]), { running })
+    const signal = invocation.signal
+    this.#commandInvocations.set(invocationId, invocation)
+    try {
+      const result = await running.host.call('command', running.package.manifest.apiVersion >= 5 ? { ...params as Record<string, JsonValue>, scopeId: invocationId } : params, signal)
+      signal.throwIfAborted()
+      this.#requireDesktop()
+      const parsed = extensionJsonSchema.safeParse(result)
+      if (!parsed.success)
+        throw new ExtensionRequestError('EXTENSION_INVALID_RESULT', 'command', parsed.error, 'result')
+      return parsed.data
+    }
+    finally {
+      await invocation.finish()
+      this.#commandInvocations.delete(invocationId)
+      this.#scheduleIdle()
+    }
   }
 
   async openView(input: ExtensionViewInput): Promise<ExtensionViewSession> {
+    this.#requireDesktop()
+    const desktopSignal = this.#desktopAbort.signal
     const request = Symbol('view-open')
     this.#viewOpenings.set(input.viewId, request)
     try {
@@ -712,21 +1317,32 @@ export class ExtensionService {
       else if (running.package.manifest.contributes.placements.some(item => item.id === input.placementId && item.kind === 'view' && item.interaction)) {
         throw new Error('EXTENSION_INTERACTION_REQUIRED')
       }
-      if (input.resource)
-        await this.#resource(running, input.resource.id)
+      if (input.resource) {
+        if (view.resource === 'none')
+          throw new Error('EXTENSION_RESOURCE_DENIED')
+        const response = await this.#selected.response(this.#selectedAccess(running), input.resource.id, running.abort.signal)
+        await response.body?.cancel()
+      }
       this.#assertCurrent(running)
       if (input.interactionId && !this.#interactions.has(input.interactionId))
         throw new Error('EXTENSION_INTERACTION_ENDED')
+      desktopSignal.throwIfAborted()
+      this.#requireDesktop()
       if (this.#viewOpenings.get(input.viewId) !== request)
         throw new Error('EXTENSION_VIEW_EXPIRED')
       const old = this.#views.get(input.viewId)
       if (old)
-        this.#closeView(old)
-      const endpoint = this.#ports.createView(running.package)
+        this.#closeView(old, input.resource?.id)
+      const endpoint = this.#ports.createView(running.package, async (resourceId, request, signal) => {
+        const current = this.#views.get(input.viewId)
+        if (current?.session.token !== endpoint.token || resourceId !== current.input.resource?.id)
+          throw new Error('EXTENSION_RESOURCE_DENIED')
+        return this.#selected.response(this.#selectedAccess(running), resourceId, AbortSignal.any([signal, current.abort.signal]), request)
+      })
       const abort = new AbortController()
-      const writers = new Map<string, ExtensionResourceWriter>()
+      const exports = new ExtensionViewExports()
       const session = { id: input.viewId, extensionId: input.extensionId, generation: running.generation, token: endpoint.token, url: endpoint.url }
-      this.#views.set(input.viewId, { input: structuredClone(input), session: structuredClone(session), running, abort, ready: false, error: null, writers, dispose: () => endpoint.dispose() })
+      this.#views.set(input.viewId, { input: structuredClone(input), session: structuredClone(session), running, abort, ready: false, error: null, exports, dispose: () => endpoint.dispose() })
       this.#publish({ kind: 'view', extensionId: input.extensionId, generation: running.generation, viewId: input.viewId, status: 'opened' })
       return structuredClone(session)
     }
@@ -772,12 +1388,81 @@ export class ExtensionService {
     if (method === 'bootstrap') {
       result = { apiVersion: view.running.package.manifest.apiVersion, instanceId: view.input.instanceId ?? null, interactionId: view.input.interactionId ?? null, interactionMode: placement?.kind === 'view' ? placement.interaction ?? null : null, entry: contribution.entry, styles: view.running.package.manifest.styles?.uno ? [EXTENSION_UNO_STYLESHEET] : [], location: placement?.kind === 'view' ? 'mount' : contribution.location, presentation: placement?.kind ?? (contribution.location === 'window-overlay' ? 'decoration' : 'view'), resource: view.input.resource, state: view.input.state, stateVersion: view.input.stateVersion, expectedStateVersion: contribution.stateVersion }
     }
+    else if (method === 'clipboard.read' || method === 'clipboard.write') {
+      const permission = method === 'clipboard.read' ? 'clipboardRead' : 'clipboardWrite'
+      if (!view.running.package.manifest.permissions[permission] || contribution.location === 'window-overlay' || (placement && placement.kind !== 'view'))
+        throw new Error('EXTENSION_METHOD_DENIED')
+      const clipboard = this.#ports.clipboard
+      if (!clipboard)
+        throw new Error('EXTENSION_CLIPBOARD_UNAVAILABLE')
+      const assertCurrent = () => {
+        this.#assertCurrent(view.running)
+        if (view.abort.signal.aborted || this.#views.get(id) !== view)
+          throw new Error('EXTENSION_VIEW_EXPIRED')
+      }
+      if (method === 'clipboard.read') {
+        z.null().parse(params)
+        const data = await clipboard.read(view.session, assertCurrent)
+        assertCurrent()
+        result = extensionClipboardSchema.parse(data)
+      }
+      else {
+        const data = extensionClipboardWriteSchema.parse(params)
+        assertCurrent()
+        await clipboard.write(view.session, data, assertCurrent)
+        result = null
+      }
+    }
+    else if (method === 'view.setSettingsHeaderActions') {
+      if (view.running.package.manifest.apiVersion < 3 || contribution.location !== 'page' || placement || !view.running.package.manifest.contributes.settings.modules.some(module => module.view === contribution.id))
+        throw new Error('EXTENSION_METHOD_DENIED')
+      const actions = extensionSettingsHeaderActionsSchema.parse(params)
+      const accepted = await this.#ports.workbench({ kind: 'settings-header-actions', requestId: randomUUID(), viewId: id, generation, token, actions }, AbortSignal.any([view.abort.signal, view.running.abort.signal]))
+      if (accepted !== id)
+        throw new Error('EXTENSION_SETTINGS_HEADER_ACTIONS_UNAVAILABLE')
+      result = null
+    }
+    else if (method === 'view.setDocumentInfo') {
+      if (contribution.location === 'window-overlay' || (placement && placement.kind !== 'view'))
+        throw new Error('EXTENSION_METHOD_DENIED')
+      const info = extensionDocumentInfoSchema.parse(params)
+      const accepted = await this.#ports.workbench({ kind: 'document-info', requestId: randomUUID(), viewId: id, generation, token, info }, AbortSignal.any([view.abort.signal, view.running.abort.signal]))
+      if (accepted !== id)
+        throw new Error('EXTENSION_DOCUMENT_INFO_FAILED')
+      result = null
+    }
     else if (method === 'themes.request') {
       result = await this.#themeRequest(view.running, `${view.running.package.manifest.id}:${generation}:${id}`, params, () => {
         this.#assertCurrent(view.running)
         if (view.abort.signal.aborted || this.#views.get(id) !== view)
           throw new Error('EXTENSION_VIEW_EXPIRED')
       }, view.abort.signal, view.input.resource?.id ?? null)
+    }
+    else if (['references.add', 'references.capture', 'references.commit', 'references.release'].includes(method)) {
+      if (view.running.package.manifest.apiVersion < 4 || !view.running.package.manifest.permissions.references)
+        throw new Error('EXTENSION_REFERENCES_DENIED')
+      if (!['context', 'page'].includes(contribution.location) || (placement && placement.kind !== 'view'))
+        throw new Error('EXTENSION_METHOD_DENIED')
+      const binding = { requestId: randomUUID(), viewId: id, generation, token }
+      const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal])
+      if (method === 'references.commit' || method === 'references.release') {
+        const event: ExtensionWorkbenchEvent = method === 'references.commit'
+          ? { ...binding, kind: 'reference-commit', ...extensionReferenceCommitSchema.parse(params) }
+          : { ...binding, kind: 'reference-release', ...z.object({ id: z.string().uuid() }).strict().parse(params) }
+        result = await this.#ports.workbench(event, signal) === id
+      }
+      else {
+        if (method === 'references.capture')
+          view.referenceCapture = binding.requestId
+        const material = await this.#referenceMaterial(view, extensionReferenceInputSchema.parse(params))
+        if (method === 'references.capture' && view.referenceCapture !== binding.requestId)
+          return null
+        this.#assertCurrent(view.running)
+        if (view.abort.signal.aborted || this.#views.get(id) !== view)
+          throw new Error('EXTENSION_VIEW_EXPIRED')
+        const accepted = await this.#ports.workbench({ ...binding, kind: method === 'references.capture' ? 'reference-capture' : 'reference', material }, signal)
+        result = method === 'references.capture' ? (accepted === null ? null : extensionReferenceCaptureSchema.parse(accepted)) : accepted === id
+      }
     }
     else if (method === 'view.setActive') {
       if (placement?.kind !== 'slot' && placement?.kind !== 'control')
@@ -832,6 +1517,35 @@ export class ExtensionService {
       this.#log(view.input.extensionId, 'view.failed', failure.success ? failure.data.code : 'EXTENSION_VIEW_FAILED')
       result = null
     }
+    else if (method.startsWith('documents.')) {
+      const documents = this.#documents
+      const extensionId = view.running.package.manifest.id
+      if (!documents || !view.running.package.manifest.permissions.fileEditing || placement?.kind === 'decoration' || contribution.location === 'window-overlay')
+        throw new Error('EXTENSION_DOCUMENT_DENIED')
+      const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal])
+      const current = () => {
+        this.#assertCurrent(view.running)
+        signal.throwIfAborted()
+        if (this.#views.get(id) !== view)
+          throw new Error('EXTENSION_VIEW_EXPIRED')
+      }
+      result = await documents.request({
+        extensionId,
+        name: view.running.package.manifest.name,
+        viewId: id,
+        token,
+        signal,
+        current,
+        source: async (resourceId) => {
+          if (resourceId !== view.input.resource?.id || this.#selected.hasSnapshot(resourceId))
+            throw new Error('EXTENSION_DOCUMENT_DENIED')
+          return this.#selected.resolve(this.#selectedAccess(view.running), resourceId)
+        },
+      }, method, params)
+    }
+    else if (method === 'resources.beginCreate' || (['resources.writeChunk', 'resources.commitSave', 'resources.cancelSave'].includes(method) && params && typeof params === 'object' && !Array.isArray(params) && typeof params.id === 'string' && this.#uploads.has(params.id))) {
+      result = await this.#broker(view.running, method, params, view.abort.signal, view.session.id)
+    }
     else if (['resources.beginSave', 'resources.writeChunk', 'resources.commitSave', 'resources.cancelSave'].includes(method)) {
       if (!view.running.package.manifest.permissions.resourceExport || placement?.kind === 'decoration' || contribution.location === 'window-overlay')
         throw new Error('EXTENSION_RESOURCE_EXPORT_DENIED')
@@ -840,52 +1554,34 @@ export class ExtensionService {
         if (view.abort.signal.aborted || this.#views.get(id) !== view)
           throw new Error('EXTENSION_VIEW_EXPIRED')
       }
-      if (method === 'resources.beginSave') {
-        if (!this.#ports.selectSavePath || view.writers.size >= 2)
-          throw new Error('EXTENSION_RESOURCE_SAVE_UNAVAILABLE')
-        const input = z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\0]+$/), size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict().parse(params)
-        const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal, AbortSignal.timeout(120000)])
-        const path = await this.#ports.selectSavePath(view.running.package.manifest.name, input.name, signal)
-        signal.throwIfAborted()
-        assertView()
-        if (path) {
-          const writer = await ExtensionResourceWriter.create(path, input.size, assertView)
-          try {
-            assertView()
-          }
-          catch (error) {
-            await writer.dispose()
-            throw error
-          }
-          view.writers.set(writer.id, writer)
-          result = writer.id
-        }
-        else { result = null }
+      result = await view.exports.request({
+        name: view.running.package.manifest.name,
+        signal: AbortSignal.any([view.abort.signal, view.running.abort.signal]),
+        assertCurrent: assertView,
+        selectSavePath: this.#ports.selectSavePath,
+      }, method, params)
+    }
+    else if (method === 'resources.hash') {
+      result = await this.#broker(view.running, method, params, view.abort.signal, view.session.id)
+    }
+    else if (['resources.readText', 'resources.readBytes', 'resources.getUrl'].includes(method) && view.input.resource && params && typeof params === 'object' && !Array.isArray(params) && params.id === view.input.resource.id) {
+      const resourceId = view.input.resource.id
+      if (method === 'resources.getUrl') {
+        z.object({ id: z.string().uuid() }).strict().parse(params)
+        const response = await this.#selected.response(this.#selectedAccess(view.running), resourceId, view.abort.signal)
+        await response.body?.cancel()
+        result = new URL(`/__selected/${resourceId}`, view.session.url).href
+      }
+      else if (method === 'resources.readBytes') {
+        const input = z.object({ id: z.string().uuid(), offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), length: z.number().int().min(1).max(128 * 1024) }).strict().parse(params)
+        result = await this.#selected.bytes(this.#selectedAccess(view.running), input.id, input.offset, input.length, view.abort.signal)
       }
       else {
-        const input = z.object({ id: z.string().uuid(), offset: z.number().int().min(0).optional(), base64: z.string().max(128 * 1024).regex(/^(?:[A-Z0-9+/]{4})*(?:[A-Z0-9+/]{2}==|[A-Z0-9+/]{3}=)?$/i).optional() }).strict().parse(params)
-        const writer = view.writers.get(input.id)
-        if (!writer)
-          throw new Error('EXTENSION_RESOURCE_WRITE_EXPIRED')
-        if (method === 'resources.writeChunk') {
-          if (input.offset === undefined || input.base64 === undefined)
-            throw new Error('EXTENSION_RESOURCE_WRITE_RANGE')
-          await writer.append(input.offset, input.base64)
-        }
-        else {
-          try {
-            if (method === 'resources.commitSave')
-              await writer.commit()
-          }
-          finally {
-            view.writers.delete(input.id)
-            await writer.dispose()
-          }
-        }
-        result = null
+        z.object({ id: z.string().uuid() }).strict().parse(params)
+        result = await this.#selected.text(this.#selectedAccess(view.running), resourceId, view.abort.signal)
       }
     }
-    else if (method.startsWith('resources.') && (method !== 'resources.readText' || !view.input.resource || !params || typeof params !== 'object' || Array.isArray(params) || params.id !== view.input.resource.id)) {
+    else if (method.startsWith('resources.')) {
       const allowLocal = view.running.package.manifest.permissions.localResources
       if ((!allowLocal && !['resources.listFiles', 'resources.readBytes', 'resources.readText', 'resources.getUrl', 'resources.release', 'resources.importFile'].includes(method)))
         throw new Error('EXTENSION_RESOURCE_DENIED')
@@ -953,7 +1649,9 @@ export class ExtensionService {
       else {
         const input = z.object({ id: z.string().uuid() }).strict().parse(params)
         if (method === 'resources.revokeDirectory') {
-          await this.store.resources.revokeDirectory(extensionId, input.id, assertView)
+          const revoke = () => this.store.resources.revokeDirectory(extensionId, input.id, assertView)
+          await (view.running.inference ? view.running.inference.withStoppedResources(revoke) : revoke())
+          this.#publish({ kind: 'inference-models', extensionId })
           result = null
         }
         else if (method === 'resources.release') {
@@ -961,7 +1659,9 @@ export class ExtensionService {
           result = null
         }
         else if (method === 'resources.revokeFile') {
-          await this.store.resources.revoke(extensionId, input.id, assertView)
+          const revoke = () => this.store.resources.revoke(extensionId, input.id, assertView)
+          await (view.running.inference ? view.running.inference.withStoppedResources(revoke) : revoke())
+          this.#publish({ kind: 'inference-models', extensionId })
           result = null
         }
         else { throw new Error('EXTENSION_METHOD_DENIED') }
@@ -1003,13 +1703,17 @@ export class ExtensionService {
     if (this.#disposal)
       return this.#disposal
     this.#disposed = true
+    const detecting = [...this.#shellDetections.values()].map(detection => detection.promise)
+    for (const detection of this.#shellDetections.values())
+      detection.abort.abort()
+    this.#shellDetections.clear()
     this.#disposal = Promise.resolve().then(async () => {
       this.conditions.dispose()
       this.scheduler.dispose()
       this.catalog.dispose()
       const stopping = this.resetHosts()
       try {
-        const results = await Promise.allSettled([stopping, this.#mutating, this.#compiling, ...this.#viewRequests])
+        const results = await Promise.allSettled([stopping, this.#mutating, this.#compiling, ...this.#viewRequests, ...detecting])
         while (this.#stopping.size)
           await Promise.allSettled([...this.#stopping])
         await Promise.all([...this.#retired].map(running => running.inFlight ? new Promise<void>(resolve => running.drained.add(resolve)) : Promise.resolve()))
@@ -1028,19 +1732,144 @@ export class ExtensionService {
     return this.#disposal
   }
 
+  attachDesktop(): void {
+    if (this.#disposed || this.#desktopAttached)
+      return
+    this.#desktopAttached = true
+    this.#desktopAbort = new AbortController()
+    this.scheduler.refresh()
+    this.#refreshShellFingerprint()
+    void this.#refreshAgentContributions().catch(() => {})
+    this.#ports.capabilitiesChanged?.()
+    this.#ports.skillsChanged?.()
+  }
+
+  async detachDesktop(): Promise<void> {
+    this.#desktopAttached = false
+    this.#desktopAbort.abort(new Error('EXTENSION_DESKTOP_REQUIRED'))
+    this.#viewOpenings.clear()
+    this.updatePanes([])
+    for (const view of this.#views.values())
+      this.#closeView(view)
+    for (const invocation of this.#commandInvocations.values())
+      invocation.abort.abort(new Error('EXTENSION_DESKTOP_REQUIRED'))
+    for (const [id] of this.#interactions)
+      void this.endInteraction(id).catch(() => {})
+    this.scheduler.refresh()
+    this.#refreshShellFingerprint()
+    const stopping = [...this.#running.values()].filter(running => running.package.manifest.executionScope !== 'service').map(running => this.#stop(running.package.manifest.id))
+    const results = await Promise.allSettled([...stopping, ...this.#viewCleanups])
+    await this.#refreshAgentContributions()
+    this.#ports.capabilitiesChanged?.()
+    this.#ports.skillsChanged?.()
+    this.#scheduleIdle()
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure?.status === 'rejected')
+      throw failure.reason
+    if (this.#viewCleanupError)
+      throw this.#viewCleanupError
+  }
+
+  releaseAllRuns(): void {
+    for (const running of this.#running.values()) {
+      running.runUsers.clear()
+      this.#scheduleIdle()
+    }
+  }
+
+  releaseRun(runId: string): void {
+    for (const running of this.#running.values()) {
+      running.runUsers.delete(runId)
+      this.#scheduleIdle()
+    }
+  }
+
+  #hasUsers(running: RunningExtension, visited = new Set<RunningExtension>()): boolean {
+    if (visited.has(running))
+      return false
+    visited.add(running)
+    return !!(running.users || running.inFlight || running.runUsers.size || running.inferencePreparations.size
+      || [...this.#views.values()].some(view => view.running === running)
+      || [...this.#agentInvocations.values()].some(invocation => invocation.running === running)
+      || [...this.#running.values()].some(dependent => running.package.manifest.id in dependent.package.manifest.dependencies && this.#hasUsers(dependent, visited)))
+  }
+
+  #scheduleIdle(): void {
+    for (const running of this.#running.values()) {
+      if (running.package.manifest.executionScope !== 'service' || !running.active || running.abort.signal.aborted || this.#hasUsers(running)) {
+        if (running.idleTimer)
+          clearTimeout(running.idleTimer)
+        running.idleTimer = undefined
+        continue
+      }
+      if (running.idleTimer)
+        continue
+      running.idleTimer = setTimeout(() => {
+        running.idleTimer = undefined
+        if (this.#hasUsers(running)) {
+          this.#scheduleIdle()
+          return
+        }
+        void this.#stop(running.package.manifest.id).catch(() => {})
+      }, 5_000)
+      running.idleTimer.unref()
+    }
+  }
+
+  #requireDesktop(): void {
+    if (!this.#desktopAttached)
+      throw new Error('EXTENSION_DESKTOP_REQUIRED')
+  }
+
   async resetHosts(): Promise<void> {
     this.#epoch++
-    await Promise.all([...this.#running.keys()].map(id => this.#stop(id)))
+    await Promise.all([...new Set([...this.#running.keys(), ...this.#pendingStops.keys()])].map(id => this.#stop(id)))
+  }
+
+  async withStoppedStorage<T>(operation: () => Promise<T>): Promise<T> {
+    await this.initialize()
+    if (this.#disposed || this.#maintenance)
+      throw new Error('EXTENSION_STORAGE_BUSY')
+    this.#maintenance = true
+    const detecting = [...this.#shellDetections.values()].map(detection => detection.promise)
+    for (const detection of this.#shellDetections.values())
+      detection.abort.abort()
+    this.#shellDetections.clear()
+    await Promise.allSettled(detecting)
+    const active = [...this.#running.keys()]
+    this.scheduler.suspend()
+    try {
+      await this.installations.dispose()
+      await Promise.all([this.#mutating, this.#compiling])
+      await this.resetHosts()
+      while (this.#stopping.size)
+        await Promise.all([...this.#stopping])
+      await Promise.all([...this.#retired].map(running => running.inFlight ? new Promise<void>(resolve => running.drained.add(resolve)) : Promise.resolve()))
+      await Promise.allSettled([...this.#viewRequests])
+      await Promise.all([...this.#viewCleanups])
+      if (this.#viewCleanupError)
+        throw this.#viewCleanupError
+      await this.scheduler.drain()
+      await this.store.inference.drain()
+      return await operation()
+    }
+    finally {
+      this.#maintenance = false
+      if (!this.#disposed) {
+        await this.scheduler.resume()
+        await Promise.allSettled(active.map(id => this.#activate(id)))
+      }
+    }
   }
 
   async #activate(id: string): Promise<RunningExtension> {
     const epoch = this.#epoch
     await this.initialize()
     await this.#mutating
-    if (this.#disposed || epoch !== this.#epoch)
+    if (this.#disposed || this.#maintenance || epoch !== this.#epoch)
       throw new Error('EXTENSION_HOST_STOPPED')
     for (const dependency of this.#order(id)) {
-      if (this.#diagnostics.get(dependency)?.error)
+      if (this.#pendingStops.has(dependency) || this.#diagnostics.get(dependency)?.error)
         throw new Error('EXTENSION_RESTART_REQUIRED')
       let running = this.#running.get(dependency)
       if (!running) {
@@ -1056,14 +1885,33 @@ export class ExtensionService {
           this.#publish({ kind: 'host', extensionId: dependency, generation, status: 'failed', errorCode: extensionError(error) })
           throw error
         }
-        running = { package: pkg, generation, abort, host, ready: Promise.resolve(), active: false, inFlight: 0, drained: new Set() }
+        running = { package: pkg, generation, abort, host, ready: Promise.resolve(), active: false, inFlight: 0, users: 0, runUsers: new Set(), inferencePreparations: new Set(), drained: new Set() }
+        if (pkg.manifest.contributes.inference && this.#ports.inference) {
+          const owner = running
+          running.inference = new ExtensionInference(this.store, pkg, this.#ports.inference, this.#inferenceSource(owner), () => this.#assertCurrent(owner), () => this.#publish({ kind: 'inference-models', extensionId: pkg.manifest.id }))
+        }
         this.#running.set(dependency, running)
+        const call = host.call.bind(host)
+        const owner = running
+        host.call = async (...args) => {
+          owner.users++
+          this.#scheduleIdle()
+          try {
+            return await call(...args)
+          }
+          finally {
+            owner.users--
+            this.#scheduleIdle()
+          }
+        }
         const start = performance.now()
         const instance = running
         this.#clearError(dependency)
-        running.ready = host.call('activate', { manifest: pkg.manifest, panes: pkg.manifest.apiVersion >= 3 ? this.#panes : [] }).then(() => {
+        running.ready = host.call('activate', { manifest: pkg.manifest, panes: pkg.manifest.apiVersion >= 3 ? this.#panes : [] }).then((result) => {
           this.#assertCurrent(instance)
+          instance.registeredCommands = result && typeof result === 'object' && !Array.isArray(result) && Array.isArray(result.commands) ? z.array(z.string()).parse(result.commands).filter(id => pkg.manifest.contributes.commands.some(command => command.id === id)) : []
           instance.active = true
+          this.#scheduleIdle()
           this.#publish({ kind: 'host', extensionId: dependency, generation, status: 'active', durationMs: Math.round(performance.now() - start) })
           this.#publishPanes(instance)
           this.#log(dependency, 'activated', undefined, Math.round(performance.now() - start))
@@ -1089,6 +1937,8 @@ export class ExtensionService {
       throw new Error('EXTENSION_DEPENDENCY_FAILED')
     for (const next of order) {
       const manifest = this.store.installed[next]!.current.manifest
+      if (manifest.executionScope !== 'service')
+        this.#requireDesktop()
       const issue = extensionCompatibilityIssue(manifest, this.store.appVersion)
       if (issue)
         throw new ExtensionCompatibilityError(manifest, issue)
@@ -1099,7 +1949,9 @@ export class ExtensionService {
   #assertCurrent(running: RunningExtension): void {
     const id = running.package.manifest.id
     const installed = this.store.installed[id]
-    if (this.#disposed || running.abort.signal.aborted || this.#running.get(id) !== running || !installed?.enabled || installed.current.revision !== running.package.revision)
+    if (running.package.manifest.executionScope !== 'service')
+      this.#requireDesktop()
+    if (this.#disposed || this.#maintenance || running.abort.signal.aborted || this.#running.get(id) !== running || !installed?.enabled || installed.current.revision !== running.package.revision)
       throw new Error('EXTENSION_HOST_STOPPED')
   }
 
@@ -1124,6 +1976,14 @@ export class ExtensionService {
     if (!running || running.generation !== generation)
       throw new Error('EXTENSION_HOST_STOPPED')
     try {
+      if (method === 'invocation.request') {
+        const input = z.object({ invocationId: z.uuid(), method: z.string().min(1).max(100), params: extensionJsonSchema }).strict().parse(params)
+        const invocation = this.#agentInvocations.get(input.invocationId) ?? this.#commandInvocations.get(input.invocationId)
+        if (!invocation || invocation.running !== running || ['invocation.request', 'agent.request'].includes(input.method))
+          throw new Error('EXTENSION_INVOCATION_EXPIRED')
+        invocation.signal.throwIfAborted()
+        return await invocation.track(() => this.#broker(running, input.method, parseExtensionRequestParams(input.method, input.params), invocation.signal, input.invocationId))
+      }
       return await this.#broker(running, method, parseExtensionRequestParams(method, params))
     }
     catch (error) {
@@ -1133,15 +1993,105 @@ export class ExtensionService {
   }
 
   async #broker(running: RunningExtension, method: string, params: unknown, lifetime = running.abort.signal, owner = running.generation): Promise<JsonValue> {
-    this.#assertCurrent(running)
+    if (/^(?:window\.|views\.|placements\.|interactions\.|links\.)/.test(method)) {
+      this.#requireDesktop()
+      lifetime = AbortSignal.any([lifetime, this.#desktopAbort.signal])
+    }
+    const assertCurrent = () => {
+      this.#assertCurrent(running)
+      lifetime.throwIfAborted()
+      if (owner !== running.generation && ![...this.#views.values()].some(view => view.session.id === owner && view.running === running && !view.abort.signal.aborted)) {
+        const invocation = this.#agentInvocations.get(owner) ?? this.#commandInvocations.get(owner)
+        if (!invocation || invocation.running !== running || invocation.signal.aborted)
+          throw new Error('EXTENSION_INVOCATION_EXPIRED')
+      }
+    }
+    assertCurrent()
+    if (running.package.manifest.executionScope === 'service' && owner === running.generation) {
+      const initialization = !running.active && ['storage.read', 'storage.get', 'storage.set', 'configuration.get'].includes(method)
+      if (!initialization && !['configuration.get', 'conditions.invalidate', 'agent.request'].includes(method))
+        throw new Error('EXTENSION_INVOCATION_REQUIRED')
+    }
     if (++running.inFlight > 64) {
       running.inFlight--
+      this.#scheduleIdle()
       throw new Error('EXTENSION_REQUEST_LIMIT')
     }
     const { id, dataVersion } = running.package.manifest
     try {
       let result: JsonValue
-      if (method === 'window.styles.set' || method === 'window.styles.remove') {
+      if (method === 'commands.changed') {
+        const input = z.object({ commands: z.array(z.string()).max(64) }).strict().parse(params)
+        if (input.commands.some(command => !running.package.manifest.contributes.commands.some(item => item.id === command)))
+          throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
+        running.registeredCommands = input.commands
+        this.#publish({ kind: 'host', extensionId: id, generation: running.generation, status: 'active' })
+        result = null
+      }
+      else if (method === 'taskCleanup.run') {
+        const input = z.object({ token: z.string().uuid() }).strict().parse(params)
+        const invocation = this.#cleanupInvocations.get(input.token)
+        const cleanup = this.#ports.taskCleanup
+        if (!invocation || invocation.running !== running || invocation.used || !running.package.manifest.permissions.legacyTaskCleanup || owner !== running.generation)
+          throw new Error('EXTENSION_METHOD_DENIED')
+        invocation.used = true
+        if (!cleanup)
+          throw new Error('EXTENSION_TASK_CLEANUP_UNAVAILABLE')
+        let progressUnavailable = false
+        const cleanupResult = await this.#taskCleanup.run({
+          extensionId: id,
+          signal: AbortSignal.any([running.abort.signal, invocation.abort.signal]),
+          cleanup,
+          confirm: async (preview, signal) => {
+            const cancel = () => {
+              void running.host.call('taskCleanup.cancel', { token: input.token }, AbortSignal.timeout(5000)).catch(() => {})
+            }
+            signal.addEventListener('abort', cancel, { once: true })
+            try {
+              if (signal.aborted)
+                throw new Error('EXTENSION_TASK_CLEANUP_EXPIRED')
+              const confirmed = await running.host.call('taskCleanup.confirm', { token: input.token, preview: { ...preview } }, signal)
+              if (typeof confirmed !== 'boolean')
+                throw new Error('EXTENSION_INVALID_ARGUMENT')
+              return confirmed
+            }
+            finally {
+              signal.removeEventListener('abort', cancel)
+            }
+          },
+          progress: async (progress) => {
+            if (progressUnavailable || running.abort.signal.aborted || invocation.abort.signal.aborted || this.#cleanupInvocations.get(input.token) !== invocation)
+              return
+            try {
+              await running.host.call('taskCleanup.progress', { token: input.token, progress: { ...progress } }, AbortSignal.any([running.abort.signal, invocation.abort.signal, AbortSignal.timeout(5000)]))
+            }
+            catch { progressUnavailable = true }
+          },
+          assertCurrent: () => {
+            this.#assertCurrent(running)
+            if (this.#cleanupInvocations.get(input.token) !== invocation)
+              throw new Error('EXTENSION_TASK_CLEANUP_EXPIRED')
+            if (progressUnavailable)
+              throw new Error('EXTENSION_TASK_CLEANUP_UNAVAILABLE')
+          },
+        })
+        invocation.result = cleanupResult
+        result = { ...cleanupResult, summary: { ...cleanupResult.summary } }
+      }
+      else if (method.startsWith('inference.')) {
+        result = await this.#inferenceRequests.request({
+          identity: running,
+          manifest: running.package.manifest,
+          signal: running.abort.signal,
+          inference: running.inference,
+          preparations: running.inferencePreparations,
+          call: running.host.call.bind(running.host),
+          source: () => this.#inferenceSource(running),
+          assertCurrent: () => this.#assertCurrent(running),
+          changed: () => this.#publish({ kind: 'inference-models', extensionId: id }),
+        }, method, params, lifetime, owner)
+      }
+      else if (method === 'window.styles.set' || method === 'window.styles.remove') {
         if (running.package.manifest.apiVersion < 3 || !running.package.manifest.permissions.windowEffects)
           throw new Error('EXTENSION_PERMISSION_DENIED')
         running.windowStyles ??= new Map()
@@ -1157,7 +2107,12 @@ export class ExtensionService {
         result = null
       }
       else if (method === 'themes.request') {
-        result = await this.#themeRequest(running, `${id}:${running.generation}`, params, () => this.#assertCurrent(running))
+        result = await this.#themeRequest(running, `${id}:${running.generation}`, params, assertCurrent, lifetime)
+      }
+      else if (method === 'shells.detect') {
+        z.null().parse(params)
+        const detected = await this.#detectShells(id, true)
+        result = detected.candidates.map(candidate => ({ ...candidate }))
       }
       else if (method === 'configuration.get') {
         result = await this.store.configuration(id)
@@ -1176,6 +2131,8 @@ export class ExtensionService {
         if (!invocation || invocation.running !== running || !permissions.agent || !this.#ports.agentRequest)
           throw new Error('EXTENSION_AGENT_UNAVAILABLE')
         invocation.signal.throwIfAborted()
+        if (['task.scope', 'artifacts.publish', 'results.addImage'].includes(input.method) && (!invocation.access || (input.method === 'artifacts.publish' && invocation.access !== 'write')))
+          throw new Error('EXTENSION_PERMISSION_DENIED')
         const capability = extensionAgentCapabilities[input.method]
         if (!capability.permitted(permissions))
           throw new Error('EXTENSION_PERMISSION_DENIED')
@@ -1189,7 +2146,7 @@ export class ExtensionService {
       }
       else if (method === 'storage.set') {
         const data = z.object({ value: extensionJsonSchema, version: z.literal(dataVersion) }).strict().parse(params)
-        await this.store.saveData(id, data.value, data.version, () => this.#assertCurrent(running))
+        await this.store.saveData(id, data.value, data.version, () => assertCurrent())
         result = null
       }
       else if (method === 'notifications.show') {
@@ -1208,7 +2165,7 @@ export class ExtensionService {
           const input = extensionScheduleInputSchema.parse(params)
           if (!running.package.manifest.contributes.commands.some(command => command.id === input.command))
             throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
-          result = await this.scheduler.set(id, input, () => this.#assertCurrent(running))
+          result = await this.scheduler.set(id, input, () => assertCurrent())
         }
         else {
           const input = z.object({ id: extensionScheduleIdSchema }).strict().parse(params)
@@ -1216,7 +2173,7 @@ export class ExtensionService {
             result = this.scheduler.get(id, input.id)
           }
           else if (method === 'schedules.remove') {
-            await this.scheduler.remove(id, input.id, () => this.#assertCurrent(running))
+            await this.scheduler.remove(id, input.id, () => assertCurrent())
             result = null
           }
           else {
@@ -1224,19 +2181,27 @@ export class ExtensionService {
           }
         }
       }
+      else if (method === 'resources.beginCreate') {
+        const input = extensionResourceCreateSchema.parse(params)
+        const signal = AbortSignal.any([running.abort.signal, lifetime])
+        result = await this.#uploads.create(running, owner, () => this.store.resources.create(id, input, signal, assertCurrent))
+      }
+      else if (['resources.writeChunk', 'resources.commitSave', 'resources.cancelSave'].includes(method)) {
+        result = await this.#uploads.request(running, owner, method, params)
+      }
       else if (method === 'resources.readText') {
         const { id: resource } = z.object({ id: z.string().uuid() }).strict().parse(params)
         const allowLocal = running.package.manifest.permissions.localResources
         result = (await this.store.resources.list(id, allowLocal)).some(item => item.id === resource)
           ? await this.store.resources.readText(id, resource, lifetime, allowLocal)
-          : await this.#ports.readText(await this.#resource(running, resource), lifetime)
+          : await this.#selected.text(this.#selectedAccess(running), resource, lifetime)
       }
       else if (method === 'resources.listFiles') {
         result = await this.store.resources.list(id, running.package.manifest.permissions.localResources)
       }
       else if (method === 'resources.getUrl') {
         const path = await this.#resourcePath(running, params)
-        this.#assertCurrent(running)
+        assertCurrent()
         running.resourceEndpoint ??= this.#ports.createView(running.package)
         result = new URL(path, running.resourceEndpoint.url).href
       }
@@ -1246,49 +2211,61 @@ export class ExtensionService {
       }
       else if (method === 'resources.release') {
         const input = z.object({ id: z.string().uuid() }).strict().parse(params)
-        await this.store.resources.release(id, input.id, () => this.#assertCurrent(running))
+        await this.store.resources.release(id, input.id, () => assertCurrent())
         result = null
+      }
+      else if (method === 'resources.hash') {
+        const input = extensionResourceHashRequestSchema.parse(params)
+        result = await this.#downloads.run(input.id, running, owner, [running.abort.signal, lifetime], async (signal) => {
+          const allowLocal = running.package.manifest.permissions.localResources
+          if ((await this.store.resources.list(id, allowLocal)).some(resource => resource.id === input.resourceId)) {
+            const result = await this.store.resources.hash(id, input.resourceId, signal, allowLocal)
+            signal.throwIfAborted()
+            return result
+          }
+          else {
+            if (owner !== running.generation && this.#views.get(owner)?.input.resource?.id !== input.resourceId)
+              throw new Error('EXTENSION_RESOURCE_DENIED')
+            const result = await hashResourceResponse(await this.#selected.response(this.#selectedAccess(running), input.resourceId, signal), signal)
+            signal.throwIfAborted()
+            return result
+          }
+        })
       }
       else if (method === 'resources.importFile' || method === 'network.download') {
         const input = z.object({ id: z.string().uuid(), url: z.string().url().max(8192).optional(), resourceId: z.string().uuid().optional(), name: z.string().min(1).max(255).regex(/^[^/\\\0]+$/).optional() }).strict().parse(params)
-        if (this.#downloads.has(input.id))
-          throw new Error('EXTENSION_RESOURCE_DOWNLOAD_EXISTS')
-        const abort = new AbortController()
-        this.#downloads.set(input.id, { running, owner, abort })
-        const signal = AbortSignal.any([running.abort.signal, lifetime, abort.signal])
-        const guard = () => {
-          signal.throwIfAborted()
-          this.#assertCurrent(running)
-        }
-        let response: Response | undefined
-        try {
-          if (method === 'network.download') {
-            if (!input.url || input.resourceId)
+        result = await this.#downloads.run(input.id, running, owner, [running.abort.signal, lifetime], async (signal) => {
+          const guard = () => {
+            signal.throwIfAborted()
+            assertCurrent()
+          }
+          let response: Response | undefined
+          try {
+            if (method === 'network.download' && (!input.url || input.resourceId))
               throw new Error('EXTENSION_INVALID_ARGUMENT')
-            response = await this.#networkResponse(running, input.url, signal)
-          }
-          else {
-            if (!input.resourceId || input.url)
+            if (method === 'resources.importFile' && (!input.resourceId || input.url))
               throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
-            response = await this.#fileResponse(running, { resourceId: input.resourceId }, guard, signal)
+            const copied = input.resourceId ? await this.store.resources.copy(id, input.resourceId, input.name, guard) : null
+            if (copied) {
+              return copied
+            }
+            else {
+              response = input.url
+                ? await this.#networkResponse(running, input.url, signal)
+                : await this.#fileResponse(running, { resourceId: input.resourceId! }, guard, signal)
+              const name = input.name ?? (input.url ? decodeURIComponent(new URL(input.url).pathname.split('/').at(-1) || 'download') : 'resource')
+              const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream'
+              return await this.store.resources.import(id, name.slice(0, 255), mimeType, response, signal, guard)
+            }
           }
-          const name = input.name ?? (input.url ? decodeURIComponent(new URL(input.url).pathname.split('/').at(-1) || 'download') : 'resource')
-          const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream'
-          result = await this.store.resources.import(id, name.slice(0, 255), mimeType, response, signal, guard)
-        }
-        finally {
-          this.#downloads.delete(input.id)
-          await response?.body?.cancel().catch(() => {})
-        }
+          finally {
+            await response?.body?.cancel().catch(() => {})
+          }
+        })
       }
       else if (method === 'network.cancel') {
         const input = z.object({ id: z.string().uuid() }).strict().parse(params)
-        const download = this.#downloads.get(input.id)
-        if (download) {
-          if (download.running !== running || download.owner !== owner)
-            throw new Error('EXTENSION_RESOURCE_DENIED')
-          download.abort.abort(new Error('EXTENSION_RESOURCE_DOWNLOAD_CANCELLED'))
-        }
+        this.#downloads.cancel(input.id, running, owner)
         result = null
       }
       else if (method === 'links.openExternal') {
@@ -1328,7 +2305,7 @@ export class ExtensionService {
       else if (method === 'views.broadcast') {
         if (running.package.manifest.apiVersion < 3)
           throw new Error('EXTENSION_METHOD_DENIED')
-        await this.#ports.workbench({ kind: 'message', requestId: randomUUID(), extensionId: id, generation: running.generation, message: extensionJsonSchema.parse(params) }, running.abort.signal)
+        await this.#ports.workbench({ kind: 'message', requestId: randomUUID(), extensionId: id, generation: running.generation, message: extensionJsonSchema.parse(params) }, lifetime)
         result = null
       }
       else if (method === 'placements.show' || method === 'placements.hide') {
@@ -1340,7 +2317,7 @@ export class ExtensionService {
         if (!!(placement.kind === 'view' && placement.interaction) !== !!input.interactionId || (input.interactionId && interaction?.running !== running))
           throw new Error('EXTENSION_INTERACTION_ENDED')
         const requestId = randomUUID()
-        result = await this.#ports.workbench({ kind: 'placement', requestId, extensionId: id, generation: running.generation, placementId: placement.id, visible: method === 'placements.show', ...(input.instanceId ? { instanceId: input.instanceId } : {}), ...(input.interactionId ? { interactionId: input.interactionId } : {}) }, interaction ? AbortSignal.any([running.abort.signal, interaction.abort.signal]) : running.abort.signal)
+        result = await this.#ports.workbench({ kind: 'placement', requestId, extensionId: id, generation: running.generation, placementId: placement.id, visible: method === 'placements.show', ...(input.instanceId ? { instanceId: input.instanceId } : {}), ...(input.interactionId ? { interactionId: input.interactionId } : {}) }, interaction ? AbortSignal.any([lifetime, interaction.abort.signal]) : lifetime)
         if (placement.kind !== 'view') {
           if (result !== requestId)
             throw new Error('EXTENSION_PLACEMENT_UNAVAILABLE')
@@ -1360,9 +2337,9 @@ export class ExtensionService {
         if (view.resource === 'selected-file' && !input.resource)
           throw new Error('EXTENSION_RESOURCE_REQUIRED')
         if (input.resource)
-          await this.#resource(running, input.resource.id)
-        this.#assertCurrent(running)
-        result = await this.#ports.workbench({ kind: 'open', requestId: randomUUID(), extensionId: id, generation: running.generation, viewType: view.id, resource: input.resource, state: input.state, stateVersion: view.stateVersion }, running.abort.signal)
+          await this.#selected.resolve(this.#selectedAccess(running), input.resource.id)
+        assertCurrent()
+        result = await this.#ports.workbench({ kind: 'open', requestId: randomUUID(), extensionId: id, generation: running.generation, viewType: view.id, resource: input.resource, state: input.state, stateVersion: view.stateVersion }, lifetime)
         if (!result)
           throw new Error('EXTENSION_VIEW_UNAVAILABLE')
       }
@@ -1373,11 +2350,12 @@ export class ExtensionService {
       else {
         throw new Error('EXTENSION_METHOD_DENIED')
       }
-      this.#assertCurrent(running)
+      assertCurrent()
       return result
     }
     finally {
       running.inFlight--
+      this.#scheduleIdle()
       if (!running.inFlight) {
         this.#retired.delete(running)
         for (const resolve of running.drained) resolve()
@@ -1386,12 +2364,58 @@ export class ExtensionService {
     }
   }
 
-  async #resource(running: RunningExtension, id: string): Promise<SpaceFileTarget> {
-    if (running.package.manifest.permissions.selectedResource !== 'read')
-      throw new Error('EXTENSION_RESOURCE_DENIED')
-    const target = await this.store.resolveGrant(running.package.manifest.id, id)
-    this.#assertCurrent(running)
-    return target
+  async #referenceMaterial(view: RunningView, input: ExtensionReferenceInput): Promise<ExtensionReferenceMaterial> {
+    const { running } = view
+    const extensionId = running.package.manifest.id
+    const selected = view.input.resource
+    const signal = AbortSignal.any([view.abort.signal, running.abort.signal])
+    if (input.kind === 'content') {
+      if (input.source === 'view' && !running.package.manifest.contributes.views.some(contribution => contribution.id === view.input.viewType && contribution.resource !== 'selected-file'))
+        throw new Error('EXTENSION_RESOURCE_REQUIRED')
+      let source: ExtensionFileOpeningSource | null = null
+      if (selected && input.source !== 'view') {
+        const response = await this.#selected.response(this.#selectedAccess(running), selected.id, signal)
+        await response.body?.cancel()
+        source = await this.#selected.resolve(this.#selectedAccess(running), selected.id)
+      }
+      const target = extensionReferenceTargetSchema.parse({ extensionId, viewId: view.input.viewId, viewType: view.input.viewType, source })
+      return {
+        kind: 'quote',
+        quote: buddyViewQuoteSchema.parse({
+          id: randomUUID(),
+          text: input.text,
+          source: { kind: 'view', title: input.title, provider: `extension:${extensionId}`, target },
+          ...(input.locator ? { locator: input.locator } : {}),
+        }),
+      }
+    }
+    const resourceId = input.resource.id
+    let name: string
+    let response: Response
+    if (selected?.id === resourceId) {
+      const source = await this.#selected.resolve(this.#selectedAccess(running), resourceId)
+      response = await this.#selected.response(this.#selectedAccess(running), resourceId, signal)
+      if (source.kind === 'space' && !this.#selected.hasSnapshot(resourceId)) {
+        await response.body?.cancel()
+        return { kind: 'source', source: { spaceId: source.target.spaceId, bindingId: source.target.directoryId, relativePath: source.target.path } }
+      }
+      name = selected.name
+    }
+    else {
+      const allowLocal = running.package.manifest.permissions.localResources
+      const resource = (await this.store.resources.list(extensionId, allowLocal)).find(resource => resource.id === resourceId)
+      if (!resource)
+        throw new Error('EXTENSION_RESOURCE_DENIED')
+      name = resource.name
+      response = await this.store.resources.response(extensionId, resourceId, new Request('https://resource.invalid/'), signal, allowLocal)
+    }
+    const bytes = await readResponseBytes(response, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
+    signal.throwIfAborted()
+    return { kind: 'file', name, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', base64: Buffer.from(bytes).toString('base64') }
+  }
+
+  #selectedAccess(running: RunningExtension) {
+    return { owner: running, manifest: running.package.manifest, signal: running.abort.signal, assertCurrent: () => this.#assertCurrent(running) }
   }
 
   async #resourcePath(running: RunningExtension, params: unknown): Promise<string> {
@@ -1424,9 +2448,7 @@ export class ExtensionService {
       return this.store.resources.response(id, source.resourceId, new Request('https://resource.invalid/'), AbortSignal.any([lifetime, running.abort.signal]), allowLocal)
     if (spaceResource !== undefined && source.resourceId !== spaceResource)
       throw new Error('EXTENSION_RESOURCE_DENIED')
-    if (!this.#ports.readResource)
-      throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
-    return this.#ports.readResource(await this.#resource(running, source.resourceId), AbortSignal.any([lifetime, running.abort.signal]))
+    return this.#selected.response(this.#selectedAccess(running), source.resourceId, lifetime)
   }
 
   #networkUrl(running: RunningExtension, raw: string): URL {
@@ -1436,13 +2458,13 @@ export class ExtensionService {
     return parsed
   }
 
-  async #networkResponse(running: RunningExtension, raw: string, signal: AbortSignal): Promise<Response> {
+  async #networkResponse(running: RunningExtension, raw: string, signal: AbortSignal, headers?: Record<string, string>): Promise<Response> {
     let url = raw
     for (let redirects = 0; redirects < 4; redirects++) {
       signal.throwIfAborted()
       const parsed = this.#networkUrl(running, url)
       this.#assertCurrent(running)
-      const response = await this.#ports.get(parsed.href, { signal })
+      const response = await this.#ports.get(parsed.href, { signal, ...(headers ? { headers } : {}) })
       if (signal.aborted) {
         await response.body?.cancel()
         signal.throwIfAborted()
@@ -1460,12 +2482,12 @@ export class ExtensionService {
     throw new Error('EXTENSION_NETWORK_REDIRECT_LIMIT')
   }
 
-  async #fetch(running: RunningExtension, raw: string, lifetime: AbortSignal): Promise<JsonValue> {
+  async #fetch(running: RunningExtension, raw: string, lifetime: AbortSignal): Promise<ExtensionNetworkResponse> {
     const signal = AbortSignal.any([running.abort.signal, lifetime, AbortSignal.timeout(15000)])
     try {
       const response = await this.#networkResponse(running, raw, signal)
       const body = await readResponseBytes(response, 1024 * 1024)
-      return { status: response.status, text: new TextDecoder().decode(body) }
+      return { status: response.status, text: new TextDecoder().decode(body), headers: projectExtensionNetworkHeaders(response.headers) }
     }
     catch (error) {
       if (signal.aborted && signal.reason?.name === 'TimeoutError')
@@ -1492,15 +2514,22 @@ export class ExtensionService {
 
   async #stopHost(id: string): Promise<void> {
     this.conditions.invalidate({ extensionId: id })
-    const running = this.#running.get(id)
+    const running = this.#pendingStops.get(id) ?? this.#running.get(id)
     if (!running)
       return
+    this.#pendingStops.set(id, running)
+    if (running.idleTimer)
+      clearTimeout(running.idleTimer)
+    running.idleTimer = undefined
+    running.runUsers.clear()
     this.#running.delete(id)
     running.resourceEndpoint?.dispose()
     this.#ports.themes?.releaseOwner(`${id}:${running.generation}`)
     if (running.inFlight)
       this.#retired.add(running)
     running.abort.abort()
+    await this.#uploads.dispose(running)
+    this.#selected.releaseOwner(running)
     this.#publish({ kind: 'host', extensionId: id, generation: running.generation, status: 'stopping' })
     for (const [interactionId, interaction] of this.#interactions) {
       if (interaction.running === running)
@@ -1513,7 +2542,11 @@ export class ExtensionService {
     }
     this.scheduler.refresh()
     try {
+      await running.inference?.dispose()
+      await Promise.allSettled([...running.inferencePreparations])
       await running.host.dispose()
+      this.#pendingStops.delete(id)
+      this.#scheduleIdle()
       this.#publish({ kind: 'host', extensionId: id, generation: running.generation, status: 'stopped' })
     }
     catch (error) {
@@ -1522,19 +2555,31 @@ export class ExtensionService {
     }
   }
 
+  async #stopAndSyncCapabilities(id: string, clearData = false): Promise<void> {
+    try {
+      await this.#stopClosure(id)
+    }
+    finally {
+      await this.#ports.syncCapabilities?.(this.#capabilityDescriptors(), clearData ? id : undefined)
+    }
+  }
+
   async #stopClosure(id: string): Promise<void> {
     const affected = new Set([id])
     let changed = true
     while (changed) {
       changed = false
-      for (const [next, running] of this.#running) {
+      for (const [next, running] of new Map([...this.#running, ...this.#pendingStops])) {
         if (!affected.has(next) && Object.keys(running.package.manifest.dependencies).some(dependency => affected.has(dependency))) {
           affected.add(next)
           changed = true
         }
       }
     }
-    await Promise.all([...affected].reverse().map(next => this.#stop(next)))
+    const stopped = await Promise.allSettled([...affected].reverse().map(next => this.#stop(next)))
+    const failed = stopped.find(result => result.status === 'rejected')
+    if (failed?.status === 'rejected')
+      throw failed.reason
   }
 
   #requestFailed(id: string, method: string, error: unknown): void {
@@ -1558,7 +2603,7 @@ export class ExtensionService {
   #mutate(operation: () => Promise<void>): Promise<void> {
     const task = this.#mutating.catch(() => {}).then(async () => {
       await this.initialize()
-      if (this.#disposed)
+      if (this.#disposed || this.#maintenance)
         throw new Error('EXTENSION_HOST_STOPPED')
       try {
         await operation()
@@ -1571,19 +2616,24 @@ export class ExtensionService {
     return task
   }
 
-  #closeView(view: RunningView): void {
+  #closeView(view: RunningView, retainResource?: string): void {
     if (this.#views.get(view.input.viewId) !== view)
       return
     this.#views.delete(view.input.viewId)
+    const resourceId = view.input.resource?.id
+    if (resourceId && resourceId !== retainResource && ![...this.#views.values()].some(current => current.input.resource?.id === resourceId))
+      this.#selected.release(resourceId)
     this.#ports.themes?.releaseOwner(`${view.running.package.manifest.id}:${view.running.generation}:${view.input.viewId}`)
+    this.#cancelUnconfirmedTaskCleanup(view.running)
     view.abort.abort()
-    const cleanups: Promise<void>[] = []
+    const cleanups: Promise<void>[] = [this.#uploads.dispose(view.running, view.session.id)]
+    if (this.#documents)
+      cleanups.push(this.#documents.close(view.input.extensionId, view.input.viewId, view.session.token))
     try {
       view.dispose()
     }
     catch (error) { cleanups.push(Promise.reject(error)) }
-    for (const writer of view.writers.values()) cleanups.push(writer.dispose())
-    view.writers.clear()
+    cleanups.push(view.exports.dispose())
     this.#publish({ kind: 'view', extensionId: view.input.extensionId, generation: view.running.generation, viewId: view.input.viewId, status: 'closed' })
     const cleanup = Promise.allSettled(cleanups).then((results) => {
       const failure = results.find(result => result.status === 'rejected')
@@ -1592,7 +2642,10 @@ export class ExtensionService {
         this.#viewCleanupError ??= new Error(errorCode)
         this.#publish({ kind: 'view', extensionId: view.input.extensionId, generation: view.running.generation, viewId: view.input.viewId, status: 'cleanup-failed', errorCode })
       }
-    }).finally(() => this.#viewCleanups.delete(cleanup))
+    }).finally(() => {
+      this.#viewCleanups.delete(cleanup)
+      this.#scheduleIdle()
+    })
     this.#viewCleanups.add(cleanup)
   }
 

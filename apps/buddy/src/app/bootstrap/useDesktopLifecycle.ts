@@ -1,4 +1,5 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
+import type { ClosePreparation } from '@buddy-shared/lifecycle/closePreparation'
 import type { useDesktopShellState } from '../shell/useDesktopShellState'
 import type { DesktopAppState } from './useDesktopAppState'
 import type { AutomationCapability } from '@/modules/automations'
@@ -16,7 +17,8 @@ interface DesktopLifecycleOptions {
   taskIndex: TaskIndexController
   prepareSurface?: () => Promise<void>
   flushSurface?: () => Promise<boolean>
-  refreshSurface?: () => Promise<void>
+  prepareQuit?: (signal: AbortSignal) => Promise<ClosePreparation | false>
+  refreshSurface?: (generationChanged: boolean) => Promise<void>
 }
 
 export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
@@ -25,6 +27,7 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
   const dataReady = shallowRef(false)
   const failed = shallowRef(false)
   let disposed = false
+  let restoredGeneration: string | null = null
   let indexInitialized = false
   let initialAttemptSettled = false
   let resolveReady!: () => void
@@ -32,8 +35,9 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
     resolveReady = resolve
   })
   let tail = Promise.resolve()
-  let requestedGeneration: string | null = null
+  let requested: { generation: string } | null = null
   const runtimeReady = computed(() => state.value.stages.some(stage => stage.stage === 'runtime.connection' && stage.status === 'completed'))
+  const maintenance = computed(() => state.value.maintenance)
   const loading = computed(() => !dataReady.value && !failed.value && state.value.status !== 'failed')
   const hasFailed = computed(() => failed.value || state.value.status === 'failed')
 
@@ -47,23 +51,28 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
 
   function scheduleRefresh(force = false): Promise<void> {
     const generation = state.value.generation
-    if (!generation || !runtimeReady.value || (!force && generation === requestedGeneration))
+    if (!generation || !runtimeReady.value || (!force && generation === requested?.generation))
       return tail
-    requestedGeneration = generation
+    const request = { generation }
+    requested = request
+    const isCurrent = () => !disposed && requested === request
     dataReady.value = false
     failed.value = false
     tail = tail.then(async () => {
-      if (disposed || generation !== state.value.generation || !runtimeReady.value)
+      if (!isCurrent())
         return
       const host = new ServiceHost()
       const reports: Promise<void>[] = []
       const subscription = host.lifecycle.onDidChange((change) => {
-        const report = Promise.resolve().then(() => api.app.startup.reportLifecycle({ generation, change }))
+        const report = Promise.resolve().then(async () => {
+          if (isCurrent())
+            await api.app.startup.reportLifecycle({ generation, change })
+        })
         void report.catch(() => {})
         reports.push(report)
       })
       const assertActive = () => {
-        if (disposed || generation !== state.value.generation || !runtimeReady.value)
+        if (!isCurrent())
           throw new DOMException('Startup superseded', 'AbortError')
       }
       try {
@@ -79,7 +88,7 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
             host.step('renderer.tasks', async () => {
               if (indexInitialized) {
                 await taskIndex.refresh()
-                await options.refreshSurface?.()
+                await options.refreshSurface?.(restoredGeneration !== generation)
               }
               else {
                 await taskIndex.initialize()
@@ -100,25 +109,30 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
           })
         })
         await Promise.all(reports)
-        if (!disposed && generation === state.value.generation && runtimeReady.value)
+        if (isCurrent()) {
+          restoredGeneration = generation
           dataReady.value = true
+        }
       }
       catch {
         await Promise.allSettled(reports)
-        if (!disposed && generation === state.value.generation)
+        if (isCurrent())
           failed.value = true
       }
       finally {
         subscription.dispose()
-        initialAttemptSettled = true
-        resolveReady()
+        if (isCurrent()) {
+          initialAttemptSettled = true
+          resolveReady()
+        }
       }
     })
     return tail
   }
 
   const stopRuntimeWatch = watch([() => state.value.generation, runtimeReady], () => {
-    if (!runtimeReady.value) {
+    if (!runtimeReady.value || !state.value.generation) {
+      requested = null
       dataReady.value = false
       return
     }
@@ -144,15 +158,32 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
     if (indexInitialized && !disposed)
       void Promise.resolve(options.flushSurface?.()).catch(() => undefined)
   })
-  const stopBeforeQuitListener = api.app.onBeforeQuit(async () => {
-    if (!indexInitialized)
-      return true
+  const quitRequests = new Map<string, AbortController>()
+  const stopQuitCancelListener = api.app.onQuitPreparationCancelled((id) => {
+    quitRequests.get(id)?.abort()
+  })
+  const stopBeforeQuitListener = api.app.onBeforeQuit(async (requestId) => {
+    const abort = new AbortController()
+    quitRequests.set(requestId, abort)
+    const { signal } = abort
     try {
+      if (!indexInitialized)
+        return !disposed
       await tail
-      return !disposed && (await options.flushSurface?.() ?? true)
+      if (disposed || signal.aborted)
+        return false
+      const preparation = await options.prepareQuit?.(signal)
+      if (preparation === false || disposed || signal.aborted)
+        return false
+      const flushed = await options.flushSurface?.() ?? true
+      return flushed && !disposed && !signal.aborted && (preparation?.validate() ?? true)
     }
     catch {
       return false
+    }
+    finally {
+      quitRequests.delete(requestId)
+      abort.abort()
     }
   })
 
@@ -160,6 +191,9 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
     disposed = true
     stopHiddenListener()
     stopBeforeQuitListener()
+    stopQuitCancelListener()
+    for (const abort of quitRequests.values()) abort.abort()
+    quitRequests.clear()
     stopRuntimeWatch()
     resolveReady()
     automations.dispose()
@@ -167,5 +201,5 @@ export function useDesktopLifecycle(options: DesktopLifecycleOptions) {
     appState.dispose()
   })
 
-  return { ready, state, loading, failed: hasFailed, dataReady, retry }
+  return { ready, state, loading, maintenance, failed: hasFailed, dataReady, retry }
 }
