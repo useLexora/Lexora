@@ -259,6 +259,38 @@ describe('conversationMessageNode header layout and actions', () => {
     expect(trailing.querySelector('[data-testid="canvas-node-followup"]') !== null).toBe(canFollowup)
   })
 
+  it('allows a fork from a completed answer while edit and retry stay locked', async () => {
+    const root = mountNode({
+      direction: 'horizontal',
+      canMutate: false,
+      canFork: true,
+      message: {
+        id: 'answer:completed',
+        canFollowup: true,
+        branchId: 'branch:1',
+        parentId: 'question:1',
+        kind: 'answer',
+        messageId: 'msg:1',
+        runId: 'run:1',
+        text: '已完成的回答',
+        quotes: [],
+        quoteCount: 0,
+        attachments: [],
+        attachmentCount: 0,
+        artifacts: [],
+        artifactCount: 0,
+        metadata: null,
+        status: 'completed',
+        active: false,
+        toolCount: 0,
+        attempts: [],
+      },
+    })
+    await nextTick()
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="canvas-node-retry"]')?.disabled).toBe(true)
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="canvas-node-followup"]')?.disabled).toBe(false)
+  })
+
   it('renders draft node with status in trailing and no actions', async () => {
     const root = mountNode({
       direction: 'horizontal',

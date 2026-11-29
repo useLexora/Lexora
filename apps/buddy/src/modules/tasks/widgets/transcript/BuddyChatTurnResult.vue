@@ -10,6 +10,7 @@ import BuddyChatActionToolbar from './BuddyChatActionToolbar.vue'
 const props = defineProps<{
   actionsDisabled: boolean
   branchNavigationDisabled?: boolean
+  followupDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   language: BuddyLocale
   followingUp?: boolean
@@ -33,6 +34,7 @@ const actions = computed(() => projectChatAgentTurnActions(props.turn, props.act
     <BuddyChatActionToolbar
       :actions="actions"
       :branch-navigation-disabled="branchNavigationDisabled"
+      :followup-disabled="followupDisabled"
       :branch-navigator="branchNavigator"
       copy-text=""
       :created-at="turn.completedAt ?? turn.startedAt"

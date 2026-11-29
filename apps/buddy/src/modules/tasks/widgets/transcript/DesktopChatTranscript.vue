@@ -27,6 +27,7 @@ const props = defineProps<{
   activeBranchId: string
   actionsDisabled: boolean
   branchNavigationDisabled?: boolean
+  followupDisabled?: boolean
   branches: ReadonlyArray<LocalConversationBranch>
   changeSets: ReadonlyArray<LocalChangeSetSummary>
   conversationId: string
@@ -167,6 +168,7 @@ defineExpose<BuddyChatMessageListHandle>({
     :active-branch-id="activeBranchId"
     :actions-disabled="actionsDisabled"
     :branch-navigation-disabled="branchNavigationDisabled"
+    :followup-disabled="followupDisabled"
     :branch-navigators="branchNavigators"
     :conversation-id="conversationId"
     :display-rows="displayRows"

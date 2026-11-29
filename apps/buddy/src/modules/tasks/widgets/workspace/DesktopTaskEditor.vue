@@ -84,6 +84,10 @@ provideConversationStatusPanel({
 watch(chatSession.activeConversationId, () => {
   viewMode.value = 'chat'
 })
+watch(() => props.active && workspace.tree.revealNodeId.value, (nodeId) => {
+  if (nodeId)
+    viewMode.value = 'canvas'
+}, { immediate: true })
 watch(notificationTargetMessageId, (messageId) => {
   if (messageId)
     viewMode.value = 'chat'

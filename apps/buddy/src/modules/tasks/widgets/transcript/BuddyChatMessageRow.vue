@@ -26,6 +26,7 @@ import { useChatContent } from './chatContentContext'
 const props = defineProps<{
   actionsDisabled: boolean
   branchNavigationDisabled?: boolean
+  followupDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   editing: boolean
   canFollowup?: boolean
@@ -124,6 +125,7 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
       v-if="hasActions"
       :actions="actions"
       :branch-navigation-disabled="branchNavigationDisabled"
+      :followup-disabled="followupDisabled"
       :branch-navigator="branchNavigator"
       class="buddy-chat-message__actions"
       :class="{ 'has-usage': turnUsage, 'has-turn-result': turnResult, 'has-branches': branchNavigator }"

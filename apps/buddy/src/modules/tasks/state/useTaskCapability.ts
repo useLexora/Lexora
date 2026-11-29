@@ -65,7 +65,7 @@ export interface UseTaskCapabilityOptions {
   modelProviders: ModelProvidersStore
   runtimeSupervisor: RuntimeSupervisorStore
   onDraftCommitted?: (draftId: string, conversationId: string) => void
-  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean }) => Promise<boolean>
+  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean, canvasNodeId?: string }) => Promise<boolean>
 }
 
 export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapability {
@@ -246,8 +246,11 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     conversationModel: () => actorModel.modelSelection.value,
   })
   const activeRun = computed(() => {
+    const branchId = activeBranchId.value
+    if (!branchId)
+      return null
     const actorId = actorInput.actorId.value
-    const active = runs.value.filter(run => run.status === 'queued' || run.status === 'running')
+    const active = runs.value.filter(run => (run.status === 'queued' || run.status === 'running') && run.branchId === branchId)
     return actorId ? active.find(run => run.buddyId === actorId) ?? null : active.length === 1 ? active[0]! : null
   })
   const stopSpaceFollow = api.localChat.conversations.onChanged((conversation) => {
@@ -459,6 +462,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   })
   const {
     activateBranch,
+    canForkBranch,
     canMutateBranch,
     canSend,
     pendingQueueActions,
@@ -708,6 +712,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       inputDelivery: actorInput.delivery,
       activeRun: readonly(activeRun),
       approvalViews: readonly(approvalViews),
+      canForkBranch: readonly(canForkBranch),
       canMutateBranch: readonly(canMutateBranch),
       canSend: readonly(canSend),
       queuedMessages,

@@ -23,6 +23,7 @@ export function useConversationCanvas(options: {
   minimapVisible: Readonly<Ref<boolean>>
   active: Readonly<Ref<boolean>>
   canMutate: Readonly<Ref<boolean>>
+  canFork: Readonly<Ref<boolean>>
 }) {
   const graph = shallowRef<Graph | null>(null)
   const zoom = shallowRef(100)
@@ -224,6 +225,7 @@ export function useConversationCanvas(options: {
       message,
       direction: options.direction.value,
       canMutate: options.canMutate.value,
+      canFork: options.canFork.value,
     }
   }
 
@@ -237,7 +239,7 @@ export function useConversationCanvas(options: {
   }
 
   function sameData(previous: ConversationCanvasData | undefined, next: ConversationCanvasData) {
-    return previous && previous.direction === next.direction && previous.canMutate === next.canMutate
+    return previous && previous.direction === next.direction && previous.canMutate === next.canMutate && previous.canFork === next.canFork
       && (previous.message === next.message || messageSignature(previous.message) === messageSignature(next.message))
   }
 
@@ -430,7 +432,10 @@ export function useConversationCanvas(options: {
     scheduleLayout()
   }, { flush: 'sync' })
   watch(options.nodes, schedulePresentation, { flush: 'post' })
-  watch(options.canMutate, schedulePresentation, { flush: 'sync' })
+  watch([options.canMutate, options.canFork], () => {
+    finishInteraction()
+    schedulePresentation()
+  }, { flush: 'sync' })
   function syncMinimap() {
     const value = graph.value
     if (!value)

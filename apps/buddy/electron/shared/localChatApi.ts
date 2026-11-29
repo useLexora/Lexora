@@ -529,7 +529,7 @@ export interface LocalChatApi {
     onChanged: (listener: (conversation: LocalConversation) => void) => () => void
     onTimelineChanged: (listener: (event: ConversationTimelineChangeNotice) => void) => () => void
     getNodeDetail: (input: ConversationNodeDetailRequest) => Promise<LocalConversationTimelinePage>
-    getTree: (conversationId: string) => Promise<LocalConversationTree>
+    getTree: (conversationId: string, branchId?: string) => Promise<LocalConversationTree>
     list: (limit?: number, filter?: ConversationListFilter) => Promise<ReadonlyArray<LocalConversationSummary>>
     listHistory: (input: ConversationHistoryQuery) => Promise<LocalConversationHistoryPage>
     getHistoryEntries: (ids: readonly string[]) => Promise<readonly LocalConversationHistoryItem[]>

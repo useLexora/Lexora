@@ -19,6 +19,7 @@ import { useChatContent } from './chatContentContext'
 const props = defineProps<{
   actions: ChatMessageActions
   branchNavigationDisabled?: boolean
+  followupDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   copyText: string
   createdAt: string
@@ -127,7 +128,7 @@ async function copyContent() {
       <template #trigger>
         <NButton
           :data-testid="`followup-${regenerateTargetKey ?? targetKey}`"
-          :disabled="actions.disabled"
+          :disabled="followupDisabled ?? actions.disabled"
           :aria-pressed="followingUp === true"
           class="buddy-icon-button buddy-chat-action-toolbar__followup-button"
           :class="{ 'is-selected': followingUp }"

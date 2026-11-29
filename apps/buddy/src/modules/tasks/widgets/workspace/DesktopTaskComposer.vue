@@ -56,7 +56,7 @@ function manageSkills() {
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
     :chinese-input-triggers="chat.chineseInputTriggers"
     :manage-skills="manageSkills"
-    :has-queued-messages="execution.queuedMessages.value.length > 0"
+    :has-queued-messages="composer.target.value.kind !== 'message_followup' && execution.queuedMessages.value.length > 0"
     :inline-materials="inlineMaterials"
     :welcome-layout="welcomeLayout"
     @attach="composer.selectAttachments"

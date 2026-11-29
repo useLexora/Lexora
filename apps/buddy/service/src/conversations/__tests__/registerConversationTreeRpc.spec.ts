@@ -46,6 +46,12 @@ describe('conversation tree queries', () => {
       const invoke = async (method: string, input: unknown) => await handlers.get(method)!(input)
       const overview = conversationTreeSchema.parse(await invoke('conversations.getTree', { conversationId: 'conversation' }))
       const answer = overview.nodes.find(node => node.kind === 'answer')!
+      expect(overview.activeBranchId).toBe('alternative')
+      expect(answer.active).toBe(false)
+      const selected = conversationTreeSchema.parse(await invoke('conversations.getTree', { conversationId: 'conversation', branchId: 'conversation-root' }))
+      expect(selected).toMatchObject({ activeBranchId: 'conversation-root', headId: answer.id })
+      expect(selected.nodes.find(node => node.id === answer.id)?.active).toBe(true)
+      await expect(invoke('conversations.getTree', { conversationId: 'conversation', branchId: 'other-root' })).rejects.toThrow()
       expect(answer.text.length).toBeLessThanOrEqual(240)
       expect(answer.text).toMatch(/^Opening/)
       expect(answer.text).not.toContain('ENDING')

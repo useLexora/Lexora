@@ -29,7 +29,7 @@ interface ValueRef<T> {
 
 export interface UseChatBranchMutationsOptions {
   flushModelSelection?: () => Promise<boolean>
-  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean }) => Promise<boolean>
+  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean, canvasNodeId?: string }) => Promise<boolean>
   activeRun: ValueRef<LocalRun | null>
   activeConversation?: ValueRef<LocalConversation | null>
   api: {
@@ -66,19 +66,20 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
   const isMutatingBranch = shallowRef(false)
   const editingMessage = options.composerTarget.editing
   const requestIds = createRequestIdRegistry()
-  const canRunBranchMutation = computed(() =>
+  const branchActionsReady = computed(() =>
     options.runtimeSupervisor.runtimeState.value.status === 'ready'
     && !options.activeConversation?.value?.archivedAt
     && options.session.activeConversationId.value !== null
     && options.session.activeBranchId.value !== null
-    && !options.activeRun.value
     && !isMutatingBranch.value
     && !options.isSending.value
     && !options.isUpdatingPermissionSettings.value,
   )
+  const canRunBranchMutation = computed(() => branchActionsReady.value && !options.activeRun.value)
   const canMutateBranch = computed(() => canRunBranchMutation.value && editingMessage.value === null)
+  const canForkBranch = computed(() => branchActionsReady.value && editingMessage.value === null)
 
-  async function activateBranch(branchId: string, beside = false) {
+  async function activateBranch(branchId: string, beside = false, canvasNodeId?: string) {
     const conversationId = options.session.activeConversationId.value
     if (!conversationId || isMutatingBranch.value || options.isSending.value || editingMessage.value)
       return false
@@ -105,7 +106,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       if (options.openBranch) {
         isMutatingBranch.value = false
         ownsMutation = false
-        return await options.openBranch(conversationId, branchId, { beside })
+        return await options.openBranch(conversationId, branchId, { beside, ...(canvasNodeId ? { canvasNodeId } : {}) })
       }
       options.session.setActiveBranch(branchId)
       await refreshAcceptedBranchState(conversationId)
@@ -425,6 +426,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
   return {
     activateBranch,
     cancelEditUserMessage,
+    canForkBranch: readonly(canForkBranch),
     canMutateBranch: readonly(canMutateBranch),
     editUserMessage,
     editingMessageId: computed(() => editingMessage.value?.userMessageId ?? null),

@@ -100,7 +100,7 @@ function open(event: MouseEvent) {
               </NTooltip>
               <NTooltip v-if="message.status === 'completed' && message.messageId && message.canFollowup !== false" placement="top">
                 <template #trigger>
-                  <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.chat.followup')" data-testid="canvas-node-followup" @click.stop="actions.followup(message.id)">
+                  <button type="button" :disabled="!(data.canFork ?? data.canMutate)" :aria-label="t('desktop.chat.followup')" data-testid="canvas-node-followup" @click.stop="actions.followup(message.id)">
                     <DesktopIcon name="messageBranch" />
                   </button>
                 </template>

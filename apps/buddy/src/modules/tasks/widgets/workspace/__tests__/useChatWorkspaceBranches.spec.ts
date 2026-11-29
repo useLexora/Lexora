@@ -38,6 +38,7 @@ describe('workspace message branch navigation', () => {
     fixture[state].value = true
     await nextTick()
     expect(fixture.edit().disabled).toBe(true)
+    expect(fixture.followup().disabled).toBe(state === 'archived')
     expect(fixture.previous().disabled).toBe(false)
     expect(fixture.next().disabled).toBe(false)
     fixture.previous().click()
@@ -69,6 +70,7 @@ function mountNavigation() {
     },
     execution: {
       canMutateBranch: computed(() => !editing.value && !sending.value && !mutating.value && !running.value && !archived.value),
+      canForkBranch: computed(() => !editing.value && !sending.value && !mutating.value && !archived.value),
       editingMessageId: computed(() => editing.value ? 'message' : null),
       isSending: sending,
       isMutatingBranch: mutating,
@@ -105,7 +107,8 @@ function mountNavigation() {
         const bindings = transcriptBindings.value!
         const index = branchIds.indexOf(activeBranchId.value)
         return h(BuddyChatActionToolbar, {
-          actions: { disabled: bindings.actionsDisabled, showCopy: false, showEdit: true, showRegenerate: false, showFollowup: false, showTime: false },
+          actions: { disabled: bindings.actionsDisabled, showCopy: false, showEdit: true, showRegenerate: false, showFollowup: true, showTime: false },
+          followupDisabled: bindings.followupDisabled,
           branchNavigationDisabled: bindings.branchNavigationDisabled,
           branchNavigator: { activeBranchId: activeBranchId.value, count: branchIds.length, index: index + 1, previousBranchId: branchIds[index - 1] ?? null, nextBranchId: branchIds[index + 1] ?? null },
           copyText: '',
@@ -132,6 +135,7 @@ function mountNavigation() {
     archived,
     activeBranchId,
     edit: () => root.querySelector<HTMLButtonElement>('[data-testid="edit-message"]')!,
+    followup: () => root.querySelector<HTMLButtonElement>('[data-testid="followup-message"]')!,
     previous: () => root.querySelector<HTMLButtonElement>('[aria-label="上一条分支"]')!,
     next: () => root.querySelector<HTMLButtonElement>('[aria-label="下一条分支"]')!,
     position: () => root.querySelector('[role="group"] > span')?.textContent,

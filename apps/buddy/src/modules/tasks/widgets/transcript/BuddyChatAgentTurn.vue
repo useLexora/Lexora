@@ -20,6 +20,7 @@ import BuddyChatAgentTurnFlow from './BuddyChatAgentTurnFlow.vue'
 const props = defineProps<{
   actionsDisabled?: boolean
   branchNavigationDisabled?: boolean
+  followupDisabled?: boolean
   branchNavigator?: ChatMessageBranchNavigator | null
   language: BuddyLocale
   executionStatus?: ChatTranscriptExecutionStatus
@@ -107,6 +108,7 @@ const actionCopyText = computed(() => resultNoticeText.value ?? statusLabel.valu
       v-if="showActions"
       :actions="actions"
       :branch-navigation-disabled="branchNavigationDisabled"
+      :followup-disabled="followupDisabled"
       :branch-navigator="branchNavigator ?? null"
       class="buddy-chat-agent-turn__actions"
       :copy-text="actionCopyText"

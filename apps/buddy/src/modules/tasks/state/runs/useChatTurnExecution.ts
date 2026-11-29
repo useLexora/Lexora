@@ -100,7 +100,9 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     && options.canSendDraft.value
     && !options.archived?.value
     && options.modelSelection.selectedModel.value !== null
-    && (!options.activeRun.value || options.composerTarget.current.value.kind === 'conversation_branch')
+    && (!options.activeRun.value
+      || options.composerTarget.current.value.kind === 'conversation_branch'
+      || options.composerTarget.current.value.kind === 'message_followup')
     && !isSending.value
     && !options.isUpdatingPermissionSettings.value,
   )
@@ -120,9 +122,10 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     const hasQuotes = Boolean(currentContent.quotes?.length || currentContent.resourceQuotes?.length)
     if ((!content.trim() && !resourceIds.length && !hasQuotes) || !canSend.value)
       return false
+    const isFollowup = options.composerTarget.current.value.kind === 'message_followup'
     const command = parseBuddyChatCommand(content)
     const isRunCommand = Boolean(command && isBuddyRunChatCommand(command.name))
-    if (isRunCommand && (resourceIds.length || hasQuotes || options.composerTarget.current.value.kind === 'message_followup')) {
+    if (isRunCommand && (resourceIds.length || hasQuotes || isFollowup)) {
       options.setErrorMessage(options.unavailableCommandMessage())
       return false
     }
@@ -132,7 +135,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       return executeActionCommand(command, contextItems)
 
     const buddyId = options.getNewBuddyId?.()
-    const inputDelivery = options.actorInput?.delivery.value
+    const inputDelivery = isFollowup ? null : options.actorInput?.delivery.value
     let delivery = inputDelivery
       ? {
           mode: inputDelivery.mode,
@@ -216,7 +219,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       }
       operationKey = `turn:${confirmedDraft.draftId}:${expectedRevision}:${buddyId ?? ''}:${JSON.stringify(delivery ?? null)}`
       const requestId = requestIds.resolve(operationKey)
-      if (delivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length) {
+      if (!isFollowup && (delivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length)) {
         const result = await options.api.chat.enqueue({ draftId: confirmedDraft.draftId, expectedRevision, requestId, ...(delivery ? { delivery } : {}) })
         requestIds.release(operationKey)
         if (deliveryKey)

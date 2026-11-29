@@ -17,6 +17,7 @@ export function useConversationTree(options: {
   const loading = shallowRef(false)
   const error = shallowRef<string | null>(null)
   const visible = shallowRef(false)
+  const revealNodeId = shallowRef<string | null>(null)
   let generation = 0
   let disposed = false
 
@@ -27,7 +28,7 @@ export function useConversationTree(options: {
     const current = ++generation
     loading.value = !data.value
     try {
-      const result = await options.api.getTree(conversationId)
+      const result = await options.api.getTree(conversationId, options.branchId.value ?? undefined)
       if (current !== generation || disposed)
         return
       data.value = result
@@ -46,6 +47,7 @@ export function useConversationTree(options: {
 
   watch(options.conversationId, () => {
     generation++
+    revealNodeId.value = null
     data.value = null
     error.value = null
     void refresh()
@@ -68,6 +70,8 @@ export function useConversationTree(options: {
   })
   return {
     data: readonly(data),
+    revealNodeId: readonly(revealNodeId),
+    revealNode: (nodeId: string | null) => { revealNodeId.value = nodeId },
     loading: readonly(loading),
     error: readonly(error),
     refresh,

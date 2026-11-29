@@ -204,6 +204,7 @@ export interface TaskExecution {
   cancelFollowup: () => void
   activeRun: State<LocalRun | null>
   approvalViews: State<readonly LocalApproval[]>
+  canForkBranch: State<boolean>
   canMutateBranch: State<boolean>
   canSend: State<boolean>
   editingMessageId: State<string | null>
@@ -232,7 +233,7 @@ export interface TaskTranscript {
   runOutputs: State<readonly LocalRunOutput[]>
   runs: State<readonly LocalRun[]>
   timelineItems: State<readonly LocalConversationTimelineItem[]>
-  activateBranch: (branchId: string, beside?: boolean) => Promise<boolean>
+  activateBranch: (branchId: string, beside?: boolean, canvasNodeId?: string) => Promise<boolean>
   refreshBranches: () => Promise<void>
   loadOlderMessages: () => Promise<boolean>
 }
@@ -258,6 +259,8 @@ export interface TaskDraftRestoration {
 }
 
 export interface TaskConversationTree {
+  revealNodeId: State<string | null>
+  revealNode: (nodeId: string | null) => void
   data: State<LocalConversationTree | null>
   loading: State<boolean>
   error: State<string | null>

@@ -88,6 +88,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
         const selected = viewId ? controller.layout.views[viewId]?.resource : undefined
         if (!task || !selected || resourceKey(selected) !== resourceKey(resource))
           return false
+        if (target?.canvasNodeId)
+          task.workspace.tree.revealNode(target.canvasNodeId)
         return target?.editMessageId ? task.workspace.execution.editUserMessage(target.editMessageId) : true
       },
     }),

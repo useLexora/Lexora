@@ -30,6 +30,7 @@ export interface TaskComposerHostProps {
   skillScopeId?: string | null
   composer: TaskComposer
   focusReady: boolean
+  submissionAllowed?: boolean
   execution: Pick<TaskExecution, 'inputDelivery' | 'inputExecution' | 'queueRecipientNames' | 'isActorInput' | 'activeRun' | 'stoppingRunId' | 'canSend' | 'editingMessageId' | 'isMutatingBranch' | 'isSending' | 'cancelActiveRun' | 'send' | 'submitEditedMessage' | 'queuedMessages' | 'pendingQueueActions' | 'cancelQueuedMessage' | 'steerQueuedMessage'>
   language: BuddyLocale
 }
