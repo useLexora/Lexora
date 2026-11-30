@@ -108,7 +108,20 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       },
       handleDOMEvents: {
         beforeinput: blockPendingInput,
-        paste: blockPendingInput,
+        // ProseMirror parses the clipboard before handlePaste. Consume a qualifying
+        // native paste here before ProseMirror parses it.
+        paste: (view, event) => {
+          if (blockPendingInput(view, event))
+            return true
+          if (!view.editable || view.composing)
+            return false
+          const text = nativePastedAttachmentText(event)
+          if (text === null)
+            return false
+          quotePasteLimitReached.value = false
+          options.onPasteStart()
+          return submitPastedTextAttachment(event, text)
+        },
         drop: blockPendingInput,
         compositionend: () => {
           isComposing = false
@@ -305,11 +318,36 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       return true
     }
     if (options.pasteTextAsAttachment.value && clipboardText && !event.clipboardData?.getData(CHAT_COMPOSER_CLIPBOARD_TYPE) && shouldAttachPastedText(clipboardText)) {
-      event.preventDefault()
-      options.onPasteText(clipboardText)
-      return true
+      return submitPastedTextAttachment(event, clipboardText)
     }
     return false
+  }
+
+  function submitPastedTextAttachment(event: Event, text: string) {
+    event.preventDefault()
+    options.onPasteText(text)
+    return true
+  }
+
+  function nativePastedAttachmentText(event: ClipboardEvent) {
+    if (!options.pasteTextAsAttachment.value)
+      return null
+    const data = event.clipboardData
+    if (!data)
+      return null
+    if (data.files?.length)
+      return null
+    const text = data.getData('text/plain')
+    if (!text || !shouldAttachPastedText(text))
+      return null
+    if (data.getData(CHAT_COMPOSER_CLIPBOARD_TYPE))
+      return null
+    if (parseSessionReferenceClipboard(text))
+      return null
+    const html = data.getData('text/html')
+    if (html && readReferenceClipboard(html))
+      return null
+    return text
   }
 
   watch(options.chineseInputTriggers, refreshActiveTrigger)

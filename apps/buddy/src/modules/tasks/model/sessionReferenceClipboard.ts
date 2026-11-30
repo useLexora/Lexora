@@ -8,6 +8,8 @@ export function formatSessionReferenceClipboard(reference: BuddySessionReference
 }
 
 export function parseSessionReferenceClipboard(value: string): { references: BuddySessionReference[], text: string } | null {
+  if (!value.includes(PREFIX))
+    return null
   const lines = value.split(/\r?\n/u)
   const references: BuddySessionReference[] = []
   const text: string[] = []

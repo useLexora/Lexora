@@ -2,6 +2,7 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { BuddyComposerResource } from '@buddy-shared/conversation/composerResource'
 import type { JSONContent } from '@tiptap/core'
+import type { Slice } from '@tiptap/pm/model'
 import { File as NodeFile } from 'node:buffer'
 import { getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
 import { appendBuddyResourceQuote, BUDDY_QUOTE_TEXT_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
@@ -180,9 +181,12 @@ describe('pasted text attachments', () => {
   it('stores the exact original, tracks the insertion position and restores in one undoable edit', async () => {
     const flow = await mountFlow()
     const text = `  heading\t中文\r\n\r\n${'x'.repeat(1501)}\r\n`
+    const transformPasted = vi.fn((slice: Slice) => slice)
+    flow.editor.view.setProps({ transformPasted })
     flow.editor.commands.insertContent('before after')
     flow.editor.commands.setTextSelection(8)
     flow.pasteText(text)
+    expect(transformPasted).not.toHaveBeenCalled()
     expect(flow.editor.getText()).toBe(`before ${text.replaceAll('\r\n', '\n')}after`)
     expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
     flow.editor.commands.setTextSelection(flow.editor.state.doc.content.size - 1)
