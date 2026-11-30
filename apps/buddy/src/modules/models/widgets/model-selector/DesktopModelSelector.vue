@@ -7,7 +7,7 @@ import type {
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NPopover } from 'naive-ui'
-import { computed, useTemplateRef } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopModelPicker from '@/modules/models/widgets/model-selector/DesktopModelPicker.vue'
@@ -68,6 +68,7 @@ const selectedProviderIconId = computed(() => {
   return provider?.builtinProviderId ?? model.providerId
 })
 const root = useTemplateRef<HTMLElement>('root')
+const popover = useTemplateRef<InstanceType<typeof NPopover>>('popover')
 const {
   isOpen,
   activePanel,
@@ -104,6 +105,10 @@ const {
   updateModel: value => emit('updateModel', value),
   updateServiceTier: value => emit('updateServiceTier', value),
 })
+watch([activePanel, secondaryPanel], () => {
+  if (isOpen.value)
+    popover.value?.syncPosition()
+}, { flush: 'post' })
 function selectContributedEffort(value: string) {
   const option = reasoningLevelOptions.value.find(option => option.value === value)
   if (option && !props.disabled)
@@ -119,6 +124,7 @@ defineExpose({
 <template>
   <div ref="root" class="desktop-model-selector relative min-w-0" :aria-busy="busy">
     <NPopover
+      ref="popover"
       class="buddy-raw-popover"
       raw
       trigger="manual"
