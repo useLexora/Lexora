@@ -17,6 +17,7 @@ import { desktopTargetRequestSchema } from '../../shared/service/localServicePro
 import { STORAGE_CHANGED, STORAGE_CHANNEL } from '../../shared/storage/storageApi'
 import { SYNC_CHANGED, SYNC_CHANNEL } from '../../shared/sync/syncApi'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
+import { resolveDesktopWindowControls } from '../shared/desktopWindowControls'
 import { subscribe } from './subscribe'
 
 export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
@@ -167,6 +168,8 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       update: (patch: LexoraConfigPatch) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.settingsUpdate, patch),
     }),
     window: Object.freeze({
+      // eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
+      controls: resolveDesktopWindowControls(process.platform),
       getState: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowGetState),
       minimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),
       onStateChanged: (listener: (state: DesktopWindowState) => void) =>

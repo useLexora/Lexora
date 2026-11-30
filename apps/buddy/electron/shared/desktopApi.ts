@@ -14,6 +14,7 @@ import type { ThemePreference } from '../../shared/theme/themePreferences'
 import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference } from './desktopChatWelcome'
 import type { DesktopCommandId, DesktopPlatform } from './desktopCommands'
 import type { DesktopUpdateApi, DesktopUpdateCapabilities, DesktopUpdateCheckResult } from './desktopUpdates'
+import type { DesktopWindowControls } from './desktopWindowControls'
 import type { LocalChatApi } from './localChatApi'
 import { BUDDY_DEFAULT_PERMISSION_MODE } from '../../shared/permissions/permissionMode'
 import { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS } from './desktopChatWelcome'
@@ -310,6 +311,7 @@ export interface LexoraDesktopApi {
     update: (patch: LexoraConfigPatch) => Promise<LexoraConfig>
   }
   window: {
+    readonly controls: DesktopWindowControls
     getState: () => Promise<DesktopWindowState>
     minimize: () => Promise<void>
     onStateChanged: (listener: (state: DesktopWindowState) => void) => () => void

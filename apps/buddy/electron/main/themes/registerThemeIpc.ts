@@ -1,11 +1,14 @@
 import type { BrowserWindow, IpcMainEvent } from 'electron'
 import type { ThemeService } from '../../../platform/themes/ThemeService'
+import type { EventSnapshot } from '../../../shared/events/eventTypes'
+import type { ThemeSnapshot } from '../../../shared/theme/themeApi'
+import type { ThemeColors } from '../../../shared/theme/themeDocument'
 import { ipcMain, nativeTheme, session } from 'electron'
 import { THEME_ASSET_PROTOCOL } from '../../../shared/platform/desktopSchemes'
 import { THEME_IPC, themeRequestSchema } from '../../../shared/theme/themeApi'
 import { assertTrustedSender } from '../ipc'
 
-export function registerThemeIpc(service: ThemeService, getWindow: () => BrowserWindow | null, applyBackground: (color: string, dark: boolean, system: boolean) => void): () => void {
+export function registerThemeIpc(service: ThemeService, getWindow: () => BrowserWindow | null, applyColors: (colors: ThemeColors) => void): () => void {
   session.defaultSession.protocol.handle(THEME_ASSET_PROTOCOL, async (request) => {
     if (!['GET', 'HEAD'].includes(request.method))
       return new Response(null, { status: 405 })
@@ -29,8 +32,12 @@ export function registerThemeIpc(service: ThemeService, getWindow: () => Browser
         throw new Error('EXTENSION_THEME_OWNER_EXPIRED')
     })
   })
+  const applyAppearance = (snapshot: EventSnapshot<ThemeSnapshot>) => {
+    nativeTheme.themeSource = !snapshot.preview && snapshot.preference.id === 'system' ? 'system' : snapshot.active.descriptor.appearance
+    applyColors(snapshot.active.colors)
+  }
   const subscription = service.onDidChange((snapshot) => {
-    applyBackground(snapshot.active.colors.canvas, snapshot.active.descriptor.appearance === 'dark', !snapshot.preview && snapshot.preference.id === 'system')
+    applyAppearance(snapshot)
     const window = getWindow()
     if (window && !window.isDestroyed())
       window.webContents.send(THEME_IPC.changed, snapshot)
@@ -40,8 +47,7 @@ export function registerThemeIpc(service: ThemeService, getWindow: () => Browser
       service.setSystemDark(nativeTheme.shouldUseDarkColors)
   }
   nativeTheme.on('updated', systemChanged)
-  const initialTheme = service.snapshot
-  applyBackground(initialTheme.active.colors.canvas, initialTheme.active.descriptor.appearance === 'dark', initialTheme.preference.id === 'system')
+  applyAppearance(service.snapshot)
   return () => {
     subscription.dispose()
     session.defaultSession.protocol.unhandle(THEME_ASSET_PROTOCOL)

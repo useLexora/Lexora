@@ -1,13 +1,16 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
+import type { ThemeColors } from '../../shared/theme/themeDocument'
 import type { DesktopWindowState } from '../shared/desktopApi'
+import type { DesktopWindowControls } from '../shared/desktopWindowControls'
 import type { DesktopWindowPlacement } from './desktopWindowState'
 import { join } from 'node:path'
-import process from 'node:process'
 import { BrowserWindow, Menu, shell } from 'electron'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { createDesktopContextMenuTemplate } from './desktopContextMenu'
 import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { microphoneAllowed } from './speech/microphonePermission'
+
+type DesktopWindowColors = Pick<ThemeColors, 'canvas' | 'muted'>
 
 export interface CreateDesktopWindowOptions {
   appName: string
@@ -17,8 +20,8 @@ export interface CreateDesktopWindowOptions {
   onPlacementChanged?: (placement: DesktopWindowPlacement) => void
   placement?: DesktopWindowPlacement | null
   rendererUrl: string | null
-  backgroundColor?: string
-  platform?: NodeJS.Platform
+  colors: DesktopWindowColors
+  controls: DesktopWindowControls
   showOnReady?: boolean
 }
 
@@ -27,26 +30,21 @@ export interface DesktopWindowHandle {
   window: BrowserWindow
 }
 
-const DARK_WINDOW_BACKGROUND = '#171816'
-const LIGHT_WINDOW_BACKGROUND = '#f5f4f1'
-const DARK_TITLEBAR_SYMBOL_COLOR = '#aab1ab'
-const LIGHT_TITLEBAR_SYMBOL_COLOR = '#666e69'
-const TITLEBAR_OVERLAY_HEIGHT = 31
-const MACOS_TRAFFIC_LIGHT_POSITION = { x: 12, y: 10 } as const
-const windowsWithTitleBarOverlay = new WeakSet<BrowserWindow>()
+function electronThemeColor(hex: string): string {
+  if (hex.length !== 9)
+    return hex
+  const byte = (start: number) => Number.parseInt(hex.slice(start, start + 2), 16)
+  return `rgba(${byte(1)}, ${byte(3)}, ${byte(5)}, ${byte(7) / 255})`
+}
 
-export function resolveDesktopTitleBarOverlay(dark: boolean) {
-  return {
-    color: '#00000000',
-    symbolColor: dark ? DARK_TITLEBAR_SYMBOL_COLOR : LIGHT_TITLEBAR_SYMBOL_COLOR,
-    height: TITLEBAR_OVERLAY_HEIGHT,
-  }
+function desktopWindowAppearance(colors: DesktopWindowColors, controls: DesktopWindowControls) {
+  const backgroundColor = electronThemeColor(colors.canvas)
+  return controls === 'windows-overlay'
+    ? { backgroundColor, titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: electronThemeColor(colors.muted), height: 31 } }
+    : { backgroundColor, frame: false }
 }
 
 export function createDesktopWindow(options: CreateDesktopWindowOptions): DesktopWindowHandle {
-  const platform = options.platform ?? process.platform
-  const useWindowsTitleBarOverlay = platform === 'win32'
-  const useMacNativeTrafficLights = platform === 'darwin'
   const windowOptions: BrowserWindowConstructorOptions = {
     width: options.placement?.width ?? 1280,
     height: options.placement?.height ?? 820,
@@ -55,20 +53,7 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     minWidth: 980,
     minHeight: 640,
     autoHideMenuBar: true,
-    backgroundColor: options.backgroundColor ?? LIGHT_WINDOW_BACKGROUND,
-    ...(useWindowsTitleBarOverlay
-      ? {
-          titleBarStyle: 'hidden',
-          titleBarOverlay: resolveDesktopTitleBarOverlay(false),
-        }
-      : useMacNativeTrafficLights
-        ? {
-            titleBarStyle: 'hidden',
-            trafficLightPosition: MACOS_TRAFFIC_LIGHT_POSITION,
-          }
-        : {
-            frame: false,
-          }),
+    ...desktopWindowAppearance(options.colors, options.controls),
     icon: options.iconPath,
     show: false,
     title: options.appName,
@@ -84,8 +69,6 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     },
   }
   const window = new BrowserWindow(windowOptions)
-  if (useWindowsTitleBarOverlay)
-    windowsWithTitleBarOverlay.add(window)
   window.on('page-title-updated', (event) => {
     event.preventDefault()
     window.setTitle(options.appName)
@@ -197,11 +180,11 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
   }
 }
 
-export function applyDesktopWindowAppearance(window: BrowserWindow, dark: boolean): void {
-  const color = dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND
-  window.setBackgroundColor(color)
-  if (windowsWithTitleBarOverlay.has(window) && typeof window.setTitleBarOverlay === 'function')
-    window.setTitleBarOverlay(resolveDesktopTitleBarOverlay(dark))
+export function applyDesktopWindowAppearance(window: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
+  const { backgroundColor, titleBarOverlay } = desktopWindowAppearance(colors, controls)
+  window.setBackgroundColor(backgroundColor)
+  if (titleBarOverlay)
+    window.setTitleBarOverlay(titleBarOverlay)
 }
 
 export function readDesktopWindowState(window: BrowserWindow): DesktopWindowState {

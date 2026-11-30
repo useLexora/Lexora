@@ -6,6 +6,40 @@ import process from 'node:process'
 import { inspectWindowsPrivateDirectory as inspect } from '../../../apps/buddy/platform/filesystem/__tests__/windowsPrivateDirectoryFixture.ts'
 import { expect, test } from '../fixtures/electron.mjs'
 
+test('title bar keeps workbench buttons inside the available window controls area', async ({ buddy }) => {
+  const instance = await buddy.createInstance('title-bar')
+  const { page } = await instance.launch()
+  const panel = page.getByTestId('context-panel-toggle')
+  await expect(panel).toBeVisible()
+  const native = process.platform === 'win32'
+  const controls = page.locator('.desktop-title-bar [data-window-control-icon]')
+  await expect(controls).toHaveCount(native ? 0 : 3)
+  const geometry = await panel.evaluate((button) => {
+    const rect = button.getBoundingClientRect()
+    const sidebar = document.querySelector('.desktop-window-menu__sidebar-trigger').getBoundingClientRect()
+    const overlay = navigator.windowControlsOverlay
+    return {
+      mode: window.lexoraDesktop.window.controls,
+      nativeArea: overlay?.visible ? overlay.getTitlebarAreaRect().toJSON() : null,
+      left: sidebar.left,
+      right: rect.right,
+      heightDifference: Math.abs(rect.height - sidebar.height),
+      viewportWidth: document.documentElement.clientWidth,
+    }
+  })
+  expect(geometry.mode).toBe(native ? 'windows-overlay' : 'custom')
+  expect(geometry.heightDifference).toBeLessThanOrEqual(1)
+  if (native) {
+    expect(geometry.nativeArea).not.toBeNull()
+    expect(geometry.nativeArea.width).toBeLessThan(geometry.viewportWidth)
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.nativeArea.left - 1)
+    expect(geometry.right).toBeLessThanOrEqual(geometry.nativeArea.right + 1)
+  }
+  const expanded = await panel.getAttribute('aria-expanded')
+  await panel.click()
+  await expect(panel).toHaveAttribute('aria-expanded', expanded === 'true' ? 'false' : 'true')
+})
+
 for (const firstResult of ['ready', 'cancelled']) {
   test(`sandbox setup keeps one active operation and settles its ${firstResult} result without a loading gap`, async ({ buddy }) => {
     const instance = await buddy.createInstance('sandbox-setup')

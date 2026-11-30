@@ -1,9 +1,12 @@
 import type { BrowserWindow } from 'electron'
+import type { ThemeColors } from '../../../shared/theme/themeDocument'
 import type { LexoraConfig } from '../../shared/desktopApi'
+import type { DesktopWindowControls } from '../../shared/desktopWindowControls'
 import type { DesktopEnvironment } from './typing'
 import process from 'node:process'
-import { app, nativeTheme, screen } from 'electron'
+import { app, screen } from 'electron'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
+import { resolveDesktopWindowControls } from '../../shared/desktopWindowControls'
 import { DesktopWindowManager } from '../DesktopWindowManager'
 import { DesktopWindowStateStore, resolveVisibleWindowPlacement } from '../desktopWindowState'
 import { resolveDevelopmentRendererUrl } from '../security/navigationPolicy'
@@ -20,13 +23,14 @@ interface WindowBindings {
 
 export class DesktopWindowHost {
   readonly #environment: DesktopEnvironment
+  readonly #controls: DesktopWindowControls
   #manager: DesktopWindowManager | null = null
-  #background = '#fafaf8'
-  #themeDark = false
+  #colors: ThemeColors | null = null
   #onRecoveryExhausted: (() => void) | null = null
 
-  constructor(environment: DesktopEnvironment) {
+  constructor(environment: DesktopEnvironment, platform = process.platform) {
     this.#environment = environment
+    this.#controls = resolveDesktopWindowControls(platform)
   }
 
   get window(): BrowserWindow | null {
@@ -54,9 +58,12 @@ export class DesktopWindowHost {
         bindings.onRecoveryExhausted()
       },
       createWindow: () => {
+        if (!this.#colors)
+          throw new Error('Desktop theme is not initialized')
         const handle = createDesktopWindow({
           appName: environment.paths.appName,
-          backgroundColor: this.#background,
+          colors: this.#colors,
+          controls: this.#controls,
           iconPath: environment.desktopIconPath,
           isQuitting: bindings.isQuitting,
           onHidden() {
@@ -72,8 +79,6 @@ export class DesktopWindowHost {
           rendererUrl: resolveDevelopmentRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged),
           showOnReady: false,
         })
-        applyDesktopWindowAppearance(handle.window, this.#themeDark)
-        handle.window.setBackgroundColor(this.#background)
         environment.events.publish({ level: 'info', event: 'window.created' })
         handle.window.webContents.on('did-finish-load', () => {
           environment.events.publish({ level: 'info', event: 'window.loaded' })
@@ -117,22 +122,14 @@ export class DesktopWindowHost {
     this.window?.webContents.send(DESKTOP_IPC_CHANNELS.appOpenTarget, target)
   }
 
-  setThemeAppearance(color: string, dark: boolean, system: boolean): void {
-    this.#background = color
-    this.#themeDark = dark
-    nativeTheme.themeSource = system ? 'system' : dark ? 'dark' : 'light'
-    this.updateAppearance()
-  }
-
-  updateAppearance(): void {
-    if (this.window) {
-      applyDesktopWindowAppearance(this.window, this.#themeDark)
-      this.window.setBackgroundColor(this.#background)
-    }
+  setThemeColors(colors: ThemeColors): void {
+    this.#colors = colors
+    const window = this.window
+    if (window)
+      applyDesktopWindowAppearance(window, colors, this.#controls)
   }
 
   applyConfig(config: LexoraConfig): void {
-    this.updateAppearance()
     const contents = this.window?.webContents
     if (!config.desktop.developerToolsEnabled && contents?.isDevToolsOpened())
       contents.closeDevTools()

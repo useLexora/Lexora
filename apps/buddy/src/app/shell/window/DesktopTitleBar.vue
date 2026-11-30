@@ -41,9 +41,7 @@ const updates = useDesktopUpdatesContext()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const platform = computed(() => props.appInfo?.platform ?? 'linux')
-const isWindows = computed(() => platform.value === 'win32')
-const isMacOS = computed(() => platform.value === 'darwin')
-const usesNativeWindowControls = computed(() => isWindows.value || isMacOS.value)
+const usesNativeWindowControls = desktopApi.window.controls === 'windows-overlay'
 const maximizeLabel = computed(() => isMaximized.value
   ? t('desktop.window.restore')
   : t('desktop.window.maximize'))
@@ -157,11 +155,7 @@ function applyWindowState(state: DesktopWindowState) {
 <template>
   <header
     class="desktop-title-bar relative h-[var(--buddy-titlebar-height)] flex-none border-b-1 border-b-solid border-b-border bg-canvas text-strong select-none"
-    :class="{
-      'is-native-controls': usesNativeWindowControls,
-      'is-win-native-controls': isWindows,
-      'is-mac-native-controls': isMacOS,
-    }"
+    :class="{ 'is-native-controls': usesNativeWindowControls }"
     data-theme-surface="header"
     @dblclick="toggleMaximize"
   >
@@ -247,15 +241,10 @@ function applyWindowState(state: DesktopWindowState) {
   -webkit-app-region: drag;
 }
 
-.desktop-title-bar.is-win-native-controls .desktop-title-bar__safe-area {
+.desktop-title-bar.is-native-controls .desktop-title-bar__safe-area {
   left: env(titlebar-area-x, 0px);
   right: auto;
-  width: env(titlebar-area-width, calc(100% - 138px));
-}
-
-.desktop-title-bar.is-mac-native-controls .desktop-title-bar__safe-area {
-  left: env(titlebar-area-x, 76px);
-  right: 0;
+  width: env(titlebar-area-width, 100%);
 }
 
 .desktop-title-bar__controls {

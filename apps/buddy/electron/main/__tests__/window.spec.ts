@@ -1,6 +1,12 @@
+import type { ThemePreview } from '../../../shared/theme/themeApi'
+import type { DesktopEnvironment } from '../app/typing'
+import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { describe, expect, it, vi } from 'vitest'
-
-import { applyDesktopWindowAppearance, createDesktopWindow } from '../window'
+import { ThemeService } from '../../../platform/themes/ThemeService'
+import { fallbackTheme } from '../../../shared/theme/resolveTheme'
+import { DesktopWindowHost } from '../app/DesktopWindowHost'
+import { registerThemeIpc } from '../themes/registerThemeIpc'
+import { createDesktopWindow } from '../window'
 
 const electron = vi.hoisted(() => {
   class FakeBrowserWindow {
@@ -31,6 +37,10 @@ const electron = vi.hoisted(() => {
     constructor(options: Record<string, unknown>) {
       this.options = options
       FakeBrowserWindow.instances.push(this)
+    }
+
+    destroy() {
+      this.emit('closed')
     }
 
     getNormalBounds() {
@@ -67,6 +77,11 @@ const electron = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   BrowserWindow: electron.FakeBrowserWindow,
+  app: { isPackaged: true },
+  ipcMain: { handle: vi.fn(), off: vi.fn(), on: vi.fn(), removeHandler: vi.fn() },
+  nativeTheme: { off: vi.fn(), on: vi.fn(), shouldUseDarkColors: true, themeSource: 'system' },
+  screen: { getAllDisplays: () => [] },
+  session: { defaultSession: { protocol: { handle: vi.fn(), unhandle: vi.fn() } } },
   Menu: {
     buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })),
   },
@@ -75,11 +90,14 @@ vi.mock('electron', () => ({
   },
 }))
 
+const defaultChrome = { colors: fallbackTheme('light').colors, controls: 'custom' } as const
+
 describe('createDesktopWindow lifecycle', () => {
   it('hides to tray on ordinary close and lets a committed quit close the window', () => {
     let isQuitting = false
     const onHidden = vi.fn()
     createDesktopWindow({
+      ...defaultChrome,
       appName: 'Lexora Buddy Dev',
       iconPath: '/tmp/icon.png',
       isQuitting: () => isQuitting,
@@ -110,7 +128,7 @@ describe('createDesktopWindow lifecycle', () => {
 })
 describe('desktop font permissions', () => {
   it.each([null, 'http://localhost:1420'])('only allows local fonts from the trusted main frame (%s)', async (rendererUrl) => {
-    const handle = createDesktopWindow({ appName: 'Lexora', iconPath: '/tmp/icon.png', isQuitting: () => false, rendererUrl })
+    const handle = createDesktopWindow({ ...defaultChrome, appName: 'Lexora', iconPath: '/tmp/icon.png', isQuitting: () => false, rendererUrl })
     const window = electron.FakeBrowserWindow.instances.at(-1)!
     const check = window.webContents.session.setPermissionCheckHandler.mock.calls[0]![0]
     const request = window.webContents.session.setPermissionRequestHandler.mock.calls[0]![0]
@@ -134,56 +152,78 @@ describe('desktop font permissions', () => {
   })
 })
 
-describe('native title bar controls', () => {
-  it('enables native titleBarOverlay on win32, native traffic lights on darwin, and frameless mode on linux', () => {
-    createDesktopWindow({
-      appName: 'Lexora Buddy Dev',
-      iconPath: '/tmp/icon.png',
-      isQuitting: () => false,
-      platform: 'win32',
-      rendererUrl: null,
-    })
-    const winWindow = electron.FakeBrowserWindow.instances.at(-1)!
-    expect(winWindow.options.titleBarStyle).toBe('hidden')
-    expect(winWindow.options.titleBarOverlay).toEqual({
-      color: '#00000000',
-      symbolColor: '#666e69',
-      height: 31,
-    })
-    expect(winWindow.options.frame).toBeUndefined()
+describe('desktop window theme', () => {
+  const bindings = { isQuitting: () => false, onHidden() {}, onWindowCreated() {}, onRecoveryExhausted() {} }
+  function createHost(platform: NodeJS.Platform) {
+    return new DesktopWindowHost({
+      paths: { appName: 'Lexora' },
+      isSmokeTest: true,
+      events: { publish() {} },
+      windowStateAvailable: false,
+    } as unknown as DesktopEnvironment, platform)
+  }
 
-    applyDesktopWindowAppearance(winWindow as unknown as Parameters<typeof applyDesktopWindowAppearance>[0], true)
-    expect(winWindow.setTitleBarOverlay).toHaveBeenCalledWith({
-      color: '#00000000',
-      symbolColor: '#aab1ab',
-      height: 31,
-    })
+  it('uses the active dark palette when opening and rebuilding the Windows overlay, and restores it after preview', async () => {
+    const host = createHost('win32')
+    const service = new ThemeService(await createTemporaryDirectory('lexora-window-theme-'), async () => {})
+    await service.initialize({ id: 'system' }, true)
+    const original = service.snapshot.active.colors
+    const detach = registerThemeIpc(service, () => host.window, colors => host.setThemeColors(colors))
+    try {
+      await host.initialize(bindings)
+      const first = electron.FakeBrowserWindow.instances.at(-1)!
+      expect(first.options).toMatchObject({
+        backgroundColor: original.canvas,
+        titleBarStyle: 'hidden',
+        titleBarOverlay: { color: '#00000000', symbolColor: original.muted, height: 31 },
+      })
+      expect(first.options.frame).toBeUndefined()
+      expect(first.setBackgroundColor.mock.calls).toEqual([])
 
-    createDesktopWindow({
-      appName: 'Lexora Buddy Dev',
-      iconPath: '/tmp/icon.png',
-      isQuitting: () => false,
-      platform: 'darwin',
-      rendererUrl: null,
-    })
-    const macWindow = electron.FakeBrowserWindow.instances.at(-1)!
-    expect(macWindow.options.titleBarStyle).toBe('hidden')
-    expect(macWindow.options.trafficLightPosition).toEqual({ x: 12, y: 10 })
-    expect(macWindow.options.titleBarOverlay).toBeUndefined()
-    expect(macWindow.options.frame).toBeUndefined()
+      const archive = {
+        schemaVersion: 1,
+        label: 'Night',
+        appearance: 'dark',
+        document: { schemaVersion: 1, colors: { canvas: original.canvas, muted: '#96adce' } },
+      } as const
+      const preview = await service.request('desktop', { action: 'beginPreview', archive }) as ThemePreview
+      expect(first.setTitleBarOverlay).toHaveBeenLastCalledWith(expect.objectContaining({ symbolColor: '#96adce' }))
 
-    applyDesktopWindowAppearance(macWindow as unknown as Parameters<typeof applyDesktopWindowAppearance>[0], true)
-    expect(macWindow.setTitleBarOverlay).not.toHaveBeenCalled()
+      const colors = { canvas: '#26485b33', muted: '#80ceabcc' }
+      await service.request('desktop', { action: 'updatePreview', ...preview, archive: { ...archive, document: { schemaVersion: 1, colors } } })
+      expect(first.setBackgroundColor.mock.calls.map(([color]) => color)).toEqual([original.canvas, 'rgba(38, 72, 91, 0.2)'])
+      expect(first.setTitleBarOverlay).toHaveBeenLastCalledWith(expect.objectContaining({ symbolColor: 'rgba(128, 206, 171, 0.8)' }))
 
-    createDesktopWindow({
-      appName: 'Lexora Buddy Dev',
-      iconPath: '/tmp/icon.png',
-      isQuitting: () => false,
-      platform: 'linux',
-      rendererUrl: null,
-    })
-    const linuxWindow = electron.FakeBrowserWindow.instances.at(-1)!
-    expect(linuxWindow.options.frame).toBe(false)
-    expect(linuxWindow.options.titleBarOverlay).toBeUndefined()
+      host.close()
+      await host.initialize(bindings)
+      const rebuilt = electron.FakeBrowserWindow.instances.at(-1)!
+      expect(rebuilt.options).toMatchObject({
+        backgroundColor: 'rgba(38, 72, 91, 0.2)',
+        titleBarOverlay: { symbolColor: 'rgba(128, 206, 171, 0.8)' },
+      })
+      await service.request('desktop', { action: 'cancelPreview', token: preview.token })
+      expect(rebuilt.setBackgroundColor.mock.calls).toEqual([[original.canvas]])
+      expect(rebuilt.setTitleBarOverlay).toHaveBeenLastCalledWith(expect.objectContaining({ symbolColor: original.muted }))
+    }
+    finally {
+      host.close()
+      detach()
+      await service.dispose()
+    }
+  })
+
+  it.each(['darwin', 'linux'] as const)('keeps frameless controls on %s while applying the theme canvas', async (platform) => {
+    const host = createHost(platform)
+    const colors = fallbackTheme('dark').colors
+    host.setThemeColors(colors)
+    await host.initialize(bindings)
+    const window = electron.FakeBrowserWindow.instances.at(-1)!
+    expect(window.options).toMatchObject({ frame: false, backgroundColor: colors.canvas })
+    expect(window.options.titleBarStyle).toBeUndefined()
+    expect(window.options.titleBarOverlay).toBeUndefined()
+    host.setThemeColors({ ...colors, canvas: '#374753' })
+    expect(window.setBackgroundColor.mock.calls).toEqual([['#374753']])
+    expect(window.setTitleBarOverlay.mock.calls).toEqual([])
+    host.close()
   })
 })
