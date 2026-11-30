@@ -1,5 +1,6 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -65,6 +66,89 @@ function artifact(artifactId = 'report'): LocalArtifact {
     updatedAt: '2026-10-14T00:00:00.000Z',
   }
 }
+
+describe('terminal tab ownership', () => {
+  it('keeps a deferred open with its original task, and restores only an opaque session reference', async () => {
+    const id = crypto.randomUUID()
+    const gate = deferred<{ id: string, cwd: string }>()
+    const task = shallowRef<string | null>('a')
+    const f = fixture({ activeConversationId: task })
+    const targets: TerminalTarget[] = []
+    f.options.terminal.api.create = async (target) => {
+      targets.push(target)
+      return gate.promise
+    }
+    const opening = f.panel.addTerminal()
+    task.value = 'b'
+    gate.resolve({ id, cwd: '/example/private' })
+    await opening
+    expect(targets).toEqual([{ kind: 'conversation', id: 'a' }])
+    expect(f.panel.tabs.value).toEqual([])
+    task.value = 'a'
+    expect(f.panel.activeTab.value).toMatchObject({ scope: 'task:a', kind: 'terminal', cwd: '/example/private' })
+    const saved = JSON.parse(JSON.stringify(f.panel.snapshot()))
+    expect(saved.tabs).toEqual([{ kind: 'terminal', scope: 'task:a', id: `terminal:${id}`, sessionId: id }])
+    const restored = fixture({ activeConversationId: task })
+    restored.options.terminal.api.create = () => {
+      throw new Error('restore must not launch a shell')
+    }
+    restored.panel.restoreSnapshot(saved)
+    expect(restored.panel.activeTab.value).toEqual(saved.tabs[0])
+    expect(await restored.panel.closeTab(`terminal:${id}`)).toBe(true)
+    expect(restored.panel.tabs.value).toEqual([])
+  })
+
+  it('protects running shells; switching to independent mode does not reparent a draft terminal', async () => {
+    const mode = shallowRef<'task' | 'independent'>('task')
+    const f = fixture({ activeConversationId: shallowRef(null), activeDraftId: shallowRef('d'), mode, scopeSpaceIds: shallowRef(new Map([['draft:d', 'space']])) })
+    const targets: TerminalTarget[] = []
+    const sessions = new Set<string>()
+    f.options.terminal.api.create = async (target) => {
+      targets.push(target)
+      const id = crypto.randomUUID()
+      sessions.add(id)
+      return { id, cwd: '/example/dir' }
+    }
+    f.options.terminal.api.snapshot = async id => sessions.has(id) ? { seq: 0, cols: 80, rows: 24, data: '', exitCode: null } : null
+    f.options.terminal.api.close = async (id) => {
+      sessions.delete(id)
+    }
+    await f.panel.addTerminal()
+    const first = f.panel.activeTab.value!
+    expect(await f.panel.closeTab(first.id)).toBe(false)
+    expect(f.panel.hasTab(first.id)).toBe(true)
+    mode.value = 'independent'
+    await f.panel.addTerminal()
+    expect(targets).toEqual([{ kind: 'draft', id: 'd', spaceId: 'space' }, { kind: 'directory' }])
+    expect(await f.panel.confirmTerminalDiscard('draft:d')).toBe(false)
+    f.options.terminal.confirmClose = async count => count === 1
+    expect(await f.panel.confirmTerminalDiscard('draft:d')).toBe(true)
+    const independent = f.panel.activeTab.value!
+    const release = f.panel.discardDraft('d')
+    expect(f.panel.allTabs.value).toEqual([independent])
+    await release()
+    expect(sessions.size).toBe(1)
+    expect(await f.panel.closeTab(independent.id)).toBe(true)
+    expect(sessions.size).toBe(0)
+  })
+
+  it('releases a session created after its owner was discarded without resurrecting a tab', async () => {
+    const f = fixture()
+    const id = crypto.randomUUID()
+    const gate = deferred<{ id: string, cwd: string }>()
+    const sessions = new Set<string>([id])
+    f.options.terminal.api.create = () => gate.promise
+    f.options.terminal.api.close = async (id) => {
+      sessions.delete(id)
+    }
+    const opening = f.panel.addTerminal()
+    f.panel.discardConversation('task-a')
+    gate.resolve({ id, cwd: '/example' })
+    await opening
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(sessions.size).toBe(0)
+  })
+})
 
 describe('resource panel close', () => {
   it('keeps pins when reopening resources and restoring snapshots, and isolates bulk close to visible tabs', async () => {

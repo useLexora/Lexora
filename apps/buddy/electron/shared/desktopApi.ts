@@ -275,6 +275,7 @@ export interface LexoraDesktopApi {
   extensions: import('../../shared/extensions/extensionApi').ExtensionApi
   workbench: import('../../shared/workbench/workbenchState').WorkbenchStateApi
   contextPanel: import('../../shared/context-panel/contextPanel').ContextPanelApi
+  terminal: import('../../shared/terminal/desktopTerminal').DesktopTerminalApi
   app: {
     performance: PerformanceDiagnosticApi
     logs: ApplicationLogApi & RendererDiagnosticApi

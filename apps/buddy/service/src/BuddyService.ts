@@ -51,6 +51,7 @@ import { runNotifications } from '../../shared/runs/runApi'
 import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
 import { spaceChanged } from '../../shared/spaces/spaceApi'
 import { spaceFilesChanged } from '../../shared/spaces/spaceFileApi'
+import { terminalDirectoryRpc } from '../../shared/terminal/terminalDirectory'
 import { PiEventBridge } from './agent/events/PiEventBridge'
 import { BuddyAgentRunner } from './agent/execution/BuddyAgentRunner'
 import { BuddyRunExecutionPlanner } from './agent/execution/BuddyRunExecutionPlanner'
@@ -252,6 +253,7 @@ import { afterTransactionCommit, withTransaction } from './storage/transaction'
 import { createUsageAnalyticsRepository } from './storage/usageAnalyticsRepository'
 import { createUsageRepository } from './storage/usageRepository'
 import { createWorkspaceRepository } from './storage/workspaceRepository'
+import { resolveTaskTerminalDirectory } from './terminal/resolveTaskTerminalDirectory'
 import { registerUsageRpc } from './usage/registerUsageRpc'
 import { UsageService } from './usage/UsageService'
 import { observeWebDiagnostics, observeWebHostDiagnostics } from './web/observeWebDiagnostics'
@@ -1846,6 +1848,7 @@ export async function startBuddyService(
         const conditionalRpc = commandContext && role === 'product' ? candidateLegacyRegistrar(connection) : connection
         if (role === 'management') {
           privateNetwork?.register(rpc)
+          registerRuntimeRequest(rpc, terminalDirectoryRpc, target => resolveTaskTerminalDirectory({ conversations, drafts: composerDrafts, spaces: spacesRepository, paths }, target))
           {
             const cleanup = new ConversationCleanupService({
               database: options.database,

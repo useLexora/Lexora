@@ -387,6 +387,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }
 
   async function prepareTaskDeletion(id: string): Promise<boolean> {
+    if (!await options.resources().confirmTerminalDiscard(`task:${id}`))
+      return false
     return (await controller.closeMany(contextViews(options.resources().allTabs.value.filter(tab => tab.scope === `task:${id}`).map(tab => tab.id)))).status === 'closed'
   }
 

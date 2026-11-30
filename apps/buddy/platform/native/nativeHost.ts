@@ -43,6 +43,10 @@ export function resolveBuddyShellSandbox(options: ServiceResourceLocation): stri
   return resolveNativeComponent('shellSandbox', options)
 }
 
+export function resolveBuddyTerminal(options: ServiceResourceLocation): string {
+  return requireNativeComponent('terminal', options)
+}
+
 export function resolveBuddyImageTransformer(options: ServiceResourceLocation): string {
   return requireNativeComponent('imageTransform', options)
 }

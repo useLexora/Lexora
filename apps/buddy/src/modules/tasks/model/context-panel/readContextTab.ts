@@ -10,6 +10,7 @@ const scopeSchema = z.union([z.literal('independent'), z.literal('workspace'), z
 const selectionSchema = z.tuple([z.union([scopeSchema, z.templateLiteral(['space:', z.string().min(1)])]), identity])
 const base = z.object({ id: identity, scope: scopeSchema, source: contextPanelSourceSchema.optional(), pinned: z.boolean().optional() })
 const tabSchema = z.discriminatedUnion('kind', [
+  z.object({ id: identity, scope: scopeSchema, pinned: z.boolean().optional(), kind: z.literal('terminal'), sessionId: z.uuid() }),
   base.extend({ kind: z.literal('browser'), conversationId: identity.nullable(), browserKey: identity.optional() }),
   base.extend({ kind: z.literal('files'), target: spaceFileTargetSchema, treeTarget: z.object({ path: z.string().max(4096), kind: z.enum(['file', 'directory']) }).optional(), rootName: z.string() }),
   base.extend({ kind: z.literal('artifact'), artifact: artifactSchema, label: z.string(), viewMode: z.enum(['preview', 'source']), providerId: z.string().optional() }),
@@ -20,6 +21,8 @@ const tabSchema = z.discriminatedUnion('kind', [
 export function readContextTab(value: unknown): TaskContextTab | null {
   const parsed = tabSchema.safeParse(value)
   if (!parsed.success || (parsed.data.kind === 'view' && parsed.data.viewId !== parsed.data.id))
+    return null
+  if (parsed.data.kind === 'terminal' && parsed.data.id !== `terminal:${parsed.data.sessionId}`)
     return null
   return parsed.data
 }

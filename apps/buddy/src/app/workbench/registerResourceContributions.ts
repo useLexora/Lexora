@@ -9,6 +9,7 @@ export function registerResourceContributions(registry: ContributionRegistry, pa
       { id: 'changes', icon: 'changes', enabled: () => panel().canAddChanges.value, execute: () => panel().openChanges() },
       { id: 'files', icon: 'folder', enabled: () => Boolean(panel().fileEntry.value), execute: () => panel().requestFiles() },
       { id: 'browser', icon: 'browser', enabled: () => true, execute: () => panel().addBrowser() },
+      { id: 'terminal', icon: 'terminal', enabled: () => true, execute: () => panel().addTerminal() },
     ] as const
     for (const [index, entry] of entries.entries()) {
       const label = () => translateBuddy(language(), `desktop.context.${entry.id}`)

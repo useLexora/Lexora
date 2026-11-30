@@ -116,16 +116,21 @@ export function useContextPanelTabs(options: {
   function discardDraft(draftId: string) {
     const draftScope: ContextPanelScope = `draft:${draftId}`
     if (options.mode.value === 'independent') {
+      const removed = resources.value.filter(tab => tab.scope === draftScope && tab.kind === 'terminal')
+      for (const tab of removed) close(tab.id)
       resources.value = resources.value.map(tab => tab.scope === draftScope ? { ...tab, scope: 'independent' } : tab)
       selections.delete(draftScope)
       discardedScopes.add(draftScope)
-      return []
+      return removed
     }
     return discard(draftScope)
   }
 
   function snapshot() {
-    return { tabs: resources.value, selections: [...selections] }
+    const tabs = resources.value.map(tab => tab.kind === 'terminal'
+      ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
+      : tab)
+    return { tabs, selections: [...selections] }
   }
   function restoreSelections(values: readonly (readonly [ContextPanelSelectionScope, string])[]) {
     for (const [scope, id] of values) {

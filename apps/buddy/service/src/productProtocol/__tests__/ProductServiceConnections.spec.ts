@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../shared/permissions/networkPermissions'
 import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesRpc } from '../../../../shared/runtime/runtimePreferences'
+import { terminalDirectoryRpc } from '../../../../shared/terminal/terminalDirectory'
 import { startBuddyService } from '../../BuddyService'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
@@ -40,6 +41,24 @@ describe('product service transport ownership', () => {
       await close()
     }
   })
+  it('keeps the terminal working directory query on the local management connection', async () => {
+    const f = await fixture()
+    try {
+      const target = { kind: 'directory' }
+      f.service.connectClient('product', f.peer.server)
+      await expect(f.peer.client.request(terminalDirectoryRpc.method, target)).rejects.toMatchObject({ code: -32601 })
+      const mobile = await f.connect('remote-owner')
+      await mobile.send(terminalDirectoryRpc.method, target)
+      expect(mobile.error()).toMatchObject({ code: 'METHOD_NOT_AVAILABLE' })
+      f.service.connectClient('management', f.peer.server)
+      expect(await f.peer.client.request(terminalDirectoryRpc.method, target)).toBeNull()
+      await expect(f.peer.client.request(terminalDirectoryRpc.method, { ...target, cwd: '/untrusted' })).rejects.toMatchObject({ data: { code: 'VALIDATION_FAILED' } })
+    }
+    finally {
+      await f.close()
+    }
+  })
+
   it('reads current Desktop task defaults without granting the reader write access', async () => {
     const f = await fixture()
     try {

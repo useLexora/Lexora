@@ -3,7 +3,7 @@ import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { executionTargetSchema } from '@buddy-shared/executions/executionPresentationApi'
-import { useMessage } from 'naive-ui'
+import { useDialog, useMessage } from 'naive-ui'
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resolveBuddyLocale, translateBuddy } from '@/i18n/buddyI18n'
@@ -69,6 +69,7 @@ const guestCatalog = new BrowserGuestCatalog(api.browser)
 onScopeDispose(() => guestCatalog.dispose())
 const router = useRouter()
 const message = useMessage()
+const dialog = useDialog()
 const showTaskError = useTaskErrorMessage()
 const appState = useDesktopAppState({ api })
 const { stores } = appState
@@ -184,6 +185,36 @@ const resources = useTaskResourcePanel({
   taskVisible: computed(() => pages.current.value === 'lexora.tasks' || !!stores.applicationSettings.config.value?.desktop.contextPanelGlobal),
   control: api.contextPanel,
   browser: api.browser,
+  terminal: {
+    api: {
+      ...api.terminal,
+      async create(target) {
+        if (target.kind === 'draft') {
+          const task = selectedTask.value
+          await nextTick()
+          if (task?.workspace.composer.draftId.value !== target.id || !await task.flushDrafts())
+            throw new Error(translateBuddy(stores.applicationSettings.language.value, 'desktop.recovery.unsavedInput'))
+        }
+        return api.terminal.create(target)
+      },
+    },
+    onError: error => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.terminal.error', { reason: error instanceof Error ? error.message : String(error) })),
+    confirmClose: count => new Promise((resolve) => {
+      const language = stores.applicationSettings.language.value
+      dialog.warning({
+        title: translateBuddy(language, 'desktop.terminal.closeTitle'),
+        content: translateBuddy(language, 'desktop.terminal.closeDetail', { count }),
+        positiveText: translateBuddy(language, 'desktop.terminal.endSession'),
+        negativeText: translateBuddy(language, 'common.cancel'),
+        positiveButtonProps: { type: 'error' },
+        onPositiveClick: () => resolve(true),
+        onNegativeClick: () => resolve(false),
+        onClose: () => resolve(false),
+        onMaskClick: () => resolve(false),
+        onEsc: () => resolve(false),
+      })
+    }),
+  },
   files: api.localChat.taskFiles,
   openFile: async (file, source, provider, current, signal) => {
     if (!current())

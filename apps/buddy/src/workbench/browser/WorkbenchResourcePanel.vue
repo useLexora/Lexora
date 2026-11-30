@@ -1,9 +1,9 @@
-<script setup lang="ts" generic="Tab extends { id: string, title: string, dirty?: boolean, pinned?: boolean }">
+<script setup lang="ts" generic="Tab extends { id: string, title: string, tooltip?: string, dirty?: boolean, pinned?: boolean }">
 import type { WorkbenchLauncherAction } from './useWorkbenchLaunchers'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Add20Regular, Dismiss16Regular, Pin16Regular } from '@vicons/fluent'
 import { useResizeObserver } from '@vueuse/core'
-import { NDropdown, NPopover } from 'naive-ui'
+import { NDropdown, NPopover, NTooltip } from 'naive-ui'
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { scrollWheelHorizontally } from '@/shared/lib/scrollWheelHorizontally'
@@ -81,11 +81,16 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
       <div v-if="tabs.length" ref="tabsScrollRoot" class="desktop-task-context-panel__tabs-scroll min-w-0 overflow-x-auto" @wheel="scrollWheelHorizontally">
         <div class="desktop-task-context-panel__tabs flex w-full min-w-[calc(var(--tab-count)_*_7.5rem)] h-full items-center gap-1 py-0 px-[0.375rem]" role="tablist" :aria-label="t('desktop.context.tabCount', { count: tabs.length })">
           <div v-for="(tab, index) in tabs" :key="tab.id" :data-pinned="!!tab.pinned" class="desktop-task-context-panel__tab relative flex h-8 min-w-30 max-w-56 items-center overflow-hidden border-0 rounded-icon" :class="tab.id === selectedTabId ? 'is-active bg-nav-selected text-nav-foreground hover:bg-nav-selected-hover active:bg-nav-pressed' : 'bg-transparent text-muted hover:(bg-hover text-strong) active:bg-pressed'" @contextmenu.prevent="tabMenu.open(tab.id, $event)">
-            <button :id="`${panelId}-${tab.id}`" class="desktop-task-context-panel__tab-select flex min-w-0 h-full flex-1 items-center gap-[0.375rem] border-0 bg-transparent text-inherit cursor-pointer pt-0 pr-[0.2rem] pb-0 pl-[0.625rem] text-left ui-focus-ring" role="tab" type="button" :tabindex="tab.id === activeTabId ? 0 : -1" :aria-controls="panelId" :aria-selected="tab.id === selectedTabId" @keydown="navigateTab($event, index)" @auxclick.middle.prevent="emit('closeTab', tab.id)" @click="emit('selectTab', tab.id)">
-              <slot name="icon" :tab="tab" />
-              <span>{{ tab.title }}</span>
-              <span v-if="tab.dirty" class="flex-none" data-document-dirty :aria-label="language === 'en-US' ? 'Unsaved' : '未保存'">●</span>
-            </button>
+            <NTooltip :disabled="!tab.tooltip" :delay="350" placement="bottom-start">
+              <template #trigger>
+                <button :id="`${panelId}-${tab.id}`" class="desktop-task-context-panel__tab-select flex min-w-0 h-full flex-1 items-center gap-[0.375rem] border-0 bg-transparent text-inherit cursor-pointer pt-0 pr-[0.2rem] pb-0 pl-[0.625rem] text-left ui-focus-ring" role="tab" :aria-description="tab.tooltip" type="button" :tabindex="tab.id === activeTabId ? 0 : -1" :aria-controls="panelId" :aria-selected="tab.id === selectedTabId" @keydown="navigateTab($event, index)" @auxclick.middle.prevent="emit('closeTab', tab.id)" @click="emit('selectTab', tab.id)">
+                  <slot name="icon" :tab="tab" />
+                  <span>{{ tab.title }}</span>
+                  <span v-if="tab.dirty" class="flex-none" data-document-dirty :aria-label="language === 'en-US' ? 'Unsaved' : '未保存'">●</span>
+                </button>
+              </template>
+              <span class="block max-w-[min(26rem,80vw)] break-all">{{ tab.tooltip }}</span>
+            </NTooltip>
             <button class="desktop-task-context-panel__tab-close grid flex-none place-items-center border-0 rounded-icon bg-transparent cursor-pointer w-6 h-6 mr-1 ui-focus-ring" :class="tab.id === selectedTabId ? 'text-inherit hover:bg-nav-selected-hover' : 'text-muted hover:(bg-hover text-strong)'" type="button" :aria-label="tab.pinned ? t('desktop.context.unpin') : t('desktop.context.closeTab', { name: tab.title })" @click="tab.pinned ? emit('pinTab', tab.id, false) : emit('closeTab', tab.id)">
               <DesktopIcon :component="tab.pinned ? Pin16Regular : Dismiss16Regular" />
             </button>
@@ -100,7 +105,8 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
         </template>
         <div class="desktop-task-context-panel__menu grid min-w-40" role="menu">
           <button v-for="entry in actions" :key="entry.id" type="button" role="menuitem" :disabled="entry.disabled" @click="open(entry.id)">
-            <WorkbenchLauncherIcon :icon="entry.icon" /><span>{{ entry.label }}</span>
+            <WorkbenchLauncherIcon :icon="entry.icon" />
+            <span>{{ entry.label }}</span>
           </button>
         </div>
       </NPopover>
@@ -117,7 +123,8 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
     <div v-if="!activeTabId" class="grid min-w-0 min-h-0 flex-1 place-items-center">
       <div class="desktop-task-context-panel__launchers grid w-[min(70%,_26rem)] gap-[0.375rem]">
         <button v-for="entry in actions" :key="entry.id" type="button" :disabled="entry.disabled" :data-testid="`task-context-open-${entry.id}`" @click="open(entry.id)">
-          <WorkbenchLauncherIcon :icon="entry.icon" /><span>{{ entry.label }}</span>
+          <WorkbenchLauncherIcon :icon="entry.icon" />
+          <span>{{ entry.label }}</span>
         </button>
       </div>
     </div>

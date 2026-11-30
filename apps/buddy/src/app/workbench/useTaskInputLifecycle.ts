@@ -42,6 +42,8 @@ export function useTaskInputLifecycle(options: {
       if (draft.scope.kind !== 'task')
         return false
       const resources = options.resources()
+      if (!await resources.confirmTerminalDiscard(`draft:${draft.draftId}`))
+        return false
       const tabIds = new Set(resources.allTabs.value.filter(tab => tab.scope === `draft:${draft.draftId}`).map(tab => tab.id))
       const views = resources.mode.value === 'independent'
         ? []

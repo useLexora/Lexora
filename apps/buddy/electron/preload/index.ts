@@ -7,11 +7,13 @@ import { createFileIconApi } from './fileIcons'
 import { createImageApi } from './images'
 import { createLocalChatApi } from './localChatApi'
 import { createSpeechApi } from './speech'
+import { createTerminalApi } from './terminal'
 import { createThemeApi } from './themes'
 
 const desktopApi: LexoraDesktopApi = Object.freeze({
   ...createDesktopApi(),
   ...createBrowserApi(),
+  terminal: createTerminalApi(),
   images: createImageApi(),
   speech: createSpeechApi(),
   fileIcons: createFileIconApi(),

@@ -57,7 +57,7 @@ export interface ViewPlacement {
   interaction?: 'regions' | 'exclusive'
   presentation: WorkbenchPresentation
 }
-export type WorkbenchLauncherIcon = 'changes' | 'folder' | 'browser' | 'extension' | { readonly url: string }
+export type WorkbenchLauncherIcon = 'changes' | 'folder' | 'browser' | 'terminal' | 'extension' | { readonly url: string }
 export interface WorkbenchLauncher {
   id: string
   owner: string

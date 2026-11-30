@@ -2,7 +2,7 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
-import type { ArtifactViewMode, TaskContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ArtifactViewMode, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
@@ -196,6 +196,15 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     fileEntry: readonly(fileEntry),
     fileSpaces: readonly(fileSpaces),
     canAddChanges: readonly(canAddChanges),
+    scope: store.scope,
+    registerTerminal(tab: TaskTerminalContextTab, activate: boolean) {
+      store.put(tab, activate)
+      if (!hasTab(tab.id))
+        return false
+      if (activate)
+        void control.open()
+      return true
+    },
     adoptDraft: store.adoptDraft,
     discardDraft: store.discardDraft,
     addBrowser,

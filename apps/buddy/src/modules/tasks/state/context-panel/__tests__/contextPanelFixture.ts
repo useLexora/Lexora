@@ -1,5 +1,6 @@
 import type { ContextPanelOperationRecord } from '@buddy-shared/context-panel/contextPanel'
 import type { UseTaskContextPanelOptions } from '../typing'
+import type { TerminalPanelPort } from '../useTaskTerminalSessions'
 import { ContextPanelHost } from '@buddy-electron/main/context-panel/ContextPanelHost'
 import { onTestFinished, vi } from 'vitest'
 import { computed, effectScope, shallowRef } from 'vue'
@@ -13,7 +14,12 @@ export function contextPanelFixture(overrides: Partial<UseTaskContextPanelOption
   const scope = effectScope()
   onTestFinished(() => scope.stop())
   const activeConversationId = overrides.activeConversationId ?? shallowRef(null)
-  const options: UseTaskContextPanelOptions = {
+  const options: UseTaskContextPanelOptions & { terminal: TerminalPanelPort } = {
+    terminal: {
+      api: { create: async () => null, snapshot: async () => null, onEvent: () => () => {}, write: async () => {}, resize: async () => {}, close: async () => {} },
+      confirmClose: async () => false,
+      onError: vi.fn(),
+    },
     activeConversationId,
     activeDraftId: computed(() => `draft-${activeConversationId.value ?? 'new'}`),
     activeBranchId: shallowRef('branch'),

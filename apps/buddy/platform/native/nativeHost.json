@@ -37,6 +37,11 @@
       "binary": "lexora-buddy-private-directories",
       "directory": "native-host"
     },
+    "terminal": {
+      "package": "lexora-buddy-terminal",
+      "binary": "lexora-buddy-terminal",
+      "directory": "native-host"
+    },
     "imageTransform": {
       "package": "lexora-buddy-image-transform",
       "binary": "lexora-buddy-image-transform",
