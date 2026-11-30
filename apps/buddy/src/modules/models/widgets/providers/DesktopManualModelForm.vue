@@ -3,9 +3,11 @@ import type { LocalCustomProviderModel } from '@buddy-shared/providers/providerA
 import type { ProviderModelType } from '@buddy-shared/providers/providerModelType'
 
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, NCheckbox, NCollapse, NCollapseItem, NInput, NInputNumber, NSelect } from 'naive-ui'
+import { DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW } from '@buddy-shared/providers/providerInput'
+import { NButton, NCheckbox, NCollapse, NCollapseItem, NInput, NSelect } from 'naive-ui'
 import { computed, reactive } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import DesktopModelTokenFields from './DesktopModelTokenFields.vue'
 
 const props = defineProps<{
   allowChat?: boolean
@@ -31,7 +33,7 @@ const valid = computed(() => Boolean(
   && (form.type !== 'chat' || (
     (form.contextWindow === null || form.contextWindow > 0)
     && (form.maxTokens === null || form.maxTokens > 0)
-    && (form.contextWindow === null || form.maxTokens === null || form.maxTokens <= form.contextWindow)
+    && (form.maxTokens === null || form.maxTokens <= (form.contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW))
   )),
 ))
 
@@ -81,24 +83,14 @@ function save() {
 
     <NCollapse v-if="form.type === 'chat'" arrow-placement="right">
       <NCollapseItem :title="t('desktop.providers.advancedModelSettings')" name="advanced">
-        <div class="desktop-manual-model-form__grid grid grid-cols-[repeat(2,_minmax(0,_1fr))] gap-[0.8rem]">
-          <label class="desktop-manual-model-form__field grid gap-[0.35rem]">
-            <span>{{ t('desktop.providers.contextWindow') }}</span>
-            <NInputNumber
-              v-model:value="form.contextWindow"
-              :min="1"
-              :placeholder="t('desktop.providers.contextWindowDefault')"
-            />
-          </label>
-          <label class="desktop-manual-model-form__field grid gap-[0.35rem]">
-            <span>{{ t('desktop.providers.maxTokens') }}</span>
-            <NInputNumber
-              v-model:value="form.maxTokens"
-              :min="1"
-              :placeholder="t('desktop.providers.maxTokensDefault')"
-            />
-          </label>
-        </div>
+        <DesktopModelTokenFields
+          v-model:context-window="form.contextWindow"
+          v-model:max-tokens="form.maxTokens"
+          :language="language"
+          :disabled="saving"
+          allow-defaults
+          class="gap-[0.8rem]"
+        />
       </NCollapseItem>
     </NCollapse>
 

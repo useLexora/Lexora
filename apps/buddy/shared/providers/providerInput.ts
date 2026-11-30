@@ -10,6 +10,10 @@ export const DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW = 128_000
 
 export const DEFAULT_CUSTOM_MODEL_MAX_TOKENS = 16_384
 
+export function defaultCustomModelMaxTokens(contextWindow: number | null | undefined): number {
+  return Math.min(DEFAULT_CUSTOM_MODEL_MAX_TOKENS, contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW)
+}
+
 export const providerDisplayNameSchema = z.string().trim().min(1).max(100)
 
 export const providerBaseUrlSchema = z.url().refine(isHttpEndpointUrl)
@@ -59,7 +63,7 @@ function withCustomModelDefaults<T extends {
   return {
     ...model,
     contextWindow: model.type === 'chat' ? model.contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW : null,
-    maxTokens: model.type === 'chat' ? model.maxTokens ?? DEFAULT_CUSTOM_MODEL_MAX_TOKENS : null,
+    maxTokens: model.type === 'chat' ? model.maxTokens ?? defaultCustomModelMaxTokens(model.contextWindow) : null,
     name: model.name ?? model.id,
   }
 }
