@@ -49,7 +49,7 @@ Parameters support bounded nested objects/arrays and string, number and boolean 
 
 A tool's second argument provides scope, task, models, references, artifacts, results and signal, each subject to its contract. Do not retain it for future tasks.
 
-`models.generateText` uses configured models while credentials remain in the host. The default model is captured for the invocation; no implicit conversation history is added. Reading task text requires taskMessages; see [References](./references) for user material.
+`models.generateText` uses configured models while credentials remain in the host. The default model is captured for the invocation; no implicit conversation history is added. For short text, use `models.generateText(request, { reasoning: 'off' })` to turn reasoning off when supported, or use the lowest supported level otherwise. `maxTokens` limits the generation budget, not the character count of the result. Reading task text requires taskMessages; see [References](./references) for user material.
 
 Write tools can publish private files through artifacts.publish. Use results.addImage for native image results instead of base64 in JSON. Background actions do not have these result channels.
 

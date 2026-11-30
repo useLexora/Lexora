@@ -200,7 +200,7 @@ export interface AgentToolContext {
     rename: (input: { title: string }) => Promise<{ applied: boolean }>
   }
   readonly models: {
-    generateText: (input: { prompt: string, system?: string, model?: ModelSelection | null, maxTokens?: number }) => Promise<{ text: string, model: ModelSelection }>
+    generateText: (input: { prompt: string, system?: string, model?: ModelSelection | null, maxTokens?: number }, preferences?: { reasoning: 'off' }) => Promise<{ text: string, model: ModelSelection }>
   }
 }
 export interface TaskActionEvents {
