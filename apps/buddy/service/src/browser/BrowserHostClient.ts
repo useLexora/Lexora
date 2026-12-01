@@ -32,6 +32,7 @@ import {
   browserActResultSchema,
   browserCancelParamsSchema,
   browserCloseResultSchema,
+  browserFindSessionParamsSchema,
   browserObserveParamsSchema,
   browserObserveResultSchema,
   browserOpenParamsSchema,
@@ -177,6 +178,14 @@ export class BrowserHostClient {
     const request = browserSessionParamsSchema.parse({ sessionId, owner })
     return browserStateResultSchema.parse(await this.#peer.request(
       'host.browser.getState',
+      request,
+    ))
+  }
+
+  async findSession(conversationId: string, owner: BrowserPageOwner): Promise<BrowserStateResult> {
+    const request = browserFindSessionParamsSchema.parse({ conversationId, owner })
+    return browserStateResultSchema.parse(await this.#peer.request(
+      'host.browser.findSession',
       request,
     ))
   }

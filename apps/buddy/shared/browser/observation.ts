@@ -51,6 +51,7 @@ export const browserObservationTruncationSchema = z.object({
 
 export const browserScreenshotRefSchema = z.object({
   byteLength: z.number().int().min(8).max(BROWSER_MAX_SCREENSHOT_BYTES),
+  clipped: z.boolean().optional(),
   height: z.number().int().positive().max(32_768),
   mimeType: z.literal('image/png'),
   reasons: z.array(browserScreenshotFallbackReasonSchema)

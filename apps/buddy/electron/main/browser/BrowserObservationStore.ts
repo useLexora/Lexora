@@ -4,6 +4,7 @@ import { BrowserHostError } from './BrowserHostError'
 
 interface BrowserObservationEntry {
   documentRevision: number
+  mainFrameId?: string
   screenshot?: { bytes: Uint8Array, ref: BrowserScreenshotRef }
   targets: ReadonlyMap<string, SemanticBrowserTarget>
 }
@@ -55,6 +56,29 @@ export class BrowserObservationStore {
       this.#observations.delete(oldest)
     }
     this.#scheduleExpiry()
+  }
+
+  invalidateChildFrames(): void {
+    this.#prune()
+    for (const [id, entry] of this.#observations) {
+      if (!entry.mainFrameId)
+        continue
+      const retained = new Map<string, SemanticBrowserTarget>()
+      let removed = false
+      for (const [ref, target] of entry.targets) {
+        if (target.frameId === entry.mainFrameId)
+          retained.set(ref, target)
+        else
+          removed = true
+      }
+      if (removed) {
+        this.#observations.set(id, {
+          ...entry,
+          requiresHumanInput: [...retained.values()].some(target => target.inputMode === 'human'),
+          targets: retained,
+        })
+      }
+    }
   }
 
   clear(): void {

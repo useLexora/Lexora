@@ -146,7 +146,7 @@ class BrowserSecuritySessionCoordinator {
       const headers = new Headers()
       for (const [key, values] of Object.entries(details.responseHeaders ?? {}))
         headers.set(key, values.join(', '))
-      if (!isFileDownload(headers)) {
+      if (!isFileDownload(headers, details.resourceType)) {
         callback({ cancel: false })
         return
       }
@@ -389,7 +389,12 @@ export class BrowserSecurityPolicy {
     const upload = details.uploadData?.some(part => part.file || (part.bytes && /^content-disposition:\s*form-data;[^\r\n]*\bfilename\*?\s*=/im.test(new TextDecoder().decode(part.bytes.subarray(0, 64 * 1024)))))
     if (upload)
       return false
-    await this.#authorizeNetwork?.(url.href, 'access')
+    await this.#authorizeNetwork?.(
+      url.href,
+      'access',
+      undefined,
+      details.resourceType === 'mainFrame' ? undefined : { subresource: true },
+    )
     if (this.#disposed)
       return false
     if (details.resourceType === 'mainFrame')

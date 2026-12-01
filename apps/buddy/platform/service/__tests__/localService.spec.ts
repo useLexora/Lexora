@@ -246,6 +246,9 @@ it('reads a multi-frame attachment preview only on the host connection', async (
   host.peers[0]!.onRequest(attachmentHostRpc.readPreview, () => preview)
   await expect(desktop.request(attachmentHostRpc.readPreview, { attachmentId: 'image' })).rejects.toMatchObject({ code: -32601 })
   expect(await reader.request(attachmentHostRpc.readPreview, { attachmentId: 'image' })).toEqual(preview)
+  const screenshot = { ok: true, image: { mimeType: 'image/png', data: Buffer.alloc(1_600_000, 77).toString('base64') } }
+  host.peers[0]!.onRequest('host.browser.readScreenshot', () => screenshot)
+  expect(await reader.request('host.browser.readScreenshot', {})).toEqual(screenshot)
   expect(await reader.request('echo', 'ready')).toBe('ready')
 })
 

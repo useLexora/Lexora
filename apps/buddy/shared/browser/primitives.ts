@@ -25,7 +25,9 @@ export const BROWSER_RECOVERY_ACTIONS = [
 ] as const
 
 export const BROWSER_FAILURE_REASONS = [
+  'DOCUMENT_CHANGED',
   'FILE_CHOOSER_GUARD_UNAVAILABLE',
+  'HOST_UNAVAILABLE',
   'INVALID_TARGET',
   'NETWORK_POLICY_BLOCKED',
   'TARGET_COVERED',
@@ -38,6 +40,7 @@ export const BROWSER_FAILURE_REASONS = [
   'TARGET_READ_ONLY',
   'TARGET_UNSTABLE',
   'UNSUPPORTED_PROTOCOL',
+  'WAIT_TIMEOUT',
 ] as const
 
 export const BROWSER_DEFAULT_OBSERVATION_ELEMENT_LIMIT = 160
@@ -47,6 +50,8 @@ export const BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT = 400
 export const BROWSER_MAX_OBSERVATION_TEXT_BYTES = 32 * 1_024
 
 export const BROWSER_MAX_SCREENSHOT_BYTES = 16 * 1_024 * 1_024
+
+export const BROWSER_MAX_VIEWPORT_COORDINATE = 32_768
 
 export const BROWSER_ACTION_TEXT_MAX_LENGTH = 16 * 1_024
 
@@ -59,6 +64,9 @@ export const BROWSER_ACTION_KINDS = [
   'reload',
   'stop',
   'click',
+  'clickAt',
+  'dblclick',
+  'hover',
   'fill',
   'type',
   'press',

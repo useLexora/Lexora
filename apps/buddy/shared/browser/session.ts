@@ -38,6 +38,8 @@ export const browserCancelParamsSchema = z.object({
   owner: browserPageOwnerSchema,
 }).strict()
 
+export const browserFindSessionParamsSchema = browserCancelParamsSchema
+
 export const browserSessionParamsSchema = z.object({
   owner: browserPageOwnerSchema.optional(),
   sessionId: browserIdSchema,

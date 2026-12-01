@@ -885,6 +885,159 @@ describe('semanticBrowserDriver', () => {
     expect(shared.attach).not.toHaveBeenCalled()
     expect(shared.detach).not.toHaveBeenCalled()
   })
+
+  it('allows screenshots when sensitive inputs are empty or non-form nodes, matches spaced CJK queries, and preserves non-sensitive URL params', async () => {
+    const fixture = createFixture(false, [
+      createAxNode({
+        backendDOMNodeId: 10,
+        name: '登录密码',
+        nodeId: 'ax-10',
+        role: 'textbox',
+        value: '',
+      }),
+      createAxNode({
+        backendDOMNodeId: 11,
+        name: '最 扎 啤 的 一 集',
+        nodeId: 'ax-11',
+        role: 'link',
+      }),
+    ], [
+      { attributes: { type: 'password', name: 'password' }, backendDOMNodeId: 10, bounds: [0, 40, 240, 32] },
+      { attributes: { id: 'csrf_token_wrapper' }, backendDOMNodeId: 11, bounds: [0, 90, 240, 32] },
+    ])
+    const driver = new SemanticBrowserDriver({
+      createId: () => OBSERVATION_ID,
+      createScreenshotId: () => SCREENSHOT_ID,
+      page: fixture.page,
+    })
+
+    const semantic = await driver.observe({
+      ...createObservationInput(),
+      query: '扎啤',
+      url: 'https://www.bilibili.com/video/BV1HeW76jEfu/?bvid=BV1HeW76jEfu&t=5&access_token=secret-value#frag',
+    })
+    expect(semantic.elements).toHaveLength(1)
+    expect(semantic.elements[0]?.name).toBe('最 扎 啤 的 一 集')
+    expect(semantic.url).toBe('https://www.bilibili.com/video/BV1HeW76jEfu/?bvid=BV1HeW76jEfu&t=5')
+
+    const visual = await driver.observe({
+      ...createObservationInput(),
+      mode: 'screenshot',
+    })
+    expect(visual.screenshotIssue).toBeUndefined()
+    expect(visual.screenshot?.screenshotId).toBe(SCREENSHOT_ID)
+    driver.dispose()
+  })
+
+  it('supports hover, dblclick, clickAt with sensitive-point protection, and selector-clipped screenshots', async () => {
+    const fixture = createFixture(false, [
+      createAxNode({
+        backendDOMNodeId: 10,
+        name: 'Play video',
+        nodeId: 'ax-10',
+        role: 'button',
+      }),
+      createAxNode({
+        backendDOMNodeId: 11,
+        name: 'API token',
+        nodeId: 'ax-11',
+        role: 'textbox',
+        value: 'secret-token-value',
+      }),
+    ], [
+      { attributes: { id: 'player' }, backendDOMNodeId: 10, bounds: [20, 20, 300, 180] },
+      { attributes: { name: 'api_token' }, backendDOMNodeId: 11, bounds: [500, 400, 200, 32] },
+    ])
+    const driver = new SemanticBrowserDriver({
+      createId: () => OBSERVATION_ID,
+      createScreenshotId: () => SCREENSHOT_ID,
+      page: fixture.page,
+    })
+
+    let pointHitMetadata: unknown = null
+    const baseRespond = fixture.respond
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'DOM.getDocument')
+        return { root: { frameId: 'main-frame', nodeId: 1 } }
+      if (method === 'DOMSnapshot.captureSnapshot') {
+        const snap = await baseRespond(method, params) as { documents: Array<{ nodes: { backendNodeId: number[], parentIndex?: number[] } }> }
+        for (const doc of snap.documents)
+          doc.nodes.parentIndex = doc.nodes.backendNodeId.map(() => -1)
+        return snap
+      }
+      if (method === 'DOM.querySelector')
+        return { nodeId: 101 }
+      if (method === 'DOM.describeNode')
+        return { node: { backendNodeId: 10 } }
+      if (method === 'DOM.resolveNode')
+        return { object: { objectId: 'obj-10' } }
+      if (method === 'DOM.getBoxModel')
+        return { model: { border: [20, 20, 320, 20, 320, 200, 20, 200], content: [20, 20, 320, 20, 320, 200, 20, 200] } }
+      if (method === 'Runtime.callFunctionOn') {
+        return {
+          result: {
+            value: {
+              connected: true,
+              covered: false,
+              disabled: false,
+              editable: false,
+              fieldMetadata: { ariaLabel: '', autocomplete: '', id: 'player', label: '', name: '', placeholder: '', type: '' },
+              focusable: true,
+              readOnly: false,
+              selectable: false,
+              stable: true,
+              visible: true,
+            },
+          },
+        }
+      }
+      if (method === 'Page.createIsolatedWorld')
+        return { executionContextId: 9 }
+      if (method === 'Runtime.evaluate')
+        return { result: { value: pointHitMetadata } }
+      return baseRespond(method, params)
+    })
+
+    const clipped = await driver.observe({
+      ...createObservationInput(),
+      mode: 'screenshot',
+      selector: '#player',
+    })
+    expect(clipped.screenshot).toMatchObject({ clipped: true, screenshotId: SCREENSHOT_ID })
+    expect(fixture.capturePage).toHaveBeenCalledWith({ x: 20, y: 20, width: 300, height: 180 })
+
+    const semantic = await driver.observe(createObservationInput())
+    await driver.executeAction({
+      action: { kind: 'hover', ref: 'e1' },
+      documentRevision: semantic.documentRevision,
+      frameId: 'main-frame',
+      observationId: semantic.observationId,
+    })
+    expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 170, y: 110 })
+
+    await driver.executeAction({
+      action: { kind: 'dblclick', ref: 'e1' },
+      documentRevision: semantic.documentRevision,
+      frameId: 'main-frame',
+      observationId: semantic.observationId,
+    })
+    expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', { button: 'left', clickCount: 2, type: 'mousePressed', x: 170, y: 110 })
+
+    await driver.executeAction({
+      action: { kind: 'clickAt', x: 120, y: 80 },
+      documentRevision: semantic.documentRevision,
+      observationId: semantic.observationId,
+    })
+    expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', { button: 'left', clickCount: 1, type: 'mousePressed', x: 120, y: 80 })
+
+    pointHitMetadata = { ariaLabel: '', autocomplete: 'current-password', id: '', label: '', name: 'password', placeholder: '', type: 'password' }
+    await expect(driver.executeAction({
+      action: { kind: 'clickAt', x: 520, y: 410 },
+      documentRevision: semantic.documentRevision,
+      observationId: semantic.observationId,
+    })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    driver.dispose()
+  })
 })
 
 function createObservationInput() {
