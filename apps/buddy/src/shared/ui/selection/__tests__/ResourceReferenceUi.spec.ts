@@ -11,6 +11,7 @@ import { useResourceSelectionQuote } from '../useResourceSelectionQuote'
 import { WorkbenchSelectionReferences, workbenchSelectionReferencesKey } from '../workbenchSelectionReferences'
 
 const feedback = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn() }))
+const renderDropdown = vi.hoisted(() => vi.fn())
 vi.mock('naive-ui', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -20,14 +21,17 @@ vi.mock('naive-ui', async () => {
     NIcon: defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }),
     NButton: defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, [slots.icon?.(), slots.default?.()]) }),
     NPopover: defineComponent({ setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]) }),
-    NDropdown: defineComponent({ props: ['show', 'options', 'menuProps', 'renderLabel'], emits: ['select'], setup: (props, { emit }) => () => props.show
-      ? h('div', props.menuProps(), props.options.flatMap((option: { key: string, label: string, type?: string, disabled?: boolean, children?: { key: string, label: string }[] }) => option.type === 'divider'
-          ? [h('hr')]
-          : [
-              h('button', { disabled: option.disabled, onClick: () => emit('select', option.key) }, props.renderLabel(option)),
-              ...option.children?.map(child => h('button', { onClick: () => emit('select', child.key) }, props.renderLabel(child))) ?? [],
-            ]))
-      : null }),
+    NDropdown: defineComponent({ props: ['show', 'options', 'menuProps', 'renderLabel'], emits: ['select'], setup: (props, { emit }) => () => {
+      renderDropdown(props.show, props.options)
+      return props.show
+        ? h('div', props.menuProps(), props.options.flatMap((option: { key: string, label: string, type?: string, disabled?: boolean, children?: { key: string, label: string }[] }) => option.type === 'divider'
+            ? [h('hr')]
+            : [
+                h('button', { disabled: option.disabled, onClick: () => emit('select', option.key) }, props.renderLabel(option)),
+                ...option.children?.map(child => h('button', { onClick: () => emit('select', child.key) }, props.renderLabel(child))) ?? [],
+              ]))
+        : null
+    } }),
   }
 })
 const quote: BuddyResourceQuote = { id: 'q', text: '<script>Do not execute</script>\nFrozen selected text', source: { kind: 'file', title: 'auth.ts', file: { spaceId: 's', directoryId: 'd', revision: 1, path: 'src/auth.ts' }, format: 'source' }, range: { startLineNumber: 24, startColumn: 1, endLineNumber: 38, endColumn: 2 } }
@@ -141,6 +145,20 @@ describe('resource reference UI', () => {
     execute()
     expect(f.content.value.resourceQuotes).toBeUndefined()
     expect(feedback.warning).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the visible options while the quote menu closes', async () => {
+    const f = await mount('menu')
+    f.selection.prepare(quote, 10, 20, 'menu')!()
+    await nextTick()
+    const [, options] = renderDropdown.mock.lastCall!
+    const action = f.root.querySelector('button')!
+    expect(action.textContent).toBe('引用')
+    action.click()
+    await nextTick()
+    expect(f.selection.pending.value).toBeNull()
+    expect(f.content.value.resourceQuotes).toEqual([quote])
+    expect(renderDropdown).toHaveBeenLastCalledWith(false, options)
   })
 
   it('shows a disabled empty state and reports invalid quote limits without writing', async () => {

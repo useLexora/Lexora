@@ -29,9 +29,12 @@ watch(() => props.selection.pending.value, async (request) => {
     document.getElementById(menuId)?.focus({ preventScroll: true })
 }, { flush: 'post' })
 onBeforeUnmount(restoreFocus)
-const options = computed<DropdownOption[]>(() => {
+const options = computed<DropdownOption[]>((previous) => {
   const request = props.selection.pending.value
-  if (!request?.targets.length)
+  // The dropdown still renders its options during the leave transition.
+  if (!request)
+    return previous ?? []
+  if (!request.targets.length)
     return [{ key: 'unavailable', label: t('desktop.chat.quoteNoTarget'), disabled: true }]
   const preferred = request.targets.find(target => target.id === request.defaultId)
   const others = request.targets.filter(target => target.id !== preferred?.id)
