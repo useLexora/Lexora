@@ -3,11 +3,10 @@ import type { BuddyToolPresentation } from '../../../shared/runs/runEventPresent
 import type { BuddyRunOutputPayload } from '../../../shared/runs/runOutput'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
-import { Check } from 'typebox/value'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 import { readRecord } from '../events/toolPresentationSupport'
 import { IMAGE_TOOLS } from './imageToolGroup'
-import { imageTransformParameters } from './imageTransformToolParameters'
+import { isImageTransformToolInput } from './imageTransformToolParameters'
 
 export const IMAGE_TRANSFORM_TOOL_NAME = IMAGE_TOOLS.chroma_key.name
 
@@ -21,7 +20,7 @@ export function classifyImageTransformTool(
 ): BuddyToolClassificationResult | null {
   if (event.toolName !== IMAGE_TRANSFORM_TOOL_NAME)
     return null
-  return Check(imageTransformParameters, event.input)
+  return isImageTransformToolInput(event.input)
     ? {
         access: 'write',
         paths: [{ mode: 'create', path: event.input.outputPath }],

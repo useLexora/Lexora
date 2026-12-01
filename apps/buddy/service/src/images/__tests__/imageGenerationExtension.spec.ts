@@ -115,7 +115,10 @@ describe('imageGenerationExtension', () => {
     { reference: { mode: 'resources', resourceIds: ['reference-1'] } },
     { referenceIds: [] },
     { referenceIds: ['reference-1', 'reference-1'] },
-  ])('rejects invalid reference selection before submitting: %j', async (selection) => {
+    { referenceIds: [' '] },
+    { prompt: '   ' },
+    { outputPath: '   ' },
+  ])('rejects invalid or whitespace-only inputs before submitting: %j', async (selection) => {
     let tool: ToolDefinition | undefined
     let submitted = 0
     createImageGenerationExtension({
@@ -130,14 +133,25 @@ describe('imageGenerationExtension', () => {
     expect(submitted).toBe(0)
   })
 
+  it.each([
+    { prompt: ' \t\n' },
+    { outputPath: '  ' },
+    { referenceIds: ['ref-1', '  '] },
+  ])('blocks invalid text before write authorization: %j', (fields) => {
+    expect(classifyImageGenerationTool({
+      input: { prompt: 'Edit the image', outputPath: 'my outputs/result.png', ...fields },
+      toolName: IMAGE_GENERATION_TOOL_NAME,
+    })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
+  })
+
   it('declares image generation as a first-party artifact write', () => {
     expect(IMAGE_GENERATION_TOOL_NAME).toBe('lexora_image_generate')
     expect(classifyImageGenerationTool({
-      input: { outputPath: 'images/result' },
+      input: { prompt: 'Edit the image', outputPath: 'my outputs/result.png', referenceIds: ['ref-1'] },
       toolName: IMAGE_GENERATION_TOOL_NAME,
     })).toEqual({
       access: 'write',
-      paths: [{ mode: 'create', path: 'images/result' }],
+      paths: [{ mode: 'create', path: 'my outputs/result.png' }],
     })
     expect(classifyImageGenerationTool({ input: {}, toolName: 'read' })).toBeNull()
   })

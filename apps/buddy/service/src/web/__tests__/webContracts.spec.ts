@@ -1,7 +1,9 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import { describe, expect, it } from 'vitest'
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { describe, expect, it, vi } from 'vitest'
 import { publicWebUrl } from '../../../../platform/network/publicWebTransport'
 import { buildNativeSearchRequest, NativeSearchResultCollector } from '../NativeWebSearch'
+import { createWebExtension } from '../webExtension'
 
 describe('public web boundaries', () => {
   it('blocks non-public URLs', () => {
@@ -29,5 +31,25 @@ describe('native search proof', () => {
     expect(request.headers.get('chatgpt-account-id')).toBe('test-account')
     expect(request.body).toMatchObject({ store: false, tool_choice: 'required', tools: [{ type: 'web_search' }], input: [{ role: 'user', content: [{ type: 'input_text', text: expect.stringContaining('Only this query') }] }] })
     expect(Object.keys(request.body)).not.toContain('conversation')
+  })
+
+  it('allows multi-word search queries without pattern:\\S and rejects whitespace-only queries', async () => {
+    const search = vi.fn(async ({ query }: { query: string }) => ({ ok: true as const, query, provider: 'bing', sources: [], attempts: [], availableProviders: ['bing'] }))
+    let searchTool: ToolDefinition | undefined
+    createWebExtension({
+      conversationId: 'conversation-1',
+      service: { fetch: vi.fn(), search },
+    }).factory({
+      on() {},
+      registerTool(tool: ToolDefinition) {
+        if (tool.name === 'lexora_web_search')
+          searchTool = tool
+      },
+    } as never)
+    expect((searchTool!.parameters as { properties: { query: { pattern?: string } } }).properties.query.pattern).toBeUndefined()
+    await expect(searchTool!.execute('call-1', { query: '   ' }, undefined, undefined, {} as never)).rejects.toThrow('Invalid web search parameters')
+    expect(search).not.toHaveBeenCalled()
+    await searchTool!.execute('call-2', { query: 'lexora release notes' }, undefined, undefined, {} as never)
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'lexora release notes' }))
   })
 })

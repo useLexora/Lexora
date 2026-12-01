@@ -6,13 +6,12 @@ import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcess
 import type { CapturedFileWriterFactory } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageGenerationDescription, ImageGenerationErrorCode, ImageGenerationErrorDiagnostic } from './ImageGenerationGateway'
-import type { GenerateConversationImageInput, ImageGenerationService } from './ImageGenerationService'
+import type { ImageGenerationService } from './ImageGenerationService'
 import type { ImageGenerationToolDetails } from './imageGenerationToolContract'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Check } from 'typebox/value'
 import { readImageGenerationError } from './ImageGenerationGateway'
 import { classifyImageGenerationTool, IMAGE_GENERATION_TOOL_NAME, readImageGenerationToolDetails } from './imageGenerationToolContract'
-import { createImageGenerationParameters, describeImageGeneration } from './imageGenerationToolParameters'
+import { createImageGenerationParameters, describeImageGeneration, isImageGenerationToolInput } from './imageGenerationToolParameters'
 import { IMAGE_TOOLS } from './imageToolGroup'
 
 export interface CreateImageGenerationExtensionOptions {
@@ -81,20 +80,17 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
   return defineTool<TSchema, ImageGenerationToolDetails>({
     description: describeImageGeneration(description),
     execute: async (toolCallId, parameters, signal, _onUpdate, context) => {
-      if (!Check(parametersSchema, parameters) || !options.getRunId())
+      if (!isImageGenerationToolInput(parametersSchema, parameters) || !options.getRunId())
         return imageToolFailure('VALIDATION_FAILED')
-      const input = parameters as unknown as GenerateConversationImageInput
-      if (description && !(input.referenceIds ? description.edit : description.generate).length)
+      if (description && !(parameters.referenceIds ? description.edit : description.generate).length)
         return imageToolFailure('IMAGE_GENERATION_UNSUPPORTED')
-      const outputPath = input.outputPath.trim()
-      if (!outputPath || outputPath === '.' || outputPath === '..')
-        return imageToolFailure('VALIDATION_FAILED')
+      const outputPath = parameters.outputPath.trim()
       const model = context.model
       if (!model || !options.service.supports(model))
         return imageToolFailure('IMAGE_GENERATION_UNSUPPORTED')
       const executionSignal = signal ?? new AbortController().signal
       try {
-        const result = await options.service.generate(input, model, executionSignal, options.getExecutionGrants?.(toolCallId), options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_GENERATION_TOOL_NAME, input: parameters as Record<string, unknown>, signal: executionSignal }), { runId: options.getRunId()!, toolCallId })
+        const result = await options.service.generate(parameters, model, executionSignal, options.getExecutionGrants?.(toolCallId), options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_GENERATION_TOOL_NAME, input: parameters as unknown as Record<string, unknown>, signal: executionSignal }), { runId: options.getRunId()!, toolCallId })
         return {
           content: [{
             text: JSON.stringify({ artifactIds: result.artifactIds, generatedCount: result.artifactIds.length, outputs: result.outputs, ...(result.source ? { source: result.source } : {}) }),
@@ -110,7 +106,7 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
         return imageToolFailure(failure.code, {
           ...failure,
           outputPath,
-          inspectionReferences: input.referenceIds?.some(id => id.startsWith('image:')),
+          inspectionReferences: parameters.referenceIds?.some(id => id.startsWith('image:')),
         })
       }
     },

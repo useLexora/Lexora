@@ -9,6 +9,7 @@ import type {
   BrowserReadOptions,
   BrowserRecoveryAction,
   BrowserStateSnapshot,
+  BrowserWaitSpec,
 } from '../../../shared/browser'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
@@ -44,16 +45,15 @@ export const BROWSER_OPEN_TOOL_NAME = BROWSER_TOOLS.open.name
 export const BROWSER_READ_TOOL_NAME = BROWSER_TOOLS.read.name
 export const BROWSER_SNAPSHOT_TOOL_NAME = BROWSER_TOOLS.snapshot.name
 
+const explicitHttpScheme = /^https?:\/\//i
 const browserUrl = Type.String({
   maxLength: 4_096,
   minLength: 1,
-  pattern: '^[Hh][Tt][Tt][Pp][Ss]?://',
 })
 
 const browserEntryPath = Type.String({
   maxLength: 32_768,
   minLength: 1,
-  pattern: '\\S',
 })
 
 const browserWaitTimeoutMs = Type.Integer({
@@ -63,7 +63,6 @@ const browserWaitTimeoutMs = Type.Integer({
 const browserWaitText = Type.String({
   maxLength: BROWSER_WAIT_TEXT_MAX_LENGTH,
   minLength: 1,
-  pattern: '\\S',
 })
 const browserOpenWaitSpec = Type.Union([
   ...(['page-ready', 'url-changed'] as const).map(condition => Type.Object({
@@ -107,8 +106,8 @@ export const browserOpenToolParameters = Type.Union([
 
 export const browserSnapshotToolParameters = Type.Object({
   mode: Type.Optional(Type.Union(['semantic', 'screenshot'].map(mode => Type.Literal(mode)), { description: 'Defaults to semantic for DOM/accessibility inspection. Choose screenshot for visual reasoning or unavailable semantics; returns the current viewport image (or the region matched by selector), not an entire PDF or original image. Sensitive-value protection applies.' })),
-  query: Type.Optional(Type.String({ minLength: 1, maxLength: 256, pattern: '\\S', description: 'Match all whitespace-separated tokens in element names, descriptions, roles or safe values (semantic mode only).' })),
-  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S', description: 'Limit semantic elements or clip a screenshot to the first matching CSS region in the main document.' })),
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Match all whitespace-separated tokens in element names, descriptions, roles or safe values (semantic mode only).' })),
+  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'Limit semantic elements or clip a screenshot to the first matching CSS region in the main document.' })),
   maxElements: Type.Optional(Type.Integer({
     maximum: BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT,
     minimum: 1,
@@ -116,7 +115,7 @@ export const browserSnapshotToolParameters = Type.Object({
 }, { additionalProperties: false })
 
 const browserElementRef = Type.String({ pattern: '^e[1-9]\\d*$', description: 'Element ref from the latest observation; place it inside action.' })
-const browserFrameId = Type.String({ maxLength: 256, minLength: 1, pattern: '\\S' })
+const browserFrameId = Type.String({ maxLength: 256, minLength: 1 })
 const browserId = Type.String({
   pattern: '^[\\da-fA-F]{8}-[\\da-fA-F]{4}-[1-8][\\da-fA-F]{3}-[89abAB][\\da-fA-F]{3}-[\\da-fA-F]{12}$',
 })
@@ -128,7 +127,7 @@ export const browserReadToolParameters = Type.Object({
   cursor: Type.Optional(Type.String({ maxLength: 128, pattern: '^[\\da-fA-F-]{36}:\\d{1,6}$', description: 'Continue the captured read using the returned cursor; omit mode, selector and target.' })),
   maxItems: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   mode: Type.Optional(Type.Union(['text', 'links', 'tables'].map(mode => Type.Literal(mode)), { description: 'Content to extract; defaults to text. Tables return caption and indexed rows.' })),
-  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S', description: 'CSS region in the main document; text defaults to article, main or body.' })),
+  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'CSS region in the main document; text defaults to article, main or body.' })),
   target: Type.Optional(Type.Object({
     documentRevision: browserRevision,
     frameId: browserFrameId,
@@ -211,19 +210,21 @@ export interface BrowserToolDetails {
 export function isBrowserOpenToolInput(input: unknown): input is BrowserOpenToolInput {
   if (!Check(browserOpenToolParameters, input))
     return false
-  if (input.kind === 'local-file')
-    return isAbsolute(input.entryPath)
-  try {
-    const url = new URL(input.url)
-    return url.protocol === 'http:' || url.protocol === 'https:'
-  }
-  catch {
+  const until = input.until as BrowserWaitSpec | undefined
+  if (until?.condition === 'text-visible' && !until.text.trim())
     return false
-  }
+  if (until?.condition === 'url-matches' && !until.pattern.trim())
+    return false
+  if (input.kind === 'local-file')
+    return input.entryPath.trim().length > 0 && isAbsolute(input.entryPath)
+  return explicitHttpScheme.test(input.url) && URL.canParse(input.url)
 }
 
 export function isBrowserSnapshotToolInput(input: unknown): input is BrowserSnapshotToolInput {
-  return Check(browserSnapshotToolParameters, input)
+  if (!Check(browserSnapshotToolParameters, input))
+    return false
+  return (input.query === undefined || input.query.trim().length > 0)
+    && (input.selector === undefined || input.selector.trim().length > 0)
 }
 
 export function isBrowserReadToolInput(input: unknown): input is BrowserReadOptions {
@@ -231,7 +232,10 @@ export function isBrowserReadToolInput(input: unknown): input is BrowserReadOpti
 }
 
 export function isBrowserActToolInput(input: unknown): input is BrowserCapabilityActToolInput {
-  return browserCapabilityActToolInputSchema.safeParse(input).success
+  if (!browserCapabilityActToolInputSchema.safeParse(input).success)
+    return false
+  const { action } = input as BrowserCapabilityActToolInput
+  return action.kind !== 'navigate' || explicitHttpScheme.test(action.url)
 }
 
 export interface BrowserActionPolicyClassifier {
