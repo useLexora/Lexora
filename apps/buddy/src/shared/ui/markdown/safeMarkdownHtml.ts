@@ -186,7 +186,7 @@ const SAFE_IMAGE_ATTR_SET = new Set<string>(SAFE_IMAGE_HTML_ATTRS)
 
 const BOOLEAN_HTML_ATTRS = new Set<string>(['open', 'reversed'])
 const SAFE_HREF_PROTOCOLS = new Set<string>(['http:', 'https:', 'mailto:', 'tel:'])
-const SAFE_LOCAL_IMAGE_PROTOCOLS = new Set<string>(['lexora-attachment:', 'lexora-artifact:', 'lexora-file:'])
+const SAFE_LOCAL_IMAGE_PROTOCOLS = new Set<string>(['lexora-attachment:', 'lexora-file:'])
 
 function escapeHtmlText(value: string): string {
   return value

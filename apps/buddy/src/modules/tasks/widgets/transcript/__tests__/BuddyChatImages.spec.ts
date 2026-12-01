@@ -106,6 +106,22 @@ it('keeps a resolved image mounted while later message text grows', async () => 
   }
 })
 
+it('loads a registered image in the message conversation', async () => {
+  const resolve = vi.fn(async ({ conversationId }: TaskFileLink) => file(conversationId))
+  const f = mount('message', resolve, '![Screenshot](artifact-image:photo-1)')
+  await vi.waitFor(() => expect(f.root.querySelector('img')?.getAttribute('src')).toBe('lexora-artifact://inline-image/?conversationId=message-conversation&artifactId=photo-1'))
+  expect(resolve).not.toHaveBeenCalled()
+})
+
+it.each(['![Screenshot](URL)', '<p><img src="URL" alt="Screenshot"></p>'])('does not load raw artifact protocol URLs in %s', async (markup) => {
+  const url = 'lexora-artifact://inline-image/?conversationId=other&artifactId=photo-1'
+  const resolve = vi.fn(async ({ conversationId }: TaskFileLink) => file(conversationId))
+  const f = mount('message', resolve, markup.replace('URL', url))
+  await vi.waitFor(() => expect(f.root.querySelector('.markstream-vue')).not.toBeNull())
+  expect(f.root.querySelector('img[src^="lexora-artifact:"]')).toBeNull()
+  expect(resolve).not.toHaveBeenCalled()
+})
+
 it('keeps denied local images out of the browser and retries through the resolver', async () => {
   let denied = true
   const f = mount('message', async ({ conversationId }) => {

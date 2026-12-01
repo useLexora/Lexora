@@ -22,6 +22,15 @@ export async function handleMediaRequest(request: Request, runtime: Pick<BuddySe
       return new Response(null, { status: 400 })
     if (url.username || url.password || url.port || url.hash)
       return new Response(null, { status: 400 })
+    if (url.protocol === 'lexora-artifact:' && url.hostname === 'inline-image') {
+      if (url.pathname !== '/' || keys.length !== 2 || !keys.every(key => ['conversationId', 'artifactId'].includes(key)))
+        return new Response(null, { status: 400 })
+      const input = artifactsRpc.resolveInlineImage.input.parse({
+        conversationId: url.searchParams.get('conversationId'),
+        artifactId: url.searchParams.get('artifactId'),
+      })
+      return await createMediaResponse(request, () => runtime.request(artifactsRpc.resolveInlineImage.method, input, { signal: request.signal }), executable)
+    }
     if (url.protocol === 'lexora-artifact:' && ['media', 'preview'].includes(url.hostname)) {
       const artifactId = decodeURIComponent(url.pathname.slice(1))
       if (!artifactId || artifactId.includes('/') || [...url.searchParams.keys()].some(key => key !== 'v'))

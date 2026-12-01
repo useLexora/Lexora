@@ -72,6 +72,7 @@ export function createOutputPresentationExtension(
         parameters: outputPresentParameters,
         promptGuidelines: [
           'After creating or updating user-facing deliverables with file or shell tools, call lexora_output_present with the exact files or directories the user should receive.',
+          'For an image shown inline in the current conversation, use Markdown ![description](artifact-image:ARTIFACT_ID) with its returned artifact ID. Use the output card for other files.',
           'Do not present supporting files merely because they changed. Present multiple files individually unless their containing directory is itself the requested deliverable.',
           'Do not call lexora_output_present for outputs already returned by dedicated generation tools such as lexora_image_generate or lexora_image_chroma_key.',
         ],

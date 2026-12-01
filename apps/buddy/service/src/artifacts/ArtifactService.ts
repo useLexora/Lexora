@@ -391,6 +391,16 @@ export class ArtifactService {
     return { path: target.path, kind: target.kind }
   }
 
+  async resolveInlineImage(conversationId: string, id: string) {
+    const artifact = this.#requireConversationArtifact(conversationId, id)
+    if (artifact.kind !== 'file' || !isImageMimeType(artifact.mimeType))
+      throw new FileReadError('FILE_UNSUPPORTED')
+    const target = await resolveArtifactFile(artifact)
+    if (target.kind !== 'file')
+      throw new FileReadError('FILE_UNSUPPORTED')
+    return resolveMediaFile(target.root, target.path, { mimeType: artifact.mimeType })
+  }
+
   async resolveMedia(id: string) {
     const artifact = this.#requireVisibleArtifact(id)
     const target = await resolveArtifactFile(artifact)

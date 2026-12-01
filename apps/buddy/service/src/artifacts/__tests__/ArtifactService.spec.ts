@@ -212,6 +212,21 @@ describe('artifactService', () => {
     await expect(service.resolveMedia(artifact!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
   })
 
+  it('resolves inline images only for the conversation that presented them', async () => {
+    const fixture = await createFixture()
+    const imagePath = join(fixture.workspace, 'screenshot.png')
+    const textPath = join(fixture.workspace, 'note.txt')
+    await writeFile(imagePath, Uint8Array.of(137, 80, 78, 71))
+    await writeFile(textPath, 'note')
+    const grants = [{ root: fixture.workspace, canonicalRoot: fixture.workspace, grantId: 'run:run-1:call-1:0', kind: 'granted' as const }]
+    const [image, text] = await fixture.service.presentOutputs({ conversationId: 'conversation-1', cwd: fixture.workspace, grants, paths: [imagePath, textPath] })
+    await expect(fixture.service.resolveInlineImage('conversation-1', image!.id)).resolves.toMatchObject({ path: imagePath, mimeType: 'image/png' })
+    await expect(fixture.service.resolveInlineImage('another-conversation', image!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(fixture.service.resolveInlineImage('conversation-1', text!.id)).rejects.toMatchObject({ code: 'FILE_UNSUPPORTED' })
+    await rm(imagePath)
+    await expect(fixture.service.resolveInlineImage('conversation-1', image!.id)).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' })
+  })
+
   it('retains written files and committed catalogue rows when a later row fails', async () => {
     const fixture = await createFixture()
     let saves = 0
