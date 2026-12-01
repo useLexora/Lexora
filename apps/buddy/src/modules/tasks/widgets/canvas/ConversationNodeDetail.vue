@@ -4,6 +4,7 @@ import type { ConversationNodeDetailRequest } from '@buddy-shared/conversation/c
 import type { ChatTranscriptRow } from '../../model/transcript/chatTranscriptProjection'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
+import { NTooltip } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
@@ -34,16 +35,26 @@ const executionTree = useExecutionTree()
 
 <template>
   <section class="conversation-node-detail flex h-full min-w-0 min-h-0 flex-col bg-surface" data-testid="canvas-node-detail" :data-kind="target.kind" :data-target-id="target.kind === 'question' ? target.messageId : target.runId">
-    <header class="conversation-node-detail__header flex flex-none h-[52px] items-center gap-[8px] py-0 px-[16px] border-b-1 border-b-solid border-b-border text-muted text-[13px]">
+    <header class="conversation-node-detail__header flex flex-none h-region-header items-center gap-[8px] py-0 px-[16px] border-b-1 border-b-solid border-b-border text-muted text-[13px]">
       <DesktopIcon :component="target.kind === 'question' ? Keyboard20Regular : Wand20Regular" />
       <span>{{ t(`desktop.canvas.${target.kind}`) }}</span>
       <div class="flex ml-auto gap-[4px]">
-        <button v-if="target.kind === 'question' && !editing" type="button" :disabled="!canEdit" :aria-label="t('desktop.chat.editMessage')" :title="t('desktop.chat.editMessage')" data-testid="canvas-detail-edit" @click="emit('edit')">
-          <DesktopIcon name="edit" />
-        </button>
-        <button type="button" :aria-label="t('desktop.canvas.closeDetail')" :title="t('desktop.canvas.closeDetail')" @click="emit('close')">
-          <DesktopIcon :component="Dismiss20Regular" />
-        </button>
+        <NTooltip v-if="target.kind === 'question' && !editing" placement="bottom">
+          <template #trigger>
+            <button type="button" :disabled="!canEdit" :aria-label="t('desktop.chat.editMessage')" data-testid="canvas-detail-edit" @click="emit('edit')">
+              <DesktopIcon name="edit" />
+            </button>
+          </template>
+          {{ t('desktop.chat.editMessage') }}
+        </NTooltip>
+        <NTooltip placement="bottom">
+          <template #trigger>
+            <button type="button" :aria-label="t('desktop.canvas.closeDetail')" @click="emit('close')">
+              <DesktopIcon :component="Dismiss20Regular" />
+            </button>
+          </template>
+          {{ t('desktop.canvas.closeDetail') }}
+        </NTooltip>
       </div>
     </header>
     <div :key="target.kind === 'question' ? target.messageId : target.runId" class="conversation-node-detail__content flex flex-1 min-h-0 flex-col gap-[16px] pt-[20px] pr-[18px] pb-[32px] pl-[18px] overflow-auto">
@@ -79,14 +90,51 @@ const executionTree = useExecutionTree()
 </template>
 
 <style scoped lang="scss">
-.conversation-node-detail__header button { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
-.conversation-node-detail__header button:hover { background: var(--buddy-state-hover); }
-.conversation-node-detail__header button:disabled { opacity: 0.35; cursor: default; }
-.conversation-node-detail__header button:focus-visible { outline: 2px solid var(--buddy-focus-ring); }
-.conversation-node-detail__content { overscroll-behavior: contain; }
+.conversation-node-detail__header button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--buddy-icon-button-radius);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
 
-.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user) { width: 100%; max-width: 100%; justify-items: start; }
-.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user .buddy-chat-message-content__text) { width: 100%; justify-self: stretch; }
-.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user .buddy-chat-message-content__attachment:first-child) { margin-inline-start: 0; }
-.conversation-node-detail__content :deep(.buddy-chat-message-content__preview-trigger img) { object-fit: contain; }
+.conversation-node-detail__header button:hover {
+  background: var(--buddy-state-hover);
+}
+
+.conversation-node-detail__header button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.conversation-node-detail__header button:focus-visible {
+  outline: 2px solid var(--buddy-focus-ring);
+}
+
+.conversation-node-detail__content {
+  overscroll-behavior: contain;
+}
+
+.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user) {
+  width: 100%;
+  max-width: 100%;
+  justify-items: start;
+}
+
+.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user .buddy-chat-message-content__text) {
+  width: 100%;
+  justify-self: stretch;
+}
+
+.conversation-node-detail__content :deep(.buddy-chat-message-content.is-user .buddy-chat-message-content__attachment:first-child) {
+  margin-inline-start: 0;
+}
+
+.conversation-node-detail__content :deep(.buddy-chat-message-content__preview-trigger img) {
+  object-fit: contain;
+}
 </style>
