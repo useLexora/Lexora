@@ -28,6 +28,10 @@ const runtime = inject(runtimeAvailabilityKey, null)
 // Keep the panel's maintenance and recovery UI reachable during the initial load.
 const editorTask = computed(() => editorReady.value || runtime?.loading.value || runtime?.failed.value ? task.value : null)
 const taskResource = computed(() => parseTaskResource(props.view.resource))
+const viewMode = computed<'chat' | 'canvas'>({
+  get: () => props.view.state.viewMode === 'canvas' ? 'canvas' : 'chat',
+  set: viewMode => workbench.controller.updateView(props.view.id, { state: { ...props.view.state, viewMode } }),
+})
 const notificationTargetMessageId = computed(() => {
   const target = environment.notificationTarget.value
   return target?.conversationId === task.value?.session.activeTaskId.value
@@ -115,7 +119,7 @@ watch(() => task.value?.session.currentTitle.value, (title) => {
 
 <template>
   <DesktopTaskViewProvider v-if="editorTask" :context="context">
-    <DesktopTaskEditor :active="visible" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
+    <DesktopTaskEditor v-model:view-mode="viewMode" :active="visible" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
       <template #title>
         <WorkbenchPaneTitle :view="view" />
       </template>

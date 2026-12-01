@@ -64,7 +64,7 @@ export function useTaskNavigation(options: {
     return typeof rememberedBranch === 'string' ? { ...resource, data: { ...resource.data, branchId: rememberedBranch } } : resource
   }
 
-  async function activateTask(resource: TaskWorkspaceResource, title: string, destination: { paneId?: string, direction?: SplitDirection, move?: boolean, signal?: AbortSignal, initialContent?: BuddyUserContentV1, prepareInput?: (viewId: string) => Promise<boolean> } = {}) {
+  async function activateTask(resource: TaskWorkspaceResource, title: string, destination: { paneId?: string, direction?: SplitDirection, state?: WorkbenchView['state'], move?: boolean, signal?: AbortSignal, initialContent?: BuddyUserContentV1, prepareInput?: (viewId: string) => Promise<boolean> } = {}) {
     if (destination.signal?.aborted)
       return
     resource = resolveResource(resource)

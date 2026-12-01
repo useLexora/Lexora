@@ -4,7 +4,7 @@ import type { LocalConversation } from '@buddy-shared/conversation/conversationA
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 import type { JSONContent } from '@tiptap/core'
 import type { Ref } from 'vue'
-import type { TaskCapability } from '../contracts'
+import type { OpenTaskBranch, TaskCapability } from '../contracts'
 import type { TaskIndexController } from './task-index/useTaskIndex'
 import type { ModelProvidersStore } from '@/modules/models'
 import type { ApplicationSettings } from '@/modules/settings'
@@ -65,7 +65,7 @@ export interface UseTaskCapabilityOptions {
   modelProviders: ModelProvidersStore
   runtimeSupervisor: RuntimeSupervisorStore
   onDraftCommitted?: (draftId: string, conversationId: string) => void
-  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean }) => Promise<boolean>
+  openBranch?: OpenTaskBranch
 }
 
 export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapability {
@@ -250,11 +250,12 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     const active = runs.value.filter(run => run.status === 'queued' || run.status === 'running')
     return actorId ? active.find(run => run.buddyId === actorId) ?? null : active.length === 1 ? active[0]! : null
   })
-  const stopSpaceFollow = api.localChat.conversations.onChanged((conversation) => {
+  const stopConversationChanges = api.localChat.conversations.onChanged((conversation) => {
     if (conversation.id !== activeConversationId.value)
       return
     applyConversation(conversation)
     chatSession.setSpaceId(conversation.spaceId)
+    void refreshBranches().catch(setError)
   })
   const workspacePersistence = useTaskWorkspacePersistence({
     beforePersist: composerResources.whenAccepted,
@@ -542,6 +543,8 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   }
 
   async function cancelInputWork() {
+    if (execution.composerTarget.followup.value)
+      return
     const record = actorInput.execution.value
     const target = actorInput.target.value
     if (!target || record?.kind !== 'actor_child') {
@@ -569,7 +572,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   }
 
   function dispose() {
-    stopSpaceFollow()
+    stopConversationChanges()
     composerResources.dispose()
     lifecycle.dispose()
     workspacePersistence.dispose()
@@ -586,7 +589,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
 
   async function prepareClose(): Promise<boolean> {
     isClosing.value = true
-    await until(() => isSending.value || isMutatingBranch.value || isSelectingFiles.value).toBe(false)
+    await until(() => isSending.value || execution.isWritingBranch.value || isSelectingFiles.value).toBe(false)
     if (!await flushDrafts()) {
       isClosing.value = false
       return false
@@ -641,10 +644,12 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
 
   const tree = useConversationTree({
     api: api.localChat.conversations,
+    onRunEvent: api.localChat.chat.onRunEvent,
+    getRun: api.localChat.runs.get,
     conversationId: activeConversationId,
     branchId: activeBranchId,
+    ready: computed(() => runtimeSupervisor.runtimeState.value.status === 'ready'),
     language,
-    runs,
   })
   const workspace = {
     changeRecovery,
@@ -708,7 +713,9 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       inputDelivery: actorInput.delivery,
       activeRun: readonly(activeRun),
       approvalViews: readonly(approvalViews),
+      canBeginFollowup: execution.canBeginFollowup,
       canMutateBranch: readonly(canMutateBranch),
+      canNavigateBranches: execution.canNavigateBranches,
       canSend: readonly(canSend),
       queuedMessages,
       queueRecipientNames: computed(() => new Map([

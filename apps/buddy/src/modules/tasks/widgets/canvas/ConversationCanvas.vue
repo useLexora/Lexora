@@ -13,6 +13,7 @@ const props = defineProps<{
   nodes: readonly ConversationCanvasNode[]
   conversationId: string | null
   canMutate: boolean
+  canBeginFollowup: boolean
   language: BuddyLocale
   active: boolean
   loading: boolean
@@ -52,6 +53,7 @@ provide(conversationCanvasRendering, {
 })
 
 provide(conversationCanvasActions, {
+  canBeginFollowup: computed(() => props.canBeginFollowup),
   language: computed(() => props.language),
   active: computed(() => props.active),
   selectedNodeId: computed(() => props.selectedNodeId),
@@ -76,7 +78,7 @@ defineExpose({
     <Teleport v-for="[id, host] in canvas.nodeHosts" :key="id" :to="host.container">
       <ConversationMessageNode :node="host.node" />
     </Teleport>
-    <div ref="controls" class="absolute top-[16px] left-[16px] grid w-[280px] gap-[8px]">
+    <div ref="controls" class="absolute top-[16px] left-[16px] grid w-[min(280px,calc(100%_-_32px))] gap-[8px]">
       <ConversationCanvasToolbar
         v-model:direction="direction" v-model:minimap-visible="minimapVisible"
         :zoom="canvas.zoom.value" :language="language"

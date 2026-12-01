@@ -81,7 +81,7 @@ context.agent.registerAction(`${context.extension.id}.inspect`, async (invocatio
 
 模型输出达到长度上限时，Promise 拒绝，`error.message` 为 `EXTENSION_MODEL_TRUNCATED`，不会返回不完整的文本；模型返回失败或中止结果时为 `EXTENSION_MODEL_FAILED`。已产生的用量仍会记录。插件可捕获截断错误，在请求额度内调整 `maxTokens` 或缩短输入后重试；宿主不会自动重试。调用被取消或任务已失效时，以取消或失效结果为准。
 
-`permissions.tasks: "read"` 开放 `task.get()`，返回当前任务的 id/title/titleSource。titleSource 为 `fallback`（消息截取）、`generated`（生成）、`manual`（用户明确命名）或 `legacy`（历史来源未确认）。`"title"` 额外开放 `task.rename({title})`，标题为单行 1–80 字符，返回 `{applied}`。宿主捕获本次调用开始时的标题版本，只接受该版本上的更新；重新读取标题不会刷新写入资格。自动动作与工具不能覆盖 manual/legacy，只有从任务菜单显式发起的 user 动作可以替换，期间的并发修改仍受保护。改名不更新任务活动时间。
+`permissions.tasks: "read"` 开放 `task.get()`，返回当前任务的 id/title/titleSource。titleSource 为 `fallback`（消息截取）、`generated`（生成）、`manual`（用户明确命名）或 `legacy`（历史来源未确认）。`"title"` 额外开放 `task.rename({title})`，标题为单行 1–80 字符，返回 `{applied}`。宿主捕获本次调用开始时的标题版本，只接受该版本上的更新；重新读取标题不会刷新写入资格。自动动作与工具只能从创建任务的首条输入所在分支改名，不能覆盖 manual/legacy 标题。切换默认分支不会转移改名资格。从任务菜单显式发起的 user 动作可以替换任务标题，仍受版本保护。改名不更新任务活动时间。
 
 过期标题写入返回 `{applied:false}`，任务或调用已失效则拒绝请求。版本比较由宿主负责，插件不需要读取或传递版本号。
 

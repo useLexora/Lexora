@@ -6,6 +6,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
 import BuddyChatAgentTurn from '../transcript/BuddyChatAgentTurn.vue'
 import BuddyChatAgentTurnFlow from '../transcript/BuddyChatAgentTurnFlow.vue'
@@ -28,6 +29,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [], reload: [], edit: [], openArtifact: [artifact: LocalArtifact], openChanges: [id: string] }>()
 const { t } = useBuddyI18n(() => props.language)
 const { writeClipboardText } = useChatContent()
+const executionTree = useExecutionTree()
 </script>
 
 <template>
@@ -65,7 +67,7 @@ const { writeClipboardText } = useChatContent()
           <BuddyChatTokenUsage v-if="row.ownsResultActions && row.turn.usage" :usage="row.turn.usage" :language="language" />
         </template>
         <BuddyQuestionHistory v-else-if="row.kind === 'user-question'" :request="row.request" :language="language" />
-        <BuddyChatRunActivity v-else-if="row.kind === 'activity'" :turn="row.turn" :language="language" :stopping="stoppingRunId === row.turn.runId" />
+        <BuddyChatRunActivity v-else-if="row.kind === 'activity'" :turn="row.turn" :execution="executionTree?.groups.value.byRun.get(row.turn.runId)" :language="language" :stopping="stoppingRunId === row.turn.runId" />
         <BuddyChatAgentTurnFlow v-else-if="row.kind === 'activity-flow'" :nodes="row.nodes" :failure-detail-text="null" :language="language" />
         <BuddyChatCompactionRow v-else-if="row.kind === 'compaction'" :node="row.compaction" :language="language" />
         <p v-else-if="row.kind === 'recovery-notice'" class="text-muted text-[12px]" role="status">

@@ -185,6 +185,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsGetArchivePolicy: 'lexora:buddy:conversations:get-archive-policy',
   conversationsSetArchivePolicy: 'lexora:buddy:conversations:set-archive-policy',
   conversationsDelete: 'lexora:buddy:conversations:delete',
+  conversationsForkBranch: 'lexora:buddy:conversations:fork-branch',
   conversationsActivateBranch: 'lexora:buddy:conversations:activate-branch',
   conversationsGet: 'lexora:buddy:conversations:get',
   conversationsGetModelControls: 'lexora:buddy:conversations:get-model-controls',
@@ -529,7 +530,7 @@ export interface LocalChatApi {
     onChanged: (listener: (conversation: LocalConversation) => void) => () => void
     onTimelineChanged: (listener: (event: ConversationTimelineChangeNotice) => void) => () => void
     getNodeDetail: (input: ConversationNodeDetailRequest) => Promise<LocalConversationTimelinePage>
-    getTree: (conversationId: string) => Promise<LocalConversationTree>
+    getTree: (conversationId: string, branchId?: string) => Promise<LocalConversationTree>
     list: (limit?: number, filter?: ConversationListFilter) => Promise<ReadonlyArray<LocalConversationSummary>>
     listHistory: (input: ConversationHistoryQuery) => Promise<LocalConversationHistoryPage>
     getHistoryEntries: (ids: readonly string[]) => Promise<readonly LocalConversationHistoryItem[]>
@@ -542,6 +543,7 @@ export interface LocalChatApi {
     getArchivePolicy: () => Promise<ConversationArchivePolicy>
     setArchivePolicy: (days: ConversationArchivePolicy['days']) => Promise<ConversationArchivePolicy>
     delete: (conversationId: string, expectedRevision?: number) => Promise<boolean>
+    forkBranch: (input: { conversationId: string, sourceBranchId: string, requestId: string }) => Promise<LocalConversationBranch>
     activateBranch: (input: {
       expectedRevision?: number
       branchId: string

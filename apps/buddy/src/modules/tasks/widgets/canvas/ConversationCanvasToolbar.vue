@@ -24,7 +24,7 @@ function setDirection(value: ConversationCanvasDirection) {
 </script>
 
 <template>
-  <div class="conversation-canvas-toolbar flex w-full items-center justify-between gap-[2px] p-[5px] border-1 border-solid border-border rounded-[10px] bg-raised" role="toolbar" :aria-label="t('desktop.canvas.toolbar')" data-testid="canvas-toolbar">
+  <div class="conversation-canvas-toolbar flex w-full flex-wrap items-center justify-between gap-[2px] p-[5px] border-1 border-solid border-border rounded-[10px] bg-raised" role="toolbar" :aria-label="t('desktop.canvas.toolbar')" data-testid="canvas-toolbar">
     <NPopover v-model:show="layoutOpen" trigger="click" placement="bottom-start" :show-arrow="false" :theme-overrides="{ padding: '5px' }">
       <template #trigger>
         <button type="button" :class="{ active: layoutOpen }" :aria-expanded="layoutOpen" aria-haspopup="menu" :aria-label="t('desktop.canvas.layout')" :title="t('desktop.canvas.layout')" data-testid="canvas-layout-menu">

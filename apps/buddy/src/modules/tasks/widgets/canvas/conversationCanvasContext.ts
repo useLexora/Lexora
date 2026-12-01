@@ -15,6 +15,7 @@ export const conversationCanvasRendering: InjectionKey<{
 }> = Symbol('conversationCanvasRendering')
 
 export const conversationCanvasActions: InjectionKey<{
+  canBeginFollowup: Readonly<Ref<boolean>>
   language: Readonly<Ref<BuddyLocale>>
   active: Readonly<Ref<boolean>>
   selectedNodeId: Readonly<Ref<string | null>>

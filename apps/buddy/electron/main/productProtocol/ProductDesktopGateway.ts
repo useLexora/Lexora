@@ -471,6 +471,13 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
         throw gatewayError('OBJECT_DELETED')
       return approval
     }
+    if (method === 'conversations.forkBranch') {
+      const branches = conversationResponseSchemas.conversationBranches.parse(await read('conversations.listBranches', { conversationId: input.conversationId }))
+      const branch = branches.find(branch => branch.id === receipt.target.branchId && branch.conversationId === input.conversationId)
+      if (!branch)
+        throw gatewayError('OBJECT_DELETED')
+      return branch
+    }
     if (method === 'conversations.delete')
       return true
     if (method === 'conversations.archive')

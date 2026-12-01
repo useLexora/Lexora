@@ -190,6 +190,8 @@ export interface TaskComposer {
   updateComposerContent: (text: string, content: JSONContent | null) => void
 }
 
+export type OpenTaskBranch = (conversationId: string, branchId: string, options: { sourceBranchId: string, editMessageId?: string, beside?: boolean }) => Promise<boolean>
+
 export interface TaskExecution {
   inputDelivery: State<BuddyInputDelivery | undefined>
   isActorInput: State<boolean>
@@ -204,7 +206,9 @@ export interface TaskExecution {
   cancelFollowup: () => void
   activeRun: State<LocalRun | null>
   approvalViews: State<readonly LocalApproval[]>
+  canBeginFollowup: State<boolean>
   canMutateBranch: State<boolean>
+  canNavigateBranches: State<boolean>
   canSend: State<boolean>
   editingMessageId: State<string | null>
   isMutatingBranch: State<boolean>

@@ -64,6 +64,8 @@ export function registerConversationIpc(context: LocalChatIpcContext): void {
 
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsDelete, (_event, input) => request(conversationsRpc.delete, conversationsRpc.delete.input.parse(input)))
 
+  handle(LOCAL_CHAT_IPC_CHANNELS.conversationsForkBranch, (_event, input) => request(conversationsRpc.forkBranch, conversationsRpc.forkBranch.input.parse(input)))
+
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsActivateBranch, (_event, input) => request(conversationsRpc.activateBranch, conversationRequestSchemas.conversationBranchActivation.parse(input)))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListBranches, (_event, input) => request(conversationsRpc.listBranches, conversationRequestSchemas.conversationId.parse(input)))

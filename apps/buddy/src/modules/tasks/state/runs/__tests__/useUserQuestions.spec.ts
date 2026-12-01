@@ -78,12 +78,12 @@ describe('task-owned user questions', () => {
     const first = setup({}, interaction)
     await vi.waitFor(() => expect(first.state.pending.value).toHaveLength(2))
     first.state.updateAnswer('first', answer('keep across workspace release'))
-    first.state.toggleExpanded('first')
+    first.state.setExpanded('first', false)
     first.dispose()
     const reopened = setup({}, interaction)
     await vi.waitFor(() => expect(reopened.state.pending.value).toHaveLength(2))
     expect(reopened.state.drafts.value.get('first')?.[0]?.text).toBe('keep across workspace release')
-    expect(reopened.state.expandedIds.value.has('first')).toBe(false)
+    expect(reopened.state.expansion.value.get('first')).toBe(false)
   })
 
   it('submits each request independently and sends cloneable answers across IPC', async () => {
@@ -110,7 +110,7 @@ describe('task-owned user questions', () => {
     const f = setup({ list: async input => [request(input.conversationId, input.conversationId)], answer: async () => late.promise })
     await vi.waitFor(() => expect(f.state.pending.value[0]?.id).toBe('task'))
     f.state.updateAnswer('task', answer('keep this draft'))
-    f.state.toggleExpanded('task')
+    f.state.setExpanded('task', false)
     const submitting = f.state.resolve('task', true)
     f.conversationId.value = 'other'
     await vi.waitFor(() => expect(f.state.pending.value[0]?.id).toBe('other'))
@@ -122,7 +122,16 @@ describe('task-owned user questions', () => {
     f.conversationId.value = 'task'
     await vi.waitFor(() => expect(f.state.pending.value[0]?.id).toBe('task'))
     expect(f.state.drafts.value.get('task')?.[0]?.text).toBe('keep this draft')
-    expect(f.state.expandedIds.value.has('task')).toBe(false)
+    expect(f.state.expansion.value.get('task')).toBe(false)
+  })
+
+  it('does not submit a stale pending form while the next branch is loading', async () => {
+    const f = setup({ list: async ({ branchId }) => branchId === 'branch' ? [request('first')] : [] })
+    await vi.waitFor(() => expect(f.state.selected.value?.id).toBe('first'))
+    f.state.updateAnswer('first', answer('Only for the first branch'))
+    f.branchId.value = 'other-branch'
+    expect(await f.state.resolve('first', true)).toBe(false)
+    expect(f.state.drafts.value.get('first')?.[0]?.text).toBe('Only for the first branch')
   })
 
   it('isolates a submission failure without losing drafts or blocking other questions', async () => {

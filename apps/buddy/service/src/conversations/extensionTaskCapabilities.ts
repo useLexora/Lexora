@@ -23,7 +23,7 @@ export function createExtensionTaskCapabilities(conversations: Pick<Conversation
       task.assertCurrent()
       if (titleRevision === undefined)
         return { applied: false }
-      const result = conversations.renameGenerated({ id: context.conversationId, title: input.title, expectedRevision: titleRevision, userInitiated: context.action?.cause.type === 'user' })
+      const result = conversations.renameGenerated({ id: context.conversationId, title: input.title, expectedRevision: titleRevision, source: scope.action?.cause.type === 'user' ? 'user' : { branchId: task.branchId } })
       return { applied: !!result }
     }),
   }

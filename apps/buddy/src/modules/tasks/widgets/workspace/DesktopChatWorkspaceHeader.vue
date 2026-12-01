@@ -8,7 +8,6 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 const props = defineProps<{
   taskId?: string | null
   viewMode?: 'chat' | 'canvas'
-  canToggleCanvas: boolean
   language: BuddyLocale
   title: string
 }>()
@@ -31,14 +30,9 @@ const { t } = useBuddyI18n(() => props.language)
       <WorkbenchMenu target="task.actions" :task-id="taskId" />
       <slot name="leadingActions" />
       <button
-        v-if="canToggleCanvas"
-        class="desktop-chat-workspace-header__icon-button grid w-8 h-8 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-not-allowed disabled:opacity-42"
-        :class="{ 'is-active': viewMode === 'canvas' }"
-        data-testid="conversation-canvas-toggle"
-        type="button"
-        :aria-label="viewMode === 'canvas' ? t('desktop.canvas.chatView') : t('desktop.canvas.view')"
-        :aria-pressed="viewMode === 'canvas'"
-        @click="emit('toggleCanvas')"
+        class="desktop-chat-workspace-header__icon-button grid w-8 h-8 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring"
+        :class="{ 'is-active': viewMode === 'canvas' }" data-testid="conversation-canvas-toggle" type="button"
+        :aria-label="t(viewMode === 'canvas' ? 'desktop.canvas.chatView' : 'desktop.canvas.view')" :aria-pressed="viewMode === 'canvas'" @click="emit('toggleCanvas')"
       >
         <DesktopIcon v-if="viewMode === 'canvas'" :component="Chat20Regular" />
         <DesktopIcon v-else>
@@ -72,6 +66,8 @@ const { t } = useBuddyI18n(() => props.language)
   .n-icon {
     font-size: 16px;
   }
+
+  &.is-active { color: var(--buddy-accent-on-surface); background: var(--buddy-accent-surface); }
 
   &:hover:not(:disabled) {
     background: var(--buddy-state-hover);

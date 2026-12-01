@@ -54,7 +54,7 @@ describe('native conversation tree', () => {
     f.complete(legacy)
     await old.session.shutdown('quit')
     const legacyBytes = await readFile(old.session.piSessionFile)
-    f.branch('b1', 'legacy-answer')
+    f.conversations.createMessage({ id: 'tool-tail', conversationId: legacy.conversationId, branchId: legacy.branchId, runId: legacy.id, role: 'tool', content: { text: 'TOOL_ONLY_DETAIL' }, createdAt: new Date(Date.parse(f.conversations.findMessageById('legacy-answer')!.createdAt) + 1).toISOString() })
     const makeRun = (id: string, branch: string) => {
       const run = f.run(id, branch, `input-${id}`)
       const thread = f.threads.ensureActor(run.conversationId, run.buddyId, run.startedAt, branch)
@@ -62,6 +62,9 @@ describe('native conversation tree', () => {
       return f.runs.findById(run.id)!
     }
     const a = makeRun('parallel-A', 'b0')
+    f.publish(a, 'commentary-A', 'IN_FLIGHT_COMMENTARY')
+    const fork = f.conversations.forkBranch({ id: 'b1', conversationId: a.conversationId, sourceBranchId: a.branchId, createdAt: a.startedAt })
+    expect(fork.forkedFromMessageId).toBe('legacy-answer')
     const b = makeRun('parallel-B', 'b1')
     const [openedA, openedB] = await Promise.all([f.open(a), f.open(b)])
     expect(openedA.session.piSessionFile).not.toBe(openedB.session.piSessionFile)
@@ -74,6 +77,8 @@ describe('native conversation tree', () => {
     expect(payloadB).toContain('SHARED_PUBLIC_ANCESTRY')
     expect(payloadA).not.toContain('ONLY_BRANCH_B_INPUT')
     expect(payloadB).not.toContain('ONLY_BRANCH_A_INPUT')
+    expect(payloadB).not.toContain('IN_FLIGHT_COMMENTARY')
+    expect(payloadB).not.toContain('TOOL_ONLY_DETAIL')
     expect(payloadA + payloadB).not.toContain('LEGACY_PRIVATE_DETAIL')
     openedA.cursor.finish()
     openedB.cursor.finish()

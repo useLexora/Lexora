@@ -16,7 +16,6 @@ export interface ChatWorkspaceProps {
 export interface ChatWorkspaceEmits {
   ready: []
   showCanvas: []
-  showChat: []
   openNodeArtifact: [artifact: LocalArtifact]
   openNodeChanges: [changes: LocalChangeSetSummary]
   openArtifact: [artifact: LocalArtifact]
@@ -36,7 +35,7 @@ export interface TaskComposerHostProps {
 
 export interface TaskNoticesProps {
   changeRecovery: TaskChangeRecovery
-  execution: Pick<TaskExecution, 'approvalViews' | 'editingMessageId' | 'resolvingApprovalActions' | 'cancelEditUserMessage' | 'resolveApproval'>
+  execution: Pick<TaskExecution, 'editingMessageId' | 'cancelEditUserMessage'>
   language: BuddyLocale
   restoration: TaskDraftRestoration
   status: TaskStatus

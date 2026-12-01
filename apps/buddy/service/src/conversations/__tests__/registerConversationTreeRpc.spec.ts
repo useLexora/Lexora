@@ -11,8 +11,7 @@ describe('conversation tree queries', () => {
   it('bounds the overview and reads exactly one input or output without changing the active branch', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     try {
-      const conversations = createConversationRepository(database)
-      const runs = createRunRepository(database)
+      const { conversations, runs, invoke } = treeRpc(database)
       const now = '2026-09-09T00:00:00.000Z'
       for (const id of ['conversation', 'other']) {
         conversations.create({ id, branchId: `${id}-root`, createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: id })
@@ -28,22 +27,6 @@ describe('conversation tree queries', () => {
       ) VALUES (?, 'conversation-run', ?, 'provider', 'recorded-model', 'turn', 40, 10, 60, 20, 130, 0, 0, 0, 0, 0, ?)`)
       recordUsage.run('usage-1', 'entry-1', now)
       recordUsage.run('usage-2', 'entry-2', now)
-      const handlers = new Map<string, RuntimeRequestHandler>()
-      registerConversationTreeRpc({
-        database,
-        conversations,
-        runs,
-        rpc: { onRequest: (method, handler) => {
-          handlers.set(method, handler)
-          return () => handlers.delete(method)
-        } },
-        attachments: { listForConversation: () => [] },
-        artifacts: { listForConversation: () => [] },
-        changes: { listSummariesForRuns: () => [] },
-        runInputs: { findByRunId: () => null },
-        eventLog: { verifyRun: async () => {}, listForRuns: () => [] },
-      })
-      const invoke = async (method: string, input: unknown) => await handlers.get(method)!(input)
       const overview = conversationTreeSchema.parse(await invoke('conversations.getTree', { conversationId: 'conversation' }))
       const answer = overview.nodes.find(node => node.kind === 'answer')!
       expect(answer.text.length).toBeLessThanOrEqual(240)
@@ -79,4 +62,64 @@ describe('conversation tree queries', () => {
       database.close()
     }
   })
+
+  it('projects each local view from its own branch without filtering siblings or moving the default', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    try {
+      const { conversations, runs, invoke } = treeRpc(database)
+      const now = '2026-09-09T00:00:00.000Z'
+      const conversationId = 'task'
+      for (const id of [conversationId, 'other']) {
+        conversations.create({ id, branchId: `${id}-main`, createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: id })
+      }
+      conversations.createMessage({ id: 'q', conversationId, branchId: 'task-main', role: 'user', runId: null, createdAt: now, content: { text: 'shared' } })
+      const fork = (id: string, parentBranchId: string | null, forkedFromMessageId: string | null) => conversations.createBranch({ id, conversationId, parentBranchId, forkedFromMessageId, createdAt: now, activate: false })
+      fork('side', 'task-main', 'q')
+      fork('empty', null, null)
+      for (const branchId of ['task-main', 'side']) {
+        runs.create({ id: branchId, conversationId, branchId, triggeringMessageId: 'q', provider: 'provider', model: 'model', purpose: 'chat', status: 'running', startedAt: now, completedAt: null, approvalPolicy: 'policy', executionProfile: 'workspace_write', piSessionFile: null })
+      }
+      fork('from-inherited', 'side', 'q')
+      const getTree = async (branchId?: string) => conversationTreeSchema.parse(await invoke('conversations.getTree', branchId === undefined ? { conversationId } : { conversationId, branchId }))
+      const [main, side, inherited, empty] = await Promise.all([getTree(), getTree('side'), getTree('from-inherited'), getTree('empty')])
+      for (const [tree, branchId, headId, active] of [
+        [main, 'task-main', 'answer:task-main', ['answer:task-main', 'question:q']],
+        [side, 'side', 'answer:side', ['answer:side', 'question:q']],
+        [inherited, 'from-inherited', 'question:q', ['question:q']],
+        [empty, 'empty', null, []],
+      ] as const) {
+        expect(tree).toMatchObject({ activeBranchId: branchId, headId })
+        expect(tree.nodes.filter(node => node.active).map(node => node.id).sort()).toEqual(active)
+        expect(tree.nodes.filter(node => node.status === 'running').map(node => node.id).sort()).toEqual(['answer:side', 'answer:task-main'])
+      }
+      for (const branch of ['other-main', 'missing'])
+        await expect(getTree(branch)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+      expect(await getTree()).toEqual(main)
+      expect(conversations.findById(conversationId)?.activeBranchId).toBe('task-main')
+    }
+    finally {
+      database.close()
+    }
+  })
 })
+
+function treeRpc(database: ReturnType<typeof openBuddyDatabase>) {
+  const conversations = createConversationRepository(database)
+  const runs = createRunRepository(database)
+  const handlers = new Map<string, RuntimeRequestHandler>()
+  registerConversationTreeRpc({
+    database,
+    conversations,
+    runs,
+    rpc: { onRequest: (method, handler) => {
+      handlers.set(method, handler)
+      return () => handlers.delete(method)
+    } },
+    attachments: { listForConversation: () => [] },
+    artifacts: { listForConversation: () => [] },
+    changes: { listSummariesForRuns: () => [] },
+    runInputs: { findByRunId: () => null },
+    eventLog: { verifyRun: async () => {}, listForRuns: () => [] },
+  })
+  return { conversations, runs, invoke: async (method: string, input: unknown) => await handlers.get(method)!(input) }
+}

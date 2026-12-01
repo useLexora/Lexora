@@ -6,7 +6,6 @@ import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopApprovalCard from './DesktopApprovalCard.vue'
 import DesktopChangeRecoveryNotice from './DesktopChangeRecoveryNotice.vue'
 import DesktopChatStatus from './DesktopChatStatus.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
@@ -24,9 +23,7 @@ const visibleChatBlocker = computed(() => props.status.visibleChatBlocker.value)
 const canRestartRuntime = computed(() => props.status.canRestartRuntime.value)
 const runtimeError = computed(() => props.status.runtimeError.value)
 const runtimeState = computed(() => props.status.runtimeState.value)
-const approvalViews = computed(() => props.execution.approvalViews.value)
 const editingMessageId = computed(() => props.execution.editingMessageId.value)
-const resolvingApprovalActions = computed(() => props.execution.resolvingApprovalActions.value)
 </script>
 
 <template>
@@ -66,18 +63,6 @@ const resolvingApprovalActions = computed(() => props.execution.resolvingApprova
       </template>
     </NButton>
   </article>
-
-  <div v-if="approvalViews.length" class="flex flex-col items-stretch gap-[0.4rem]">
-    <DesktopApprovalCard
-      v-for="approval in approvalViews"
-      :key="approval.id"
-      :approval="approval"
-      :language="language"
-      :resolving-action="resolvingApprovalActions.get(approval.id) ?? null"
-      @approve="execution.resolveApproval(approval.id, $event)"
-      @deny="execution.resolveApproval(approval.id, 'deny')"
-    />
-  </div>
 </template>
 
 <style scoped lang="scss">

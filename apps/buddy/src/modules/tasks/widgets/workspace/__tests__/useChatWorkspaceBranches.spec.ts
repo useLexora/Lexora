@@ -11,7 +11,7 @@ const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
 describe('workspace message branch navigation', () => {
-  it.each(['editing', 'sending', 'mutating'] as const)('disables both arrows while %s and restores navigation afterwards', async (state) => {
+  it.each(['editing', 'sending', 'mutating', 'closing'] as const)('disables both arrows while %s and restores navigation afterwards', async (state) => {
     const fixture = mountNavigation()
     fixture[state].value = true
     await nextTick()
@@ -57,6 +57,7 @@ function mountNavigation() {
   const editing = shallowRef(false)
   const sending = shallowRef(false)
   const mutating = shallowRef(false)
+  const closing = shallowRef(false)
   const running = shallowRef(false)
   const archived = shallowRef(false)
   const activeBranchId = shallowRef('branch-2')
@@ -68,13 +69,14 @@ function mountNavigation() {
       listActiveConversationMessages: async () => [],
     },
     execution: {
+      canNavigateBranches: computed(() => !editing.value && !sending.value && !mutating.value),
       canMutateBranch: computed(() => !editing.value && !sending.value && !mutating.value && !running.value && !archived.value),
       editingMessageId: computed(() => editing.value ? 'message' : null),
       isSending: sending,
       isMutatingBranch: mutating,
       submissionRevision: shallowRef(0),
     },
-    status: { isLoading: shallowRef(false) },
+    status: { isClosing: closing, isLoading: shallowRef(false) },
     transcript: {
       branches: shallowRef([]),
       changeSets: shallowRef([]),
@@ -126,6 +128,7 @@ function mountNavigation() {
   })
   return {
     editing,
+    closing,
     sending,
     mutating,
     running,

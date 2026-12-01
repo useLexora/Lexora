@@ -25,6 +25,16 @@ beforeEach(() => {
 })
 
 describe('local chat preload boundary', () => {
+  it('sends an optional local branch scope without changing the legacy tree request', async () => {
+    const { conversations } = createLocalChatApi()
+    await conversations.getTree('task')
+    await conversations.getTree('task', 'side')
+    expect(electron.invoke.mock.calls).toEqual([
+      [LOCAL_CHAT_IPC_CHANNELS.conversationsGetTree, { conversationId: 'task' }],
+      [LOCAL_CHAT_IPC_CHANNELS.conversationsGetTree, { conversationId: 'task', branchId: 'side' }],
+    ])
+  })
+
   it('delivers metrics change payloads without Electron event access and unsubscribes', () => {
     const api = createLocalChatApi()
     const received: unknown[] = []
