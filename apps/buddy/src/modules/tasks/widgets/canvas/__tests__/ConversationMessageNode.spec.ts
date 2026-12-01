@@ -28,6 +28,7 @@ function mountNode(data: ConversationCanvasData, rendering = { simplified: shall
     setup() {
       provide(conversationCanvasRendering, rendering)
       provide(conversationCanvasActions, {
+        canBeginFollowup: shallowRef(true),
         language: shallowRef('zh-CN' as const),
         active,
         selectedNodeId: shallowRef(null),

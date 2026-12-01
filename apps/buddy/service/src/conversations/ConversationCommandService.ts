@@ -16,13 +16,13 @@ import { ConversationArchiveConflictError } from './ConversationArchiveService'
 import { ConversationLifecycleError } from './ConversationLifecycleService'
 
 export type ConversationCommandMethod
-  = | 'conversations.rename' | 'conversations.delete' | 'conversations.activateBranch'
+  = | 'conversations.rename' | 'conversations.delete' | 'conversations.forkBranch' | 'conversations.activateBranch'
     | 'conversations.archive' | 'conversations.restoreArchive' | 'conversations.deleteArchived' | 'conversations.deleteLegacyRemoved' | 'conversations.setArchivePolicy'
     | 'conversations.setPermissionSettings' | 'conversations.setModelSelection' | 'conversations.setBuddy'
     | 'conversations.addMember' | 'conversations.removeMember' | 'conversations.moveToSpace'
     | 'taskMarks.create' | 'taskMarks.update' | 'taskMarks.delete' | 'taskMarks.assign' | 'taskMarks.setRead' | 'taskMarks.clear'
 
-type MetadataCommands = Pick<ConversationMetadataService, 'withMutationScope' | 'rename' | 'activateBranch' | 'commitPermissionSettings' | 'getModelControls' | 'prepareModelSelection' | 'commitModelSelection'
+type MetadataCommands = Pick<ConversationMetadataService, 'withMutationScope' | 'rename' | 'forkBranch' | 'activateBranch' | 'commitPermissionSettings' | 'getModelControls' | 'prepareModelSelection' | 'commitModelSelection'
   | 'addMember' | 'removeMember' | 'setBuddy' | 'prepareSpaceMove' | 'commitSpaceMove'>
 
 export interface ConversationArchiveCommands {
@@ -184,6 +184,14 @@ export class ConversationCommandService {
           repository.assertConversation(input.conversationId, input.expectedRevision)
           metadata.commitSpaceMove(prepared)
           return { target: { conversationId: input.conversationId }, result: { revision: repository.conversationRevision(input.conversationId) } }
+        } }
+      }
+      case 'conversations.forkBranch': {
+        const input = intent as InputCommandIntent<typeof method>
+        return { commit: () => {
+          repository.assertBranch(input.conversationId, input.sourceBranchId)
+          const branch = metadata.forkBranch(input)
+          return { target: { conversationId: branch.conversationId, branchId: branch.id }, result: {} }
         } }
       }
       case 'conversations.activateBranch':

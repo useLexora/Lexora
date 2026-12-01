@@ -84,30 +84,24 @@ async function retry(id: string) {
     await props.workspace.tree.refresh()
 }
 
-async function openNode(id: string) {
+function openNode(id: string) {
   if (id === 'draft:followup') {
     emit('focusComposer')
     return
   }
   const node = tree.value?.nodes.find(node => node.id === id)
-  if (node) {
+  if (node)
     emit('openNode', node)
-    await nextTick()
-    canvasRef.value?.focusNode(id)
-  }
 }
 
 function openArtifact(artifact: LocalArtifact) {
   emit('openNodeArtifact', artifact)
 }
 
-async function editNode(id: string) {
+function editNode(id: string) {
   const node = tree.value?.nodes.find(node => node.id === id)
-  if (node?.kind === 'question') {
+  if (node?.kind === 'question')
     emit('editNode', node)
-    await nextTick()
-    canvasRef.value?.focusNode(id)
-  }
 }
 
 defineExpose({
@@ -124,6 +118,7 @@ onBeforeUnmount(() => props.workspace.tree.setVisible(false))
     :nodes="nodes"
     :conversation-id="workspace.session.activeConversationId.value"
     :can-mutate="workspace.execution.canMutateBranch.value"
+    :can-begin-followup="workspace.execution.canBeginFollowup.value && !workspace.status.isClosing.value"
     :language="workspace.language.value"
     :active="active"
     :loading="workspace.tree.loading.value"

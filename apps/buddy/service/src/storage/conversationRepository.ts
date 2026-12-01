@@ -37,6 +37,11 @@ export interface RenameConversationInput {
   title: string
 }
 
+export type RenameGeneratedConversationInput = RenameConversationInput & {
+  expectedRevision: number
+  source: 'user' | { branchId: string }
+}
+
 export interface ConversationTitleState {
   title: string | null
   source: 'legacy' | 'manual' | 'fallback' | 'generated'
@@ -66,7 +71,7 @@ export interface ConversationRepository
   markDeleted: (id: string, deletedAt: string) => boolean
   rename: (input: RenameConversationInput) => ConversationRecord
   getTitleState: (id: string) => ConversationTitleState | null
-  renameGenerated: (input: RenameConversationInput & { expectedRevision: number, userInitiated?: boolean }) => ConversationRecord | null
+  renameGenerated: (input: RenameGeneratedConversationInput) => ConversationRecord | null
   setPermissionSettings: (
     input: SetConversationPermissionSettingsInput,
   ) => ConversationRecord | null
@@ -96,8 +101,13 @@ export function createConversationRepository(database: DatabaseSync): Conversati
   `)
   const findTitle = database.prepare(`SELECT title, CASE WHEN title_source = 'manual' AND title_revision = 0 THEN 'legacy' ELSE title_source END AS source, title_revision AS revision FROM conversations WHERE id = ? AND deleted_at IS NULL`)
   const renameGenerated = database.prepare(`
-    UPDATE conversations SET title = ?, title_source = 'generated', title_revision = title_revision + 1
-    WHERE id = ? AND title_revision = ? AND (title_source != 'manual' OR ? = 1) AND deleted_at IS NULL
+    UPDATE conversations SET title = $title, title_source = 'generated', title_revision = title_revision + 1
+    WHERE id = $id AND title_revision = $revision AND deleted_at IS NULL
+      AND ($userInitiated = 1 OR (title_source != 'manual' AND EXISTS (
+        SELECT 1 FROM conversation_publications p JOIN messages m ON m.id = p.message_id
+        WHERE p.conversation_id = conversations.id AND p.sequence = 1 AND p.branch_id = $branchId
+          AND m.role = 'user' AND m.created_at = conversations.created_at
+      )))
   `)
   const setPermissionSettings = database.prepare(`
     UPDATE conversations
@@ -157,6 +167,7 @@ export function createConversationRepository(database: DatabaseSync): Conversati
         )
       })
     },
+    forkBranch: history.repository.forkBranch,
     createBranch: history.repository.createBranch,
     createMessage: history.repository.createMessage,
     findMember: members.find,
@@ -206,7 +217,7 @@ export function createConversationRepository(database: DatabaseSync): Conversati
       return findTitle.get(id) as unknown as ConversationTitleState | undefined ?? null
     },
     renameGenerated(input) {
-      if (Number(renameGenerated.run(input.title, input.id, input.expectedRevision, input.userInitiated ? 1 : 0).changes) !== 1)
+      if (Number(renameGenerated.run({ $title: input.title, $id: input.id, $revision: input.expectedRevision, $userInitiated: input.source === 'user' ? 1 : 0, $branchId: input.source === 'user' ? null : input.source.branchId }).changes) !== 1)
         return null
       return requireConversationRecord(findConversation.get(input.id), input.id)
     },

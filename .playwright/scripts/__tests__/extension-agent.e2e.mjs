@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
+import { prepareMobileDesktopProfile as prepareSqliteProfile } from '../fixtures/mobile-desktop.mjs'
 
 test('agent plugin uses the originating model, persists settings and protects manual titles and cancelled writes', async ({ buddy }) => {
   test.setTimeout(180000)
@@ -79,7 +80,7 @@ test('agent plugin uses the originating model, persists settings and protects ma
     }, source)
     await page.getByTestId('extension-install-options').click()
     await page.getByTestId('extension-development').click()
-    await expect(page.getByText('调用已配置的模型', { exact: true })).toBeVisible()
+    await expect(page.getByTestId('extension-install-review').getByRole('listitem').filter({ hasText: /^调用$/ })).toBeVisible()
     await page.getByTestId('extension-confirm-install').click()
     await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.extensions.list()).some(plugin => plugin.manifest.id === id), pluginId)).toBe(true)
     const settings = async () => {
@@ -269,7 +270,7 @@ function activate(context) {
   })
 }
 
-test('background plugin actions join their reply flow while preserving protected titles and independent usage', async ({ buddy }) => {
+test('background plugin actions join their reply flow while preserving protected titles and independent usage', async ({ buddy }, testInfo) => {
   test.setTimeout(180000)
   const requests = []
   const pending = []
@@ -308,7 +309,8 @@ test('background plugin actions join their reply flow while preserving protected
   await once(server, 'listening')
   const instance = await buddy.createInstance('background-title')
   try {
-    const { app, page, diagnostics } = await instance.launch()
+    await prepareSqliteProfile(instance.home, testInfo.outputPath('profile-preparation'))
+    const { app, page, diagnostics } = await instance.launch({ storageAuthority: 'sqlite' })
     await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { featureAnnouncementsEnabled: false } }))
     await expect(page.getByTestId('feature-discovery-reminder')).toHaveCount(0)
     await useSyntheticCredentialStorage({ app, page })
@@ -340,7 +342,7 @@ test('background plugin actions join their reply flow while preserving protected
     }, source)
     await page.getByTestId('extension-install-options').click()
     await page.getByTestId('extension-development').click()
-    await expect(page.getByText('读取任务消息', { exact: true })).toBeVisible()
+    await expect(page.getByTestId('extension-install-review').getByRole('listitem').filter({ hasText: /^读取消息$/ })).toBeVisible()
     await page.getByTestId('extension-confirm-install').click()
     await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.extensions.list()).some(plugin => plugin.manifest.id === id), pluginId)).toBe(true)
     const declaredActions = await page.evaluate(async id => (await window.lexoraDesktop.extensions.list()).find(plugin => plugin.manifest.id === id).manifest.contributes.agent.actions, pluginId)
@@ -386,6 +388,10 @@ test('background plugin actions join their reply flow while preserving protected
     }
     const settled = () => expect.poll(() => rows(instance.home, 'SELECT id FROM extension_invocations WHERE status = \'running\'').length).toBe(0)
     const backgroundRequests = () => requests.filter(body => !body.tools?.length).length
+    const rename = (title) => {
+      const { id, title_revision: revision } = latest()
+      return page.evaluate(({ id, title, revision }) => window.lexoraDesktop.localChat.conversations.rename(id, title, revision), { id, title, revision })
+    }
     async function expectActionInReplyFlow(status, target = page) {
       const invocation = rows(instance.home, `SELECT id FROM extension_invocations WHERE conversation_id = '${latest().id}' AND action_title = '重新生成标题' AND status = '${status}' ORDER BY started_at DESC LIMIT 1`)[0]
       expect(invocation).toBeDefined()
@@ -448,8 +454,9 @@ test('background plugin actions join their reply flow while preserving protected
     await send('补充测试范围')
     await settled()
     expect(backgroundRequests()).toBe(1)
+    const [anchor] = rows(instance.home, `SELECT id, run_id FROM messages WHERE conversation_id = '${latest().id}' AND role = 'assistant' ORDER BY rowid DESC LIMIT 1`)
 
-    await page.evaluate(id => window.lexoraDesktop.localChat.conversations.rename(id, '手动保留'), latest().id)
+    await rename('手动保留')
     await send('继续完成细节')
     await settled()
     expect(backgroundRequests()).toBe(1)
@@ -468,8 +475,44 @@ test('background plugin actions join their reply flow while preserving protected
     await settled()
     await expectActionInReplyFlow('completed')
     await page.evaluate(id => window.lexoraDesktop.extensions.configure(id, { updateOnGoalChange: true }), pluginId)
+    const { active_branch_id: originId, title_revision: revision, title: generatedTitle } = latest()
+    const toggle = page.getByTestId('conversation-canvas-toggle').filter({ visible: true })
+    await toggle.click()
+    const canvas = page.getByTestId('conversation-canvas').filter({ visible: true })
+    const answer = canvas.locator(`[data-node-id="answer:${anchor.run_id}"][data-kind="answer"][data-status="completed"]`)
+    await canvas.getByTestId('canvas-fit').click()
+    await canvas.getByTestId('canvas-reset-zoom').click()
+    await answer.hover()
+    const forkFromHere = answer.getByRole('button', { name: '从这里分支', exact: true })
+    await forkFromHere.hover()
+    await page.screenshot({ path: path.join(instance.artifactDirectory, 'historical-answer-fork.png'), animations: 'disabled' })
+    await forkFromHere.click()
+    await expect(page.getByTestId('followup-source-preview')).toHaveText('任务回答已完成。')
+    const beforeSide = backgroundRequests()
+    const sidePrompt = '只在副本中核对索引，不改变原任务'
+    await send(sidePrompt)
+    await expect.poll(backgroundRequests).toBe(beforeSide + 1)
+    const sideMessages = JSON.stringify(requests.filter(body => !body.tools?.length).at(-1).messages)
+    expect(sideMessages).toContain(sidePrompt)
+    expect(sideMessages).toContain('补充测试范围')
+    expect(sideMessages).not.toContain('历史标题也应保留')
+    const forks = rows(instance.home, `SELECT id, forked_from_message_id FROM conversation_branches WHERE conversation_id = '${taskId}' AND parent_branch_id = '${originId}'`)
+    expect(forks).toEqual([{ id: expect.any(String), forked_from_message_id: anchor.id }])
+    const sideId = forks[0].id
+    await expect.poll(() => rows(instance.home, `SELECT status FROM extension_invocations WHERE branch_id = '${sideId}' AND trigger = 'task:turn:completed' AND action_id = '${manualAction.id}'`)).toEqual([{ status: 'skipped' }])
+    expect(latest()).toMatchObject({ title: generatedTitle, title_source: 'generated', title_revision: revision, active_branch_id: originId })
+    await expect(page.locator('.desktop-chat-workspace-header__copy:visible')).toHaveText(generatedTitle)
+    await toggle.click()
+    const transcript = page.locator('.buddy-chat-message-list:visible')
+    const sideNavigation = transcript.getByRole('group', { name: '分支 2 / 2', exact: true })
+    await transcript.getByText(sidePrompt, { exact: true }).hover()
+    await sideNavigation.hover()
+    await page.screenshot({ path: path.join(instance.artifactDirectory, 'fork-protected-title.png'), animations: 'disabled' })
+    await sideNavigation.getByRole('button', { name: '上一条分支', exact: true }).click()
+    await expect(transcript.getByText('历史标题也应保留', { exact: true })).toBeVisible()
+    await expect(transcript.getByText(sidePrompt, { exact: true })).toHaveCount(0)
     await send('把主目标调整为插件架构评审')
-    await expect.poll(() => latest().title).toBe('后台标题 3')
+    await expect.poll(() => latest().title).toBe('后台标题 4')
     await settled()
     await expectActionInReplyFlow('completed')
 
@@ -478,7 +521,7 @@ test('background plugin actions join their reply flow while preserving protected
     await page.locator('.n-dropdown-menu').getByText(manualAction.title, { exact: true }).click()
     await expect.poll(() => pending.length).toBe(1)
     await expectActionInReplyFlow('running')
-    await page.evaluate(id => window.lexoraDesktop.localChat.conversations.rename(id, '用户最终命名'), latest().id)
+    await rename('用户最终命名')
     pending.shift()()
     await settled()
     expect(latest().title).toBe('用户最终命名')
@@ -519,7 +562,7 @@ test('background plugin actions join their reply flow while preserving protected
     const persistedTaskId = latest().id
     const beforeRestart = await page.evaluate(conversationId => window.lexoraDesktop.localChat.conversations.listTimeline({ conversationId }), persistedTaskId)
     await instance.stop()
-    const restarted = await instance.launch()
+    const restarted = await instance.launch({ storageAuthority: 'sqlite' })
     await expect(restarted.page.locator('.buddy-chat-message-list .buddy-chat-message.is-assistant')).toContainText('任务回答已完成。')
     await expectActionInReplyFlow('cancelled', restarted.page)
     const afterRestart = await restarted.page.evaluate(conversationId => window.lexoraDesktop.localChat.conversations.listTimeline({ conversationId }), persistedTaskId)

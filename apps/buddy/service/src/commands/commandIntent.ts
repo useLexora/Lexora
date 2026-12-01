@@ -66,6 +66,7 @@ export const commandIntentSchemas = {
   'conversations.deleteArchived': conversationArchiveTargetSchema.extend({ expectedRevision: revision }).strict(),
   'conversations.deleteLegacyRemoved': conversationArchiveTargetSchema.extend({ expectedRevision: revision }).strict(),
   'conversations.setArchivePolicy': conversationArchivePolicySchema,
+  'conversations.forkBranch': conversationRequestSchemas.conversationBranchFork,
   'conversations.activateBranch': conversationRequestSchemas.conversationBranchActivation.extend({ expectedRevision: revision }).strict(),
   'conversations.setPermissionSettings': conversationRequestSchemas.conversationPermissionSettings.extend({ expectedRevision: revision }).strict(),
   'conversations.setBuddy': conversationRequestSchemas.conversationBuddy.extend({ expectedRevision: revision }).strict(),

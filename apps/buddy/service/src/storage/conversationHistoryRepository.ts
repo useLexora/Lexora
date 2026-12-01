@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { findStableConversationForkPoint } from './conversationForkPoint'
 import { withTransaction } from './database'
 
 export type MessageRole = 'user' | 'assistant' | 'tool'
@@ -57,6 +58,7 @@ export interface ActivateConversationBranchInput {
 }
 
 export interface ConversationHistoryRepository {
+  forkBranch: (input: { id: string, conversationId: string, sourceBranchId: string, createdAt: string }) => ConversationBranchRecord
   createBranch: (input: CreateBranchInput) => ConversationBranchRecord
   createMessage: (input: CreateMessageInput) => MessageRecord
   findMessageById: (id: string) => MessageRecord | null
@@ -125,7 +127,7 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
     SELECT active_branch_id, deleted_at FROM conversations WHERE id = ?
   `)
   const findBranch = database.prepare('SELECT * FROM conversation_branches WHERE id = ?')
-  const publicMessage = `(run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
+  const publicMessage = `(messages.run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
   const findMessage = database.prepare(`SELECT * FROM messages WHERE id = ? AND ${publicMessage}`)
   const insertBranch = database.prepare(`
     INSERT INTO conversation_branches (
@@ -286,6 +288,15 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
       listVisibleSegments: collectVisibleBranchSegments,
     },
     repository: {
+      forkBranch(input) {
+        return withTransaction(database, () => {
+          const segments = collectVisibleBranchSegments(input.conversationId, input.sourceBranchId)
+          const forkedFromMessageId = findStableConversationForkPoint(database, input.conversationId, segments, publicMessage, input.createdAt)
+          const parentBranchId = forkedFromMessageId ? input.sourceBranchId : null
+          insertBranch.run(input.id, input.conversationId, parentBranchId, forkedFromMessageId, input.createdAt)
+          return { id: input.id, conversationId: input.conversationId, createdAt: input.createdAt, parentBranchId, forkedFromMessageId }
+        })
+      },
       createBranch(input) {
         return withTransaction(database, () => {
           if ((input.parentBranchId === null) !== (input.forkedFromMessageId === null))

@@ -25,12 +25,15 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
       throw new BuddyServiceError('VALIDATION_FAILED')
     return conversation
   }
-  const disposers = [registerRuntimeRequest(options.rpc, conversationTreeRpc.get, ({ conversationId }) => {
+  const disposers = [registerRuntimeRequest(options.rpc, conversationTreeRpc.get, ({ conversationId, branchId }) => {
     const conversation = requireConversation(conversationId)
+    const branches = options.conversations.listBranches(conversationId)
+    if (branchId !== undefined && !branches.some(branch => branch.id === branchId))
+      throw new BuddyServiceError('VALIDATION_FAILED')
     return projectConversationTree({
       conversationId,
-      activeBranchId: conversation.activeBranchId,
-      branches: options.conversations.listBranches(conversationId),
+      activeBranchId: branchId ?? conversation.activeBranchId,
+      branches,
       messages: repository.listMessages(conversationId),
       runs: repository.listRuns(conversationId),
       toolCounts: repository.listToolCounts(conversationId),

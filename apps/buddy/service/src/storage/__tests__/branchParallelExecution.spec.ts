@@ -9,6 +9,7 @@ import { productBranchSchema, productPageSchema } from '../../../../shared/produ
 import { ProductQueries } from '../../productProtocol/ProductQueries'
 import { ChatControlCommandRepository } from '../ChatControlCommandRepository'
 import { createChatQueueRepository } from '../chatQueueRepository'
+import { createConversationPublicationRepository } from '../conversationPublicationRepository'
 import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
 import { createExecutionRepository, executionFence } from '../executionRepository'
@@ -62,6 +63,33 @@ describe('independent conversation branches', () => {
     expect(f.runs.findById('run-B')?.status).toBe('queued')
   })
 
+  it('cuts at a complete inherited turn, admits an independent send and never leaks interleaved roots', () => {
+    const f = fixture()
+    const conversationId = 'conversation'
+    const at = (i: number) => new Date(Date.parse(now) + i).toISOString()
+    const message = (id: string, runId: string, time: number) => f.conversations.createMessage({ conversationId, branchId: 'A', id, runId, role: 'assistant', content: { text: id }, createdAt: at(time) })
+    const fork = (id: string, sourceBranchId: string) => f.conversations.forkBranch({ id, conversationId, sourceBranchId, createdAt: at(8) })
+    f.turns.prepare(input('done', 'A'))
+    message('answer', 'done', 1)
+    f.runs.reconcileTerminal('done', 'completed', at(2), null)
+    f.turns.prepare({ ...input('overlap', 'A'), createdAt: at(3) })
+    message('commentary', 'overlap', 4)
+    const active = f.runs.findById('overlap')!
+    f.conversations.createMessage({ conversationId, branchId: 'A', id: 'in-flight', runId: null, role: 'user', content: { text: 'other actor' }, createdAt: at(5) })
+    f.runs.create({ ...active, id: 'busy', rootRunId: 'busy', triggeringMessageId: 'in-flight' })
+    message('late-answer', 'overlap', 6)
+    f.runs.reconcileTerminal('overlap', 'completed', at(7), null)
+    const source = f.conversations.listBranchMessages(conversationId, 'A')
+    expect(fork('first', 'A')).toMatchObject({ parentBranchId: 'A', forkedFromMessageId: 'answer' })
+    expect(fork('second', 'first')).toMatchObject({ parentBranchId: 'first', forkedFromMessageId: 'answer' })
+    expect(f.conversations.listBranchMessages(conversationId, 'second').map(row => row.id)).toEqual(['input-done', 'answer'])
+    f.turns.prepare({ ...input('independent', 'second'), createdAt: at(9) })
+    expect(f.runs.findById('independent')?.threadId).not.toBe(f.runs.findById('busy')?.threadId)
+    expect(f.runs.findById('busy')?.status).toBe('queued')
+    expect(f.conversations.listBranchMessages(conversationId, 'A')).toEqual(source)
+    expect(f.conversations.findById(conversationId)?.activeBranchId).toBe('A')
+  })
+
   it('keeps queue lookup, cancellation and recovery on the explicit branch and reports public branch counts', () => {
     const f = fixture()
     f.turns.prepare(input('run-A', 'A'))
@@ -96,6 +124,49 @@ describe('independent conversation branches', () => {
     expect(f.conversations.findById('conversation')?.activeBranchId).toBe('A')
     expect(new Set(f.runs.listForConversation('conversation').map(run => run.threadId)).size).toBe(4)
     expect(() => f.turns.edit({ ...input('wrong-edit', 'wrong-branch'), parentBranchId: 'B', sourceUserMessageId: 'input-source', forkedFromMessageId: null })).toThrow(TurnRequestConflictError)
+  })
+
+  it('uses the selected regeneration rather than the original answer to decide whether an inherited input is complete', () => {
+    const f = fixture()
+    const conversationId = 'conversation'
+    const fork = (id: string) => f.conversations.forkBranch({ id, conversationId, sourceBranchId: 'regenerated', createdAt: new Date(Date.parse(now) + 1).toISOString() })
+    const queued = f.queue.enqueue(input('original', 'A'))
+    f.turns.prepare(f.queue.pending({ id: queued.id, branchId: 'A', conversationId })!)
+    f.conversations.createMessage({ conversationId, branchId: 'A', id: 'original-answer', runId: 'original', role: 'assistant', content: { text: 'original' }, createdAt: now })
+    f.runs.reconcileTerminal('original', 'completed', now, null)
+    f.turns.regenerate({ conversationId, parentBranchId: 'A', branchId: 'regenerated', sourceRunId: 'original', forkedFromMessageId: 'input-original', requestId: 'regenerate', requestFingerprint: 'regenerate', runId: 'replacement', createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', provider: 'fixture', model: 'fixture', reasoning: null, serviceTier: null, expectedModelSelection: f.conversations.findById(conversationId)!.modelSelection })
+    expect(fork('before-answer').forkedFromMessageId).toBeNull()
+    f.conversations.createMessage({ conversationId, branchId: 'regenerated', id: 'replacement-answer', runId: 'replacement', role: 'assistant', content: { text: 'replacement' }, createdAt: now })
+    f.runs.reconcileTerminal('replacement', 'completed', now, null)
+    expect(fork('after-answer').forkedFromMessageId).toBe('replacement-answer')
+    expect(f.conversations.listBranchMessages(conversationId, 'after-answer').map(row => row.id)).toEqual(['input-original', 'replacement-answer'])
+  })
+
+  it('only uses complete prefixes representable by both message order and the public context watermark', () => {
+    const f = fixture()
+    const conversationId = 'conversation'
+    const branchId = 'A'
+    const at = (i: number) => new Date(Date.parse(now) + i).toISOString()
+    const answer = (id: string, runId: string, i: number) => f.conversations.createMessage({ id, runId, conversationId, branchId, role: 'assistant', content: { text: id }, createdAt: at(i) })
+    const fork = (id: string, i: number) => f.conversations.forkBranch({ id, conversationId, sourceBranchId: branchId, createdAt: at(i) })
+    f.turns.prepare(input('first', branchId))
+    answer('answer', 'first', 1)
+    f.runs.reconcileTerminal('first', 'completed', at(1), null)
+    expect(fork('same-instant', 1).forkedFromMessageId).toBeNull()
+    f.turns.prepare({ ...input('second', branchId), createdAt: at(2) })
+    answer('z-commentary', 'second', 3)
+    answer('a-final-answer', 'second', 3)
+    f.runs.reconcileTerminal('second', 'completed', at(3), null)
+    expect(fork('unrepresentable', 4).forkedFromMessageId).toBe('answer')
+    f.turns.prepare({ ...input('third', branchId), createdAt: at(5) })
+    answer('m-final', 'third', 6)
+    f.runs.reconcileTerminal('third', 'completed', at(6), null)
+    expect(fork('caught-up', 7).forkedFromMessageId).toBe('m-final')
+    expect(createConversationPublicationRepository(f.database).listPublications(conversationId, 'caught-up').map(row => row.sourceId)).toContain('message:a-final-answer')
+    f.turns.prepare({ ...input('busy', branchId), userMessageId: 'z-busy', createdAt: at(6) })
+    expect(fork('live-tie', 8).forkedFromMessageId).toBe('answer')
+    answer('a-late', 'busy', 6)
+    expect(f.conversations.listBranchMessages(conversationId, 'live-tie').map(row => row.id)).toEqual(['input-first', 'answer'])
   })
 
   it('exposes public actor execution controls while hiding NPC ids, events and states', () => {

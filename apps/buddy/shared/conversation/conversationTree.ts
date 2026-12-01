@@ -63,7 +63,7 @@ export const conversationTreeRpc = {
   },
   get: {
     method: 'conversations.getTree',
-    input: z.object({ conversationId: idSchema }).strict(),
+    input: z.object({ conversationId: idSchema, branchId: idSchema.optional() }).strict(),
     response: conversationTreeSchema,
   },
 } as const

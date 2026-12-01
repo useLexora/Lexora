@@ -65,7 +65,7 @@ const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
 })
 const startTask = navigateDraft ?? tasks.session.startTask
 const chatSession = workspace.session
-const viewMode = shallowRef<'chat' | 'canvas'>('chat')
+const viewMode = defineModel<'chat' | 'canvas'>('viewMode', { required: true })
 provideSpeechScope({ active: () => props.active, key: () => [chatSession.activeConversationId.value, chatSession.activeBranchId.value, workspace.composer.editorKey.value, viewMode.value].join(':') })
 const statusPanelOpen = shallowRef(false)
 const mcpPanelOpen = shallowRef(false)
@@ -80,9 +80,6 @@ provideConversationStatusPanel({
     statusPanelOpen.value = true
     void loadStatus()
   },
-})
-watch(chatSession.activeConversationId, () => {
-  viewMode.value = 'chat'
 })
 watch(notificationTargetMessageId, (messageId) => {
   if (messageId)
@@ -105,7 +102,6 @@ useProvideChatContent({
     <DesktopChatWorkspaceHeader
       :task-id="activeTaskId"
       :view-mode="viewMode"
-      :can-toggle-canvas="activeTaskId !== null"
       :language="language"
       :title="currentTitle"
       @toggle-canvas="viewMode = viewMode === 'chat' ? 'canvas' : 'chat'"
@@ -160,7 +156,6 @@ useProvideChatContent({
       :workspace="workspace"
       @ready="emit('ready')"
       @show-canvas="viewMode = 'canvas'"
-      @show-chat="viewMode = 'chat'"
       @open-settings="router.push(desktopRouteLocations.settings($event))"
       @open-artifact="contextActions.openArtifact"
       @open-node-artifact="contextActions.openArtifact"

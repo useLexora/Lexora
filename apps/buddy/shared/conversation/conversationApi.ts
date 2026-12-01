@@ -156,6 +156,7 @@ export type LocalTimelineEventWindow = z.infer<typeof timelineEventWindowSchema>
 export const conversationRequestSchemas = {
   list: validationRequestSchemas.limit.extend({ filter: conversationListFilterSchema.optional() }),
   conversationMutation: z.object({ conversationId: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(),
+  conversationBranchFork: z.object({ conversationId: idSchema, sourceBranchId: idSchema }).strict(),
   conversationBranchActivation: z.object({
     expectedRevision: z.number().int().nonnegative().optional(),
     branchId: idSchema,
@@ -228,6 +229,7 @@ export const conversationsRpc = {
   get: { method: 'conversations.get', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversation },
   getModelControls: { method: 'conversations.getModelControls', input: conversationRequestSchemas.modelControls, response: conversationModelControlsSchema },
   delete: { method: 'conversations.delete', input: conversationRequestSchemas.conversationMutation, response: validationResponseSchemas.deleted },
+  forkBranch: { method: 'conversations.forkBranch', input: conversationRequestSchemas.conversationBranchFork.extend({ requestId: idSchema }).strict(), response: conversationBranchSchema },
   activateBranch: { method: 'conversations.activateBranch', input: conversationRequestSchemas.conversationBranchActivation, response: conversationResponseSchemas.conversation },
   listBranches: { method: 'conversations.listBranches', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversationBranches },
   listMessages: { method: 'conversations.listMessages', input: conversationRequestSchemas.conversationMessages, response: conversationResponseSchemas.messagePage },

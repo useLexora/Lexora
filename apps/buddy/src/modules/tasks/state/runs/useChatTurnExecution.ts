@@ -73,7 +73,12 @@ export interface UseChatTurnExecutionOptions {
 }
 
 export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
-  const queue = useChatQueue({ api: options.api.chat, session: options.session, runtime: options.runtimeSupervisor, refreshConversation: options.runSync.refreshActiveConversation, onError: error => options.setErrorMessage(resolveLocalChatErrorMessage(error, options.language.value)), onUnavailable: reason => options.setErrorMessage(translateBuddy(options.language.value, reason === 'incompatible' ? 'desktop.chat.queueIncompatible' : reason === 'unavailable' ? 'desktop.chat.queueUnavailable' : 'desktop.chat.queueActionFailed')) })
+  const targetKind = computed(() => options.composerTarget.current.value.kind)
+  const queueSession = {
+    activeConversationId: options.session.activeConversationId,
+    activeBranchId: computed(() => targetKind.value === 'conversation_branch' ? options.session.activeBranchId.value : null),
+  }
+  const queue = useChatQueue({ api: options.api.chat, session: queueSession, runtime: options.runtimeSupervisor, refreshConversation: options.runSync.refreshActiveConversation, onError: error => options.setErrorMessage(resolveLocalChatErrorMessage(error, options.language.value)), onUnavailable: reason => options.setErrorMessage(translateBuddy(options.language.value, reason === 'incompatible' ? 'desktop.chat.queueIncompatible' : reason === 'unavailable' ? 'desktop.chat.queueUnavailable' : 'desktop.chat.queueActionFailed')) })
   const isSending = shallowRef(false)
   const submissionRevision = shallowRef(0)
   const requestIds = createRequestIdRegistry()
@@ -100,7 +105,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     && options.canSendDraft.value
     && !options.archived?.value
     && options.modelSelection.selectedModel.value !== null
-    && (!options.activeRun.value || options.composerTarget.current.value.kind === 'conversation_branch')
+    && (!options.activeRun.value || targetKind.value === 'conversation_branch' || targetKind.value === 'message_followup')
     && !isSending.value
     && !options.isUpdatingPermissionSettings.value,
   )
@@ -132,7 +137,8 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       return executeActionCommand(command, contextItems)
 
     const buddyId = options.getNewBuddyId?.()
-    const inputDelivery = options.actorInput?.delivery.value
+    const branchInput = targetKind.value === 'conversation_branch'
+    const inputDelivery = branchInput ? options.actorInput?.delivery.value : undefined
     let delivery = inputDelivery
       ? {
           mode: inputDelivery.mode,
@@ -216,7 +222,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       }
       operationKey = `turn:${confirmedDraft.draftId}:${expectedRevision}:${buddyId ?? ''}:${JSON.stringify(delivery ?? null)}`
       const requestId = requestIds.resolve(operationKey)
-      if (delivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length) {
+      if (branchInput && (delivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length)) {
         const result = await options.api.chat.enqueue({ draftId: confirmedDraft.draftId, expectedRevision, requestId, ...(delivery ? { delivery } : {}) })
         requestIds.release(operationKey)
         if (deliveryKey)

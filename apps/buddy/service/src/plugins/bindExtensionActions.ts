@@ -19,8 +19,6 @@ export function bindExtensionActions(service: ExtensionActionService, sources: {
       const message = event.facts.find(fact => fact.kind === 'message.created')
       if (message?.kind === 'message.created' && sources.runs.findById(event.runId)?.purpose === 'chat')
         service.dispatch({ type: 'task:input:committed', data: { conversationId: event.conversationId, branchId: event.branchId, runId: event.runId, messageId: message.messageId, commitId: event.commitId } }, event.facts.some(fact => fact.kind === 'task.created'))
-      else if (event.facts.some(fact => fact.kind === 'task.branch_activated'))
-        service.cancel(event.conversationId)
     }),
     sources.events.onDidCommit((event) => {
       if (event.type === 'tool.started' || (event.type === 'message.delta' && typeof event.payload === 'object' && event.payload !== null && 'delta' in event.payload && typeof event.payload.delta === 'string' && event.payload.delta.length > 0))
