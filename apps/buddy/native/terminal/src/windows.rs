@@ -48,20 +48,25 @@ impl Clients {
         loop {
             let mut clients = self
                 .0
-                .query_process_id_list()?
+                .query_process_id_list()
+                .context("enumerate terminal Job clients")?
                 .into_iter()
                 .filter(|id| *id != std::process::id() as usize)
                 .peekable();
             if clients.peek().is_none() {
                 break;
             }
+            let mut failure = None;
             for id in clients {
-                self.terminate_client(id.try_into()?)?;
+                if let Err(error) = self.terminate_client(id.try_into()?) {
+                    failure = Some(error.context(format!("terminate terminal Job client {id}")));
+                }
             }
-            ensure!(
-                start.elapsed() < Duration::from_secs(5),
-                "terminal Job did not empty"
-            );
+            if start.elapsed() >= Duration::from_secs(5) {
+                return Err(
+                    failure.unwrap_or_else(|| anyhow::anyhow!("terminal Job did not empty"))
+                );
+            }
             thread::sleep(Duration::from_millis(10));
         }
         Ok(child.wait()?)
@@ -81,7 +86,7 @@ impl Clients {
             if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
                 return Ok(());
             }
-            return Err(error.into());
+            return Err(error).context("open terminal client");
         }
         // SAFETY: Successful OpenProcess returns an owned handle.
         let process = unsafe { OwnedHandle::from_raw_handle(handle) };
@@ -90,7 +95,7 @@ impl Clients {
         if unsafe { IsProcessInJob(process.as_raw_handle(), self.0.handle() as _, &mut member) }
             == 0
         {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error()).context("check terminal Job membership");
         }
         if member != 0 {
             // SAFETY: The checked handle belongs to our private terminal Job and is not this helper.
@@ -98,7 +103,7 @@ impl Clients {
                 let error = io::Error::last_os_error();
                 // SAFETY: A client can exit between enumeration and termination; its handle remains valid.
                 if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != WAIT_OBJECT_0 {
-                    return Err(error.into());
+                    return Err(error).context("terminate live terminal client");
                 }
             }
         }

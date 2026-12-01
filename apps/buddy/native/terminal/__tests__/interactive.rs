@@ -169,9 +169,11 @@ fn ctrl_c_interrupts_the_foreground_command_but_not_the_shell() {
     terminal.input("sh -c 'echo start > running; exec sleep 60'\r");
     #[cfg(windows)]
     terminal
-        .input("[IO.File]::WriteAllText((Join-Path $pwd 'running'), 'start'); Start-Sleep 60\r");
+        .input("function prompt { [IO.File]::WriteAllText((Join-Path $pwd 'resumed'), 'ready'); '> ' }; [IO.File]::WriteAllText((Join-Path $pwd 'running'), 'start'); Start-Sleep 60\r");
     terminal.wait_file("running");
     terminal.input("\u{3}");
+    #[cfg(windows)]
+    terminal.wait_file("resumed");
     terminal.input("exit 42\r");
     assert_eq!(terminal.exit(), 42);
 }
