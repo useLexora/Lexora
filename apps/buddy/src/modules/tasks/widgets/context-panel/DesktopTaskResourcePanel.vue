@@ -5,7 +5,7 @@ import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { ContextPanelTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
 import { useMessage } from 'naive-ui'
-import { computed, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
 import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
@@ -23,6 +23,9 @@ const props = defineProps<{
   language: BuddyLocale
   visible: boolean
 }>()
+
+const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./terminal/DesktopTerminalContextSurface.vue'))
+
 const { t } = useBuddyI18n(() => props.language)
 const { controller } = useWorkbench()
 const message = useMessage()
@@ -37,6 +40,8 @@ const tabs = computed<ContextPanelTab[]>(() => props.panel.tabs.value.map((tab) 
     return { id: tab.id, pinned: tab.pinned, title: tab.label, dirty: tab.dirty, icon: 'file' }
   if (tab.kind === 'artifact')
     return { id: tab.id, pinned: tab.pinned, title: tab.artifact.name, icon: tab.artifact.kind === 'directory' ? 'folder' : 'file', fileName: tab.artifact.name }
+  if (tab.kind === 'terminal')
+    return { id: tab.id, pinned: tab.pinned, title: t('desktop.context.terminal'), tooltip: tab.cwd ? t('desktop.terminal.startDirectory', { path: tab.cwd }) : undefined, icon: 'terminal' }
   if (tab.kind === 'files')
     return { id: tab.id, pinned: tab.pinned, title: t('desktop.context.files'), icon: 'folder' }
   if (tab.kind === 'changes')
@@ -73,6 +78,7 @@ async function add(id: string) {
     </DesktopFilesContextSurface>
     <DesktopChangesContextSurface :tab="activeTab?.kind === 'changes' ? activeTab : null" :context="context" :has-tab="panel.hasTab" :language="language" />
     <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :guest-host="browserGuests" :state="panel.activeBrowserState.value" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @presented="presentedBrowserTab = $event" />
+    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal'" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
     <DesktopArtifactContextSurface v-if="activeTab?.kind === 'artifact'" :key="activeTab.id" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
     <slot v-if="activeTab?.kind === 'view'" name="view" :view-id="activeTab.viewId" />
   </DesktopTaskContextPanel>

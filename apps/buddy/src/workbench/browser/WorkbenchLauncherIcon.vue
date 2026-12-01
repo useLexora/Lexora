@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { WorkbenchLauncherIcon } from '../common/workbench'
-import { Apps20Regular, Code16Regular, Folder20Regular, Globe16Regular } from '@vicons/fluent'
+import { Apps20Regular, Code16Regular, Folder20Regular, Globe16Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { computed, shallowRef, watch } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
@@ -10,7 +10,7 @@ const url = computed(() => typeof props.icon === 'object' ? props.icon.url : und
 watch(url, () => {
   failed.value = false
 })
-const icons = { changes: Code16Regular, folder: Folder20Regular, browser: Globe16Regular, extension: Apps20Regular }
+const icons = { changes: Code16Regular, folder: Folder20Regular, browser: Globe16Regular, terminal: WindowConsole20Regular, extension: Apps20Regular }
 const component = computed(() => typeof props.icon === 'string' ? icons[props.icon] : Apps20Regular)
 </script>
 

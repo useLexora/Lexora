@@ -41,6 +41,13 @@ export interface TaskChangesContextTab extends ContextTabSource {
   kind: 'changes'
 }
 
+export interface TaskTerminalContextTab extends ContextTabSource {
+  kind: 'terminal'
+  id: string
+  sessionId: string
+  cwd?: string
+}
+
 export interface TaskBrowserContextTab extends ContextTabSource {
   conversationId: string | null
   id: string
@@ -69,7 +76,8 @@ export interface ContextPanelTab {
   dirty?: boolean
   id: string
   title: string
-  icon: 'file' | 'folder' | 'changes' | 'browser'
+  tooltip?: string
+  icon: 'file' | 'folder' | 'changes' | 'browser' | 'terminal'
   fileName?: string
 }
 
@@ -77,6 +85,7 @@ export type TaskContextTab = TaskArtifactContextTab
   | TaskBrowserContextTab
   | TaskChangesContextTab
   | TaskFilesContextTab
+  | TaskTerminalContextTab
   | TaskViewContextTab
 
 export function spaceTaskArtifactTabs(

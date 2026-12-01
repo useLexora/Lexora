@@ -7,6 +7,7 @@ import type { FileOpeningProvider } from '@buddy-shared/files/fileOpening'
 import type { TaskFile, TaskFileLink } from '@buddy-shared/files/taskFileApi'
 import type { Ref } from 'vue'
 import type { UseTaskContextPanelOptions } from './typing'
+import type { TerminalPanelPort } from './useTaskTerminalSessions'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
@@ -17,6 +18,7 @@ import { contextTabSource } from '../../model/context-panel/taskContextPanel'
 import { resolveChatArtifactTarget } from '../../model/transcript/chatToolFileTarget'
 import { useTaskBrowserSessions } from './useTaskBrowserSessions'
 import { useTaskContextPanel } from './useTaskContextPanel'
+import { useTaskTerminalSessions } from './useTaskTerminalSessions'
 
 export interface FileOpeningResource {
   name: string
@@ -27,6 +29,7 @@ export interface FileOpeningResource {
 
 interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   guestCatalog: BrowserGuestCatalog
+  terminal: TerminalPanelPort
   fileOpening?: {
     ensureReady: () => Promise<void>
     resolve: (name: string, location: 'standalone') => { provider: FileOpeningProvider | null, candidates?: FileOpeningProvider[] }
@@ -44,6 +47,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
 
 export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
   const taskContext = useTaskContextPanel(options)
+  const terminals = useTaskTerminalSessions(options.terminal, taskContext)
   const fileSpacePickerOpen = shallowRef(false)
   const filePickerSpaces = computed(() => {
     const entry = taskContext.fileEntry.value
@@ -152,8 +156,10 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       return false
     if (tab.kind === 'browser' && !await browserSessions.close(tab))
       return false
+    if (tab.kind === 'terminal' && !await terminals.close(tab))
+      return false
     const current = taskContext.allTabs.value.find(item => item.id === tabId)
-    if (current && current !== tab)
+    if (current && current !== tab && tab.kind !== 'terminal')
       return true
     operation.value += 1
     taskContext.closeTab(tabId)
@@ -311,6 +317,13 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     retainBrowserSession,
     ensureBrowserSession,
     addBrowser: () => act(taskContext.addBrowser),
+    terminalApi: options.terminal.api,
+    addTerminal: () => act(() => terminals.create(options.scopeSpaceIds.value.get(taskContext.scope.value) ?? null, currentOperation())),
+    confirmTerminalDiscard: terminals.confirmDiscard,
+    adoptDraft(id: string, conversationId: string) {
+      terminals.adoptDraft(id, conversationId)
+      taskContext.adoptDraft(id, conversationId)
+    },
     openFiles: (spaceId: string, directoryId?: string) => act(() => taskContext.openFiles(spaceId, directoryId)),
     locateFile: (...args: Parameters<typeof taskContext.locateFile>) => act(() => taskContext.locateFile(...args)),
     openWebLink,
@@ -321,12 +334,15 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     discardDraft: (id: string) => {
       operation.value += 1
       interaction += 1
-      const removedIds = new Set(taskContext.discardDraft(id).map(tab => tab.id))
-      return browserSessions.detachTabs(removedIds)
+      const removed = taskContext.discardDraft(id)
+      const releaseTerminals = terminals.discard(`draft:${id}`, removed)
+      const releaseBrowsers = browserSessions.detachTabs(new Set(removed.map(tab => tab.id)))
+      return () => Promise.all([releaseTerminals(), releaseBrowsers()])
     },
     discardConversation: (id: string) => act(() => {
-      const removedIds = new Set(taskContext.discardConversation(id).map(tab => tab.id))
-      browserSessions.discardConversation(id, removedIds)
+      const removed = taskContext.discardConversation(id)
+      void terminals.discard(`task:${id}`, removed)().catch(options.terminal.onError)
+      browserSessions.discardConversation(id, new Set(removed.map(tab => tab.id)))
     }),
     findArtifact,
     fileArtifact,

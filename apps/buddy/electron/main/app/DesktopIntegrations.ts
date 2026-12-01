@@ -9,10 +9,11 @@ import type { DesktopEnvironment } from './typing'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import process from 'node:process'
-import { app, nativeTheme, Notification, shell } from 'electron'
+import { app, dialog, nativeTheme, Notification, shell } from 'electron'
 import { z } from 'zod'
 import buddyVersion from '../../../buddy.version.json'
 import { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
+import { resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import { combineSpeechBackends } from '../../../platform/speech/combineSpeechBackends'
 import { ThemeService } from '../../../platform/themes/ThemeService'
 import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
@@ -59,6 +60,8 @@ import { registerSpeechIpc } from '../speech/registerSpeechIpc'
 import { registerStorageIpc } from '../storage/registerStorageIpc'
 import { StorageBackupService } from '../storage/StorageBackupService'
 import { registerSyncIpc } from '../sync/registerSyncIpc'
+import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
+import { resolveTerminalDirectory } from '../terminal/resolveTerminalDirectory'
 import { registerFileIconIpc } from '../themes/registerFileIconIpc'
 import { registerThemeIpc } from '../themes/registerThemeIpc'
 import { createDesktopTray } from '../tray'
@@ -310,6 +313,17 @@ export class DesktopIntegrations {
     })
     this.#subscriptions.push(registerWorkbenchIpc(new WorkbenchStateStore(paths.buddyHome), () => windows.window))
     this.#subscriptions.push(registerContextPanelIpc(runtime.contextPanel, () => windows.window))
+    this.#subscriptions.push(registerTerminalIpc({
+      getWindow: () => windows.window,
+      executable: () => resolveBuddyTerminal({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+      resolveDirectory: (target, window) => resolveTerminalDirectory(target, {
+        request: (method, input) => service.request(method, input),
+        pickDirectory: async () => {
+          const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
+          return result.canceled ? null : result.filePaths[0] ?? null
+        },
+      }),
+    }))
     this.#subscriptions.push(registerStartupIpc(this.#environment.startup, () => windows.window))
     this.#subscriptions.push(registerApplicationLogIpc(new ApplicationLogReader(paths.logs, diagnostics.launchId, homedir()), () => windows.window, event => diagnostics.record(event), () => diagnostics.flushWithin(1000)))
     this.#subscriptions.push(registerPerformanceIpc(runtime, () => windows.window, this.#environment.events.publish))

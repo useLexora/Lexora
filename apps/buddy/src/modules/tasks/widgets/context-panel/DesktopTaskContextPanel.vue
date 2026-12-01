@@ -2,7 +2,7 @@
 import type { ContextPanelTab } from '../../model/context-panel/taskContextPanel'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { WorkbenchLauncherAction } from '@/workbench/browser/useWorkbenchLaunchers'
-import { Code16Regular, Globe16Regular } from '@vicons/fluent'
+import { Code16Regular, Globe16Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import WorkbenchResourcePanel from '@/workbench/browser/WorkbenchResourcePanel.vue'
@@ -29,7 +29,7 @@ defineSlots<{ 'default'?: () => unknown, 'header-actions'?: () => unknown, 'tool
     <template #icon="{ tab }">
       <FileIcon v-if="tab.icon === 'file'" :name="tab.fileName ?? tab.title" />
       <FolderIcon v-else-if="tab.icon === 'folder'" class="desktop-task-context-panel__folder-icon w-4 h-4 flex-none" />
-      <DesktopIcon v-else :component="tab.icon === 'browser' ? Globe16Regular : Code16Regular" />
+      <DesktopIcon v-else :component="tab.icon === 'terminal' ? WindowConsole20Regular : tab.icon === 'browser' ? Globe16Regular : Code16Regular" />
     </template>
     <template v-if="$slots.toolbar" #toolbar>
       <slot name="toolbar" />
