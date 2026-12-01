@@ -19,6 +19,7 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   selectedNodeId: string | null
+  bottomInset?: number
 }>()
 const emit = defineEmits<{
   followup: [id: string]
@@ -45,6 +46,7 @@ const canvas = useConversationCanvas({
   minimapVisible,
   canMutate: computed(() => props.canMutate),
   conversationId: computed(() => props.conversationId),
+  bottomInset: computed(() => props.bottomInset ?? 0),
 })
 
 provide(conversationCanvasRendering, {

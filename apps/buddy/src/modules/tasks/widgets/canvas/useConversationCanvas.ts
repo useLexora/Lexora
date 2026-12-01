@@ -23,6 +23,7 @@ export function useConversationCanvas(options: {
   minimapVisible: Readonly<Ref<boolean>>
   active: Readonly<Ref<boolean>>
   canMutate: Readonly<Ref<boolean>>
+  bottomInset?: Readonly<Ref<number>>
 }) {
   const graph = shallowRef<Graph | null>(null)
   const zoom = shallowRef(100)
@@ -127,9 +128,13 @@ export function useConversationCanvas(options: {
     const controls = options.controls.value?.getBoundingClientRect()
     const right = controls ? controls.right - container.left + 24 : 32
     const below = controls ? controls.bottom - container.top + 24 : 32
+    const rawBottomInset = options.bottomInset?.value ?? 0
+    const bottom = rawBottomInset > 0
+      ? Math.min(Math.max(32, container.height * 0.45), rawBottomInset + 20)
+      : 32
     const areas = [
-      { x: right, y: 32, width: container.width - right - 32, height: container.height - 64 },
-      { x: 32, y: below, width: container.width - 64, height: container.height - below - 32 },
+      { x: right, y: 32, width: Math.max(80, container.width - right - 32), height: Math.max(80, container.height - 32 - bottom) },
+      { x: 32, y: below, width: Math.max(80, container.width - 64), height: Math.max(80, container.height - below - bottom) },
     ]
     const scaleFor = (area: typeof areas[number]) => Math.min(area.width / bounds.width, area.height / bounds.height)
     const area = areas.reduce((best, area) => scaleFor(area) > scaleFor(best) ? area : best)
@@ -137,12 +142,13 @@ export function useConversationCanvas(options: {
     const center = (start: number, extent: number, size: number, preferred: number) => size > extent
       ? start + extent / 2
       : Math.min(start + extent - size / 2, Math.max(start + size / 2, preferred))
+    const preferredCenterY = (container.height - bottom + 32) / 2
     placeViewport(() => {
       value.zoomTo(scale)
       value.positionPoint(
         { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         center(area.x, area.width, bounds.width * scale, container.width / 2),
-        center(area.y, area.height, bounds.height * scale, container.height / 2),
+        center(area.y, area.height, bounds.height * scale, preferredCenterY),
       )
     })
   }

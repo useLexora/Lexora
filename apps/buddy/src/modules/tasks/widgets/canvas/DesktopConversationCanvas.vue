@@ -8,7 +8,7 @@ import { computed, nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { createChatRunTranscriptProjector } from '../../model/transcript/chatRunTranscriptProjector'
 import ConversationCanvas from './ConversationCanvas.vue'
 
-const props = defineProps<{ workspace: TaskChatWorkspace, active: boolean, selectedNodeId: string | null }>()
+const props = defineProps<{ workspace: TaskChatWorkspace, active: boolean, selectedNodeId: string | null, bottomInset?: number }>()
 const emit = defineEmits<{ focusComposer: [], openNode: [node: LocalConversationTreeNode], editNode: [node: LocalConversationTreeNode], openQuote: [messageId: string, quoteId: string], openNodeArtifact: [artifact: LocalArtifact] }>()
 const canvasRef = useTemplateRef<InstanceType<typeof ConversationCanvas>>('canvasRef')
 const tree = computed(() => props.workspace.tree.data.value)
@@ -124,6 +124,7 @@ onBeforeUnmount(() => props.workspace.tree.setVisible(false))
     :loading="workspace.tree.loading.value"
     :error="workspace.tree.error.value"
     :selected-node-id="selectedNodeId"
+    :bottom-inset="bottomInset"
     @followup="beginFollowup"
     @retry="retry"
     @open="openNode"
