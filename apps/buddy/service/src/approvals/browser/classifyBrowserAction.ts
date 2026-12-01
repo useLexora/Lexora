@@ -34,6 +34,9 @@ export function classifyBrowserAction(
     case 'select':
     case 'type':
     case 'click':
+    case 'clickAt':
+    case 'dblclick':
+    case 'hover':
     case 'press':
       return { access: 'interaction' }
   }

@@ -171,4 +171,34 @@ describe('browser actual request authorization', () => {
     }
     finally { f.host.dispose() }
   })
+
+  it('cancels denied subresources without failing the enclosing main-frame operation and ignores non-document octet-stream responses', async () => {
+    const f = fixture()
+    const operations: string[] = []
+    try {
+      await expect(f.run(async (url, operation) => {
+        operations.push(`${operation}:${url}`)
+        if (url.includes('tracker.example'))
+          throw new Error('subresource denied')
+      }, async () => {
+        expect(await f.request('https://allowed.example/')).toEqual({ cancel: false })
+        expect(await f.request('https://tracker.example/beacon.js', { resourceType: 'script' })).toEqual({ cancel: true })
+        expect(await new Promise<{ cancel: boolean }>(resolve => (
+          f.webContents.session.webRequest.onHeadersReceived.mock.calls[0]![0] as (
+            details: Request,
+            callback: (result: { cancel: boolean }) => void,
+          ) => void
+        )({
+          resourceType: 'xhr',
+          webContentsId: f.webContents.id,
+          url: 'https://allowed.example/telemetry.bin',
+          responseHeaders: { 'Content-Type': ['application/octet-stream'] },
+        }, resolve))).toEqual({ cancel: false })
+        return 'ok'
+      })).resolves.toBe('ok')
+      expect(operations).toContain('access:https://tracker.example/beacon.js')
+      expect(operations).not.toContain('download:https://allowed.example/telemetry.bin')
+    }
+    finally { f.host.dispose() }
+  })
 })

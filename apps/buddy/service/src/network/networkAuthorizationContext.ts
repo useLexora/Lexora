@@ -25,7 +25,7 @@ export async function withNetworkAuthorization<T>(
   const lifetime = new AbortController()
   const signal = AbortSignal.any([lifetime.signal, ...(input.signal ? [input.signal] : [])])
   let failure: unknown
-  const authorize: NetworkAuthorizer = async (url, operation = 'access', parent) => {
+  const authorize: NetworkAuthorizer = async (url, operation = 'access', parent, options) => {
     try {
       const requestSignal = AbortSignal.any([signal, ...(parent ? [parent] : [])])
       requestSignal.throwIfAborted()
@@ -35,7 +35,7 @@ export async function withNetworkAuthorization<T>(
       requestSignal.throwIfAborted()
     }
     catch (error) {
-      if (!parent?.aborted || error !== parent.reason)
+      if (!options?.subresource && (!parent?.aborted || error !== parent.reason))
         failure ??= error
       throw error
     }
@@ -64,7 +64,7 @@ export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
       if (!authorize)
         return { ok: false }
       try {
-        await authorize(input.url, input.operation, signal)
+        await authorize(input.url, input.operation, signal, input.subresource ? { subresource: true } : undefined)
         return { ok: true }
       }
       catch { return { ok: false } }
@@ -76,16 +76,16 @@ export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([lifetime.signal, ...(parent ? [parent] : []), ...(authorize ? [authorize.signal] : [])])
   let failure: unknown
-  registry.set(requestId, async (url, operation, hostSignal) => {
+  registry.set(requestId, async (url, operation, hostSignal, options) => {
     try {
       signal.throwIfAborted()
       if (!authorize || !peer.onRequest)
         throw unavailable()
-      await authorize(url, operation, AbortSignal.any([signal, ...(hostSignal ? [hostSignal] : [])]))
+      await authorize(url, operation, AbortSignal.any([signal, ...(hostSignal ? [hostSignal] : [])]), options)
       signal.throwIfAborted()
     }
     catch (error) {
-      if (!hostSignal?.aborted || error !== hostSignal.reason)
+      if (!options?.subresource && (!hostSignal?.aborted || error !== hostSignal.reason))
         failure ??= error
       throw error
     }

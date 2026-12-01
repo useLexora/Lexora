@@ -26,6 +26,9 @@ describe('classifyBrowserAction', () => {
     { kind: 'forward' },
     { kind: 'reload' },
     { kind: 'click', ref: 'e1' },
+    { kind: 'clickAt', x: 100, y: 200 },
+    { kind: 'dblclick', ref: 'e1' },
+    { kind: 'hover', ref: 'e1' },
     { kind: 'fill', ref: 'e1', text: 'release notes' },
     { kind: 'type', ref: 'e1', text: 'release notes' },
     { kind: 'select', ref: 'e1', values: ['one'] },
@@ -47,6 +50,8 @@ describe('classifyBrowserAction', () => {
     for (const action of [
       { kind: 'fill', ref: 'e1', text: 'not-allowed' },
       { kind: 'click', ref: 'e1' },
+      { kind: 'dblclick', ref: 'e1' },
+      { kind: 'hover', ref: 'e1' },
       { kind: 'press', ref: 'e1', key: 'Enter' },
     ] satisfies BrowserAction[]) {
       expect(classify(action, password)).toEqual({ blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' })

@@ -630,6 +630,50 @@ describe('browserCapabilityService', () => {
     expect(host.getState).toHaveBeenCalledOnce()
     expect(host.observe).not.toHaveBeenCalled()
   })
+
+  it('recovers an already-open owned session via findSession and auto-fills latest observation context for simplified act calls', async () => {
+    const host = { ...createHost(), findSession: vi.fn<NonNullable<BrowserCapabilityHost['findSession']>>() }
+    const observation = {
+      ...OBSERVATION,
+      pageId: PAGE_ID,
+      elements: [{ actions: ['click'], frameId: 'main-frame', name: 'Continue', ref: 'e1', role: 'button', states: ['focusable'] }],
+    }
+    host.findSession.mockResolvedValue({ ok: true, state: READY_STATE })
+    host.getState.mockResolvedValue({ ok: true, state: READY_STATE })
+    host.observe.mockResolvedValue({ ok: true, observation })
+    host.acquireControl.mockResolvedValue({
+      lease: { owner: OWNER, controller: 'agent', controlEpoch: 1, pageId: PAGE_ID, sessionId: SESSION_ID },
+      ok: true,
+    })
+    host.releaseControl.mockResolvedValue({ ok: true })
+    host.act.mockResolvedValue({
+      actionKind: 'hover',
+      observation: { ...observation, documentRevision: 3 },
+      ok: true,
+      state: READY_STATE,
+    })
+    const service = createService(host)
+    await expect(service.observe()).resolves.toEqual({ ok: true, observation })
+    expect(host.findSession).toHaveBeenCalledWith('conversation-1', OWNER)
+
+    const simplified = { action: { kind: 'hover' as const, ref: 'e1' } }
+    const classified = service.classifyAction(simplified)
+    expect(classified).toMatchObject({
+      access: 'interaction',
+      approvalReview: { action: 'hover', pageId: PAGE_ID, observationId: OBSERVATION_ID, documentRevision: 2 },
+    })
+
+    await expect(service.act(simplified)).resolves.toMatchObject({ ok: true, actionKind: 'hover' })
+    expect(host.act).toHaveBeenCalledWith(expect.objectContaining({
+      action: { kind: 'hover', ref: 'e1' },
+      documentRevision: 2,
+      frameId: 'main-frame',
+      observationId: OBSERVATION_ID,
+      pageId: PAGE_ID,
+      sessionId: SESSION_ID,
+    }))
+    await service.dispose()
+  })
 })
 
 function createHost() {

@@ -3,12 +3,12 @@ import type { NetworkAuthorizer } from '../../../shared/network/networkAuthoriza
 export class BrowserNetworkAuthorization {
   #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal } | null = null
 
-  readonly authorize: NetworkAuthorizer = async (url, operation = 'access', signal) => {
+  readonly authorize: NetworkAuthorizer = async (url, operation = 'access', signal, options) => {
     const current = this.#current
     if (!current)
       return
     current.signal.throwIfAborted()
-    await current.authorize(url, operation, AbortSignal.any([current.signal, ...(signal ? [signal] : [])]))
+    await current.authorize(url, operation, AbortSignal.any([current.signal, ...(signal ? [signal] : [])]), options)
     current.signal.throwIfAborted()
     if (this.#current !== current)
       throw new Error('BROWSER_NETWORK_CONTEXT_CHANGED')
@@ -24,11 +24,13 @@ export class BrowserNetworkAuthorization {
       controller,
       signal: combined,
       authorize: async (...args: Parameters<NetworkAuthorizer>) => {
+        const options = args[3]
         try {
           await authorize(...args)
         }
         catch (error) {
-          failure ??= error
+          if (!options?.subresource)
+            failure ??= error
           throw error
         }
       },

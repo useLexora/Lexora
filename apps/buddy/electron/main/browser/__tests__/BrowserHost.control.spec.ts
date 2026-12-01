@@ -547,7 +547,7 @@ describe('browserHost control and semantic actions', () => {
     })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
   })
 
-  it('invalidates approved targets for SPA and child-frame navigation without replacing the main URL', async () => {
+  it('invalidates approved targets by scope across SPA path changes, query updates, and child-frame navigation', async () => {
     const fixture = createFixture()
     const session = fixture.host.ensureSession('conversation-1')
     const target = { pageId: session.pageId, sessionId: session.sessionId }
@@ -555,6 +555,11 @@ describe('browserHost control and semantic actions', () => {
     await fixture.host.navigate(session.sessionId, 'https://example.com/app')
     const observation = await fixture.host.observe(target)
     const action = { ...target, action: { kind: 'click', ref: 'e1' } as const, frameId: 'main-frame' }
+    expect(() => fixture.host.validateAction({ ...observation, ...action })).not.toThrow()
+
+    const queryOnlyUrl = 'https://example.com/app?t=0.1#player'
+    fixture.webContents.currentUrl = queryOnlyUrl
+    fixture.webContents.emit('did-navigate-in-page', {}, queryOnlyUrl, true)
     expect(() => fixture.host.validateAction({ ...observation, ...action })).not.toThrow()
 
     const mainUrl = 'https://example.com/app/reports#revenue'
@@ -574,14 +579,9 @@ describe('browserHost control and semantic actions', () => {
       'OK',
       false,
     )
-    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).toThrowError(expect.objectContaining({
-      code: 'BROWSER_TARGET_STALE',
-    }))
-    const afterChildNavigation = await fixture.host.observe(target)
+    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).not.toThrow()
     fixture.webContents.emit('did-navigate-in-page', {}, 'https://widgets.example.test/chart#quarter-2', false)
-    expect(() => fixture.host.validateAction({ ...afterChildNavigation, ...action })).toThrowError(expect.objectContaining({
-      code: 'BROWSER_TARGET_STALE',
-    }))
+    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).not.toThrow()
     expect(fixture.host.getState(session.sessionId).url).toBe(mainUrl)
     fixture.host.dispose()
     await fixture.host.whenIdle()

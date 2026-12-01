@@ -456,7 +456,7 @@ export class BrowserPageSession {
       ) => {
         if (isMainFrame)
           return
-        this.semanticDriver?.invalidateDocument()
+        this.semanticDriver?.invalidateChildFrames()
         this.publish()
       },
     )
@@ -464,12 +464,18 @@ export class BrowserPageSession {
       page,
       'did-navigate-in-page',
       (_event: unknown, url: string, isMainFrame: boolean) => {
-        this.invalidateElementReferences()
-        this.semanticDriver?.invalidateDocument()
-        if (isMainFrame)
-          updateNavigation(_event, url)
-        else
+        if (!isMainFrame) {
+          this.semanticDriver?.invalidateChildFrames()
           this.publish()
+          return
+        }
+        const previousUrl = this.state.url
+        const nextUrl = normalizeBrowserUrl(url)
+        if (!nextUrl || !sameDocumentPath(previousUrl, nextUrl)) {
+          this.invalidateElementReferences()
+          this.semanticDriver?.invalidateDocument()
+        }
+        updateNavigation(_event, url)
       },
     )
     const blockUnsafeNavigation = (event: { preventDefault: () => void }, url: string) => {
@@ -730,6 +736,17 @@ export class BrowserPageSession {
       )
     }
     return page
+  }
+}
+
+function sameDocumentPath(left: string, right: string): boolean {
+  try {
+    const a = new URL(left)
+    const b = new URL(right)
+    return a.origin === b.origin && a.pathname === b.pathname
+  }
+  catch {
+    return left === right
   }
 }
 

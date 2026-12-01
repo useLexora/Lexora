@@ -18,6 +18,7 @@ import {
   browserCloseResultSchema,
   browserErrorCodeSchema,
   browserFailureReasonSchema,
+  browserFindSessionParamsSchema,
   browserObservationSchema,
   browserObserveParamsSchema,
   browserObserveResultSchema,
@@ -198,6 +199,21 @@ export function registerBrowserHostRpc(
         state => ({ ok: true, state: projectBrowserState(state) }),
         browserStateResultSchema,
         'read_again',
+      )
+    }),
+    peer.onRequest('host.browser.findSession', async (params) => {
+      const input = browserFindSessionParamsSchema.parse(params)
+      return runBrowserHostOperation(
+        () => {
+          const host = requireBrowserHost(options.getHost())
+          const state = host.findAgentSession(input.conversationId, input.owner)
+          if (!state)
+            throw new BrowserHostError('BROWSER_SESSION_NOT_FOUND', 'Browser session is unavailable')
+          return state
+        },
+        state => ({ ok: true, state: projectBrowserState(state) }),
+        browserStateResultSchema,
+        'open_again',
       )
     }),
     peer.onRequest('host.browser.close', async (params) => {

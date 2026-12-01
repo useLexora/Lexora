@@ -288,7 +288,7 @@ describe('browserExtension', () => {
   it.each([
     { action: { kind: 'fill', ref: 'e1' }, frameId: 'main-frame' },
     { action: { kind: 'click', ref: 'e1', text: 'private input' }, frameId: 'main-frame' },
-    { action: { kind: 'fill', ref: 'e1', text: 'private input' } },
+    { action: { kind: 'clickAt', x: 10 } },
     { action: { kind: 'reload' }, frameId: 'main-frame' },
     { action: { kind: 'wait', condition: 'text-visible', timeoutMs: 100 } },
   ])('keeps action-specific validation strict behind compact model parameters: %j', async (action) => {
@@ -300,6 +300,22 @@ describe('browserExtension', () => {
     expect(result).toMatchObject({ isError: true, details: { code: 'VALIDATION_FAILED', operation: 'act' } })
     expect(JSON.stringify(result)).not.toContain('private input')
     expect(fixture.service.act).not.toHaveBeenCalled()
+  })
+
+  it('retries immediate post-open observation once after transient stale document revision', async () => {
+    const fixture = createFixture()
+    fixture.service.open.mockResolvedValue({ ok: true, state: READY_STATE })
+    fixture.service.observe
+      .mockResolvedValueOnce({
+        error: { code: 'BROWSER_TARGET_STALE', reason: 'DOCUMENT_CHANGED', recovery: 'read_again' },
+        ok: false,
+      })
+      .mockResolvedValueOnce({ ok: true, observation: OBSERVATION })
+    const open = requireTool(fixture.tools, 'lexora_browser_open')
+
+    const result = await execute(open, { kind: 'url', url: READY_STATE.url })
+    expect(result.isError).toBe(false)
+    expect(fixture.service.observe).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a successful navigation successful when the immediate observation is unavailable', async () => {
