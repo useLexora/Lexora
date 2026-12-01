@@ -8,6 +8,7 @@ import { Check } from 'typebox/value'
 import { describe, expect, it, vi } from 'vitest'
 import { ContextPanelHost } from '../../../../electron/main/context-panel/ContextPanelHost'
 import { createBrowserExtension } from '../browserExtension'
+import { classifyBrowserTool, isBrowserActToolInput, isBrowserOpenToolInput, isBrowserSnapshotToolInput } from '../browserToolContract'
 
 const SESSION_ID = '6f828cc1-6549-4245-b26e-43b2917c9281'
 const PAGE_ID = 'ed312709-baf9-44b3-a292-108055838477'
@@ -177,6 +178,33 @@ describe('browserExtension', () => {
     expect(readContent(result)).toMatchObject({ code: 'CONTEXT_PANEL_UNAVAILABLE' })
   })
 
+  it.each([
+    ['open', { kind: 'url', url: 'https://example.com/docs?q=hello', until: { condition: 'text-visible', text: 'Ready now', timeoutMs: 100 } }],
+    ['open', { kind: 'local-file', entryPath: '/workspace/my reports/index.html', until: { condition: 'url-matches', pattern: '/my-reports', timeoutMs: 100 } }],
+    ['snapshot', { query: 'release notes', selector: 'main article' }],
+    ['read', { selector: 'main article' }],
+    ['read', { target: { documentRevision: 1, frameId: 'main-frame', observationId: OBSERVATION_ID, ref: 'e12' } }],
+    ['act', { action: { kind: 'navigate', url: 'https://example.com/docs' } }],
+    ['act', { action: { kind: 'click', ref: 'e12' }, frameId: 'main-frame' }],
+    ['act', { action: { kind: 'wait', condition: 'url-matches', pattern: '/my-reports', timeoutMs: 100 } }],
+  ] as const)('allows full-length arguments when the provider matches whole strings: %s %j', (name, input) => {
+    const tool = requireTool(createFixture().tools, `lexora_browser_${name}`)
+    const schema = JSON.parse(JSON.stringify(tool.parameters, (key, value) =>
+      key === 'pattern' && typeof value === 'string' ? `^(?:${value})$` : value))
+    expect(Check(schema, input)).toBe(true)
+  })
+
+  it.each([
+    ['HTTPS://example.com/reports', true],
+    ['https:example.com', false],
+    ['http:/example.com', false],
+    [' https://example.com', false],
+    ['https://', false],
+  ] as const)('requires an explicit HTTP(S) URL for open and navigate: %s', (url, accepted) => {
+    expect(isBrowserOpenToolInput({ kind: 'url', url })).toBe(accepted)
+    expect(isBrowserActToolInput({ action: { kind: 'navigate', url } })).toBe(accepted)
+  })
+
   it('validates browser tool inputs at the model boundary', () => {
     const { tools } = createFixture()
     const act = requireTool(tools, 'lexora_browser_act')
@@ -195,10 +223,19 @@ describe('browserExtension', () => {
       kind: 'url',
       until: {
         condition: 'text-visible',
-        text: 'Ready',
+        text: 'Ready now',
         timeoutMs: 8_000,
       },
-      url: 'https://example.com/docs',
+      url: 'https://example.com/docs/path?q=hello',
+    })).toBe(true)
+    expect(Check(open.parameters, {
+      entryPath: '/workspace/my reports/index.html',
+      kind: 'local-file',
+      until: {
+        condition: 'url-matches',
+        pattern: 'https://example.com/reports',
+        timeoutMs: 8_000,
+      },
     })).toBe(true)
     expect(Check(open.parameters, {
       kind: 'url',
@@ -209,7 +246,7 @@ describe('browserExtension', () => {
       },
       url: 'https://example.com/docs',
     })).toBe(false)
-    expect(Check(open.parameters, {
+    expect(isBrowserOpenToolInput({
       kind: 'url',
       until: {
         condition: 'text-visible',
@@ -218,6 +255,23 @@ describe('browserExtension', () => {
       },
       url: 'https://example.com/docs',
     })).toBe(false)
+    expect(isBrowserOpenToolInput({
+      kind: 'url',
+      until: {
+        condition: 'url-matches',
+        pattern: '   ',
+        timeoutMs: 8_000,
+      },
+      url: 'https://example.com/docs',
+    })).toBe(false)
+    expect(isBrowserOpenToolInput({
+      entryPath: '   ',
+      kind: 'local-file',
+    })).toBe(false)
+    expect(isBrowserSnapshotToolInput({ query: '   ' })).toBe(false)
+    expect(isBrowserSnapshotToolInput({ selector: '   ' })).toBe(false)
+    expect(classifyBrowserTool({ input: { query: '   ' }, toolName: 'lexora_browser_snapshot' })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
+    expect(classifyBrowserTool({ input: { mode: 'text', selector: '   ' }, toolName: 'lexora_browser_read' })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
     expect(Check(open.parameters, {
       javascript: 'document.body.innerHTML',
       kind: 'url',
@@ -233,7 +287,7 @@ describe('browserExtension', () => {
       entryPath: '/workspace/report.html',
       kind: 'local-file',
     })).toBe(false)
-    expect(Check(open.parameters, {
+    expect(isBrowserOpenToolInput({
       kind: 'url',
       url: 'javascript:alert(1)',
     })).toBe(false)

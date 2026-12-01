@@ -1,4 +1,4 @@
-import type { Static, TSchema } from 'typebox'
+import type { TSchema } from 'typebox'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { CapturedFileWriterFactory } from '../changes/CapturedFileWriter'
@@ -6,16 +6,13 @@ import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageTransformService } from './ImageTransformService'
 import type { ImageTransformToolDetails } from './imageTransformToolContract'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Check } from 'typebox/value'
 import { IMAGE_TOOLS } from './imageToolGroup'
 import {
   classifyImageTransformTool,
   IMAGE_TRANSFORM_TOOL_NAME,
   readImageTransformToolDetails,
 } from './imageTransformToolContract'
-import { imageTransformParameters } from './imageTransformToolParameters'
-
-type ImageTransformParameters = Static<typeof imageTransformParameters>
+import { imageTransformParameters, isImageTransformToolInput } from './imageTransformToolParameters'
 
 export function createImageTransformCapability(options: CreateImageTransformExtensionOptions): BuddyCapability {
   return {
@@ -53,23 +50,22 @@ export function createImageTransformExtension(
           'Creates a new transparent PNG artifact with source lineage and preserves the original canvas.',
         ].join(' '),
         execute: async (toolCallId, parameters, signal) => {
-          if (!Check(imageTransformParameters, parameters))
+          if (!isImageTransformToolInput(parameters))
             return imageTransformFailure('VALIDATION_FAILED')
           const runId = options.getRunId()
           if (!runId)
             return imageTransformFailure('VALIDATION_FAILED')
-          const input = parameters as ImageTransformParameters
           try {
             const artifact = await options.service.removeChroma({
-              color: input.keyColor ?? '#00ff00',
+              color: parameters.keyColor ?? '#00ff00',
               conversationId: options.conversationId,
               cwd: options.cwd,
-              despill: input.despill ?? 1,
+              despill: parameters.despill ?? 1,
               grants: options.getExecutionGrants?.(toolCallId) ?? options.grants,
-              outputPath: input.outputPath,
-              softness: input.softness ?? 80,
-              sourceArtifactId: input.sourceArtifactId,
-              tolerance: input.tolerance ?? 60,
+              outputPath: parameters.outputPath,
+              softness: parameters.softness ?? 80,
+              sourceArtifactId: parameters.sourceArtifactId,
+              tolerance: parameters.tolerance ?? 60,
             }, signal, options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_TRANSFORM_TOOL_NAME, input: parameters as Record<string, unknown>, signal }))
             return {
               content: [{

@@ -15,6 +15,8 @@ import { createArtifactRepository } from '../../storage/artifactRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
 import { ImageTransformService } from '../ImageTransformService'
+import { classifyImageTransformTool } from '../imageTransformToolContract'
+import { imageTransformParameters, isImageTransformToolInput } from '../imageTransformToolParameters'
 import { runNativeImage } from '../runNativeImage'
 
 const databases: DatabaseSync[] = []
@@ -85,6 +87,15 @@ describe('imageTransformService', () => {
     const original = await artifacts.materializeConversationArtifact('conversation-1', source!.id)
     expect(Buffer.from(original.bytes)).toEqual(sourceBytes)
     expect(Buffer.from(derived.bytes)).not.toEqual(sourceBytes)
+  })
+
+  it('keeps transform outputPath and sourceArtifactId free of pattern:\\S while rejecting whitespace-only inputs', () => {
+    expect((imageTransformParameters.properties.outputPath as { pattern?: string }).pattern).toBeUndefined()
+    expect((imageTransformParameters.properties.sourceArtifactId as { pattern?: string }).pattern).toBeUndefined()
+    expect(isImageTransformToolInput({ outputPath: 'out/my avatar.png', sourceArtifactId: 'artifact-1' })).toBe(true)
+    expect(isImageTransformToolInput({ outputPath: '   ', sourceArtifactId: 'artifact-1' })).toBe(false)
+    expect(isImageTransformToolInput({ outputPath: 'out/avatar.png', sourceArtifactId: '   ' })).toBe(false)
+    expect(classifyImageTransformTool({ type: 'tool_call', toolCallId: 'call-1', input: { outputPath: '   ', sourceArtifactId: 'artifact-1' }, toolName: 'lexora_image_chroma_key' })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
   })
 })
 

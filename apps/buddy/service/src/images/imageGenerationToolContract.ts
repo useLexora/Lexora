@@ -2,15 +2,17 @@ import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { ImageGenerationErrorDiagnostic, ImageGenerationOutcome, ImageGenerationRetainedOutput, ImageRequestRef } from '../../../shared/images/imageGeneration'
 import type { BuddyToolPresentation } from '../../../shared/runs/runEventPresentation'
 import type { BuddyRunOutputPayload } from '../../../shared/runs/runOutput'
-import type { BuddyToolClassification } from '../approvals/toolClassification'
+import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '../../../shared/conversation/attachmentPolicy'
 import { imageGenerationFailureSchema, imageGenerationRetainedOutputSchema, imageRequestRefSchema, readImageDiagnostic } from '../../../shared/images/imageGeneration'
 import { imageSourceSchema } from '../../../shared/images/imagePreferences'
+import { createToolClassificationFailure } from '../approvals/toolClassification'
 import {
   readOptionalString,
   readRecord,
 } from '../events/toolPresentationSupport'
+import { hasValidImageGenerationText } from './imageGenerationToolParameters'
 import { IMAGE_TOOLS } from './imageToolGroup'
 
 export const IMAGE_GENERATION_TOOL_NAME = IMAGE_TOOLS.generate.name
@@ -29,15 +31,14 @@ export interface ImageGenerationToolDetails {
 
 export function classifyImageGenerationTool(
   event: Pick<ToolCallEvent, 'input' | 'toolName'>,
-): BuddyToolClassification | null {
+): BuddyToolClassificationResult | null {
   if (event.toolName !== IMAGE_GENERATION_TOOL_NAME)
     return null
-  const outputPath = readRecord(event.input)?.outputPath
+  if (!hasValidImageGenerationText(event.input))
+    return createToolClassificationFailure('VALIDATION_FAILED')
   return {
     access: 'write',
-    paths: typeof outputPath === 'string'
-      ? [{ mode: 'create', path: outputPath }]
-      : [],
+    paths: [{ mode: 'create', path: event.input.outputPath }],
   }
 }
 

@@ -1,12 +1,9 @@
-import type { Static, TSchema } from 'typebox'
+import type { TSchema } from 'typebox'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Check } from 'typebox/value'
-import { classifyOutputPresentTool, OUTPUT_PRESENT_TOOL_NAME, OUTPUT_TOOLS, outputPresentParameters, readOutputPresentToolDetails } from './artifactToolContract'
-
-type OutputPresentParameters = Static<typeof outputPresentParameters>
+import { classifyOutputPresentTool, isOutputPresentToolInput, OUTPUT_PRESENT_TOOL_NAME, OUTPUT_TOOLS, outputPresentParameters, readOutputPresentToolDetails } from './artifactToolContract'
 
 export function createOutputPresentationCapability(options: CreateOutputPresentationExtensionOptions): BuddyCapability {
   return {
@@ -44,15 +41,14 @@ export function createOutputPresentationExtension(
           'Each path is an independent deliverable; include a directory only when the directory itself is what the user should receive.',
         ].join(' '),
         execute: async (toolCallId, parameters) => {
-          if (!Check(outputPresentParameters, parameters) || !options.getRunId())
+          if (!isOutputPresentToolInput(parameters) || !options.getRunId())
             return outputPresentFailure('VALIDATION_FAILED')
           try {
-            const input = parameters as OutputPresentParameters
             const artifacts = await options.artifactService.presentOutputs({
               conversationId: options.conversationId,
               cwd: options.cwd,
               grants: options.getExecutionGrants?.(toolCallId) ?? options.grants,
-              paths: input.paths,
+              paths: parameters.paths,
             })
             const artifactIds = artifacts.map(artifact => artifact.id)
             return {

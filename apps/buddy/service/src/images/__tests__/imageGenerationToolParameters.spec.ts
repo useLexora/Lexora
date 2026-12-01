@@ -2,7 +2,7 @@ import type { ImageSupport } from '../../../../shared/images/imagePreferences'
 import type { ImageGenerationRoute } from '../ImageGenerationGateway'
 import { Check } from 'typebox/value'
 import { describe, expect, it } from 'vitest'
-import { createImageGenerationParameters } from '../imageGenerationToolParameters'
+import { createImageGenerationParameters, isImageGenerationToolInput } from '../imageGenerationToolParameters'
 
 const input = { prompt: 'fixture', outputPath: 'fixture.png' }
 const generator = route({ operations: ['generate'], maxReferenceImages: 0, sizes: ['1024x1024'], qualities: ['high'], backgrounds: ['opaque'] })
@@ -30,10 +30,28 @@ describe('image generation parameter contracts', () => {
     { referenceIds: ['one', 'one'] },
     { referenceIds: ['one', 'two', 'three'] },
     { referenceIds: [' '] },
+    { prompt: '   ' },
+    { outputPath: '   ' },
     { reference: { mode: 'latest' } },
     { reference: { mode: 'resources', resourceIds: ['one'] } },
-  ])('rejects ambiguous or legacy selections: %j', (selection) => {
-    expect(Check(createImageGenerationParameters({ generate: [], edit: [editor] }), { ...input, ...selection })).toBe(false)
+  ])('rejects ambiguous, whitespace-only or legacy selections: %j', (selection) => {
+    expect(isImageGenerationToolInput(createImageGenerationParameters({ generate: [], edit: [editor] }), { ...input, ...selection })).toBe(false)
+  })
+
+  it('keeps multi-character and spaced paths and prompts free of restrictive schema patterns', () => {
+    const schema = createImageGenerationParameters({ generate: [generator], edit: [editor] })
+    const rich = {
+      outputPath: 'D:\\my outputs\\edited image.png',
+      prompt: 'Keep image 1 unchanged and apply style',
+      output: {},
+      referenceIds: ['artifact-id-1'],
+    }
+    expect(Check(schema, rich)).toBe(true)
+    expect(isImageGenerationToolInput(schema, rich)).toBe(true)
+    const properties = schema.properties as Record<string, { pattern?: string, items?: { pattern?: string } }>
+    expect(properties.outputPath?.pattern).toBeUndefined()
+    expect(properties.prompt?.pattern).toBeUndefined()
+    expect(properties.referenceIds?.items?.pattern).toBeUndefined()
   })
 
   it('requires references for edit-only routes and excludes them for generation-only routes', () => {

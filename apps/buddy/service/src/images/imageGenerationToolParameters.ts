@@ -1,6 +1,9 @@
 import type { TSchema } from 'typebox'
 import type { ImageGenerationDescription } from './ImageGenerationGateway'
+import type { GenerateConversationImageInput } from './ImageGenerationService'
 import { Type } from 'typebox'
+import { Check } from 'typebox/value'
+import { readRecord } from '../events/toolPresentationSupport'
 import { nativeImageSupport } from './imageGenerationSupport'
 
 export function createImageGenerationParameters(description?: ImageGenerationDescription) {
@@ -12,13 +15,11 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
       description: 'Output PNG path, relative to the current workspace, for example output/edited.png. A leading / means the filesystem root, not the workspace. Use an absolute path only when it is the actual intended, writable destination. The extension is optional.',
       maxLength: 4096,
       minLength: 1,
-      pattern: '\\S',
     }),
     prompt: Type.String({
       description: 'For reference-based edits, write a short edit instruction using numbered image roles, for example: keep image 1 unchanged except apply the pose from image 2. Let the actual images supply unchanged appearance and rendering style; do not rewrite an appearance inventory or guess anatomy, colors, logos or lettering. For generation without references, describe the desired result.',
       maxLength: 32 * 1024,
       minLength: 1,
-      pattern: '\\S',
     }),
   }
   if (supports.length) {
@@ -46,7 +47,7 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
   }
   const maxReferences = Math.min(4, Math.max(0, ...editSupports.map(support => support.maxReferenceImages)))
   if (maxReferences > 0) {
-    const referenceIds = Type.Array(Type.String({ maxLength: 256, minLength: 1, pattern: '\\S' }), {
+    const referenceIds = Type.Array(Type.String({ maxLength: 256, minLength: 1 }), {
       description: 'Required when the task uses reference images or edits an existing image, including references from earlier turns. List ALL intended images in order: a character image plus a pose image requires BOTH IDs. Copy attachmentId or artifactId from attachments, outputs or lexora_image_list; not composer resourceIds, paths or image: hashes. Omit only for a new image that uses no references.',
       maxItems: maxReferences,
       minItems: 1,
@@ -55,6 +56,26 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
     properties.referenceIds = description?.generate.length === 0 ? referenceIds : Type.Optional(referenceIds)
   }
   return Type.Object(properties, { additionalProperties: false })
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function hasValidImageGenerationText(input: unknown): input is Pick<GenerateConversationImageInput, 'outputPath' | 'prompt' | 'referenceIds'> {
+  const fields = readRecord(input)
+  if (!fields || !isNonBlankString(fields.prompt) || !isNonBlankString(fields.outputPath))
+    return false
+  const path = fields.outputPath.trim()
+  return path !== '.' && path !== '..'
+    && (fields.referenceIds === undefined || (Array.isArray(fields.referenceIds) && fields.referenceIds.every(isNonBlankString)))
+}
+
+export function isImageGenerationToolInput(
+  schema: TSchema,
+  input: unknown,
+): input is GenerateConversationImageInput {
+  return Check(schema, input) && hasValidImageGenerationText(input)
 }
 
 export function describeImageGeneration(description?: ImageGenerationDescription): string {
