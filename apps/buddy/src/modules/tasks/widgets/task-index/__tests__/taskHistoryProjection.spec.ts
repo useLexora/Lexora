@@ -67,6 +67,29 @@ describe('task history projection', () => {
     expect(rows.map(row => row.key)).toEqual(['section:pinned', ...spaceKeys, 'more:space:a', 'conversation:global', 'section:spaces', 'section:tasks', 'more:global'])
   })
 
+  it('summarizes unread conversations under the section that owns them when collapsed', () => {
+    const input = {
+      expandedSpaceIds: new Set<string>(),
+      markedTaskIds: new Set(['marked']),
+      unreadTaskIds: new Set(['folder-unread', 'pinned-unread', 'global-unread']),
+      pinnedItems: [
+        { kind: 'space', id: 'a' },
+        { kind: 'conversation', id: 'pinned-unread' },
+      ] satisfies DesktopTaskPinnedItem[],
+      spaces: [space('a'), space('b')],
+      tasks: [task('folder-unread'), task('marked', 'b'), task('pinned-unread', null), task('global-unread', null)],
+    }
+    const result = resolveTaskIndexProjection(input)
+    expect([...result.unreadSpaceIds]).toEqual(['a'])
+    expect([...result.unreadSections]).toEqual(['pinned', 'tasks'])
+
+    const unpinned = resolveTaskIndexProjection({ ...input, pinnedItems: [] })
+    expect([...unpinned.unreadSections]).toEqual(['spaces', 'tasks'])
+    const read = resolveTaskIndexProjection({ ...input, unreadTaskIds: new Set() })
+    expect(read.unreadSpaceIds.size).toBe(0)
+    expect(read.unreadSections.size).toBe(0)
+  })
+
   it('takes more availability only from scope state and respects explicit collapses', () => {
     const scopes = new Map([
       ['space:a', { initialized: true, loading: false, hasMore: false }],

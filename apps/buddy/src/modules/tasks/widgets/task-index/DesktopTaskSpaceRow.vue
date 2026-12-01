@@ -22,12 +22,14 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
 import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
+import DesktopTaskUnreadIndicator from './DesktopTaskUnreadIndicator.vue'
 import { useTaskHistoryDrag } from './useTaskHistoryDrag'
 
 const props = defineProps<{
   dragging?: boolean
   dropPosition?: DesktopTaskPinnedDropPosition
   expanded: boolean
+  unreadLabel?: string
   language: BuddyLocale
   pinMode: 'pin' | 'unpin'
   space: LocalSpace
@@ -151,11 +153,12 @@ useTaskHistoryDrag({
     />
     <button
       ref="handle"
-      class="desktop-task-space-row__name flex min-w-0 flex-1 items-center gap-1 text-fg text-[length:var(--buddy-sidebar-space-font-size)] [font-weight:var(--buddy-sidebar-space-font-weight)] leading-[20px] py-0 px-[0.375rem] text-left focus-visible:rounded-[var(--buddy-task-sidebar-state-radius)] focus-visible:outline-solid focus-visible:outline-1 focus-visible:outline-focus focus-visible:outline-offset-[-1px]"
+      class="desktop-task-space-row__name relative flex min-w-0 flex-1 items-center gap-1 text-fg text-[length:var(--buddy-sidebar-space-font-size)] [font-weight:var(--buddy-sidebar-space-font-weight)] leading-[20px] py-0 px-[0.375rem] text-left focus-visible:rounded-[var(--buddy-task-sidebar-state-radius)] focus-visible:outline-solid focus-visible:outline-1 focus-visible:outline-focus focus-visible:outline-offset-[-1px]"
       type="button"
       :aria-expanded="expanded"
       @click="emit('toggle')"
     >
+      <DesktopTaskUnreadIndicator v-if="!expanded && unreadLabel" :label="unreadLabel" />
       <DesktopIcon
         class="desktop-task-space-row__chevron"
         :component="expanded ? ChevronDown16Regular : ChevronRight16Regular"
