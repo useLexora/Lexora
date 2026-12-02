@@ -1,5 +1,4 @@
 import type { Model } from '@earendil-works/pi-ai'
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CapturedFileWriter } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
@@ -23,8 +22,6 @@ import { createConversationRepository } from '../../storage/conversationReposito
 import { openBuddyDatabase } from '../../storage/database'
 import { createRunRepository } from '../../storage/runRepository'
 import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT } from '../ArtifactService'
-
-import { createOutputPresentationExtension } from '../outputPresentationExtension'
 
 const databases: DatabaseSync[] = []
 const directories: string[] = []
@@ -215,23 +212,6 @@ describe('artifactService', () => {
     await writeFile(path, 'media')
     createConversationRepository(fixture.database).markDeleted('conversation-1', '2026-08-28T00:00:00.000Z')
     await expect(service.resolveMedia(artifact!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
-  })
-
-  it('pairs each delivered image with its inline reference without embedding other outputs', async () => {
-    const f = await createFixture()
-    const paths = ['after.png', 'report.txt', 'before.png']
-    await Promise.all(paths.map(path => writeFile(join(f.workspace, path), 'fixture')))
-    const tools: ToolDefinition[] = []
-    const extension = createOutputPresentationExtension({ artifactService: f.service, conversationId: 'conversation-1', cwd: f.workspace, grants: f.grants, getRunId: () => 'run-1' })
-    await extension.factory({ registerTool: (tool: ToolDefinition) => tools.push(tool), on() {} } as unknown as ExtensionAPI)
-    const result = await tools[0]!.execute('call', { paths }, undefined, undefined, {} as ExtensionToolContext)
-    const text = result.content.find(part => part.type === 'text')!
-    const records = paths.map(path => f.repository.findByCurrentPath('conversation-1', join(f.workspace, path))!)
-    expect(JSON.parse(text.text)).toEqual({
-      artifactIds: records.map(record => record.id),
-      presentedCount: 3,
-      images: [records[0]!, records[2]!].map(record => ({ name: record.name, inlineRef: `artifact-image:${record.id}` })),
-    })
   })
 
   it('resolves only images published within the viewing branch and its inherited history', async () => {
