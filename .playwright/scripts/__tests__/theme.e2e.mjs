@@ -7,6 +7,7 @@ const archive = { schemaVersion: 1, label: 'Isolated theme', appearance: 'dark',
 test('theme selector follows system appearance, searches the catalog and persists its choice', async ({ buddy }) => {
   const instance = await buddy.createInstance('theme-selector')
   let { app, page, diagnostics } = await instance.launch()
+  const readWindowColor = async () => (await app.browserWindow(page)).evaluate(window => window.getBackgroundColor().toLowerCase())
   const selectTheme = id => page.evaluate(id => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id } }), id)
   await selectTheme('system')
   const systemDark = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)
@@ -42,10 +43,20 @@ test('theme selector follows system appearance, searches the catalog and persist
   await select().locator('input').fill('鸢尾')
   await page.locator('.n-base-select-option').filter({ hasText: '鸢尾 · 深色' }).click()
   await expect(page.locator('html')).toHaveAttribute('data-buddy-theme-id', 'lexora.themes.violet-dark')
+  const selectedCanvas = await page.evaluate(async () => (await window.lexoraDesktop.themes.request({ action: 'active' })).active.colors.canvas.slice(0, 7).toLowerCase())
+  await expect.poll(readWindowColor).toBe(selectedCanvas)
+  const { token } = await page.evaluate(archive => window.lexoraDesktop.themes.request({ action: 'beginPreview', archive }), {
+    ...archive,
+    document: { schemaVersion: 1, colors: { canvas: '#21354bce', muted: '#abcfde' } },
+  })
+  await expect.poll(readWindowColor).toBe('#21354b')
+  await page.evaluate(token => window.lexoraDesktop.themes.request({ action: 'cancelPreview', token }), token)
+  await expect.poll(readWindowColor).toBe(selectedCanvas)
   await page.screenshot({ path: path.join(instance.artifactDirectory, 'selected-theme.png'), animations: 'disabled' })
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
   await instance.stop()
-  ;({ page, diagnostics } = await instance.launch())
+  ;({ app, page, diagnostics } = await instance.launch())
+  await expect.poll(readWindowColor).toBe(selectedCanvas)
   await expect(page.locator('html')).toHaveAttribute('data-buddy-theme-id', 'lexora.themes.violet-dark')
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })

@@ -3,7 +3,7 @@ import type { z } from 'zod'
 import type { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import type { DesktopEnvironment } from './typing'
 import process from 'node:process'
-import { app, nativeTheme, powerMonitor } from 'electron'
+import { app, powerMonitor } from 'electron'
 import { z as schema } from 'zod'
 import { currentPlatform } from '../../../platform/currentPlatform'
 import { localTransports } from '../../../platform/ipc/localTransport'
@@ -126,7 +126,6 @@ class DesktopApplication {
         processExit: describeProcessExit(details.type === 'GPU' ? 'gpu' : details.type === 'Utility' ? 'utility' : 'other', details),
       })
     })
-    nativeTheme.on('updated', () => this.#windows.updateAppearance())
     process.once('SIGINT', () => {
       void this.#quit.request({ discardDraftsOnFailure: true }).catch(async (error) => {
         if (!this.#quit.quitting)

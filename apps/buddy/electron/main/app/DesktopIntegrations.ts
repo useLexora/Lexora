@@ -282,7 +282,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(registerSpeechIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), backend: speechBackend }))
     this.#subscriptions.push(extensions.dispose)
     await extensions.themesReady.catch(() => {})
-    this.#subscriptions.push(registerThemeIpc(themes, () => windows.window, (color, dark, system) => windows.setThemeAppearance(color, dark, system)))
+    this.#subscriptions.push(registerThemeIpc(themes, () => windows.window, colors => windows.setThemeColors(colors)))
     this.#subscriptions.push(service.onStateChange(() => extensions.conditions.invalidate({ inputs: ['runtime.models', 'runtime.task'] })))
     this.#detachDesktop = extensions.detachDesktop
     runtime.inspectExtension = extensions.inspect

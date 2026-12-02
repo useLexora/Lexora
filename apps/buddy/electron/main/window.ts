@@ -1,5 +1,7 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
+import type { ThemeColors } from '../../shared/theme/themeDocument'
 import type { DesktopWindowState } from '../shared/desktopApi'
+import type { DesktopWindowControls } from '../shared/desktopWindowControls'
 import type { DesktopWindowPlacement } from './desktopWindowState'
 import { join } from 'node:path'
 import { BrowserWindow, Menu, shell } from 'electron'
@@ -7,6 +9,8 @@ import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { createDesktopContextMenuTemplate } from './desktopContextMenu'
 import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { microphoneAllowed } from './speech/microphonePermission'
+
+type DesktopWindowColors = Pick<ThemeColors, 'canvas' | 'muted'>
 
 export interface CreateDesktopWindowOptions {
   appName: string
@@ -16,7 +20,8 @@ export interface CreateDesktopWindowOptions {
   onPlacementChanged?: (placement: DesktopWindowPlacement) => void
   placement?: DesktopWindowPlacement | null
   rendererUrl: string | null
-  backgroundColor?: string
+  colors: DesktopWindowColors
+  controls: DesktopWindowControls
   showOnReady?: boolean
 }
 
@@ -25,8 +30,24 @@ export interface DesktopWindowHandle {
   window: BrowserWindow
 }
 
-const DARK_WINDOW_BACKGROUND = '#171816'
-const LIGHT_WINDOW_BACKGROUND = '#f5f4f1'
+function electronThemeColor(hex: string): string {
+  if (hex.length !== 9)
+    return hex
+  const byte = (start: number) => Number.parseInt(hex.slice(start, start + 2), 16)
+  return `rgba(${byte(1)}, ${byte(3)}, ${byte(5)}, ${byte(7) / 255})`
+}
+
+function windowsTitleBarOverlay(colors: DesktopWindowColors) {
+  return { color: '#00000000', symbolColor: electronThemeColor(colors.muted), height: 31 }
+}
+
+function desktopWindowFrame(controls: DesktopWindowControls, colors: DesktopWindowColors): Pick<BrowserWindowConstructorOptions, 'frame' | 'titleBarStyle' | 'titleBarOverlay'> {
+  switch (controls) {
+    case 'windows-overlay': return { titleBarStyle: 'hidden', titleBarOverlay: windowsTitleBarOverlay(colors) }
+    case 'macos-traffic-lights': return { titleBarStyle: 'hidden', titleBarOverlay: { height: 32 } }
+    case 'custom': return { frame: false }
+  }
+}
 
 export function createDesktopWindow(options: CreateDesktopWindowOptions): DesktopWindowHandle {
   const windowOptions: BrowserWindowConstructorOptions = {
@@ -37,8 +58,8 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     minWidth: 980,
     minHeight: 640,
     autoHideMenuBar: true,
-    backgroundColor: options.backgroundColor ?? LIGHT_WINDOW_BACKGROUND,
-    frame: false,
+    backgroundColor: electronThemeColor(options.colors.canvas),
+    ...desktopWindowFrame(options.controls, options.colors),
     icon: options.iconPath,
     show: false,
     title: options.appName,
@@ -109,13 +130,29 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
       clearTimeout(placementTimer)
   })
 
+  const hideToTray = () => {
+    window.hide()
+    options.onHidden?.()
+  }
+  let hideAfterFullscreen = false
   window.on('close', (event) => {
     if (options.isQuitting())
       return
 
     event.preventDefault()
-    window.hide()
-    options.onHidden?.()
+    if (hideAfterFullscreen)
+      return
+    if (options.controls === 'macos-traffic-lights' && window.isFullScreen()) {
+      hideAfterFullscreen = true
+      window.once('leave-full-screen', () => {
+        hideAfterFullscreen = false
+        if (!window.isDestroyed() && !options.isQuitting())
+          hideToTray()
+      })
+      window.setFullScreen(false)
+      return
+    }
+    hideToTray()
   })
 
   window.once('ready-to-show', () => {
@@ -165,9 +202,10 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
   }
 }
 
-export function applyDesktopWindowAppearance(window: BrowserWindow, dark: boolean): void {
-  const color = dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND
-  window.setBackgroundColor(color)
+export function applyDesktopWindowAppearance(window: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
+  window.setBackgroundColor(electronThemeColor(colors.canvas))
+  if (controls === 'windows-overlay')
+    window.setTitleBarOverlay(windowsTitleBarOverlay(colors))
 }
 
 export function readDesktopWindowState(window: BrowserWindow): DesktopWindowState {
