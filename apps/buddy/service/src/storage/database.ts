@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync as NodeDatabaseSync } from 'node:sqlite'
+import { completeClassifierModelTypeSchema } from './migrations/classifierModelTypeSchema'
 import { completeCommittedDraftSlots } from './migrations/committedDraftSlots'
 import { CONTENT_REFERENCE_OWNERSHIP_TRIGGER_NAMES } from './migrations/contentReferenceOwnershipSchema'
 import { completeDeviceProfileSchema } from './migrations/deviceProfileSchema'
@@ -246,6 +247,7 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     applyMigration(database, migration)
   }
   completeProviderAuthenticationSchema(database)
+  completeClassifierModelTypeSchema(database)
   assertSchemaLineage(database, targetVersion === 42 ? BUDDY_SCHEMA_LINEAGE : BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
   assertCurrentSchema(database)
   if (targetVersion >= BUDDY_MIGRATION_SCHEMA_VERSION) {

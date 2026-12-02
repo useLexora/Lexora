@@ -10,6 +10,7 @@ import DesktopModelDetailDialog from '@/modules/models/widgets/providers/Desktop
 import DesktopProviderConnectionDialog from '@/modules/models/widgets/providers/DesktopProviderConnectionDialog.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopSegmentedControl from '@/shared/ui/segmented-control/DesktopSegmentedControl.vue'
+import { classifierSupportsImageInput } from './classifierImageInput'
 import { useProviderDetail } from './useProviderDetail'
 
 const props = defineProps<{
@@ -42,7 +43,7 @@ const {
 } = useProviderDetail(() => props.providerSettings, () => props.providerId)
 const typeFilter = ref('all')
 const query = ref('')
-const typeOptions = computed(() => (['all', 'chat', 'transcription', 'speech', 'image-generation'] as const).map(value => ({ value, label: t(`desktop.providers.modelTypes.${value}`) })))
+const typeOptions = computed(() => (['all', 'chat', 'transcription', 'speech', 'image-generation', 'classifier'] as const).map(value => ({ value, label: t(`desktop.providers.modelTypes.${value}`) })))
 const visibleModels = computed(() => {
   const search = query.value.trim().toLocaleLowerCase()
   return models.value.filter(model => (typeFilter.value === 'all' || model.type === typeFilter.value)
@@ -196,6 +197,12 @@ function managePlugin() {
             </small>
             <small>{{ t(`desktop.providers.modelTypes.${model.type}`) }}</small>
             <DesktopModelCapabilityTags v-if="model.type === 'chat'" :language="language" :model="model" />
+            <DesktopModelCapabilityTags
+              v-else-if="model.type === 'classifier' && classifierSupportsImageInput(model)"
+              image-input-only
+              :language="language"
+              :model="model"
+            />
           </div>
           <div v-if="!provider.credentialUnavailable" class="flex flex-none items-center ml-auto gap-[0.4rem]">
             <template v-if="model.available">
@@ -253,7 +260,9 @@ function managePlugin() {
   <DesktopManualModelDialog
     v-model:show="showManualModelDialog"
     :form-key="manualFormKey"
-    :allow-chat="!!provider?.custom"
+    :allow-chat="Boolean(provider?.custom && provider.api !== 'typesafe-system-one')"
+    :allow-classifier="Boolean(provider?.supportsClassifierModels && !(provider.storedCredentialType === 'oauth' && (provider.builtinProviderId === 'openai' || provider.builtinProviderId === 'openai-codex')))"
+    :only-classifier="provider?.api === 'typesafe-system-one'"
     :language="language"
     :saving="savingManualModel"
     @save="saveManualModel"
@@ -261,9 +270,12 @@ function managePlugin() {
   <DesktopModelDetailDialog
     v-model:show="showModelDetailDialog"
     :actions="modelActions"
+    :allow-classifier="Boolean(provider?.supportsClassifierModels && !(provider.storedCredentialType === 'oauth' && (provider.builtinProviderId === 'openai' || provider.builtinProviderId === 'openai-codex')))"
+    :only-classifier="provider?.api === 'typesafe-system-one'"
     :language="language"
     :model="selectedModel"
     :plugin-managed="Boolean(provider?.plugin)"
+    :provider-name="provider?.displayName"
     :disabled="(provider?.activeRunCount ?? 0) > 0"
     :saving="providerSettings.mutatingProviderId.value === providerId"
     @manage-plugin="managePlugin"

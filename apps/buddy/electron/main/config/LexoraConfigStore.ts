@@ -201,6 +201,15 @@ const lexoraConfigFileSchema = z.object({
     codemode: z.preprocess(value => typeof value === 'boolean' ? value ? 'on' : 'off' : value, runtimePreferencesSchema.shape.codemode.default(DEFAULT_RUNTIME_PREFERENCES.codemode)),
     codemode_worker_limit: runtimePreferencesSchema.shape.codemodeWorkerLimit.default(DEFAULT_RUNTIME_PREFERENCES.codemodeWorkerLimit),
     codemode_overflow: runtimePreferencesSchema.shape.codemodeOverflow.default(DEFAULT_RUNTIME_PREFERENCES.codemodeOverflow),
+    codemode_classifier_model: z.object({
+      provider_id: z.string().min(1),
+      model_id: z.string().min(1),
+    }).strict().nullable().default(null),
+    codemode_text_model: z.object({
+      provider_id: z.string().min(1),
+      model_id: z.string().min(1),
+    }).strict().nullable().default(null),
+    codemode_model_concurrency: runtimePreferencesSchema.shape.codemodeModelConcurrency.default(DEFAULT_RUNTIME_PREFERENCES.codemodeModelConcurrency),
     model_retry_limit: runtimePreferencesSchema.shape.modelRetryLimit.default(DEFAULT_RUNTIME_PREFERENCES.modelRetryLimit),
   }).passthrough().prefault({}),
   browser: z.object({
@@ -444,7 +453,7 @@ function decodeConfig(value: unknown): LexoraConfig {
   }
 
   return {
-    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
+    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow, codemodeClassifierModel: config.runtime.codemode_classifier_model ? { providerId: config.runtime.codemode_classifier_model.provider_id, modelId: config.runtime.codemode_classifier_model.model_id } : null, codemodeTextModel: config.runtime.codemode_text_model ? { providerId: config.runtime.codemode_text_model.provider_id, modelId: config.runtime.codemode_text_model.model_id } : null, codemodeModelConcurrency: config.runtime.codemode_model_concurrency },
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
@@ -528,7 +537,7 @@ function decodeConfig(value: unknown): LexoraConfig {
 
 function encodeConfig(config: LexoraConfig) {
   return {
-    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
+    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow, codemode_classifier_model: config.runtime.codemodeClassifierModel ? { provider_id: config.runtime.codemodeClassifierModel.providerId, model_id: config.runtime.codemodeClassifierModel.modelId } : null, codemode_text_model: config.runtime.codemodeTextModel ? { provider_id: config.runtime.codemodeTextModel.providerId, model_id: config.runtime.codemodeTextModel.modelId } : null, codemode_model_concurrency: config.runtime.codemodeModelConcurrency },
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
