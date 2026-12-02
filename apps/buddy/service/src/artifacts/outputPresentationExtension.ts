@@ -21,7 +21,7 @@ export interface CreateOutputPresentationExtensionOptions {
       cwd: string
       grants: readonly DirectoryGrant[]
       paths: readonly string[]
-    }) => Promise<Array<{ id: string }>>
+    }) => Promise<Array<{ id: string, kind: 'file' | 'directory', name: string, mimeType: string }>>
   }
   conversationId: string
   cwd: string
@@ -51,9 +51,11 @@ export function createOutputPresentationExtension(
               paths: parameters.paths,
             })
             const artifactIds = artifacts.map(artifact => artifact.id)
+            const images = artifacts.filter(artifact => artifact.kind === 'file' && artifact.mimeType.startsWith('image/'))
+              .map(artifact => ({ name: artifact.name, inlineRef: `artifact-image:${artifact.id}` }))
             return {
               content: [{
-                text: JSON.stringify({ artifactIds, presentedCount: artifactIds.length }),
+                text: JSON.stringify({ artifactIds, presentedCount: artifactIds.length, ...(images.length ? { images } : {}) }),
                 type: 'text' as const,
               }],
               details: { artifactIds },
@@ -68,6 +70,7 @@ export function createOutputPresentationExtension(
         parameters: outputPresentParameters,
         promptGuidelines: [
           'After creating or updating user-facing deliverables with file or shell tools, call lexora_output_present with the exact files or directories the user should receive.',
+          'Use the output card by default. If the user asks to see an image inline, or its placement helps explain the text, use the image’s returned `inlineRef` as the Markdown image destination instead of its file path.',
           'Do not present supporting files merely because they changed. Present multiple files individually unless their containing directory is itself the requested deliverable.',
           'Do not call lexora_output_present for outputs already returned by dedicated generation tools such as lexora_image_generate or lexora_image_chroma_key.',
         ],

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { MutationCoordinator } from '../../changes/MutationCoordinator'
+import { RunEventProjector } from '../../events/RunEventProjector'
 import { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../files/NativeFileEngine'
 import { ImageGenerationMaterialStore } from '../../images/ImageGenerationMaterialStore'
@@ -19,6 +20,7 @@ import { createArtifactRepository } from '../../storage/artifactRepository'
 import { createConversationDirectoryGrantRepository } from '../../storage/conversationDirectoryGrantRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
+import { createRunRepository } from '../../storage/runRepository'
 import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT } from '../ArtifactService'
 import { classifyOutputPresentTool, isOutputPresentToolInput, outputPresentParameters } from '../artifactToolContract'
 import { createOutputPresentationExtension } from '../outputPresentationExtension'
@@ -212,6 +214,38 @@ describe('artifactService', () => {
     await writeFile(path, 'media')
     createConversationRepository(fixture.database).markDeleted('conversation-1', '2026-08-28T00:00:00.000Z')
     await expect(service.resolveMedia(artifact!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+  })
+
+  it('resolves only images published within the viewing branch and its inherited history', async () => {
+    const fixture = await createFixture()
+    const imagePath = join(fixture.workspace, 'screenshot.png')
+    const textPath = join(fixture.workspace, 'note.txt')
+    await writeFile(imagePath, Uint8Array.of(137, 80, 78, 71))
+    await writeFile(textPath, 'note')
+    const grants = [{ root: fixture.workspace, canonicalRoot: fixture.workspace, grantId: 'run:run-1:call-1:0', kind: 'granted' as const }]
+    const [image, text] = await fixture.service.presentOutputs({ conversationId: 'conversation-1', cwd: fixture.workspace, grants, paths: [imagePath, textPath] })
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-08-27T01:00:00.000Z'
+    const conversations = createConversationRepository(fixture.database)
+    createRunRepository(fixture.database).create({ id: 'run-1', conversationId, branchId, triggeringMessageId: 'before', provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'completed', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'workspace_write', startedAt: createdAt })
+    const fork = (id: string) => {
+      conversations.createMessage({ id, conversationId, branchId, runId: 'run-1', role: 'assistant', content: { text: id }, createdAt })
+      conversations.createBranch({ id: `fork-${id}`, conversationId, parentBranchId: branchId, forkedFromMessageId: id, createdAt, activate: false })
+    }
+    const read = (branch: string) => fixture.service.resolveInlineImage(conversationId, branch, image!.id)
+    await expect(read(branchId)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    fork('before')
+    new RunEventProjector(fixture.database).project([{ type: 'output.produced', runId: 'run-1', sequence: 1, createdAt, payload: { artifactIds: [image!.id, text!.id], sourceToolName: 'lexora_output_present', sourceToolCallId: 'call' } }])
+    fork('after')
+    await expect(read(branchId)).resolves.toMatchObject({ path: imagePath, mimeType: 'image/png' })
+    await expect(read('missing-branch')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(read('fork-before')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(read('fork-after')).resolves.toMatchObject({ path: imagePath })
+    await expect(fixture.service.resolveInlineImage('another-conversation', branchId, image!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(fixture.service.resolveInlineImage(conversationId, branchId, text!.id)).rejects.toMatchObject({ code: 'FILE_UNSUPPORTED' })
+    await rm(imagePath)
+    await expect(read(branchId)).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' })
   })
 
   it('retains written files and committed catalogue rows when a later row fails', async () => {

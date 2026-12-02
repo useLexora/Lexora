@@ -36,6 +36,7 @@ import BuddyChatTranscriptViewport from './BuddyChatTranscriptViewport.vue'
 import BuddyChatTurnChanges from './BuddyChatTurnChanges.vue'
 import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
 import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
+import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
 
 const props = defineProps<{
@@ -79,6 +80,7 @@ const emit = defineEmits<{
 defineSlots<{ tail?: () => unknown }>()
 
 const { t } = useBuddyI18n(() => props.language)
+provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
 provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
 useWorkbenchAnchor('task.history', () => historyElement.value)

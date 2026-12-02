@@ -90,7 +90,7 @@ useProvideChatContent({
   canPreviewFile: contextActions.canPreviewFile,
   previewFile: contextActions.previewFile,
   fileLinkMenu: createFileLinkMenu({ resources: contextActions, task: () => tasks, artifacts: artifactActions, files: requireDesktopApi().localChat.taskFiles, opening: useFileOpening()!, language: () => language.value, writeClipboardText: clipboard.writeText }),
-  createImageResolver: conversationId => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve),
+  createImageResolver: (conversationId, branchId) => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve, branchId),
   onLinkError: contextActions.onFileError,
   writeClipboardText: clipboard.writeText,
 })

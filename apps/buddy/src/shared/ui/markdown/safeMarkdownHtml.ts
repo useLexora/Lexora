@@ -1,9 +1,10 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import type { ComputedRef, InjectionKey } from 'vue'
 import type { MarkdownRemoteImagePolicy } from './markdownImage'
+import { readInlineArtifactImageId } from '@buddy-shared/artifacts/inlineArtifactImage'
 import DOMPurify from 'dompurify'
 
-export type MarkdownImageSrcKind = 'remote-https' | 'remote-http' | 'local-protocol' | 'relative' | 'blocked'
+export type MarkdownImageSrcKind = 'remote-https' | 'remote-http' | 'local-protocol' | 'artifact-reference' | 'relative' | 'blocked'
 
 export interface MarkdownHtmlPendingImage {
   element: HTMLImageElement
@@ -186,7 +187,7 @@ const SAFE_IMAGE_ATTR_SET = new Set<string>(SAFE_IMAGE_HTML_ATTRS)
 
 const BOOLEAN_HTML_ATTRS = new Set<string>(['open', 'reversed'])
 const SAFE_HREF_PROTOCOLS = new Set<string>(['http:', 'https:', 'mailto:', 'tel:'])
-const SAFE_LOCAL_IMAGE_PROTOCOLS = new Set<string>(['lexora-attachment:', 'lexora-artifact:', 'lexora-file:'])
+const SAFE_LOCAL_IMAGE_PROTOCOLS = new Set<string>(['lexora-attachment:', 'lexora-file:'])
 
 function escapeHtmlText(value: string): string {
   return value
@@ -241,6 +242,8 @@ export function classifyMarkdownImageSrc(rawSrc: string): MarkdownImageSrcKind {
   const trimmed = rawSrc.trim()
   if (!trimmed)
     return 'blocked'
+  if (readInlineArtifactImageId(trimmed))
+    return 'artifact-reference'
   const compact = stripControlChars(trimmed).replace(/\s+/g, '')
   if (!compact || compact.startsWith('//'))
     return 'blocked'
@@ -522,7 +525,7 @@ export function sanitizeMarkdownHtmlFragment(
       remoteImages.push({ element: image, alt })
       continue
     }
-    if (kind === 'relative') {
+    if (kind === 'relative' || kind === 'artifact-reference') {
       image.removeAttribute('src')
       pendingImages.push({
         element: image,
