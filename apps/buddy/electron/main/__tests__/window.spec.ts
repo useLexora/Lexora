@@ -13,6 +13,8 @@ const electron = vi.hoisted(() => {
     static instances: FakeBrowserWindow[] = []
 
     readonly hide = vi.fn()
+    readonly isFullScreen = vi.fn(() => false)
+    readonly setFullScreen = vi.fn()
     readonly loadURL = vi.fn().mockResolvedValue(undefined)
     readonly maximize = vi.fn()
     readonly removeMenu = vi.fn()
@@ -212,8 +214,35 @@ describe('desktop window theme', () => {
     }
   })
 
-  it.each(['darwin', 'linux'] as const)('keeps frameless controls on %s while applying the theme canvas', async (platform) => {
-    const host = createHost(platform)
+  it('uses native macOS traffic lights and leaves fullscreen before hiding', async () => {
+    const host = createHost('darwin')
+    const colors = fallbackTheme('dark').colors
+    host.setThemeColors(colors)
+    const onHidden = vi.fn()
+    await host.initialize({ ...bindings, onHidden })
+    const window = electron.FakeBrowserWindow.instances.at(-1)!
+    expect(window.options.titleBarStyle).toBe('hidden')
+    expect(window.options.titleBarOverlay).toEqual({ height: 32 })
+    expect(window.options.frame).toBeUndefined()
+    host.setThemeColors({ ...colors, canvas: '#374753' })
+    expect(window.setBackgroundColor).toHaveBeenCalledWith('#374753')
+    expect(window.setTitleBarOverlay).not.toHaveBeenCalled()
+
+    window.isFullScreen.mockReturnValue(true)
+    const event = { preventDefault: vi.fn() }
+    window.emit('close', event)
+    window.emit('close', event)
+    expect(event.preventDefault).toHaveBeenCalledTimes(2)
+    expect(window.setFullScreen.mock.calls).toEqual([[false]])
+    expect(window.hide).not.toHaveBeenCalled()
+    window.emit('leave-full-screen')
+    expect(window.hide).toHaveBeenCalledOnce()
+    expect(onHidden).toHaveBeenCalledOnce()
+    host.close()
+  })
+
+  it('keeps Linux controls frameless while applying the theme canvas', async () => {
+    const host = createHost('linux')
     const colors = fallbackTheme('dark').colors
     host.setThemeColors(colors)
     await host.initialize(bindings)

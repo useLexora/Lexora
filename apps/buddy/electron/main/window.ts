@@ -37,11 +37,16 @@ function electronThemeColor(hex: string): string {
   return `rgba(${byte(1)}, ${byte(3)}, ${byte(5)}, ${byte(7) / 255})`
 }
 
-function desktopWindowAppearance(colors: DesktopWindowColors, controls: DesktopWindowControls) {
-  const backgroundColor = electronThemeColor(colors.canvas)
-  return controls === 'windows-overlay'
-    ? { backgroundColor, titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: electronThemeColor(colors.muted), height: 31 } }
-    : { backgroundColor, frame: false }
+function windowsTitleBarOverlay(colors: DesktopWindowColors) {
+  return { color: '#00000000', symbolColor: electronThemeColor(colors.muted), height: 31 }
+}
+
+function desktopWindowFrame(controls: DesktopWindowControls, colors: DesktopWindowColors): Pick<BrowserWindowConstructorOptions, 'frame' | 'titleBarStyle' | 'titleBarOverlay'> {
+  switch (controls) {
+    case 'windows-overlay': return { titleBarStyle: 'hidden', titleBarOverlay: windowsTitleBarOverlay(colors) }
+    case 'macos-traffic-lights': return { titleBarStyle: 'hidden', titleBarOverlay: { height: 32 } }
+    case 'custom': return { frame: false }
+  }
 }
 
 export function createDesktopWindow(options: CreateDesktopWindowOptions): DesktopWindowHandle {
@@ -53,7 +58,8 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     minWidth: 980,
     minHeight: 640,
     autoHideMenuBar: true,
-    ...desktopWindowAppearance(options.colors, options.controls),
+    backgroundColor: electronThemeColor(options.colors.canvas),
+    ...desktopWindowFrame(options.controls, options.colors),
     icon: options.iconPath,
     show: false,
     title: options.appName,
@@ -124,13 +130,29 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
       clearTimeout(placementTimer)
   })
 
+  const hideToTray = () => {
+    window.hide()
+    options.onHidden?.()
+  }
+  let hideAfterFullscreen = false
   window.on('close', (event) => {
     if (options.isQuitting())
       return
 
     event.preventDefault()
-    window.hide()
-    options.onHidden?.()
+    if (hideAfterFullscreen)
+      return
+    if (options.controls === 'macos-traffic-lights' && window.isFullScreen()) {
+      hideAfterFullscreen = true
+      window.once('leave-full-screen', () => {
+        hideAfterFullscreen = false
+        if (!window.isDestroyed() && !options.isQuitting())
+          hideToTray()
+      })
+      window.setFullScreen(false)
+      return
+    }
+    hideToTray()
   })
 
   window.once('ready-to-show', () => {
@@ -181,10 +203,9 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
 }
 
 export function applyDesktopWindowAppearance(window: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
-  const { backgroundColor, titleBarOverlay } = desktopWindowAppearance(colors, controls)
-  window.setBackgroundColor(backgroundColor)
-  if (titleBarOverlay)
-    window.setTitleBarOverlay(titleBarOverlay)
+  window.setBackgroundColor(electronThemeColor(colors.canvas))
+  if (controls === 'windows-overlay')
+    window.setTitleBarOverlay(windowsTitleBarOverlay(colors))
 }
 
 export function readDesktopWindowState(window: BrowserWindow): DesktopWindowState {

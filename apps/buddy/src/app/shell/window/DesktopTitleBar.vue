@@ -41,7 +41,8 @@ const updates = useDesktopUpdatesContext()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const platform = computed(() => props.appInfo?.platform ?? 'linux')
-const usesNativeWindowControls = desktopApi.window.controls === 'windows-overlay'
+const usesNativeWindowControls = desktopApi.window.controls !== 'custom'
+const onTitleBarDoubleClick = desktopApi.window.controls === 'macos-traffic-lights' ? undefined : toggleMaximize
 const maximizeLabel = computed(() => isMaximized.value
   ? t('desktop.window.restore')
   : t('desktop.window.maximize'))
@@ -53,24 +54,25 @@ const rendererCommandHandlers = {
   'help.feedback': () => showFeedback.value = true,
 } satisfies Partial<Record<DesktopCommandId, () => void>>
 
-const stopWindowState = desktopApi.window.onStateChanged((state) => {
-  windowStateVersion += 1
-  applyWindowState(state)
-})
+if (!usesNativeWindowControls) {
+  const stopWindowState = desktopApi.window.onStateChanged((state) => {
+    windowStateVersion += 1
+    applyWindowState(state)
+  })
+  onBeforeUnmount(stopWindowState)
 
-onMounted(async () => {
-  const snapshotVersion = windowStateVersion
-  try {
-    const state = await desktopApi.window.getState()
-    if (snapshotVersion === windowStateVersion)
-      applyWindowState(state)
-  }
-  catch (error) {
-    console.error('Lexora window state is unavailable', error)
-  }
-})
-
-onBeforeUnmount(stopWindowState)
+  onMounted(async () => {
+    const snapshotVersion = windowStateVersion
+    try {
+      const state = await desktopApi.window.getState()
+      if (snapshotVersion === windowStateVersion)
+        applyWindowState(state)
+    }
+    catch (error) {
+      console.error('Lexora window state is unavailable', error)
+    }
+  })
+}
 
 const { controller } = useDesktopWorkbenchContext()
 onScopeDispose(controller.registry.register('lexora.desktopCommands', (scope) => {
@@ -157,7 +159,7 @@ function applyWindowState(state: DesktopWindowState) {
     class="desktop-title-bar relative h-[var(--buddy-titlebar-height)] flex-none border-b-1 border-b-solid border-b-border bg-canvas text-strong select-none"
     :class="{ 'is-native-controls': usesNativeWindowControls }"
     data-theme-surface="header"
-    @dblclick="toggleMaximize"
+    @dblclick="onTitleBarDoubleClick"
   >
     <div class="desktop-title-bar__safe-area absolute inset-0 flex items-center justify-between">
       <span v-if="minimal" class="px-4 text-[12px] text-muted">{{ t('onboarding.welcome') }}</span>

@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
     getState: async () => ({ isMaximized: false }),
     minimize: vi.fn(),
     onStateChanged: () => () => {},
-    toggleMaximize: async () => ({ isMaximized: true }),
+    toggleMaximize: vi.fn(async () => ({ isMaximized: true })),
   },
 }))
 vi.mock('@/platform/desktop/desktopApi', () => ({ requireDesktopApi: () => api }))
@@ -53,14 +53,19 @@ function mountTitleBar(controls: DesktopWindowControls) {
 const windowButtons = (root: HTMLElement) => Array.from(root.querySelectorAll('[data-window-control-icon]'), icon => icon.getAttribute('data-window-control-icon'))
 
 describe('desktop title bar', () => {
-  it('uses the native safe area from the first render, before app info resolves', async () => {
-    const { appInfo, root, toggleContext } = mountTitleBar('windows-overlay')
+  it.each([
+    ['windows-overlay', 'win32'],
+    ['macos-traffic-lights', 'darwin'],
+  ] as const)('uses the %s safe area from the first render, before app info resolves', async (controls, platform) => {
+    const { appInfo, root, toggleContext } = mountTitleBar(controls)
     expect(root.querySelector('.desktop-title-bar.is-native-controls')).not.toBeNull()
     expect(windowButtons(root)).toEqual([])
     root.querySelector<HTMLButtonElement>('[data-testid="context-panel-toggle"]')!.click()
     expect(toggleContext).toHaveBeenCalledOnce()
 
-    appInfo.value = { platform: 'win32' } as DesktopAppInfo
+    root.querySelector('header')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    expect(api.window.toggleMaximize).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : 1)
+    appInfo.value = { platform } as DesktopAppInfo
     await nextTick()
     expect(windowButtons(root)).toEqual([])
   })

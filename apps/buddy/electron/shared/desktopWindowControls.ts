@@ -1,5 +1,9 @@
-export type DesktopWindowControls = 'windows-overlay' | 'custom'
+export type DesktopWindowControls = 'windows-overlay' | 'macos-traffic-lights' | 'custom'
 
 export function resolveDesktopWindowControls(platform: NodeJS.Platform): DesktopWindowControls {
-  return platform === 'win32' ? 'windows-overlay' : 'custom'
+  if (platform === 'win32')
+    return 'windows-overlay'
+  if (platform === 'darwin')
+    return 'macos-traffic-lights'
+  return 'custom'
 }
