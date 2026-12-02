@@ -26,6 +26,7 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
       rejectedResourceIds: composer.rejectedResourceIds,
       beginImport: composer.beginImport,
       importPastedText: composer.importPastedText,
+      restoreHistoryInput: composer.restoreHistoryInput,
       readResourceText: composer.readResourceText,
       selectSource: composer.selectSource,
       isRunning: composer.target.value.kind === 'conversation_branch' && Boolean(execution.inputExecution.value || execution.activeRun.value || execution.stoppingRunId.value),

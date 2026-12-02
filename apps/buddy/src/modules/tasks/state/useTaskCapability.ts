@@ -38,6 +38,7 @@ import { useTaskSpaces } from '@/modules/tasks/state/task-index/useTaskSpaces'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { createSessionContextOptions } from '../model/composer/sessionContextOptions'
 import { createDraftScopeKey } from '../model/drafts/draftScope'
+import { createHistoryInputRestorer } from './composer/restoreHistoryInput'
 import { useChatConversations } from './conversations/useChatConversations'
 import { useChatSession } from './conversations/useChatSession'
 import { useConversationTree } from './conversations/useConversationTree'
@@ -667,6 +668,13 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       resolveTaskFile: api.localChat.taskFiles.resolve,
     },
     composer: {
+      restoreHistoryInput: createHistoryInputRestorer({
+        scope: () => execution.composerTarget.current.value,
+        draftId: () => draftId.value,
+        memberIds: () => taskMembers.memberIds.value,
+        conversations: api.localChat.conversations,
+        selectSource: composerResources.selectSource,
+      }),
       target: execution.composerTarget.current,
       content: computed(() => structuredClone(drafts.content.value)),
       hasUnsentContent: computed(() => hasBuddyUserContent(drafts.content.value) || composerResources.resources.value.length > 0),

@@ -26,6 +26,7 @@ import type { DeepReadonly, Ref } from 'vue'
 import type { ExecutionGroups } from './model/executions/executionGroups'
 import type { ChatApprovalDecision, ChatContextUsage, ChatRunEventBuckets } from './model/runs/typing'
 import type { ChatBlocker } from './model/status/typing'
+import type { RestoreHistoryInput } from './state/composer/restoreHistoryInput'
 import type { ChatComposerInteraction, ComposerResourceView } from './state/composer/typing'
 import type { DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
 import type { UserQuestionsController } from './state/runs/useUserQuestions'
@@ -151,6 +152,7 @@ export interface TaskWorkspaceSession {
 }
 
 export interface TaskComposer {
+  restoreHistoryInput: RestoreHistoryInput
   target: State<BuddyComposerDraftScope>
   content: Readonly<Ref<BuddyUserContentV1>>
   hasUnsentContent: State<boolean>

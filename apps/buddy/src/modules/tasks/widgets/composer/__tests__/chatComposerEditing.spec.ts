@@ -2,6 +2,7 @@
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { RestoreHistoryInput } from '../../../state/composer/restoreHistoryInput'
 import type { ComposerResourceView } from '../../../state/composer/typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCommands'
@@ -15,6 +16,7 @@ import { replaceChatComposerDocument } from '@/modules/prompt-input/editor/chatC
 import { CHAT_COMPOSER_CLIPBOARD_TYPE, insertChatComposerResources, insertChatComposerSessionReferences } from '@/modules/prompt-input/ui'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { copyReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
+import { writeChatUserClipboard } from '../../../model/transcript/chatUserClipboard'
 import { useChatComposer } from '../useChatComposer'
 
 const cleanups: (() => void)[] = []
@@ -46,6 +48,7 @@ function skillOption(name: string, description: string): ChatPromptContextOption
 }
 
 async function mountComposer(options: {
+  restoreHistoryInput?: RestoreHistoryInput
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   selectSource?: (source: BuddyComposerSource) => Promise<string | null>
   model?: LocalRuntimeModelOption
@@ -69,6 +72,7 @@ async function mountComposer(options: {
   const component = defineComponent({
     setup() {
       composer = useChatComposer({
+        restoreHistoryInput: options.restoreHistoryInput,
         pasteTextAsAttachment: shallowRef(true),
         chineseInputTriggers,
         canSend,
@@ -132,6 +136,43 @@ async function mountComposer(options: {
 }
 
 describe('chat composer editing', () => {
+  it.each(['unavailable', 'draft-switch'] as const)('does not lose the readable paste or attach it to a different draft: %s', async (mode) => {
+    const waiting = deferred<null>()
+    const flow = await mountComposer({ restoreHistoryInput: () => waiting.promise })
+    const clipboard: Record<string, string> = {}
+    await writeChatUserClipboard({
+      id: 'source',
+      role: 'user',
+      conversationId: 'task',
+      branchId: 'branch',
+      createdAt: '2026-01-01T00:00:00Z',
+      runId: null,
+      attachments: [],
+      content: { resourceSnapshots: [], userContent: { version: 1, panelResourceIds: [], body: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(1700) }, { type: 'session_ref', sessionId: 'session' }] }], sessionReferences: [{ id: 'session', title: 'Source task' }] } },
+    }, 'branch', 'zh-CN', async (text, html) => {
+      clipboard['text/plain'] = text
+      clipboard['text/html'] = html!
+    })
+    flow.editor.commands.insertContent('before')
+    expect(flow.paste(clipboard).defaultPrevented).toBe(true)
+    expect(flow.composer.canSubmit.value).toBe(false)
+    flow.keydown('Enter')
+    expect(flow.sent).toHaveLength(0)
+    if (mode === 'draft-switch')
+      flow.draftId.value = 'another'
+    waiting.resolve(null)
+    if (mode === 'unavailable') {
+      await vi.waitFor(() => expect(flow.editor.getText()).toBe(`before${clipboard['text/plain']}`))
+      expect(flow.composer.pasteIssueMessage.value).toContain('已粘贴为文本')
+      expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
+      flow.editor.commands.undo()
+      expect(flow.editor.getText()).toBe('before')
+    }
+    else {
+      await nextTick()
+      expect(flow.editor.getText()).not.toContain('Source task')
+    }
+  })
   it.each([
     { name: 'browser address with an HTML title', text: 'https://example.com/docs', html: '<a href="https://example.com/docs">Documentation</a>' },
     { name: 'URL query and fragment', text: 'https://example.com/search?q=a%20b&lang=zh#result', html: '<a href="https://example.com/search?q=a%20b&amp;lang=zh#result">Search results</a>' },
@@ -360,9 +401,9 @@ describe('chat composer editing', () => {
     flow.editor.view.dom.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(flow.editor.getJSON()).toEqual(before)
-    expect(flow.composer.quotePasteLimitMessage.value).toContain('每条消息最多 16 条引用')
+    expect(flow.composer.pasteIssueMessage.value).toContain('每条消息最多 16 条引用')
     flow.draftId.value = 'another-draft'
-    expect(flow.composer.quotePasteLimitMessage.value).toBeNull()
+    expect(flow.composer.pasteIssueMessage.value).toBeNull()
   })
 
   it('keeps two plugin skills with the same invocation bound to their selected sources', async () => {

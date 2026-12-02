@@ -30,7 +30,7 @@ export interface ComposerResourcesState {
   retry: (resourceId: string) => Promise<void>
   restore: (draftId: string) => Promise<void>
   selectFiles: (draftId: string) => Promise<string[]>
-  selectSource: (source: BuddyComposerSource, draftId?: string) => Promise<string | null>
+  selectSource: (source: BuddyComposerSource, draftId?: string, pending?: readonly string[]) => Promise<string | null>
   selectSpaceFile: (source: BuddySpaceFileSource, draftId?: string) => Promise<string | null>
   whenAccepted: () => Promise<void>
 }

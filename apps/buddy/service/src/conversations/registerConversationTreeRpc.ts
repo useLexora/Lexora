@@ -43,11 +43,13 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
     })
   }), registerRuntimeRequest(options.rpc, conversationTreeRpc.detail, async (input) => {
     requireConversation(input.conversationId)
-    const attachments = options.attachments.listForConversation(input.conversationId)
     if (input.kind === 'question') {
-      const message = options.conversations.findMessageById(input.messageId)
+      const message = options.conversations.findMessageById(input.messageId, input.branchId === undefined
+        ? undefined
+        : { conversationId: input.conversationId, branchId: input.branchId })
       if (!message || message.conversationId !== input.conversationId || message.role !== 'user')
         throw new BuddyServiceError('VALIDATION_FAILED')
+      const attachments = options.attachments.listForConversation(input.conversationId)
       return {
         items: withMessageAttachments([{ ...message, kind: 'message' as const }], attachments),
         runs: [],
@@ -67,6 +69,7 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
       throw new BuddyServiceError('VALIDATION_FAILED')
     const snapshot = input.eventView === 'paged' ? readTimelineEventSnapshot(options.database, [run.id]) : null
     const events = snapshot ? [] : options.eventLog.listForRuns([run.id])
+    const attachments = options.attachments.listForConversation(input.conversationId)
     return {
       items: withMessageAttachments(repository.listRunMessages(input.conversationId, run.id).map(message => ({ ...message, kind: 'message' as const })), attachments),
       runs: [toPublicRun(run, options.runInputs.findByRunId(run.id)?.reasoning ?? null)],

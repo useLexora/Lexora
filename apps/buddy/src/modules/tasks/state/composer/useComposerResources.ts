@@ -239,11 +239,11 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       stopChanges()
       dirtyDrafts.clear()
     },
-    async selectSource(source: BuddyComposerSource, draftId = options.draftId.value) {
+    async selectSource(source: BuddyComposerSource, draftId = options.draftId.value, pending: readonly string[] = []) {
       try {
         const resource = await options.api.selectSource(
           { draftId, resourceId: crypto.randomUUID(), source },
-          options.getReferencedIds(draftId),
+          [...new Set([...options.getReferencedIds(draftId), ...pending])],
         )
         update(resource)
         return resource.resourceId

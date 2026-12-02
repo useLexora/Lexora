@@ -21,6 +21,7 @@ const props = defineProps<{
   branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   copyText: string
+  writeCopy?: () => Promise<void>
   createdAt: string
   language: BuddyLocale
   role: LocalMessage['role']
@@ -44,10 +45,12 @@ const copied = shallowRef(false)
 const copyReset = useTimeoutFn(() => copied.value = false, 1_400, { immediate: false })
 
 async function copyContent() {
-  if (!props.copyText)
+  if (!props.writeCopy && !props.copyText)
     return
   try {
-    await writeClipboardText(props.copyText)
+    if (props.writeCopy)
+      await props.writeCopy()
+    else await writeClipboardText(props.copyText)
     copied.value = true
     copyReset.stop()
     copyReset.start()

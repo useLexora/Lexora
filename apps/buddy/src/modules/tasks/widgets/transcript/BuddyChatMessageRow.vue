@@ -13,10 +13,12 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { getChatAssistantClipboardText } from '../../model/transcript/chatAssistantClipboard'
 import { projectChatMessageActions } from '../../model/transcript/chatMessageActions'
 import {
   getChatMessageDisplayText,
 } from '../../model/transcript/chatMessageContent'
+import { writeChatUserClipboard } from '../../model/transcript/chatUserClipboard'
 import BuddyChatActionToolbar from './BuddyChatActionToolbar.vue'
 import BuddyChatActorProcess from './BuddyChatActorProcess.vue'
 import BuddyChatAgentIdentity from './BuddyChatAgentIdentity.vue'
@@ -24,6 +26,7 @@ import BuddyChatMessageBody from './BuddyChatMessageBody.vue'
 import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
+  activeBranchId: string
   actionsDisabled: boolean
   branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
@@ -80,6 +83,12 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
   message,
   message.id === props.message.id ? presentedArtifacts.value : [],
 )).join('\n\n'))
+
+async function copyMessage() {
+  if (props.message.role === 'user')
+    return writeChatUserClipboard(props.message, props.activeBranchId, props.language, writeClipboardText)
+  await writeClipboardText(getChatAssistantClipboardText(props.message, presentedArtifacts.value, props.language))
+}
 </script>
 
 <template>
@@ -130,6 +139,7 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
       :data-turn-result-run-id="turnResult?.runId"
       :data-task-result-run-id="turnResult?.runId"
       :copy-text="messageText"
+      :write-copy="copyMessage"
       :created-at="message.createdAt"
       :language="language"
       :role="message.role"

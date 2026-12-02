@@ -50,7 +50,7 @@ export type LocalConversationTree = DeepReadonly<z.infer<typeof conversationTree
 export type LocalConversationTreeNode = DeepReadonly<z.infer<typeof conversationTreeNodeSchema>>
 
 export const conversationNodeDetailRequestSchema = z.discriminatedUnion('kind', [
-  z.object({ conversationId: idSchema, kind: z.literal('question'), messageId: idSchema }).strict(),
+  z.object({ conversationId: idSchema, kind: z.literal('question'), messageId: idSchema, branchId: idSchema.optional() }).strict(),
   z.object({ conversationId: idSchema, kind: z.literal('answer'), runId: idSchema, eventView: z.literal('paged').optional() }).strict(),
 ])
 export type ConversationNodeDetailRequest = z.infer<typeof conversationNodeDetailRequestSchema>

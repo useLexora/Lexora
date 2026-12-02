@@ -156,6 +156,8 @@ export default {
   'desktop.chat.quoteSourceUnavailable': 'The source could not be located. The saved quote can still be sent.',
   'desktop.chat.quoteTextUnavailable': 'The source message was located, but the quoted passage could not be uniquely matched.',
   'desktop.chat.quoteDuplicate': 'This excerpt is already quoted in the current input',
+  'desktop.chat.historyPasteTextOnly': 'Pasted as text. The original attachments and references could not be restored in this draft.',
+  'desktop.chat.historyPasteInterrupted': 'Paste cancelled: the insertion point changed. Paste again at the desired position.',
   'desktop.chat.quoteLimit': 'Up to 16 quotes per message and 262,144 characters per quote, with 1,048,576 quoted characters in total. Select less text or remove an existing quote.',
   'desktop.chat.quoteUnavailable': 'Cannot add a quote right now. Please try again.',
   'desktop.chat.quoteTargetPane': 'Pane {index} · {title}',

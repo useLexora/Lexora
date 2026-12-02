@@ -161,9 +161,9 @@ async function mountFlow() {
     Object.defineProperty(event, 'clipboardData', { value: { files, getData: () => '' } })
     editor.view.dom.dispatchEvent(event)
   }
-  function pasteText(text: string) {
+  function pasteText(text: string, html = '') {
     const event = new Event('paste', { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'clipboardData', { value: { files: [], getData: (type: string) => type === 'text/plain' ? text : '' } })
+    Object.defineProperty(event, 'clipboardData', { value: { files: [], getData: (type: string) => type === 'text/plain' ? text : type === 'text/html' ? html : '' } })
     editor.view.dom.dispatchEvent(event)
   }
   return { sent, api, changes, accepting, uploading, records, storedFiles, storedText, content, draftId, pasteTextAsAttachment, resources, root, composer, editor, pasteImages, pasteText, errors }
@@ -182,7 +182,13 @@ describe('pasted text attachments', () => {
     const text = `  heading\t中文\r\n\r\n${'x'.repeat(1501)}\r\n`
     flow.editor.commands.insertContent('before after')
     flow.editor.commands.setTextSelection(8)
-    flow.pasteText(text)
+    const parsed: string[] = []
+    flow.editor.view.setProps({ transformPastedHTML: (html) => {
+      parsed.push(html)
+      return html
+    } })
+    flow.pasteText(text, '<pre>alternate formatted representation</pre>')
+    expect(parsed).toEqual([])
     expect(flow.editor.getText()).toBe(`before ${text.replaceAll('\r\n', '\n')}after`)
     expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
     flow.editor.commands.setTextSelection(flow.editor.state.doc.content.size - 1)
