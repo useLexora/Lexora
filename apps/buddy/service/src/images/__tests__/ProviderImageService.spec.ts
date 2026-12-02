@@ -1,6 +1,7 @@
 import type { ProviderService } from '../../providers/ProviderService'
 import type { ImageGenerationInput } from '../ImageGenerationGateway'
 import { Buffer } from 'node:buffer'
+import { PhotonImage } from '@silvia-odwyer/photon-node'
 import { Check } from 'typebox/value'
 import { describe, expect, it } from 'vitest'
 import { createImageGenerationParameters } from '../imageGenerationToolParameters'
@@ -42,6 +43,16 @@ function fixture(baseUrl: string, respond?: (url: string, init: RequestInit | un
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
+}
+
+function jpegBytes(): Uint8Array {
+  const image = new PhotonImage(Uint8Array.from([255, 0, 0, 255]), 1, 1)
+  try {
+    return image.get_bytes_jpeg(90)
+  }
+  finally {
+    image.free()
+  }
 }
 
 describe('provider image protocols', () => {
@@ -177,35 +188,135 @@ describe('provider image protocols', () => {
     await expect(blocked.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
     expect(blocked.requests).toHaveLength(2)
 
-    for (const url of ['https://127.0.0.1/secret.png', 'http://10.1.2.3/teapot.png', 'https://localhost/teapot.png', 'https://user:secret@cdn.example/teapot.png', 'https://cdn.example:8443/teapot.png']) {
+    for (const url of ['https://127.0.0.1/secret.png', 'http://10.1.2.3/teapot.png', 'http://cdn.example/teapot.png', 'https://localhost/teapot.png', 'https://user:secret@cdn.example/teapot.png', 'https://cdn.example:8443/teapot.png']) {
       const f = fixture('https://images.example/v1', () => jsonResponse({ data: [{ url }] }))
       await expect(f.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
       expect(f.requests).toHaveLength(1)
     }
+
+    const sameOrigin = fixture('http://127.0.0.1:8000/v1', url => url.endsWith('/images/generations')
+      ? jsonResponse({ data: [{ url: 'http://127.0.0.1:8000/files/teapot.png' }] })
+      : new Response(png))
+    await expect(sameOrigin.service.generate(providerId, modelId, input())).resolves.toMatchObject({ images: [{ mimeType: 'image/png' }] })
+    expect(sameOrigin.requests).toHaveLength(2)
+
+    const crossOriginPivot = fixture('http://127.0.0.1:8000/v1', (url) => {
+      if (url.endsWith('/images/generations'))
+        return jsonResponse({ data: [{ url: 'https://cdn.example/start' }] })
+      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8000/secret.png' } })
+    })
+    await expect(crossOriginPivot.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
+    expect(crossOriginPivot.requests).toHaveLength(2)
   })
 
-  it('rejects an oversized or non-png downloaded image without saving it', async () => {
-    const oversized = fixture('https://images.example/v1', url => url.endsWith('/images/generations')
-      ? jsonResponse({ data: [{ url: 'https://cdn.example/big.png' }] })
-      : new Response(png, { headers: { 'content-length': String(33 * 1024 * 1024) } }))
+  it('normalizes jpeg payloads from both b64_json and downloaded urls into png', async () => {
+    const jpeg = jpegBytes()
+    const fromB64 = fixture('https://images.example/v1', () => jsonResponse({ data: [{ b64_json: `data:image/jpeg;base64,${Buffer.from(jpeg).toString('base64')}` }] }))
+    const b64Result = await fromB64.service.generate(providerId, modelId, input())
+    expect(b64Result.images[0]!.mimeType).toBe('image/png')
+    expect(Buffer.from(b64Result.images[0]!.bytes.subarray(0, 8))).toEqual(png.subarray(0, 8))
+
+    const fromUrl = fixture('https://images.example/v1', url => url.endsWith('/images/generations')
+      ? jsonResponse({ data: [{ url: 'https://cdn.example/teapot.jpg' }] })
+      : new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } }))
+    const urlResult = await fromUrl.service.generate(providerId, modelId, input())
+    expect(urlResult.images[0]!.mimeType).toBe('image/png')
+    expect(Buffer.from(urlResult.images[0]!.bytes.subarray(0, 8))).toEqual(png.subarray(0, 8))
+  })
+
+  it('rejects oversized or non-image downloads and cancels unread bodies', async () => {
+    let oversizedCancelled = false
+    const oversized = fixture('https://images.example/v1', (url) => {
+      if (url.endsWith('/images/generations'))
+        return jsonResponse({ data: [{ url: 'https://cdn.example/big.png' }] })
+      return new Response(new ReadableStream({
+        cancel() { oversizedCancelled = true },
+      }), { headers: { 'content-length': String(33 * 1024 * 1024) } })
+    })
     await expect(oversized.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_RESPONSE_TOO_LARGE' })
+    expect(oversizedCancelled).toBe(true)
+
+    let failedCancelled = false
+    const failedDownload = fixture('https://images.example/v1', (url) => {
+      if (url.endsWith('/images/generations'))
+        return jsonResponse({ data: [{ url: 'https://cdn.example/missing.png' }] })
+      return new Response(new ReadableStream({
+        cancel() { failedCancelled = true },
+      }), { status: 404 })
+    })
+    await expect(failedDownload.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
+    expect(failedCancelled).toBe(true)
+
     const invalid = fixture('https://images.example/v1', url => url.endsWith('/images/generations')
       ? jsonResponse({ data: [{ url: 'https://cdn.example/note.txt' }] })
-      : new Response('not a png'))
+      : new Response('not an image'))
     await expect(invalid.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
+
+    const malformedJson = fixture('https://images.example/v1', () => new Response('<html>bad gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } }))
+    await expect(malformedJson.service.generate(providerId, modelId, input())).rejects.toMatchObject({ code: 'IMAGE_GENERATION_INVALID_RESPONSE' })
   })
 
-  it('retries once without response_format when that parameter is rejected', async () => {
-    const f = fixture('https://images.example/v1', (_url, init) => {
-      const requested = JSON.parse(String(init?.body)) as { response_format?: string }
+  it('aborts an in-flight downloaded image stream when the signal cancels', async () => {
+    const abort = new AbortController()
+    let streamCancelled = false
+    const f = fixture('https://images.example/v1', (url) => {
+      if (url.endsWith('/images/generations'))
+        return jsonResponse({ data: [{ url: 'https://cdn.example/slow.png' }] })
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(png.subarray(0, 8))
+        },
+        cancel() {
+          streamCancelled = true
+        },
+      }))
+    })
+    const pending = f.service.generate(providerId, modelId, input({ signal: abort.signal }))
+    setTimeout(() => abort.abort(new DOMException('Aborted', 'AbortError')), 10)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(streamCancelled).toBe(true)
+  })
+
+  it('retries without unsupported format parameters on both JSON and FormData requests and resets diagnostics', async () => {
+    const jsonRetry = fixture('https://images.example/v1', (_url, init) => {
+      const requested = JSON.parse(String(init?.body)) as { response_format?: string, output_format?: string }
       if (requested.response_format)
-        return jsonResponse({ error: { code: 'unknown_parameter', param: 'response_format', message: 'Unknown parameter: response_format.' } }, 400)
+        return jsonResponse({ error: { message: 'UnsupportedParamsError: response_format is not supported' } }, 400)
+      if (requested.output_format)
+        return jsonResponse({ error: { code: 'unknown_parameter', param: 'output_format', message: 'Unknown parameter: output_format.' } }, 422)
       return jsonResponse({ data: [{ b64_json: png.toString('base64') }] }, 200, { 'x-request-id': 'req_retry' })
     })
-    const result = await f.service.generate(providerId, modelId, input())
+    const result = await jsonRetry.service.generate(providerId, modelId, input())
     expect(result.responseId).toBe('req_retry')
-    expect(JSON.parse(f.requests[1]!.body as string)).not.toHaveProperty('response_format')
-    expect(f.requests).toHaveLength(2)
+    expect(jsonRetry.requests).toHaveLength(3)
+    expect(JSON.parse(jsonRetry.requests[2]!.body as string)).not.toHaveProperty('response_format')
+    expect(JSON.parse(jsonRetry.requests[2]!.body as string)).not.toHaveProperty('output_format')
+
+    const formRetry = fixture('https://images.example/v1', (_url, init) => {
+      const form = init?.body as FormData
+      if (form.has('response_format'))
+        return jsonResponse({ error: { code: 'unknown_parameter', param: 'response_format', message: 'Unknown parameter: response_format.' } }, 400)
+      return jsonResponse({ data: [{ b64_json: png.toString('base64') }] }, 200, { 'x-request-id': 'req_form_retry' })
+    })
+    const formResult = await formRetry.service.generate(providerId, modelId, input({ inputImages: [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }] }))
+    expect(formResult.responseId).toBe('req_form_retry')
+    expect(formRetry.requests).toHaveLength(2)
+    expect((formRetry.requests[1]!.body as FormData).has('response_format')).toBe(false)
+    expect((formRetry.requests[1]!.body as FormData).has('image[]')).toBe(true)
+
+    const retryTransportFailure = fixture('https://images.example/v1', (_url, init) => {
+      const requested = JSON.parse(String(init?.body)) as { response_format?: string }
+      if (requested.response_format)
+        return jsonResponse({ error: { code: 'unknown_parameter', param: 'response_format', message: 'Unknown parameter: response_format.' } }, 400, { 'x-request-id': 'req_400' })
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+    })
+    const retryFailure = await retryTransportFailure.service.generate(providerId, modelId, input()).catch(error => error)
+    expect(retryFailure).toMatchObject({
+      code: 'IMAGE_GENERATION_FAILED',
+      diagnostic: { stage: 'submitting', transportCode: 'ECONNREFUSED' },
+    })
+    expect(retryFailure.diagnostic).not.toHaveProperty('httpStatus')
+    expect(retryFailure.diagnostic).not.toHaveProperty('providerParameter')
   })
 
   it('extracts a known rejected parameter without exposing provider response prose', () => {
@@ -214,6 +325,10 @@ describe('provider image protocols', () => {
     })
     expect(diagnostic).toMatchObject({ httpStatus: 400, providerCode: 'invalid_request', providerParameter: 'output_format' })
     expect(JSON.stringify(diagnostic)).not.toContain('private details')
+    const quoted = imageResponseDiagnostic(new Response(null, { status: 400 }), {
+      detail: 'UnsupportedParamsError: \'response_format\' is not supported for this model',
+    })
+    expect(quoted.providerParameter).toBe('response_format')
     const unknown = imageResponseDiagnostic(new Response(null, { status: 400 }), { error: { message: 'private-secret is not supported' } })
     expect(unknown).not.toHaveProperty('providerParameter')
   })
