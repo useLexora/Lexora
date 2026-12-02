@@ -3,6 +3,7 @@ import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
 import type { BuddySettings } from '@buddy-shared/buddies/buddySettings'
 import { NAlert, NButton, NSelect } from 'naive-ui'
 import { computed, shallowRef, useId } from 'vue'
+import { useChatModelCatalog } from '@/modules/models'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import { useBuddiesContext } from '../buddiesContext'
 import { buddyLabels } from '../buddyLabels'
@@ -19,9 +20,10 @@ const props = defineProps<{ buddy: LocalBuddy, disabled: boolean }>()
 const definitionDisabled = computed(() => props.disabled || !!props.buddy.managed)
 const { language } = useDesktopUi()
 const { buddies } = useBuddiesContext()
+const { models, providers } = useChatModelCatalog()
 const labels = computed(() => buddyLabels(language.value))
 const settings = defineModel<BuddySettings>('settings', { required: true })
-const { models, providers, skillCatalog, toolCatalog, failed, refresh } = useBuddySettingsOptions()
+const { skillCatalog, toolCatalog, failed, refresh } = useBuddySettingsOptions()
 
 const showToolDialog = shallowRef(false)
 const showSkillDialog = shallowRef(false)
@@ -158,6 +160,7 @@ function onSaveSkills(selectedIds: string[], requiredIds: string[]) {
           <BuddyModelSelection
             v-model="settings.model"
             :kind="buddy.kind"
+            :language="language"
             :models="models"
             :providers="providers"
             :disabled="disabled"

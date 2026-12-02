@@ -3,6 +3,7 @@ import { NButton, NPopconfirm, NSwitch, NTooltip } from 'naive-ui'
 import { computed, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useModelProviders } from '@/modules/models'
 import { DesktopProviderAddDialog, DesktopProviderAuthDialog, DesktopProviderDetail } from '@/modules/models/ui'
 import DesktopSettingsPageLayout from '@/modules/settings/layouts/DesktopSettingsPageLayout.vue'
 import { useSettingsContext } from '@/modules/settings/settingsContext'
@@ -14,7 +15,8 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
-const { providerSettings, ready, registry } = useSettingsContext()
+const { ready, registry } = useSettingsContext()
+const providerSettings = useModelProviders()
 const { t } = useBuddyI18n(providerSettings.language)
 const showAddDialog = shallowRef(false)
 const startAtConnection = shallowRef(false)

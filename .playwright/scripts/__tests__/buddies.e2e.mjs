@@ -129,6 +129,58 @@ test('cancelling companion profile edits leaves the saved profile unchanged', as
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
+test('buddy and composer offer the same enabled chat models and follow catalog changes', async ({ buddy }) => {
+  const instance = await buddy.createInstance('buddy-model-candidates')
+  const { page } = await instance.launch()
+  await page.evaluate(async () => {
+    const { providers } = window.lexoraDesktop.localChat
+    const provider = {
+      id: 'picker-fixture',
+      displayName: 'Picker fixture',
+      api: 'openai-completions',
+      authentication: 'none',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      enabled: true,
+    }
+    const model = (id, type = 'chat', input = ['text']) => ({ id, type, input, reasoning: false })
+    await providers.upsertCustom({
+      ...provider,
+      models: [
+        model('vision-chat', 'chat', ['text', 'image']),
+        model('second-chat'),
+        model('image', 'image-generation'),
+        model('listen', 'transcription'),
+        model('speak', 'speech'),
+      ],
+    })
+    await providers.setModelEnabled(provider.id, 'second-chat', false)
+    await providers.upsertCustom({ ...provider, id: 'picker-off', displayName: 'Picker fixture offline', enabled: false, models: [model('off-chat')] })
+  })
+  const picker = page.locator('.desktop-model-picker')
+  const candidates = picker.getByRole('menuitemradio')
+  async function expectFixtureChoices() {
+    await picker.getByRole('textbox').fill('Picker fixture')
+    await expect(picker.getByRole('button', { name: /Picker fixture/ })).toHaveCount(1)
+    await expect(candidates).toHaveCount(1)
+    await expect(candidates).toHaveAccessibleName('vision-chat vision-chat')
+  }
+  await page.locator('.desktop-model-selector__trigger:visible').click()
+  await page.locator('.desktop-model-selector__advanced').click()
+  await page.locator('.desktop-model-selector__panel--advanced').getByRole('button', { name: /^模型/ }).click()
+  await expectFixtureChoices()
+  await candidates.click()
+  await page.keyboard.press('Escape')
+  await openBuddies(page)
+  await page.getByTestId('buddy-settings').locator('.buddy-model-picker').click()
+  await expectFixtureChoices()
+  await page.evaluate(() => window.lexoraDesktop.localChat.providers.setModelEnabled('picker-fixture', 'second-chat', true))
+  await expect(candidates).toHaveCount(2)
+  await expect(picker.getByRole('menuitemradio', { name: 'second-chat second-chat' })).toBeVisible()
+  await page.evaluate(() => window.lexoraDesktop.localChat.providers.setEnabled('picker-fixture', false))
+  await expect(picker).toBeVisible()
+  await expect(candidates).toHaveCount(0)
+})
+
 for (const kind of ['actor', 'npc']) {
   test(`${kind} reasoning preferences persist and adapt to model capabilities`, async ({ buddy }, testInfo) => {
     const instance = await buddy.createInstance(`${kind}-reasoning`)

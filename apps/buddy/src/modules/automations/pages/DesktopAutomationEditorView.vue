@@ -2,6 +2,7 @@
 import { useRouter } from 'vue-router'
 import { useAutomationContext } from '@/modules/automations/automationContext'
 import DesktopAutomationEditor from '@/modules/automations/widgets/editor/DesktopAutomationEditor.vue'
+import { useChatModelCatalog } from '@/modules/models'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import { useAutomationEditorRoute } from './useAutomationEditorRoute'
@@ -14,7 +15,6 @@ const router = useRouter()
 const { language } = useDesktopUi()
 const {
   automations,
-  providerSettings,
   spaces,
   ready,
 } = useAutomationContext()
@@ -30,7 +30,7 @@ function cancel(): void {
   void router.replace(desktopRouteLocations.automations('plans'))
 }
 const { isMutating } = automations
-const { models, providers } = providerSettings
+const { models, providers } = useChatModelCatalog()
 </script>
 
 <template>

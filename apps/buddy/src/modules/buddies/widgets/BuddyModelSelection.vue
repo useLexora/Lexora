@@ -3,6 +3,7 @@ import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
 import type { BuddySettings } from '@buddy-shared/buddies/buddySettings'
 import type { BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { BuddyLocale } from '@/i18n/buddyI18n'
 import {
   ChevronDown16Regular,
   Dismiss16Regular,
@@ -12,20 +13,19 @@ import { computed, shallowRef, useId } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { modelKey, resolveConcreteEffort } from '@/modules/models'
 import { DesktopModelPicker, DesktopReasoningPicker } from '@/modules/models/ui'
-import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { buddyLabels } from '../buddyLabels'
 
 const props = defineProps<{
   kind: LocalBuddy['kind']
+  language: BuddyLocale
   models: readonly LocalRuntimeModelOption[]
-  providers?: readonly LocalProvider[]
+  providers: ReadonlyArray<Pick<LocalProvider, 'id' | 'displayName'>>
   disabled: boolean
 }>()
 const model = defineModel<BuddySettings['model']>({ required: true })
-const { language } = useDesktopUi()
-const { t } = useBuddyI18n(language)
-const labels = computed(() => buddyLabels(language.value))
+const { t } = useBuddyI18n(() => props.language)
+const labels = computed(() => buddyLabels(props.language))
 const showModelPicker = shallowRef(false)
 const showReasoningPicker = shallowRef(false)
 const modelLabelId = useId()
@@ -52,7 +52,7 @@ const reasoningDisplayLabel = computed(() => reasoningOptions.value.find(option 
 const modelDisplayLabel = computed(() => {
   if (!model.value)
     return modelDefault.value
-  const provider = props.providers?.find(p => p.id === model.value?.providerId)
+  const provider = props.providers.find(p => p.id === model.value?.providerId)
   const providerName = provider?.displayName ?? model.value.providerId
   return `${selectedModel.value?.displayName ?? model.value.modelId} · ${providerName}`
 })
@@ -127,7 +127,7 @@ function clearModel() {
           <DesktopModelPicker
             :language="language"
             :models="models"
-            :providers="providers ?? []"
+            :providers="providers"
             :selected-model-id="selectedModelKey"
             @select="onSelectModel"
           />

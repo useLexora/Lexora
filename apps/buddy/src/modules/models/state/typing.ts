@@ -12,7 +12,13 @@ export interface ModelParameters {
   maxTokens: number
 }
 
+export interface ChatModelCatalog {
+  readonly models: Readonly<Ref<ReadonlyArray<LocalRuntimeModelOption>>>
+  readonly providers: Readonly<Ref<ReadonlyArray<LocalProvider>>>
+}
+
 export interface ModelProvidersStore {
+  readonly chatModelCatalog: ChatModelCatalog
   builtinPresets: Readonly<Ref<ReadonlyArray<LocalBuiltinProviderPreset>>>
   authChallenge: Readonly<Ref<LocalProviderAuthChallenge | null>>
   defaultEffort: Readonly<Ref<BuddyThinkingLevel | null>>
@@ -22,7 +28,6 @@ export interface ModelProvidersStore {
   isRefreshingModelSnapshot: Readonly<Ref<boolean>>
   language: Readonly<Ref<BuddyLocale>>
   modelProviderError: Readonly<Ref<string | null>>
-  models: Readonly<Ref<ReadonlyArray<LocalRuntimeModelOption>>>
   modelSnapshot: Readonly<Ref<LocalModelSnapshot | null>>
   mutatingProviderId: Readonly<Ref<string | null>>
   providers: Readonly<Ref<ReadonlyArray<LocalProvider>>>
