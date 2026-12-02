@@ -31,7 +31,7 @@ export default {
   'desktop.settings.devices.expires': 'Scan with Lexora Android. Expires in {seconds} seconds.',
   'desktop.settings.devices.expired': 'This code has expired. Generate a new one.',
   'desktop.settings.devices.empty': 'No paired devices',
-  'desktop.settings.devices.revoke': 'Revoke access',
+  'desktop.settings.devices.revoke': 'Unpair',
   'desktop.settings.devices.revokeConfirm': 'This device will disconnect immediately and must pair again to reconnect.',
   'desktop.settings.devices.state.pending': 'Awaiting confirmation',
   'desktop.settings.devices.state.active': 'Authorized',
