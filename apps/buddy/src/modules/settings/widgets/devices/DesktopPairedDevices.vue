@@ -13,7 +13,8 @@ const { applicationSettings: { language } } = useSettingsContext()
 const { t } = useBuddyI18n(language)
 const detailTitleId = useId()
 const selectedId = shallowRef<string | null>(null)
-const selected = computed(() => props.devices.find(device => device.deviceId === selectedId.value))
+const visibleDevices = computed(() => props.devices.filter((device): device is PairedDevice & { state: 'active' | 'pending' } => device.state === 'active' || device.state === 'pending'))
+const selected = computed(() => visibleDevices.value.find(device => device.deviceId === selectedId.value))
 const dateFormat = computed(() => new Intl.DateTimeFormat(language.value, { dateStyle: 'medium', timeStyle: 'short' }))
 
 function name(device: PairedDevice) {
@@ -48,7 +49,7 @@ const detailFields = computed(() => {
 </script>
 
 <template>
-  <div v-if="loading || !devices.length" class="flex min-h-48 flex-1 items-center justify-center p-4" data-testid="paired-devices-empty-area">
+  <div v-if="loading || !visibleDevices.length" class="flex min-h-48 flex-1 items-center justify-center p-4" data-testid="paired-devices-empty-area">
     <NSpin v-if="loading" size="small" />
     <NEmpty v-else :description="t('desktop.settings.devices.empty')" data-testid="paired-devices-empty">
       <template #extra>
@@ -60,7 +61,7 @@ const detailFields = computed(() => {
   </div>
   <NScrollbar v-else class="min-h-0 flex-1">
     <ul class="m-0 grid list-none gap-3 p-0" data-testid="paired-devices-list">
-      <li v-for="device in devices" :key="device.deviceId" class="flex min-w-0 flex-wrap items-center justify-between gap-3 border border-solid border-border rounded-3 px-4 py-3">
+      <li v-for="device in visibleDevices" :key="device.deviceId" class="flex min-w-0 flex-wrap items-center justify-between gap-3 border border-solid border-border rounded-3 px-4 py-3">
         <div class="flex min-w-0 items-start gap-3">
           <span class="grid h-9 w-9 flex-none place-items-center rounded-[var(--buddy-radius-micro)] bg-subtle text-muted" aria-hidden="true">
             <DesktopIcon :component="Phone20Regular" :size="19" />
@@ -68,7 +69,7 @@ const detailFields = computed(() => {
           <div class="grid min-w-0 gap-1">
             <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <strong class="break-all text-sm font-600">{{ name(device) }}</strong>
-              <NTag size="small" :bordered="false" :type="device.state === 'active' ? 'success' : device.state === 'pending' ? 'warning' : 'default'">
+              <NTag size="small" :bordered="false" :type="device.state === 'active' ? 'success' : 'warning'">
                 {{ t(`desktop.settings.devices.state.${device.state}`) }}
               </NTag>
             </div>
@@ -84,7 +85,7 @@ const detailFields = computed(() => {
           <NButton size="small" quaternary @click="selectedId = device.deviceId">
             {{ t('desktop.settings.devices.details') }}
           </NButton>
-          <NPopconfirm v-if="device.state === 'active' || device.state === 'pending'" @positive-click="$emit('revoke', device.deviceId)">
+          <NPopconfirm @positive-click="$emit('revoke', device.deviceId)">
             <template #trigger>
               <NButton size="small" :disabled="busy">
                 {{ t('desktop.settings.devices.revoke') }}
