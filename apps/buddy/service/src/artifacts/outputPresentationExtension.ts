@@ -74,7 +74,7 @@ export function createOutputPresentationExtension(
         parameters: outputPresentParameters,
         promptGuidelines: [
           'After creating or updating user-facing deliverables with file or shell tools, call lexora_output_present with the exact files or directories the user should receive.',
-          'For ordinary delivery, use the output cards without repeating images in the reply. Only when explaining or comparing specific images inline, use ![description](inlineRef) with the matching returned image reference, never the original absolute path.',
+          'Use the output card by default. If the user asks to see an image inline, or its placement helps explain the text, use the image’s returned `inlineRef` as the Markdown image destination instead of its file path.',
           'Do not present supporting files merely because they changed. Present multiple files individually unless their containing directory is itself the requested deliverable.',
           'Do not call lexora_output_present for outputs already returned by dedicated generation tools such as lexora_image_generate or lexora_image_chroma_key.',
         ],
