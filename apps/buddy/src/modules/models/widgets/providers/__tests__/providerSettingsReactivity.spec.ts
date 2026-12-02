@@ -855,7 +855,7 @@ function createStore(name: string, locale: BuddyLocale = 'zh-CN') {
     isRefreshingModelSnapshot: shallowRef(false),
     language: shallowRef(locale),
     modelProviderError: shallowRef(null),
-    models: registeredModels,
+    chatModelCatalog: { models: registeredModels, providers },
     modelSnapshot: shallowRef(null),
     mutatingProviderId: shallowRef(null),
     providers,

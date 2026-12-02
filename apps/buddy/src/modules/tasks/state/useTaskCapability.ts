@@ -75,6 +75,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     modelProviders,
     runtimeSupervisor,
   } = options
+  const { chatModelCatalog } = modelProviders
   const taskModels = useTaskModelSelection(modelProviders)
   const taskIndexData = options.index.data
   const { conversations } = taskIndexData
@@ -153,7 +154,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   const hasAvailableProvider = computed(() => modelProviders.providers.value.some(
     provider => provider.enabled && provider.status === 'available',
   ))
-  const hasAvailableModels = computed(() => modelProviders.models.value.length > 0)
+  const hasAvailableModels = computed(() => chatModelCatalog.models.value.length > 0)
   const isModelUnavailable = computed(() =>
     taskModels.selectedModelId.value !== null && taskModels.selectedModel.value === null,
   )
@@ -241,7 +242,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   })
   const draftModelBinding = useTaskDraftModelBinding({
     drafts,
-    isModelCatalogReady: computed(() => !modelProviders.isLoadingModelCatalog.value && modelProviders.models.value.length > 0),
+    isModelCatalogReady: computed(() => !modelProviders.isLoadingModelCatalog.value && chatModelCatalog.models.value.length > 0),
     selection: taskModels,
     conversationModel: () => actorModel.modelSelection.value,
   })
@@ -399,7 +400,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     api: api.localChat.context,
     draftId,
     executionProfile: permissionSettingsState.executionProfile,
-    models: modelProviders.models,
+    models: chatModelCatalog.models,
     spaceId,
     runSignalEvents,
     runtimeState: runtimeSupervisor.runtimeState,
@@ -688,10 +689,10 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       isSelectingFiles: readonly(isSelectingFiles),
       interaction: composerInteractions.interaction,
       listContextOptions,
-      models: modelProviders.models,
+      models: chatModelCatalog.models,
       isLoadingModel: actorModel.isLoading,
       isUpdatingModel,
-      providers: modelProviders.providers,
+      providers: chatModelCatalog.providers,
       selectedEffort: taskModels.selectedEffort,
       selectedModel: taskModels.selectedModel,
       selectedModelId: taskModels.selectedModelId,

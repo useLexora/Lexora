@@ -4,9 +4,9 @@ import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/provi
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
 import { shallowRef } from 'vue'
-import { filterAvailableModels, useModelProvidersStore } from '../useModelProvidersStore'
+import { filterAvailableChatModels, useModelProvidersStore } from '../useModelProvidersStore'
 
-describe('filterAvailableModels', () => {
+describe('filterAvailableChatModels', () => {
   it('exposes models only for enabled and authenticated providers', () => {
     const providers = [
       provider('ready', true, 'available'),
@@ -21,7 +21,7 @@ describe('filterAvailableModels', () => {
       { ...model('ready'), available: false, modelId: 'model-missing' },
     ]
 
-    expect(filterAvailableModels(providers, models).map(item => item.providerId)).toEqual(['ready'])
+    expect(filterAvailableChatModels(providers, models).map(item => item.providerId)).toEqual(['ready'])
   })
 })
 
@@ -89,7 +89,7 @@ describe('useModelProvidersStore', () => {
     initial.resolve([provider('ready', true, 'available')])
     await reading
     await vi.waitFor(() => expect(store.providers.value[0]?.enabled).toBe(false))
-    expect(store.models.value).toEqual([])
+    expect(store.chatModelCatalog.models.value).toEqual([])
     expect(vi.mocked(api.list).mock.calls).toHaveLength(2)
     store.dispose()
     changed()
@@ -125,7 +125,7 @@ describe('useModelProvidersStore', () => {
     await expect(loading).resolves.toBe(true)
     await expect(changing).resolves.toBe(true)
     expect(store.providers.value).toEqual([changed])
-    expect(store.models.value).toEqual([])
+    expect(store.chatModelCatalog.models.value).toEqual([])
     expect(store.isLoadingModelCatalog.value).toBe(false)
     expect(api.list).toHaveBeenCalledTimes(2)
     expect(api.listModels).toHaveBeenCalledTimes(2)
@@ -166,7 +166,7 @@ describe('useModelProvidersStore', () => {
     } as unknown as LexoraDesktopApi['localChat']['providers']
     const store = useModelProvidersStore({ api, language: shallowRef('zh-CN') })
     await store.loadModelCatalog()
-    expect(store.models.value).toEqual([])
+    expect(store.chatModelCatalog.models.value).toEqual([])
     vi.mocked(api.list).mockClear()
     vi.mocked(api.listModels).mockClear()
 
@@ -174,7 +174,7 @@ describe('useModelProvidersStore', () => {
     expect(store.mutatingProviderId.value).toBe('ready')
     if (emitNotification) {
       // The notification's entire read can finish before the RPC returns.
-      await vi.waitFor(() => expect(store.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2']))
+      await vi.waitFor(() => expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2']))
       expect(store.mutatingProviderId.value).toBe('ready')
     }
     else {
@@ -182,7 +182,7 @@ describe('useModelProvidersStore', () => {
     }
     rpc.resolve()
     await expect(changing).resolves.toBe(true)
-    expect(store.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2'])
+    expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2'])
     expect(store.registeredModels.value.every(item => item.enabled)).toBe(true)
     expect(store.defaultModelId.value).toBe('ready:model-1')
     expect(api.list).toHaveBeenCalledTimes(1)
@@ -229,13 +229,13 @@ describe('useModelProvidersStore', () => {
     changed()
     firstRead.resolve([{ ...initialModels[0]!, enabled: true }, initialModels[1]!])
     await vi.waitFor(() => expect(api.listModels).toHaveBeenCalledTimes(2))
-    expect(store.models.value.map(item => item.modelId)).toEqual(['model-1'])
+    expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1'])
     expect(store.mutatingProviderId.value).toBe('ready')
     expect(settled).toBe(false)
 
     followupRead.resolve(initialModels.map(item => ({ ...item, enabled: true })))
     await expect(changing).resolves.toBe(true)
-    expect(store.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2'])
+    expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1', 'model-2'])
     expect(api.list).toHaveBeenCalledTimes(2)
     expect(api.listModels).toHaveBeenCalledTimes(2)
     expect(store.mutatingProviderId.value).toBeNull()
@@ -272,7 +272,7 @@ describe('useModelProvidersStore', () => {
     expect(storedModels[0]?.enabled).toBe(false)
     expect(store.providers.value).toEqual(previousProviders)
     expect(store.registeredModels.value).toEqual(previousModels)
-    expect(store.models.value.map(item => item.modelId)).toEqual(['model-1'])
+    expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1'])
     expect(store.defaultModelId.value).toBe('ready:model-1')
     expect(store.modelProviderError.value).not.toBeNull()
     expect(store.mutatingProviderId.value).toBeNull()
@@ -280,7 +280,7 @@ describe('useModelProvidersStore', () => {
     expect(api.listModels).toHaveBeenCalledTimes(1)
 
     await expect(store.loadModelCatalog(true)).resolves.toBe(true)
-    expect(store.models.value).toEqual([])
+    expect(store.chatModelCatalog.models.value).toEqual([])
     expect(store.modelProviderError.value).toBeNull()
     store.dispose()
   })
@@ -308,7 +308,7 @@ describe('useModelProvidersStore', () => {
     await expect(store.addProvider('new')).resolves.toBeNull()
     expect(storedProviders.map(item => item.id)).toEqual(['ready', 'new'])
     expect(store.providers.value).toEqual(previousProviders)
-    expect(store.models.value.map(item => item.modelId)).toEqual(['model-1'])
+    expect(store.chatModelCatalog.models.value.map(item => item.modelId)).toEqual(['model-1'])
     expect(store.modelProviderError.value).not.toBeNull()
     expect(store.mutatingProviderId.value).toBeNull()
 

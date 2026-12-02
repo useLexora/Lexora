@@ -12,7 +12,6 @@ import type { SettingsRegistryState } from './state/useSettingsRegistry'
 import type { StorageStore } from './state/useStorageStore'
 import type { StorageUsageStore } from './state/useStorageUsageStore'
 import type { WebSettingsCapability } from './state/useWebSettingsCapability'
-import type { ModelProvidersStore } from '@/modules/models'
 import type { TaskArchiveActions } from '@/modules/tasks/contracts'
 import { createInjectionState } from '@vueuse/core'
 
@@ -28,7 +27,6 @@ export interface SettingsContext {
   storage: StorageStore
   cloudBackup: Pick<SyncApi, 'backupNow'>
   platformCapabilities: Readonly<Ref<BuddyCapabilities | null>>
-  providerSettings: ModelProvidersStore
   prompts: LocalChatApi['prompts']
   writeClipboardText: (text: string) => Promise<void>
   ready: Promise<void>

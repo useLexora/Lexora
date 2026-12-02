@@ -3,11 +3,13 @@ import type { ExtensionSettingValue } from '@buddy-shared/extensions/extensionSe
 import type { PluginSettingField } from '../../model/settingsRegistry'
 import { computed, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useChatModelCatalog } from '@/modules/models'
 import { useSettingsContext } from '../../settingsContext'
 import DesktopPluginSettingField from './DesktopPluginSettingField.vue'
 
 const props = defineProps<{ field: PluginSettingField, compact?: boolean }>()
-const { pluginSettings, providerSettings, applicationSettings } = useSettingsContext()
+const { pluginSettings, applicationSettings } = useSettingsContext()
+const { models, providers } = useChatModelCatalog()
 const { conditions, configurations, invalidKeys, pending } = pluginSettings
 const { t } = useBuddyI18n(applicationSettings.language)
 const error = shallowRef<string | null>(null)
@@ -37,8 +39,8 @@ async function save(value: ExtensionSettingValue) {
     :condition-reason="reason"
     :condition-unavailable="condition?.status === 'unavailable'"
     :invalid="invalid"
-    :models="providerSettings.models.value"
-    :providers="providerSettings.providers.value"
+    :models="models"
+    :providers="providers"
     :language="applicationSettings.language.value"
     @change="save"
     @draft="conditions.draft(field, $event)"

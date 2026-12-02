@@ -13,6 +13,7 @@ import { ExtensionWindowStyleController, useExtensionState, useExtensionUiContri
 import { DesktopExtensionControl, DesktopExtensionFrameHost, DesktopExtensionMenu, DesktopExtensionOverlays, DesktopExtensionReviewHost, DesktopExtensionSlot } from '@/modules/extensions/ui'
 import { useProvideFileOpening } from '@/modules/files'
 import { fileOperationsKey } from '@/modules/files/ui'
+import { useProvideModelsContext } from '@/modules/models'
 import { useDesktopOnboarding, useFeatureDiscovery } from '@/modules/onboarding'
 import { DesktopRecoveryHost } from '@/modules/operation-recovery/ui'
 import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext, useSettingsRegistry } from '@/modules/settings'
@@ -78,6 +79,7 @@ const cloudBackup = useCloudBackupFeedback({ api: api.sync, language: stores.app
 useDesktopTypography(() => stores.applicationSettings.config.value?.desktop.typography)
 useDesktopReadingWidth(() => stores.applicationSettings.config.value?.desktop.chat.readingWidth)
 useProvideDesktopUpdates(stores.updates)
+useProvideModelsContext(stores.modelProviders)
 const buddyDirectory = useProvideBuddiesContext({ api: api.localChat.buddies, ready: computed(() => stores.runtimeSupervisor.runtimeState.value.status === 'ready') })
 const taskIndex = useTaskIndex({
   api: api.localChat,
@@ -457,7 +459,6 @@ useProvideSettingsContext({
   storage: stores.storage,
   cloudBackup,
   platformCapabilities: shell.platformCapabilities,
-  providerSettings: stores.modelProviders,
   ready,
   webSettings: capabilities.webSettings,
   mcpSettings: capabilities.mcpSettings,
@@ -479,7 +480,6 @@ useProvideAutomationContext({
   beforeTaskDelete,
   automations: capabilities.automations,
   openTask: navigation.openTask,
-  providerSettings: stores.modelProviders,
   ready,
   refreshTasks: async () => {
     await taskIndex.index.refresh()
