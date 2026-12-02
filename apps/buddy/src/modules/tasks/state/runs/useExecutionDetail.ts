@@ -2,7 +2,9 @@ import type { ExecutionTarget, LocalExecutionDetail } from '@buddy-shared/execut
 import type { LocalRunEvent } from '@buddy-shared/runs/runApi'
 import type { Ref } from 'vue'
 import type { ChatRunEventBuckets } from '../../model/runs/typing'
+import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { computed, onScopeDispose, readonly, shallowRef, watch } from 'vue'
+import { hasIncompleteExecutionHistory } from '../../model/executions/executionGroups'
 import { mergeChatRunEventBuckets } from '../../model/runs/chatRunEventBuckets'
 import { createChatRunTranscriptProjector } from '../../model/transcript/chatRunTranscriptProjector'
 import { createChatTranscriptProjector } from '../../model/transcript/chatTranscriptProjection'
@@ -14,7 +16,8 @@ export function useExecutionDetail(target: Readonly<Ref<ExecutionTarget | null>>
   const buckets = shallowRef<ChatRunEventBuckets>(new Map())
   const events = computed<readonly LocalRunEvent[]>(() => target.value ? buckets.value.get(target.value.runId)?.events ?? [] : [])
   const loading = shallowRef(false)
-  const failed = shallowRef(false)
+  const failure = shallowRef<'loadFailed' | 'incompleteHistory' | null>(null)
+  const incompleteHistory = computed(() => failure.value === 'incompleteHistory' || hasIncompleteExecutionHistory(detail.value?.execution))
   const projector = createChatRunTranscriptProjector()
   const transcript = createChatTranscriptProjector()
   let generation = 0
@@ -50,7 +53,7 @@ export function useExecutionDetail(target: Readonly<Ref<ExecutionTarget | null>>
     const current = generation
     const active = () => !disposed && current === generation && visible.value && environment.ready.value
     loading.value = !detail.value
-    failed.value = false
+    failure.value = null
     try {
       const value = await environment.api.detail(input)
       if (!active())
@@ -66,9 +69,9 @@ export function useExecutionDetail(target: Readonly<Ref<ExecutionTarget | null>>
           break
       }
     }
-    catch {
+    catch (error) {
       if (active())
-        failed.value = true
+        failure.value = error instanceof Error && parseLocalChatPublicError(error.message)?.code === 'EVENT_LOG_CORRUPTED' ? 'incompleteHistory' : 'loadFailed'
     }
     finally {
       busy = false
@@ -92,6 +95,7 @@ export function useExecutionDetail(target: Readonly<Ref<ExecutionTarget | null>>
   watch(() => target.value && [target.value.conversationId, target.value.branchId, target.value.rootRunId, target.value.runId].join(':'), () => {
     generation++
     sequence = 0
+    failure.value = null
     detail.value = null
     buckets.value = new Map()
     void refresh()
@@ -109,5 +113,5 @@ export function useExecutionDetail(target: Readonly<Ref<ExecutionTarget | null>>
     stop?.()
     clearTimeout(timer)
   })
-  return { detail: readonly(detail), rows, loading: readonly(loading), failed: readonly(failed), refresh, environment }
+  return { detail: readonly(detail), rows, loading: readonly(loading), failed: computed(() => failure.value === 'loadFailed'), incompleteHistory, refresh, environment }
 }

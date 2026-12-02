@@ -109,9 +109,7 @@ export function createDelegationCapability(options: {
                       ? 'The requested execution is busy, closing, closed, or no longer current. Use context to locate the exact existing public work and inspect it; do not create a replacement or resume unrelated work.'
                       : code === 'SHELL_SUPERVISION_UNAVAILABLE'
                         ? 'This platform cannot supervise shell descendants during delegation. Use file tools in a new delegated task, or continue shell work directly in this task.'
-                        : code === 'MUTATION_RESOURCE_UNSAFE'
-                          ? 'Cleanup of an owned process is unresolved. Do not retry writes or delegate this task until the affected resource is safe.'
-                          : 'Inspect current targets and execution state before retrying.'
+                        : 'Inspect current targets and execution state before retrying.'
               return { content: [{ type: 'text', text: `Collaboration request rejected: ${code}. ${guidance}` }], details: { code }, isError: true }
             }
           },

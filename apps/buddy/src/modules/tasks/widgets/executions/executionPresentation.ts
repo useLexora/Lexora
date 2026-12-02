@@ -3,14 +3,6 @@ import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { executionLabels } from './executionLabels'
 
-export function executionPriority(execution: LocalExecution): number {
-  if (execution.waitingFor === 'user_answer' || execution.questions.some(question => question.open && question.audience === 'user') || execution.waitingFor === 'approval')
-    return 0
-  if (execution.cleanup === 'degraded' || execution.status === 'failed')
-    return 1
-  return execution.phase === 'closed' ? 3 : 2
-}
-
 export function executionStatus(execution: LocalExecution, language: BuddyLocale, now = Date.now()): string {
   const labels = executionLabels(language)
   if (execution.stopping)

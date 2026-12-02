@@ -4,6 +4,7 @@ import type { BuddyRunEvent } from '../events/BuddyRunEvent'
 import type { MessageRecord } from './conversationHistoryRepository'
 import type { RunModelFailureRow } from './runModelFailure'
 import type { RunRow } from './runRecord'
+import { createInterruptedToolEvidenceReader } from '../changes/interruptedToolEvidence'
 import { createConversationPublicationRepository } from './conversationPublicationRepository'
 import { createExecutionWorkRepository } from './executionWorkRepository'
 import { runModelFailureColumns, storedModelFailure } from './runModelFailure'
@@ -15,6 +16,7 @@ export function createConversationTreeRepository(database: DatabaseSync) {
   const bind = database.prepare('INSERT INTO conversation_pi_trees (conversation_id, session_file, root_entry_id) VALUES (?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET session_file = excluded.session_file, root_entry_id = excluded.root_entry_id')
   return {
     ...createConversationTreeReader(database),
+    readInterruptedToolEvidence: createInterruptedToolEvidenceReader(database),
     findModelFailure: (runId: string, conversationId: string, branchId: string, threadId: string) =>
       storedModelFailure(failed.get(runId, conversationId, branchId, threadId) as RunModelFailureRow | undefined),
     findWork: createExecutionWorkRepository(database).find,

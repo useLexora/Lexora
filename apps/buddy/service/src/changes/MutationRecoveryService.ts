@@ -1,15 +1,10 @@
-import type { ChangeRecoveryListRequest, ChangeRecoveryRecheckRequest, ChangeRecoveryResolveRequest, LocalChangeRecoveryItem } from '../../../shared/changes/changeApi'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
-import type { ConversationRepository } from '../storage/conversationRepository'
-import type { RunRepository } from '../storage/runRepository'
 import type { MutationCoordinator, MutationHazard } from './MutationCoordinator'
 import type { MutationEvidenceRepository } from './mutationEvidenceRepository'
-import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { z } from 'zod'
 import { captureProcessRecoveryCheckpoint, reverifyOwnedProcess, supervisedProcessIdentitySchema } from '../../../platform/process/ownedProcessRecovery'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
-import { BuddyServiceError } from '../rpc/runtimeRequest'
 
 const identitySchema = z.object({
   kind: z.string(),
@@ -21,8 +16,6 @@ type ProcessIdentity = z.infer<typeof identitySchema>
 
 interface RecoveryWork {
   invocationId: string
-  priority: boolean
-  run: () => Promise<void>
   promise: Promise<void>
   resolve: () => void
   reject: (error: unknown) => void
@@ -44,11 +37,6 @@ export interface MutationRecoveryOptions {
   record?: ApplicationDiagnosticReporter
   evidence?: MutationEvidenceRepository
   receiptDirectory?: string
-  context?: {
-    conversations: Pick<ConversationRepository, 'findById'>
-    runs: Pick<RunRepository, 'findById' | 'listIdsForConversation'>
-  }
-  onChange?: (runId: string) => void
 }
 
 export class MutationRecoveryService {
@@ -84,12 +72,12 @@ export class MutationRecoveryService {
       clearTimeout(previous?.timer)
       this.#retries.set(invocationId, { attempt: 0, dirty: this.#checks.has(invocationId) })
       if (!this.#checks.has(invocationId))
-        void this.#check([invocationId], false)
+        void this.recheck({ invocationIds: [invocationId] })
     })
     this.#unregister.push(() => subscription.dispose())
     for (const hazard of mutations.getHazards())
       this.#retries.set(hazard.invocationId, { attempt: 0, dirty: false })
-    void this.#check(mutations.getHazards().map(hazard => hazard.invocationId), false)
+    void this.recheck()
   }
 
   dispose(): Promise<void> {
@@ -111,22 +99,18 @@ export class MutationRecoveryService {
     await Promise.allSettled([...this.#running].map(work => work.promise))
   }
 
-  recheck(input: { signal?: AbortSignal, invocationIds?: readonly string[] } = {}): Promise<void> {
-    return this.#check(input.invocationIds ?? this.#options.mutations.getHazards().map(hazard => hazard.invocationId), true, input.signal)
-  }
-
-  async #check(invocationIds: readonly string[], priority: boolean, callerSignal?: AbortSignal): Promise<void> {
-    if (this.#stopped.signal.aborted || callerSignal?.aborted)
+  async recheck(input: { signal?: AbortSignal, invocationIds?: readonly string[] } = {}): Promise<void> {
+    if (this.#stopped.signal.aborted || input.signal?.aborted)
       return
-    const signal = callerSignal ? AbortSignal.any([callerSignal, this.#stopped.signal]) : this.#stopped.signal
+    const signal = input.signal ? AbortSignal.any([input.signal, this.#stopped.signal]) : this.#stopped.signal
+    const invocationIds = input.invocationIds ?? this.#options.mutations.getHazards().map(hazard => hazard.invocationId)
     const checks = [...new Set(invocationIds)].map((invocationId) => {
       const existing = this.#checks.get(invocationId)
-      if (existing) {
-        existing.priority ||= priority
+      if (existing)
         return existing.promise
-      }
       clearTimeout(this.#retries.get(invocationId)?.timer)
-      const work = this.#enqueue(invocationId, () => this.#verify(invocationId), priority)
+      const work = { invocationId, ...Promise.withResolvers<void>() }
+      this.#pending.push(work)
       this.#checks.set(invocationId, work)
       return work.promise
     })
@@ -153,31 +137,16 @@ export class MutationRecoveryService {
     finally { clearTimeout(timer) }
   }
 
-  #enqueue(invocationId: string, run: () => Promise<void>, priority: boolean): RecoveryWork {
-    const deferred = Promise.withResolvers<void>()
-    const work = { invocationId, run, priority, ...deferred }
-    this.#pending.push(work)
-    return work
-  }
-
   #drain(): void {
     while (!this.#stopped.signal.aborted && this.#running.size < 2) {
-      const eligible = (work: RecoveryWork, index: number) =>
-        ![...this.#running].some(active => active.invocationId === work.invocationId)
-        && !this.#pending.slice(0, index).some(earlier => earlier.invocationId === work.invocationId)
-      let index = this.#pending.findIndex((work, index) => work.priority && eligible(work, index))
-      if (index < 0)
-        index = this.#pending.findIndex(eligible)
-      if (index < 0)
+      const work = this.#pending.shift()
+      if (!work)
         return
-      const work = this.#pending.splice(index, 1)[0]!
       this.#running.add(work)
-      void Promise.resolve().then(work.run).then(work.resolve, work.reject).finally(() => {
+      void Promise.resolve().then(() => this.#verify(work.invocationId)).then(work.resolve, work.reject).finally(() => {
         this.#running.delete(work)
-        if (this.#checks.get(work.invocationId) === work) {
-          this.#checks.delete(work.invocationId)
-          this.#scheduleRetry(work.invocationId)
-        }
+        this.#checks.delete(work.invocationId)
+        this.#scheduleRetry(work.invocationId)
         this.#drain()
       })
     }
@@ -194,7 +163,7 @@ export class MutationRecoveryService {
     }
     if (retry.dirty) {
       retry.dirty = false
-      void this.#check([invocationId], false)
+      void this.recheck({ invocationIds: [invocationId] })
       return
     }
     const delay = retryDelays[retry.attempt++]
@@ -203,77 +172,9 @@ export class MutationRecoveryService {
       return
     }
     retry.timer = setTimeout(() => {
-      void this.#check([invocationId], false)
+      void this.recheck({ invocationIds: [invocationId] })
     }, delay)
     retry.timer.unref()
-  }
-
-  list(input: ChangeRecoveryListRequest): LocalChangeRecoveryItem[] {
-    const context = this.#options.context
-    const conversation = context?.conversations.findById(input.conversationId)
-    if (!context || !conversation || conversation.deletedAt)
-      throw new BuddyServiceError('VALIDATION_FAILED')
-    const runIds = new Set(context.runs.listIdsForConversation(input.conversationId))
-    return this.#options.mutations.getHazards().flatMap((hazard) => {
-      if (!runIds.has(hazard.runId) && !this.#options.evidence?.relatedRuns(hazard.invocationId).some(runId => runIds.has(runId)))
-        return []
-      const run = context.runs.findById(hazard.runId)
-      const owner = run ? context.conversations.findById(run.conversationId) : null
-      const latest = this.#options.evidence?.latest(hazard.invocationId)
-      const status = latest?.outcome === 'active' ? 'active' as const : 'unknown' as const
-      const reason = latest?.reason ?? hazard.reason
-      const processes = [...this.#options.mutations.getOwnedProcesses(hazard.invocationId)].sort((a, b) => a.processId.localeCompare(b.processId))
-      return [{
-        invocationId: hazard.invocationId,
-        runId: hazard.runId,
-        conversationId: owner && !owner.deletedAt ? owner.id : null,
-        taskTitle: owner && !owner.deletedAt ? owner.title ?? '' : '',
-        occurredAt: this.#options.evidence?.createdAt(hazard.invocationId) ?? run?.startedAt ?? new Date().toISOString(),
-        affectedResources: hazard.claims.map(claim => claim.kind === 'host' ? 'host' : claim.canonicalPath),
-        reason,
-        status,
-        revision: createHash('sha256').update(JSON.stringify({ hazard, processes, status, reason })).digest('hex'),
-      }]
-    })
-  }
-
-  async recheckVisible(input: ChangeRecoveryRecheckRequest, signal?: AbortSignal): Promise<LocalChangeRecoveryItem[]> {
-    const visible = new Set(this.list(input).map(item => item.invocationId))
-    if (input.invocationIds.some(id => !visible.has(id)))
-      throw new BuddyServiceError('VALIDATION_FAILED')
-    await this.recheck({ signal, invocationIds: input.invocationIds })
-    this.#stopped.signal.throwIfAborted()
-    return this.list(input)
-  }
-
-  async resolve(input: ChangeRecoveryResolveRequest, callerSignal?: AbortSignal): Promise<LocalChangeRecoveryItem[]> {
-    const signal = callerSignal ? AbortSignal.any([callerSignal, this.#stopped.signal]) : this.#stopped.signal
-    signal.throwIfAborted()
-    const visible = new Map(this.list(input).map(item => [item.invocationId, item]))
-    if (input.items.some((item) => {
-      const current = visible.get(item.invocationId)
-      return !current || current.status !== 'unknown' || current.revision !== item.revision
-    })) {
-      throw new BuddyServiceError('VALIDATION_FAILED')
-    }
-    if (!this.#options.evidence)
-      throw new BuddyServiceError('RUNTIME_UNAVAILABLE')
-    for (const item of input.items) {
-      signal.throwIfAborted()
-      const work = this.#enqueue(item.invocationId, async () => {
-        signal.throwIfAborted()
-        const current = this.list(input).find(candidate => candidate.invocationId === item.invocationId)
-        if (!current || current.status !== 'unknown' || current.revision !== item.revision)
-          throw new BuddyServiceError('VALIDATION_FAILED')
-        await this.#options.mutations.waiveHazard(item.invocationId)
-        signal.throwIfAborted()
-        this.#options.onChange?.(current.runId)
-      }, true)
-      this.#drain()
-      await waitForVerification(work.promise, signal)
-    }
-    signal.throwIfAborted()
-    return this.list(input)
   }
 
   #hasHazard(invocationId: string): boolean {
@@ -285,7 +186,6 @@ export class MutationRecoveryService {
       return
     this.#options.evidence?.append({ invocationId: hazard.invocationId, kind: 'observed', outcome, reason, actor: 'system' })
     this.#record({ event: outcome === 'active' ? 'mutation.recovery.active' : 'mutation.recovery.protected', level: 'warn', runId: hazard.runId, operationId: hazard.invocationId, errorCode: reason })
-    this.#options.onChange?.(hazard.runId)
   }
 
   async #recheck(hazard: MutationHazard, signal: AbortSignal): Promise<void> {
@@ -295,10 +195,8 @@ export class MutationRecoveryService {
       return
     const resumed = await waitForVerification(mutations.resumeRecovery(hazard.invocationId), signal)
     signal.throwIfAborted()
-    if (resumed) {
-      this.#options.onChange?.(hazard.runId)
+    if (resumed)
       return
-    }
     if (!this.#hasHazard(hazard.invocationId))
       return
     const records = mutations.getOwnedProcesses(hazard.invocationId).map(record => ({ ...record, identity: parseIdentity(record.processId) }))
@@ -358,7 +256,6 @@ export class MutationRecoveryService {
         await waitForVerification(mutations.confirmReleased(hazard.invocationId), signal)
         signal.throwIfAborted()
         this.#record({ event: 'mutation.recovery.released', level: 'info', runId: hazard.runId, operationId: hazard.invocationId })
-        this.#options.onChange?.(hazard.runId)
       }
       catch {
         signal.throwIfAborted()

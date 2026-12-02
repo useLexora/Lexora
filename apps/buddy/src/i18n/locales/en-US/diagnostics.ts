@@ -84,7 +84,7 @@ export default {
   'desktop.error.fileNotFound': 'This file has been moved or deleted',
   'desktop.error.taskRecoveryRequired': 'Some records for this execution cannot be read. The original records are preserved, and you can start a new turn. Export diagnostics from Logs if you need help.',
   'desktop.error.fileRecoveryRequired': 'The outcome of an earlier file operation is unconfirmed, so related writes are paused. Export diagnostics from Logs if you need help.',
-  'desktop.error.resourceRecoveryRequired': 'An earlier operation has an unverified outcome. Check the files and external state before starting a new operation; the old operation will not be replayed automatically.',
+  'desktop.error.taskMoveSessionNotClosed': 'The task was not moved because its previous execution session could not be closed safely.',
   'desktop.error.modelSyncFailed': 'Could not sync models. Check the API endpoint and authentication, then retry.',
   'desktop.error.modelSyncUnsupported': 'This API protocol does not support model synchronization.',
   'desktop.error.pathOutsideDirectory': 'The target is outside the authorized directory',

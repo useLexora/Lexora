@@ -5,13 +5,15 @@ import { computed } from 'vue'
 import { useBuddyIdentity } from '@/modules/buddies'
 import { BuddyAvatar } from '@/modules/buddies/ui'
 import { executionNeedsAttention } from '../../model/executions/executionCanvas'
+import { hasIncompleteExecutionHistory } from '../../model/executions/executionGroups'
 import { formatChatRunDuration } from '../../model/transcript/chatRunDuration'
 import { executionLabels } from './executionLabels'
 import { executionPhaseLabel, executionStatus } from './executionPresentation'
 
 const props = defineProps<{ execution: LocalExecution, language: BuddyLocale, now: number, selected: boolean, stopping: boolean, failed: boolean, enabled: boolean }>()
 const emit = defineEmits<{ open: [], stop: [] }>()
-const labels = computed(() => executionLabels(props.language, props.execution.errorCode))
+const labels = computed(() => executionLabels(props.language))
+const incompleteHistory = computed(() => hasIncompleteExecutionHistory(props.execution))
 const identity = useBuddyIdentity(computed(() => props.execution.buddyId))
 const root = computed(() => props.execution.kind === 'root')
 const actor = computed(() => props.execution.kind !== 'npc_child')
@@ -19,15 +21,15 @@ const openable = computed(() => !root.value)
 const isStopping = computed(() => props.execution.phase !== 'closed' && (props.stopping || props.execution.stopping))
 const phase = computed(() => {
   const status = isStopping.value ? labels.value.stopping : props.execution.waitingFor ? executionStatus(props.execution, props.language, props.now) : executionPhaseLabel(props.execution, props.language, props.now)
-  return actor.value && props.execution.cleanup === 'degraded' ? `${status} · ${labels.value.cleanupBadge}` : status
+  return actor.value && incompleteHistory.value ? `${status} · ${labels.value.incompleteHistoryBadge}` : status
 })
 const action = computed(() => executionStatus(props.execution, props.language, props.now))
-const tools = computed(() => labels.value.toolCount.replace('{count}', new Intl.NumberFormat(props.language, { notation: 'compact', maximumFractionDigits: 1 }).format(props.execution.toolCount)))
+const tools = computed(() => (incompleteHistory.value ? labels.value.recordedToolCount : labels.value.toolCount).replace('{count}', new Intl.NumberFormat(props.language, { notation: 'compact', maximumFractionDigits: 1 }).format(props.execution.toolCount)))
 const active = computed(() => props.execution.status === 'running' && (props.execution.phase === 'preparing' || props.execution.phase === 'working') && !props.execution.waitingFor && !isStopping.value)
 const busy = computed(() => active.value && !props.execution.progress?.retry)
 const duration = computed(() => formatChatRunDuration(props.execution.startedAt, props.execution.completedAt, props.now))
 const cancellable = computed(() => !root.value && props.execution.canCancel)
-const tone = computed(() => props.execution.status === 'failed' ? 'failed' : executionNeedsAttention(props.execution) || props.execution.cleanup === 'degraded' ? 'attention' : props.execution.phase === 'closed' ? 'finished' : 'active')
+const tone = computed(() => props.execution.status === 'failed' ? 'failed' : executionNeedsAttention(props.execution) || incompleteHistory.value ? 'attention' : props.execution.phase === 'closed' ? 'finished' : 'active')
 let pointerStart: { x: number, y: number } | null = null
 function pointerDown(event: PointerEvent) {
   pointerStart = { x: event.clientX, y: event.clientY }
@@ -62,10 +64,10 @@ function open(event: MouseEvent) {
     </component>
     <div v-if="!actor" class="flex min-w-0 min-h-6 items-center gap-2 text-[11px] leading-[18px]">
       <span v-if="failed" role="alert" class="min-w-0 flex-1 truncate text-danger">{{ labels.actionFailed }}</span>
-      <span v-else-if="execution.cleanup === 'degraded'" role="alert" class="min-w-0 flex-1 truncate text-warning">{{ labels.cleanupBadge }}</span>
       <template v-else>
         <span class="flex-none text-muted tabular-nums">{{ tools }}</span>
-        <span class="min-w-0 flex-1 truncate text-muted">{{ active && action !== phase ? action : '' }}</span>
+        <span v-if="incompleteHistory" role="alert" class="min-w-0 flex-1 truncate text-warning">{{ labels.incompleteHistoryBadge }}</span>
+        <span v-else class="min-w-0 flex-1 truncate text-muted">{{ active && action !== phase ? action : '' }}</span>
       </template>
       <span class="flex-none tabular-nums text-muted" aria-live="off">{{ duration }}</span>
       <button v-if="cancellable" type="button" class="execution-node__stop relative flex-none h-6 border-0 rounded-micro bg-transparent text-muted text-[11px] leading-[18px] px-1 py-0 cursor-pointer" :disabled="!enabled || isStopping" @pointerdown.stop @mousedown.stop @click.stop="emit('stop')">

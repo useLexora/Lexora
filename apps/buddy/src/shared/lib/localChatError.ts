@@ -59,7 +59,7 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     CONVERSATION_QUEUE_NOT_EMPTY: 'desktop.error.conversationQueueNotEmpty',
     CONVERSATION_SPACE_CONFLICT: 'desktop.error.conversationSpaceConflict',
     EVENT_LOG_CORRUPTED: 'desktop.error.taskRecoveryRequired',
-    MUTATION_RESOURCE_UNSAFE: 'desktop.error.resourceRecoveryRequired',
+    MUTATION_RESOURCE_UNSAFE: 'desktop.error.taskMoveSessionNotClosed',
     FILE_CONFLICT: 'desktop.chat.unknownError',
     FILE_RECOVERY_REQUIRED: 'desktop.error.fileRecoveryRequired',
     FILE_OPERATION_CANCELLED: 'desktop.chat.unknownError',

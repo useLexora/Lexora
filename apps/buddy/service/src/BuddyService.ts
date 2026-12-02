@@ -568,32 +568,22 @@ export async function startBuddyService(
       return service
     })
     const mutationEvidence = createMutationEvidenceRepository(options.database)
-    const recoverySourceId = randomUUID()
-    let recoveryRevision = 0
-    const notifyRecovery = (runId: string) => {
-      const run = runs.findById(runId)
-      if (run)
-        notify(changesChanged.method, { sourceId: recoverySourceId, revision: ++recoveryRevision, conversationId: run.conversationId, runId })
-    }
     const mutations = await host.start('runtime.mutations', async ({ defer }) => {
       const service = new MutationCoordinator({ repository: createMutationRepository(options.database), evidence: mutationEvidence, resources: fileResources, getRunTitle: (runId) => {
         const run = runs.findById(runId)
         return run ? conversations.findById(run.conversationId)?.title ?? undefined : undefined
       } })
-      const notices = service.onDidChange(event => notifyRecovery(event.runId))
-      defer(() => notices.dispose())
       defer(() => service.dispose())
       await service.initialize()
       return service
     }, ['runtime.file_engine'])
-    const mutationRecovery = await host.start('runtime.mutation_recovery', async ({ defer }) => {
-      const service = new MutationRecoveryService({ mutations, record, evidence: mutationEvidence, receiptDirectory: join(options.buddyHome, 'process-receipts'), context: { conversations, runs }, onChange: notifyRecovery })
+    await host.start('runtime.mutation_recovery', async ({ defer }) => {
+      const service = new MutationRecoveryService({ mutations, record, evidence: mutationEvidence, receiptDirectory: join(options.buddyHome, 'process-receipts') })
       defer(async () => {
         mutations.stopAdmission()
         await service.dispose()
       })
       await service.start()
-      return service
     }, ['runtime.mutations'])
     const changeCaptureService = await host.start('runtime.change_capture', ({ defer }) => {
       const service = new ChangeCaptureService({ paths, repository: createChangeSetRepository(options.database), onListenerError: () => record({ event: 'observer.failed', component: 'runtime.change_capture', level: 'warn' }) })
@@ -1931,7 +1921,6 @@ export async function startBuddyService(
           runs,
           rpc,
           service: changeCaptureService,
-          recovery: mutationRecovery,
         })
         registerRunRpc({
           isConversationReadable: id => conversations.findById(id)?.deletedAt === null,

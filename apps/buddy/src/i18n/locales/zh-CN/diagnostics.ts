@@ -82,7 +82,7 @@ export default {
   'desktop.error.fileNotFound': '文件已被移动或删除',
   'desktop.error.taskRecoveryRequired': '此执行的部分记录无法读取，原始记录已保留。可以继续新一轮任务；如需协助，可在日志中导出诊断信息。',
   'desktop.error.fileRecoveryRequired': '上次文件操作的结果尚未确认，相关写入已暂停。如需协助，可在日志中导出诊断信息。',
-  'desktop.error.resourceRecoveryRequired': '上次操作的结果尚未确认。请核对文件和外部状态后发起新操作，旧操作不会自动重跑。',
+  'desktop.error.taskMoveSessionNotClosed': '未能安全结束任务原有的执行会话，任务未移动。',
   'desktop.error.modelSyncFailed': '模型同步失败，请检查 API 地址和认证信息后重试',
   'desktop.error.modelSyncUnsupported': '当前 API 协议不支持模型同步',
   'desktop.error.pathOutsideDirectory': '目标路径超出已授权目录',

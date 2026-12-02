@@ -3,8 +3,10 @@ import type { LocalExecution } from '@buddy-shared/executions/executionPresentat
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
+import { executionNeedsAttention } from '../../model/executions/executionCanvas'
+import { hasIncompleteExecutionHistory } from '../../model/executions/executionGroups'
 import { formatChatRunDuration } from '../../model/transcript/chatRunDuration'
-import { executionPriority, executionStatus } from './executionPresentation'
+import { executionStatus } from './executionPresentation'
 
 const props = defineProps<{ execution: LocalExecution, language: BuddyLocale, stopping?: boolean }>()
 const now = shallowRef(Date.now())
@@ -15,7 +17,7 @@ const label = computed(() => executionStatus(props.stopping ? { ...props.executi
 </script>
 
 <template>
-  <span class="inline-flex flex-wrap min-w-0 items-baseline gap-x-2 text-[12px]" :class="execution.status === 'failed' ? 'text-danger' : executionPriority(execution) === 0 || execution.cleanup === 'degraded' ? 'text-warning' : 'text-muted'">
+  <span class="inline-flex flex-wrap min-w-0 items-baseline gap-x-2 text-[12px]" :class="execution.status === 'failed' ? 'text-danger' : executionNeedsAttention(execution) || hasIncompleteExecutionHistory(execution) ? 'text-warning' : 'text-muted'">
     <span role="status" class="break-words">{{ label }}</span>
     <span class="text-muted tabular-nums whitespace-nowrap" aria-live="off">{{ duration }}</span>
   </span>

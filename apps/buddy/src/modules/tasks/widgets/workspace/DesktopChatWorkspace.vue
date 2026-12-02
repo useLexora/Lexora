@@ -334,7 +334,6 @@ function openDetailChanges(id: string) {
         <div class="desktop-chat-page__composer-stack grid grid-cols-[minmax(0,_1fr)] min-w-0 w-[min(100%,_var(--buddy-chat-reading-width))] gap-[0.55rem] my-0 mx-auto">
           <DesktopTaskNotices
             v-if="composerVisible"
-            :change-recovery="workspace.changeRecovery"
             :execution="workspace.execution"
             :language="language"
             :restoration="workspace.restoration"

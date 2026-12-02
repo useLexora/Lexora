@@ -5,6 +5,7 @@ import { NButton } from 'naive-ui'
 import { computed, defineAsyncComponent, onScopeDispose, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { executionNeedsAttention, projectExecutionCanvas } from '../../model/executions/executionCanvas'
+import { hasIncompleteExecutionHistory } from '../../model/executions/executionGroups'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import { useChatTranscriptValue } from '../transcript/chatTranscriptPresentation'
 import { executionLabels } from './executionLabels'
@@ -17,14 +18,15 @@ const tree = useExecutionTree()
 const group = computed(() => tree?.groups.value.byRoot.get(props.rootRunId))
 const nodes = computed(() => projectExecutionCanvas(group.value?.records ?? [], props.rootRunId))
 const root = computed(() => group.value?.root)
-const labels = computed(() => executionLabels(props.language, root.value?.errorCode))
+const labels = computed(() => executionLabels(props.language))
 const children = computed(() => nodes.value.slice(1).map(node => node.execution))
 const collaborating = computed(() => group.value?.mode === 'collaboration')
 const npcCount = computed(() => group.value?.subtasks.length ?? 0)
-const visible = computed(() => children.value.length > 0 || (!!root.value && root.value.cleanup === 'degraded'))
+const incompleteHistory = computed(() => hasIncompleteExecutionHistory(root.value))
+const visible = computed(() => children.value.length > 0 || incompleteHistory.value)
 const unfinished = computed(() => children.value.filter(child => child.phase !== 'closed').length)
 const attention = computed(() => nodes.value.filter(node => node.execution.kind === 'npc_child' && executionNeedsAttention(node.execution)))
-const issues = computed(() => children.value.filter(child => child.status === 'failed' || child.cleanup === 'degraded'))
+const issues = computed(() => children.value.filter(child => child.status === 'failed' || hasIncompleteExecutionHistory(child)))
 const canStopAll = computed(() => !collaborating.value && root.value?.canCancel && children.value.some(child => child.canCancel))
 const expanded = useChatTranscriptValue<boolean | null>(() => `execution-group:${props.rootRunId}:expanded`, null)
 const canvasLoaded = shallowRef(false)
@@ -161,8 +163,8 @@ function reveal(runId: string) {
       :stopping="stopping" :failed="failed" :enabled="!!tree?.ready.value && !stoppingAll"
       @open="open" @stop="stop"
     />
-    <p v-if="root?.cleanup === 'degraded'" class="m-0 text-warning text-[12px]" role="alert">
-      {{ labels.cleanup }}
+    <p v-if="incompleteHistory" class="m-0 text-warning text-[12px]" role="alert">
+      {{ labels.incompleteHistory }}
     </p>
   </div>
 </template>

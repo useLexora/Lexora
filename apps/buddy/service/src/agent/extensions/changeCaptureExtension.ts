@@ -92,7 +92,7 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
           phase(plan.coordination === 'exclusive' ? 'resource' : 'preparing')
           if (deadline)
             deadline.waiting = true
-          const lease = await options.mutations.acquire({ runId: run.runId, invocationId: randomUUID(), claims: plan.claims, coordination: plan.coordination, lifetime: tool.name === 'write' || tool.name === 'edit' ? 'runtime' : 'external', captureBoundary: plan.scope?.kind === 'untracked', signal: executionSignal, onWait: waitingFor => run.onToolExecutionPhase?.({ toolCallId, toolName: tool.name, phase: 'resource', waitingFor }) })
+          const lease = await options.mutations.acquire({ runId: run.runId, invocationId: randomUUID(), toolCall: { toolCallId, toolName: tool.name }, claims: plan.claims, coordination: plan.coordination, lifetime: tool.name === 'write' || tool.name === 'edit' ? 'runtime' : 'external', captureBoundary: plan.scope?.kind === 'untracked', signal: executionSignal, onWait: waitingFor => run.onToolExecutionPhase?.({ toolCallId, toolName: tool.name, phase: 'resource', waitingFor }) })
           if (deadline)
             deadline.waiting = false
           phase('preparing')
