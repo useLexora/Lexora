@@ -54,9 +54,9 @@ import { validateResourceBytes } from './validateResourceBytes'
 
 export interface ComposerResourceServiceOptions {
   artifacts?: Pick<ArtifactService, 'listConversationArtifacts' | 'resolveConversationArtifactLocation'>
-  attachments: Pick<AttachmentService, 'cleanupDrafts' | 'listForConversation' | 'registerFiles' | 'prepareUploads' | 'release' | 'releaseDraft' | 'resolvePreview' | 'readText'>
+  attachments: Pick<AttachmentService, 'cleanupDrafts' | 'getInputMetadata' | 'listForConversation' | 'registerFiles' | 'prepareUploads' | 'release' | 'releaseDraft' | 'resolvePreview' | 'readText'>
   conversationGrants?: Pick<ConversationDirectoryGrantRepository, 'listActive'>
-  conversations?: Pick<ConversationRepository, 'findById' | 'listBranchMessages'>
+  conversations?: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'listBranchMessages'>
   drafts?: Pick<ComposerDraftRepository, 'findById'>
   publications: Pick<ConversationTreeRepository, 'listPublications'>
   paths: Pick<BuddyDataPaths, 'conversationWorkspace' | 'draftAttachments' | 'spaceWorkspace'>
@@ -438,8 +438,8 @@ export class ComposerResourceService {
   }
 
   #resolveMessageResource(source: BuddyMessageResourceSource): BuddyUserMessageResourceSnapshot {
-    const message = this.#requireVisibleHistory(source.conversationId, source.branchId).find(item => item.id === source.messageId)
-    const snapshot = message?.role === 'user' ? readBuddyUserMessageContent(message.content)?.resourceSnapshots.find(item => item.resourceId === source.resourceId) : null
+    const message = this.#requireHistoryInput(source)
+    const snapshot = readBuddyUserMessageContent(message.content)?.resourceSnapshots.find(item => item.resourceId === source.resourceId)
     if (!snapshot)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     return snapshot
@@ -500,12 +500,19 @@ export class ComposerResourceService {
     return { bytes: localReference.sizeBytes, input: { ...input, attachmentId: attachment.id } }
   }
 
+  #requireHistoryInput(source: Pick<BuddyMessageInputSource, 'conversationId' | 'branchId' | 'messageId'>) {
+    if (this.#conversations?.findById(source.conversationId)?.deletedAt !== null)
+      throw new BuddyServiceError('VALIDATION_FAILED')
+    const message = this.#conversations.findMessageById(source.messageId, source)
+    if (message?.role !== 'user')
+      throw new AttachmentError('ATTACHMENT_NOT_FOUND')
+    return message
+  }
+
   #resolveMessageInput(source: BuddyMessageInputSource): AttachmentRecord {
-    const message = this.#requireVisibleHistory(source.conversationId, source.branchId)
-      .find(item => item.id === source.messageId)
-    const attachment = this.#attachments.listForConversation(source.conversationId)
-      .find(item => item.id === source.attachmentId)
-    if (!message || message.role !== 'user' || !attachment || attachment.messageId !== message.id)
+    this.#requireHistoryInput(source)
+    const [attachment] = this.#attachments.getInputMetadata([source.attachmentId], source.conversationId)
+    if (!attachment || attachment.messageId !== source.messageId)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     return attachment
   }

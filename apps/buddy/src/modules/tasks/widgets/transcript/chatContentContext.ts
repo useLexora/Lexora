@@ -13,7 +13,7 @@ interface ChatContentContext {
   fileLinkMenu?: (href: string, source?: ContextPanelSource) => ReturnType<FileLinkMenuProvider>
   createImageResolver?: (conversationId?: string) => MarkdownImageResolver
   onLinkError?: (error: unknown) => void
-  writeClipboardText: (text: string) => Promise<void>
+  writeClipboardText: (text: string, html?: string) => Promise<void>
 }
 
 const [useProvideChatContent, injectChatContent] = createInjectionState(

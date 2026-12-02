@@ -92,7 +92,7 @@ useProvideChatContent({
   fileLinkMenu: createFileLinkMenu({ resources: contextActions, task: () => tasks, artifacts: artifactActions, files: requireDesktopApi().localChat.taskFiles, opening: useFileOpening()!, language: () => language.value, writeClipboardText: clipboard.writeText }),
   createImageResolver: conversationId => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve),
   onLinkError: contextActions.onFileError,
-  writeClipboardText: text => clipboard.writeText(text),
+  writeClipboardText: clipboard.writeText,
 })
 </script>
 

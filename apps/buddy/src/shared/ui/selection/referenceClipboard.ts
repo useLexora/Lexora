@@ -21,7 +21,7 @@ export async function copyReferenceClipboard(quote: BuddyResourceQuote, write: (
 }
 
 export function readReferenceClipboard(html: string): BuddyResourceQuote | null {
-  if (!html || html.length > 2 * 1024 * 1024)
+  if (!html || html.length > 2 * 1024 * 1024 || !/data-lexora-reference/i.test(html))
     return null
   const document = new DOMParser().parseFromString(html, 'text/html')
   const blocks = document.querySelectorAll('blockquote[data-lexora-reference]')

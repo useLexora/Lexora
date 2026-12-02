@@ -36,7 +36,8 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry])))
   const query = useChatComposerSuggestions(options, selectSuggestion, getImageLabel)
-  const { editor, contentJSON, imageLabels, serializedContent, quotePasteLimitMessage } = useChatComposerEditor({
+  const { editor, contentJSON, imageLabels, serializedContent, pasteIssueMessage, historyPastePending } = useChatComposerEditor({
+    restoreHistoryInput: options.restoreHistoryInput,
     pasteTextAsAttachment: options.pasteTextAsAttachment,
     chineseInputTriggers: options.chineseInputTriggers,
     composerContent: options.composerContent,
@@ -104,13 +105,13 @@ export function useChatComposer(options: UseChatComposerOptions) {
     resources: options.resources.value,
   }))
   const isLocalCommand = computed(() => localCommands.handles(serializedContent.value))
-  const canSubmit = computed(() => isLocalCommand.value
+  const canSubmit = computed(() => !historyPastePending.value && (isLocalCommand.value
     ? !localCommands.pending.value && !options.isSending.value
     : options.canSend.value && modelInputIssue.value === null && (
       (serializedContent.value.userContent?.sessionReferences?.length
         ? serializedContent.value.content.trim().length > 0
         : serializedContent.value.content.length > 0 || resourceIds.value.length > 0 || quotes.value.length > 0 || resourceQuotes.value.length > 0)
-    ) && resourceIds.value.every(id => resourceById.value.get(id)?.resource.state === 'ready'))
+    ) && resourceIds.value.every(id => resourceById.value.get(id)?.resource.state === 'ready')))
   const panelResources = computed(() => (contentJSON.value.attrs?.panelResourceIds as string[] ?? [])
     .flatMap(id => resourceById.value.get(id) ?? []))
   const materials = computed(() => serializedContent.value.userContent
@@ -158,7 +159,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   function submit() {
     const current = editor.value
-    if (!current?.isEditable || options.isSending.value)
+    if (!current?.isEditable || options.isSending.value || historyPastePending.value)
       return
     const payload = serializeChatComposerContent(current.getJSON())
     if (localCommands.handles(payload)) {
@@ -394,7 +395,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
   }
 
   return {
-    quotePasteLimitMessage,
+    pasteIssueMessage,
     materials,
     removeMaterial,
     activeSuggestionIndex: query.activeSuggestionIndex,

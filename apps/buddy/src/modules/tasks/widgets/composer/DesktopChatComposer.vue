@@ -81,7 +81,7 @@ const {
   loadContextOptions,
   modelInputIssue,
   mentionActor,
-  quotePasteLimitMessage,
+  pasteIssueMessage,
   materials,
   removeMaterial,
   pastedText,
@@ -110,6 +110,7 @@ const {
   loadContextOptions: (query, deepSearch, scope) => props.loadContextOptions(query, deepSearch, scope),
   beginImport: (files, origin) => props.beginImport(files, origin),
   importPastedText: text => props.importPastedText(text),
+  restoreHistoryInput: (source, isCurrent) => props.restoreHistoryInput?.(source, isCurrent) ?? Promise.resolve(null),
   readResourceText: id => props.readResourceText(id),
   selectSource: source => props.selectSource(source),
   onSend: payload => emit('send', payload),
@@ -306,6 +307,9 @@ function captureDraft(): WorkbenchMenuSelection {
       <div v-if="editor" ref="inputSurface" class="desktop-chat-composer__surface relative" data-theme-surface="layout">
         <EditorContent :editor="editor" />
       </div>
+      <p v-if="pasteIssueMessage" role="status" class="m-0 py-1 text-xs text-muted">
+        {{ pasteIssueMessage }}
+      </p>
       <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ speechError }}
       </p>
@@ -389,7 +393,7 @@ function captureDraft(): WorkbenchMenuSelection {
             :is-stopping="isStopping"
             :is-sending="isSending"
             :is-local-command="isLocalCommand"
-            :issue-message="quotePasteLimitMessage ?? modelInputIssueMessage"
+            :issue-message="pasteIssueMessage ?? modelInputIssueMessage"
             @submit="submit"
             @stop="emit('stop')"
           />

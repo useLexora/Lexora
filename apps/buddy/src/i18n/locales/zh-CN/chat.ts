@@ -154,6 +154,8 @@ export default {
   'desktop.chat.quoteSourceUnavailable': '暂时无法定位原文，已保存的引用内容仍可发送。',
   'desktop.chat.quoteTextUnavailable': '已定位原消息，但当前正文中未找到唯一对应的引用片段。',
   'desktop.chat.quoteDuplicate': '这段内容已在当前输入中引用',
+  'desktop.chat.historyPasteTextOnly': '已粘贴为文本；原消息的附件和引用未能在当前草稿中恢复。',
+  'desktop.chat.historyPasteInterrupted': '粘贴位置已变化，本次未插入。请在需要的位置重新粘贴。',
   'desktop.chat.quoteLimit': '每条消息最多 16 条引用，每条最多 262,144 个字符，总计最多 1,048,576 个字符。请缩小选区或移除已有引用。',
   'desktop.chat.quoteUnavailable': '当前无法添加引用，请稍后重试。',
   'desktop.chat.quoteTargetPane': '分屏 {index} · {title}',
