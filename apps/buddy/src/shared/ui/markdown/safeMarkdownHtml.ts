@@ -1,9 +1,10 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import type { ComputedRef, InjectionKey } from 'vue'
 import type { MarkdownRemoteImagePolicy } from './markdownImage'
+import { readInlineArtifactImageId } from '@buddy-shared/artifacts/inlineArtifactImage'
 import DOMPurify from 'dompurify'
 
-export type MarkdownImageSrcKind = 'remote-https' | 'remote-http' | 'local-protocol' | 'relative' | 'blocked'
+export type MarkdownImageSrcKind = 'remote-https' | 'remote-http' | 'local-protocol' | 'artifact-reference' | 'relative' | 'blocked'
 
 export interface MarkdownHtmlPendingImage {
   element: HTMLImageElement
@@ -241,6 +242,8 @@ export function classifyMarkdownImageSrc(rawSrc: string): MarkdownImageSrcKind {
   const trimmed = rawSrc.trim()
   if (!trimmed)
     return 'blocked'
+  if (readInlineArtifactImageId(trimmed))
+    return 'artifact-reference'
   const compact = stripControlChars(trimmed).replace(/\s+/g, '')
   if (!compact || compact.startsWith('//'))
     return 'blocked'
@@ -522,7 +525,7 @@ export function sanitizeMarkdownHtmlFragment(
       remoteImages.push({ element: image, alt })
       continue
     }
-    if (kind === 'relative') {
+    if (kind === 'relative' || kind === 'artifact-reference') {
       image.removeAttribute('src')
       pendingImages.push({
         element: image,

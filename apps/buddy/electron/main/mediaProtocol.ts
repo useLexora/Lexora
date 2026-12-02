@@ -23,9 +23,10 @@ export async function handleMediaRequest(request: Request, runtime: Pick<BuddySe
     if (url.username || url.password || url.port || url.hash)
       return new Response(null, { status: 400 })
     if (url.protocol === 'lexora-artifact:' && url.hostname === 'inline-image') {
-      if (url.pathname !== '/' || keys.length !== 2 || !keys.every(key => ['conversationId', 'artifactId'].includes(key)))
+      if (url.pathname !== '/' || keys.length !== 3 || !keys.every(key => ['conversationId', 'branchId', 'artifactId'].includes(key)))
         return new Response(null, { status: 400 })
       const input = artifactsRpc.resolveInlineImage.input.parse({
+        branchId: url.searchParams.get('branchId'),
         conversationId: url.searchParams.get('conversationId'),
         artifactId: url.searchParams.get('artifactId'),
       })

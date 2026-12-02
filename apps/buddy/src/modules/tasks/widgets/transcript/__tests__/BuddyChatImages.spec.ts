@@ -8,7 +8,7 @@ import { createChatImageResolver } from '@/modules/tasks/state/artifacts/createC
 import ChatInputImageThumbnail from '../../materials/ChatInputImageThumbnail.vue'
 import BuddyChatMessageContent from '../BuddyChatMessageContent.vue'
 import BuddyChatNarrationBody from '../BuddyChatNarrationBody.vue'
-import { useProvideChatContent } from '../chatContentContext'
+import { provideChatImageScope, useProvideChatContent } from '../chatContentContext'
 
 vi.mock('naive-ui', () => vi.importActual('naive-ui/es/index.mjs'))
 vi.mock('@/modules/buddies', () => ({ useBuddyIdentity: () => shallowRef(null) }))
@@ -49,12 +49,13 @@ function mount(kind: 'message' | 'narration', resolve: (link: TaskFileLink) => P
   })
   const app = createApp({
     setup() {
+      provideChatImageScope(() => ({ conversationId: kind === 'message' ? message.value.conversationId : activeConversation.value, branchId: 'view-branch' }))
       useProvideChatContent({
         openWebLink() {},
         canPreviewFile: () => true,
         previewFile() {},
         writeClipboardText: async () => {},
-        createImageResolver: conversationId => createChatImageResolver(conversationId ?? activeConversation.value, resolve),
+        createImageResolver: (conversationId, branchId) => createChatImageResolver(conversationId ?? activeConversation.value, resolve, branchId),
       })
       return () => kind === 'message'
         ? h(BuddyChatMessageContent, { message: message.value, language: 'zh-CN', writeClipboardText: async () => {} })
@@ -106,15 +107,23 @@ it('keeps a resolved image mounted while later message text grows', async () => 
   }
 })
 
-it('loads a registered image in the message conversation', async () => {
-  const resolve = vi.fn(async ({ conversationId }: TaskFileLink) => file(conversationId))
-  const f = mount('message', resolve, '![Screenshot](artifact-image:photo-1)')
-  await vi.waitFor(() => expect(f.root.querySelector('img')?.getAttribute('src')).toBe('lexora-artifact://inline-image/?conversationId=message-conversation&artifactId=photo-1'))
-  expect(resolve).not.toHaveBeenCalled()
+it('keeps each screenshot beside its paragraph and scopes legacy previews to the viewing branch', async () => {
+  const f = mount('message', async () => {
+    throw new Error('unexpected file reference')
+  }, 'Before\n\n![First](lexora-artifact://preview/photo-1?v=1)\n\nAfter\n\n![Second](artifact-image:photo-2)')
+  await vi.waitFor(() => expect([...f.root.querySelectorAll('img')].map((image) => {
+    const preceding = document.createRange()
+    preceding.selectNodeContents(f.root)
+    preceding.setEndBefore(image)
+    return [image.alt, image.getAttribute('src'), preceding.toString().trim()]
+  })).toEqual([
+    ['First', 'lexora-artifact://inline-image/?conversationId=message-conversation&branchId=view-branch&artifactId=photo-1', expect.stringMatching(/Before$/)],
+    ['Second', 'lexora-artifact://inline-image/?conversationId=message-conversation&branchId=view-branch&artifactId=photo-2', expect.stringMatching(/After$/)],
+  ]))
 })
 
 it.each(['![Screenshot](URL)', '<p><img src="URL" alt="Screenshot"></p>'])('does not load raw artifact protocol URLs in %s', async (markup) => {
-  const url = 'lexora-artifact://inline-image/?conversationId=other&artifactId=photo-1'
+  const url = 'lexora-artifact://inline-image/?conversationId=other&branchId=other-branch&artifactId=photo-1'
   const resolve = vi.fn(async ({ conversationId }: TaskFileLink) => file(conversationId))
   const f = mount('message', resolve, markup.replace('URL', url))
   await vi.waitFor(() => expect(f.root.querySelector('.markstream-vue')).not.toBeNull())

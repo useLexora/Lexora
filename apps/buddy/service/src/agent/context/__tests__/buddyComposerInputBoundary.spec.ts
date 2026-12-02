@@ -628,7 +628,7 @@ async function createFixture(options: {
         : [],
       createInputReferenceExtension(inputReferences),
       createOutputPresentationExtension({
-        artifactService: { presentOutputs: async () => [{ id: 'offline-artifact-1' }] },
+        artifactService: { presentOutputs: async () => [{ id: 'offline-artifact-1', kind: 'file', name: 'report.txt', mimeType: 'text/plain' }] },
         conversationId: 'conversation-1',
         cwd: root,
         getRunId: () => runContext.current?.runId,

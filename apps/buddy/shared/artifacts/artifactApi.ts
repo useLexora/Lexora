@@ -44,7 +44,7 @@ export const artifactsResponseSchemas = {
 } as const
 
 export const artifactsRpc = {
-  resolveInlineImage: { method: 'artifacts.resolveInlineImage', input: z.object({ conversationId: idSchema, artifactId: idSchema }).strict(), response: mediaPreviewLocationSchema },
+  resolveInlineImage: { method: 'artifacts.resolveInlineImage', input: z.object({ conversationId: idSchema, branchId: idSchema, artifactId: idSchema }).strict(), response: mediaPreviewLocationSchema },
   resolveMedia: { method: 'artifacts.resolveMedia', input: artifactsRequestSchemas.artifactPreview, response: mediaPreviewLocationSchema },
   locate: { method: 'artifacts.locate', input: artifactsRequestSchemas.artifactPreview, response: z.object({ path: z.string().refine(isAbsolutePath), kind: z.enum(['file', 'directory']) }).strict() },
   readText: { method: 'artifacts.readText', input: artifactsRequestSchemas.artifactText, response: artifactsResponseSchemas.artifactText },

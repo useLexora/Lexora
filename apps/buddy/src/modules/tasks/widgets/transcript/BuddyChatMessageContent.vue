@@ -20,7 +20,7 @@ import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
 import BuddyChatResourceReference from './BuddyChatResourceReference.vue'
 import BuddyChatUserBubble from './BuddyChatUserBubble.vue'
 import { useChatBuddyId } from './chatBuddyIdentity'
-import { tryUseChatContent } from './chatContentContext'
+import { tryUseChatContent, useChatImageResolver } from './chatContentContext'
 
 const props = withDefaults(defineProps<{
   final?: boolean
@@ -58,8 +58,7 @@ const fileLinkMenu = computed(() => {
   const source = fileLinkSource.value
   return provider ? (href: string) => provider(href, source) : undefined
 })
-const conversationId = computed(() => props.message.conversationId)
-const resolveImage = computed(() => chatContent?.createImageResolver?.(conversationId.value))
+const resolveImage = useChatImageResolver(() => props.message.conversationId)
 const materialStrip = useTemplateRef('materialStrip')
 const text = computed(() => getChatMessageDisplayText(
   props.message,

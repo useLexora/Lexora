@@ -13,7 +13,7 @@ export interface RegisterArtifactRpcOptions {
 
 export function registerArtifactRpc(options: RegisterArtifactRpcOptions): () => void {
   const disposers = [
-    registerRuntimeRequest(options.rpc, artifactsRpc.resolveInlineImage, input => options.service.resolveInlineImage(input.conversationId, input.artifactId)),
+    registerRuntimeRequest(options.rpc, artifactsRpc.resolveInlineImage, input => options.service.resolveInlineImage(input.conversationId, input.branchId, input.artifactId)),
     registerRuntimeRequest(options.rpc, artifactsRpc.resolveMedia, input => options.service.resolveMedia(input.artifactId)),
     registerRuntimeRequest(options.rpc, artifactsRpc.locate, input => options.service.locate(input.artifactId)),
     options.rpc.onRequest('artifacts.resolveBrowserEntry', (params) => {

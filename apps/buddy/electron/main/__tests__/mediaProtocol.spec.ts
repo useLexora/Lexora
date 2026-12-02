@@ -96,17 +96,17 @@ describe('controlled media protocol', () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
   })
 
-  it('streams inline artifact images with the conversation and artifact IDs', async () => {
+  it('streams inline artifact images with their conversation and viewing branch', async () => {
     const bytes = Buffer.from('image bytes')
     const f = await fixture(bytes, 'screenshot.png')
     const runtime = {
       request: async (method: string, input: unknown) => {
         expect(method).toBe(artifactsRpc.resolveInlineImage.method)
-        expect(input).toEqual({ conversationId: 'task', artifactId: 'screenshot' })
+        expect(input).toEqual({ conversationId: 'task', branchId: 'branch', artifactId: 'screenshot' })
         return f.resolve()
       },
     }
-    const url = 'lexora-artifact://inline-image/?conversationId=task&artifactId=screenshot'
+    const url = 'lexora-artifact://inline-image/?conversationId=task&branchId=branch&artifactId=screenshot'
     const response = await handleMediaRequest(new Request(url), runtime)
     expect(response.status).toBe(200)
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)

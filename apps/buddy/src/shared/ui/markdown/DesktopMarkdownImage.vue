@@ -44,7 +44,7 @@ watch(
       return
     }
 
-    const kind = src.startsWith('artifact-image:') ? 'relative' : classifyMarkdownImageSrc(src)
+    const kind = classifyMarkdownImageSrc(src)
     if (kind === 'remote-https') {
       state.value = remotePolicy === 'allow' ? { kind: 'remote', src } : { kind: 'blocked' }
       return

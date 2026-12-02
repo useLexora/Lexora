@@ -24,7 +24,7 @@ export interface CreateOutputPresentationExtensionOptions {
       cwd: string
       grants: readonly DirectoryGrant[]
       paths: readonly string[]
-    }) => Promise<Array<{ id: string }>>
+    }) => Promise<Array<{ id: string, kind: 'file' | 'directory', name: string, mimeType: string }>>
   }
   conversationId: string
   cwd: string
@@ -55,9 +55,11 @@ export function createOutputPresentationExtension(
               paths: input.paths,
             })
             const artifactIds = artifacts.map(artifact => artifact.id)
+            const images = artifacts.filter(artifact => artifact.kind === 'file' && artifact.mimeType.startsWith('image/'))
+              .map(artifact => ({ name: artifact.name, inlineRef: `artifact-image:${artifact.id}` }))
             return {
               content: [{
-                text: JSON.stringify({ artifactIds, presentedCount: artifactIds.length }),
+                text: JSON.stringify({ artifactIds, presentedCount: artifactIds.length, ...(images.length ? { images } : {}) }),
                 type: 'text' as const,
               }],
               details: { artifactIds },
@@ -72,7 +74,7 @@ export function createOutputPresentationExtension(
         parameters: outputPresentParameters,
         promptGuidelines: [
           'After creating or updating user-facing deliverables with file or shell tools, call lexora_output_present with the exact files or directories the user should receive.',
-          'For an image shown inline in the current conversation, use Markdown ![description](artifact-image:ARTIFACT_ID) with its returned artifact ID. Use the output card for other files.',
+          'For ordinary delivery, use the output cards without repeating images in the reply. Only when explaining or comparing specific images inline, use ![description](inlineRef) with the matching returned image reference, never the original absolute path.',
           'Do not present supporting files merely because they changed. Present multiple files individually unless their containing directory is itself the requested deliverable.',
           'Do not call lexora_output_present for outputs already returned by dedicated generation tools such as lexora_image_generate or lexora_image_chroma_key.',
         ],

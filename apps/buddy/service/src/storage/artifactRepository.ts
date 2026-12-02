@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { createConversationHistoryStore } from './conversationHistoryRepository'
 import { withTransaction } from './database'
 
 export type ArtifactKind = 'directory' | 'file'
@@ -23,6 +24,7 @@ export interface ArtifactRepository {
   findByCurrentPath: (conversationId: string, currentPath: string) => ArtifactRecord | null
   findById: (id: string) => ArtifactRecord | null
   findVisibleById: (id: string) => ArtifactRecord | null
+  isPublishedOnBranch: (conversationId: string, branchId: string, artifactId: string) => boolean
   listForConversation: (conversationId: string) => ArtifactRecord[]
   save: (record: ArtifactRecord) => ArtifactRecord
 }
@@ -44,6 +46,14 @@ interface ArtifactRow {
 }
 
 export function createArtifactRepository(database: DatabaseSync): ArtifactRepository {
+  let lineage: ReturnType<typeof createConversationHistoryStore>['lineage'] | undefined
+  const findBranch = database.prepare('SELECT 1 FROM conversation_branches WHERE conversation_id = ? AND id = ?')
+  const published = database.prepare(`SELECT 1 FROM conversation_publications p
+    JOIN run_events e ON e.run_id = p.run_id AND e.sequence = p.source_sequence
+    WHERE p.conversation_id = ? AND p.branch_id = ? AND p.kind = 'output' AND e.event_type = 'output.produced'
+      AND (? IS NULL OR p.sequence <= (SELECT sequence FROM conversation_publications WHERE message_id = ?))
+      AND EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.artifactIds') WHERE value = ?)
+    LIMIT 1`)
   const find = database.prepare('SELECT * FROM artifacts WHERE id = ?')
   const findByCurrentPath = database.prepare(`
     SELECT * FROM artifacts
@@ -91,6 +101,15 @@ export function createArtifactRepository(database: DatabaseSync): ArtifactReposi
     findVisibleById(id) {
       const row = findVisible.get(id) as ArtifactRow | undefined
       return row ? toArtifact(row) : null
+    },
+    isPublishedOnBranch(conversationId, branchId, artifactId) {
+      if (!findBranch.get(conversationId, branchId))
+        return false
+      lineage ??= createConversationHistoryStore(database).lineage
+      return lineage.listVisibleSegments(conversationId, branchId).some((segment) => {
+        const fork = segment.throughMessage?.id ?? null
+        return !!published.get(conversationId, segment.branchId, fork, fork, artifactId)
+      })
     },
     listForConversation(conversationId) {
       return (listForConversation.all(conversationId) as unknown as ArtifactRow[])

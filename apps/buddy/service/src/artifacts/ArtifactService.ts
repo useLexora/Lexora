@@ -391,8 +391,10 @@ export class ArtifactService {
     return { path: target.path, kind: target.kind }
   }
 
-  async resolveInlineImage(conversationId: string, id: string) {
+  async resolveInlineImage(conversationId: string, branchId: string, id: string) {
     const artifact = this.#requireConversationArtifact(conversationId, id)
+    if (!this.#repository.isPublishedOnBranch(conversationId, branchId, id))
+      throw new ArtifactError('ARTIFACT_NOT_FOUND')
     if (artifact.kind !== 'file' || !isImageMimeType(artifact.mimeType))
       throw new FileReadError('FILE_UNSUPPORTED')
     const target = await resolveArtifactFile(artifact)
