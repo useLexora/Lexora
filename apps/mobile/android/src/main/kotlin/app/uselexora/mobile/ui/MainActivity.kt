@@ -14,7 +14,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
-import android.app.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import android.content.Intent
 import android.graphics.Color
 import android.content.res.ColorStateList
@@ -629,9 +630,22 @@ class MainActivity : ComponentActivity() {
     }
     private fun chooseSpaceFilter() {
         val values = listOf(JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces)), JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) + ui.spaces
-        AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_view_spaces)).setSingleChoiceItems(values.map { it.getString("name") }.toTypedArray(), values.indexOfFirst { (it.opt("id") as? String) == ui.selectedSpaceId }) { dialog, index ->
-            selectSpaceFilter(values[index]); dialog.dismiss()
-        }.setNegativeButton(mobileText(R.string.label_cancel), null).show()
+        val selectedIndex = values.indexOfFirst { (it.opt("id") as? String) == ui.selectedSpaceId }
+        MobileDialog.showList(
+            activity = this,
+            title = mobileText(R.string.mobile_view_spaces),
+            icon = Icons.Outlined.FolderOpen,
+            singleChoice = true,
+            items = values.mapIndexed { index, space ->
+                MobileDialogListItem(
+                    title = space.getString("name"),
+                    selected = index == selectedIndex,
+                    icon = Icons.Outlined.FolderOpen,
+                )
+            },
+            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+            onSelect = { index -> selectSpaceFilter(values[index]) },
+        )
     }
     private fun refreshSpaces() {
         val current = client?.takeIf { it.isConnected } ?: return
@@ -717,22 +731,55 @@ class MainActivity : ComponentActivity() {
     private fun manageDevice(id: String) {
         val device = connection.savedDevices().firstOrNull { it.id == id } ?: return
         val actions = if (device.selected) arrayOf(R.string.mobile_rename, R.string.mobile_connection_settings, R.string.mobile_unpair) else arrayOf(R.string.mobile_connect_to_this_service, R.string.mobile_rename, R.string.mobile_remove_phone_connection)
-        AlertDialog.Builder(this).setTitle(device.name).setNegativeButton(mobileText(R.string.review_close), null).setItems(actions.map { mobileText(it) }.toTypedArray()) { _, index ->
-            when (actions[index]) {
-                R.string.mobile_connect_to_this_service -> switchDevice(id)
-                R.string.mobile_connection_settings -> showConnection()
-                R.string.mobile_unpair -> leavePairing(connection.description())
-                R.string.mobile_rename -> {
-                    val input = EditText(this).apply { setSingleLine(); setText(device.name); selectAll(); filters = arrayOf(android.text.InputFilter.LengthFilter(80)) }
-                    AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_service_name)).setView(input).setNegativeButton(mobileText(R.string.label_cancel), null).setPositiveButton(mobileText(R.string.save_file)) { _, _ ->
-                        val name = input.text.toString().trim()
-                        if (name.isNotEmpty()) { connection.renameDevice(id, name); refreshDevices() }
-                    }.show()
+        MobileDialog.showList(
+            activity = this,
+            title = device.name,
+            icon = Icons.Outlined.Dns,
+            items = actions.map { actionId ->
+                MobileDialogListItem(
+                    title = mobileText(actionId),
+                    icon = when (actionId) {
+                        R.string.mobile_connect_to_this_service -> Icons.Outlined.Link
+                        R.string.mobile_rename -> Icons.Outlined.Edit
+                        R.string.mobile_connection_settings -> Icons.Outlined.Settings
+                        else -> Icons.Outlined.LinkOff
+                    },
+                )
+            },
+            negative = MobileDialogAction(mobileText(R.string.review_close)),
+            onSelect = { index ->
+                when (actions[index]) {
+                    R.string.mobile_connect_to_this_service -> switchDevice(id)
+                    R.string.mobile_connection_settings -> showConnection()
+                    R.string.mobile_unpair -> leavePairing(connection.description())
+                    R.string.mobile_rename -> {
+                        MobileDialog.showInput(
+                            activity = this,
+                            title = mobileText(R.string.mobile_service_name),
+                            initialValue = device.name,
+                            maxLength = 80,
+                            confirmLabel = mobileText(R.string.save_file),
+                            cancelLabel = mobileText(R.string.label_cancel),
+                            icon = Icons.Outlined.Edit,
+                        ) { name ->
+                            connection.renameDevice(id, name)
+                            refreshDevices()
+                        }
+                    }
+                    else -> MobileDialog.showMessage(
+                        activity = this,
+                        title = mobileText(R.string.mobile_remove, device.name),
+                        message = mobileText(R.string.mobile_only_the_connection_on_this_phone_will_be_removed),
+                        icon = Icons.Outlined.DeleteOutline,
+                        negative = MobileDialogAction(mobileText(R.string.mobile_keep)),
+                        positive = MobileDialogAction(mobileText(R.string.mobile_remove_2), destructive = true) {
+                            connection.forgetDevice(id)
+                            refreshDevices()
+                        },
+                    )
                 }
-                else -> AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_remove, device.name)).setMessage(mobileText(R.string.mobile_only_the_connection_on_this_phone_will_be_removed))
-                    .setNegativeButton(mobileText(R.string.mobile_keep), null).setPositiveButton(mobileText(R.string.mobile_remove_2)) { _, _ -> connection.forgetDevice(id); refreshDevices() }.show()
-            }
-        }.show()
+            },
+        )
     }
     private fun disconnect() {
         session.disconnect()
@@ -793,9 +840,12 @@ class MainActivity : ComponentActivity() {
     }
     private fun reviewMissingInput(current: ProductClient, checked: app.uselexora.mobile.storage.OutboxItem) {
         val owner = operationOwner()
-        AlertDialog.Builder(this).setMessage(mobileText(R.string.send_review_missing))
-            .setNegativeButton(mobileText(R.string.label_cancel), null)
-            .setPositiveButton(mobileText(R.string.send_back_to_edit)) { _, _ ->
+        MobileDialog.showMessage(
+            activity = this,
+            message = mobileText(R.string.send_review_missing),
+            icon = Icons.Outlined.History,
+            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+            positive = MobileDialogAction(mobileText(R.string.send_back_to_edit)) {
                 if (isCurrent(owner) && foreground && current.isConnected) work {
                     val fresh = CommandOutbox(store).reconcile(current, checked)
                     if (fresh.state == "not_found") store.releaseComposerCommand(fresh, reviewed = true)
@@ -811,7 +861,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }.show()
+            },
+        )
     }
     private fun loadMessageDetail(message: JSONObject) {
         val id = message.getString("id")
@@ -969,14 +1020,20 @@ class MainActivity : ComponentActivity() {
     private fun restoreArchivedTask(task: JSONObject) {
         val current = client?.takeIf { it.isConnected && it.supports("conversations.restoreArchive") } ?: return
         val owner = operationOwner()
-        AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_restore_task)).setMessage(mobileText(R.string.mobile_restore_task_confirm))
-            .setNegativeButton(mobileText(R.string.label_cancel), null).setPositiveButton(mobileText(R.string.mobile_restore_task)) { _, _ ->
-                if (!isCurrent(owner) || client !== current) return@setPositiveButton
+        MobileDialog.showMessage(
+            activity = this,
+            title = mobileText(R.string.mobile_restore_task),
+            message = mobileText(R.string.mobile_restore_task_confirm),
+            icon = Icons.Outlined.Unarchive,
+            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+            positive = MobileDialogAction(mobileText(R.string.mobile_restore_task)) {
+                if (!isCurrent(owner) || client !== current) return@MobileDialogAction
                 work {
                     requireAccepted(CommandOutbox(store).submit(current, "conversations.restoreArchive", JSONObject().put("conversationId", task.getString("id")).put("expectedRevision", task.getString("revision"))))
                     onUi { if (isCurrent(owner)) { loadTaskPage() } }
                 }
-            }.show()
+            },
+        )
     }
     private fun changeMember(action: MobileAction, member: JSONObject) {
         val current = client?.takeIf { it.isConnected } ?: return
@@ -1006,7 +1063,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (action == MobileAction.RemoveMember) AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_remove_partner)).setMessage(mobileText(R.string.mobile_remove_partner_confirm)).setNegativeButton(mobileText(R.string.label_cancel), null).setPositiveButton(mobileText(R.string.mobile_remove_partner)) { _, _ -> submit() }.show()
+        if (action == MobileAction.RemoveMember) MobileDialog.showMessage(
+            activity = this,
+            title = mobileText(R.string.mobile_remove_partner),
+            message = mobileText(R.string.mobile_remove_partner_confirm),
+            icon = Icons.Outlined.PersonRemove,
+            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+            positive = MobileDialogAction(mobileText(R.string.mobile_remove_partner), destructive = true) { submit() },
+        )
         else submit()
     }
     private fun returnLatest() {
@@ -1305,11 +1369,15 @@ class MainActivity : ComponentActivity() {
                     else sendIssue = input.scope to mobileText(R.string.send_failed_reason, reason)
                 } else {
                     localEcho = null; restoreInput()
-                    AlertDialog.Builder(this).setMessage(mobileText(R.string.send_review_text))
-                        .setNegativeButton(mobileText(R.string.send_back_to_edit), null)
-                        .setPositiveButton(mobileText(R.string.send_again)) { _, _ ->
+                    MobileDialog.showMessage(
+                        activity = this,
+                        message = mobileText(R.string.send_review_text),
+                        icon = Icons.Outlined.Refresh,
+                        negative = MobileDialogAction(mobileText(R.string.send_back_to_edit)),
+                        positive = MobileDialogAction(mobileText(R.string.send_again)) {
                             if (isCurrent(owner)) send(method, reviewed = review.draft)
-                        }.show()
+                        },
+                    )
                 }
             }
         }, settled = {
@@ -1375,15 +1443,33 @@ class MainActivity : ComponentActivity() {
             onUi {
                 if (partition != owner || scope != target || selectedTask != null || !composer.isEnabled) return@onUi
                 val labels = arrayOf(mobileText(R.string.label_no_space)) + spaces.map { it.getString("name") }.toTypedArray()
-                val dialog = AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_choose_an_existing_service_space)).setItems(labels) { _, index ->
-                    if (partition == owner && scope == target && composer.isEnabled) {
-                        val selected = spaces.getOrNull(index - 1)
-                        spaceId = selected?.getString("id"); spaceName = selected?.getString("name")
-                        renderSpace(); persistInput(composer.text.toString())
-                    }
-                }.setNegativeButton(mobileText(R.string.label_cancel), null)
-                if (!result.isNull("nextCursor")) dialog.setNeutralButton(mobileText(R.string.next_page)) { _, _ -> if (partition == owner && scope == target) chooseSpace(result.getString("nextCursor")) }
-                dialog.show()
+                MobileDialog.showList(
+                    activity = this,
+                    title = mobileText(R.string.mobile_choose_an_existing_service_space),
+                    icon = Icons.Outlined.FolderOpen,
+                    items = labels.mapIndexed { index, label ->
+                        val itemId = spaces.getOrNull(index - 1)?.getString("id")
+                        MobileDialogListItem(
+                            title = label,
+                            selected = itemId == spaceId,
+                            icon = Icons.Outlined.FolderOpen,
+                        )
+                    },
+                    singleChoice = true,
+                    negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+                    neutral = if (!result.isNull("nextCursor")) {
+                        MobileDialogAction(mobileText(R.string.next_page)) {
+                            if (partition == owner && scope == target) chooseSpace(result.getString("nextCursor"))
+                        }
+                    } else null,
+                    onSelect = { index ->
+                        if (partition == owner && scope == target && composer.isEnabled) {
+                            val selected = spaces.getOrNull(index - 1)
+                            spaceId = selected?.getString("id"); spaceName = selected?.getString("name")
+                            renderSpace(); persistInput(composer.text.toString())
+                        }
+                    },
+                )
             }
         }
     }
@@ -1595,45 +1681,89 @@ class MainActivity : ComponentActivity() {
         val current = connection.description()
         val hasSaved = connection.hasSavedIdentity()
         onUi {
-            val dialog = AlertDialog.Builder(this).setTitle(mobileText(R.string.label_current_service)).setMessage(if (current == null) mobileText(R.string.mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code) else mobileText(R.string.mobile_address, current.getString("endpoint"), if (client?.isConnected != true) mobileText(R.string.mobile_currently_disconnected) else mobileText(R.string.mobile_authenticated_connection_established))).setNegativeButton(mobileText(R.string.review_close), null)
-            if (current != null && client?.isConnected != true) {
-                dialog.setPositiveButton(mobileText(R.string.label_scan_to_connect)) { _, _ -> handleAction(MobileAction.ScanDevice, null) }
-            }
-            if (hasSaved) dialog.setNeutralButton(if (current == null) mobileText(R.string.mobile_cancel_pairing) else mobileText(R.string.mobile_unpair)) { _, _ -> leavePairing(current) }
-            dialog.show()
+            MobileDialog.showMessage(
+                activity = this,
+                title = mobileText(R.string.label_current_service),
+                message = if (current == null) {
+                    mobileText(R.string.mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code)
+                } else {
+                    mobileText(
+                        R.string.mobile_address,
+                        current.getString("endpoint"),
+                        if (client?.isConnected != true) mobileText(R.string.mobile_currently_disconnected) else mobileText(R.string.mobile_authenticated_connection_established),
+                    )
+                },
+                icon = Icons.Outlined.Dns,
+                selectable = true,
+                negative = MobileDialogAction(mobileText(R.string.review_close)),
+                positive = if (current != null && client?.isConnected != true) {
+                    MobileDialogAction(mobileText(R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
+                } else null,
+                neutral = if (hasSaved) {
+                    MobileDialogAction(
+                        label = if (current == null) mobileText(R.string.mobile_cancel_pairing) else mobileText(R.string.mobile_unpair),
+                        destructive = true,
+                    ) { leavePairing(current) }
+                } else null,
+            )
         }
     }
     private fun leavePairing(expected: JSONObject?) {
         val actions = if (expected == null) arrayOf(mobileText(R.string.mobile_remove_incomplete_pairing)) else arrayOf(mobileText(R.string.mobile_revoke_service_access_and_unpair), mobileText(R.string.mobile_remove_phone_connection_only))
-        AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_unpair_from_this_service)).setItems(actions) { _, index ->
-            val revoke = expected != null && index == 0
-            AlertDialog.Builder(this).setTitle(if (revoke) mobileText(R.string.mobile_revoke_access_and_unpair) else mobileText(R.string.mobile_remove_phone_connection_2))
-                .setMessage(if (revoke) mobileText(R.string.mobile_this_revokes_this_phone_s_access_to_the_service) else mobileText(R.string.mobile_this_deletes_the_local_connection_credentials_and_keeps_local))
-                .setPositiveButton(if (revoke) mobileText(R.string.mobile_revoke_and_unpair) else mobileText(R.string.mobile_remove_connection)) { _, _ ->
-                    if (disconnecting) return@setPositiveButton
-                    disconnecting = true
-                    session.invalidate()
-                    ui.notice = if (revoke) mobileText(R.string.mobile_revoking_service_access) else mobileText(R.string.mobile_removing_phone_connection)
-                    work {
-                        try {
-                            val revoked = if (revoke) connection.logout(expected!!) else { connection.forget(expected); false }
-                            onUi {
-                                app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
-                                partition = "unpaired-local"; scope = "global"; selectedTask = null; conversationTarget = null
-                                navigation++; acceptedEchoes.clear(); displayedMessages = null; taskPager.clear(); materialPager.clear(); messageItems = emptyList()
-                                ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
-                                ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All; syncUi()
-                                ui.screen = MobileScreen.Devices; refreshDevices(); restoreInput()
-                                ui.connectionLabel = mobileText(R.string.mobile_no_service_connected_scan_a_qr_code_to_connect)
-                                ui.notice = if (revoked) mobileText(R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft) else mobileText(R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed)
-                            }
-                        } finally { onUi { disconnecting = false } }
-                    }
-                }.setNegativeButton(mobileText(R.string.label_cancel), null).show()
-        }.setNegativeButton(mobileText(R.string.label_cancel), null).show()
+        MobileDialog.showList(
+            activity = this,
+            title = mobileText(R.string.mobile_unpair_from_this_service),
+            icon = Icons.Outlined.LinkOff,
+            items = actions.map { MobileDialogListItem(title = it, icon = Icons.Outlined.LinkOff) },
+            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+            onSelect = { index ->
+                val revoke = expected != null && index == 0
+                MobileDialog.showMessage(
+                    activity = this,
+                    title = if (revoke) mobileText(R.string.mobile_revoke_access_and_unpair) else mobileText(R.string.mobile_remove_phone_connection_2),
+                    message = if (revoke) mobileText(R.string.mobile_this_revokes_this_phone_s_access_to_the_service) else mobileText(R.string.mobile_this_deletes_the_local_connection_credentials_and_keeps_local),
+                    icon = Icons.Outlined.WarningAmber,
+                    negative = MobileDialogAction(mobileText(R.string.label_cancel)),
+                    positive = MobileDialogAction(
+                        label = if (revoke) mobileText(R.string.mobile_revoke_and_unpair) else mobileText(R.string.mobile_remove_connection),
+                        destructive = true,
+                    ) {
+                        if (disconnecting) return@MobileDialogAction
+                        disconnecting = true
+                        session.invalidate()
+                        ui.notice = if (revoke) mobileText(R.string.mobile_revoking_service_access) else mobileText(R.string.mobile_removing_phone_connection)
+                        work {
+                            try {
+                                val revoked = if (revoke) connection.logout(expected!!) else { connection.forget(expected); false }
+                                onUi {
+                                    app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
+                                    partition = "unpaired-local"; scope = "global"; selectedTask = null; conversationTarget = null
+                                    navigation++; acceptedEchoes.clear(); displayedMessages = null; taskPager.clear(); materialPager.clear(); messageItems = emptyList()
+                                    ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
+                                    ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All; syncUi()
+                                    ui.screen = MobileScreen.Devices; refreshDevices(); restoreInput()
+                                    ui.connectionLabel = mobileText(R.string.mobile_no_service_connected_scan_a_qr_code_to_connect)
+                                    ui.notice = if (revoked) mobileText(R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft) else mobileText(R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed)
+                                }
+                            } finally { onUi { disconnecting = false } }
+                        }
+                    },
+                )
+            },
+        )
     }
     private fun showApprovals() {
-        if (demo) { AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_review_operation)).setMessage(mobileText(R.string.mobile_source_demo_task_operation_read_an_authorized_directory_scope)).setPositiveButton(mobileText(R.string.mobile_allow_this_time)) { _, _ -> ui.notice = mobileText(R.string.mobile_demo_approval_completed) }.setNegativeButton(mobileText(R.string.review_deny)) { _, _ -> ui.notice = mobileText(R.string.mobile_demo_approval_denied) }.show(); return }
+        if (demo) {
+            MobileDialog.showMessage(
+                activity = this,
+                title = mobileText(R.string.mobile_review_operation),
+                message = mobileText(R.string.mobile_source_demo_task_operation_read_an_authorized_directory_scope),
+                icon = Icons.Outlined.Shield,
+                negative = MobileDialogAction(mobileText(R.string.review_deny), destructive = true) { ui.notice = mobileText(R.string.mobile_demo_approval_denied) },
+                positive = MobileDialogAction(mobileText(R.string.mobile_allow_this_time)) { ui.notice = mobileText(R.string.mobile_demo_approval_completed) },
+            )
+            return
+        }
         conversationTarget?.let { operations.approvalsForTask(it.conversationId, it.branchId) } ?: operations.approvals()
     }
     private var messageMenuOwner = ""
@@ -1844,9 +1974,23 @@ class MainActivity : ComponentActivity() {
 
     private fun showFileRecords() {
         val options = listOf(R.string.upload_history to ::showTransfers, R.string.draft_attachments to ::showDraftFiles, R.string.local_files_storage to ::showLocalFiles)
-        AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_local_files_and_uploads))
-            .setItems(options.map { mobileText(it.first) }.toTypedArray()) { _, index -> options[index].second() }
-            .setNegativeButton(mobileText(R.string.review_close), null).show()
+        MobileDialog.showList(
+            activity = this,
+            title = mobileText(R.string.mobile_local_files_and_uploads),
+            icon = Icons.Outlined.FolderOpen,
+            items = options.map { (resId, _) ->
+                MobileDialogListItem(
+                    title = mobileText(resId),
+                    icon = when (resId) {
+                        R.string.upload_history -> Icons.Outlined.CloudUpload
+                        R.string.draft_attachments -> Icons.Outlined.AttachFile
+                        else -> Icons.Outlined.Storage
+                    },
+                )
+            },
+            negative = MobileDialogAction(mobileText(R.string.review_close)),
+            onSelect = { index -> options[index].second() },
+        )
     }
     private fun captureFileTarget(): Boolean {
         if (!composer.isEnabled) { ui.notice = mobileText(R.string.mobile_this_input_contains_preserved_content_add_attachments_on_the); return false }
@@ -2032,31 +2176,82 @@ class MainActivity : ComponentActivity() {
         val items = transfers.list(partition).filter { it.optString("kind") == "upload" || it.optString("kind") == "capture" && it.optString("state") == "captured" }
         items.filter { store.uploadSubmitted(it) }.forEach { it.put("state", "adopted"); transfers.save(it) }
         val states = mapOf("captured" to mobileText(R.string.mobile_photo_saved_on_phone_ready_to_attach), "staged" to mobileText(R.string.mobile_saved_on_phone_2), "receiving" to mobileText(R.string.mobile_upload_pending), "ready" to mobileText(R.string.mobile_attachment_ready), "adopted" to mobileText(R.string.mobile_submitted), "cancelled" to mobileText(R.string.mobile_cancelled))
-        AlertDialog.Builder(this).setTitle(mobileText(R.string.upload_history)).setItems(items.map { "${it.getJSONObject("file").getString("name")} · ${states[it.optString("state")] ?: mobileText(R.string.mobile_unconfirmed)}" }.toTypedArray()) { _, index ->
-            val transfer = items[index]
-            val dialog = AlertDialog.Builder(this).setTitle(transfer.getJSONObject("file").getString("name")).setMessage(mobileText(R.string.mobile_this_file_still_belongs_to_the_draft_selected_when)).setNegativeButton(mobileText(R.string.review_close), null)
-            if (transfer.optString("kind") == "capture") {
-                dialog.setPositiveButton(mobileText(R.string.mobile_continue_adding_photo)) { _, _ -> work { val staged = files.stageCapture(transfer); onUi { uploadTransfer(staged) } } }
-                dialog.setNeutralButton(mobileText(R.string.mobile_delete_phone_photo)) { _, _ -> AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_delete_this_unuploaded_photo)).setMessage(mobileText(R.string.mobile_delete_the_app_s_saved_photo_your_input_is)).setNegativeButton(mobileText(R.string.mobile_keep), null).setPositiveButton(mobileText(R.string.review_delete)) { _, _ -> work { PhotoStore(this, transfers).discard(transfer); onUi { showTransfers() } } }.show() }
-            } else if (transfer.optString("state") !in setOf("adopted", "cancelled")) {
-                if (transfer.optString("state") == "ready" && !transfer.has("inputId")) dialog.setPositiveButton(mobileText(R.string.mobile_review_draft_and_attach)) { _, _ -> reviewTransfer(transfer) }
-                else dialog.setPositiveButton(if (transfer.optString("state") == "ready") mobileText(R.string.mobile_refresh_attachment) else mobileText(R.string.mobile_resume_upload)) { _, _ -> uploadTransfer(transfer) }
-                dialog.setNeutralButton(mobileText(R.string.mobile_cancel_upload)) { _, _ -> work { files.cancel(connected(), transfer); onUi { showTransfers() } } }
-            }
-            dialog.show()
-        }.setNegativeButton(mobileText(R.string.review_close), null).show()
+        MobileDialog.showList(
+            activity = this,
+            title = mobileText(R.string.upload_history),
+            icon = Icons.Outlined.CloudUpload,
+            items = items.map { item ->
+                MobileDialogListItem(
+                    title = "${item.getJSONObject("file").getString("name")} · ${states[item.optString("state")] ?: mobileText(R.string.mobile_unconfirmed)}",
+                    icon = if (item.optString("kind") == "capture") Icons.Outlined.PhotoCamera else Icons.Outlined.AttachFile,
+                )
+            },
+            negative = MobileDialogAction(mobileText(R.string.review_close)),
+            onSelect = { index ->
+                val transfer = items[index]
+                val positive = when {
+                    transfer.optString("kind") == "capture" -> MobileDialogAction(mobileText(R.string.mobile_continue_adding_photo)) {
+                        work { val staged = files.stageCapture(transfer); onUi { uploadTransfer(staged) } }
+                    }
+                    transfer.optString("state") !in setOf("adopted", "cancelled") -> {
+                        if (transfer.optString("state") == "ready" && !transfer.has("inputId")) {
+                            MobileDialogAction(mobileText(R.string.mobile_review_draft_and_attach)) { reviewTransfer(transfer) }
+                        } else {
+                            MobileDialogAction(if (transfer.optString("state") == "ready") mobileText(R.string.mobile_refresh_attachment) else mobileText(R.string.mobile_resume_upload)) {
+                                uploadTransfer(transfer)
+                            }
+                        }
+                    }
+                    else -> null
+                }
+                val neutral = when {
+                    transfer.optString("kind") == "capture" -> MobileDialogAction(mobileText(R.string.mobile_delete_phone_photo), destructive = true) {
+                        MobileDialog.showMessage(
+                            activity = this,
+                            title = mobileText(R.string.mobile_delete_this_unuploaded_photo),
+                            message = mobileText(R.string.mobile_delete_the_app_s_saved_photo_your_input_is),
+                            icon = Icons.Outlined.DeleteOutline,
+                            negative = MobileDialogAction(mobileText(R.string.mobile_keep)),
+                            positive = MobileDialogAction(mobileText(R.string.review_delete), destructive = true) {
+                                work { PhotoStore(this, transfers).discard(transfer); onUi { showTransfers() } }
+                            },
+                        )
+                    }
+                    transfer.optString("state") !in setOf("adopted", "cancelled") -> MobileDialogAction(mobileText(R.string.mobile_cancel_upload), destructive = true) {
+                        work { files.cancel(connected(), transfer); onUi { showTransfers() } }
+                    }
+                    else -> null
+                }
+                MobileDialog.showMessage(
+                    activity = this,
+                    title = transfer.getJSONObject("file").getString("name"),
+                    message = mobileText(R.string.mobile_this_file_still_belongs_to_the_draft_selected_when),
+                    icon = Icons.Outlined.AttachFile,
+                    negative = MobileDialogAction(mobileText(R.string.review_close)),
+                    neutral = neutral,
+                    positive = positive,
+                )
+            },
+        )
     }
     private fun reviewTransfer(transfer: JSONObject) = work {
         val current = connected()
         val reviewed = files.reviewAdoption(current, transfer)
         onUi {
-            AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_add_attachment_to_the_original_draft))
-                .setMessage(mobileText(R.string.mobile_content_currently_saved_on_the_service_only_will_be, MobileContentAdapter.text(reviewed.getJSONObject("content")), transfer.getJSONObject("file").getString("name")))
-                .setNegativeButton(mobileText(R.string.mobile_keep_attachment), null).setPositiveButton(mobileText(R.string.mobile_attach_to_this_version)) { _, _ -> work {
-                    if (client !== current) throw ProtocolFailure("REVIEW_CHANGED")
-                    files.adoptReviewed(current, transfer, reviewed)
-                    onUi { if (partition == transfer.getString("partition") && scope == transfer.getString("scope")) restoreInput(); showNotice(mobileText(R.string.mobile_attachment_added)) }
-                } }.show()
+            MobileDialog.showMessage(
+                activity = this,
+                title = mobileText(R.string.mobile_add_attachment_to_the_original_draft),
+                message = mobileText(R.string.mobile_content_currently_saved_on_the_service_only_will_be, MobileContentAdapter.text(reviewed.getJSONObject("content")), transfer.getJSONObject("file").getString("name")),
+                icon = Icons.Outlined.AttachFile,
+                negative = MobileDialogAction(mobileText(R.string.mobile_keep_attachment)),
+                positive = MobileDialogAction(mobileText(R.string.mobile_attach_to_this_version)) {
+                    work {
+                        if (client !== current) throw ProtocolFailure("REVIEW_CHANGED")
+                        files.adoptReviewed(current, transfer, reviewed)
+                        onUi { if (partition == transfer.getString("partition") && scope == transfer.getString("scope")) restoreInput(); showNotice(mobileText(R.string.mobile_attachment_added)) }
+                    }
+                },
+            )
         }
     }
     private fun showTaskFiles(conversationId: String) {
@@ -2114,12 +2309,19 @@ class MainActivity : ComponentActivity() {
             val record = transfers.get(id.removePrefix("transfer:"))?.takeIf {
                 it.optString("partition") == owner && ownsTransfer(it, store.draft(owner, targetScope))
             } ?: return
-            AlertDialog.Builder(this).setTitle(record.getJSONObject("file").getString("name"))
-                .setMessage(mobileText(R.string.mobile_this_file_is_saved_on_the_phone_and_will))
-                .setPositiveButton(mobileText(R.string.incoming_retry)) { _, _ -> if (owner == partition && targetScope == scope) {
-                    if (record.optString("kind") == "capture") work { val staged = files.stageCapture(record); onUi { uploadTransfer(staged) } }
-                    else uploadTransfer(record)
-                } }.setNegativeButton(mobileText(R.string.review_close), null).show()
+            MobileDialog.showMessage(
+                activity = this,
+                title = record.getJSONObject("file").getString("name"),
+                message = mobileText(R.string.mobile_this_file_is_saved_on_the_phone_and_will),
+                icon = Icons.Outlined.AttachFile,
+                negative = MobileDialogAction(mobileText(R.string.review_close)),
+                positive = MobileDialogAction(mobileText(R.string.incoming_retry)) {
+                    if (owner == partition && targetScope == scope) {
+                        if (record.optString("kind") == "capture") work { val staged = files.stageCapture(record); onUi { uploadTransfer(staged) } }
+                        else uploadTransfer(record)
+                    }
+                },
+            )
             return
         }
         val draft = store.draft(owner, targetScope) ?: return
@@ -2171,10 +2373,20 @@ class MainActivity : ComponentActivity() {
             val names = transfers.list(draft.partition).filter { it.optString("kind") == "upload" && ownsTransfer(it, draft) }
                 .associate { it.optString("resourceId") to it.optJSONObject("file")?.optString("name") }
             val labels = ids.map { names[it]?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached) }
-            onUi { if (partition == draft.partition && scope == draft.scope && client === current)
-                AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_current_input_attachments)).setItems(labels.toTypedArray()) { _, index ->
-                    if (partition == draft.partition && scope == draft.scope && client === current) inspectAttachment(draft, ids[index], current)
-                }.setNegativeButton(mobileText(R.string.review_close), null).show() }
+            onUi {
+                if (partition == draft.partition && scope == draft.scope && client === current) {
+                    MobileDialog.showList(
+                        activity = this,
+                        title = mobileText(R.string.mobile_current_input_attachments),
+                        icon = Icons.Outlined.AttachFile,
+                        items = labels.map { MobileDialogListItem(title = it, icon = Icons.Outlined.AttachFile) },
+                        negative = MobileDialogAction(mobileText(R.string.review_close)),
+                        onSelect = { index ->
+                            if (partition == draft.partition && scope == draft.scope && client === current) inspectAttachment(draft, ids[index], current)
+                        },
+                    )
+                }
+            }
         }
     }
     private fun openResource(resource: JSONObject) {
@@ -2223,8 +2435,14 @@ class MainActivity : ComponentActivity() {
                 result.fold({ file ->
                     useFile(file, resource.getString("name"), resource.optString("mimeType").takeUnless { it.isBlank() || it == "null" } ?: "application/octet-stream", action, followup)
                 }, {
-                    if (panel == null) AlertDialog.Builder(this).setTitle(resource.getString("name")).setMessage(failure)
-                        .setNegativeButton(mobileText(R.string.review_close), null).setPositiveButton(mobileText(R.string.label_retry)) { _, _ -> if (isCurrent(owner)) downloadFile(resource, action) }.show()
+                    if (panel == null) MobileDialog.showMessage(
+                        activity = this,
+                        title = resource.getString("name"),
+                        message = failure.orEmpty(),
+                        icon = Icons.Outlined.ErrorOutline,
+                        negative = MobileDialogAction(mobileText(R.string.review_close)),
+                        positive = MobileDialogAction(mobileText(R.string.label_retry)) { if (isCurrent(owner)) downloadFile(resource, action) },
+                    )
                 })
             }
         }

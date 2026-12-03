@@ -29,6 +29,9 @@ import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.ui.HeaderAction
 import app.uselexora.mobile.ui.MobileMessageHost
+import app.uselexora.mobile.ui.SkinnedAlertDialog
+import app.uselexora.mobile.ui.rememberMobileDialogSkin
+import androidx.compose.foundation.BorderStroke
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -108,18 +111,32 @@ internal fun PreviewScreen(
             MobileMessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         }
     }
-    if (information) AlertDialog(
-        onDismissRequest = { information = false },
-        title = { Text(mobileText(R.string.preview_file_info)) },
-        text = {
+    if (information) {
+        val skin = rememberMobileDialogSkin()
+        val colors = MaterialTheme.colorScheme
+        SkinnedAlertDialog(
+            onDismissRequest = { information = false },
+            title = mobileText(R.string.preview_file_info),
+            icon = Icons.Outlined.Info,
+            confirmLabel = mobileText(R.string.review_close),
+            onConfirm = { information = false },
+        ) {
             SelectionContainer {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(name, style = MaterialTheme.typography.bodyLarge)
-                    Text(Formatter.formatFileSize(LocalContext.current, size), style = MaterialTheme.typography.bodyMedium)
-                    if (mime.isNotBlank()) Text(mime, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = skin.cardShape,
+                        color = colors.surface.copy(alpha = colors.surface.alpha * 0.78f),
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                            Text(Formatter.formatFileSize(LocalContext.current, size), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            if (mime.isNotBlank()) Text(mime, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { information = false }) { Text(mobileText(R.string.review_close)) } },
-    )
+        }
+    }
 }

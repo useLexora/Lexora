@@ -104,20 +104,30 @@ private fun ExecutionSettingsPage(state: MobileUiState, onAction: (MobileAction,
         }
         if (!state.executionEnabled) Text(mobileText(R.string.mobile_permissions_unavailable), Modifier.testTag("permission-unavailable"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (confirmFullAccess) AlertDialog(
+    if (confirmFullAccess) SkinnedAlertDialog(
         onDismissRequest = { confirmFullAccess = false },
-        title = { Text(mobileText(R.string.label_allow_full_access_alternate)) },
-        text = { Text(mobileText(R.string.label_allows_file_access_and_commands_with_the_host_account_s_permissions_with_automatic_ap), Modifier.verticalScroll(rememberScrollState())) },
-        dismissButton = { TextButton(onClick = { confirmFullAccess = false }, modifier = Modifier.testTag("cancel-full-access")) { Text(mobileText(R.string.label_cancel)) } },
-        confirmButton = {
-            TextButton(enabled = state.executionEnabled, modifier = Modifier.testTag("confirm-full-access"), onClick = {
-                if (pickerTarget(state) == target && state.executionEnabled) {
-                    confirmFullAccess = false
-                    onAction(MobileAction.ApplyExecution, ExecutionSettings.modes.first { it.profile == "full_access" }.config())
-                }
-            }) { Text(mobileText(R.string.label_allow_full_access)) }
+        title = mobileText(R.string.label_allow_full_access_alternate),
+        icon = Icons.Outlined.WarningAmber,
+        iconTone = MaterialTheme.colorScheme.error,
+        dismissLabel = mobileText(R.string.label_cancel),
+        dismissTag = "cancel-full-access",
+        confirmLabel = mobileText(R.string.label_allow_full_access),
+        confirmEnabled = state.executionEnabled,
+        confirmDestructive = true,
+        confirmTag = "confirm-full-access",
+        onConfirm = {
+            if (pickerTarget(state) == target && state.executionEnabled) {
+                confirmFullAccess = false
+                onAction(MobileAction.ApplyExecution, ExecutionSettings.modes.first { it.profile == "full_access" }.config())
+            }
         },
-    )
+    ) {
+        Text(
+            mobileText(R.string.label_allows_file_access_and_commands_with_the_host_account_s_permissions_with_automatic_ap),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 internal fun pickerTarget(state: MobileUiState) = listOf(state.devices.firstOrNull { it.selected }?.id, state.topic, state.selectedTask?.optString("id"), state.viewBranchId)
@@ -125,7 +135,7 @@ internal fun pickerTarget(state: MobileUiState) = listOf(state.devices.firstOrNu
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationPermissionPicker(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
-    ModalBottomSheet(onDismissRequest = { state.executionPickerOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
+    SkinnedBottomSheet(onDismissRequest = { state.executionPickerOpen = false }, containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .9f).testTag("permission-picker")) {
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(mobileText(R.string.label_permissions_alternate), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)

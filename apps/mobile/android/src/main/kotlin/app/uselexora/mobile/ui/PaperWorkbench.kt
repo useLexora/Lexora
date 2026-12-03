@@ -20,8 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,7 +67,7 @@ internal fun PaperWorkbench(
     }
     val filter: (MobileTaskFilter) -> Unit = { connectedAction(MobileAction.ShowTaskFilter, JSONObject().put("filter", it.name)) }
     LaunchedEffect(state.connected) { if (state.connected) connectionPrompt = false }
-    if (connectionPrompt) PaperConnectionPrompt(palette, { connectionPrompt = false }) {
+    if (connectionPrompt) ConnectionPromptDialog({ connectionPrompt = false }) {
         connectionPrompt = false
         if (state.devices.isEmpty()) onAction(MobileAction.ScanDevice, null) else devices()
     }
@@ -170,29 +168,21 @@ private fun PaperSpaceFilter(state: MobileUiState, palette: PaperPalette, modifi
 }
 
 @Composable
-private fun PaperConnectionPrompt(palette: PaperPalette, dismiss: () -> Unit, connect: () -> Unit) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-            PaperSurface(PaperFoldShape(22.dp), Modifier.widthIn(max = 380.dp).fillMaxWidth(), palette.sheet, 6.dp) {
-                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        PaperSurface(RoundedCornerShape(11.dp), Modifier.matchParentSize(), palette.folder, 1.dp) {}
-                        Icon(Icons.Outlined.Link, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Text(mobileText(R.string.connection_not_connected), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                    Text(mobileText(R.string.label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = dismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(mobileText(R.string.label_later)) }
-                        PaperSurface(RoundedCornerShape(9.dp), Modifier.weight(1f).heightIn(min = 48.dp), palette.ribbon, 2.dp, onClick = connect) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), contentAlignment = Alignment.Center) {
-                                Text(mobileText(R.string.label_connect_service), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-                }
-                PaperCurl(Modifier.size(23.dp).align(Alignment.BottomEnd))
-            }
-        }
+private fun ConnectionPromptDialog(dismiss: () -> Unit, connect: () -> Unit) {
+    SkinnedAlertDialog(
+        onDismissRequest = dismiss,
+        title = mobileText(R.string.connection_not_connected),
+        icon = Icons.Outlined.Link,
+        dismissLabel = mobileText(R.string.label_later),
+        onDismiss = dismiss,
+        confirmLabel = mobileText(R.string.label_connect_service),
+        onConfirm = connect,
+    ) {
+        Text(
+            text = mobileText(R.string.label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -206,10 +206,8 @@ fun MobileShell(
         onAction(action, payload)
     }) { sheet = null }
     else sheet?.let { current ->
-        ModalBottomSheet(
+        SkinnedBottomSheet(
             onDismissRequest = { sheet = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             LazyColumn(modifier = Modifier.semantics { testTagsAsResourceId = true }, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
                 item {

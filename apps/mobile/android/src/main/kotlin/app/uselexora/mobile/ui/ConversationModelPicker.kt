@@ -64,7 +64,7 @@ internal fun ConversationModelPicker(state: MobileUiState, onAction: (MobileActi
         val index = if (providerFilter == null) 0 else groups.indexOfFirst { it.key == providerFilter } + offset
         providerTabs.animateScrollToItem((index - 1).coerceAtLeast(0))
     }
-    ModalBottomSheet(onDismissRequest = { state.modelPickerOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
+    SkinnedBottomSheet(onDismissRequest = { state.modelPickerOpen = false }, containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp.dp * .8f).coerceAtMost(480.dp)).padding(horizontal = 16.dp).testTag("model-picker")) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(mobileText(R.string.label_choose_model), Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)

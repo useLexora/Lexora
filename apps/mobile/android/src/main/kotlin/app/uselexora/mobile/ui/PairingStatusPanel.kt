@@ -20,7 +20,7 @@ internal fun PairingStatusPanel(state: MobileUiState, action: (MobileAction) -> 
     val failure = state.pairingError.ifBlank { if (phase == "syncing") state.syncFailure else "" }
     val ready = phase == "ready"
     val failed = phase == "failed" || failure.isNotBlank()
-    ModalBottomSheet(onDismissRequest = { action(MobileAction.ClosePairing) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    SkinnedBottomSheet(onDismissRequest = { action(MobileAction.ClosePairing) }) {
         Column(Modifier.fillMaxWidth().padding(24.dp).testTag("pairing-status"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 when { ready -> Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary); failed -> Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error); else -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }

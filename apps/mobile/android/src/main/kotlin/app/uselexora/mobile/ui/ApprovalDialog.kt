@@ -1,61 +1,95 @@
 package app.uselexora.mobile.ui
 
-import app.uselexora.mobile.i18n.mobileText
-import app.uselexora.mobile.R
 import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
-import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import app.uselexora.mobile.R
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.ApprovalReview
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
 
 object ApprovalDialog {
-    fun show(activity: Activity, approval: JSONObject, now: () -> Instant, decide: (String) -> Unit, onClosed: () -> Unit = {}, taskTitle: String? = null): Session = Session(activity, approval, now, decide, onClosed, taskTitle)
+    fun show(
+        activity: Activity,
+        approval: JSONObject,
+        now: () -> Instant,
+        decide: (String) -> Unit,
+        onClosed: () -> Unit = {},
+        taskTitle: String? = null,
+    ): Session = Session(activity, approval, now, decide, onClosed, taskTitle)
 
-    class Session(private val activity: Activity, approval: JSONObject, private val now: () -> Instant, private val decide: (String) -> Unit, private val onClosed: () -> Unit, private val taskTitle: String?) {
-        private var snapshot = JSONObject(approval.toString())
-        private var outcome: JSONObject? = null
-        private var synchronized = true
-        private var invalid: String? = null
+    class Session(
+        private val activity: Activity,
+        approval: JSONObject,
+        private val now: () -> Instant,
+        private val decide: (String) -> Unit,
+        private val onClosed: () -> Unit,
+        private val taskTitle: String?,
+    ) {
+        private var snapshotState = mutableStateOf(JSONObject(approval.toString()))
+        private var outcomeState = mutableStateOf<JSONObject?>(null)
+        private var synchronizedState = mutableStateOf(true)
+        private var invalidState = mutableStateOf<String?>(null)
+        private var tickState = mutableIntStateOf(0)
         private var closed = false
-        private var details: AlertDialog? = null
+        private var details: MobileDialogHandle? = null
         private val handler = Handler(Looper.getMainLooper())
-        private val expiry = Runnable { render() }
-        private val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 16, 32, 16) }
-        private val dialog = AlertDialog.Builder(activity).setTitle(snapshot.getString("summary"))
-            .setView(ScrollView(activity).apply { addView(layout) }).setNegativeButton(mobileText(R.string.review_close), null)
-            .setNeutralButton(mobileText(R.string.review_technical), null).create()
+        private val expiry = Runnable { if (!closed) { tickState.intValue += 1; scheduleExpiry() } }
+        private val dialog: MobileDialogHandle
+
         init {
-            dialog.setOnDismissListener { close() }
-            dialog.show()
-            dialog.expandForMobileReview()
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { showDetails() }
-            render()
+            dialog = MobileDialog.showCustom(
+                activity = activity,
+                onDismiss = { close() },
+            ) { dismiss ->
+                RenderApproval(dismiss)
+            }
+            scheduleExpiry()
         }
+
         fun update(latest: JSONObject, decision: JSONObject? = null) {
             if (closed) return
-            if (listOf("id", "runId", "kind").any { latest.optString(it) != snapshot.optString(it) } || latest.optJSONObject("review")?.optString("reviewVersion") != snapshot.optJSONObject("review")?.optString("reviewVersion")) {
+            val current = snapshotState.value
+            if (listOf("id", "runId", "kind").any { latest.optString(it) != current.optString(it) } ||
+                latest.optJSONObject("review")?.optString("reviewVersion") != current.optJSONObject("review")?.optString("reviewVersion")
+            ) {
                 invalidate(mobileText(R.string.review_changed))
                 return
             }
-            snapshot = JSONObject(latest.toString())
-            outcome = decision?.let { JSONObject(it.toString()) }
-            render()
+            snapshotState.value = JSONObject(latest.toString())
+            outcomeState.value = decision?.let { JSONObject(it.toString()) }
+            scheduleExpiry()
         }
-        fun setSynchronized(value: Boolean) { if (!closed) { synchronized = value; render() } }
+
+        fun setSynchronized(value: Boolean) {
+            if (!closed) {
+                synchronizedState.value = value
+                scheduleExpiry()
+            }
+        }
+
         fun invalidate(message: String = mobileText(R.string.review_invalid)) {
             if (closed) return
-            invalid = message; render()
+            invalidState.value = message
+            handler.removeCallbacks(expiry)
         }
+
         fun close() {
             if (closed) return
             closed = true
@@ -64,11 +98,35 @@ object ApprovalDialog {
             dialog.dismiss()
             onClosed()
         }
-        private fun decisions() = if (!synchronized || invalid != null) emptyList() else runCatching { ApprovalReview.decisions(snapshot, now()) }.getOrDefault(emptyList())
-        private fun render() {
-            if (closed) return
+
+        private fun decisions(): List<String> =
+            if (!synchronizedState.value || invalidState.value != null) emptyList()
+            else runCatching { ApprovalReview.decisions(snapshotState.value, now()) }.getOrDefault(emptyList())
+
+        private fun scheduleExpiry() {
             handler.removeCallbacks(expiry)
-            val remaining = runCatching { Duration.between(now(), Instant.parse(snapshot.getJSONObject("review").getString("expiresAt"))).toMillis() }.getOrNull()
+            val snapshot = snapshotState.value
+            if (closed || invalidState.value != null || snapshot.optString("status") != "pending") return
+            val remaining = runCatching {
+                Duration.between(now(), Instant.parse(snapshot.getJSONObject("review").getString("expiresAt"))).toMillis()
+            }.getOrNull()
+            if (remaining != null && remaining > 0) handler.postDelayed(expiry, remaining + 1)
+        }
+
+        @OptIn(ExperimentalLayoutApi::class)
+        @Composable
+        private fun RenderApproval(dismiss: () -> Unit) {
+            val skin = rememberMobileDialogSkin()
+            val colors = MaterialTheme.colorScheme
+            @Suppress("UNUSED_VARIABLE")
+            val tick = tickState.intValue
+            val snapshot = snapshotState.value
+            val outcome = outcomeState.value
+            val synchronized = synchronizedState.value
+            val invalid = invalidState.value
+            val remaining = runCatching {
+                Duration.between(now(), Instant.parse(snapshot.getJSONObject("review").getString("expiresAt"))).toMillis()
+            }.getOrNull()
             val notice = invalid ?: when {
                 remaining == null -> mobileText(R.string.review_invalid)
                 snapshot.optString("status") != "pending" -> null
@@ -76,29 +134,233 @@ object ApprovalDialog {
                 !synchronized -> mobileText(R.string.review_syncing)
                 else -> null
             }
-            layout.removeAllViews()
-            val sections = listOfNotNull(taskTitle?.takeIf { it.isNotBlank() }?.let { mobileText(R.string.review_task) to it }) + ApprovalReview.sections(snapshot, outcome) + listOfNotNull(notice?.let { mobileText(R.string.review_status) to it })
-            for ((label, value) in sections) {
-                layout.addView(TextView(activity).apply { text = (label); textSize = 13f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(40, 107, 90)); setPadding(0, 18, 0, 6) })
-                layout.addView(TextView(activity).apply { text = value; textSize = 15f; setTextColor(Color.rgb(37, 49, 44)); setTextIsSelectable(true) })
-            }
+            val status = snapshot.optString("status")
             val offered = decisions()
-            for (decision in offered) layout.addView(Button(activity).apply {
-                text = (ApprovalReview.labels.getValue(decision))
-                isAllCaps = false
-                minHeight = (48 * activity.resources.displayMetrics.density).toInt()
-                setOnClickListener {
-                    if (decision in decisions()) { close(); decide(decision) }
-                    else this@Session.invalidate()
+            val sections = listOfNotNull(taskTitle?.takeIf { it.isNotBlank() }?.let { mobileText(R.string.review_task) to it }) +
+                ApprovalReview.sections(snapshot, outcome) +
+                listOfNotNull(notice?.let { mobileText(R.string.review_status) to it })
+            val argumentsLabel = mobileText(R.string.review_arguments)
+            val desktopLabel = mobileText(R.string.review_requires_desktop_review)
+
+            SkinnedDialogSurface(skin = skin) {
+                Column(Modifier.fillMaxWidth()) {
+                    SkinnedDialogHeader(
+                        title = snapshot.getString("summary"),
+                        subtitle = taskTitle?.takeIf { it.isNotBlank() },
+                        icon = when {
+                            invalid != null || status == "denied" -> Icons.Outlined.GppBad
+                            status == "approved" -> Icons.Outlined.VerifiedUser
+                            else -> Icons.Outlined.Shield
+                        },
+                        tone = when {
+                            invalid != null || status == "denied" -> colors.error
+                            status == "approved" -> colors.secondary
+                            else -> colors.primary
+                        },
+                        onClose = dismiss,
+                        skin = skin,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (notice != null) {
+                            SkinnedDialogStatusBanner(
+                                text = notice,
+                                isError = notice != mobileText(R.string.review_syncing),
+                                isLoading = notice == mobileText(R.string.review_syncing),
+                                skin = skin,
+                            )
+                        }
+                        SelectionContainer {
+                            val filtered = sections.filterNot { (label, value) -> label == mobileText(R.string.review_status) && value == notice }
+                            val warnings = filtered.filter { (label, _) -> label == desktopLabel }
+                            val blocks = filtered.filter { (label, value) -> label != desktopLabel && (label == argumentsLabel || value.contains('\n') || value.length > 48) }
+                            val metadata = filtered.filter { (label, value) -> label != desktopLabel && label != argumentsLabel && !value.contains('\n') && value.length <= 48 }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                warnings.forEach { (label, value) ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = skin.cardShape,
+                                        color = colors.tertiaryContainer,
+                                        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.45f)),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.onTertiaryContainer,
+                                            )
+                                            Text(
+                                                text = value,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onTertiaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (metadata.isNotEmpty()) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = skin.cardShape,
+                                        color = colors.surface.scaleAlpha(if (skin.kind == MobileDialogKind.Paper) 0.65f else 0.78f),
+                                        border = BorderStroke(1.dp, colors.outlineVariant),
+                                    ) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            metadata.forEachIndexed { index, (label, value) ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.Top,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = colors.primary,
+                                                        modifier = Modifier.widthIn(min = 68.dp),
+                                                    )
+                                                    Text(
+                                                        text = value,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = colors.onSurface,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                                if (index < metadata.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(horizontal = 13.dp),
+                                                        color = colors.outlineVariant.scaleAlpha(0.55f),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                blocks.forEach { (label, value) ->
+                                    val isCode = label == argumentsLabel
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = skin.cardShape,
+                                        color = if (isCode) colors.surfaceVariant else colors.surface.scaleAlpha(if (skin.kind == MobileDialogKind.Paper) 0.65f else 0.78f),
+                                        border = BorderStroke(1.dp, colors.outlineVariant),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.primary,
+                                            )
+                                            Text(
+                                                text = value,
+                                                style = if (isCode) {
+                                                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                                                } else {
+                                                    MaterialTheme.typography.bodyMedium
+                                                },
+                                                color = colors.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = colors.outlineVariant.scaleAlpha(0.65f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (offered.isNotEmpty()) {
+                            val approvals = offered.filter { it != "denied" }
+                            val deny = offered.firstOrNull { it == "denied" }
+                            approvals.forEachIndexed { index, decision ->
+                                val label = ApprovalReview.labels.getValue(decision)
+                                val click = {
+                                    if (decision in decisions()) {
+                                        close()
+                                        decide(decision)
+                                    } else {
+                                        this@Session.invalidate()
+                                    }
+                                }
+                                if (index == 0) {
+                                    SkinnedPrimaryButton(label = label, onClick = click, modifier = Modifier.fillMaxWidth(), skin = skin)
+                                } else {
+                                    SkinnedSecondaryButton(label = label, onClick = click, modifier = Modifier.fillMaxWidth(), skin = skin)
+                                }
+                            }
+                            if (deny != null) {
+                                SkinnedSecondaryButton(
+                                    label = ApprovalReview.labels.getValue(deny),
+                                    destructive = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    skin = skin,
+                                    onClick = {
+                                        if (deny in decisions()) {
+                                            close()
+                                            decide(deny)
+                                        } else {
+                                            this@Session.invalidate()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            SkinnedTextButton(
+                                label = mobileText(R.string.review_technical),
+                                onClick = { showDetails() },
+                                skin = skin,
+                            )
+                            SkinnedTextButton(
+                                label = mobileText(R.string.review_close),
+                                onClick = dismiss,
+                                skin = skin,
+                            )
+                        }
+                    }
                 }
-            })
-            if (invalid == null && snapshot.optString("status") == "pending" && remaining != null && remaining > 0) handler.postDelayed(expiry, remaining + 1)
+            }
         }
+
         private fun showDetails() {
-            val fields = mutableListOf(mobileText(R.string.review_run_id, snapshot.optString("runId")), mobileText(R.string.review_version, snapshot.optJSONObject("review")?.optString("reviewVersion") ?: mobileText(R.string.unknown)))
-            if (ApprovalReview.decisionSections(snapshot, outcome).isNotEmpty()) outcome?.optJSONObject("actor")?.optString("id")?.let { fields.add(mobileText(R.string.review_device_id, it)) }
+            val snapshot = snapshotState.value
+            val outcome = outcomeState.value
+            val fields = mutableListOf(
+                mobileText(R.string.review_run_id, snapshot.optString("runId")),
+                mobileText(R.string.review_version, snapshot.optJSONObject("review")?.optString("reviewVersion") ?: mobileText(R.string.unknown)),
+            )
+            if (ApprovalReview.decisionSections(snapshot, outcome).isNotEmpty()) {
+                outcome?.optJSONObject("actor")?.optString("id")?.let { fields.add(mobileText(R.string.review_device_id, it)) }
+            }
             details?.dismiss()
-            details = AlertDialog.Builder(activity).setTitle(mobileText(R.string.review_technical)).setMessage(fields.joinToString("\n\n")).setPositiveButton(mobileText(R.string.review_close), null).show()
+            details = MobileDialog.showMessage(
+                activity = activity,
+                title = mobileText(R.string.review_technical),
+                message = fields.joinToString("\n\n"),
+                icon = Icons.Outlined.Code,
+                selectable = true,
+                positive = MobileDialogAction(mobileText(R.string.review_close)),
+            )
         }
     }
 }

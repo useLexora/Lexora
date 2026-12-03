@@ -2,15 +2,16 @@ package app.uselexora.mobile.ui
 
 import android.Manifest
 import android.app.Activity
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,14 +24,18 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -54,6 +59,8 @@ internal fun NotificationSettingsPage(close: () -> Unit) {
     val notifier = remember { MobileNotifier(context) }
     var snapshot by remember { mutableStateOf(settings.read()) }
     var failedMessage by remember { mutableStateOf("") }
+    var pickingQuietStart by remember { mutableStateOf(false) }
+    var pickingQuietEnd by remember { mutableStateOf(false) }
     val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
     fun update(value: NotificationSettingsSnapshot) {
         snapshot = value
@@ -127,12 +134,12 @@ internal fun NotificationSettingsPage(close: () -> Unit) {
                     SettingsRow(mobileText(R.string.settings_notifications_quiet_start), Icons.Outlined.Schedule,
                         kind = SettingsRowKind.Selection, enabled = snapshot.watchEnabled && snapshot.quietHoursEnabled,
                         tag = "notification-quiet-start", value = snapshot.quietStart) {
-                        pickTime(context, snapshot.quietStart) { settings.setQuietStart(it); update(settings.read()) }
+                        pickingQuietStart = true
                     }
                     SettingsRow(mobileText(R.string.settings_notifications_quiet_end), Icons.Outlined.Schedule,
                         kind = SettingsRowKind.Selection, enabled = snapshot.watchEnabled && snapshot.quietHoursEnabled,
                         tag = "notification-quiet-end", divider = false, value = snapshot.quietEnd) {
-                        pickTime(context, snapshot.quietEnd) { settings.setQuietEnd(it); update(settings.read()) }
+                        pickingQuietEnd = true
                     }
                 }
                 SettingsSection(mobileText(R.string.settings_notifications_section_content)) {
@@ -156,6 +163,22 @@ internal fun NotificationSettingsPage(close: () -> Unit) {
             }
         }
     }
+    if (pickingQuietStart) {
+        QuietTimePickerDialog(
+            title = mobileText(R.string.settings_notifications_quiet_start),
+            current = snapshot.quietStart,
+            onDismiss = { pickingQuietStart = false },
+            onConfirm = { settings.setQuietStart(it); update(settings.read()) },
+        )
+    }
+    if (pickingQuietEnd) {
+        QuietTimePickerDialog(
+            title = mobileText(R.string.settings_notifications_quiet_end),
+            current = snapshot.quietEnd,
+            onDismiss = { pickingQuietEnd = false },
+            onConfirm = { settings.setQuietEnd(it); update(settings.read()) },
+        )
+    }
 }
 
 private fun clearResults(settings: NotificationSettings, notifier: MobileNotifier) {
@@ -178,9 +201,26 @@ internal fun openChannelSettings(context: android.content.Context): Boolean {
     return runCatching { context.startActivity(intent) }.isSuccess
 }
 
-private fun pickTime(context: android.content.Context, current: String, apply: (String) -> Unit) {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuietTimePickerDialog(title: String, current: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     val minutes = NotificationPolicy.minutesOfDay(current) ?: DEFAULT_QUIET_START
-    TimePickerDialog(context, { _, hour, minute -> apply("%02d:%02d".format(hour, minute)) }, minutes / 60, minutes % 60, true).show()
+    val pickerState = rememberTimePickerState(initialHour = minutes / 60, initialMinute = minutes % 60, is24Hour = true)
+    SkinnedAlertDialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        icon = Icons.Outlined.Schedule,
+        dismissLabel = mobileText(R.string.label_cancel),
+        confirmLabel = mobileText(R.string.label_confirm),
+        onConfirm = {
+            onConfirm("%02d:%02d".format(pickerState.hour, pickerState.minute))
+            onDismiss()
+        },
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TimePicker(state = pickerState)
+        }
+    }
 }
 
 private const val NOTIFICATION_REQUEST = 0x2A02

@@ -59,7 +59,7 @@ internal fun ConversationMessageMenu(menu: MobileMessageMenu, connected: Boolean
     val margin = with(LocalDensity.current) { 8.dp.roundToPx() }
     val position = remember(menu.anchor, margin) { MessageMenuPosition(menu.anchor, margin) }
     Popup(popupPositionProvider = position, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, shadowElevation = 6.dp) {
+        SkinnedPopupSurface {
             Column(Modifier.width(224.dp).padding(vertical = 6.dp).testTag("message-menu")) {
                 if ((menu.contextual || menu.message.optString("role") == "tool") && menu.canCopy) DropdownMenuItem(
                     text = { Text(mobileText(R.string.label_copy), style = MaterialTheme.typography.bodyMedium) },
