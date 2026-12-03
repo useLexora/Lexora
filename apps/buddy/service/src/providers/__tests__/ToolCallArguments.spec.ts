@@ -1,4 +1,5 @@
-import type { Api, AssistantMessage, Context } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, AssistantMessageEvent, Context } from '@earendil-works/pi-ai'
+import type { BuddyRunProgress } from '../../../../shared/runs/runProgress'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +7,7 @@ import { InMemoryCredentialStore, normalizeContext, validateToolArguments } from
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { createPiEventProjectionState, projectPiEvent } from '../../agent/events/projectPiEvent'
 import { withProviderStream } from '../withProviderStream'
 
 let runtime: ModelRuntime
@@ -26,6 +28,26 @@ beforeAll(async () => {
 })
 
 describe.each(apis)('%s final tool arguments', (api) => {
+  it('projects the observed SDK tool call with its execution identity but never its streamed body', async () => {
+    const state = createPiEventProjectionState()
+    const progress: BuddyRunProgress[] = []
+    const json = JSON.stringify({ path: 'report.md', content: 'private body'.repeat(64) })
+    let argumentChars = 0
+    const { call } = await stream(api, json, (event) => {
+      if (event.type !== 'toolcall_start' && event.type !== 'toolcall_delta' && event.type !== 'toolcall_end')
+        return
+      if (event.type === 'toolcall_delta')
+        argumentChars += event.delta.length
+      const result = projectPiEvent({ type: 'message_update', assistantMessageEvent: event, message: event.partial }, state)
+      if (result.events.length && state.progress)
+        progress.push(state.progress)
+      expect(result.events.every(event => event.type === 'run.progress')).toBe(true)
+    })
+    expect(progress[0]?.phase).toBe('tool_input_generating')
+    expect(progress.at(-1)).toEqual({ phase: 'tool_input_ready', toolName: 'write', toolInput: { toolCallId: call.id, target: 'report.md', ...(argumentChars ? { argumentChars } : {}) } })
+    expect(JSON.stringify(progress)).not.toContain('private body')
+  })
+
   it.each(['{"path":"unsafe.txt","content":"partial"', '[]', 'null', '"not an object"'])('rejects malformed arguments through stream, journal and replay: %s', async (json) => {
     const { call, message } = await stream(api, json)
     expect(call.arguments).toEqual({})
@@ -211,7 +233,7 @@ async function replay(api: Api, messages: Context['messages']) {
   return payload
 }
 
-async function stream(api: Api, json: string) {
+async function stream(api: Api, json: string, observe?: (event: AssistantMessageEvent) => void) {
   const model = runtime.getModels(api)[0]!
   const provider = runtime.getProvider(api)!
   const source = provider.stream(model, normalizeContext({ messages: context.messages, tools: [tool] }), {
@@ -221,6 +243,7 @@ async function stream(api: Api, json: string) {
   })
   const endedCalls = []
   for await (const event of source) {
+    observe?.(event)
     if (event.type === 'toolcall_end')
       endedCalls.push(structuredClone(event.toolCall))
   }

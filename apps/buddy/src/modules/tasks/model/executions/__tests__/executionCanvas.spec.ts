@@ -137,6 +137,20 @@ describe('execution canvas projection', () => {
     }
   })
 
+  it('labels working actors with their own current activity without replacing admission or wait states', () => {
+    const thinking = execution('actor', { kind: 'actor_child', progress: { phase: 'model_thinking', toolName: null } })
+    expect(executionPhaseLabel(thinking, 'zh-CN')).toBe('正在思考')
+    expect(executionStatus(thinking, 'zh-CN')).toBe('正在思考')
+    expect(executionPhaseLabel({ ...thinking, phase: 'preparing' }, 'zh-CN')).toBe('准备中')
+    expect(executionPhaseLabel({ ...thinking, waitingFor: 'approval' }, 'zh-CN')).toBe('等待中')
+    const labels = (['tool_input_generating', 'tool_input_ready', 'tool_executing'] as const).map((phase) => {
+      const actor = { ...thinking, progress: { phase, toolName: 'write' } }
+      return executionPhaseLabel(actor, 'zh-CN')
+    })
+    expect(labels).toEqual(['正在生成参数', '待执行', '正在执行'])
+    expect(executionStatus({ ...thinking, progress: { phase: 'tool_executing', toolName: 'write' } }, 'zh-CN')).toBe('正在执行 · write')
+  })
+
   it('prioritizes waiting, cancellation and closing over stale tool progress', () => {
     const stale = execution('child', { phase: 'waiting', progress: { phase: 'tool_executing', toolName: 'read' } })
     expect(executionStatus(stale, 'zh-CN')).toBe('等待中')

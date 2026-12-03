@@ -5,6 +5,7 @@ import type { ChatAgentToolNode } from '../../model/transcript/chatAgentTurn'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed, defineAsyncComponent, inject } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { chatToolPreviewPath } from '../../model/transcript/chatToolDisplay'
 import { sessionReferenceNavigationKey } from '../references/sessionReferenceNavigation'
 import BuddyChatImageToolDetails from './BuddyChatImageToolDetails.vue'
 import BuddyChatToolDiff from './BuddyChatToolDiff.vue'
@@ -28,9 +29,7 @@ const { t } = useBuddyI18n(() => props.language)
 const actions = useChatContent()
 const navigateSession = inject(sessionReferenceNavigationKey, null)
 const session = computed(() => props.presentation.card === 'session' ? props.presentation : null)
-const filePath = computed(() => props.status !== 'denied' && !props.errorCode && (props.presentation.card === 'read' || props.presentation.card === 'diff')
-  ? props.presentation.path
-  : undefined)
+const filePath = computed(() => chatToolPreviewPath(props))
 const canPreview = computed(() => filePath.value !== undefined && actions.canPreviewFile(filePath.value))
 const diff = computed(() => props.status !== 'denied' && props.presentation.card === 'diff' ? props.presentation.diff : null)
 const terminal = computed(() => props.presentation.card === 'terminal' ? props.presentation : null)

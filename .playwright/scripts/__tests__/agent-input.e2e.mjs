@@ -335,8 +335,8 @@ test('model retries retain their run budget, expose progress and allow cancellin
   }
 })
 
-test('activity groups retain open reasoning across tools, reply phases and canvas replay', async ({ buddy }) => {
-  const gates = Object.fromEntries(['tools', 'arguments', 'thinking', 'reply', 'finish'].map(name => [name, Promise.withResolvers()]))
+test('activity groups retain open reasoning across streamed tool input, execution and canvas replay', async ({ buddy }, testInfo) => {
+  const gates = Object.fromEntries(['tools', 'arguments', 'grow', 'execute', 'thinking', 'reply', 'finish'].map(name => [name, Promise.withResolvers()]))
   const requests = []
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -359,7 +359,17 @@ test('activity groups retain open reasoning across tools, reply phases and canva
       send({ tool_calls: [
         { index: 0, function: { arguments: '"path":"."}' } },
         { index: 1, id: 'read-missing', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'activity-fixture-missing.txt' }) } },
+        { index: 2, id: 'write-notes', type: 'function', function: { name: 'write', arguments: '{"path":"activity-notes.txt","content":"' } },
       ] })
+      await gates.grow.promise
+      const stream = setInterval(() => send({ tool_calls: [{ index: 2, function: { arguments: 'x'.repeat(512) } }] }), 150)
+      try {
+        await gates.execute.promise
+      }
+      finally {
+        clearInterval(stream)
+      }
+      send({ tool_calls: [{ index: 2, function: { arguments: '"}' } }] })
       send({}, 'tool_calls')
     }
     else {
@@ -407,12 +417,33 @@ test('activity groups retain open reasoning across tools, reply phases and canva
     await expect(expandedReasoning).toContainText('先检查工作目录')
 
     gates.tools.resolve()
-    await expect(activity).toContainText('准备中')
+    await expect(activity).toContainText('正在生成参数')
+    await expect(group.locator('[data-tool-call-id="list-workspace"]')).toHaveCount(0)
     await expect(expandedReasoning).toBeVisible()
     gates.arguments.resolve()
-    await expect.poll(() => requests.length).toBe(2)
     const groupHeader = group.locator('.buddy-chat-activity-group__header')
-    await expect(groupHeader).toContainText('思考 · 读取 1 个文件 · 搜索 1 次')
+    const draft = group.locator('[data-tool-call-id="write-notes"]')
+    await expect(draft).toContainText('activity-notes.txt')
+    await expect(draft).toContainText('正在生成参数')
+    await groupHeader.click()
+    await expect(groupHeader).toHaveAttribute('aria-expanded', 'false')
+    await expect(groupHeader).toContainText('1 项待调用')
+    await expect(groupHeader).not.toContainText('创建')
+    await expect(draft).toBeVisible()
+    await expect(draft).toContainText('activity-notes.txt')
+    gates.grow.resolve()
+    await expect.poll(() => readDatabase(instance.home, db => db.prepare('SELECT MAX(json_extract(payload_json, \'$.toolInput.argumentChars\')) AS chars FROM run_events WHERE event_type = \'run.progress\'').get().chars)).toBeGreaterThan(512)
+    await expect(draft.getByText(/[\d,]{3,} 字符/)).toBeVisible()
+    await expect(activity.getByRole('status')).toContainText(/正在生成参数\s*已用/)
+    await expect(activity).not.toContainText(/activity-notes\.txt|字符/)
+    expect(readDatabase(instance.home, db => db.prepare('SELECT COUNT(*) AS n FROM run_events WHERE event_type = \'tool.started\' AND json_extract(payload_json, \'$.toolCallId\') = \'write-notes\'').get().n)).toBe(0)
+    await testInfo.attach('streaming-write-input', { body: await page.screenshot(), contentType: 'image/png' })
+    await groupHeader.click()
+    gates.execute.resolve()
+    await expect.poll(() => requests.length).toBe(2)
+    await expect(draft).toHaveCount(1)
+    await expect(draft).not.toContainText(/字符/)
+    await expect(groupHeader).toContainText('思考 · 创建 1 个文件 · 读取 1 个文件 · 搜索 1 次')
     await expect(groupHeader).toHaveAttribute('aria-expanded', 'true')
     await expect(group.locator('.buddy-chat-activity-spinner')).toHaveCount(0)
     await expect(group.locator('.buddy-chat-activity-group__issues')).toContainText('1 项异常')
@@ -434,7 +465,8 @@ test('activity groups retain open reasoning across tools, reply phases and canva
     await page.getByTestId('conversation-canvas-toggle').click()
     await page.locator('.conversation-node[data-kind="answer"]').click()
     const detail = page.getByTestId('canvas-node-detail')
-    await expect(detail.locator('.buddy-chat-activity-group__header')).toContainText('思考 · 读取 1 个文件 · 搜索 1 次')
+    await expect(detail.locator('.buddy-chat-activity-group__header')).toContainText('思考 · 创建 1 个文件 · 读取 1 个文件 · 搜索 1 次')
+    await expect(detail).not.toContainText(/正在生成参数|[\d,]{3,} 字符/)
     await detail.locator('.buddy-chat-activity-group__header').click()
     await expect(detail.locator('.buddy-chat-activity-spinner')).toHaveCount(0)
     await detail.locator('.buddy-chat-reasoning-entry__header').first().click()

@@ -23,6 +23,11 @@ export const executionQuestionPresentationSchema = z.object({
   open: z.boolean(),
   answered: z.boolean(),
 }).strict()
+export const executionProgressSummarySchema = buddyRunProgressSchema.transform(({ phase, toolName, retry }) => ({
+  phase,
+  toolName,
+  ...(retry ? { retry } : {}),
+}))
 export const executionPresentationSchema = z.object({
   runId: idSchema,
   threadId: idSchema,
@@ -37,7 +42,7 @@ export const executionPresentationSchema = z.object({
   startedAt: timestampSchema,
   completedAt: timestampSchema.nullable(),
   updatedAt: timestampSchema,
-  progress: buddyRunProgressSchema.nullable(),
+  progress: executionProgressSummarySchema.nullable(),
   toolCount: z.number().int().nonnegative(),
   usage: runTokenUsageSchema.nullable().default(null),
   stopping: z.boolean(),
