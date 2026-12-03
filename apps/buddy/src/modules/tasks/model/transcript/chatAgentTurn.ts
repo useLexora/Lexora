@@ -142,6 +142,7 @@ export function createChatAgentTurnReducer(
   let launchFailure: ModelLaunchFailureRecord | undefined
   let finalMessageId: string | null = null
   let progress: BuddyRunProgress | null = null
+  let started = run.status !== 'queued'
   let projection: ChatAgentTurn | null = null
 
   function append(events: ReadonlyArray<LocalRunEvent>) {
@@ -174,9 +175,31 @@ export function createChatAgentTurnReducer(
     pendingInputs.clear()
   }
 
+  function markStarted() {
+    if (!started) {
+      started = true
+      projection = null
+    }
+  }
+
   function apply(event: LocalRunEvent) {
     const payload = readPayload(event.payload)
     if (!payload)
+      return
+    if (
+      event.type === 'run.started'
+      || event.type === 'run.progress'
+      || event.type === 'message.started'
+      || event.type === 'message.delta'
+      || event.type === 'message.completed'
+      || event.type.startsWith('message.block.')
+      || event.type.startsWith('tool.')
+      || event.type.startsWith('approval.')
+      || event.type.startsWith('context.compaction.')
+    ) {
+      markStarted()
+    }
+    if (event.type === 'run.started')
       return
     if (event.type === 'desktop.panel.changed') {
       const operation = contextPanelOperationSchema.safeParse(payload)
@@ -214,7 +237,7 @@ export function createChatAgentTurnReducer(
         if (progress && isChatToolInputPhase(progress.phase)) {
           settleReasoning()
           const { toolName, toolInput } = progress
-          if (!progress.retry && toolName && toolInput && run.status === 'running') {
+          if (!progress.retry && toolName && toolInput && (run.status === 'running' || (run.status === 'queued' && started))) {
             const { toolCallId } = toolInput
             const current = tools.get(toolCallId)
             if (current && ['preparing', 'running', 'awaiting_approval'].includes(current.status))
@@ -575,7 +598,8 @@ export function createChatAgentTurnReducer(
   function project(): ChatAgentTurn {
     if (projection)
       return projection
-    const terminal = run.status !== 'queued' && run.status !== 'running'
+    const effectiveStatus = run.status === 'queued' && started ? 'running' : run.status
+    const terminal = effectiveStatus !== 'queued' && effectiveStatus !== 'running'
     const reasoningNodes = [...reasoning.values()].filter(node => node.text.trim() || (!terminal && node.status === 'running'))
     const narrationNodes = [...text.values()].filter(node => node.text.trim())
     const awaitingApproval = [...tools.values()]
@@ -617,7 +641,7 @@ export function createChatAgentTurnReducer(
       reasoningLevel: run.reasoningLevel,
       runId: run.id,
       startedAt: run.startedAt,
-      status: run.status,
+      status: effectiveStatus,
       triggeringMessageId: run.triggeringMessageId,
       usage: usage.project(),
     }
@@ -637,7 +661,8 @@ function canAffectChatAgentTurn(event: LocalRunEvent): boolean {
     return payload.kind === 'reasoning'
       || (payload.kind === 'text' && readAssistantTextPhase(payload.phase) === 'commentary')
   }
-  return event.type === 'run.failed'
+  return event.type === 'run.started'
+    || event.type === 'run.failed'
     || event.type === 'run.cancelled'
     || event.type === 'run.completed'
     || event.type === 'desktop.panel.changed'

@@ -99,6 +99,39 @@ export function useChatRunProjection() {
     const signals = incoming.filter(isRunSignalEvent)
     if (signals.length)
       runSignalEvents.value = mergeChatRunEvents(runSignalEvents.value, signals)
+    const startedRuns = new Map<string, string>()
+    for (const event of incoming) {
+      if (event.type === 'run.started') {
+        startedRuns.set(event.runId, event.createdAt)
+      }
+      else if (
+        !startedRuns.has(event.runId)
+        && (
+          event.type === 'run.progress'
+          || event.type === 'message.started'
+          || event.type === 'message.delta'
+          || event.type === 'message.completed'
+          || event.type.startsWith('message.block.')
+          || event.type.startsWith('tool.')
+          || event.type.startsWith('approval.')
+          || event.type.startsWith('context.compaction.')
+        )
+      ) {
+        startedRuns.set(event.runId, '')
+      }
+    }
+    if (startedRuns.size > 0) {
+      let changed = false
+      const nextRuns = runs.value.map((run) => {
+        const startedAt = startedRuns.get(run.id)
+        if (startedAt === undefined || run.status !== 'queued')
+          return run
+        changed = true
+        return { ...run, status: 'running' as const, startedAt: startedAt || run.startedAt }
+      })
+      if (changed)
+        runs.value = nextRuns
+    }
     const previous = runEventBuckets.value
     runEventBuckets.value = mergeChatRunEventBuckets(previous, incoming)
     for (const event of incoming) {
