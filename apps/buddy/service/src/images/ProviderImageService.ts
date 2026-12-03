@@ -4,7 +4,7 @@ import { imageOutputOptionsSchema } from '../../../shared/images/imagePreference
 import { ImageGenerationError } from './ImageGenerationGateway'
 import { supportsImageRequest } from './imageGenerationSupport'
 import { imageHttpFailure, imageResponseDiagnostic, imageTransportFailure } from './imageHttpDiagnostic'
-import { decodePng, readBoundedResponse } from './imageResponseBody'
+import { decodeGeneratedImageBase64, readBoundedResponse, readGeneratedImageUrl, readProviderImageItem } from './imageResponseBody'
 import { resolveProviderImageAdapter } from './providerImageAdapters'
 
 export class ProviderImageService {
@@ -57,24 +57,56 @@ export class ProviderImageService {
     await input.onSubmitting?.()
     input.signal.throwIfAborted()
     try {
-      const response = await this.fetch(endpoint, { method: 'POST', headers, body, signal: input.signal, redirect: 'error' })
-      Object.assign(diagnostic, imageResponseDiagnostic(response))
-      if (!response.ok)
-        throw await imageHttpFailure(response, input.signal)
-      const responseId = diagnostic.requestId ?? null
-      if (responseId) {
+      let payload = body
+      const omittedParameters = new Set<'response_format' | 'output_format'>()
+      while (true) {
+        resetAttemptDiagnostic(diagnostic)
+        const response = await this.fetch(endpoint, { method: 'POST', headers, body: payload, signal: input.signal, redirect: 'error' })
+        Object.assign(diagnostic, imageResponseDiagnostic(response))
+        if (!response.ok) {
+          const failure = await imageHttpFailure(response, input.signal)
+          const rejected = failure.diagnostic?.providerParameter
+          if (
+            [400, 422].includes(response.status)
+            && (rejected === 'response_format' || rejected === 'output_format')
+            && !omittedParameters.has(rejected)
+          ) {
+            const nextPayload = omitBodyParameter(payload, rejected)
+            if (nextPayload !== undefined) {
+              omittedParameters.add(rejected)
+              payload = nextPayload
+              continue
+            }
+          }
+          throw failure
+        }
+        const responseId = diagnostic.requestId ?? null
+        if (responseId) {
+          try {
+            await input.onSubmitted?.(responseId)
+          }
+          catch (cause) {
+            await response.body?.cancel().catch(() => {})
+            throw cause
+          }
+        }
+        let parsed: unknown
         try {
-          await input.onSubmitted?.(responseId)
+          parsed = JSON.parse(await readBoundedResponse(response, input.signal))
         }
         catch (cause) {
-          await response.body?.cancel().catch(() => {})
-          throw cause
+          input.signal.throwIfAborted()
+          if (cause instanceof ImageGenerationError)
+            throw cause
+          throw new ImageGenerationError('IMAGE_GENERATION_INVALID_RESPONSE', { cause })
         }
-      }
-      const result = JSON.parse(await readBoundedResponse(response, input.signal))
-      if (!Array.isArray(result?.data) || result.data.length !== 1 || typeof result.data[0]?.b64_json !== 'string')
+        const image = readProviderImageItem(parsed)
+        if (image?.b64_json)
+          return { images: [{ bytes: await decodeGeneratedImageBase64(image.b64_json, input.signal), mimeType: 'image/png' }], responseId }
+        if (image?.url)
+          return { images: [{ bytes: await readGeneratedImageUrl(this.fetch, image.url, input.signal, endpoint), mimeType: 'image/png' }], responseId }
         throw new ImageGenerationError('IMAGE_GENERATION_INVALID_RESPONSE')
-      return { images: [{ bytes: decodePng(result.data[0].b64_json), mimeType: 'image/png' }], responseId }
+      }
     }
     catch (cause) {
       input.signal.throwIfAborted()
@@ -83,4 +115,32 @@ export class ProviderImageService {
       throw imageTransportFailure(cause, diagnostic)
     }
   }
+}
+
+function resetAttemptDiagnostic(diagnostic: ImageGenerationErrorDiagnostic) {
+  diagnostic.stage = 'submitting'
+  delete diagnostic.httpStatus
+  delete diagnostic.responseType
+  delete diagnostic.providerCode
+  delete diagnostic.providerParameter
+  delete diagnostic.requestId
+  delete diagnostic.responseId
+}
+
+function omitBodyParameter(body: string | FormData, parameter: string): string | FormData | undefined {
+  if (typeof body === 'string') {
+    const parsed = JSON.parse(body) as Record<string, unknown>
+    if (!Object.hasOwn(parsed, parameter))
+      return undefined
+    delete parsed[parameter]
+    return JSON.stringify(parsed)
+  }
+  if (!body.has(parameter))
+    return undefined
+  const copy = new FormData()
+  for (const [key, value] of body.entries()) {
+    if (key !== parameter)
+      copy.append(key, value)
+  }
+  return copy
 }

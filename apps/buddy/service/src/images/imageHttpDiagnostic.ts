@@ -4,6 +4,23 @@ import { readImageDiagnostic } from '../../../shared/images/imageGeneration'
 import { ImageGenerationError } from './ImageGenerationGateway'
 import { readBoundedResponse } from './imageResponseBody'
 
+const KNOWN_PARAMETERS = 'model|prompt|n|size|quality|background|response_format|output_format|ratio'
+const REJECTED_PARAMETER_PATTERNS = [
+  new RegExp(`\\b(${KNOWN_PARAMETERS})['"\`]?\\s+is\\s+not\\s+supported\\b`, 'i'),
+  new RegExp(`\\b(?:unknown|unsupported|invalid|unrecognized)\\s+parameter:?\\s*['"\`]?(${KNOWN_PARAMETERS})['"\`]?\\b`, 'i'),
+]
+
+function extractRejectedParameter(message: unknown): string | undefined {
+  if (typeof message !== 'string')
+    return undefined
+  for (const pattern of REJECTED_PARAMETER_PATTERNS) {
+    const match = pattern.exec(message)?.[1]
+    if (match)
+      return match
+  }
+  return undefined
+}
+
 export function imageResponseDiagnostic(response: Response, body?: unknown): ImageGenerationErrorDiagnostic {
   let value = body
   try {
@@ -13,9 +30,7 @@ export function imageResponseDiagnostic(response: Response, body?: unknown): Ima
   catch { value = undefined }
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : undefined
   const error = record?.error && typeof record.error === 'object' ? record.error as Record<string, unknown> : record
-  const unsupportedParameter = typeof error?.message === 'string'
-    ? /^(model|prompt|n|size|quality|background|response_format|output_format|ratio) is not supported\b/.exec(error.message)?.[1]
-    : undefined
+  const unsupportedParameter = extractRejectedParameter(error?.message) ?? extractRejectedParameter(record?.detail)
   return {
     stage: 'receiving',
     httpStatus: response.status,
