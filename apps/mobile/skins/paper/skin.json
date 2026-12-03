@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "paper",
-  "version": 1,
+  "version": 2,
   "name": {
     "zh": "紫笺",
     "en": "Lilac Paper"
@@ -9,6 +9,7 @@
   "variants": {
     "light": {
       "connectionSignal": "#73568C",
+      "syncLine": "#875DA6",
       "newTask": {
         "illustration": "images/new-task-light.webp",
         "widthFraction": 0.41,
@@ -22,6 +23,7 @@
     },
     "dark": {
       "connectionSignal": "#DDC0F4",
+      "syncLine": "#C8A2DE",
       "newTask": {
         "illustration": "images/new-task-dark.webp",
         "widthFraction": 0.41,

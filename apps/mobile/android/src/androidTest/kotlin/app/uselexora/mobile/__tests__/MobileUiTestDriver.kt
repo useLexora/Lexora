@@ -82,6 +82,7 @@ object MobileUiTestDriver {
     fun clickContaining(value: String) = clickNode(value, substring = true)
     fun clickTag(value: String) = clickNode(value, tag = true)
     fun existsTag(value: String) = byId(value)?.isVisibleToUser == true
+    fun visibleText(value: String) = visit { visible(it) && it.text?.toString() == value } != null
     fun composerText(): String? = visit { it.isVisibleToUser && it.className?.toString() == "android.widget.EditText" }?.let { if (it.isShowingHintText) "" else it.text?.toString() }
     fun setComposerText(value: String) = waitUntil {
         visit { it.isVisibleToUser && it.className?.toString() == "android.widget.EditText" }

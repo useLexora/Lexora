@@ -26,7 +26,14 @@ internal data class NewTaskStyle(
     }
 }
 
-internal data class BuiltinSkinVariant(val palette: JSONObject, val home: JSONObject?, val connectionSignal: Long, val newTask: NewTaskStyle?)
+internal data class BuiltinSkinVariant(
+    val palette: JSONObject,
+    val home: JSONObject?,
+    val connectionSignal: Long,
+    val syncLine: Long,
+    val syncLineCore: Long?,
+    val newTask: NewTaskStyle?,
+)
 
 internal data class BuiltinSkin(
     val id: String,
@@ -59,7 +66,8 @@ internal data class BuiltinSkin(
                 require(home === JSONObject.NULL || home is JSONObject) { "Skin home must be an object or null" }
                 val signal = variant.optString("connectionSignal", palette.getJSONObject("colors").getString("accent").take(7))
                 require(Regex("#[0-9a-fA-F]{6}").matches(signal)) { "Invalid connection signal color" }
-                BuiltinSkinVariant(palette, home as? JSONObject, 0xFF000000L or signal.drop(1).toLong(16),
+                BuiltinSkinVariant(palette, home as? JSONObject, signal.skinColor(),
+                    variant.getString("syncLine").skinColor(), variant.optString("syncLineCore").takeIf { it.isNotEmpty() }?.skinColor(),
                     variant.optJSONObject("newTask")?.let { NewTaskStyle.parse(it, id) })
             })
         }

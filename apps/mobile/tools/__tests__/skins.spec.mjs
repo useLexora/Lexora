@@ -65,6 +65,8 @@ test('built-in packages contain complete native and reader palettes for both app
       const { palette, home } = output.variants[mode]
       assert.deepEqual(home, input.variants[mode].home)
       assert.equal(output.variants[mode].connectionSignal, input.variants[mode].connectionSignal)
+      assert.equal(output.variants[mode].syncLine, input.variants[mode].syncLine ?? palette.colors.accent)
+      assert.equal(output.variants[mode].syncLineCore, input.variants[mode].syncLineCore)
       const newTask = output.variants[mode].newTask
       assert.deepEqual(newTask, input.variants[mode].newTask)
       if (['paper', 'color-play', 'mecha-armor'].includes(id))
@@ -103,6 +105,7 @@ test('source schema rejects unsupported versions, unsafe ids, malformed variants
     skin => skin.variants.light.home = 'layout',
     skin => delete skin.variants.light.home,
     skin => skin.variants.light.connectionSignal = 'red',
+    skin => skin.variants.light.syncLine = '#1234',
     skin => skin.variants.light.colors = null,
     skin => skin.variants.light.colors.accent = '#123',
     skin => skin.variants.light.colors['not-a-token'] = '#112233',
@@ -138,7 +141,9 @@ test('new ids, opaque home data and local assets are discovered without code bra
   await writeFile(resolve(output, 'stale.json'), 'stale')
   await writeFile(resolve(path, 'other-build-output'), 'keep')
   assert.deepEqual(await exportBuiltinSkins({ sourceDirectory: source, outputDirectory: output }), { schemaVersion: 1, skins: ['color-play', 'paper', 'aurora', 'zebra'] })
-  assert.deepEqual(await json(resolve(output, 'skins/aurora/skin.json')), compile(skin))
+  const aurora = await json(resolve(output, 'skins/aurora/skin.json'))
+  assert.deepEqual(aurora, compile(skin))
+  assert.equal(aurora.variants.light.syncLine, '#123456')
   assert.deepEqual(await readFile(resolve(output, 'skins/aurora/images/cover.png')), bytes)
   assert.deepEqual(await readFile(resolve(output, 'skins/aurora/fonts/display.ttf')), fontBytes)
   assert.equal(await readFile(resolve(output, 'skins/aurora/fonts/OFL.txt'), 'utf8'), 'Fixture font license')
