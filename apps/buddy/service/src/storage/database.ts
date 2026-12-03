@@ -8,6 +8,7 @@ import { completeCommittedDraftSlots } from './migrations/committedDraftSlots'
 import { CONTENT_REFERENCE_OWNERSHIP_TRIGGER_NAMES } from './migrations/contentReferenceOwnershipSchema'
 import { completeDeviceProfileSchema } from './migrations/deviceProfileSchema'
 import { MANAGED_FILES_INDEX_NAMES, MANAGED_FILES_TRIGGER_NAMES } from './migrations/managedFilesSchema'
+import { completeMutationCallIdentitySchema } from './migrations/mutationCallIdentitySchema'
 import { PRIVATE_NETWORK_TABLE_COLUMNS, PRIVATE_NETWORK_TRIGGER_NAMES } from './migrations/privateNetworkSchema'
 import { PRODUCT_CONTENT_REFERENCES_TRIGGER_NAMES } from './migrations/productContentReferencesSchema'
 import { SCOPED_QUERY_REVISION_SOURCES, SCOPED_QUERY_REVISION_TRIGGER_NAMES } from './migrations/productQueryRevisionsSchema'
@@ -246,6 +247,7 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     applyMigration(database, migration)
   }
   completeProviderAuthenticationSchema(database)
+  completeMutationCallIdentitySchema(database)
   assertSchemaLineage(database, targetVersion === 42 ? BUDDY_SCHEMA_LINEAGE : BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
   assertCurrentSchema(database)
   if (targetVersion >= BUDDY_MIGRATION_SCHEMA_VERSION) {

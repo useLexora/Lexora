@@ -6,7 +6,7 @@ import { NButton, NTooltip } from 'naive-ui'
 import { computed, shallowReactive } from 'vue'
 import { BuddySelector } from '@/modules/buddies'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import { projectTaskPartners } from '../../model/executions/executionGroups'
+import { hasIncompleteExecutionHistory, projectTaskPartners } from '../../model/executions/executionGroups'
 import { executionLabels } from '../executions/executionLabels'
 
 const props = defineProps<{ workspace: TaskChatWorkspace }>()
@@ -32,8 +32,8 @@ function stopLabel(buddyId: string) {
 function criticalStatus(actor: LocalExecution) {
   if (stopping.has(actor.runId) || actor.stopping)
     return labels.value.stopping
-  if (actor.cleanup === 'degraded')
-    return labels.value.cleanupBadge
+  if (hasIncompleteExecutionHistory(actor))
+    return labels.value.incompleteHistoryBadge
   if (actor.status === 'failed')
     return labels.value.failed
   if (actor.questions.some(question => question.open && question.audience === 'user'))
@@ -82,7 +82,7 @@ async function stop(runId: string) {
     </template>
     <template #member-activity="{ buddyId }">
       <div v-for="{ actor, status } in notices.get(buddyId)" :key="actor.runId" class="grid min-w-0 gap-2 ml-11 mt-1" :data-partner-execution="actor.runId">
-        <span v-if="status" class="text-[12px]" :class="actor.status === 'failed' || actor.cleanup === 'degraded' ? 'text-danger' : 'text-muted'" role="status">
+        <span v-if="status" class="text-[12px]" :class="actor.status === 'failed' || hasIncompleteExecutionHistory(actor) ? 'text-danger' : 'text-muted'" role="status">
           <template v-if="(partners.byBuddy.get(buddyId)?.length ?? 0) > 1">#{{ actor.ordinal }} · </template>{{ status }}
         </span>
         <p v-if="failed.has(actor.runId)" role="alert" class="m-0 text-[12px] text-danger">

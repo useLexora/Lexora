@@ -6,7 +6,6 @@ import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopChangeRecoveryNotice from './DesktopChangeRecoveryNotice.vue'
 import DesktopChatStatus from './DesktopChatStatus.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 
@@ -27,7 +26,6 @@ const editingMessageId = computed(() => props.execution.editingMessageId.value)
 </script>
 
 <template>
-  <DesktopChangeRecoveryNotice :recovery="changeRecovery" :language="language" />
   <DesktopDraftRestorationNotice
     :conflict="restorationConflict"
     :language="language"

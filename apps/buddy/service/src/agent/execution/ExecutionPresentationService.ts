@@ -5,7 +5,7 @@ import type { BuddiesService } from '../../buddies/BuddiesService'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { BuddyRunEvent } from '../../events/BuddyRunEvent'
-import type { RunEventAvailability, RunEventObservation, RunEventReader } from '../../events/RunEventPorts'
+import type { RunEventLogPort } from '../../events/RunEventPorts'
 import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ApprovalRepository } from '../../storage/approvalRepository'
 import type { ArtifactRepository } from '../../storage/artifactRepository'
@@ -36,7 +36,7 @@ export interface ExecutionPresentationOptions {
   buddies: Pick<BuddiesService, 'get'>
   coordinator: Pick<ExecutionCoordinator, 'onDidChange' | 'answerQuestion' | 'send' | 'cancel'>
   mutations: Pick<MutationCoordinator, 'onDidChange' | 'getRunState'>
-  events: Pick<RunEventReader, 'read' | 'list' | 'listForRuns' | 'listToolCounts'> & Pick<RunEventObservation, 'onDidCommit'> & Partial<Pick<RunEventAvailability, 'getRecoveryFailures'>>
+  events: Pick<RunEventLogPort, 'read' | 'list' | 'listForRuns' | 'listToolCounts' | 'onDidCommit' | 'onDidQuarantine' | 'getRecoveryFailures'>
   artifacts: Pick<ArtifactRepository, 'listForConversation'>
   changes: Pick<ChangeCaptureService, 'listSummariesForRuns'>
   usage: Pick<UsageRepository, 'summarizeForRuns'>
@@ -69,6 +69,7 @@ export class ExecutionPresentationService {
           this.#publish(rootId)
         }, 120))
       }),
+      options.events.onDidQuarantine(failure => this.#publish(options.executions.find(failure.runId)?.run.rootRunId)),
       options.coordinator.onDidChange(change => this.#publish(change.rootRunId)),
       options.mutations.onDidChange(change => this.#publish(options.executions.find(change.runId)?.run.rootRunId)),
     ]
@@ -261,8 +262,8 @@ export class ExecutionPresentationService {
 
   #present(scope: ExecutionScope, record: ExecutionStateRecord, tree: readonly ExecutionStateRecord[], events: readonly BuddyRunEvent[], toolCount: number, usage: LocalRunTokenUsage | null): LocalExecution {
     const { run } = record
-    const quarantined = this.#options.events.getRecoveryFailures?.().some(failure => failure.runId === run.id
-      || (run.id === run.rootRunId && tree.some(child => child.run.id === failure.runId))) ?? false
+    const quarantined = this.#options.events.getRecoveryFailures().some(failure => failure.runId === run.id
+      || (run.id === run.rootRunId && tree.some(child => child.run.id === failure.runId)))
     const progressEvent = events.findLast(event => event.type === 'run.progress')
     const parsedProgress = buddyRunProgressSchema.safeParse(progressEvent?.payload)
     const progress = parsedProgress.success ? parsedProgress.data : null

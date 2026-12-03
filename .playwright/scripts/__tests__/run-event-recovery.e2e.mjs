@@ -135,6 +135,11 @@ test('history survives restart, pending repairs and corruption without blocking 
     expect(healthyDetail.runEvents.find(event => event.type === 'tool.completed').payload.presentation.output).toBe(`Recovered tool result ${runCount - 2}`)
     expect(projection()).toEqual(afterRepair)
 
+    const executions = await damaged.page.evaluate(scope => window.lexoraDesktop.localChat.executions.list(scope), { conversationId, branchId })
+    expect(executions.find(execution => execution.runId === corruptRunId)).toMatchObject({ errorCode: 'EVENT_LOG_CORRUPTED' })
+    await damaged.page.locator(`[data-task-id="${conversationId}"] .desktop-task-sidebar__task`).click()
+    await expect(damaged.page.getByTestId('execution-tree').getByRole('alert').filter({ hasText: '部分历史记录无法读取' })).toBeVisible()
+
     await useSyntheticCredentialStorage(damaged)
     await damaged.page.reload()
     await damaged.page.locator('#desktop-task-history').getByRole('button', { name: '新任务', exact: true }).click()

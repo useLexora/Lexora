@@ -52,6 +52,19 @@ function setup() {
 }
 
 describe('execution detail lifecycle', () => {
+  it('distinguishes quarantined history from an unavailable detail without carrying the warning to another execution', async () => {
+    const f = setup()
+    await vi.waitFor(() => expect(f.state.rows.value.length).toBeGreaterThan(0))
+    vi.mocked(f.api.detail).mockRejectedValueOnce(new Error('LEXORA_LOCAL_CHAT_ERROR:EVENT_LOG_CORRUPTED:0'))
+    await f.state.refresh()
+    expect(f.state.incompleteHistory.value).toBe(true)
+    expect(f.state.failed.value).toBe(false)
+    vi.mocked(f.api.detail).mockRejectedValueOnce(new Error('LEXORA_LOCAL_CHAT_ERROR:RUNTIME_UNAVAILABLE:1'))
+    f.selected.value = target('second')
+    await vi.waitFor(() => expect(f.state.failed.value).toBe(true))
+    expect(f.state.incompleteHistory.value).toBe(false)
+  })
+
   it('discards a late private page after switching the selected execution', async () => {
     const f = setup()
     const late = deferred<{ events: LocalRunEvent[], nextSequence: number, hasMore: boolean }>()

@@ -44,7 +44,7 @@ export function createCapturedFileWriter(options: {
       throw new Error('VALIDATION_FAILED')
     run.onToolExecutionPhase?.({ toolCallId: event.toolCallId, toolName: event.toolName, phase: 'resource' })
     const claims = await options.files.fileWriteClaims(targets.map(path => path.canonicalPath))
-    const lease = await mutations.acquire({ runId: run.runId, invocationId: randomUUID(), lifetime: 'runtime', claims: [...claims, { kind: 'tree', canonicalPath: stagingDirectory }], signal })
+    const lease = await mutations.acquire({ runId: run.runId, invocationId: randomUUID(), toolCall: { toolCallId: event.toolCallId, toolName: event.toolName }, lifetime: 'runtime', claims: [...claims, { kind: 'tree', canonicalPath: stagingDirectory }], signal })
     let handle: ChangeInvocationHandle | undefined
     let isError = true
     try {

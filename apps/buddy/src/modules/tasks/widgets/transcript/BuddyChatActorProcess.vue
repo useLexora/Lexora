@@ -55,8 +55,8 @@ const labels = computed(() => executionLabels(props.language))
         <BuddyChatTurnOutputs v-if="state.detail.value.artifacts.length" :artifacts="state.detail.value.artifacts" :language="language" @open-artifact="emit('openArtifact', $event)" />
         <BuddyChatTurnChanges v-if="state.detail.value.changes" :change-set="state.detail.value.changes" :language="language" @open-changes="emit('openChanges', $event)" />
       </template>
-      <p v-if="state.detail.value?.execution.cleanup === 'degraded'" role="alert" class="text-warning text-[12px]">
-        {{ labels.cleanup }}
+      <p v-if="state.incompleteHistory.value" role="alert" class="text-warning text-[12px]">
+        {{ labels.incompleteHistory }}
       </p>
     </div>
   </div>

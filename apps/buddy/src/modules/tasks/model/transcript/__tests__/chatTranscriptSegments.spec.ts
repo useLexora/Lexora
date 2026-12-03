@@ -180,6 +180,23 @@ describe('interleaved conversation segments', () => {
     expect(completed.rows.filter(row => row.kind === 'message' && row.resultRunId).map(row => row.key)).toEqual(['message:final'])
   })
 
+  it.each([
+    { errorCode: 'EXECUTION_CLEANUP_DEGRADED', processRunId: undefined },
+    { errorCode: 'EVENT_LOG_CORRUPTED', processRunId: 'partner-run' },
+  ])('only adds history access to a tool-free actor reply for unreadable history ($errorCode)', ({ errorCode, processRunId }) => {
+    const reply = { ...message('partner-final', 'assistant', 5), runId: 'partner-run' }
+    const { rows } = projectChatTranscript({
+      ...input({ ...run, status: 'completed', completedAt: time(10) }, [], [message('initial', 'user', 0), reply]),
+      executionGroups: projectExecutionGroups([
+        execution(run.id, { kind: 'root', parentRunId: null, ordinal: null }),
+        execution('partner-run', { cleanup: 'degraded', errorCode }),
+      ]),
+    })
+    const row = rows.find(row => row.kind === 'message' && row.message.id === 'partner-final')
+    expect(row?.kind).toBe('message')
+    expect(row?.kind === 'message' && row.processRunId).toBe(processRunId)
+  })
+
   it.each([false, true])('keeps public actor replies and independent root outcomes in place with start metadata (root events: %s)', (withRootStart) => {
     const completed = { ...run, status: 'completed' as const, completedAt: time(75) }
     const followup = { ...completed, id: 'followup-run', buddyId: 'other-actor', triggeringMessageId: 'followup', startedAt: time(30), completedAt: time(45) }

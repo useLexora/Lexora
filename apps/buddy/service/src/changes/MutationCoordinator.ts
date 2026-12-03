@@ -1,7 +1,7 @@
 import type { ToolResourceBlocker } from '../../../shared/runs/toolExecutionPhase'
 import type { FileResourceCoordinator } from '../files/FileResourceCoordinator'
 import type { MutationEvidenceRepository } from './mutationEvidenceRepository'
-import type { MutationExecutionUpdate, MutationRepository, OwnedProcessSettlement } from './mutationRepository'
+import type { MutationExecutionUpdate, MutationRepository, MutationToolCall, OwnedProcessSettlement } from './mutationRepository'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { containsCanonicalPath, filePaths } from '../../../platform/filesystem/filePaths'
@@ -45,6 +45,7 @@ export interface MutationLease extends MutationIdentity {
 }
 
 interface PendingMutation extends MutationIdentity {
+  toolCall?: MutationToolCall
   queuedAt: number
   onWait?: (blocker: ToolResourceBlocker) => void
   lastBlocker?: string
@@ -109,7 +110,7 @@ export class MutationCoordinator {
     }
   }
 
-  async acquire(input: MutationIdentity & { claims: readonly MutationClaim[], lifetime: MutationLifetime, coordination?: MutationCoordination, captureBoundary?: boolean, signal: AbortSignal, onWait?: (blocker: ToolResourceBlocker) => void }): Promise<MutationLease> {
+  async acquire(input: MutationIdentity & { toolCall?: MutationToolCall, claims: readonly MutationClaim[], lifetime: MutationLifetime, coordination?: MutationCoordination, captureBoundary?: boolean, signal: AbortSignal, onWait?: (blocker: ToolResourceBlocker) => void }): Promise<MutationLease> {
     if (this.#disposed)
       return Promise.reject(new MutationCoordinatorError('MUTATION_COORDINATOR_STOPPED'))
     input.signal.throwIfAborted()
@@ -118,6 +119,7 @@ export class MutationCoordinator {
     const claims = normalizeClaims(input.claims)
     const lease = await new Promise<MutationLease>((resolve, reject) => {
       const pending: PendingMutation = {
+        toolCall: input.toolCall,
         queuedAt: Date.now(),
         onWait: input.onWait,
         captureBoundary: input.captureBoundary === true,
@@ -308,15 +310,6 @@ export class MutationCoordinator {
     return this.#resolveProtection(invocationId, 'quiesced')
   }
 
-  waiveHazard(invocationId: string): Promise<void> {
-    if (!this.#evidence)
-      return Promise.reject(new Error('MUTATION_RECOVERY_AUDIT_UNAVAILABLE'))
-    return this.#resolveProtection(invocationId, 'waived').catch((error) => {
-      this.#requestRecovery(invocationId)
-      throw error
-    })
-  }
-
   #canConfirmReleased(invocationId: string): boolean {
     const state = this.getInvocationSettlement(invocationId)
     return state === 'released' || (state === 'none' && ['FILE_RESOURCE_SETTLEMENT_FAILED', 'RUNTIME_OWNERSHIP_ENDED'].includes(this.#hazards.get(invocationId)?.reason ?? ''))
@@ -332,8 +325,8 @@ export class MutationCoordinator {
     if (kind === 'quiesced' && !this.#canConfirmReleased(invocationId))
       return Promise.reject(new Error('PROCESS_RELEASE_EVIDENCE_MISSING'))
     const prior = this.#evidence?.decision(invocationId)
-    if (prior?.outcome !== 'requested' || prior.kind !== kind)
-      this.#evidence?.append({ invocationId, kind, outcome: 'requested', actor: kind === 'waived' ? 'user' : 'system', reason: kind === 'waived' ? 'USER_ACCEPTED_RISK' : 'PROCESS_RELEASE_CONFIRMED' })
+    if (kind === 'quiesced' && (prior?.outcome !== 'requested' || prior.kind !== kind))
+      this.#evidence?.append({ invocationId, kind, outcome: 'requested', actor: 'system', reason: 'PROCESS_RELEASE_CONFIRMED' })
     const finish = async () => {
       if (this.#resources)
         await this.#settleResource(invocationId, false)
@@ -348,8 +341,6 @@ export class MutationCoordinator {
       this.#hazards.delete(invocationId)
       this.#processes.delete(invocationId)
       this.#publish(hazard.runId)
-      for (const runId of this.#evidence?.relatedRuns(invocationId) ?? [])
-        this.#publish(runId)
       this.#drain()
     }
     const resolution = finish().finally(() => this.#resolutions.delete(invocationId))
@@ -421,7 +412,7 @@ export class MutationCoordinator {
         },
       }
       try {
-        this.#repository?.createLease(lease)
+        this.#repository?.createLease(lease, pending.toolCall)
       }
       catch (error) {
         pending.reject(error)
@@ -433,22 +424,9 @@ export class MutationCoordinator {
         this.#overlapping.add(other.invocationId)
       if (uncertain)
         this.#overlapping.add(lease.invocationId)
-      this.#recordOverlaps(lease)
       pending.resolve(lease)
       this.#publish(lease.runId)
     }
-  }
-
-  #recordOverlaps(lease: MutationLease): void {
-    if (!this.#evidence)
-      return
-    try {
-      for (const hazard of this.#hazards.values()) {
-        if (hazard.runId !== lease.runId && claimsOverlap(hazard.claims, lease.claims))
-          this.#evidence.recordOverlap(hazard.invocationId, lease.runId)
-      }
-    }
-    catch { console.error('MUTATION_OVERLAP_RECORD_FAILED') }
   }
 
   #release(lease: MutationLease, onSettled: () => void, hazard?: string): void {
