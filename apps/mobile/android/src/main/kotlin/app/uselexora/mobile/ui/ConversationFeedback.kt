@@ -51,27 +51,21 @@ internal fun ConversationFeedbackLayer(
         ) ?: baseTimeout
         LaunchedEffect(message, timeout) { delay(timeout); currentDismiss() }
 
-        val colors = MaterialTheme.colorScheme
-        Surface(
-            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 8.dp)
-                .padding(top = if (maxHeight >= 56.dp) 4.dp else 0.dp).testTag("conversation-feedback"),
-            color = colors.inverseSurface, contentColor = colors.inverseOnSurface,
-            shape = MaterialTheme.shapes.medium, shadowElevation = 2.dp,
+        MobileFeedbackSurface(
+            Modifier.padding(horizontal = 16.dp).padding(top = if (maxHeight >= 56.dp) 4.dp else 0.dp).testTag("conversation-feedback"),
         ) {
-            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                key(message) {
-                    Text(message, modifier = Modifier.weight(1f).heightIn(max = 120.dp).verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-                if (checkReceipt) TextButton(
-                    onClick = { onAction(MobileAction.CheckInputReceipt) }, modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.inversePrimary),
-                ) { Text(mobileText(R.string.send_check_status)) }
-                IconButton(onClick = dismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.Close, mobileText(R.string.label_dismiss_notice), Modifier.size(18.dp))
-                }
+            key(message) {
+                Text(message, modifier = Modifier.weight(1f, fill = false).heightIn(max = 120.dp).verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            if (checkReceipt) TextButton(
+                onClick = { onAction(MobileAction.CheckInputReceipt) }, modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+            ) { Text(mobileText(R.string.send_check_status)) }
+            IconButton(onClick = dismiss, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Close, mobileText(R.string.label_dismiss_notice), Modifier.size(18.dp))
             }
         }
     }

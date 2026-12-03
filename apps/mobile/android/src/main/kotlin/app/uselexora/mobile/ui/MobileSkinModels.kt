@@ -30,6 +30,7 @@ internal data class BuiltinSkinVariant(
     val palette: JSONObject,
     val home: JSONObject?,
     val connectionSignal: Long,
+    val feedbackSurface: Long,
     val syncLine: Long,
     val syncLineCore: Long?,
     val newTask: NewTaskStyle?,
@@ -67,6 +68,7 @@ internal data class BuiltinSkin(
                 val signal = variant.optString("connectionSignal", palette.getJSONObject("colors").getString("accent").take(7))
                 require(Regex("#[0-9a-fA-F]{6}").matches(signal)) { "Invalid connection signal color" }
                 BuiltinSkinVariant(palette, home as? JSONObject, signal.skinColor(),
+                    variant.optString("feedbackSurface", palette.getJSONObject("colors").getString("raised")).skinColor(),
                     variant.getString("syncLine").skinColor(), variant.optString("syncLineCore").takeIf { it.isNotEmpty() }?.skinColor(),
                     variant.optJSONObject("newTask")?.let { NewTaskStyle.parse(it, id) })
             })

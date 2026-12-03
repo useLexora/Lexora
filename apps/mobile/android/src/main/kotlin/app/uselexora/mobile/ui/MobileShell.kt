@@ -183,7 +183,7 @@ fun MobileShell(
             }
         }
         if (state.screen == MobileScreen.Workbench && !appearanceSettings && sheet == null)
-            SnackbarHost(reconnectMessages, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            MobileMessageHost(reconnectMessages, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         if (downloadsOpen && (taskSettings || appearanceSettings)) {
             DownloadsPage(state.downloadRecords, onDownloadAction) { downloadsOpen = false }
         } else if (taskSettings && !state.newTaskOpening) {
@@ -570,9 +570,9 @@ private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (Mob
 
 @Composable
 private fun Notice(text: String, dismiss: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        MobileFeedbackSurface {
+            Text(text, Modifier.weight(1f, fill = false).padding(vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
             IconButton(onClick = dismiss, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.label_dismiss_notice), Modifier.size(18.dp)) }
         }
     }
