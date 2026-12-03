@@ -1,7 +1,7 @@
 import type { ChatAgentToolNode, ChatAgentTurn, ChatAgentTurnNode } from '../chatAgentTurn'
 import { describe, expect, it } from 'vitest'
 import { describeChatCompaction } from '../chatCompactionDisplay'
-import { describeChatCurrentActivity } from '../chatCurrentActivity'
+import { chatRunProgressLabel, describeChatCurrentActivity } from '../chatCurrentActivity'
 
 const thought: ChatAgentTurnNode = { id: 'reasoning', kind: 'reasoning', messageId: 'reply', contentIndex: 0, status: 'running', text: '**Reviewing the implementation**\n\nDetails' }
 const compaction = { id: 'compaction', kind: 'compaction', status: 'running', tokensBefore: null, estimatedTokensAfter: null } as const
@@ -19,7 +19,21 @@ describe('current execution status', () => {
     const approval = tool('four', 'awaiting_approval')
     expect(describeChatCurrentActivity(turn([...running, preparing, approval, thought]), 'zh-CN')).toEqual({ label: '有操作待批准', active: false, warning: true })
     expect(describeChatCurrentActivity(turn([...running, preparing]), 'zh-CN')).toEqual({ label: '正在执行', active: true })
-    expect(describeChatCurrentActivity(turn([preparing]), 'zh-CN')).toEqual({ label: '准备中', active: true })
+    expect(describeChatCurrentActivity(turn([preparing]), 'zh-CN')).toEqual({ label: '准备执行', active: true })
+    expect(describeChatCurrentActivity(turn([preparing, thought], 'preparing'), 'zh-CN')).toEqual({ label: '正在思考', active: true })
+    expect(describeChatCurrentActivity({ ...turn([preparing, thought]), progress: null }, 'zh-CN')?.label).toBe('正在思考')
+  })
+
+  it('distinguishes model input, ready and dispatch without inventing a file or a size', () => {
+    expect(chatRunProgressLabel({ phase: 'tool_input_generating', toolName: 'read' }, 'zh-CN')).toBe('正在生成参数')
+    expect(chatRunProgressLabel({ phase: 'tool_input_ready', toolName: 'codemode', toolInput: { toolCallId: 'script' } }, 'en-US')).toBe('Run script · Ready to run')
+    const progress = { phase: 'tool_input_generating' as const, toolName: 'edit', toolInput: { toolCallId: 'b', target: 'src/about.md', argumentChars: 1234 } }
+    const current = { ...turn([thought]), progress }
+    expect(describeChatCurrentActivity(current, 'zh-CN')).toEqual({ label: '编辑文件 · src/about.md · 正在生成参数 · 1,234 字符', active: true, phaseLabel: '正在生成参数' })
+    expect(describeChatCurrentActivity({ ...current, nodes: [tool('a', 'awaiting_approval')] }, 'en-US')).toMatchObject({ label: 'Approval pending', warning: true })
+    expect(chatRunProgressLabel({ phase: 'preparing', toolName: null }, 'zh-CN')).toBe('准备中')
+    expect(chatRunProgressLabel({ phase: 'preparing', toolName: 'edit' }, 'zh-CN')).toBe('准备执行')
+    expect(chatRunProgressLabel({ phase: 'tool_executing', toolName: 'edit' }, 'zh-CN')).toBe('正在执行')
   })
 
   it('moves between reasoning, compaction and model progress using the current event state', () => {

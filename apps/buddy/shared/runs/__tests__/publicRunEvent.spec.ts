@@ -62,6 +62,25 @@ describe('public run event projection', () => {
       expect(project('tool.started', { toolName: 'custom_query', toolLabel })).toEqual({ toolName: 'custom_query' })
   })
 
+  it('publishes bounded input progress, not arguments or an execution claim', () => {
+    const toolInput = { toolCallId: 'write-1', target: 'notes.md', argumentChars: 2048 }
+    const progress = { phase: 'tool_input_generating', toolName: 'write', toolInput }
+    expect(project('run.progress', { ...progress, arguments: { content: 'private' } })).toEqual(progress)
+    for (const invalid of [
+      { ...progress, phase: 'tool_executing' },
+      { ...progress, toolName: 'bash' },
+      { ...progress, toolName: 'codemode' },
+      { ...progress, toolInput: { ...toolInput, code: 'private' } },
+      { ...progress, toolInput: { ...toolInput, target: 'p'.repeat(1025) } },
+      { ...progress, toolInput: { ...toolInput, argumentChars: -1 } },
+    ]) {
+      expect(publicRunEventSchema.safeParse(event('run.progress', invalid)).success).toBe(false)
+      expect(project('run.progress', invalid)).toEqual({})
+    }
+    const ready = { phase: 'tool_input_ready', toolName: 'read' }
+    expect(project('run.progress', ready)).toEqual(ready)
+  })
+
   it('replays a streamed answer and its output using only public fields', () => {
     const expected = [
       { type: 'run.progress', payload: { phase: 'tool_executing', toolName: 'bash' } },

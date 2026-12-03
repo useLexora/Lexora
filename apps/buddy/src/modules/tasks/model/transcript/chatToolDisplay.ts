@@ -2,6 +2,7 @@ import type { ChatAgentToolNode } from './chatAgentTurn'
 import type { BuddyI18nKey, BuddyLocale, BuddyTranslate } from '@/i18n/buddyI18n'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { translateSystemAction, translateSystemToolStatus } from '../approvals/systemActionPresentation'
+import { chatToolInputOperation, chatToolInputStatus, isChatToolInputPhase } from './chatToolInput'
 import { getChatToolRegistration, isRegisteredChatTool } from './chatToolRegistry'
 
 const automationLabels = {
@@ -15,7 +16,7 @@ const automationLabels = {
 } as const satisfies Record<string, BuddyI18nKey>
 
 export function isChatToolActive(node: ChatAgentToolNode): boolean {
-  return node.status === 'preparing' || node.status === 'running' || node.status === 'awaiting_approval'
+  return isChatToolInputPhase(node.status) || node.status === 'preparing' || node.status === 'running' || node.status === 'awaiting_approval'
 }
 
 export function getChatToolWaitPhase(node: Pick<ChatAgentToolNode, 'status' | 'executionPhase'>): 'queued' | 'resource' | null {
@@ -26,20 +27,32 @@ export function isChatToolIssue(node: ChatAgentToolNode): boolean {
   return node.status === 'failed' || node.status === 'denied' || node.status === 'interrupted'
 }
 
+export function chatToolPreviewPath(node: Pick<ChatAgentToolNode, 'presentation' | 'status' | 'errorCode'>): string | undefined {
+  const p = node.presentation
+  if (node.errorCode || node.status === 'denied')
+    return undefined
+  return p.card === 'read' || (p.card === 'diff' && node.status === 'completed') ? p.path : undefined
+}
+
 export function canExpandChatTool(node: ChatAgentToolNode, canPreviewFile?: (path: string) => boolean): boolean {
   const p = node.presentation
+  const previewPath = chatToolPreviewPath(node)
   return p.card === 'terminal'
     || (p.card === 'directory-authorization' && Boolean(p.requestedRoot || p.selectedRoot))
     || (p.card === 'image' && Boolean(p.prompt || p.reference || p.artifactIds.length))
     || (node.status !== 'denied' && 'output' in p && Boolean(p.output))
     || (node.status !== 'denied' && p.card === 'diff' && Boolean(p.diff))
-    || (node.status !== 'denied' && !node.errorCode && (p.card === 'read' || p.card === 'diff') && canPreviewFile?.(p.path) === true)
+    || (previewPath !== undefined && canPreviewFile?.(previewPath) === true)
 }
 
 export function describeChatTool(node: ChatAgentToolNode, language: BuddyLocale) {
   const t: BuddyTranslate = (key, params) => translateBuddy(language, key, params)
   const registration = getChatToolRegistration(node)
   const p = node.presentation
+  if (isChatToolInputPhase(node.status)) {
+    const target = node.toolInput?.target ?? ''
+    return { label: chatToolInputOperation(node.toolName, language), icon: registration.icon, target, fullTarget: target, context: '', status: chatToolInputStatus(node.status, node.toolInput?.argumentChars, language) }
+  }
   if (!isRegisteredChatTool(node.toolName)) {
     const name = node.toolLabel && node.toolLabel !== node.toolName
       ? node.toolLabel

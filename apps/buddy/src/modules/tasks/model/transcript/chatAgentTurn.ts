@@ -10,6 +10,7 @@ import type { ToolFailureCode } from '@buddy-shared/runs/toolFailure'
 import type { LocalRunTokenUsage } from '@buddy-shared/usage/runTokenUsage'
 import type { ChatAgentCompactionNode } from './chatRunCompaction'
 import type { ChatProjectionReducer } from './chatRunEventProjection'
+import type { ChatToolInputPhase } from './chatToolInput'
 import { contextPanelOperationSchema } from '@buddy-shared/context-panel/contextPanel'
 import { approvalReviewPayloadSchema } from '@buddy-shared/permissions/approvalReviewPayload'
 import { readModelLaunchFailure } from '@buddy-shared/providers/modelLaunchFailure'
@@ -19,6 +20,7 @@ import { isToolFailureCode } from '@buddy-shared/runs/toolFailure'
 import { createChatRunCompactionReducer } from './chatRunCompaction'
 import { readAssistantTextPhase, readNonnegativeInteger, readPayload, readString } from './chatRunEventProjection'
 import { createChatRunTokenUsageReducer } from './chatRunTokenUsage'
+import { isChatToolInputPhase } from './chatToolInput'
 import { approvalPresentation, normalizeProcessNarration, readToolPresentationUpdate, specificToolDescription } from './chatToolPresentation'
 
 export type { ChatAgentCompactionNode } from './chatRunCompaction'
@@ -55,7 +57,8 @@ export interface ChatAgentToolNode {
   kind: 'tool'
   presentation: BuddyToolPresentation
   progressPlacement?: 'inline'
-  status: 'awaiting_approval' | 'cancelled' | 'completed' | 'denied' | 'failed' | 'interrupted' | 'preparing' | 'running' | 'skipped'
+  status: ChatToolInputPhase | 'awaiting_approval' | 'cancelled' | 'completed' | 'denied' | 'failed' | 'interrupted' | 'preparing' | 'running' | 'skipped'
+  toolInput?: BuddyRunProgress['toolInput']
   toolCallId?: string
   toolName: string
   toolLabel?: string
@@ -125,6 +128,7 @@ export function createChatAgentTurnReducer(
   const usage = createChatRunTokenUsageReducer(run.id)
   const reasoning = new Map<string, ChatAgentReasoningNode>()
   const tools = new Map<string, ChatAgentToolNode & { toolCallId: string }>()
+  const pendingInputs = new Map<string, ChatAgentToolNode>()
   const toolPhases = new Map<string, ToolExecutionTiming>()
   const previousTools: ChatAgentToolNode[] = []
   const approvalTools = new Map<string, string>()
@@ -158,6 +162,18 @@ export function createChatAgentTurnReducer(
     }
   }
 
+  function nextToolId(callId: string, sequence: number) {
+    return nodeOrder.has(`tool:${callId}`) ? `tool:${callId}:${sequence}` : `tool:${callId}`
+  }
+
+  function clearPendingInputs() {
+    for (const node of pendingInputs.values()) {
+      nodeOrder.delete(node.id)
+      nodeStartedAt.delete(node.id)
+    }
+    pendingInputs.clear()
+  }
+
   function apply(event: LocalRunEvent) {
     const payload = readPayload(event.payload)
     if (!payload)
@@ -172,12 +188,17 @@ export function createChatAgentTurnReducer(
       return
     }
     if (event.type === 'message.started') {
+      clearPendingInputs()
       const messageId = readString(payload.messageId)
       if (messageId && messageId !== finalMessageId)
         finalMessageId = null
       if (messageId && !messageStartedAt.has(messageId))
         messageStartedAt.set(messageId, event.createdAt)
       return
+    }
+    if (event.type === 'run.completed' || event.type === 'run.cancelled' || event.type === 'run.failed') {
+      clearPendingInputs()
+      progress = null
     }
     if (event.type === 'run.failed') {
       failureMessage = readString(payload.errorMessage) || null
@@ -188,8 +209,37 @@ export function createChatAgentTurnReducer(
       const parsed = buddyRunProgressSchema.safeParse(payload)
       if (parsed.success) {
         progress = parsed.data.phase === 'idle' ? null : parsed.data
-        if (progress?.phase === 'preparing' && progress.toolName === null)
+        if (!progress || progress.retry || progress.phase === 'model_requesting')
+          clearPendingInputs()
+        if (progress && isChatToolInputPhase(progress.phase)) {
           settleReasoning()
+          const { toolName, toolInput } = progress
+          if (!progress.retry && toolName && toolInput && run.status === 'running') {
+            const { toolCallId } = toolInput
+            const current = tools.get(toolCallId)
+            if (current && ['preparing', 'running', 'awaiting_approval'].includes(current.status))
+              return
+            const previous = pendingInputs.get(toolCallId)
+            const id = previous?.id ?? nextToolId(toolCallId, event.sequence)
+            if (!previous)
+              rememberNode(id, event)
+            pendingInputs.set(toolCallId, {
+              id,
+              kind: 'tool',
+              toolName,
+              toolCallId,
+              toolInput,
+              status: progress.phase,
+              progressPlacement: 'inline',
+              description: null,
+              isError: false,
+              presentation: { card: 'generic', argumentNames: [], description: null, output: null, truncated: false },
+            })
+          }
+        }
+        else if (progress?.phase === 'preparing' && progress.toolName === null) {
+          settleReasoning()
+        }
       }
       return
     }
@@ -300,6 +350,11 @@ export function createChatAgentTurnReducer(
       const content = readPayload(payload.content)
       if (!messageId)
         return
+      if (payload.stopReason === 'failed' || payload.stopReason === 'length') {
+        clearPendingInputs()
+        if (progress && isChatToolInputPhase(progress.phase))
+          progress = null
+      }
       settleReasoning(messageId, payload.stopReason === 'failed' || payload.stopReason === 'length' ? 'interrupted' : 'completed')
       const phase = readAssistantTextPhase(payload.phase)
       const isCommentary = phase === 'commentary'
@@ -344,6 +399,7 @@ export function createChatAgentTurnReducer(
       const approvalId = readString(payload.id)
       const toolCallId = readString(payload.toolCallId)
       const current = tools.get(toolCallId)
+      const draft = pendingInputs.get(toolCallId)
       const review = approvalReviewPayloadSchema.safeParse(payload.review)
       const structuredApprovalPresentation = review.success
         && review.data.card === 'system-action'
@@ -359,7 +415,7 @@ export function createChatAgentTurnReducer(
           : current
         : review.success
           ? {
-              id: `tool:${toolCallId}`,
+              id: draft?.id ?? nextToolId(toolCallId, event.sequence),
               isError: false,
               kind: 'tool' as const,
               presentation: approvalPresentation(review.data),
@@ -374,10 +430,12 @@ export function createChatAgentTurnReducer(
       if (approvalId && toolCallId)
         approvalTools.set(approvalId, toolCallId)
       if (approvalId && toolCallId && base) {
-        if (!current)
+        if (!current && !draft)
           rememberNode(base.id, event)
+        pendingInputs.delete(toolCallId)
         tools.set(toolCallId, {
           ...base,
+          ...(draft ? { progressPlacement: 'inline' } : {}),
           approvalId,
           status: 'awaiting_approval',
         })
@@ -467,10 +525,13 @@ export function createChatAgentTurnReducer(
           ?? null
       if (!isStructuredTool && toolNarration && description === toolNarration.text)
         text.delete(toolNarration.id)
-      const id = current?.id ?? (nodeOrder.has(`tool:${toolCallId}`) ? `tool:${toolCallId}:${event.sequence}` : `tool:${toolCallId}`)
-      if (!current)
+      const draft = pendingInputs.get(toolCallId)
+      const id = current?.id ?? draft?.id ?? nextToolId(toolCallId, event.sequence)
+      if (!current && !draft)
         rememberNode(id, event)
+      pendingInputs.delete(toolCallId)
       tools.set(toolCallId, {
+        ...((draft || current?.progressPlacement) && event.type !== 'tool.completed' ? { progressPlacement: 'inline' } : {}),
         ...(current?.approvalId ? { approvalId: current.approvalId } : {}),
         ...(current?.denialCode ? { denialCode: current.denialCode } : {}),
         ...(current?.errorCode ? { errorCode: current.errorCode } : {}),
@@ -524,7 +585,7 @@ export function createChatAgentTurnReducer(
       nodeOrder.set(node.id, sequence)
       return node
     })
-    const nodes = [...reasoningNodes, ...narrationNodes, ...previousTools, ...tools.values(), ...compactionNodes, ...panels.values()]
+    const nodes = [...reasoningNodes, ...narrationNodes, ...previousTools, ...tools.values(), ...pendingInputs.values(), ...compactionNodes, ...panels.values()]
       .sort((left, right) => readNodeOrder(left) - readNodeOrder(right))
       .map((node) => {
         if (
@@ -552,7 +613,7 @@ export function createChatAgentTurnReducer(
         ? null
         : awaitingApproval
           ? { phase: 'awaiting_approval', toolName: awaitingApproval.toolName }
-          : progress,
+          : progress?.toolInput && !pendingInputs.has(progress.toolInput.toolCallId) ? null : progress,
       reasoningLevel: run.reasoningLevel,
       runId: run.id,
       startedAt: run.startedAt,
@@ -577,6 +638,8 @@ function canAffectChatAgentTurn(event: LocalRunEvent): boolean {
       || (payload.kind === 'text' && readAssistantTextPhase(payload.phase) === 'commentary')
   }
   return event.type === 'run.failed'
+    || event.type === 'run.cancelled'
+    || event.type === 'run.completed'
     || event.type === 'desktop.panel.changed'
     || event.type === 'usage.recorded'
     || event.type === 'run.progress'

@@ -1,4 +1,4 @@
-import type { AssistantMessage, Usage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, ToolCall, Usage } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { ApplicationDiagnostic, ApplicationDiagnosticReporter } from '../../../../../shared/diagnostics/applicationDiagnostic'
 import type { ToolExecutionTiming } from '../../../../../shared/runs/toolExecutionPhase'
@@ -63,6 +63,43 @@ describe('piEventBridge', () => {
       expect(executing).not.toHaveProperty('waitingFor')
       expect(phases.at(-1)?.payload).toEqual({ ...identity, timing: { phase: 'finished', executionBasis: 'backend', durations: { authorizing: 10, preparing: 10, resource: 30, executing: 40, approval: 30, cleaning: 5 } } })
       expect(JSON.stringify(phases)).not.toContain('private-command')
+    }
+    finally { clock.mockRestore() }
+  })
+
+  it('captures mutable input metadata before queuing, publishes a newly available path immediately and bounds bursts', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const { appended, channel, emit } = createProjectionHarness()
+      const call: ToolCall = { type: 'toolCall', id: 'call-a|item-b', name: 'write', arguments: {} }
+      const partial: AssistantMessage = { role: 'assistant', api: 'openai-responses', provider: 'fixture', model: 'fixture', content: [call], stopReason: 'pending', usage: usage(), timestamp: 1 }
+      const delta = (delta: string) => emit({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta, partial } })
+      emit({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, partial } })
+      delta('a'.repeat(512))
+      call.arguments = { path: '/workspace/first.md', content: 'private body' }
+      delta('target')
+      await channel.flush()
+      const generating = { phase: 'tool_input_generating', toolName: 'write' }
+      const identity = { toolCallId: 'call-a|item-b' }
+      expect(appended.map(event => event.payload)).toEqual([
+        { ...generating, toolInput: identity },
+        { ...generating, toolInput: { ...identity, argumentChars: 512 } },
+        { ...generating, toolInput: { ...identity, target: 'first.md', argumentChars: 518 } },
+      ])
+      for (let i = 0; i < 1000; i++)
+        delta('字😀')
+      clock.mockReturnValue(2000)
+      delta('!')
+      call.arguments = { path: '/workspace/not-the-sample.md', content: 'never on the wire' }
+      const final = { ...call, arguments: { path: '/workspace/final.md', content: 'private final body' } }
+      emit({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall: final, partial } })
+      await channel.flush()
+      expect(appended.slice(3).map(event => event.payload)).toEqual([
+        { ...generating, toolInput: { ...identity, target: 'first.md', argumentChars: 3519 } },
+        { phase: 'tool_input_ready', toolName: 'write', toolInput: { ...identity, target: 'final.md', argumentChars: 3519 } },
+      ])
+      expect(appended.every(event => event.type === 'run.progress')).toBe(true)
+      expect(JSON.stringify(appended)).not.toMatch(/private|never on the wire|not-the-sample|😀/u)
     }
     finally { clock.mockRestore() }
   })

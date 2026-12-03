@@ -41,6 +41,8 @@ export function summarizeChatActivityCounts(group: ChatAgentActivitySummary, lan
   const remaining = counts.slice(limit).reduce((total, entry) => total + entry.count, 0)
   if (remaining)
     labels.push(translateBuddy(language, 'desktop.chat.activityMoreCalls', { count: remaining }))
+  if (group.pendingToolCount)
+    labels.push(translateBuddy(language, 'desktop.chat.activityPendingCalls', { count: group.pendingToolCount }))
   if (group.reasoningCount)
     labels.unshift(translateBuddy(language, 'desktop.chat.processReasoning'))
   return labels.join(' · ')

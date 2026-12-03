@@ -18,9 +18,8 @@ import type { ExecutionCoordinator } from './ExecutionCoordinator'
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../../shared/events/Emitter'
 import { EXECUTION_INPUT_PAGE_SIZE } from '../../../../shared/executions/executionInputReceipt'
-import { executionActivityRequestSchema, executionAnswerSchema, executionEventsRequestSchema, executionInputsRequestSchema, executionScopeSchema, executionSendSchema, executionTargetSchema } from '../../../../shared/executions/executionPresentationApi'
+import { executionActivityRequestSchema, executionAnswerSchema, executionEventsRequestSchema, executionInputsRequestSchema, executionProgressSummarySchema, executionScopeSchema, executionSendSchema, executionTargetSchema } from '../../../../shared/executions/executionPresentationApi'
 import { toPublicRunEvent } from '../../../../shared/runs/publicRunEvent'
-import { buddyRunProgressSchema } from '../../../../shared/runs/runProgress'
 import { projectRunOutputs } from '../../conversations/projectRunOutputs'
 import { BuddyServiceError, parse } from '../../rpc/runtimeRequest'
 import { toPublicRun } from '../../runs/publicRun'
@@ -265,7 +264,7 @@ export class ExecutionPresentationService {
     const quarantined = this.#options.events.getRecoveryFailures().some(failure => failure.runId === run.id
       || (run.id === run.rootRunId && tree.some(child => child.run.id === failure.runId)))
     const progressEvent = events.findLast(event => event.type === 'run.progress')
-    const parsedProgress = buddyRunProgressSchema.safeParse(progressEvent?.payload)
+    const parsedProgress = executionProgressSummarySchema.safeParse(progressEvent?.payload)
     const progress = parsedProgress.success ? parsedProgress.data : null
     const mutations = this.#options.mutations.getRunState(run.id)
     const questions = this.#options.mailbox.listQuestions(run.id).flatMap((message) => {

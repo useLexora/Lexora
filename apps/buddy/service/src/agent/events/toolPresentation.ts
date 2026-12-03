@@ -100,7 +100,7 @@ function createPiToolPresentation(
       description,
       language: languageFromPath(readString(arguments_, 'path')),
       lineStart: readPositiveInteger(arguments_, 'offset') ?? 1,
-      path: displayPath(readString(arguments_, 'path'), input.canonicalRoot),
+      path: displayToolPath(readString(arguments_, 'path'), input.canonicalRoot),
       ...preview,
     }
   }
@@ -111,7 +111,7 @@ function createPiToolPresentation(
       diff: readDiff(input.result),
       firstChangedLine: readPositiveInteger(readToolDetails(input.result), 'firstChangedLine'),
       operation: input.toolName === 'write' ? 'created' : 'edited',
-      path: displayPath(readString(arguments_, 'path'), input.canonicalRoot),
+      path: displayToolPath(readString(arguments_, 'path'), input.canonicalRoot),
       ...preview,
     }
   }
@@ -181,7 +181,7 @@ function readSignal(value: unknown, isError: boolean | undefined): string | null
   return match?.[1]?.toUpperCase() ?? null
 }
 
-function displayPath(path: string, canonicalRoot: string | undefined): string {
+export function displayToolPath(path: string, canonicalRoot: string | undefined): string {
   if (!canonicalRoot)
     return path || '.'
   try {
@@ -198,7 +198,7 @@ function displayOptionalPath(
   path: string | null,
   canonicalRoot: string | undefined,
 ): string | null {
-  return path === null ? null : displayPath(path, canonicalRoot)
+  return path === null ? null : displayToolPath(path, canonicalRoot)
 }
 
 const LANGUAGE_BY_EXTENSION = new Map([

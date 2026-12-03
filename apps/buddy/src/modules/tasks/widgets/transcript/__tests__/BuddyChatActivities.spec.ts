@@ -84,6 +84,51 @@ describe('activity disclosure', () => {
     expect(root.querySelector('.buddy-chat-run-activity')).toBeNull()
   })
 
+  it('keeps the same long-call row visible while its group is closed and never previews a draft', async () => {
+    const history = readTool('prior', 'completed')
+    const input: ChatAgentToolNode = {
+      id: 'tool:draft',
+      kind: 'tool',
+      toolCallId: 'draft',
+      toolName: 'write',
+      progressPlacement: 'inline',
+      status: 'tool_input_generating',
+      toolInput: { toolCallId: 'draft', argumentChars: 6 },
+      isError: false,
+      description: null,
+      presentation: { card: 'generic', description: null, argumentNames: [], output: null, truncated: false },
+    }
+    const { root, turn, stopping } = mountTurn([history, input])
+    const row = root.querySelector('[data-tool-call-id="draft"]')!
+    expect(root.querySelector('.buddy-chat-activity-group__header')?.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector('[data-tool-call-id="prior"]')).toBeNull()
+    const groupHeader = root.querySelector('.buddy-chat-activity-group__header')!
+    expect(groupHeader.textContent).toContain('1 项待调用')
+    expect(groupHeader.textContent).not.toContain('创建')
+    expect(row.textContent).toContain('写入文件')
+    expect(row.textContent).toContain('正在生成参数 · 6 字符')
+    const update = async (node: ChatAgentToolNode) => {
+      turn.value = { ...turn.value, nodes: [history, node], progress: node.toolInput ? { phase: node.status === 'tool_input_ready' ? 'tool_input_ready' : 'tool_input_generating', toolName: 'write', toolInput: node.toolInput } : null }
+      await nextTick()
+      expect(root.querySelector('[data-tool-call-id="draft"]')).toBe(row)
+      expect(root.querySelectorAll('[data-tool-call-id="draft"]')).toHaveLength(1)
+    }
+    const ready = { ...input, status: 'tool_input_ready' as const, toolInput: { toolCallId: 'draft', target: 'docs/new.md', argumentChars: 1234 } }
+    await update(ready)
+    expect(row.textContent).toContain('docs/new.md')
+    expect(row.textContent).toContain('待执行 · 1,234 字符')
+    expect(row.querySelector('button')?.disabled).toBe(true)
+    const footer = root.querySelector('.buddy-chat-run-activity')!
+    expect(footer.textContent).toMatch(/待执行\s*已用/)
+    expect(footer.textContent).not.toMatch(/docs\/new\.md|字符/)
+    stopping.value = true
+    await nextTick()
+    expect(root.querySelector('.buddy-chat-run-activity')?.textContent).toContain('正在停止')
+    await update({ ...input, status: 'preparing', toolInput: undefined, presentation: { card: 'diff', operation: 'created', path: 'docs/new.md', firstChangedLine: null, diff: null, description: null, output: null, truncated: false } })
+    expect(row.textContent).toContain('准备执行')
+    expect(row.textContent).not.toContain('字符')
+  })
+
   it('keeps execution, approval, issues and stopping distinct through tool and model progress', async () => {
     const first = readTool('one', 'preparing')
     const second = readTool('two', 'failed')

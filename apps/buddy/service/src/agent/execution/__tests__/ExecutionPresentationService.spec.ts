@@ -118,6 +118,21 @@ describe('execution presentation ownership', () => {
     expect(() => f.service.activity({ conversationId: 'missing' })).toThrow()
   })
 
+  it('keeps the latest progress per run without exposing private tool input through execution summaries', async () => {
+    const f = await fixture()
+    f.executions.admitChild(f.child('child'))
+    const toolInput = { toolCallId: 'write-1', target: 'private/document.md', argumentChars: 4096 }
+    await f.events.append({ runId: 'root', type: 'run.progress', payload: { phase: 'preparing', toolName: null } })
+    await f.events.append({ runId: 'child', type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: 'write', toolInput } })
+    await f.events.append({ runId: 'root', type: 'run.progress', payload: { phase: 'model_thinking', toolName: null } })
+    const runs = f.service.list(scope)
+    const summary = { phase: 'tool_input_generating', toolName: 'write' }
+    expect(runs.find(record => record.runId === 'root')?.progress).toEqual({ phase: 'model_thinking', toolName: null })
+    expect(runs.find(record => record.runId === 'child')?.progress).toEqual(summary)
+    expect((await f.service.detail(target)).execution.progress).toEqual(summary)
+    expect((await f.service.events(target)).events.find(event => event.type === 'run.progress')?.payload).toEqual({ ...summary, toolInput })
+  })
+
   it('derives approval waiting from pending approvals even when model progress still says preparing', async () => {
     const f = await fixture()
     f.executions.admitChild(f.child('child', f.actor.id))

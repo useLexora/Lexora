@@ -27,7 +27,7 @@ const display = computed(() => describeChatTool(props.node, props.language))
 const canExpand = computed(() => canExpandChatTool(props.node, actions.canPreviewFile))
 const active = computed(() => isChatToolActive(props.node))
 const waiting = computed(() => getChatToolWaitPhase(props.node))
-const processing = computed(() => !waiting.value && (props.node.status === 'running' || props.node.status === 'preparing'))
+const processing = computed(() => !waiting.value && (props.node.status === 'tool_input_generating' || props.node.status === 'running' || props.node.status === 'preparing'))
 const issue = computed(() => isChatToolIssue(props.node))
 </script>
 

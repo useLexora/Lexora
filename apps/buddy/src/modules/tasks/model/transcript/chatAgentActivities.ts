@@ -1,6 +1,8 @@
 import type { ChatAgentCompactionNode, ChatAgentNarrationNode, ChatAgentPanelNode, ChatAgentReasoningNode, ChatAgentToolNode, ChatAgentTurnNode } from './chatAgentTurn'
+import type { ChatToolInputPhase } from './chatToolInput'
 import type { ChatToolCategory, ChatToolIcon } from './chatToolRegistry'
 import { getChatToolWaitPhase, isChatToolIssue } from './chatToolDisplay'
+import { isChatToolInputPhase } from './chatToolInput'
 import { getChatToolRegistration } from './chatToolRegistry'
 
 export interface ChatAgentActivityGroup {
@@ -9,9 +11,10 @@ export interface ChatAgentActivityGroup {
   nodes: ReadonlyArray<ChatAgentReasoningNode | ChatAgentToolNode>
   issueCount: number
   toolCount: number
+  pendingToolCount?: number
   reasoningCount: number
   approvalCount: number
-  status: 'running' | 'preparing' | 'awaiting_approval' | 'queued' | 'resource' | 'interrupted' | 'completed'
+  status: ChatToolInputPhase | 'running' | 'preparing' | 'awaiting_approval' | 'queued' | 'resource' | 'interrupted' | 'completed'
   icon: ChatToolIcon | 'reasoning'
   counts: ReadonlyArray<{ category: ChatToolCategory, count: number, files: number | null }>
 }
@@ -95,16 +98,21 @@ function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): Cha
   const files = new Map<ChatToolCategory, Set<string> | null>()
   let issueCount = 0
   let toolCount = 0
+  let pendingToolCount = 0
   let reasoningCount = 0
   let approvalCount = 0
   let running = false
   let preparing = false
   let resource = false
   let queued = false
+  let generating = false
+  let ready = false
   let interrupted = false
   let icon: ChatAgentActivityGroup['icon'] = 'reasoning'
   for (const node of nodes) {
     const waitPhase = node.kind === 'tool' ? getChatToolWaitPhase(node) : null
+    generating ||= node.status === 'tool_input_generating'
+    ready ||= node.status === 'tool_input_ready'
     resource ||= waitPhase === 'resource'
     queued ||= waitPhase === 'queued'
     running ||= node.status === 'running' && !waitPhase
@@ -116,9 +124,13 @@ function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): Cha
       reasoningCount++
       continue
     }
-    toolCount++
     const { category, icon: toolIcon } = getChatToolRegistration(node)
     icon = icon === 'reasoning' || icon === toolIcon ? toolIcon : 'activity'
+    if (isChatToolInputPhase(node.status)) {
+      pendingToolCount++
+      continue
+    }
+    toolCount++
     counts.set(category, (counts.get(category) ?? 0) + 1)
     if (category === 'read' || category === 'create' || category === 'edit') {
       const p = node.presentation
@@ -135,8 +147,8 @@ function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): Cha
     if (isChatToolIssue(node))
       issueCount++
   }
-  if (reasoningCount && toolCount)
+  if (reasoningCount && (toolCount || pendingToolCount))
     icon = 'activity'
-  const status = running ? 'running' : preparing ? 'preparing' : approvalCount ? 'awaiting_approval' : resource ? 'resource' : queued ? 'queued' : interrupted ? 'interrupted' : 'completed'
-  return { id, kind: 'activity-group', nodes, issueCount, toolCount, reasoningCount, approvalCount, status, icon, counts: [...counts].map(([category, count]) => ({ category, count, files: files.get(category)?.size ?? null })) }
+  const status = running ? 'running' : preparing ? 'preparing' : approvalCount ? 'awaiting_approval' : resource ? 'resource' : queued ? 'queued' : generating ? 'tool_input_generating' : ready ? 'tool_input_ready' : interrupted ? 'interrupted' : 'completed'
+  return { id, kind: 'activity-group', nodes, issueCount, toolCount, ...(pendingToolCount ? { pendingToolCount } : {}), reasoningCount, approvalCount, status, icon, counts: [...counts].map(([category, count]) => ({ category, count, files: files.get(category)?.size ?? null })) }
 }

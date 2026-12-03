@@ -331,6 +331,51 @@ describe('projectStreamingAssistantMessage', () => {
     },
   )
 
+  it('updates parallel input rows by call ID and hands each off to its real lifecycle', () => {
+    const reducer = createChatAgentTurnReducer(run('running'))
+    const draft = (sequence: number, toolCallId: string, argumentChars: number, ready = false) => event(sequence, 'run.progress', {
+      phase: ready ? 'tool_input_ready' : 'tool_input_generating',
+      toolName: 'write',
+      toolInput: { toolCallId, argumentChars },
+    })
+    reducer.append([draft(1, 'a', 12), draft(2, 'b', 2), draft(3, 'a', 456, true)])
+    const inputs = reducer.project()
+    expect(inputs.nodes).toMatchObject([
+      { id: 'tool:a', status: 'tool_input_ready', toolInput: { argumentChars: 456 } },
+      { id: 'tool:b', status: 'tool_input_generating', toolInput: { argumentChars: 2 } },
+    ])
+    const call = { toolCallId: 'a', toolName: 'write', presentation: { card: 'diff', operation: 'created', path: 'file.md', diff: null, firstChangedLine: null, description: null, output: null, truncated: false } }
+    const lifecycle = [event(4, 'tool.preparing', call), event(5, 'tool.started', call), event(6, 'tool.completed', call)]
+    for (const [index, status] of ['preparing', 'running', 'completed'].entries()) {
+      reducer.append([lifecycle[index]!])
+      const next = reducer.project()
+      expect(next.nodes).toMatchObject([{ id: 'tool:a', status, presentation: { path: 'file.md' } }, { id: 'tool:b', status: 'tool_input_generating' }])
+      expect(next.nodeStartedAt?.['tool:a']).toBe(inputs.nodeStartedAt?.['tool:a'])
+      const node = next.nodes.find(node => node.kind === 'tool')!
+      expect(node.toolInput).toBeUndefined()
+      expect(canExpandChatTool(node, () => true)).toBe(status === 'completed')
+    }
+    const events = [draft(1, 'a', 12), draft(2, 'b', 2), ...lifecycle]
+    expect(projectChatAgentTurns(events, [run('completed')])).toEqual(projectChatAgentTurns(lifecycle, [run('completed')]))
+  })
+
+  it.each([
+    event(3, 'run.progress', { phase: 'model_requesting', toolName: null, retry: { attempt: 1, maxAttempts: 3, retryAt: null } }),
+    event(3, 'run.progress', { phase: 'idle', toolName: null }),
+    event(3, 'message.completed', { messageId: 'm', stopReason: 'length' }),
+    event(3, 'run.cancelled', {}),
+    event(3, 'run.failed', {}),
+  ])('discards unexecuted input on $type without leaving an interrupted tool', (end) => {
+    const start = event(1, 'message.block.delta', { kind: 'reasoning', messageId: 'm', contentIndex: 0, delta: 'Planning' })
+    const draft = event(2, 'run.progress', { phase: 'tool_input_generating', toolName: 'edit', toolInput: { toolCallId: 'abandoned' } })
+    const reducer = createChatAgentTurnReducer(run('running'))
+    reducer.append([start, draft])
+    expect(reducer.project().nodes).toMatchObject([{ status: 'completed' }, { status: 'tool_input_generating' }])
+    reducer.append([end])
+    expect(reducer.project().nodes).toMatchObject([{ kind: 'reasoning', text: 'Planning' }])
+    expect(reducer.project().progress?.toolInput).toBeUndefined()
+  })
+
   it('preserves a denied approval as a distinct tool outcome', () => {
     const turns = projectChatAgentTurns([
       event(1, 'approval.requested', {
