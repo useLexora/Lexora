@@ -1,6 +1,5 @@
 package app.uselexora.mobile.ui
 
-import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -9,6 +8,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.StartOffsetType
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -27,11 +28,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -168,7 +172,7 @@ private fun ComposerPhaseGlyph(active: Boolean, color: Color) {
     Crossfade(targetState = active, modifier = Modifier.size(15.dp), animationSpec = tween(180),
         label = "composer-phase-glyph") { running ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (running) AnimatedOrbitGlyph(color, Modifier.fillMaxSize())
+            if (running) AnimatedOrbitGlyph(MaterialTheme.colorScheme.primary, Modifier.fillMaxSize())
             else Icon(Icons.Outlined.Schedule, null, Modifier.size(14.dp), tint = color)
         }
     }
@@ -176,40 +180,45 @@ private fun ComposerPhaseGlyph(active: Boolean, color: Color) {
 
 @Composable
 internal fun AnimatedOrbitGlyph(color: Color, modifier: Modifier) {
-    if (!ValueAnimator.areAnimatorsEnabled()) {
-        OrbitGlyph(color, progress = .3f, glow = .6f, modifier = modifier)
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "composer-phase")
-    val spin by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(3_200, easing = LinearEasing)), label = "composer-phase-spin")
-    val glow by transition.animateFloat(.3f, .85f, infiniteRepeatable(tween(1_500, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "composer-phase-glow")
-    OrbitGlyph(color, progress = spin, glow = glow, modifier = modifier)
-}
-
-private class OrbitTrack(val tilt: Float, val squash: Float, val turns: Float, val phase: Float)
-
-private val orbitTracks = listOf(
-    OrbitTrack(tilt = -16f, squash = .40f, turns = 1f, phase = 0f),
-    OrbitTrack(tilt = 62f, squash = .36f, turns = -1.35f, phase = 120f),
-    OrbitTrack(tilt = 118f, squash = .44f, turns = 1.18f, phase = 240f),
-)
-
-@Composable
-private fun OrbitGlyph(color: Color, progress: Float, glow: Float, modifier: Modifier) {
-    Canvas(modifier) {
-        val stroke = 1.dp.toPx()
-        orbitTracks.forEach { track ->
-            val radius = size.minDimension / 2f - stroke
-            val start = progress * 360f * track.turns + track.phase
-            rotate(degrees = track.tilt, pivot = center) {
-                scale(scaleX = 1f, scaleY = track.squash, pivot = center) {
-                    drawCircle(color.copy(alpha = .15f), radius = radius, center = center, style = Stroke(width = stroke))
-                    drawArc(color.copy(alpha = .92f), startAngle = start, sweepAngle = 100f, useCenter = false,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round))
-                }
+    val motion = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    val transition = if (motion > 0f) rememberInfiniteTransition(label = "orbit") else null
+    val pulse = transition?.animateFloat(0f, 1f,
+        infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "orbit-core")
+    Box(modifier.drawWithCache {
+        val halo = Brush.radialGradient(listOf(color.copy(alpha = .32f), Color.Transparent),
+            radius = size.minDimension / 2f)
+        onDrawBehind {
+            val glow = pulse?.value ?: .6f
+            drawCircle(halo, alpha = .36f + .54f * glow)
+            drawCircle(color, radius = (.76f + .4f * glow).dp.toPx(), alpha = .72f + .28f * glow)
+        }
+    }) {
+        for (track in orbitTracks) {
+            val turn = transition?.animateFloat(0f, 1f, infiniteRepeatable(tween(track.periodMs, easing = LinearEasing),
+                initialStartOffset = StartOffset(track.offsetMs, StartOffsetType.FastForward)), label = "orbit-turn")
+            Canvas(Modifier.matchParentSize().graphicsLayer {
+                rotationX = track.tiltX
+                rotationY = track.tiltY
+                cameraDistance = 64.dp.toPx()
+            }) {
+                val progress = turn?.value
+                val angle = progress?.let { it * (if (track.reverse) -360f else 360f) } ?: track.restAngle
+                val opacity = progress?.let { 1f - .42f * kotlin.math.abs(2f * it - 1f) } ?: 1f
+                val stroke = Stroke(1.dp.toPx())
+                val radius = size.minDimension / 2f - track.inset.dp.toPx() - stroke.width / 2f
+                drawCircle(color, radius, alpha = .12f * opacity, style = stroke)
+                drawArc(color, angle + track.arcStart, 90f, false, topLeft = center - Offset(radius, radius),
+                    size = Size(radius * 2, radius * 2), alpha = .9f * opacity, style = stroke)
             }
         }
-        drawCircle(color.copy(alpha = glow * .16f), radius = 2.6.dp.toPx() / 2)
-        drawCircle(color.copy(alpha = glow), radius = 1.3.dp.toPx() / 2)
     }
 }
+
+private class OrbitTrack(val tiltX: Float, val tiltY: Float, val inset: Float, val arcStart: Float, val restAngle: Float,
+    val periodMs: Int, val offsetMs: Int = 0, val reverse: Boolean = false)
+
+private val orbitTracks = listOf(
+    OrbitTrack(35f, -45f, inset = 1f, arcStart = 45f, restAngle = 24f, periodMs = 2_600),
+    OrbitTrack(50f, 10f, inset = 1.5f, arcStart = -45f, restAngle = 138f, periodMs = 3_400, offsetMs = 1_100, reverse = true),
+    OrbitTrack(35f, 55f, inset = 2f, arcStart = 225f, restAngle = 248f, periodMs = 2_200, offsetMs = 1_650),
+)
