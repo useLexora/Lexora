@@ -130,6 +130,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
       :expanded="expanded"
       :label="labels[section]"
       :show-add="section === 'spaces'"
+      :unread-label="controller.unreadSections.value.has(section) ? t('desktop.marks.unread') : undefined"
       @add="controller.openSpaceCreator"
       @toggle="controller.setSectionExpanded(section, !expanded)"
     />
@@ -160,6 +161,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
               :language="language"
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"
+              :unread-label="controller.unreadSpaceIds.value.has(item.space.id) ? t('desktop.marks.unread') : undefined"
               :space="item.space"
               :reorderable="item.pinnedTopLevel"
               :reorder-target="item.pinnedTopLevel"
