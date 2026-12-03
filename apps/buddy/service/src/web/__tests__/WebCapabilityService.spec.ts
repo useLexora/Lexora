@@ -26,7 +26,10 @@ async function fixture() {
   const html = '<html><body><ol id="b_results"><li class="b_algo"><h2><a href="https://example.com/doc">Source</a></h2></li></ol></body></html>'
   const options: WebCapabilityOptions = {
     paths: new BuddyDataPaths(root),
-    models: { getAuth: async () => undefined },
+    models: {
+      getAuth: async () => undefined,
+      completeSimple: async () => { throw new Error('Unexpected Codex request') },
+    },
     settings: { get: () => settings, getTavilyKey: async () => null },
     host: {
       authorize: async () => {},

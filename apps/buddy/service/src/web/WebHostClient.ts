@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { readResponseBytes } from '../../../platform/network/publicWebTransport'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
-import { WebError, webError, webNetworkChunkSchema, webNetworkHeadSchema, webRenderCancelSchema, webRenderResultSchema, webResourceFactSchema } from '../../../shared/network/webProtocol'
+import { WebError, webError, webNetworkChunkSchema, webNetworkHeadSchema, webNetworkRequestSchema, webRenderCancelSchema, webRenderResultSchema, webResourceFactSchema } from '../../../shared/network/webProtocol'
 
 import { beginNetworkRequest } from '../network/networkAuthorizationContext'
 import { WebRequestContext, webRequestContext } from './webRequestContext'
@@ -93,7 +93,8 @@ export class WebHostClient {
   }
 
   providerFetch: ProviderWebFetch = async (url, init) => {
-    const result = await this.#request({ url, scope: 'provider', method: init.method, headers: Object.fromEntries(new Headers(init.headers)), body: init.body, limit: 12 * 1024 * 1024 }, init.signal)
+    const body = typeof init.body === 'string' ? { body: init.body } : { bytes: init.body }
+    const result = await this.#request({ url, scope: 'provider', method: init.method, headers: Object.fromEntries(new Headers(init.headers)), ...body, limit: init.limit ?? 12 * 1024 * 1024 }, init.signal)
     return result.response
   }
 
@@ -193,7 +194,8 @@ export class WebHostClient {
     })
     signal.addEventListener('abort', cancel, { once: true })
     try {
-      const result = webNetworkHeadSchema.parse(await this.#track(this.peer.request('host.web.request', { ...input, requestId, budget: this.#contexts.get(requestId)!.budget }, null, signal, requestId)))
+      const request = webNetworkRequestSchema.parse({ ...input, requestId, budget: this.#contexts.get(requestId)!.budget })
+      const result = webNetworkHeadSchema.parse(await this.#track(this.peer.request('host.web.request', request, null, signal, requestId)))
       this.#authorizations.get(requestId)?.check()
       signal.throwIfAborted()
       headSettled = true

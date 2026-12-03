@@ -1,6 +1,7 @@
 import type { Session } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { WebError } from '../../../../shared/network/webProtocol'
+import { WebError, webNetworkRequestSchema } from '../../../../shared/network/webProtocol'
 import { HostWebNetwork } from '../HostWebNetwork'
 
 const signal = () => new AbortController().signal
@@ -8,6 +9,17 @@ const authorized = { authorize: async () => {} }
 const request = (url: string) => ({ url, method: 'GET' as const, scope: 'public' as const, headers: {} })
 
 describe('host network routing', () => {
+  it('accepts a single bounded binary body only on a provider POST; text uses the same UTF-8 byte budget', () => {
+    const max = 64 * 1024
+    const input = { ...request('https://provider.example'), requestId: randomUUID(), budget: { operationId: randomUUID(), deadline: Date.now() + 1000, executionMs: 1000 }, scope: 'provider', method: 'POST', limit: 4 * 1024 * 1024 }
+    const binary = { ...input, bytes: new Uint8Array(max) }
+    expect(webNetworkRequestSchema.safeParse(binary).success).toBe(true)
+    expect(webNetworkRequestSchema.safeParse({ ...input, body: 'é'.repeat(max / 2) }).success).toBe(true)
+    for (const invalid of [{ ...binary, method: 'GET' }, { ...binary, scope: 'public' }, { ...binary, scope: 'public', method: 'GET' }, { ...binary, body: '' }, { ...input, bytes: new Uint8Array(max + 1) }, { ...input, body: `${'é'.repeat(max / 2)}!` }]) {
+      expect(webNetworkRequestSchema.safeParse(invalid).success).toBe(false)
+    }
+  })
+
   it('reads through the host transport even when independent DNS resolution is unavailable', async () => {
     const session = {
       resolveHost: async () => { throw new Error('Independent DNS unavailable') },

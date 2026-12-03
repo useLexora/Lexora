@@ -16,7 +16,10 @@ describe('native search usage projection', () => {
     const settings = structuredClone(DEFAULT_WEB_SETTINGS)
     const service = new WebCapabilityService({
       paths: new BuddyDataPaths('/tmp/buddy-web-usage-fixture'),
-      models: { getAuth: async () => ({ auth: { apiKey: 'fixture-only-key' } }) },
+      models: {
+        getAuth: async () => ({ auth: { apiKey: 'fixture-only-key' } }),
+        completeSimple: async () => { throw new Error('Unexpected Codex request') },
+      },
       settings: { get: () => settings, getTavilyKey: async () => null },
       host: {
         authorize: async () => {},
