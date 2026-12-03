@@ -22,7 +22,7 @@ Lexora 是在真实桌面实践中自我演化的个人 AI Agent。它不局限�
 <p align="center"><strong>中文</strong> · <a href="./README.en.md">English</a></p>
 
 <p align="center">
-  <a href="apps/website/src/public/landing/screenshots/readme-overview-zh.webp"><img src="apps/website/src/public/landing/screenshots/readme-overview-zh.webp" width="1200" alt="Lexora 完整应用界面：轻简导航，左侧写作提纲、右上配图讨论、右下开篇草稿，右侧上下文面板展开竖版小屋插画" /></a>
+  <a href="apps/website/src/public/landing/screenshots/readme-cover-zh.webp"><img src="apps/website/src/public/landing/screenshots/readme-cover-zh.webp" width="1200" alt="Lexora 桌面端与移动端封面：笔记本展示完整工作台（写作提纲、配图讨论、开篇草稿与山坡小屋插画），右侧手机端展示已连接电脑的移动端首页（新任务、审批、回答与任务入口）" /></a>
 </p>
 
 ## 围绕目标，持续工作

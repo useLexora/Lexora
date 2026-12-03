@@ -22,7 +22,7 @@ Lexora is a personal AI agent that evolves through hands-on work on your desktop
 <p align="center"><a href="./README.md">中文</a> · <strong>English</strong></p>
 
 <p align="center">
-  <a href="apps/website/src/public/landing/screenshots/readme-overview-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-overview-en.webp" width="1200" alt="The complete Lexora app with Compact navigation, an outline on the left, illustration notes above right, a draft below, and a portrait cottage illustration in the context panel" /></a>
+  <a href="apps/website/src/public/landing/screenshots/readme-cover-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-cover-en.webp" width="1200" alt="Lexora across desktop and mobile: the laptop shows the full workspace with an outline, illustration notes, opening draft, and hillside cottage preview, while the companion phone shows the connected mobile home screen with New task, Approvals, Answers, and task queues" /></a>
 </p>
 
 ## Keep working toward your goals
