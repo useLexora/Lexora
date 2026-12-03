@@ -25,7 +25,7 @@ internal fun IncomingMaterialPanel(material: IncomingMaterial, state: MobileUiSt
         if (pickTask) choose("list", null)
     }
     LoadNearEnd(list, page, pickTask && state.connected, rowOffset = 2) { choose("more", null) }
-    ModalBottomSheet(onDismissRequest = { if (!state.importingMaterial) dismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    SkinnedBottomSheet(onDismissRequest = { if (!state.importingMaterial) dismiss() }) {
         LazyColumn(Modifier.fillMaxWidth().testTag("incoming-material"), state = list, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp)) {
             item {
                 Text(mobileText(R.string.incoming_title), style = MaterialTheme.typography.titleLarge)

@@ -32,7 +32,7 @@ internal fun TaskMembersPanel(state: MobileUiState, avatarContext: ReaderAvatars
     val sources = rememberPartnerAvatars(avatars, state.topic, profiles.map { it.getString("id") }.toSet())
     val canChange = state.connected && state.conversationReady && !state.membersChanging && !state.viewingArchived
     val candidates = state.buddyCatalog.filter { it.getString("id") !in ids && it.optBoolean("enabled") && !it.optBoolean("deleted") }
-    ModalBottomSheet(onDismissRequest = { state.membersOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
+    SkinnedBottomSheet(onDismissRequest = { state.membersOpen = false }, containerColor = MaterialTheme.colorScheme.background) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 600.dp).testTag("task-members"), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

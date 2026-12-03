@@ -51,15 +51,9 @@ private fun ServiceConnectButton(device: MobileDeviceItem, onClick: () -> Unit) 
 @Composable
 internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit, close: () -> Unit) {
     val hasCurrentService = state.devices.any { it.selected }
-    ModalBottomSheet(
+    SkinnedBottomSheet(
         onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background,
-        dragHandle = {
-            Box(Modifier.padding(top = 12.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                Surface(Modifier.size(width = 32.dp, height = 4.dp), shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) {}
-            }
-        },
     ) {
         Column(Modifier.fillMaxWidth().testTag("service-switcher")) {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
