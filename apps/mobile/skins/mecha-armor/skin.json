@@ -8,6 +8,7 @@
   },
   "variants": {
     "light": {
+      "feedbackSurface": "#DFE8EB",
       "connectionSignal": "#9AE1FF",
       "syncLine": "#126F87",
       "newTask": {
@@ -561,6 +562,7 @@
       }
     },
     "dark": {
+      "feedbackSurface": "#293B43",
       "connectionSignal": "#B9EDFF",
       "syncLine": "#75C9DE",
       "newTask": {

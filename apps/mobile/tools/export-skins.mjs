@@ -29,6 +29,7 @@ export function loadSkinCompiler() {
     }).strict()
     const variant = z.object({
       connectionSignal: color.optional(),
+      feedbackSurface: color.optional(),
       syncLine: color.optional(),
       syncLineCore: color.optional(),
       colors: z.record(z.string(), z.string()),

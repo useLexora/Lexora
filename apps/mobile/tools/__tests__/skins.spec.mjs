@@ -65,6 +65,7 @@ test('built-in packages contain complete native and reader palettes for both app
       const { palette, home } = output.variants[mode]
       assert.deepEqual(home, input.variants[mode].home)
       assert.equal(output.variants[mode].connectionSignal, input.variants[mode].connectionSignal)
+      assert.equal(output.variants[mode].feedbackSurface, input.variants[mode].feedbackSurface)
       assert.equal(output.variants[mode].syncLine, input.variants[mode].syncLine ?? palette.colors.accent)
       assert.equal(output.variants[mode].syncLineCore, input.variants[mode].syncLineCore)
       const newTask = output.variants[mode].newTask

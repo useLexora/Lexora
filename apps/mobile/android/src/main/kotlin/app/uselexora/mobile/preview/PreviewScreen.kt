@@ -28,6 +28,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.ui.HeaderAction
+import app.uselexora.mobile.ui.MobileMessageHost
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -104,7 +105,7 @@ internal fun PreviewScreen(
                     }
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            MobileMessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         }
     }
     if (information) AlertDialog(
