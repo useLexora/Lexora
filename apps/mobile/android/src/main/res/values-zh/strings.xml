@@ -50,7 +50,7 @@
     <string name="workbench_search_scope">在所选空间内搜索标题和公开历史，不限任务分类</string>
     <string name="workbench_list_changed">任务列表已变化，请重试以刷新。</string>
     <string name="workbench_upgrade_required">请升级服务以加载任务概览和列表。</string>
-    <string name="mobile_search_cached_summaries">仅搜索已加载的标题和摘要，不包含完整历史正文</string>
+    <string name="mobile_search_cached_summaries">仅搜本机已加载的标题和摘要</string>
     <string name="mobile_search_partial">当前仅覆盖部分历史，可继续加载搜索结果。</string>
     <string name="mobile_load_more_results">加载更多</string>
     <string name="mobile_message_match">正文命中</string>
@@ -165,6 +165,7 @@
     <string name="label_queued_run">排队中的运行</string>
     <string name="label_describe_your_goal_let_lexora_handle_it">描述目标，交给 Lexora</string>
     <string name="label_search_tasks">搜索任务</string>
+    <string name="label_search_local_tasks">搜索本机任务</string>
     <string name="label_search_models">搜索模型</string>
     <string name="label_count_unavailable">数量尚未取得</string>
     <string name="label_disconnect">断开当前连接</string>
@@ -448,7 +449,6 @@
     <string name="service_offline">离线</string>
     <string name="service_restored">连接已恢复</string>
     <string name="mobile_task_update_failed">任务同步失败</string>
-    <string name="mobile_previously_synced_tasks">上次同步的任务</string>
     <string name="mobile_connect_to_view_tasks">连接后可查看任务</string>
     <string name="mobile_connect_to_view_conversation">连接后可查看任务</string>
     <string name="error_not_connected">尚未连接服务</string>

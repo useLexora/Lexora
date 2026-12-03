@@ -43,7 +43,7 @@ class TaskDiscoveryState {
 }
 
 @Composable
-internal fun TaskDiscoveryPage(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
+internal fun TaskDiscoveryPage(state: MobileUiState, header: @Composable (Boolean) -> Unit = {}, onAction: (MobileAction, JSONObject?) -> Unit) {
     val discovery = state.discovery
     var query by rememberSaveable { mutableStateOf("") }
     val remoteSearch = query.isNotBlank() && discovery.supported && state.connected
@@ -53,6 +53,10 @@ internal fun TaskDiscoveryPage(state: MobileUiState, onAction: (MobileAction, JS
         if (query.isBlank()) page.rows else page.rows.filter { taskTitle(it).contains(query.trim(), true) || it.optString("previewText").contains(query.trim(), true) }
     }
     val searchResults = discovery.results
+    val matchingSearch = discovery.query == query.trim() && discovery.resultScope == resultScope
+    val loadingMoreSearch = matchingSearch && discovery.cursor != null && discovery.loading
+    val searching = remoteSearch && (!matchingSearch || discovery.loading) && !loadingMoreSearch
+    val loadingMoreTasks = page.loading && page.nextCursor != null
     LaunchedEffect(state.taskFilter, discovery.archived) {
         if (!discovery.archived && state.taskFilter == MobileTaskFilter.All) onAction(MobileAction.InspectOrphanDownloads, null)
     }
@@ -63,18 +67,20 @@ internal fun TaskDiscoveryPage(state: MobileUiState, onAction: (MobileAction, JS
         }
     }
     Column(Modifier.fillMaxSize()) {
+        header(!remoteSearch && page.rows.isNotEmpty() && page.error.isEmpty() && !page.unsupported && state.connected && page.loading && !loadingMoreTasks)
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).testTag("task-search"), singleLine = true,
-            placeholder = { Text(mobileText(R.string.label_search_tasks)) }, leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
+            placeholder = { Text(mobileText(if (state.connected && discovery.supported) R.string.label_search_tasks else R.string.label_search_local_tasks)) }, leadingIcon = {
+                if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Outlined.Search, null, Modifier.size(20.dp))
+            },
             trailingIcon = if (query.isNotEmpty()) ({ IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, mobileText(R.string.label_clear_search)) } }) else null,
             shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.bodyMedium)
         if (query.isBlank() && !discovery.archived && state.taskFilter == MobileTaskFilter.All && state.hasOrphanDownloads) {
             ActionRow(mobileText(R.string.recover_downloads), Icons.Outlined.FolderOpen) { onAction(MobileAction.RecoverDownloads, null) }
         }
         if (query.isNotBlank()) Text(mobileText(if (remoteSearch) R.string.workbench_search_scope else R.string.mobile_search_cached_summaries), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!remoteSearch && !state.connected && page.loaded && query.isBlank()) Text(mobileText(R.string.mobile_previously_synced_tasks), Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
         if (remoteSearch) {
-            if (discovery.loading || discovery.query != query.trim()) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (discovery.query == query.trim() && discovery.resultScope == resultScope) {
+            if (matchingSearch) {
                 if (discovery.error.isNotEmpty()) DiscoveryNotice(discovery.error) { onAction(MobileAction.SearchTasks, JSONObject().put("query", query.trim())) }
                 val showEmptyResult = !discovery.loading && discovery.error.isEmpty() && searchResults.isEmpty() && discovery.cursor == null && !discovery.partial
                 LazyColumn(state = rememberLazyListState(), modifier = Modifier.weight(1f).fillMaxWidth().testTag("search-results"), contentPadding = if (showEmptyResult) PaddingValues(0.dp) else PaddingValues(bottom = 24.dp)) {
@@ -92,11 +98,16 @@ internal fun TaskDiscoveryPage(state: MobileUiState, onAction: (MobileAction, JS
                     }
                     if (showEmptyResult) item { DiscoveryEmptyState(mobileText(R.string.label_task_not_found), Modifier.fillParentMaxSize()) }
                     if (discovery.partial) item { Text(mobileText(R.string.mobile_search_partial), Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall) }
-                    if (discovery.cursor != null) item { TextButton(onClick = { onAction(MobileAction.SearchTasks, JSONObject().put("query", query.trim()).put("more", true)) }, enabled = !discovery.loading) { Text(mobileText(R.string.mobile_load_more_results)) } }
+                    if (discovery.cursor != null) item {
+                        TextButton(onClick = { onAction(MobileAction.SearchTasks, JSONObject().put("query", query.trim()).put("more", true)) }, enabled = !discovery.loading) {
+                            if (loadingMoreSearch) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text(mobileText(R.string.mobile_load_more_results))
+                        }
+                    }
                 }
             }
         } else {
-            if (page.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (page.loading && page.rows.isEmpty() && !loadingMoreTasks) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (page.unsupported) Text(mobileText(R.string.workbench_upgrade_required), Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
             if (page.error.isNotEmpty()) DiscoveryNotice(page.error) { onAction(MobileAction.RetryTaskPage, null) }
             val list = rememberLazyListState()
@@ -120,6 +131,11 @@ internal fun TaskDiscoveryPage(state: MobileUiState, onAction: (MobileAction, JS
                         state.taskFilter == MobileTaskFilter.Questions -> TaskRow(task, space, { onAction(MobileAction.OpenTaskQuestions, task) }, mobileText(R.string.question_answers)) { onAction(MobileAction.OpenTaskQuestions, task) }
                         state.taskFilter == MobileTaskFilter.Unread && task.optString("resultBranchId").isNotBlank() -> TaskRow(task, space, { onAction(MobileAction.OpenTask, task) }, mobileText(R.string.label_view_result)) { onAction(MobileAction.OpenTaskResult, task) }
                         else -> TaskRow(task, space, { onAction(MobileAction.OpenTask, task) })
+                    }
+                }
+                if (loadingMoreTasks) item {
+                    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
                 }
             }

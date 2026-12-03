@@ -34,6 +34,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -92,11 +93,17 @@ fun MobileShell(
         val tightInput = conversation && maxHeight < 240.dp
         val inputMaxHeight = if (tightInput) (maxHeight - 100.dp).coerceIn(44.dp, 132.dp) else (maxHeight * 0.24f).coerceIn(48.dp, 132.dp)
         Column(Modifier.fillMaxSize().then(if (taskSettings || appearanceSettings) Modifier.clearAndSetSemantics {} else Modifier)) {
-            if (!tightInput && !fullscreenInput && state.screen != MobileScreen.Workbench) ShellHeader(state, act) {
-                if (conversation) {
-                    taskSettings = true
-                    (composer.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(composer.windowToken, 0)
-                } else appearanceSettings = true
+            val noTranscript = state.messages.isEmpty() && state.runs.isEmpty() && state.activityGroups.isEmpty()
+            val waitingForStructure = state.readingCached && state.awaitingCachedStructure && state.connected && state.syncFailure.isBlank() && !state.showingAcceptedInput
+            if (!tightInput && !fullscreenInput && state.screen != MobileScreen.Workbench && state.screen != MobileScreen.Tasks) {
+                val updating = conversation && (state.viewBranchId != null || state.selectedTask != null) && state.connected && state.readingCached
+                    && !noTranscript && !waitingForStructure && !state.showingAcceptedInput && !state.viewingArchived && state.syncFailure.isBlank()
+                ShellHeader(state, act, updating) {
+                    if (conversation) {
+                        taskSettings = true
+                        (composer.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(composer.windowToken, 0)
+                    } else appearanceSettings = true
+                }
             }
             if (conversation && state.newTaskOpening) {
                 Box(Modifier.fillMaxSize().testTag("new-task-loading"), contentAlignment = Alignment.Center) {
@@ -108,14 +115,11 @@ fun MobileShell(
                 Text(mobileText(R.string.new_task_defaults_retry))
             }
             val connectionNotice = !state.connected && (state.notice == mobileText(R.string.error_not_connected) || state.notice == MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE)
-            if (!conversation && state.notice.isNotBlank() && !connectionNotice) Notice(state.notice) { act(MobileAction.DismissNotice) }
-            val noTranscript = state.messages.isEmpty() && state.runs.isEmpty() && state.activityGroups.isEmpty()
-            val waitingForStructure = state.readingCached && state.awaitingCachedStructure && state.connected && state.syncFailure.isBlank() && !state.showingAcceptedInput
+            val showNotice = !conversation && state.notice.isNotBlank() && !connectionNotice
+            if (showNotice && state.screen != MobileScreen.Tasks) Notice(state.notice) { act(MobileAction.DismissNotice) }
             val conversationStatus = when {
                 state.connected && state.syncFailure.isNotBlank() -> state.syncFailure
                 state.viewingArchived -> mobileText(R.string.mobile_archived_read_only)
-                !state.connected && !noTranscript && !state.showingAcceptedInput -> mobileText(R.string.mobile_offline_conversation_snapshot)
-                state.connected && state.readingCached && !waitingForStructure && !noTranscript && !state.showingAcceptedInput -> mobileText(R.string.mobile_showing_phone_content_updating)
                 else -> null
             }
             if (conversation && (state.viewBranchId != null || state.selectedTask != null) && conversationStatus != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -144,7 +148,10 @@ fun MobileShell(
                         when (state.screen) {
                             MobileScreen.Workbench -> PaperWorkbench(state, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
                             MobileScreen.Spaces -> SpaceList(state, onAction)
-                            MobileScreen.Tasks -> TaskDiscoveryPage(state, onAction)
+                            MobileScreen.Tasks -> TaskDiscoveryPage(state, header = { updating ->
+                                ShellHeader(state, act, updating) { appearanceSettings = true }
+                                if (showNotice) Notice(state.notice) { act(MobileAction.DismissNotice) }
+                            }, onAction = onAction)
                             MobileScreen.Devices -> DeviceList(state, onAction)
                             MobileScreen.Conversation -> Unit
                         }
@@ -310,7 +317,7 @@ fun MobileShell(
 }
 
 @Composable
-private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, more: () -> Unit) {
+private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updating: Boolean, more: () -> Unit) {
     val title = when (state.screen) {
         MobileScreen.Workbench -> mobileText(R.string.label_workspace)
         MobileScreen.Spaces -> mobileText(R.string.label_spaces)
@@ -318,36 +325,58 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, more:
         MobileScreen.Devices -> mobileText(R.string.label_my_services)
         MobileScreen.Conversation -> state.selectedTask?.let(::taskTitle) ?: mobileText(R.string.label_new_task)
     }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val conversation = state.screen == MobileScreen.Conversation
-        HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        when (state.screen) {
-            MobileScreen.Devices -> HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
-            MobileScreen.Tasks -> {
-                TextButton(
-                    onClick = { act(MobileAction.ChooseSpaceFilter) },
-                    modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 104.dp).testTag("space-filter")
-                        .semantics { contentDescription = mobileText(R.string.mobile_filter_by_space, state.selectedSpaceLabel) },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) {
-                    Text(state.selectedSpaceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val conversation = state.screen == MobileScreen.Conversation
+            HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
+            Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when (state.screen) {
+                MobileScreen.Devices -> HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
+                MobileScreen.Tasks -> {
+                    SpaceFilterAction(state) { act(MobileAction.ChooseSpaceFilter) }
+                    if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
+                        checked = state.discovery.archived, onCheckedChange = { act(MobileAction.ToggleArchives) },
+                        modifier = Modifier.size(48.dp).testTag("archive-filter"),
+                        colors = IconButtonDefaults.iconToggleButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                    ) {
+                        Icon(Icons.Outlined.Inventory2, mobileText(if (state.discovery.archived) R.string.mobile_show_active_tasks else R.string.mobile_show_archived_tasks), Modifier.size(20.dp))
+                    }
                 }
-                if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
-                    checked = state.discovery.archived, onCheckedChange = { act(MobileAction.ToggleArchives) },
-                    modifier = Modifier.size(48.dp).testTag("archive-filter"),
-                    colors = IconButtonDefaults.iconToggleButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) {
-                    Icon(Icons.Outlined.Inventory2, mobileText(if (state.discovery.archived) R.string.mobile_show_active_tasks else R.string.mobile_show_archived_tasks), Modifier.size(20.dp))
-                }
+                MobileScreen.Conversation -> if (!state.newTaskOpening) HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
+                else -> HeaderAction(mobileText(R.string.mobile_phone_settings), Icons.Outlined.Tune, action = more)
             }
-            MobileScreen.Conversation -> if (!state.newTaskOpening) HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
-            else -> HeaderAction(mobileText(R.string.mobile_phone_settings), Icons.Outlined.Tune, action = more)
+        }
+        if (state.screen == MobileScreen.Tasks || state.screen == MobileScreen.Conversation) key(state.partition, state.screen, state.topic, state.selectedSpaceId) {
+            val list = state.screen == MobileScreen.Tasks
+            HeaderSyncLine(updating, if (list) R.string.label_syncing_tasks else R.string.mobile_showing_phone_content_updating,
+                if (list) 20.dp else 16.dp, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+private fun SpaceFilterAction(state: MobileUiState, choose: () -> Unit) {
+    val filtered = state.selectedSpaceId != null
+    val colors = MaterialTheme.colorScheme
+    TextButton(
+        onClick = choose,
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 104.dp).testTag("space-filter")
+            .semantics { contentDescription = mobileText(R.string.mobile_filter_by_space, state.selectedSpaceLabel) },
+        colors = ButtonDefaults.textButtonColors(contentColor = if (filtered) colors.onSurface else colors.onSurfaceVariant),
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        val surface = if (filtered) {
+            val skin = currentHeaderSkin()
+            Modifier.background(Color(skin.syncLineCore ?: skin.syncLine).copy(alpha = .14f), MaterialTheme.shapes.small)
+        } else Modifier
+        Row(surface.heightIn(min = 28.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(state.selectedSpaceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (filtered) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
         }
     }
 }

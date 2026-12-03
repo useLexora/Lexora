@@ -29,6 +29,8 @@ export function loadSkinCompiler() {
     }).strict()
     const variant = z.object({
       connectionSignal: color.optional(),
+      syncLine: color.optional(),
+      syncLineCore: color.optional(),
       colors: z.record(z.string(), z.string()),
       home: z.record(z.string(), z.unknown()).nullable(),
       newTask: newTask.optional(),
@@ -44,12 +46,11 @@ export function loadSkinCompiler() {
       const skin = schema.parse(input)
       return {
         ...skin,
-        variants: Object.fromEntries(['light', 'dark'].map(mode => [mode, {
-          palette: source.resolveSkinPalette(mode, skin.variants[mode].colors),
-          ...(skin.variants[mode].connectionSignal ? { connectionSignal: skin.variants[mode].connectionSignal } : {}),
-          home: skin.variants[mode].home,
-          ...(skin.variants[mode].newTask ? { newTask: skin.variants[mode].newTask } : {}),
-        }])),
+        variants: Object.fromEntries(['light', 'dark'].map((mode) => {
+          const { colors, syncLine, ...rest } = skin.variants[mode]
+          const palette = source.resolveSkinPalette(mode, colors)
+          return [mode, { ...rest, palette, syncLine: syncLine ?? palette.colors.accent }]
+        })),
       }
     }
   })()

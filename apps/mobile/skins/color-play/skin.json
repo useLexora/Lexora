@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "color-play",
-  "version": 1,
+  "version": 2,
   "name": {
     "zh": "色块拼图",
     "en": "Colorblock"
@@ -9,6 +9,8 @@
   "variants": {
     "light": {
       "connectionSignal": "#173EC9",
+      "syncLine": "#A98000",
+      "syncLineCore": "#FFDA00",
       "newTask": {
         "illustration": "images/new-task-light.webp",
         "widthFraction": 0.6,
@@ -572,6 +574,7 @@
     },
     "dark": {
       "connectionSignal": "#193EBE",
+      "syncLine": "#FFD624",
       "newTask": {
         "illustration": "images/new-task-dark.webp",
         "widthFraction": 0.6,

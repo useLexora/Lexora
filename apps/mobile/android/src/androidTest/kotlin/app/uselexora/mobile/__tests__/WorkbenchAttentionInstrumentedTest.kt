@@ -12,7 +12,14 @@ import app.uselexora.mobile.MobileUiTestDriver.clickTag
 import app.uselexora.mobile.MobileUiTestDriver.exists
 import app.uselexora.mobile.MobileUiTestDriver.waitUntil
 import app.uselexora.mobile.i18n.mobileText
+import app.uselexora.mobile.protocol.MobileContentAdapter
+import app.uselexora.mobile.protocol.ProductIdentity
+import app.uselexora.mobile.storage.ReadCache
 import app.uselexora.mobile.storage.SecretStore
+import app.uselexora.mobile.ui.MobileAction
+import app.uselexora.mobile.ui.MobileAppearance
+import app.uselexora.mobile.ui.MobileTaskFilter
+import app.uselexora.mobile.ui.WorkbenchListQuery
 import app.uselexora.mobile.ui.MainActivity
 import okhttp3.CertificatePinner
 import okhttp3.WebSocket
@@ -92,6 +99,138 @@ class WorkbenchAttentionInstrumentedTest {
         }
     }
 
+    @Test fun cachedTaskRemainsReadableFromTheOfflineListUntilTheNewSnapshotArrives() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedWorkbench") == "true" && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val store = SecretStore(context)
+        assertFalse("Refusing to replace a device identity", java.io.File(context.noBackupFilesDir, "device-identity.bin").exists())
+        val schemas = MobileApplication.schemas(context)
+        val fields = schemas.document.getJSONObject("initialize").getJSONObject("output").getJSONObject("properties").getJSONObject("limits").getJSONObject("properties")
+        val limits = JSONObject().apply { fields.keys().forEach { put(it, fields.getJSONObject(it).get("const")) } }
+        val args = InstrumentationRegistry.getArguments()
+        val theme = args.getString("cacheTheme", "light").also { require(it in setOf("light", "dark")) }
+        val skin = args.getString("cacheSkin", "paper")
+        val record = args.getString("cacheVideo") == "true"
+        fun recordingGate(stage: String) {
+            val marker = java.io.File(context.cacheDir, "cache-video-$stage")
+            marker.delete()
+            instrumentation.sendStatus(2, android.os.Bundle().apply { putString("cacheVideoStage", stage) })
+            waitUntil(20000) { marker.exists() }
+            marker.delete()
+        }
+        MobileAppearance.load(context)
+        val previous = Triple(MobileAppearance.skinId, MobileAppearance.theme, MobileAppearance.language)
+        fun capture(name: String, updating: Boolean = false) {
+            if (updating) {
+                waitUntil { MobileUiTestDriver.existsTag("header-sync-line") }
+                android.os.SystemClock.sleep(620)
+            } else assertFalse(MobileUiTestDriver.existsTag("header-sync-line"))
+            if (args.getString("captureScreenshots") == "true") waitUntil(8000) {
+                val bitmap = requireNotNull(automation.takeScreenshot())
+                try {
+                    val inkRows = (bitmap.height / 6 until bitmap.height * 3 / 5 step 8).count { y ->
+                        val background = android.graphics.Color.red(bitmap.getPixel(3, y))
+                        (bitmap.width / 16 until bitmap.width * 15 / 16 step 8).count { x ->
+                            kotlin.math.abs(android.graphics.Color.red(bitmap.getPixel(x, y)) - background) >= 70
+                        } >= 5
+                    }
+                    if (inkRows < 20) false else java.io.File(context.filesDir, "$skin-$name-$theme.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                } finally { bitmap.recycle() }
+            }
+        }
+        Core(limits).use { core ->
+            val notes = listOf(
+                "周末植物观察手记" to "沿湖步道的三处停留点，适合慢慢记录。",
+                "整理春季书单" to "先保留三本短篇集，通勤时也能接着读。",
+                "窗边香草养护" to "把薄荷和迷迭香分开浇水，记下新叶变化。",
+                "老街散步路线" to "从石桥向西走，留一点时间给路边的小店。",
+                "调整晨间咖啡配方" to "试一杯更清爽的手冲，比较两种研磨度。",
+                "画室开放日准备" to "纸张、铅笔与水彩已分类，还差几张桌签。",
+                "夏夜观星笔记" to "先从辨认北斗七星开始，带一张空白星图。",
+            )
+            val now = Instant.now()
+            val rows = notes.mapIndexed { index, (title, preview) -> core.task("all", index + 1)
+                .put("title", title).put("previewText", preview).put("lastActivityAt", now.minusSeconds(60L * listOf(8, 27, 54, 95, 180, 320, 840)[index]).toString()) }
+            val space = JSONObject().put("id", "field-notes").put("name", "自然手记").put("memoryScope", "space_only")
+            val fieldRows = rows.filterIndexed { index, _ -> index % 2 == 0 }.onEach { it.put("spaceId", space.getString("id")) }
+            val title = notes.first().first
+            val topic = "conversation:all-1:branch"
+            fun record(id: String, role: String, body: JSONObject, seconds: Long) = JSONObject().put("entity", "message").put("value", JSONObject()
+                .put("id", id).put("role", role).put("runId", "walk").put("conversationId", "all-1").put("branchId", "branch")
+                .put("body", body).put("createdAt", now.minusSeconds(seconds).toString()).put("resources", JSONArray()).also {
+                    if (role == "assistant") it.put("author", JSONObject().put("id", "lexora").put("name", "Lexora"))
+                })
+            val question = "周末想沿湖散步，顺便记下植物的变化。沿路可以留意些什么？"
+            val reply = "不妨把这次散步分成三站，每站挑一种植物，画下它最特别的地方。\n\n**第一站 · 湖边**\n看看垂柳的嫩叶，比较靠水和靠路两侧的枝条。\n\n**第二站 · 林间**\n在树荫下找一片蕨叶，记下叶尖是舒展还是蜷曲。\n\n**第三站 · 草坡**\n挑一小簇野花，只画轮廓和花瓣的颜色。回程再来看看，光线有什么不同。"
+            val records = listOf(record("prompt", "user", JSONObject().put("kind", "user").put("content", JSONObject().put("kind", "editable").put("content", MobileContentAdapter.textContent(question))), 485),
+                record("answer", "assistant", JSONObject().put("kind", "text").put("text", reply).put("interrupted", false).put("truncated", false), 480))
+            val messageSchema = schemas.document.getJSONObject("topics").getJSONObject("conversation").getJSONObject("item")
+            assertTrue("Cached message fixtures must satisfy the shipped schema", records.all { schemas.valid(it, messageSchema) })
+            assertTrue(schemas.response("workbench.listTasks", JSONObject().put("items", JSONArray(rows)).put("nextCursor", JSONObject.NULL)))
+            val owner = ProductIdentity.partition(core.credential)
+            val cache = ReadCache(java.io.File(context.cacheDir, "product-read-v1"))
+            core.acceptConnections = false
+            core.conversationRecords = records
+            core.taskRows = rows
+            core.space = space
+            try {
+                store.write(core.credential)
+                cache.write(owner, WorkbenchListQuery(null, MobileTaskFilter.All).cacheKey, rows)
+                cache.write(owner, WorkbenchListQuery(space.getString("id"), MobileTaskFilter.All).cacheKey, fieldRows)
+                cache.write(owner, topic, records)
+                instrumentation.runOnMainSync {
+                    MobileAppearance.selectSkin(context, skin); MobileAppearance.selectLanguage(context, "zh"); MobileAppearance.selectTheme(context, theme)
+                    assertEquals(skin, MobileAppearance.skinId)
+                }
+                ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+                    clickTag("home-all-tasks")
+                    waitUntil { exists(title) && exists(notes[4].first) && exists(mobileText(R.string.label_search_local_tasks)) }
+                    capture("02-list-offline")
+                    MobileUiTestDriver.click(title)
+                    waitUntil(30000) { MobileUiTestDriver.contains("垂柳的嫩叶") && MobileUiTestDriver.existsTag("offline-connection") }
+                    assertFalse(exists(mobileText(R.string.mobile_offline_conversation_snapshot)))
+                    capture("01-task-offline")
+                    clickTag("offline-connection")
+                    waitUntil { exists(mobileText(R.string.mobile_offline_conversation_snapshot)) && exists(mobileText(R.string.label_reconnect)) }
+                    assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                    waitUntil { !exists(mobileText(R.string.mobile_offline_conversation_snapshot)) && exists(title) }
+                    if (record) { recordingGate("offline"); android.os.SystemClock.sleep(1100) }
+                    core.acceptConnections = true
+                    scenario.onActivity { it.handleAction(MobileAction.Reconnect, null) }
+                    waitUntil(30000) { core.conversationReply != null && MobileUiTestDriver.contains("垂柳的嫩叶") }
+                    capture("03-task-updating", updating = true)
+                    assertFalse(MobileUiTestDriver.visibleText(mobileText(R.string.mobile_showing_phone_content_updating)))
+                    if (record) android.os.SystemClock.sleep(1500)
+                    requireNotNull(core.conversationReply).invoke()
+                    waitUntil { !MobileUiTestDriver.existsTag("header-sync-line") && MobileUiTestDriver.contains("垂柳的嫩叶") }
+                    if (record) recordingGate("settled")
+                    MobileUiTestDriver.click(mobileText(R.string.label_back))
+                    waitUntil { core.pageReply != null && exists(title) && exists(mobileText(R.string.label_all_spaces)) }
+                    capture("04-list-updating", updating = true)
+                    assertFalse(MobileUiTestDriver.visibleText(mobileText(R.string.label_syncing_tasks)))
+                    requireNotNull(core.pageReply).invoke()
+                    waitUntil { !MobileUiTestDriver.existsTag("header-sync-line") && exists(notes[4].first) }
+                    if (skin == "color-play") {
+                        core.pageReply = null
+                        clickTag("space-filter")
+                        MobileUiTestDriver.click(space.getString("name"))
+                        waitUntil { core.pageReply != null && exists(title) && exists(space.getString("name")) && !exists(notes[1].first) }
+                        capture("05-list-filtered", updating = true)
+                        requireNotNull(core.pageReply).invoke()
+                        waitUntil { !MobileUiTestDriver.existsTag("header-sync-line") && exists(title) && !exists(notes[1].first) }
+                        MobileUiTestDriver.click(mobileText(R.string.label_back))
+                        waitUntil { MobileUiTestDriver.existsTag("workbench-list") && exists("书房工作站") }
+                        capture("00-workbench")
+                    }
+                }
+            } finally {
+                store.clear()
+                instrumentation.runOnMainSync {
+                    MobileAppearance.selectSkin(context, previous.first); MobileAppearance.selectTheme(context, previous.second); MobileAppearance.selectLanguage(context, previous.third)
+                }
+            }
+        }
+    }
+
     private fun scroll() {
         val nodes = ArrayDeque<AccessibilityNodeInfo>()
         automation.rootInActiveWindow?.let(nodes::addLast)
@@ -109,6 +248,12 @@ class WorkbenchAttentionInstrumentedTest {
         val connections = AtomicInteger()
         val topics = CopyOnWriteArrayList<String>()
         val pages = CopyOnWriteArrayList<String>()
+        @Volatile var acceptConnections = true
+        var conversationRecords: List<JSONObject>? = null
+        @Volatile var conversationReply: (() -> Unit)? = null
+        var taskRows: List<JSONObject>? = null
+        var space: JSONObject? = null
+        @Volatile var pageReply: (() -> Unit)? = null
         @Volatile private var channel: WebSocket? = null
         @Volatile private var attentionId = ""
         @Volatile var ready = false
@@ -128,7 +273,7 @@ class WorkbenchAttentionInstrumentedTest {
             server.useHttps(HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory(), false)
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                    "/v1/rpc" -> MockResponse().withWebSocketUpgrade(listener())
+                    "/v1/rpc" -> if (acceptConnections) MockResponse().withWebSocketUpgrade(listener()) else MockResponse().setResponseCode(503)
                     "/v1/device/profile" -> MockResponse().setBody("{}")
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -150,7 +295,7 @@ class WorkbenchAttentionInstrumentedTest {
             server = MockWebServer()
             configure(port)
         }
-        private fun task(filter: String, i: Int): JSONObject {
+        fun task(filter: String, i: Int): JSONObject {
             val stamp = "2025-05-01T10:00:00.000Z"
             return JSONObject().put("id", "$filter-$i").put("title", "$filter $i").put("buddyId", "actor").put("activeBranchId", "branch")
                 .put("approvalPolicy", "policy").put("executionProfile", "read_only").put("spaceId", JSONObject.NULL).put("modelSelection", JSONObject.NULL)
@@ -167,16 +312,22 @@ class WorkbenchAttentionInstrumentedTest {
                     "initialize" -> JSONObject().put("serviceId", service).put("profileId", "profile").put("dataGeneration", "generation")
                         .put("serviceInstanceId", "instance").put("deviceId", "device").put("connectionId", "c-${connections.incrementAndGet()}")
                         .put("clientSessionId", "session").put("protocol", JSONObject().put("major", 1).put("minor", 1)).put("phase", "ready")
-                        .put("serverTime", Instant.now().toString()).put("limits", limits).put("capabilities", JSONArray(listOf("service.info", "workbench.listTasks", "attention.list")))
-                    "service.info" -> JSONObject().put("name", "Fixture workstation")
+                        .put("serverTime", Instant.now().toString()).put("limits", limits).put("capabilities", JSONArray(listOfNotNull("service.info", "workbench.listTasks", "attention.list", "spaces.list".takeIf { space != null }, "conversations.search".takeIf { taskRows != null })))
+                    "service.info" -> JSONObject().put("name", if (taskRows == null) "Fixture workstation" else "书房工作站")
+                    "spaces.list" -> JSONObject().put("items", JSONArray(listOfNotNull(space))).put("nextCursor", JSONObject.NULL)
                     "sync.subscribe" -> {
                         val topic = p.getString("topic"); topics.add(topic)
                         val items = if (topic == "taskAttention") {
                             attentionId = p.getString("subscriptionId"); channel = webSocket
                             JSONArray((if (reconnected) listOf("baseline", "two", "three") else listOf("baseline")).map(::question))
-                        } else {
+                        } else if (topic.startsWith("conversation:") && conversationRecords != null) JSONArray(conversationRecords) else {
                             overviewId = p.getString("subscriptionId")
-                            JSONArray().put(JSONObject().put("all", 51).put("approvals", 1).put("questions", 1).put("unread", 1).put("marked", 1))
+                            val counts = taskRows?.let { rows ->
+                                val scoped = space?.takeIf { topic.startsWith("workbenchOverview:space:") }?.getString("id")
+                                JSONObject().put("all", rows.count { scoped == null || it.optString("spaceId") == scoped }).put("approvals", 0)
+                                    .put("questions", 0).put("unread", 0).put("marked", 0).also { if (scoped != null) it.put("spaceId", scoped) }
+                            } ?: JSONObject().put("all", 51).put("approvals", 1).put("questions", 1).put("unread", 1).put("marked", 1)
+                            JSONArray().put(counts)
                         }
                         JSONObject().put("mode", "snapshot").put("subscriptionId", p.getString("subscriptionId")).put("items", items)
                             .put("cursor", JSONObject().put("syncEpoch", "epoch").put("seq", "0")).put("complete", true).put("nextCursor", JSONObject.NULL)
@@ -190,13 +341,22 @@ class WorkbenchAttentionInstrumentedTest {
                     "workbench.listTasks" -> {
                         val filter = p.getString("filter"); val cursor = p.optString("cursor", "first")
                         pages.add("$filter:${p.getInt("limit")}:$cursor")
-                        val rows = when { filter != "all" -> 1..1; cursor == "first" -> 1..50; else -> 51..51 }
-                        JSONObject().put("items", JSONArray(rows.map { task(filter, it) })).put("nextCursor", if (filter == "all" && cursor == "first") "after-50" else JSONObject.NULL)
+                        val cached = taskRows
+                        if (cached != null) JSONObject().put("items", JSONArray(cached.filter { !p.has("spaceId") || it.opt("spaceId") == p.opt("spaceId") })).put("nextCursor", JSONObject.NULL)
+                        else {
+                            val rows = when { filter != "all" -> 1..1; cursor == "first" -> 1..50; else -> 51..51 }
+                            JSONObject().put("items", JSONArray(rows.map { task(filter, it) })).put("nextCursor", if (filter == "all" && cursor == "first") "after-50" else JSONObject.NULL)
+                        }
                     }
                     else -> JSONObject().put("items", JSONArray()).put("nextCursor", JSONObject.NULL)
                 }
                 val reply = JSONObject().put("jsonrpc", "2.0").put("id", frame.getString("id")).put("result", result).toString()
-                if (holdOverview && p.optString("topic") == "workbenchOverview") overviewReply = { webSocket.send(reply) } else webSocket.send(reply)
+                when {
+                    conversationRecords != null && p.optString("topic").startsWith("conversation:") -> conversationReply = { webSocket.send(reply) }
+                    taskRows != null && frame.getString("method") == "workbench.listTasks" -> pageReply = { webSocket.send(reply) }
+                    taskRows == null && holdOverview && p.optString("topic") == "workbenchOverview" -> overviewReply = { webSocket.send(reply) }
+                    else -> webSocket.send(reply)
+                }
             }
         }
         override fun close() = server.close()

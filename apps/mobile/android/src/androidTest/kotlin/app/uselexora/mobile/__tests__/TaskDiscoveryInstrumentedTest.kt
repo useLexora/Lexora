@@ -9,6 +9,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import app.uselexora.mobile.i18n.mobileText
+import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.ui.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,14 +43,15 @@ class TaskDiscoveryInstrumentedTest {
     @Test fun offlineConversationShowsCachedContentOrOneConnectionHint() {
         val state = MobileUiState().apply {
             screen = MobileScreen.Conversation
-            selectedTask = JSONObject().put("title", "Offline task")
+            selectedTask = JSONObject().put("id", "one").put("title", "Offline task")
             notice = mobileText(R.string.error_not_connected)
             historyHasMore = true
         }
+        val actions = mutableListOf<MobileAction>()
         compose.setContent {
             val context = androidx.compose.ui.platform.LocalContext.current
             val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
-            LexoraTheme { MobileShell(state, input, { _, _ -> }) { modifier ->
+            LexoraTheme { MobileShell(state, input, { action, _ -> actions.add(action) }) { modifier ->
                 androidx.compose.material3.Text("Cached message", modifier)
             } }
         }
@@ -59,6 +61,17 @@ class TaskDiscoveryInstrumentedTest {
         compose.runOnIdle { state.messages = listOf(JSONObject().put("id", "cached")) }
         compose.onNodeWithText("Cached message").assertIsDisplayed()
         compose.onNodeWithText(mobileText(R.string.mobile_connect_to_view_conversation)).assertDoesNotExist()
+        val reconnect = compose.onNodeWithText(mobileText(R.string.label_reconnect))
+        compose.onNodeWithTag("offline-connection").performClick()
+        for (phase in listOf(MobileConnectionPhase.Connecting, MobileConnectionPhase.Retrying)) {
+            compose.runOnIdle { state.connectionPhase = phase }
+            reconnect.assertIsDisplayed()
+        }
+        compose.runOnIdle { state.selectedTask = JSONObject().put("id", "two").put("title", "Other task") }
+        reconnect.assertDoesNotExist()
+        compose.onNodeWithTag("offline-connection").performClick()
+        reconnect.performClick().assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.Reconnect), actions) }
     }
 
     @Test fun messageOnlyCacheWaitsForOnlineStructureButRemainsReadableOnFailure() {
