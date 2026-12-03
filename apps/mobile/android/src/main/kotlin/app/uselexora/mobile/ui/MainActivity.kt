@@ -58,6 +58,7 @@ import app.uselexora.mobile.storage.LocalDraft
 import app.uselexora.mobile.protocol.CommandOutbox
 import app.uselexora.mobile.protocol.CommandReceipt
 import app.uselexora.mobile.protocol.ConversationTarget
+import app.uselexora.mobile.protocol.workbenchOverviewTopic
 import app.uselexora.mobile.protocol.TaskModelLane
 import app.uselexora.mobile.protocol.TaskModelTarget
 import app.uselexora.mobile.protocol.TaskModelEdit
@@ -77,6 +78,8 @@ import app.uselexora.mobile.storage.MaterialDrafts
 import app.uselexora.mobile.storage.LocalStore
 import app.uselexora.mobile.storage.ReadCache
 import app.uselexora.mobile.watch.WatchRuntime
+import app.uselexora.mobile.notifications.NotificationTarget
+import app.uselexora.mobile.notifications.TaskNotificationKind
 import app.uselexora.mobile.watch.WatchStatus
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONArray
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
     private var discoveryOwner = ""
     private var executionPickerOwner: String? = null
     private var executionPickerScope: String? = null
-    private val discoveryController by lazy { TaskDiscoveryController(ui, { client }, { "$partition:$connectionGeneration:${ui.screen}:${ui.selectedSpaceId}:${ui.taskFilter}:${selectedTask?.optString("id")}:${ui.discovery.archived}" }, ::work, ::onUi) }
+    private val discoveryController by lazy { TaskDiscoveryController(ui, { client }, { "$partition:$connectionGeneration:${ui.screen}:${workbenchOverviewTopic(ui.selectedSpaceId)}:${ui.taskFilter}:${selectedTask?.optString("id")}:${ui.discovery.archived}" }, ::work, ::onUi) }
     private fun liveContext() = "$partition:$connectionGeneration:$activeTopic"
     private val network = Executors.newSingleThreadExecutor()
     private lateinit var input: MobileComposerSession
@@ -129,13 +132,16 @@ class MainActivity : ComponentActivity() {
     private val foreground get() = session.foreground
     private lateinit var readModel: MobileTaskReadModel
     private var projectedTaskSource: JSONObject? = null
-    private var sortedTaskSource: List<JSONObject>? = null
+    private val taskPager by lazy { pager(ui.taskPage) }
+    private val materialPager by lazy { pager(ui.materialPage) }
+    private fun pager(page: WorkbenchTaskPage) = WorkbenchTaskPager(page, readModel, { partition }, { client }, ::work, ::onUi)
+    private var overviewScope: Pair<String, String>? = null
+    private var selection: Pair<ProductClient, String>? = null
+    private var warmedTaskSource: List<JSONObject>? = null
     private var displayedMessages: List<JSONObject>? = null
     private var displayedTask: JSONObject? = null
     private var conversationTarget: ConversationTarget? = null
-    private var activeTopic: String
-        get() = conversationTarget?.topic ?: "taskIndex"
-        set(value) { conversationTarget = ConversationTarget.fromTopic(value) }
+    private val activeTopic get() = conversationTarget?.topic ?: workbenchOverviewTopic(ui.selectedSpaceId)
     private var partition: String
         get() = input.scope.partition
         set(value) { input.select(value, input.scope.target); if (::downloadActions.isInitialized) downloadActions.bind(value) }
@@ -163,9 +169,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var destroyed = false
     private var disconnecting = false
     private val streamHandler = Handler(Looper.getMainLooper())
-    private var taskItems: List<JSONObject>
-        get() = readModel.tasks
-        set(value) { readModel.replaceTasks(value) }
+    private val taskItems get() = ui.taskPage.rows
     private var navigation = 0L
     private var pendingFileTarget: JSONObject? = null
     private var pendingCapturePath: String? = null
@@ -175,7 +179,7 @@ class MainActivity : ComponentActivity() {
     private val incomingMaterials = ArrayDeque<IncomingMaterial>()
     private var pendingNotification: JSONObject? = null
     private var taskFeed: ProductSubscription? = null
-    private var notificationOpening = false
+    private var unsupportedAttentionOwner: String? = null
 
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(MobileStrings.localizedContext(base))
@@ -197,8 +201,10 @@ class MainActivity : ComponentActivity() {
         pendingPreview = state?.getString("pendingPreview")?.let { JSONObject(it) }
         state?.getString("incomingMaterials")?.let { raw -> val values = JSONArray(raw); for (index in 0 until values.length()) incomingMaterials.addLast(IncomingMaterial.restore(values.getJSONObject(index))) }
         operations = TaskOperations(this, store, ::connected, ApprovalDocuments(connection), schemas, ::work, ::onUi) { receipt ->
-            if (receipt == null) subscription?.subscribe(activeTopic) ?: selectedTask?.let { showTask(it) } ?: refreshTasks()
-            else {
+            if (receipt == null) {
+                if (conversationTarget == null) refreshTasks()
+                else if (subscription != null) bindPrimary(force = true) else selectedTask?.let { showTask(it) }
+            } else {
                 val topic = activeTopic
                 val current = client
                 val owner = partition
@@ -216,10 +222,8 @@ class MainActivity : ComponentActivity() {
         }
         questions = MobileQuestions(this, store, schemas, ::work, ::onUi, { ui.questions = it }, ::showNotice)
         readModel = MobileTaskReadModel(ReadCache(File(cacheDir, "product-read-v1")), schemas, streamHandler,
-            context = { MobileTaskReadModel.Context(partition, activeTopic, client, connectionGeneration) }, work = ::work, onUi = ::onUi,
+            context = { MobileTaskReadModel.Context(partition, activeTopic, client, connectionGeneration) }, onUi = ::onUi,
             catalogChanged = { ui.models = it.items; ui.modelProviders = it.providers; ui.modelsLoading = it.loading; ui.modelsError = it.error },
-            marksChanged = { ui.markedTaskIds = it.ids; ui.marksLoaded = it.loaded; ui.marksFailed = it.failed },
-            cachedTasks = { ui.tasksLoaded = true; ui.tasksNeedRefresh = true },
             cachedConversation = { items, branches ->
                 branches?.let { if (ui.branches.isEmpty()) ui.branches = it }
                 if (items != null && !ui.historyPinned && !ui.historyDetached && readyContext != liveContext()) {
@@ -235,7 +239,8 @@ class MainActivity : ComponentActivity() {
             released = {
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
                 taskFeed?.close(); taskFeed = null
-                ui.tasksNeedRefresh = ui.tasksLoaded
+                selection = null
+                taskPager.disconnected(); materialPager.disconnected()
                 historyRequest++; reading.disconnected(); ui.historyLoading = false
                 if (ui.latestLoading) ui.latestError = MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE
                 latestRequest++; ui.latestLoading = false
@@ -244,12 +249,12 @@ class MainActivity : ComponentActivity() {
             connected = { authenticated, identity ->
                 ui.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Idle
                 if (partition != identity.partition) restoreNavigation(identity.partition)
-                partition = identity.partition; restoreInput(); restoreCachedCatalogs(); refreshDevices(); refreshSpaces(); refreshPendingOperations(); ui.connectionLabel = mobileText(R.string.connection_loading_tasks)
+                partition = identity.partition; restoreInput(); refreshDevices(); refreshSpaces(); refreshPendingOperations(); ui.connectionLabel = mobileText(R.string.connection_connected)
                 if (ui.notice == MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE || ui.notice == mobileText(R.string.error_not_connected)) ui.notice = ""
-                subscription?.subscribe(activeTopic); bindQuestions(); if (selectedTask != null) loadBranches()
+                bindPrimary(); bindQuestions(); if (conversationTarget != null) loadBranches()
+                if (ui.screen == MobileScreen.Tasks) loadTaskPage()
                 startTaskFeed(authenticated, identity.partition)
                 checkInputReceipts(authenticated)
-                if (activeTopic != "taskIndex") refreshTaskMarks()
                 openNotificationTarget()
                 if (incomingMaterials.isNotEmpty() && !ui.importingMaterial) ui.incomingMaterial = incomingMaterials.first()
                 syncUi()
@@ -267,17 +272,18 @@ class MainActivity : ComponentActivity() {
                 if (state == "SYNCHRONIZED") ui.connectionLabel = mobileText(R.string.connection_connected)
                 if (state != "SYNCHRONIZED") { readyContext = null; ui.conversationReady = false }
                 if (state == "SYNCING") ui.syncFailure = ""
-                if (activeTopic == "taskIndex") {
-                    ui.taskSyncFailed = state == "UNSYNCHRONIZED"
-                    if (ui.taskSyncFailed && ui.tasksLoaded) ui.tasksNeedRefresh = true
-                }
-                if (state == "UNSYNCHRONIZED" && ui.syncFailure.isBlank()) ui.syncFailure = mobileText(if (activeTopic == "taskIndex") R.string.mobile_task_update_failed else R.string.mobile_sync_failed_input)
+                if (conversationTarget == null && state == "UNSYNCHRONIZED") ui.overviewError = mobileText(R.string.mobile_task_update_failed)
+                if (conversationTarget != null && state == "UNSYNCHRONIZED" && ui.syncFailure.isBlank()) ui.syncFailure = mobileText(R.string.mobile_sync_failed_input)
                 if (state == "SYNCHRONIZED" && ui.pairingPhase == "syncing") ui.pairingPhase = "ready"
                 syncUi()
             },
-            projection = { topic, items, serial -> readModel.committed(topic, items); readyContext = liveContext(); ui.readingCached = false; ui.syncFailure = ""; renderProjection(topic, items, serial); syncUi() },
+            projection = { topic, items, serial -> readyContext = liveContext(); ui.readingCached = false; ui.syncFailure = ""; renderProjection(topic, items, serial); syncUi() },
             recoverable = { MobileOperationFailure.from(it).code == "SERVICE_UNREACHABLE" },
-            synchronizationFailure = { error -> ui.syncFailure = MobileFailurePresentation.message(MobileOperationFailure.from(error)); readyContext = null; ui.conversationReady = false })
+            synchronizationFailure = { error ->
+                val notice = MobileFailurePresentation.message(MobileOperationFailure.from(error))
+                if (conversationTarget == null) ui.overviewError = notice else ui.syncFailure = notice
+                readyContext = null; ui.conversationReady = false
+            })
         demo = BuildConfig.PROBE_ENABLED && intent.getBooleanExtra("fixture", false)
         session.reconnectAllowed = state?.getBoolean("reconnectAllowed", true) ?: true
         val savedIdentity = runCatching { if (demo) null else connection.description() }
@@ -285,18 +291,24 @@ class MainActivity : ComponentActivity() {
         val savedState = state?.takeIf { it.getString("partition") == partition }
         scope = savedState?.getString("scope") ?: "global"
         selectedTask = savedState?.getString("task")?.let { JSONObject(it) }
-        conversationTarget = runCatching { ConversationTarget.fromTopic(savedState?.getString("topic") ?: "taskIndex") }.getOrNull()
-        if (savedState == null && !demo && partition != "unpaired-local") { restoreNavigation(partition); activeTopic = "taskIndex" }
+        conversationTarget = runCatching { savedState?.getString("topic")?.let(ConversationTarget::fromTopic) }.getOrNull()
+        if (savedState == null && !demo && partition != "unpaired-local") restoreNavigation(partition)
         savedState?.getStringArrayList("screenHistory")?.forEach { value -> MobileScreen.entries.firstOrNull { it.name == value }?.let(screenHistory::addLast) }
         buildLayout()
         if (savedState != null) {
             ui.selectedSpaceId = savedState.getString("selectedSpaceId")
+            ui.discovery.archived = savedState.getBoolean("listArchived")
+            ui.viewingArchived = savedState.getBoolean("viewingArchived")
             ui.selectedSpaceLabel = when (ui.selectedSpaceId) { null -> mobileText(R.string.label_all_spaces); "" -> mobileText(R.string.label_no_space); else -> savedState.getString("selectedSpaceLabel").orEmpty() }
             ui.taskFilter = MobileTaskFilter.entries.firstOrNull { it.name == savedState.getString("taskFilter") } ?: MobileTaskFilter.All
         }
         savedState?.getString("screen")?.let { value -> MobileScreen.entries.firstOrNull { it.name == value }?.let { ui.screen = it } }
+        if (!demo && conversationTarget == null) {
+            bindPrimary()
+            if (ui.screen == MobileScreen.Tasks) loadTaskPage()
+        }
         if (savedIdentity.isFailure) ui.notice = mobileText(R.string.mobile_unable_to_read_the_phone_s_connection_identity_your)
-        restoreInput(); restoreCachedCatalogs(); refreshPendingOperations()
+        restoreInput(); refreshPendingOperations()
         if (demo) {
             loadFixture()
             val seconds = intent.getIntExtra("readerBenchmarkSeconds", 0)
@@ -371,9 +383,18 @@ class MainActivity : ComponentActivity() {
     internal fun handleAction(action: MobileAction, payload: JSONObject?) {
         when (action) {
             MobileAction.SearchTasks -> payload?.let { discoveryController.search(it.optString("query"), it.optBoolean("more")) }
-            MobileAction.ToggleArchives -> { ui.discovery.archived = !ui.discovery.archived; ui.discovery.results = emptyList(); if (ui.discovery.archived) discoveryController.archives() }
-            MobileAction.LoadArchives -> discoveryController.archives(payload?.optBoolean("more") == true)
-            MobileAction.OpenArchivedTask -> payload?.let { openDiscoveryHit(JSONObject().put("kind", "task").put("conversationId", it.getString("id")).put("archived", true)) }
+            MobileAction.ToggleArchives -> { ui.discovery.archived = !ui.discovery.archived; ui.discovery.results = emptyList(); loadTaskPage() }
+            MobileAction.LoadTaskPage -> if (ui.screen == MobileScreen.Tasks) taskPager.next()
+            MobileAction.RetryTaskPage -> if (ui.screen == MobileScreen.Tasks) taskPager.retry()
+            MobileAction.OpenArchivedTask -> payload?.let { archived ->
+                val id = archived.getString("id")
+                if (client?.isConnected == true) openDiscoveryHit(JSONObject().put("kind", "task").put("conversationId", id).put("archived", true))
+                else {
+                    val branch = navigationStore.getString(branchPreference(partition, id), null)
+                    if (branch != null) { showTask(archived, target = ConversationTarget(id, branch)); ui.viewingArchived = true }
+                    else showNotice(mobileText(R.string.mobile_connect_to_view_tasks))
+                }
+            }
             MobileAction.OpenSearchHit -> payload?.let { openDiscoveryHit(JSONObject(it.toString()).put("archived", ui.discovery.archived)) }
             MobileAction.RestoreArchivedTask -> payload?.let(::restoreArchivedTask)
             MobileAction.ShowMembers -> discoveryController.members()
@@ -429,7 +450,7 @@ class MainActivity : ComponentActivity() {
             MobileAction.MoreHistory -> moreHistory()
             MobileAction.Refresh -> if (isNewTaskPage()) restoreInput(retryDefaults = true) else {
                 refreshSpaces()
-                if (ui.screen == MobileScreen.Conversation && selectedTask != null) { refreshConversation(); refreshTaskMarks() }
+                if (ui.screen == MobileScreen.Conversation && selectedTask != null) refreshConversation()
                 else refreshTasks()
             }
             MobileAction.Reconnect -> resumeConnection()
@@ -459,40 +480,37 @@ class MainActivity : ComponentActivity() {
     private fun startTaskFeed(current: ProductClient, owner: String) {
         taskFeed?.close(); taskFeed = null
         if (demo || owner == "unpaired-local") return
-        val runtime = WatchRuntime.shared(this)
-        if (!runtime.isEnabled()) return
-        taskFeed = ProductSubscription(current, schemas,
-            snapshot = { topic, items -> if (topic == "taskIndex") runtime.feedSnapshot(owner, items) },
-            changes = { topic, changes -> if (topic == "taskIndex") runtime.feedChanges(owner, changes) },
-            state = {}).also { it.subscribe("taskIndex") }
+        taskFeed = WatchRuntime.shared(this).subscribe(current, owner) {
+            foreground && !destroyed && client === current && partition == owner && !WatchRuntime.display.watching
+        }
+        if (taskFeed == null && unsupportedAttentionOwner != owner) showNotice(mobileText(R.string.notification_attention_unsupported))
+        unsupportedAttentionOwner = owner.takeIf { taskFeed == null }
     }
     private fun openNotificationTarget() {
         val target = pendingNotification ?: return
         val current = client?.takeIf { it.isConnected } ?: return
-        if (notificationOpening) return
-        val identity = current.identity ?: return
-        val expected = target.optString("partition")
-        if (expected.isNotEmpty() && expected != identity.partition) { pendingNotification = null; showNotice(mobileText(R.string.notification_other_service)); return }
-        val conversationId = target.optString("conversationId")
-        if (conversationId.isEmpty()) { pendingNotification = null; return }
-        val branchId = target.optString("branchId").takeIf { it.isNotEmpty() }
-        val kind = target.optString("kind")
+        val owner = current.identity?.partition ?: return
         pendingNotification = null
-        notificationOpening = true
-        val owner = partition
+        if (target.optString("partition") != owner) { showNotice(mobileText(R.string.notification_other_service)); return }
+        val conversationId = target.getString("conversationId")
+        val kind = target.optString("kind")
+        val objectId = target.optString("objectId")
         val generation = ++navigation
         work {
-            val task = runCatching { current.callValue("conversations.get", JSONObject().put("conversationId", conversationId)) as? JSONObject }.getOrNull()
-            val branches = runCatching { readBranches(current, conversationId) }.getOrDefault(emptyList())
+            val task = current.callValue("conversations.get", JSONObject().put("conversationId", conversationId)) as? JSONObject
+            val branches = if (task != null) readBranches(current, conversationId) else emptyList()
+            val branchId = target.optString("branchId").ifEmpty { task?.optString("activeBranchId").orEmpty() }
+            val destination = ConversationTarget(conversationId, branchId).takeIf { branches.any { branch -> branch.optString("id") == branchId } }
+            val action = destination?.let { NotificationTarget.pendingAction(current, it, kind, objectId) }
             onUi {
-                notificationOpening = false
-                if (client !== current || partition != owner || navigation != generation) return@onUi
+                if (client !== current || !current.isConnected || partition != owner || navigation != generation) return@onUi
                 if (task == null) { showNotice(mobileText(R.string.notification_target_missing)); return@onUi }
-                val preferred = branchId ?: task.optString("resultBranchId").takeIf { it.isNotBlank() }
-                val chosen = branches.firstOrNull { it.optString("id") == preferred }
-                val destination = chosen?.let { ConversationTarget(conversationId, it.getString("id")) } ?: ConversationTarget.fromTask(task)
+                if (destination == null) { showNotice(mobileText(R.string.notification_branch_missing)); return@onUi }
                 showTask(task, branches, destination)
-                if (kind == "Approval") operations.approvalsForTask(conversationId, destination.branchId)
+                if (objectId.isNotEmpty() && kind in setOf(TaskNotificationKind.Approval.name, TaskNotificationKind.Question.name)) {
+                    if (action == null) showNotice(mobileText(R.string.notification_action_inactive))
+                    else if (kind == TaskNotificationKind.Approval.name) operations.review(action) else questions.show(action)
+                }
             }
         }
     }
@@ -500,9 +518,12 @@ class MainActivity : ComponentActivity() {
         ui.connected = demo || client?.isConnected == true
         if (!ui.connected || ui.syncFailure.isNotBlank()) ui.awaitingCachedStructure = false
         ui.partition = partition
-        WatchRuntime.existing()?.suppress(if (ui.screen == MobileScreen.Conversation) conversationTarget?.conversationId else null)
+        WatchRuntime.existing()?.suppress(if (ui.screen == MobileScreen.Conversation) conversationTarget else null)
         avatars.bind(partition, client.takeIf { foreground })
-        if (discoveryOwner != partition) { discoveryOwner = partition; ui.discovery = TaskDiscoveryState(); ui.membersOpen = false; ui.members = null }
+        if (discoveryOwner != partition) {
+            discoveryOwner = partition; ui.discovery = TaskDiscoveryState(); ui.membersOpen = false; ui.members = null
+            readModel.bindCatalogOwner(partition)
+        }
         ui.discovery.supported = client?.supports("conversations.search") == true
         ui.discovery.archiveSupported = client?.supports("conversations.listArchived") == true
         ui.membersSupported = client?.supports("conversations.listMembers") == true && client?.supports("buddies.list") == true
@@ -510,10 +531,9 @@ class MainActivity : ComponentActivity() {
         ui.conversationReady = demo || (ui.connected && !ui.readingCached && (conversationTarget == null || (session.isSynchronized && readyContext == liveContext())))
         ui.historyInput = scope.startsWith("message-edit:") || scope.startsWith("message-followup:")
         ui.questionsSupported = client?.supports("questions.list") == true
-        if (sortedTaskSource !== taskItems) {
-            sortedTaskSource = taskItems
-            ui.tasks = taskItems.sortedWith(compareByDescending<JSONObject> { it.optString("lastActivityAt", it.optString("updatedAt")) }.thenByDescending { it.optString("createdAt") }.thenByDescending { it.optString("id") })
-            avatars.warmRecent(ui.tasks.asSequence().mapNotNull { it.opt("buddyId") as? String }.distinct().take(8).toSet())
+        if (warmedTaskSource !== taskItems) {
+            warmedTaskSource = taskItems
+            avatars.warmRecent(taskItems.asSequence().mapNotNull { it.opt("buddyId") as? String }.distinct().take(8).toSet())
         }
         if (localEcho?.belongsTo(operationOwner()) == false) localEcho = null
         localEcho?.takeIf { it.failure != null }?.let { echo ->
@@ -572,7 +592,10 @@ class MainActivity : ComponentActivity() {
     }
     private fun navigate(screen: MobileScreen) {
         if (ui.screen == MobileScreen.Conversation && screen != ui.screen) input.flush()
-        if (screen != ui.screen) { screenHistory.addLast(ui.screen); ui.screen = screen }
+        if (screen != ui.screen) {
+            if (ui.screen == MobileScreen.Tasks) taskPager.disconnected()
+            screenHistory.addLast(ui.screen); ui.screen = screen
+        }
         if (screen != MobileScreen.Conversation) hideKeyboard()
     }
     private fun showRoot(screen: MobileScreen) {
@@ -595,14 +618,19 @@ class MainActivity : ComponentActivity() {
         rememberNavigation()
     }
     private fun selectSpaceFilter(value: JSONObject?) {
+        val previous = ui.selectedSpaceId
         ui.selectedSpaceId = value?.opt("id") as? String
         ui.selectedSpaceLabel = value?.optString("name")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_all_spaces)
+        if (previous != ui.selectedSpaceId) {
+            if (conversationTarget == null) bindPrimary()
+            if (ui.screen == MobileScreen.Tasks) loadTaskPage()
+        }
         rememberNavigation()
     }
     private fun chooseSpaceFilter() {
         val values = listOf(JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces)), JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) + ui.spaces
         AlertDialog.Builder(this).setTitle(mobileText(R.string.mobile_view_spaces)).setSingleChoiceItems(values.map { it.getString("name") }.toTypedArray(), values.indexOfFirst { (it.opt("id") as? String) == ui.selectedSpaceId }) { dialog, index ->
-            selectSpaceFilter(values[index]); if (ui.discovery.archived) discoveryController.archives(); dialog.dismiss()
+            selectSpaceFilter(values[index]); dialog.dismiss()
         }.setNegativeButton(mobileText(R.string.label_cancel), null).show()
     }
     private fun refreshSpaces() {
@@ -654,13 +682,11 @@ class MainActivity : ComponentActivity() {
     private fun restoreNavigation(owner: String) {
         val saved = navigationStore.getString(owner, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         partition = owner; scope = saved?.optString("scope")?.takeIf { it.isNotEmpty() } ?: "global"
-        selectedTask = saved?.optJSONObject("task")
-        conversationTarget = runCatching { ConversationTarget.fromTopic(saved?.optString("topic") ?: "taskIndex") }.getOrNull()
+        selectedTask = null; conversationTarget = null
         clearConversationState()
-        messageItems = emptyList(); taskItems = emptyList(); details = emptyMap()
+        messageItems = emptyList(); taskPager.clear(); materialPager.clear(); details = emptyMap()
         ui.hasOrphanDownloads = false
-        ui.spaces = emptyList(); ui.tasksLoaded = false; ui.taskSyncFailed = false
-        resetTaskMarks()
+        ui.spaces = emptyList(); overviewScope = null; ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false
         ui.taskFilter = MobileTaskFilter.entries.firstOrNull { it.name == saved?.optString("taskFilter") } ?: MobileTaskFilter.All
         ui.selectedSpaceId = saved?.opt("selectedSpaceId") as? String
         ui.selectedSpaceLabel = when (ui.selectedSpaceId) { null -> mobileText(R.string.label_all_spaces); "" -> mobileText(R.string.label_no_space); else -> saved?.optString("selectedSpaceLabel").orEmpty() }
@@ -681,9 +707,9 @@ class MainActivity : ComponentActivity() {
                 onUi {
                     app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
                     restoreNavigation(ProductIdentity.partition(description))
-                    activeTopic = "taskIndex"
+                    bindPrimary()
                     screenHistory.clear(); ui.screen = MobileScreen.Workbench
-                    restoreInput(); restoreCachedCatalogs(); refreshDevices(); refreshPendingOperations(); disconnecting = false; resumeConnection()
+                    restoreInput(); refreshDevices(); refreshPendingOperations(); disconnecting = false; resumeConnection()
                 }
             } finally { onUi { if (disconnecting) { disconnecting = false; restoreInput() } } }
         }
@@ -865,14 +891,15 @@ class MainActivity : ComponentActivity() {
     private fun newTask() {
         navigation++
         clearConversationState()
-        scope = DraftContext.newTaskKey(ui.selectedSpaceId); selectedTask = null; messageItems = emptyList(); activeTopic = "taskIndex"
-        subscription?.subscribe(activeTopic)
+        scope = DraftContext.newTaskKey(ui.selectedSpaceId); selectedTask = null; messageItems = emptyList(); conversationTarget = null
+        bindPrimary()
         navigate(MobileScreen.Conversation)
         restoreInput(); syncUi(); ui.notice = ""
     }
     private fun isNewTaskPage() = ui.screen == MobileScreen.Conversation && selectedTask == null && conversationTarget == null
     private fun restoreInput(retryDefaults: Boolean = false, afterSend: Boolean = false) {
         val target = scope
+        if (!demo && ui.screen == MobileScreen.Conversation) readModel.restoreCatalogs()
         val task = selectedTask?.let { JSONObject(it.toString()) }
         val newTask = task == null && conversationTarget == null
         if (!input.displayingScope) savedExecution = null
@@ -947,7 +974,7 @@ class MainActivity : ComponentActivity() {
                 if (!isCurrent(owner) || client !== current) return@setPositiveButton
                 work {
                     requireAccepted(CommandOutbox(store).submit(current, "conversations.restoreArchive", JSONObject().put("conversationId", task.getString("id")).put("expectedRevision", task.getString("revision"))))
-                    onUi { if (isCurrent(owner)) { ui.discovery.archiveItems = ui.discovery.archiveItems.filter { it.optString("id") != task.getString("id") }; discoveryController.archives() } }
+                    onUi { if (isCurrent(owner)) { loadTaskPage() } }
                 }
             }.show()
     }
@@ -1021,30 +1048,41 @@ class MainActivity : ComponentActivity() {
         ui.historyPinned = false; ui.anchorMessageId = null; ui.anchorRequestId = null
         reading.resume(page); displayReading(); renderRows()
     }
-    private fun refreshTasks() {
-        clearConversationState()
-        if (demo) { selectedTask = null; activeTopic = "taskIndex"; loadFixture(); return }
-        val generation = ++navigation
-        activeTopic = "taskIndex"
-        subscription?.let { selectedTask = null; it.subscribe(activeTopic); return }
-        val current = client?.takeIf { it.isConnected } ?: return
-        val owner = partition
-        work {
-            val items = mutableListOf<JSONObject>()
-            var cursor: String? = null
-            do {
-                val page = current.call("conversations.list", JSONObject().put("cursor", cursor ?: JSONObject.NULL))
-                items.addAll(objects(page.getJSONArray("items")))
-                cursor = page.optString("nextCursor").takeUnless { it.isBlank() || it == "null" }
-            } while (cursor != null)
-            onUi {
-                if (generation != navigation || client !== current || partition != owner) return@onUi
-                taskItems = items; ui.tasksLoaded = true; ui.tasksNeedRefresh = false; selectedTask = null; refreshTaskMarks(); renderRows(); ui.notice = ""
+    private fun bindPrimary(force: Boolean = false) {
+        val topic = activeTopic
+        val current = client?.takeIf { it.isConnected && it.identity?.partition == partition }
+        if (conversationTarget == null) {
+            val owner = partition to topic
+            if (overviewScope != owner) {
+                readModel.resetTopic()
+                overviewScope = owner; ui.overview = null; ui.overviewError = ""
+                if (!demo && partition != "unpaired-local") readModel.restoreOverview(topic) {
+                    if (overviewScope == owner && ui.overview == null) ui.overview = WorkbenchCounts.from(it, ui.selectedSpaceId)
+                }
+            }
+            ui.workbenchUnsupported = current != null && !current.supports("workbench.listTasks")
+            if (ui.workbenchUnsupported) {
+                if (selection != null) subscription?.clearSelection()
+                selection = null
+                if (ui.pairingPhase == "syncing") ui.pairingPhase = "ready"
+                return
             }
         }
+        if (current == null) return
+        val next = current to topic
+        if (force || next != selection) { selection = next; subscription?.subscribe(topic) }
     }
-    private fun resetTaskMarks() = readModel.resetMarks()
-    private fun refreshTaskMarks() { if (!demo && ui.tasksLoaded) readModel.refreshMarks() }
+    private fun loadTaskPage() {
+        if (demo) { loadFixture(); return }
+        taskPager.open(WorkbenchListQuery(ui.selectedSpaceId, ui.taskFilter, ui.discovery.archived))
+    }
+    private fun refreshTasks() {
+        navigation++; clearConversationState(); selectedTask = null; conversationTarget = null
+        if (demo) { loadFixture(); return }
+        if (ui.screen != MobileScreen.Tasks) taskPager.clear()
+        bindPrimary(force = ui.overviewError.isNotBlank())
+        if (ui.screen == MobileScreen.Tasks) loadTaskPage()
+    }
     private fun branchPreference(owner: String, taskId: String) = "view-branch:$owner:$taskId"
     private fun readBranches(current: ProductClient, taskId: String): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
@@ -1086,7 +1124,7 @@ class MainActivity : ComponentActivity() {
                 if (client !== current || partition != owner || navigation != visit || conversationTarget != target) return@onUi
                 ui.branches = branches
                 if (branches.isNotEmpty() && branches.none { it.optString("id") == target.branchId }) {
-                    val activeBranch = taskItems.firstOrNull { it.optString("id") == target.conversationId }?.optString("activeBranchId")
+                    val activeBranch = task.optString("activeBranchId")
                     val fallback = branches.firstOrNull { it.optString("id") == activeBranch } ?: branches.first()
                     showTask(task, branches, ConversationTarget(target.conversationId, fallback.getString("id")))
                 }
@@ -1102,7 +1140,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun refreshConversation() {
         val task = selectedTask ?: return
-        subscription?.subscribe(activeTopic) ?: showTask(JSONObject(task.toString()))
+        if (subscription != null) bindPrimary(force = true) else showTask(JSONObject(task.toString()))
         questions.close(); bindQuestions(); loadBranches(); refreshPendingOperations()
     }
     private fun showTask(task: JSONObject, branches: List<JSONObject>? = null, target: ConversationTarget = conversationTarget?.takeIf { it.conversationId == task.getString("id") } ?: ConversationTarget.fromTask(task)) {
@@ -1117,7 +1155,7 @@ class MainActivity : ComponentActivity() {
         val generation = ++navigation
         selectedTask = task
         conversationTarget = target
-        if (!demo && task != null) app.uselexora.mobile.notifications.MobileNotifier(this).clearConversation(target.conversationId)
+        if (!demo && task != null) app.uselexora.mobile.notifications.MobileNotifier(this).clearConversation(target.conversationId, target.branchId)
         if (!demo) navigationStore.edit().putString(branchPreference(partition, target.conversationId), target.branchId).apply()
         messageItems = emptyList(); details = emptyMap(); navigate(MobileScreen.Conversation)
         scope = target.localKey
@@ -1132,7 +1170,7 @@ class MainActivity : ComponentActivity() {
         if (knownBranches.none { it.optString("id") == target.branchId }) loadBranches()
         if (demo) { messageItems = fixtureMessages(); renderRows(); return }
         val current = client?.takeIf { it.isConnected } ?: return
-        subscription?.let { it.subscribe(activeTopic); return }
+        if (subscription != null) { bindPrimary(force = true); return }
         work {
             val metadata = if (task == null) current.call("conversations.get", JSONObject().put("conversationId", target.conversationId)) else null
             val turn = current.supports("conversations.getTurnWindow")
@@ -1151,12 +1189,12 @@ class MainActivity : ComponentActivity() {
     }
     private fun renderProjection(topic: String, items: List<JSONObject>, serial: Long) {
         if (topic != activeTopic) return
-        if (topic == "taskIndex") {
-            taskItems = items
-            ui.tasksLoaded = true; ui.tasksNeedRefresh = false
-            refreshTaskMarks()
-            renderRows()
+        if (conversationTarget == null) {
+            val counts = items.singleOrNull()?.let { WorkbenchCounts.from(it, ui.selectedSpaceId) }
+            if (counts == null) { ui.overviewError = mobileText(R.string.mobile_task_update_failed); return }
+            ui.overview = counts; ui.overviewError = ""; readModel.committed(topic, items)
         } else {
+            readModel.committed(topic, items)
             val turn = client?.supports("conversations.getTurnWindow") == true
             projectedTurnWindow = turn
             val window = items.firstOrNull { it.optString("entity") == "historyWindow" }?.getJSONObject("value")
@@ -1411,7 +1449,6 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun refreshModelCatalog(current: ProductClient, force: Boolean = false) = readModel.refreshCatalog(current, force)
-    private fun restoreCachedCatalogs() { if (!demo) readModel.restoreCatalogs() }
     private fun restoreCachedConversation() {
         ui.readingCached = false
         if (!demo) selectedTask?.getString("id")?.let(readModel::restoreConversation)
@@ -1582,9 +1619,10 @@ class MainActivity : ComponentActivity() {
                             val revoked = if (revoke) connection.logout(expected!!) else { connection.forget(expected); false }
                             onUi {
                                 app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
-                                partition = "unpaired-local"; scope = "global"; selectedTask = null; activeTopic = "taskIndex"
-                                navigation++; acceptedEchoes.clear(); displayedMessages = null; taskItems = emptyList(); messageItems = emptyList()
-                                ui.tasksLoaded = false; ui.taskSyncFailed = false; ui.taskFilter = MobileTaskFilter.All; resetTaskMarks(); syncUi()
+                                partition = "unpaired-local"; scope = "global"; selectedTask = null; conversationTarget = null
+                                navigation++; acceptedEchoes.clear(); displayedMessages = null; taskPager.clear(); materialPager.clear(); messageItems = emptyList()
+                                ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
+                                ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All; syncUi()
                                 ui.screen = MobileScreen.Devices; refreshDevices(); restoreInput()
                                 ui.connectionLabel = mobileText(R.string.mobile_no_service_connected_scan_a_qr_code_to_connect)
                                 ui.notice = if (revoked) mobileText(R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft) else mobileText(R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed)
@@ -1874,6 +1912,8 @@ class MainActivity : ComponentActivity() {
         state.putStringArrayList("screenHistory", ArrayList(screenHistory.map { it.name }))
         state.putString("screen", ui.screen.name)
         state.putString("selectedSpaceId", ui.selectedSpaceId)
+        state.putBoolean("listArchived", ui.discovery.archived)
+        state.putBoolean("viewingArchived", ui.viewingArchived)
         state.putString("selectedSpaceLabel", ui.selectedSpaceLabel)
         state.putString("taskFilter", ui.taskFilter.name)
         downloadActions.saveState(state)
@@ -2275,19 +2315,28 @@ class MainActivity : ComponentActivity() {
 
     private fun dismissMaterial() {
         if (ui.importingMaterial) return
-        incomingMaterials.removeFirstOrNull()
+        incomingMaterials.removeFirstOrNull(); materialPager.clear()
         ui.incomingMaterial = incomingMaterials.firstOrNull(); ui.materialError = ""
     }
     private fun chooseMaterialDestination(choice: String, task: JSONObject?) {
         val material = ui.incomingMaterial ?: return
         if (ui.importingMaterial) return
         if (choice == "connect") { ui.incomingMaterial = null; navigate(MobileScreen.Devices); refreshDevices(); return }
+        when (choice) {
+            "list" -> {
+                if (demo) { ui.materialPage.rows = taskItems; ui.materialPage.loaded = true }
+                else materialPager.open(WorkbenchListQuery(null, MobileTaskFilter.All))
+                return
+            }
+            "more" -> { materialPager.next(); return }
+            "retryList" -> { materialPager.retry(); return }
+        }
         if (choice != "retry") {
             input.flush()
             when (choice) {
                 "new" -> newTask()
                 "task" -> {
-                    if (task == null || taskItems.none { it.optString("id") == task.optString("id") }) return
+                    if (task == null || ui.materialPage.rows.none { it.optString("id") == task.optString("id") }) return
                     val branch = navigationStore.getString(branchPreference(partition, task.getString("id")), null) ?: task.getString("activeBranchId")
                     showTask(task, target = ConversationTarget(task.getString("id"), branch))
                 }
@@ -2308,7 +2357,7 @@ class MainActivity : ComponentActivity() {
                 val draft = disk.submit<LocalDraft> { MaterialDrafts.append(store, owner, destination, selected.id, selected.text, initialSpace, initialSpaceName) }.get()
                 val staged = selected.uris.mapIndexed { index, uri -> files.stageMaterial(uri, owner, destination, "${selected.id}:$index", draft.value.getString("inputId")) }
                 onUi {
-                    incomingMaterials.removeAll { it.id == selected.id }
+                    incomingMaterials.removeAll { it.id == selected.id }; materialPager.clear()
                     ui.importingMaterial = false; ui.incomingMaterial = incomingMaterials.firstOrNull()
                     if (partition == owner && scope == destination) restoreInput()
                     showNotice(mobileText(R.string.incoming_saved))
@@ -2351,9 +2400,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun loadFixture() {
-        taskItems = (1..1000).map { JSONObject().put("id", "task-$it").put("activeBranchId", "branch-$it").put("title", mobileText(R.string.mobile_task_input_and_recovery, it)) }
-        ui.tasksLoaded = true
-        ui.markedTaskIds = emptySet(); ui.marksLoaded = true; ui.marksFailed = false
+        ui.taskPage.rows = (1..1000).map { JSONObject().put("id", "task-$it").put("activeBranchId", "branch-$it").put("title", mobileText(R.string.mobile_task_input_and_recovery, it)) }
+        ui.taskPage.loaded = true
+        ui.overview = WorkbenchCounts(1000, 0, 0, 0, 0)
         if (selectedTask != null) messageItems = fixtureMessages()
         renderRows(); ui.notice = ""
     }

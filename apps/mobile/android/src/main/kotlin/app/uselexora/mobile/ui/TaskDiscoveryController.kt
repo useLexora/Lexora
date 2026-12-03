@@ -12,7 +12,6 @@ internal class TaskDiscoveryController(
     private val onUi: (() -> Unit) -> Unit,
 ) {
     private var searchGeneration = 0L
-    private var archiveGeneration = 0L
     private var memberGeneration = 0L
     private fun cursor(page: JSONObject) = (page.opt("nextCursor") as? String)?.takeIf { it.isNotBlank() }
     private fun items(page: JSONObject) = page.getJSONArray("items").let { values -> (0 until values.length()).map { values.getJSONObject(it) } }
@@ -28,7 +27,7 @@ internal class TaskDiscoveryController(
         state.selectedSpaceId?.let { params.put("spaceId", if (it.isEmpty()) JSONObject.NULL else it) }
         if (more) params.put("cursor", target.cursor)
         target.query = query; target.loading = true; target.error = ""
-        target.resultScope = "${target.archived}:${state.selectedSpaceId}"
+        target.resultScope = "${target.archived}:${app.uselexora.mobile.protocol.workbenchOverviewTopic(state.selectedSpaceId)}"
         if (!more) { target.results = emptyList(); target.cursor = null; target.partial = false; target.skippedOversized = 0 }
         work {
             try {
@@ -44,26 +43,6 @@ internal class TaskDiscoveryController(
         }
     }
 
-    fun archives(more: Boolean = false) {
-        val current = client()?.takeIf { it.isConnected && it.supports("conversations.listArchived") } ?: return
-        val target = state.discovery
-        if (more && (target.archiveLoading || target.archiveCursor == null)) return
-        val captured = owner(); val request = ++archiveGeneration
-        val params = JSONObject().put("kind", "archived").put("limit", 100)
-        state.selectedSpaceId?.let { params.put("spaceId", if (it.isEmpty()) JSONObject.NULL else it) }
-        if (more) params.put("cursor", target.archiveCursor)
-        target.archiveLoading = true; target.archiveError = ""
-        work {
-            try {
-                val page = current.call("conversations.listArchived", params)
-                onUi {
-                    if (state.discovery !== target || owner() != captured || client() !== current || request != archiveGeneration) return@onUi
-                    target.archiveItems = ((if (more) target.archiveItems else emptyList()) + items(page)).distinctBy { it.getString("id") }
-                    target.archiveCursor = cursor(page); target.archiveLoaded = true; target.archiveLoading = false
-                }
-            } catch (error: Exception) { onUi { if (state.discovery === target && owner() == captured && request == archiveGeneration) { target.archiveLoading = false; target.archiveError = message(error) } } }
-        }
-    }
 
     fun members() {
         val task = state.selectedTask ?: return

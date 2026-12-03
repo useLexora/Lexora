@@ -11,7 +11,7 @@ import { productReadActivityStepDetailInputSchema } from '../../../shared/produc
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS, productByteLength } from '../../../shared/productProtocol/limits'
 import { productReadLiveTextInputSchema, productReadSavedTextInputSchema } from '../../../shared/productProtocol/messageText'
-import { PRODUCT_QUERY_METHODS } from '../../../shared/productProtocol/queries'
+import { PRODUCT_QUERY_METHODS, productAttentionListInputSchema, productWorkbenchListInputSchema } from '../../../shared/productProtocol/queries'
 import { decodeProductCursor, encodeProductCursor, encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { parseProductTopic } from '../../../shared/productProtocol/topics'
 import { productActivityStepsInputSchema, productTurnWindowInputSchema } from '../../../shared/productProtocol/turns'
@@ -20,6 +20,7 @@ import { createConversationRepository } from '../storage/conversationRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
 import { assertCommittedRead, withTransaction } from '../storage/transaction'
 import { readActivityStepDetail } from './ProductActivityStepDetail'
+import { ProductAttention } from './ProductAttention'
 import { ProductBuddyAvatars } from './ProductBuddyAvatars'
 import { ProductBuddyDirectory } from './ProductBuddyDirectory'
 import { ProductContentReferences } from './ProductContentReferences'
@@ -33,6 +34,7 @@ import { ProductStreamingMessages } from './ProductStreamingMessages'
 import { ProductTaskReadModel } from './ProductTaskReadModel'
 import { createProductTurnSnapshot } from './ProductTurnSnapshot'
 import { ProductTurnWindow } from './ProductTurnWindow'
+import { ProductWorkbench } from './ProductWorkbench'
 import { readProductRun } from './readProductRun'
 
 export class ProductQueries {
@@ -44,6 +46,8 @@ export class ProductQueries {
   readonly views: ProductReadViews
   readonly streaming: ProductStreamingMessages
   readonly turns: ProductTurnWindow
+  readonly attention: ProductAttention
+  readonly workbench: ProductWorkbench
   readonly #tasks: ProductTaskReadModel
   readonly #pages: ProductPageReader
   readonly #drafts: ProductDraftReadModel
@@ -58,6 +62,8 @@ export class ProductQueries {
     this.streaming = new ProductStreamingMessages(database)
     this.turns = new ProductTurnWindow(database, serviceInstanceId, this.views)
     this.#tasks = new ProductTaskReadModel(database, message => this.views.messagePreview(message))
+    this.attention = new ProductAttention(database, serviceInstanceId)
+    this.workbench = new ProductWorkbench(database, serviceInstanceId, this.#tasks)
     this.#pages = new ProductPageReader(database, serviceInstanceId)
     this.#drafts = new ProductDraftReadModel(database, actorId, this.#references, id => this.views.resource(id))
   }
@@ -74,7 +80,7 @@ export class ProductQueries {
     return summary ? this.#tasks.summaries([id]).get(id) ?? null : this.#tasks.get(id)
   }
 
-  openSnapshot(name: string) {
+  openSnapshot(name: string, opened?: (queries: ProductQueries, now: number) => void) {
     const topic = parseProductTopic(name)
     assertCommittedRead(this.#database)
     const file = this.#database.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file
@@ -96,9 +102,11 @@ export class ProductQueries {
       database.exec('BEGIN')
       database.prepare('SELECT data_generation FROM storage_profile WHERE id = 1').get()
       const queries = new ProductQueries(database, this.#actorId, this.#instance, this.#references, this.#hasReview)
+      const now = Date.now()
+      opened?.(queries, now)
       const read = topic.kind === 'conversationTurns'
         ? createProductTurnSnapshot(queries.#turnSnapshotItems(topic.conversationId, topic.branchId))
-        : (cursor: string | null) => queries.#topicPage(topic, cursor)
+        : (cursor: string | null) => queries.#topicPage(topic, cursor, now)
       return { close, read: (cursor: string | null) => {
         if (closed)
           throw new ProductProtocolError('CURSOR_EXPIRED')
@@ -133,7 +141,11 @@ export class ProductQueries {
       throw new ProductProtocolError('OBJECT_DELETED')
   }
 
-  #topicPage(topic: ProductTopic, cursor: string | null): { items: unknown[], nextCursor: string | null } {
+  #topicPage(topic: ProductTopic, cursor: string | null, now = Date.now()): { items: unknown[], nextCursor: string | null } {
+    if (topic.kind === 'workbenchOverview')
+      return { items: [this.workbench.overview(topic.spaceId)], nextCursor: null }
+    if (topic.kind === 'taskAttention')
+      return this.attention.page({ cursor, limit: PRODUCT_LIMITS.pageItems }, now)
     if (topic.kind === 'draft') {
       const draft = this.draft(topic.draftId)
       return { items: draft ? [draft] : [], nextCursor: null }
@@ -185,6 +197,8 @@ export class ProductQueries {
 
   #read(method: keyof typeof PRODUCT_QUERY_METHODS, input: Record<string, unknown>): unknown {
     switch (method) {
+      case 'workbench.listTasks': return this.workbench.listTasks(productWorkbenchListInputSchema.parse(input))
+      case 'attention.list': return this.attention.page(productAttentionListInputSchema.parse(input))
       case 'service.host': return { platform: ['darwin', 'win32', 'linux'].includes(platform()) ? platform() : 'other' }
       case 'service.info': return { name: hostname() || 'Lexora' }
       case 'buddies.list': return new ProductBuddyDirectory(this.#database, this.#instance).list(input)

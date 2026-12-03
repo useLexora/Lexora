@@ -13,7 +13,7 @@ enum class MobileScreen { Workbench, Spaces, Tasks, Devices, Conversation }
 enum class MobileTaskFilter { All, Approvals, Questions, Unread, Marked }
 
 enum class MobileAction {
-    SearchTasks, OpenSearchHit, ToggleArchives, LoadArchives, OpenArchivedTask, RestoreArchivedTask,
+    LoadTaskPage, RetryTaskPage, SearchTasks, OpenSearchHit, ToggleArchives, OpenArchivedTask, RestoreArchivedTask,
     ShowMembers, AddMember, RemoveMember, SelectBuddy, ReturnLatest, ExitHistoryInput, ClosePairing,
     NewTask, OpenTask, OpenTaskQuestions, OpenRunningTask, OpenTaskResult, ShowTasks, ShowPending, ShowDevices,
     ShowWorkbench, ShowSpaces, OpenSpace, ChooseSpaceFilter, ShowTaskFilter, Back, ReviewTaskApproval,
@@ -115,14 +115,12 @@ class MobileUiState {
     var deviceLabel by mutableStateOf(mobileText(R.string.label_choose_service))
     var connected by mutableStateOf(false)
     var partition by mutableStateOf("")
-    var tasks by mutableStateOf<List<JSONObject>>(emptyList())
-    var tasksLoaded by mutableStateOf(false)
-    var tasksNeedRefresh by mutableStateOf(false)
-    var taskSyncFailed by mutableStateOf(false)
+    internal var overview by mutableStateOf<WorkbenchCounts?>(null)
+    internal var overviewError by mutableStateOf("")
+    internal var workbenchUnsupported by mutableStateOf(false)
+    internal val taskPage = WorkbenchTaskPage()
+    internal val materialPage = WorkbenchTaskPage()
     var taskFilter by mutableStateOf(MobileTaskFilter.All)
-    var markedTaskIds by mutableStateOf<Set<String>>(emptySet())
-    var marksLoaded by mutableStateOf(false)
-    var marksFailed by mutableStateOf(false)
     var spaces by mutableStateOf<List<JSONObject>>(emptyList())
     var selectedSpaceId by mutableStateOf<String?>(null)
     var selectedSpaceLabel by mutableStateOf(mobileText(R.string.label_all_spaces))
@@ -145,7 +143,7 @@ class MobileUiState {
     var stoppingRunId by mutableStateOf<String?>(null)
     var selectedTask by mutableStateOf<JSONObject?>(null)
     var viewBranchId by mutableStateOf<String?>(null)
-    var topic by mutableStateOf("taskIndex")
+    var topic by mutableStateOf("workbenchOverview")
     var devices by mutableStateOf<List<MobileDeviceItem>>(emptyList())
     var hasInput by mutableStateOf(false)
     var modelPickerOpen by mutableStateOf(false)

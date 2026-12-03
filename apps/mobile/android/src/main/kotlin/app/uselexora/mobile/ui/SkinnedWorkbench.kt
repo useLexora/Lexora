@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
-import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -61,14 +60,13 @@ private fun SkinSection(home: SkinHome, slot: String, modifier: Modifier = Modif
 internal fun SkinnedWorkbench(
     home: SkinHome,
     state: MobileUiState,
-    tasks: List<JSONObject>,
     newTask: () -> Unit,
     filter: (MobileTaskFilter) -> Unit,
     devices: () -> Unit,
     settings: () -> Unit,
     act: (MobileAction) -> Unit,
 ) {
-    fun count(value: MobileTaskFilter) = taskFilterCount(tasks, value, state.tasksLoaded, state.markedTaskIds, state.marksLoaded)
+    fun count(value: MobileTaskFilter) = state.overview?.get(value)
     WithSkinTypography(home.typography) {
         Box(Modifier.fillMaxSize()) {
             SkinSurface(home["background"], Modifier.matchParentSize())

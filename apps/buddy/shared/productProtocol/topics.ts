@@ -1,10 +1,13 @@
 import { z } from 'zod'
+import { productAttentionChangeSchema, productAttentionSchema } from './attention'
 import { productPhaseSchema } from './identity'
 import { productTextAppendSchema } from './messageText'
 import { productDraftSchema, productQuestionSchema, productRecentWindowSchema, productRunSchema, productTaskSchema, productTaskSummarySchema } from './queries'
 import { productIdSchema } from './scalars'
 import { productActivityGroupSchema, productTurnMessageSchema } from './turns'
 import { productApprovalSchema, productMessageSchema, productQueueItemSchema, productRunEventSchema } from './views'
+
+import { productWorkbenchOverviewSchema } from './workbench'
 
 const remove = z.object({ kind: z.literal('remove'), id: productIdSchema }).strict()
 export const productTaskIndexChangeSchema = z.union([remove, z.object({ kind: z.literal('upsert'), value: productTaskSummarySchema }).strict()])
@@ -40,6 +43,8 @@ export const productConversationTurnsChangeSchema = z.union([
 ])
 export const productServiceStateSchema = z.object({ phase: productPhaseSchema }).strict()
 export const PRODUCT_TOPIC_SCHEMAS = {
+  workbenchOverview: { item: productWorkbenchOverviewSchema, change: productWorkbenchOverviewSchema },
+  taskAttention: { item: productAttentionSchema, change: productAttentionChangeSchema },
   taskIndex: { item: productTaskSummarySchema, change: productTaskIndexChangeSchema },
   draftIndex: { item: productDraftSchema, change: productDraftIndexChangeSchema },
   draft: { item: productDraftSchema, change: productDraftIndexChangeSchema },
@@ -50,8 +55,14 @@ export const PRODUCT_TOPIC_SCHEMAS = {
   approvalInbox: { item: productApprovalSchema, change: productApprovalInboxChangeSchema },
   serviceState: { item: productServiceStateSchema, change: productServiceStateSchema },
 } as const
-export type ProductTopic = { kind: 'taskIndex' | 'draftIndex' | 'approvalInbox' | 'serviceState' } | { kind: 'draft', draftId: string } | { kind: 'conversation' | 'conversationWindow' | 'conversationTurns' | 'questions', conversationId: string, branchId: string }
+type GlobalTopic = 'taskIndex' | 'draftIndex' | 'approvalInbox' | 'serviceState' | 'taskAttention'
+export type ProductTopic = { kind: 'workbenchOverview', spaceId?: string | null } | { kind: GlobalTopic } | { kind: 'draft', draftId: string } | { kind: 'conversation' | 'conversationWindow' | 'conversationTurns' | 'questions', conversationId: string, branchId: string }
 export function formatProductTopic(topic: ProductTopic): string {
+  if (topic.kind === 'workbenchOverview') {
+    if (topic.spaceId === undefined)
+      return topic.kind
+    return topic.spaceId === null ? 'workbenchOverview:unassigned' : `workbenchOverview:space:${encodeURIComponent(productIdSchema.parse(topic.spaceId))}`
+  }
   if (topic.kind === 'draft')
     return `draft:${encodeURIComponent(productIdSchema.parse(topic.draftId))}`
   if (topic.kind === 'conversation' || topic.kind === 'conversationWindow' || topic.kind === 'conversationTurns' || topic.kind === 'questions')
@@ -61,8 +72,14 @@ export function formatProductTopic(topic: ProductTopic): string {
 export function parseProductTopic(value: string): ProductTopic {
   const parts = value.split(':')
   let topic: ProductTopic
-  if (parts.length === 1 && ['taskIndex', 'draftIndex', 'approvalInbox', 'serviceState'].includes(value))
-    topic = { kind: value as 'taskIndex' | 'draftIndex' | 'approvalInbox' | 'serviceState' }
+  if (value === 'workbenchOverview')
+    topic = { kind: 'workbenchOverview' }
+  else if (value === 'workbenchOverview:unassigned')
+    topic = { kind: 'workbenchOverview', spaceId: null }
+  else if (parts.length === 3 && parts[0] === 'workbenchOverview' && parts[1] === 'space')
+    topic = { kind: 'workbenchOverview', spaceId: productIdSchema.parse(decodeURIComponent(parts[2]!)) }
+  else if (parts.length === 1 && ['taskIndex', 'draftIndex', 'approvalInbox', 'serviceState', 'taskAttention'].includes(value))
+    topic = { kind: value as GlobalTopic }
   else if (parts.length === 2 && parts[0] === 'draft')
     topic = { kind: 'draft', draftId: productIdSchema.parse(decodeURIComponent(parts[1]!)) }
   else if (parts.length === 3 && (parts[0] === 'conversation' || parts[0] === 'conversationWindow' || parts[0] === 'conversationTurns' || parts[0] === 'questions'))

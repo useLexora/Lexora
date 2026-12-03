@@ -11,8 +11,8 @@ import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 import org.json.JSONObject
 
-internal enum class TaskRowState(val priority: Int) {
-    ApprovalAndAnswer(0), Approval(0), Answer(0), Running(1), Failed(2), Stopped(2), Idle(2),
+internal enum class TaskRowState {
+    ApprovalAndAnswer, Approval, Answer, Running, Failed, Stopped, Idle,
 }
 
 internal fun taskRowState(task: JSONObject): TaskRowState {

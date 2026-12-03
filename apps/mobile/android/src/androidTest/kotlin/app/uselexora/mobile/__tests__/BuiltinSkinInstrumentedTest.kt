@@ -60,12 +60,7 @@ class BuiltinSkinInstrumentedTest {
     private fun state() = MobileUiState().apply {
         connected = true; connectionLabel = mobileText(R.string.connection_connected); deviceLabel = "工作室电脑"
         devices = listOf(MobileDeviceItem("studio", deviceLabel, "studio.invalid", selected = true, connected = true))
-        tasksLoaded = true; marksLoaded = true; markedTaskIds = setOf("approval", "reading")
-        tasks = listOf(
-            JSONObject().put("id", "approval").put("activity", "awaiting_approval").put("pendingQuestionCount", 0).put("unread", true),
-            JSONObject().put("id", "question").put("activity", "idle").put("pendingQuestionCount", 2).put("unread", true),
-            JSONObject().put("id", "reading").put("activity", "running").put("pendingQuestionCount", 0).put("unread", true),
-        )
+        overview = WorkbenchCounts(all = 3, approvals = 1, questions = 1, unread = 3, marked = 2)
     }
 
     private fun capture(name: String, workbench: Boolean = false) {
@@ -149,7 +144,7 @@ class BuiltinSkinInstrumentedTest {
     @Test fun reconnectSignalAnimatesInPlaceAcrossBuiltinSkins() {
         val state = state()
         compose.setContent {
-            LexoraTheme { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { PaperWorkbench(state, state.tasks, { _, _ -> }, {}, {}) } }
+            LexoraTheme { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { PaperWorkbench(state, { _, _ -> }, {}, {}) } }
         }
         val signal = compose.onNodeWithTag("service-signal", useUnmergedTree = true)
         val label = compose.onNodeWithTag("service-state-label", useUnmergedTree = true)
@@ -244,7 +239,7 @@ class BuiltinSkinInstrumentedTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, if (large) 1.5f else 1f)) {
                 LexoraTheme {
                     Box(Modifier.width(if (large) 320.dp else 390.dp).fillMaxHeight().background(MaterialTheme.colorScheme.background)) {
-                        PaperWorkbench(state, state.tasks, { action, payload -> actions.add(action to payload) }, { devices++ }, { settings++ })
+                        PaperWorkbench(state, { action, payload -> actions.add(action to payload) }, { devices++ }, { settings++ })
                     }
                 }
             }
@@ -353,8 +348,8 @@ class BuiltinSkinInstrumentedTest {
             assertEquals(setOf("Approvals", "Questions", "Unread", "Marked", "All"),
                 actions.filter { it.first == MobileAction.ShowTaskFilter }.map { it.second!!.getString("filter") }.toSet())
             state.connected = false
-            state.tasksLoaded = false
-            state.marksLoaded = false
+            state.overview = null
+
             state.connectionLabel = mobileText(R.string.connection_disconnected)
         }
         compose.onNodeWithTag("workbench-settings").performScrollTo()

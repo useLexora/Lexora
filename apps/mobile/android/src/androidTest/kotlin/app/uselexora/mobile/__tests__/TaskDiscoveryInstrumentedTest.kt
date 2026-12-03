@@ -29,11 +29,11 @@ class TaskDiscoveryInstrumentedTest {
 
     @Test fun cachedHomeOpensTaskDiscoveryWithoutExposingTaskDetails() {
         val state = MobileUiState().apply {
-            tasksLoaded = true; connected = false; deviceLabel = "Fixture service"
-            tasks = listOf(JSONObject().put("id", "task").put("title", "Private task title").put("activity", "idle"))
+            taskPage.loaded = true; connected = false; deviceLabel = "Fixture service"
+            taskPage.rows = listOf(JSONObject().put("id", "task").put("title", "Private task title").put("activity", "idle"))
         }
         val actions = mutableListOf<MobileAction>()
-        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { PaperWorkbench(state, state.tasks, { action, _ -> actions.add(action) }, {}, {}) } } }
+        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { PaperWorkbench(state, { action, _ -> actions.add(action) }, {}, {}) } } }
         compose.onNodeWithText("Private task title").assertDoesNotExist()
         compose.onNodeWithTag("home-all-tasks").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.ShowTaskFilter), actions) }
@@ -127,9 +127,9 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText(check).assertDoesNotExist()
     }
 
-    @Test fun allTasksPrioritizeLiveWorkAndKeepPreviewsSeparateFromOutcomes() {
+    @Test fun taskRowsPreservePageOrderAndKeepPreviewsSeparateFromOutcomes() {
         val state = MobileUiState().apply {
-            tasksLoaded = true; connected = true
+            taskPage.loaded = true; connected = true
             spaces = listOf(JSONObject().put("id", "s").put("name", "Fixture space"))
         }
         val now = java.time.Instant.now()
@@ -139,13 +139,13 @@ class TaskDiscoveryInstrumentedTest {
         val running = task("Running", 25).put("activity", "running").put("previewText", "**Checking** files").put("unread", true)
         val answer = task("Answer", 35).put("activity", "running").put("pendingQuestionCount", 1)
         val both = task("Both", 45).put("activity", "awaiting_approval").put("pendingQuestionCount", 1)
-        state.tasks = listOf(idle, failed, running, answer, both)
-        compose.setContent { LexoraTheme { TaskDiscoveryPage(state, state.tasks) { _, _ -> } } }
+        state.taskPage.rows = listOf(idle, failed, running, answer, both)
+        compose.setContent { LexoraTheme { TaskDiscoveryPage(state) { _, _ -> } } }
         fun assertOrder(vararg titles: String) {
             val offsets = titles.map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
             assertTrue(offsets.zipWithNext().all { (above, below) -> above < below })
         }
-        assertOrder("Answer", "Both", "Running", "Done", "Failed")
+        assertOrder("Done", "Failed", "Running", "Answer", "Both")
         val approvalLabel = mobileText(R.string.task_pending_approval)
         val answerLabel = mobileText(R.string.task_pending_answer)
         compose.onNodeWithText("Fixture space · $approvalLabel · $answerLabel").assertIsDisplayed()
@@ -158,23 +158,23 @@ class TaskDiscoveryInstrumentedTest {
         capture("discovery-task-states.png")
         compose.runOnIdle {
             state.selectedSpaceId = "s"
-            state.tasks = listOf(JSONObject(answer.toString()).put("activity", "idle").put("pendingQuestionCount", 0).put("lastRunStatus", "cancelled").put("lastActivityAt", now.toString()), idle, failed, running, both)
+            state.taskPage.rows = listOf(JSONObject(answer.toString()).put("activity", "idle").put("pendingQuestionCount", 0).put("lastRunStatus", "cancelled").put("lastActivityAt", now.toString()), idle, failed, running, both)
         }
-        assertOrder("Both", "Running", "Answer", "Done", "Failed")
+        assertOrder("Answer", "Done", "Failed", "Running", "Both")
         compose.onNodeWithText("Fixture space", substring = true).assertDoesNotExist()
         compose.onNodeWithText(mobileText(R.string.task_last_run_stopped)).assertIsDisplayed()
         compose.onNodeWithText("PR #718").assertIsDisplayed()
     }
 
     @Test fun partialEmptySearchKeepsContinuationAndOfflineSearchDeclaresItsScope() {
-        val state = MobileUiState().apply { connected = true; tasksLoaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
+        val state = MobileUiState().apply { connected = true; taskPage.loaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
         var continued = false
         compose.setContent {
             LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) {
-                TaskDiscoveryPage(state, emptyList()) { action, payload ->
+                TaskDiscoveryPage(state) { action, payload ->
                     if (action == MobileAction.SearchTasks) {
                         state.discovery.query = payload!!.getString("query")
-                        state.discovery.resultScope = "false:null"
+                        state.discovery.resultScope = "false:workbenchOverview"
                         state.discovery.partial = true
                         state.discovery.cursor = "next-page"
                         state.discovery.loading = false
@@ -194,13 +194,43 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText(mobileText(R.string.mobile_search_cached_summaries)).assertIsDisplayed()
     }
 
+    @Test fun continuationLoadsNearTheEndAndFailureWaitsForExplicitRetry() {
+        val state = MobileUiState().apply {
+            connected = true
+            taskPage.loaded = true
+            taskPage.nextCursor = "second-page"
+            taskPage.rows = (1..50).map { JSONObject().put("id", "task-$it").put("title", "Task $it") }
+        }
+        var continuations = 0
+        compose.setContent { LexoraTheme { Box(Modifier.width(360.dp).height(600.dp)) {
+            TaskDiscoveryPage(state) { action, _ ->
+                when (action) {
+                    MobileAction.LoadTaskPage -> { continuations++; state.taskPage.error = "Page failed" }
+                    MobileAction.RetryTaskPage -> {
+                        state.taskPage.error = ""; state.taskPage.nextCursor = null
+                        state.taskPage.rows = state.taskPage.rows + JSONObject().put("id", "next").put("title", "Next task")
+                    }
+                    else -> Unit
+                }
+            }
+        } } }
+        compose.runOnIdle { assertEquals(0, continuations) }
+        compose.onNodeWithTag("task-list").performScrollToIndex(49)
+        compose.onNodeWithText("Page failed").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, continuations); assertEquals(50, state.taskPage.rows.size) }
+        compose.onNodeWithText(mobileText(R.string.label_retry)).performClick()
+        compose.onNodeWithTag("task-list").performScrollToIndex(50)
+        compose.onNodeWithText("Next task").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, continuations) }
+    }
+
     @Test fun archivedReadAndRestoreRemainSeparateActions() {
         val state = MobileUiState().apply {
-            connected = true; tasksLoaded = true; discovery.archiveSupported = true; discovery.archived = true; discovery.archiveLoaded = true
-            discovery.archiveItems = listOf(JSONObject().put("id", "archived-task").put("title", "Archived fixture").put("revision", "7"))
+            connected = true; taskPage.loaded = true; discovery.archiveSupported = true; discovery.archived = true
+            taskPage.rows = listOf(JSONObject().put("id", "archived-task").put("title", "Archived fixture").put("revision", "7"))
         }
         val actions = mutableListOf<MobileAction>()
-        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { TaskDiscoveryPage(state, emptyList()) { action, _ -> actions.add(action) } } } }
+        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { TaskDiscoveryPage(state) { action, _ -> actions.add(action) } } } }
         capture("discovery-archived.png")
         compose.onNodeWithText("Archived fixture").performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.OpenArchivedTask), actions) }

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
 import { openBuddyMigrationCandidate } from '../../storage/database'
 import { ProductQueries } from '../ProductQueries'
@@ -29,6 +30,29 @@ describe('product task reads', () => {
     expect(snapshot.items).toContainEqual(expect.objectContaining({ entity: 'approval', value: expect.objectContaining({ id: 'approval', status: 'pending', review: null }) }))
     expect(JSON.stringify(snapshot.items)).not.toContain('only-on-review')
     expect(queries.read('approvals.get', { approvalId: 'approval' })).toMatchObject({ review: { reviewVersion: review.reviewVersion, document: { text: expect.stringContaining('only-on-review') } } })
+  })
+
+  it('previews only small public candidates from the last 20 without truncating the original message', () => {
+    const database = openBuddyMigrationCandidate({ databasePath: ':memory:' })
+    databases.push(database)
+    const queries = new ProductQueries(database, 'desktop-local', 'instance')
+    const safe = { userContent: createBuddyUserContent('  small\npublic   preview  '), resourceSnapshots: [] }
+    const big = { text: '界'.repeat(7000) }
+    const insert = database.prepare(`INSERT INTO messages (id, conversation_id, branch_id, role, content_json, created_at)
+      VALUES (?, ?, ?, ?, ?, '2026-11-01T00:00:00.000Z')`)
+    for (const [id, oversized] of [['fallback', 18], ['window', 20]] as const) {
+      seedSqliteRun(database, `run-${id}`, { conversationId: id })
+      const append = (key: string, role: string, content: unknown) => insert.run(`${id}-${key}`, id, `branch-${id}`, role, JSON.stringify(content))
+      append('public', 'user', safe)
+      append('internal', 'assistant', { text: 'not a public shape', internal: true })
+      for (let i = 0; i < oversized; i++) append(String(i), 'assistant', big)
+    }
+    const page = queries.workbench.listTasks({ filter: 'all', limit: 2, cursor: null })
+    expect(page.items.map(({ id, previewText, previewBranchId }) => [id, previewText, previewBranchId])).toEqual([
+      ['window', '', undefined],
+      ['fallback', 'small public preview', 'branch-fallback'],
+    ])
+    expect(queries.turnMessage('window', 'branch-window', 'window-19')).toMatchObject({ body: { kind: 'text', text: big.text } })
   })
 
   it('keeps batched summaries pinned to one SQLite snapshot across pages', () => {

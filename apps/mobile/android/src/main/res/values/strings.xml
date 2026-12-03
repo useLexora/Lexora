@@ -48,7 +48,9 @@
     <string name="mobile_filter_by_space">Filter by space: %1$s</string>
     <string name="mobile_show_archived_tasks">Show archived tasks</string>
     <string name="mobile_show_active_tasks">Show active tasks</string>
-    <string name="mobile_search_public_history">Search public task titles and message history on this service</string>
+    <string name="workbench_search_scope">Search titles and public history in the selected spaces, across all task categories</string>
+    <string name="workbench_list_changed">The task list has changed. Retry to refresh it.</string>
+    <string name="workbench_upgrade_required">Update the service to load the task overview and lists.</string>
     <string name="mobile_search_cached_summaries">Only searches loaded titles and summaries, not full message history</string>
     <string name="mobile_search_partial">Results cover only part of the history. Load more to continue searching.</string>
     <string name="mobile_load_more_results">Load more</string>
