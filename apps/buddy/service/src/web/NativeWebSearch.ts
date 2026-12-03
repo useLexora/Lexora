@@ -1,13 +1,14 @@
-import type { Api, AuthResult, Model, Usage } from '@earendil-works/pi-ai'
+import type { Api, AuthResult, Model, Models, Usage } from '@earendil-works/pi-ai'
 import type { ProviderWebFetch } from '../../../shared/network/webTransport'
 import type { WebSearchResponse, WebSearchSource } from './webSearchBackends'
-import { Buffer } from 'node:buffer'
 import { calculateCost } from '@earendil-works/pi-ai'
 import { WebError } from '../../../shared/network/webProtocol'
 import { requireWebSuccess } from '../../../shared/network/webTransport'
+import { DeepSeekSearchCollector, deepSeekSearchPayload, isDeepSeekSearchModel } from './deepseekNativeSearch'
+import { piNativeSearch } from './piNativeSearch'
 import { searchSourceUrl } from './webSearchBackends'
 
-export interface NativeSearchModels {
+export interface NativeSearchModels extends Pick<Models, 'completeSimple'> {
   getAuth: (model: Model<Api>, options: { signal: AbortSignal }) => Promise<AuthResult | undefined>
 }
 
@@ -17,9 +18,11 @@ const record = (value: unknown): RecordValue => value && typeof value === 'objec
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const string = (value: unknown): string => typeof value === 'string' ? value : ''
 
-export function nativeSearchFamily(model?: Model<Api>): NativeFamily | null {
+export function nativeSearchFamily(model?: Model<Api>): NativeFamily | 'deepseek' | null {
   if (!model)
     return null
+  if (isDeepSeekSearchModel(model))
+    return 'deepseek'
   if (['openai-responses', 'openai-codex-responses'].includes(model.api))
     return 'openai'
   if (model.api === 'google-generative-ai')
@@ -31,7 +34,7 @@ export function nativeSearchFamily(model?: Model<Api>): NativeFamily | null {
 
 export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, query: string): { url: string, headers: Headers, body: object } {
   const family = nativeSearchFamily(model)
-  if (!family)
+  if (!family || family === 'deepseek' || model.api === 'openai-codex-responses')
     throw new WebError('WEB_PROVIDER_UNAVAILABLE')
   const headers = new Headers(model.headers)
   for (const [key, value] of Object.entries(auth.auth.headers ?? {})) {
@@ -68,24 +71,8 @@ export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, qu
   }
   if (key && !headers.has('authorization'))
     headers.set('authorization', `Bearer ${key}`)
-  const codex = model.api === 'openai-codex-responses'
-  if (codex) {
-    if (!headers.has('chatgpt-account-id')) {
-      try {
-        const token = key || headers.get('authorization')?.replace(/^Bearer\s+/i, '') || ''
-        const payload = record(JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')))
-        const accountId = string(record(payload['https://api.openai.com/auth']).chatgpt_account_id)
-        if (!accountId)
-          throw new Error('Missing account')
-        headers.set('chatgpt-account-id', accountId)
-      }
-      catch { throw new WebError('WEB_PROVIDER_UNAVAILABLE') }
-    }
-    headers.set('originator', 'pi')
-    headers.set('openai-beta', 'responses=experimental')
-  }
   return {
-    url: `${codex && !base.endsWith('/codex') ? `${base}/codex` : base}/responses`,
+    url: `${base}/responses`,
     headers,
     body: {
       model: model.id,
@@ -96,7 +83,7 @@ export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, qu
       tools: [{ type: 'web_search' }],
       tool_choice: 'required',
       include: ['web_search_call.action.sources'],
-      ...(!codex ? { max_output_tokens: 2048 } : {}),
+      max_output_tokens: 2048,
     },
   }
 }
@@ -250,6 +237,10 @@ export async function nativeWebSearch(fetch: ProviderWebFetch, models: NativeSea
   const family = nativeSearchFamily(model)
   if (!family)
     throw new WebError('WEB_PROVIDER_UNAVAILABLE')
+  if (family === 'deepseek')
+    return piNativeSearch(fetch, models, model, query, signal, new DeepSeekSearchCollector(), deepSeekSearchPayload, onUsage)
+  if (model.api === 'openai-codex-responses')
+    return piNativeSearch(fetch, models, model, query, signal, new NativeSearchResultCollector('openai'), codexSearchPayload, onUsage)
   const auth = await models.getAuth(model, { signal })
   if (!auth)
     throw new WebError('WEB_PROVIDER_UNAVAILABLE')
@@ -304,6 +295,11 @@ export async function nativeWebSearch(fetch: ProviderWebFetch, models: NativeSea
     if (usage)
       onUsage?.(usage)
   }
+}
+
+function codexSearchPayload(payload: unknown): unknown {
+  const body = record(payload)
+  return { ...body, tools: [{ type: 'web_search' }], tool_choice: 'required', include: [...new Set([...list(body.include), 'web_search_call.action.sources'])] }
 }
 
 function tokenCount(value: unknown): number | undefined {
