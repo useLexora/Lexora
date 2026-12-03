@@ -1,19 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ChatQueueService } from '../chat/ChatQueueService'
 import type { ComposerDraftService } from '../chat/ComposerDraftService'
+import type { TurnRequestService } from '../chat/TurnRequestService'
 import type { ConversationArchiveService } from '../conversations/ConversationArchiveService'
 import type { ConversationLifecycleService } from '../conversations/ConversationLifecycleService'
 import type { ConversationMetadataService } from '../conversations/ConversationMetadataService'
 import type { TaskMarkService } from '../conversations/TaskMarkService'
 import type { RunEventLogPort } from '../events/RunEventPorts'
 import type { UserQuestionService } from '../questions/UserQuestionService'
+import type { RunLifecycleService } from '../runs/RunLifecycleService'
+import type { SpaceService } from '../spaces/SpaceService'
 import type { ProductQueries } from './ProductQueries'
+import { productAttentionSchema } from '../../../shared/productProtocol/attention'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { formatProductTopic, parseProductTopic, PRODUCT_TOPIC_SCHEMAS } from '../../../shared/productProtocol/topics'
+import { productWorkbenchOverviewSchema } from '../../../shared/productProtocol/workbench'
 import { USER_ACTIVITY_MAILBOX_SQL } from '../storage/conversationActivity'
 import { createConversationRepository } from '../storage/conversationRepository'
+import { ProductMobileSubscriptions } from './ProductMobileSubscriptions'
 import { ProductSyncPublisher } from './ProductSyncPublisher'
 import { projectProductTurnChange } from './projectProductTurnChange'
 
@@ -23,6 +29,9 @@ export function createProductSynchronization(options: {
   drafts: Pick<ComposerDraftService, 'onDidCommit'>
   metadata: Pick<ConversationMetadataService, 'onDidCommit'>
   lifecycle: Pick<ConversationLifecycleService, 'onDidCommit'>
+  reconciliations?: Pick<RunLifecycleService, 'onDidReconcile'>
+  spaces?: Pick<SpaceService, 'onDidCommit'>
+  turns?: Pick<TurnRequestService, 'onDidCommit'>
   archive?: Pick<ConversationArchiveService, 'onDidChange'>
   marks?: Pick<TaskMarkService, 'onDidCommit'>
   questions?: Pick<UserQuestionService, 'onDidCommit'>
@@ -31,23 +40,38 @@ export function createProductSynchronization(options: {
 }) {
   const publisher = new ProductSyncPublisher()
   const { queries, database } = options
+  const mobile = new ProductMobileSubscriptions(queries, publisher)
   const dynamic = new Map<string, () => void>()
   function register(name: string) {
     const topic = parseProductTopic(name)
     const schemas = PRODUCT_TOPIC_SCHEMAS[topic.kind]
     const resumeBudget = topic.kind === 'conversationTurns' ? { items: 32, bytes: 64 * 1024 } : undefined
-    return publisher.register(name, { ...schemas, resumeBudget, openSnapshot: () => {
-      const reader = queries.openSnapshot(name)
+    const freshSnapshotOnSubscribe = topic.kind === 'workbenchOverview' || topic.kind === 'taskAttention'
+    const beforeSubscribe = freshSnapshotOnSubscribe ? () => mobile.flush() : undefined
+    const unregister = publisher.register(name, { ...schemas, resumeBudget, freshSnapshotOnSubscribe, beforeSubscribe, openSnapshot: () => {
+      const first = publisher.subscriptionCount(name) === 0
+      const reader = queries.openSnapshot(name, first && topic.kind === 'taskAttention' ? (snapshot, now) => mobile.startAttention(snapshot, now) : undefined)
       return { close: reader.close, read: (cursor) => {
         const page = reader.read(cursor)
+        if (first && topic.kind === 'workbenchOverview')
+          mobile.startOverview(name, topic.spaceId, productWorkbenchOverviewSchema.parse(page.items[0]))
+        if (first && topic.kind === 'taskAttention') {
+          const items = page.items.map(item => productAttentionSchema.parse(item))
+          mobile.seedResults(items)
+          return { ...page, items }
+        }
         return { ...page, items: page.items.map(item => schemas.item.parse(item)) }
       } }
     }, readSnapshot: () => {
       const page = queries.snapshot(name)
       return { ...page, items: page.items.map(item => schemas.item.parse(item)) }
     } })
+    return () => {
+      unregister()
+      mobile.forgetOverview(name)
+    }
   }
-  for (const name of ['taskIndex', 'draftIndex', 'approvalInbox', 'serviceState']) register(name)
+  for (const name of ['taskIndex', 'draftIndex', 'approvalInbox', 'serviceState', 'taskAttention']) register(name)
   function authorizeTopic(name: string) {
     let topic
     try {
@@ -98,6 +122,7 @@ export function createProductSynchronization(options: {
     }
   }
   const publishVisibility = (conversationId: string) => {
+    mobile.changed(conversationId)
     publishTask(conversationId)
     for (const name of conversationTopics(conversationId)) publisher.invalidate(name)
     for (const name of dynamic.keys()) {
@@ -116,7 +141,11 @@ export function createProductSynchronization(options: {
       publish('draftIndex', changes)
       publish(formatProductTopic({ kind: 'draft', draftId }), changes)
     }),
-    options.metadata.onDidCommit(({ conversation }) => publishTask(conversation.id)),
+    options.metadata.onDidCommit(({ conversation, kind }) => {
+      publishTask(conversation.id)
+      if (kind === 'space' || kind === 'title')
+        mobile.changed(conversation.id, kind === 'space')
+    }),
     options.lifecycle.onDidCommit(({ conversationId }) => publishVisibility(conversationId)),
     options.events.onDidCommit((committed) => {
       const { runId, type, sequence, payload, createdAt } = committed
@@ -125,6 +154,12 @@ export function createProductSynchronization(options: {
         return
       const conversationId = String(row.conversation_id)
       const branchId = String(row.branch_id)
+      if (type === 'run.queued')
+        mobile.changed(null)
+      if (type.startsWith('approval.') || ['run.completed', 'run.failed', 'run.cancelled'].includes(type))
+        mobile.changed(conversationId)
+      else if (type === 'message.completed')
+        mobile.changed(conversationId, false)
       const userInput = type === 'execution.mailbox.sent' && database.prepare(`SELECT 1 FROM execution_mailbox_sources activity_mailbox
         WHERE activity_mailbox.source_run_id = ? AND activity_mailbox.source_sequence = ? AND ${USER_ACTIVITY_MAILBOX_SQL}`).get(runId, sequence)
       if (userInput || ['run.queued', 'run.started', 'run.completed', 'run.failed', 'run.cancelled', 'message.created', 'message.completed', 'message.block.completed', 'approval.requested', 'approval.resolved'].includes(type))
@@ -172,10 +207,25 @@ export function createProductSynchronization(options: {
       }
     }),
   ]
+  if (options.reconciliations)
+    subscriptions.push(options.reconciliations.onDidReconcile(event => mobile.changed(event.conversationId)))
+  if (options.turns) {
+    subscriptions.push(options.turns.onDidCommit((event) => {
+      if (event.facts.some(fact => fact.kind === 'task.created'))
+        mobile.changed(null)
+    }))
+  }
+  if (options.spaces) {
+    subscriptions.push(options.spaces.onDidCommit((event) => {
+      if (event.facets.includes('availability'))
+        mobile.refreshOverviews(event.spaceId)
+    }))
+  }
   if (options.archive)
     subscriptions.push(options.archive.onDidChange(publishVisibility))
   if (options.questions) {
     subscriptions.push(options.questions.onDidCommit(({ conversationId, branchId, requestId }) => {
+      mobile.changed(conversationId)
       publishTask(conversationId)
       publish(formatProductTopic({ kind: 'questions', conversationId, branchId }), () => {
         const value = queries.views.question(requestId)
@@ -185,10 +235,14 @@ export function createProductSynchronization(options: {
   }
   if (options.marks) {
     subscriptions.push(options.marks.onDidCommit((event) => {
-      if (event.kind === 'attention')
+      if (event.kind === 'attention') {
+        mobile.changed(event.readChanged ? event.conversationId : null)
         publishTask(event.conversationId)
-      else if (event.kind === 'deleted')
+      }
+      else if (event.kind === 'deleted') {
+        mobile.changed(null)
         event.conversationIds.forEach(id => publishTask(id))
+      }
     }))
   }
   if (options.queue) {
@@ -214,5 +268,13 @@ export function createProductSynchronization(options: {
       })
     }))
   }
-  return { publisher, authorizeTopic, stopping: () => publish('serviceState', () => [{ phase: 'stopping' }]), dispose: () => subscriptions.forEach(subscription => subscription.dispose()) }
+  return {
+    publisher,
+    authorizeTopic,
+    stopping: () => publish('serviceState', () => [{ phase: 'stopping' }]),
+    dispose() {
+      mobile.dispose()
+      subscriptions.forEach(subscription => subscription.dispose())
+    },
+  }
 }

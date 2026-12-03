@@ -84,16 +84,19 @@ class ProductSubscription(private val client: ProductClient, private val schemas
         }
     }
     @Synchronized private fun enqueue(action: () -> Unit) { if (!closed) action() }
-    fun subscribe(name: String) = enqueue {
-        if (recovering && topic == name) return@enqueue
+    fun subscribe(name: String) = select(name)
+    fun clearSelection() = select(null)
+    private fun select(name: String?) = enqueue {
+        if (name != null && recovering && topic == name) return@enqueue
         val requested = selection.incrementAndGet()
         synchronizedSelection = null
         worker.execute {
             if (closed || selection.get() != requested) return@execute
             try {
                 if (topic.isNotEmpty()) client.exchangeAsync("sync.unsubscribe", JSONObject().put("subscriptionId", id))
-                id = UUID.randomUUID().toString(); topic = name; cursor = null; acknowledging = false; recovering = false
+                id = UUID.randomUUID().toString(); topic = name.orEmpty(); cursor = null; acknowledging = false; recovering = false
                 activeSelection = requested
+                if (name == null) { wireTopic = ""; projection?.discard(); return@execute }
                 wireTopic = conversationWireTopic(name, client::supports)
                 loadSafely(projection?.takeBase(name, wireTopic))
             } catch (error: Exception) { if (!closed) fail(error) }

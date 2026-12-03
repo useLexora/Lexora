@@ -16,21 +16,13 @@ class MobileTaskReadModel(
     private val schemas: ProtocolSchemas,
     private val handler: Handler,
     private val context: () -> Context,
-    private val work: (() -> Unit) -> Unit,
     private val onUi: (() -> Unit) -> Unit,
     private val catalogChanged: (Catalog) -> Unit,
-    private val marksChanged: (Marks) -> Unit,
-    private val cachedTasks: () -> Unit,
     private val cachedConversation: (List<JSONObject>?, List<JSONObject>?) -> Unit,
 ) {
     data class Context(val partition: String, val topic: String, val client: ProductClient?, val generation: Long)
     data class Catalog(val items: List<JSONObject> = emptyList(), val providers: List<JSONObject> = emptyList(), val loading: Boolean = false, val error: String = "")
-    data class Marks(val ids: Set<String> = emptySet(), val loaded: Boolean = false, val failed: Boolean = false)
-    private data class MarksRequest(val context: Context, val generation: Long, val taskIds: List<String>)
-    var tasks = emptyList<JSONObject>()
-        private set
     private var catalog = Catalog()
-    private var marks = Marks()
     private val cacheWorker = Executors.newSingleThreadExecutor()
     private val catalogWorker = Executors.newSingleThreadExecutor()
     @Volatile private var closed = false
@@ -39,57 +31,36 @@ class MobileTaskReadModel(
     private var cachedTopicRequest = 0L
     private var projectionRevision = 0L
     private var catalogOwner = ""
+    private var catalogRestored = false
     private var catalogClient: ProductClient? = null
     private var catalogLoading: ProductClient? = null
-    @Volatile private var marksGeneration = 0L
-    private var marksLoading = false
-    private var pendingMarks: MarksRequest? = null
-
-    fun replaceTasks(value: List<JSONObject>) { tasks = value }
     private fun sameConnection(captured: Context): Boolean {
         val current = context()
         return !closed && current.partition == captured.partition && current.client === captured.client && current.generation == captured.generation
     }
     private fun publishCatalog(value: Catalog) { catalog = value; catalogChanged(value) }
-    private fun publishMarks(value: Marks) { marks = value; marksChanged(value) }
-    fun resetMarks() { marksGeneration++; pendingMarks = null; publishMarks(Marks()) }
-    fun refreshMarks() {
+    fun restoreOverview(topic: String, apply: (JSONObject) -> Unit) {
         val captured = context()
-        val client = captured.client?.takeIf { it.isConnected && it.identity?.partition == captured.partition } ?: return
-        pendingMarks = MarksRequest(captured.copy(client = client), ++marksGeneration, tasks.map { it.getString("id") }.distinct())
-        loadMarks()
-    }
-    private fun loadMarks() {
-        if (marksLoading) return
-        val request = pendingMarks ?: return
-        pendingMarks = null
-        if (!sameConnection(request.context)) return
-        val client = request.context.client!!
-        marksLoading = true
-        work {
-            val result = runCatching {
-                if (marksGeneration != request.generation || !sameConnection(request.context)) return@runCatching null
-                if (!client.supports("taskMarks.states")) throw ProtocolFailure("METHOD_NOT_AVAILABLE")
-                val marked = mutableSetOf<String>()
-                for (batch in request.taskIds.chunked(100)) {
-                    if (marksGeneration != request.generation || !sameConnection(request.context)) return@runCatching null
-                    val response = client.callValue("taskMarks.states", JSONObject().put("conversationIds", JSONArray(batch))) as? JSONArray
-                        ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-                    val states = objects(response)
-                    if (states.size != batch.size || states.map { it.getString("conversationId") }.toSet() != batch.toSet()) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-                    states.filter { !it.isNull("markId") }.forEach { marked.add(it.getString("conversationId")) }
-                }
-                marked.toSet()
-            }
-            onUi {
-                marksLoading = false
-                if (sameConnection(request.context) && marksGeneration == request.generation) {
-                    result.fold(onSuccess = { if (it != null) publishMarks(Marks(it, loaded = true)) },
-                        onFailure = { publishMarks(marks.copy(failed = true)) })
-                }
-                loadMarks()
+        val revision = projectionRevision
+        cacheWorker.execute {
+            val item = cache.read(captured.partition, topic)?.singleOrNull()
+            val schema = schemas.document.getJSONObject("topics").getJSONObject("workbenchOverview").getJSONObject("item")
+            if (item != null && schemas.valid(item, schema)) onUi {
+                val current = context()
+                if (!closed && captured.partition == current.partition && current.topic == topic && revision == projectionRevision) apply(item)
             }
         }
+    }
+    fun restoreTaskRows(owner: String, key: String, method: String, apply: (List<JSONObject>) -> Unit) {
+        cacheWorker.execute {
+            val rows = cache.read(owner, key)?.takeIf { values -> values.chunked(50).all {
+                schemas.response(method, JSONObject().put("items", JSONArray(it)).put("nextCursor", JSONObject.NULL))
+            } }
+            if (rows != null) onUi { if (!closed && context().partition == owner) apply(rows) }
+        }
+    }
+    fun rememberTaskRows(owner: String, key: String, rows: List<JSONObject>) {
+        cacheWorker.execute { runCatching { cache.write(owner, key, rows) } }
     }
     fun refreshCatalog(client: ProductClient, force: Boolean = false) {
         if ((!force && catalogClient === client) || catalogLoading === client) return
@@ -123,18 +94,21 @@ class MobileTaskReadModel(
         } while (cursor != null)
         return values
     }
+    fun bindCatalogOwner(owner: String) {
+        if (catalogOwner == owner) return
+        catalogOwner = owner; catalogRestored = false; catalogClient = null; publishCatalog(Catalog())
+    }
     fun restoreCatalogs() {
         val captured = context()
-        if (catalogOwner != captured.partition) { catalogOwner = captured.partition; catalogClient = null; publishCatalog(Catalog()) }
-        val revision = projectionRevision
+        bindCatalogOwner(captured.partition)
+        if (catalogRestored) return
+        catalogRestored = true
         cacheWorker.execute {
             val models = cache.read(captured.partition, "models")?.takeIf { values -> values.chunked(100).all { schemas.response("providers.listModels", JSONObject().put("items", JSONArray(it)).put("nextCursor", JSONObject.NULL)) } }
             val providers = cache.read(captured.partition, "providers")?.takeIf { values -> values.chunked(100).all { schemas.response("providers.list", JSONObject().put("items", JSONArray(it)).put("nextCursor", JSONObject.NULL)) } }
-            val tasks = cache.read(captured.partition, "taskIndex")?.takeIf { values -> values.all { schemas.valid(it, schemas.document.getJSONObject("topics").getJSONObject("taskIndex").getJSONObject("item")) } }
             onUi {
                 if (closed || context().partition != captured.partition) return@onUi
                 if ((catalogClient !== context().client || context().client == null) && catalog.items.isEmpty() && models != null) publishCatalog(catalog.copy(items = models, providers = providers.orEmpty()))
-                if (projectionRevision == revision && this.tasks.isEmpty() && tasks != null) { this.tasks = tasks; cachedTasks() }
             }
         }
     }
@@ -165,7 +139,7 @@ class MobileTaskReadModel(
         projectionRevision++
         val owner = context().partition
         val values = when {
-            topic == "taskIndex" -> items
+            !topic.startsWith("conversation:") -> items
             context().client?.supports("conversations.getTurnWindow") == true -> items.filter { it.optString("entity") in setOf("message", "activityGroup", "historyWindow") }
             else -> items.filter { it.optString("entity") == "message" }
         }

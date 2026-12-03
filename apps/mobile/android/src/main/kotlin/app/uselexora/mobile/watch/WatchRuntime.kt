@@ -7,19 +7,20 @@ import android.os.Looper
 import app.uselexora.mobile.BuildConfig
 import app.uselexora.mobile.MobileApplication
 import app.uselexora.mobile.network.MobileConnection
+import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.notifications.MobileNotifier
 import app.uselexora.mobile.notifications.NotificationLedger
 import app.uselexora.mobile.notifications.NotificationPolicy
 import app.uselexora.mobile.notifications.NotificationSettings
-import app.uselexora.mobile.notifications.TaskNotificationEvent
 import app.uselexora.mobile.notifications.TaskNotificationPolicy
 import app.uselexora.mobile.notifications.TaskNotificationState
-import app.uselexora.mobile.protocol.ProductIdentity
+import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProductProjection
+import app.uselexora.mobile.protocol.ProductSubscription
 import app.uselexora.mobile.session.MobileConnectionSession
 import app.uselexora.mobile.session.MobileOperationFailure
 import app.uselexora.mobile.ui.MobileFailurePresentation
-import org.json.JSONObject
+import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.Executors
 
@@ -29,36 +30,33 @@ internal class WatchRuntime private constructor(private val context: Context) {
     private val notifier = MobileNotifier(context)
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val connection = MobileConnection(context, MobileApplication.schemas(context), BuildConfig.VERSION_NAME)
-    private var previous: List<TaskNotificationState>? = null
-    private var partition = ""
-    private val uiTasks = ProductProjection()
-    @Volatile private var suppressed: String? = null
+    private val schemas = MobileApplication.schemas(context)
+    private val connection = MobileConnection(context, schemas, BuildConfig.VERSION_NAME)
+    private var backgroundFeed: ProductSubscription? = null
+    private var suppressed: ConversationTarget? = null
 
     private val session = MobileConnectionSession(
-        connection, MobileApplication.schemas(context), context.getSystemService(ConnectivityManager::class.java), handler,
+        connection, schemas, context.getSystemService(ConnectivityManager::class.java), handler,
         enabled = { display.watching && settings.read().watchEnabled },
-        topic = { "taskIndex" },
+        topic = { TOPIC },
         work = { operation -> worker.execute { operation() } },
         onUi = { operation -> handler.post { operation() } },
-        released = { display.reportBackground(WatchStatus.Offline()) },
-        connected = { _, identity -> onConnected(identity) },
+        released = {
+            backgroundFeed?.close(); backgroundFeed = null
+            display.reportBackground(WatchStatus.Offline())
+        },
+        connected = { client, identity -> onBackgroundConnected(client, identity.partition) },
         status = { _, phase -> display.reportBackground(WatchStatus.Offline(phase)) },
         failureMessage = { error -> MobileFailurePresentation.message(MobileOperationFailure.from(error)) },
-        synchronization = {},
-        projection = { topic, items, _ -> onProjection(topic, items) },
+        synchronization = {}, projection = { _, _, _ -> },
         recoverable = { error -> MobileOperationFailure.from(error).code == "SERVICE_UNREACHABLE" },
     )
 
     fun resume() {
-        if (!settings.read().watchEnabled) {
-            pause()
-            return
-        }
+        if (!settings.read().watchEnabled) { pause(); return }
         notifier.ensureChannels()
         display.useBackground(true)
         if (!connection.hasSavedIdentity()) {
-            previous = null
             notifier.clearAll()
             display.reportBackground(WatchStatus.Offline())
             return
@@ -71,66 +69,50 @@ internal class WatchRuntime private constructor(private val context: Context) {
         session.stop()
     }
 
-    fun isEnabled(): Boolean = settings.read().watchEnabled
+    fun suppress(target: ConversationTarget?) { suppressed = target }
 
-    fun suppress(conversationId: String?) {
-        suppressed = conversationId
+    private fun onBackgroundConnected(current: ProductClient, owner: String) {
+        backgroundFeed = subscribe(current, owner) { session.client === current && display.watching }
+        display.reportBackground(if (backgroundFeed == null) WatchStatus.Unsupported else
+            WatchStatus.Connected(connection.savedDevices().firstOrNull { it.selected }?.name))
     }
 
-    fun feedSnapshot(partition: String, items: List<JSONObject>) = handler.post {
-        runCatching { uiTasks.snapshot(TOPIC, items); project(partition, uiTasks.view()) }
-    }
-
-    fun feedChanges(partition: String, changes: List<JSONObject>) = handler.post {
-        runCatching { uiTasks.apply(TOPIC, changes); project(partition, uiTasks.view()) }
-    }
-
-    private fun onConnected(identity: ProductIdentity) {
-        if (identity.partition != partition) {
-            notifier.clearAll()
-            previous = null
-            partition = identity.partition
-        }
-        display.reportBackground(WatchStatus.Connected(connection.savedDevices().firstOrNull { it.selected }?.name))
-        session.subscription?.subscribe(TOPIC)
-    }
-
-    private fun onProjection(topic: String, items: List<JSONObject>) {
-        if (topic != TOPIC) return
-        val identity = session.client?.identity ?: return
-        project(identity.partition, items)
-    }
-
-    private fun project(partition: String, items: List<JSONObject>) {
-        if (partition.isEmpty()) return
-        if (partition != this.partition) {
-            notifier.clearAll()
-            previous = null
-            this.partition = partition
-        }
-        val snapshot = settings.read()
-        val states = items.mapNotNull { TaskNotificationState.from(it) }
-        val notified = ledger.notified(this.partition, states)
-        val now = System.currentTimeMillis()
-        val quiet = NotificationPolicy.isQuiet(snapshot.preferences(), NotificationPolicy.minutesOfDay(now, ZoneId.systemDefault()))
-        val events = TaskNotificationPolicy.evaluate(previous, states, snapshot.preferences(), quiet, now,
-            settings.mutedConversationIds(this.partition), notified)
-        previous = states
-        val viewing = if (display.watching) null else suppressed
-        for (event in events) {
-            when (event) {
-                is TaskNotificationEvent.Show -> {
-                    if (event.conversationId != viewing) notifier.show(this.partition, event, snapshot)
-                    event.runId?.let { ledger.record(this.partition, event.conversationId, it) }
+    fun subscribe(current: ProductClient, owner: String, isCurrent: () -> Boolean): ProductSubscription? {
+        if (!current.supports(CAPABILITY)) { notifier.clearAll(); return null }
+        notifier.clearOtherOwners(owner)
+        notifier.ensureChannels()
+        val view = ProductProjection()
+        fun publish(snapshot: Boolean) {
+            val items = view.view().map(TaskNotificationState::from)
+            handler.post {
+                if (isCurrent() && current.isConnected && current.identity?.partition == owner) {
+                    val now = runCatching { current.serverNow() }.getOrNull() ?: return@post
+                    project(owner, items, snapshot, now)
                 }
-                is TaskNotificationEvent.Retract -> notifier.retract(event.conversationId, event.kind)
             }
         }
+        return ProductSubscription(current, schemas,
+            snapshot = { topic, items -> view.snapshot(topic, items); publish(true) },
+            changes = { topic, changes -> view.apply(topic, changes); publish(false) },
+            state = {}).also { it.subscribe(TOPIC) }
+    }
+
+    private fun project(owner: String, items: List<TaskNotificationState>, snapshot: Boolean, now: Instant) {
+        val options = settings.read()
+        val preferences = options.preferences()
+        val quiet = NotificationPolicy.isQuiet(preferences, NotificationPolicy.minutesOfDay(System.currentTimeMillis(), ZoneId.systemDefault()))
+        val update = TaskNotificationPolicy.evaluate(ledger.read(owner), items, snapshot, preferences, quiet,
+            settings.mutedConversationIds(owner), if (display.watching) null else suppressed, now) { ledger.previouslyNotified(owner, it) }
+        ledger.save(owner, update.next)
+        update.retract.forEach { notifier.retract(owner, it) }
+        if (snapshot) notifier.reconcile(owner, update.retain)
+        for (item in update.show) notifier.show(owner, item, options, update.silent, now)
     }
 
     companion object {
         val display = WatchConnectionDisplay()
-        private const val TOPIC = "taskIndex"
+        private const val TOPIC = "taskAttention"
+        private const val CAPABILITY = "attention.list"
         @Volatile private var shared: WatchRuntime? = null
 
         fun shared(context: Context): WatchRuntime = shared ?: synchronized(this) {

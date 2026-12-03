@@ -47,7 +47,9 @@
     <string name="mobile_filter_by_space">空间筛选：%1$s</string>
     <string name="mobile_show_archived_tasks">查看已归档任务</string>
     <string name="mobile_show_active_tasks">返回未归档任务</string>
-    <string name="mobile_search_public_history">搜索当前服务的任务标题与公开历史正文</string>
+    <string name="workbench_search_scope">在所选空间内搜索标题和公开历史，不限任务分类</string>
+    <string name="workbench_list_changed">任务列表已变化，请重试以刷新。</string>
+    <string name="workbench_upgrade_required">请升级服务以加载任务概览和列表。</string>
     <string name="mobile_search_cached_summaries">仅搜索已加载的标题和摘要，不包含完整历史正文</string>
     <string name="mobile_search_partial">当前仅覆盖部分历史，可继续加载搜索结果。</string>
     <string name="mobile_load_more_results">加载更多</string>

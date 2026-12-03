@@ -17,7 +17,7 @@ import app.uselexora.mobile.session.MobileConnectionPhase
 
 internal val MobileUiState.workbenchServiceLabel: Int get() = when {
     connected -> R.string.label_connected
-    connectionPhase == MobileConnectionPhase.Retrying || connectionPhase == MobileConnectionPhase.Connecting && tasksLoaded -> R.string.service_reconnecting
+    connectionPhase == MobileConnectionPhase.Retrying || connectionPhase == MobileConnectionPhase.Connecting && overview != null -> R.string.service_reconnecting
     connectionPhase == MobileConnectionPhase.Connecting -> R.string.service_connecting
     else -> R.string.service_offline
 }
@@ -25,14 +25,9 @@ internal val MobileUiState.workbenchServiceLabel: Int get() = when {
 @Composable
 internal fun WorkbenchTaskStatus(state: MobileUiState, modifier: Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, retry: () -> Unit) {
     if (!state.connected) return
-    val failure = when {
-        state.taskSyncFailed -> R.string.mobile_task_update_failed
-        state.marksFailed -> R.string.label_task_marks_could_not_sync_please_retry
-        else -> null
-    }
-    val message = failure ?: if (!state.tasksLoaded) R.string.label_syncing_tasks else return
+    val message = if (state.workbenchUnsupported) mobileText(R.string.workbench_upgrade_required) else state.overviewError.ifBlank { return }
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(mobileText(message), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = color)
-        if (failure != null) TextButton(onClick = retry) { Text(mobileText(R.string.label_retry), color = color) }
+        Text(message, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = color)
+        if (!state.workbenchUnsupported) TextButton(onClick = retry) { Text(mobileText(R.string.label_retry), color = color) }
     }
 }

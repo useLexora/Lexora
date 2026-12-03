@@ -54,7 +54,6 @@ private fun paperPalette(): PaperPalette = if (MaterialTheme.colorScheme.backgro
 @Composable
 internal fun PaperWorkbench(
     state: MobileUiState,
-    tasks: List<JSONObject>,
     onAction: (MobileAction, JSONObject?) -> Unit,
     devices: () -> Unit,
     settings: () -> Unit,
@@ -63,7 +62,7 @@ internal fun PaperWorkbench(
     val skinHome = currentSkinHome()
     var connectionPrompt by remember { mutableStateOf(false) }
     fun connectedAction(action: MobileAction, payload: JSONObject? = null) {
-        val cachedDiscovery = state.tasksLoaded && action == MobileAction.ShowTaskFilter
+        val cachedDiscovery = state.devices.any { it.selected } && action == MobileAction.ShowTaskFilter
         val localInput = action == MobileAction.NewTask && state.devices.any { it.selected }
         val allTasks = action == MobileAction.ShowTaskFilter && payload?.optString("filter") == MobileTaskFilter.All.name
         if (state.connected || cachedDiscovery || localInput || allTasks) onAction(action, payload) else connectionPrompt = true
@@ -75,10 +74,10 @@ internal fun PaperWorkbench(
         if (state.devices.isEmpty()) onAction(MobileAction.ScanDevice, null) else devices()
     }
     if (skinHome != null) {
-        SkinnedWorkbench(skinHome, state, tasks, { connectedAction(MobileAction.NewTask) }, filter, devices, settings) { onAction(it, null) }
+        SkinnedWorkbench(skinHome, state, { connectedAction(MobileAction.NewTask) }, filter, devices, settings) { onAction(it, null) }
         return
     }
-    fun count(value: MobileTaskFilter) = taskFilterCount(tasks, value, state.tasksLoaded, state.markedTaskIds, state.marksLoaded)
+    fun count(value: MobileTaskFilter) = state.overview?.get(value)
     LazyColumn(
         state = rememberLazyListState(),
         modifier = Modifier.fillMaxSize().testTag("workbench-list"),

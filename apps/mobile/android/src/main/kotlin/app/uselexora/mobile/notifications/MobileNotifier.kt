@@ -7,11 +7,15 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
+import org.json.JSONArray
+import java.time.Duration
+import java.time.Instant
 
 internal class MobileNotifier(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
@@ -38,7 +42,7 @@ internal class MobileNotifier(private val context: Context) {
         manager.notify(tag, id, notification)
     }
 
-    fun show(partition: String, event: TaskNotificationEvent.Show, settings: NotificationSettingsSnapshot) {
+    fun show(partition: String, event: TaskNotificationState, settings: NotificationSettingsSnapshot, silent: Boolean, now: Instant) {
         if (!manager.areNotificationsEnabled()) return
         val channel = if (event.kind == TaskNotificationKind.Result) CHANNEL_RESULT else CHANNEL_ACTION
         val title = if (settings.showTitle) event.title ?: mobileText(R.string.notification_untitled) else mobileText(R.string.notification_generic_title)
@@ -66,45 +70,54 @@ internal class MobileNotifier(private val context: Context) {
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
             .setGroup(GROUP)
+            .setSilent(silent)
+            .addExtras(NotificationTarget.extras(partition, event))
+            .apply { event.expiresAt?.let { setTimeoutAfter(Duration.between(now, it).toMillis().coerceAtLeast(1)) } }
             .setContentIntent(NotificationTarget.pending(context, partition, event))
             .build()
-        post(id(event.conversationId, event.kind), notification, tag(event.conversationId, event.kind))
+        post(TASK_ID, notification, tag(partition, event.id))
     }
 
-    fun retract(conversationId: String, kind: TaskNotificationKind) {
-        manager.cancel(tag(conversationId, kind), id(conversationId, kind))
+    fun retract(partition: String, id: String) = manager.cancel(tag(partition, id), TASK_ID)
+
+    fun reconcile(partition: String, retain: Set<String>) {
+        val tags = retain.mapTo(mutableSetOf()) { tag(partition, it) }
+        clearMatching { it.tag !in tags }
     }
 
-    fun clearConversation(conversationId: String) {
-        TaskNotificationKind.entries.forEach { retract(conversationId, it) }
+    fun clearOtherOwners(partition: String) = clearMatching { active ->
+        active.notification.extras.getString(NotificationTarget.EXTRA_PARTITION)?.let { it != partition } == true
+    }
+
+    fun clearConversation(conversationId: String, branchId: String? = null) = clearMatching { active ->
+        val extras = active.notification.extras
+        (extras.getString(NotificationTarget.EXTRA_CONVERSATION) == conversationId &&
+            (branchId == null || extras.getString(NotificationTarget.EXTRA_BRANCH) == branchId)) ||
+            TaskNotificationKind.entries.any { active.tag == "$TAG_PREFIX$conversationId:${it.tag}" }
     }
 
     fun clearKinds(kinds: Set<TaskNotificationKind>) {
         if (kinds.isEmpty()) return
-        runCatching {
-            manager.activeNotifications.forEach { active ->
-                val tag = active.tag ?: return@forEach
-                if (!tag.startsWith(TAG_PREFIX)) return@forEach
-                val kind = TaskNotificationKind.entries.firstOrNull { tag.endsWith(":" + it.tag) } ?: return@forEach
-                if (kind in kinds) manager.cancel(tag, active.id)
-            }
-        }
+        clearMatching { active -> kinds.any { kind ->
+            active.notification.extras.getString(NotificationTarget.EXTRA_KIND) == kind.name || active.tag.endsWith(":" + kind.tag)
+        } }
     }
 
-    fun clearAll() {
-        runCatching {
-            manager.activeNotifications.forEach { active ->
-                val tag = active.tag ?: return@forEach
-                if (tag.startsWith(TAG_PREFIX)) manager.cancel(tag, active.id)
-            }
-        }
+    fun clearResults(failed: Boolean) = clearMatching { active ->
+        val extras = active.notification.extras
+        (extras.getString(NotificationTarget.EXTRA_KIND) == TaskNotificationKind.Result.name && extras.getBoolean(NotificationTarget.EXTRA_FAILED) == failed) ||
+            active.tag.endsWith(":" + TaskNotificationKind.Result.tag)
+    }
+
+    fun clearAll() = clearMatching { true }
+
+    private fun clearMatching(matches: (StatusBarNotification) -> Boolean) {
+        runCatching { manager.activeNotifications.filter { it.tag?.startsWith(TAG_PREFIX) == true && matches(it) }.forEach { manager.cancel(it.tag, it.id) } }
     }
 
     fun presentCount(): Int = runCatching { manager.activeNotifications.count { it.tag?.startsWith(TAG_PREFIX) == true } }.getOrDefault(0)
 
-    private fun tag(conversationId: String, kind: TaskNotificationKind) = "$TAG_PREFIX$conversationId:${kind.tag}"
-
-    private fun id(conversationId: String, kind: TaskNotificationKind) = tag(conversationId, kind).hashCode()
+    private fun tag(partition: String, id: String) = TAG_PREFIX + JSONArray(listOf(partition, id)).toString()
 
     companion object {
         const val CHANNEL_WATCH = "lexora-watch"
@@ -112,5 +125,6 @@ internal class MobileNotifier(private val context: Context) {
         const val CHANNEL_RESULT = "lexora-result"
         private const val GROUP = "lexora-tasks"
         private const val TAG_PREFIX = "lexora-task:"
+        private const val TASK_ID = 1
     }
 }

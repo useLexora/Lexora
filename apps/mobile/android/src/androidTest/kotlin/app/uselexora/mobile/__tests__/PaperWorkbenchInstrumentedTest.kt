@@ -40,12 +40,7 @@ class PaperWorkbenchInstrumentedTest {
     private fun state() = MobileUiState().apply {
         connected = true; connectionLabel = "已连接服务"; deviceLabel = "工作室服务"
         devices = listOf(MobileDeviceItem("fixture", "工作室服务", "fixture.invalid", selected = true, connected = true))
-        tasksLoaded = true; marksLoaded = true; markedTaskIds = setOf("approval", "reading")
-        tasks = listOf(
-            JSONObject().put("id", "approval").put("activity", "awaiting_approval").put("pendingQuestionCount", 0).put("unread", true),
-            JSONObject().put("id", "question").put("activity", "idle").put("pendingQuestionCount", 2).put("unread", true),
-            JSONObject().put("id", "reading").put("activity", "running").put("pendingQuestionCount", 0).put("unread", true),
-        )
+        overview = WorkbenchCounts(all = 3, approvals = 1, questions = 1, unread = 3, marked = 2)
     }
 
     @Test fun serviceStatusReplacesSpaceFilterAndPreservesServiceSwitching() {
@@ -55,7 +50,7 @@ class PaperWorkbenchInstrumentedTest {
         compose.setContent {
             LexoraTheme(darkTheme = false) {
                 Box(Modifier.width(320.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                    PaperWorkbench(state, emptyList(), { action, _ -> if (action == MobileAction.ChooseSpaceFilter) spaceSelections++ }, { switches++ }, {})
+                    PaperWorkbench(state, { action, _ -> if (action == MobileAction.ChooseSpaceFilter) spaceSelections++ }, { switches++ }, {})
                 }
             }
         }
@@ -84,27 +79,27 @@ class PaperWorkbenchInstrumentedTest {
             assertEquals(1, switches)
             state.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Connecting
             state.connectionLabel = "正在连接…"
-            state.tasksLoaded = false
+            state.overview = null
         }
         compose.onNodeWithTag("service-state-label", useUnmergedTree = true).assertTextEquals(mobileText(R.string.service_connecting))
-        compose.runOnIdle { state.connected = true; state.tasksLoaded = true; state.connectionLabel = "已连接服务"; state.selectedSpaceId = "studio"; state.selectedSpaceLabel = "工作空间" }
+        compose.runOnIdle { state.connected = true; state.overview = WorkbenchCounts(3, 1, 1, 3, 2); state.connectionLabel = "已连接服务"; state.selectedSpaceId = "studio"; state.selectedSpaceLabel = "工作空间" }
         compose.onNodeWithTag("connection-detail").assertDoesNotExist()
         compose.onNodeWithText("工作空间").assertIsDisplayed()
         val approvals = compose.onNodeWithTag("home-approvals")
         val syncedTop = approvals.getUnclippedBoundsInRoot().top
-        compose.runOnIdle { state.tasksNeedRefresh = true }
+        compose.runOnIdle { state.synchronization = "SYNCING" }
         assertEquals(syncedTop, approvals.getUnclippedBoundsInRoot().top)
     }
 
     @Test fun stoppedConnectionOpensServiceSwitcherAndOnlineFailureRefreshesTasks() {
         val state = state().apply {
             connected = false
-            taskSyncFailed = true
+            overviewError = mobileText(R.string.mobile_task_update_failed)
             connectionLabel = app.uselexora.mobile.i18n.mobileText(R.string.connection_disconnected)
         }
         val actions = mutableListOf<MobileAction>()
         var switches = 0
-        compose.setContent { LexoraTheme { PaperWorkbench(state, state.tasks, { action, _ -> actions.add(action) }, { switches++ }, {}) } }
+        compose.setContent { LexoraTheme { PaperWorkbench(state, { action, _ -> actions.add(action) }, { switches++ }, {}) } }
         compose.onNodeWithTag("service-selector").performClick()
         compose.runOnIdle { assertEquals(1, switches) }
         compose.onNodeWithText(app.uselexora.mobile.i18n.mobileText(R.string.mobile_task_update_failed)).assertDoesNotExist()
@@ -125,7 +120,7 @@ class PaperWorkbenchInstrumentedTest {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(androidx.compose.ui.platform.LocalDensity.current.density, 1.5f)) {
                 LexoraTheme(darkTheme = true) {
                     Box(Modifier.width(320.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                        PaperWorkbench(state, state.tasks, { _, _ -> }, {}, {})
+                        PaperWorkbench(state, { _, _ -> }, {}, {})
                     }
                 }
             }
@@ -150,7 +145,7 @@ class PaperWorkbenchInstrumentedTest {
 
     @Test fun onlyManualReconnectConfirmsRecovery() {
         val state = state().apply {
-            connected = false; tasksNeedRefresh = true
+            connected = false
             devices = devices.map { it.copy(connected = false) }
         }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -279,7 +274,7 @@ class PaperWorkbenchInstrumentedTest {
         compose.setContent {
             LexoraTheme(darkTheme = false) {
                 Box(Modifier.width(360.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                    PaperWorkbench(state(), emptyList(), { _, _ -> }, {}, {})
+                    PaperWorkbench(state(), { _, _ -> }, {}, {})
                 }
             }
         }

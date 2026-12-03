@@ -3,6 +3,7 @@ package app.uselexora.mobile
 import app.uselexora.mobile.protocol.ProductProjection
 import app.uselexora.mobile.protocol.ProtocolFailure
 import app.uselexora.mobile.protocol.conversationWireTopic
+import app.uselexora.mobile.protocol.workbenchOverviewTopic
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,6 +14,20 @@ class ProductProjectionTest {
         assertEquals("conversationTurns:task%3Aid:branch", conversationWireTopic(topic) {
             it == "conversations.getRecentWindow" || it == "conversations.getTurnWindow"
         })
+    }
+
+    @Test fun overviewReplacesOneScopedCountAndRejectsAnotherSpacesUpdate() {
+        val projection = ProductProjection()
+        val space = "design:移动 / v2"
+        val topic = workbenchOverviewTopic(space)
+        assertEquals("workbenchOverview:space:design%3A%E7%A7%BB%E5%8A%A8%20%2F%20v2", topic)
+        assertNotEquals(workbenchOverviewTopic(null), workbenchOverviewTopic(""))
+        fun value(id: Any, count: Int) = JSONObject().put("spaceId", id).put("all", count)
+        projection.snapshot(topic, listOf(value(space, 2)))
+        projection.apply(topic, listOf(value(space, 4), value(space, 3)))
+        assertEquals(3, projection.items().single().getInt("all"))
+        assertThrows(ProtocolFailure::class.java) { projection.apply(topic, listOf(value(JSONObject.NULL, 0))) }
+        assertEquals(3, projection.items().single().getInt("all"))
     }
 
     @Test fun truncatedStreamingPrefixNeverSplitsEmojiOrAppendsAfterMissingText() {

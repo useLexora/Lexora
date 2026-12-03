@@ -19,8 +19,14 @@ import org.json.JSONObject
 @Composable
 internal fun IncomingMaterialPanel(material: IncomingMaterial, state: MobileUiState, choose: (String, JSONObject?) -> Unit, dismiss: () -> Unit) {
     var pickTask by remember(material.id) { mutableStateOf(false) }
+    val page = state.materialPage
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(pickTask, material.id, state.partition, state.connected) {
+        if (pickTask) choose("list", null)
+    }
+    LoadNearEnd(list, page, pickTask && state.connected, rowOffset = 2) { choose("more", null) }
     ModalBottomSheet(onDismissRequest = { if (!state.importingMaterial) dismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        LazyColumn(Modifier.fillMaxWidth().testTag("incoming-material"), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().testTag("incoming-material"), state = list, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp)) {
             item {
                 Text(mobileText(R.string.incoming_title), style = MaterialTheme.typography.titleLarge)
                 Text(listOfNotNull(if (material.text.isNotBlank()) mobileText(R.string.incoming_text) else null, if (material.uris.isNotEmpty()) mobileQuantity(R.plurals.incoming_files, material.uris.size) else null).joinToString(" · "), Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -38,8 +44,11 @@ internal fun IncomingMaterialPanel(material: IncomingMaterial, state: MobileUiSt
             }
             else if (pickTask) {
                 item { TextButton(onClick = { pickTask = false }) { Text(mobileText(R.string.label_back)) } }
-                items(state.tasks, key = { it.getString("id") }) { task -> ActionRow(taskTitle(task), Icons.Outlined.ChatBubbleOutline) { choose("task", task) } }
-                if (state.tasks.isEmpty()) item { Text(mobileText(R.string.incoming_no_tasks), Modifier.padding(16.dp)) }
+                items(page.rows, key = { it.getString("id") }) { task -> ActionRow(taskTitle(task), Icons.Outlined.ChatBubbleOutline) { choose("task", task) } }
+                if (page.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (page.error.isNotBlank()) item { DiscoveryNotice(page.error) { choose("retryList", null) } }
+                if (page.unsupported) item { Text(mobileText(R.string.workbench_upgrade_required), Modifier.padding(16.dp)) }
+                if (page.rows.isEmpty() && !page.loading && !page.unsupported && page.error.isEmpty()) item { Text(mobileText(if (state.connected) R.string.incoming_no_tasks else R.string.mobile_connect_to_view_tasks), Modifier.padding(16.dp)) }
             }
             else {
                 item { Text(mobileText(R.string.incoming_service, state.deviceLabel), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.labelMedium) }

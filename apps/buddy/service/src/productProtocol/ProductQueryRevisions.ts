@@ -13,6 +13,9 @@ export function productQueryRevision(database: DatabaseSync, method: string, inp
   const add = (scope: string, ...tables: string[]) => dependencies.push(...tables.map(table => [table, scope] as [string, string]))
   const addVisibility = (conversationId: unknown) => add(task(conversationId), 'conversation_visibility')
   switch (method) {
+    case 'attention.list':
+      add(input.conversationId ? task(input.conversationId) : '', 'conversations', 'conversation_visibility', 'conversation_branches', 'run_summaries', 'approvals', 'approval_reviews', 'approval_decisions', 'user_questions', 'task_attention', 'publication_summaries', 'message_summaries')
+      break
     case 'spaces.list':
       add('', 'spaces')
       break

@@ -82,7 +82,6 @@ fun MobileShell(
         } else if (state.connectionPhase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) manualReconnect = false
     }
     val act: (MobileAction) -> Unit = { onAction(it, null) }
-    val tasks = remember(state.tasks, state.selectedSpaceId) { scopedTasks(state.tasks, state.selectedSpaceId) }
     LaunchedEffect(state.screen, deviceId, state.topic) { sheet = null; state.modelPickerOpen = false; state.executionPickerOpen = false; state.messageMenu = null }
     BackHandler(state.screen != MobileScreen.Workbench && sheet == null && !taskSettings && !appearanceSettings && !state.modelPickerOpen && !fullscreenInput) { act(MobileAction.Back) }
     BackHandler(fullscreenInput && !WindowInsets.isImeVisible) { fullscreenInput = false }
@@ -141,11 +140,11 @@ fun MobileShell(
                             onAction = act, modifier = Modifier.matchParentSize())
                     }
                 } else {
-                    savedPages.SaveableStateProvider("$deviceId:${state.screen}:${state.selectedSpaceId ?: "all"}:${state.taskFilter}") {
+                    savedPages.SaveableStateProvider("${state.partition}:${state.screen}:${app.uselexora.mobile.protocol.workbenchOverviewTopic(state.selectedSpaceId)}:${state.taskFilter}") {
                         when (state.screen) {
-                            MobileScreen.Workbench -> PaperWorkbench(state, tasks, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
+                            MobileScreen.Workbench -> PaperWorkbench(state, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
                             MobileScreen.Spaces -> SpaceList(state, onAction)
-                            MobileScreen.Tasks -> TaskDiscoveryPage(state, tasks, onAction)
+                            MobileScreen.Tasks -> TaskDiscoveryPage(state, onAction)
                             MobileScreen.Devices -> DeviceList(state, onAction)
                             MobileScreen.Conversation -> Unit
                         }
@@ -339,7 +338,7 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, more:
                     Spacer(Modifier.width(4.dp))
                     Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
                 }
-                if (state.discovery.archiveSupported || state.discovery.archived) IconToggleButton(
+                if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
                     checked = state.discovery.archived, onCheckedChange = { act(MobileAction.ToggleArchives) },
                     modifier = Modifier.size(48.dp).testTag("archive-filter"),
                     colors = IconButtonDefaults.iconToggleButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
@@ -375,8 +374,8 @@ private fun SpaceList(state: MobileUiState, onAction: (MobileAction, JSONObject?
         return
     }
     LazyColumn(state = rememberLazyListState(), modifier = Modifier.fillMaxSize().testTag("space-list"), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-        item { SpaceRow(mobileText(R.string.label_all_tasks), state.tasks.size.takeIf { state.tasksLoaded }, Icons.AutoMirrored.Outlined.ListAlt) { onAction(MobileAction.OpenSpace, JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces))) } }
-        item { SpaceRow(mobileText(R.string.label_no_space), state.tasks.count { taskSpaceId(it) == null }.takeIf { state.tasksLoaded }, Icons.Outlined.FolderOpen) { onAction(MobileAction.OpenSpace, JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) } }
+        item { SpaceRow(mobileText(R.string.label_all_tasks), state.overview?.all?.takeIf { state.selectedSpaceId == null }, Icons.AutoMirrored.Outlined.ListAlt) { onAction(MobileAction.OpenSpace, JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces))) } }
+        item { SpaceRow(mobileText(R.string.label_no_space), state.overview?.all?.takeIf { state.selectedSpaceId == "" }, Icons.Outlined.FolderOpen) { onAction(MobileAction.OpenSpace, JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) } }
         item { SectionHeading(mobileText(R.string.label_spaces_on_your_service)) }
         if (state.spaces.isEmpty()) item {
             Text(
@@ -385,7 +384,7 @@ private fun SpaceList(state: MobileUiState, onAction: (MobileAction, JSONObject?
             )
         }
         items(state.spaces, key = { it.getString("id") }) { space ->
-            SpaceRow(space.optString("name"), state.tasks.count { taskSpaceId(it) == space.optString("id") }.takeIf { state.tasksLoaded }, Icons.Outlined.FolderOpen) {
+            SpaceRow(space.optString("name"), state.overview?.all?.takeIf { state.selectedSpaceId == space.optString("id") }, Icons.Outlined.FolderOpen) {
                 onAction(MobileAction.OpenSpace, JSONObject().put("id", space.getString("id")).put("name", space.optString("name")))
             }
         }
@@ -450,17 +449,6 @@ private fun SectionHeading(title: String, actionLabel: String? = null, action: (
     }
 }
 
-@Composable
-private fun TaskEmptyState(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
-    when {
-        state.devices.isEmpty() -> EmptyPane(mobileText(R.string.label_continue_your_work_here), mobileText(R.string.mobile_connect_to_follow_task_progress_handle_confirmations_or_start), mobileText(R.string.label_connect_service)) { onAction(MobileAction.ScanDevice, null) }
-        state.devices.none { it.selected } -> EmptyPane(mobileText(R.string.label_choose_a_service), mobileText(R.string.mobile_open_a_previously_connected_service_to_view_tasks_and), mobileText(R.string.label_choose_service)) { onAction(MobileAction.ShowDevices, null) }
-        !state.tasksLoaded && !state.connected -> EmptyPane(mobileText(R.string.label_service_disconnected), mobileText(R.string.mobile_tasks_and_spaces_will_appear_when_the_connection_is), mobileText(R.string.label_reconnect)) { onAction(MobileAction.Reconnect, null) }
-        !state.tasksLoaded && state.taskSyncFailed -> EmptyPane(mobileText(R.string.label_tasks_are_temporarily_unavailable), mobileText(R.string.mobile_still_connected_retry_loading_tasks), mobileText(R.string.label_retry)) { onAction(MobileAction.Refresh, null) }
-        !state.tasksLoaded -> EmptyPane(mobileText(R.string.label_loading_tasks), mobileText(R.string.mobile_syncing_this_service_s_tasks_and_spaces))
-        else -> EmptyPane(if (state.selectedSpaceId == null) mobileText(R.string.label_start_with_a_task) else mobileText(R.string.label_no_tasks_in_this_space_yet), mobileText(R.string.mobile_write_a_question_or_idea_lexora_will_send_it), mobileText(R.string.label_new_task)) { onAction(MobileAction.NewTask, null) }
-    }
-}
 
 @Composable
 private fun DeviceList(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
@@ -634,7 +622,7 @@ internal fun ActionRow(title: String, icon: ImageVector, subtitle: String? = nul
 
 internal fun taskTitle(task: JSONObject) = (task.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_untitled_task)
 private fun taskSpaceId(task: JSONObject): String? = (task.opt("spaceId") as? String)?.takeIf { it.isNotEmpty() }
-private fun scopedTasks(tasks: List<JSONObject>, spaceId: String?): List<JSONObject> = if (spaceId == null) tasks else tasks.filter { taskSpaceId(it).orEmpty() == spaceId }
+
 internal fun taskSpaceLabel(task: JSONObject, spaces: List<JSONObject>): String {
     val id = taskSpaceId(task) ?: return mobileText(R.string.label_no_space)
     return spaces.firstOrNull { it.optString("id") == id }?.optString("name")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_space_task)

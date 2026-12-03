@@ -1,0 +1,5 @@
+<resources>
+    <string name="notification_attention_unsupported">Connected. Update the service to receive task notifications.</string>
+    <string name="notification_branch_missing">The branch for this notification is no longer available.</string>
+    <string name="notification_action_inactive">This item no longer needs your attention.</string>
+</resources>

@@ -2026,7 +2026,7 @@ export async function startBuddyService(
         })
       : null
     const productQueries = commandContext ? new ProductQueries(options.database, commandContext.principal.actorId, commandContext.identity.serviceInstanceId, undefined, (id, version) => remoteResources!.hasReview(commandContext.principal.actorId, id, version)) : null
-    const productSync = productQueries ? createProductSynchronization({ database: options.database, queries: productQueries, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) : null
+    const productSync = productQueries ? createProductSynchronization({ database: options.database, queries: productQueries, reconciliations: runLifecycleService, spaces: spaceService, turns: turnRequests, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) : null
     const actorProductScopes = new Map<string, { commands: BuddyServiceCommands, queries: ProductQueries, sync: ReturnType<typeof createProductSynchronization> }>()
     if (commands && productQueries && productSync)
       actorProductScopes.set(commandContext!.principal.actorId, { commands, queries: productQueries, sync: productSync })
@@ -2057,7 +2057,7 @@ export async function startBuddyService(
       let scope = actorProductScopes.get(principal.actorId)
       if (!scope) {
         const queries = new ProductQueries(options.database, principal.actorId, commandContext.identity.serviceInstanceId, undefined, (id, version) => remoteResources!.hasReview(principal.actorId, id, version))
-        scope = { commands: createActorCommands(principal), queries, sync: createProductSynchronization({ database: options.database, queries, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) }
+        scope = { commands: createActorCommands(principal), queries, sync: createProductSynchronization({ database: options.database, queries, reconciliations: runLifecycleService, spaces: spaceService, turns: turnRequests, drafts: composerDraftService, metadata: conversationMetadata, lifecycle: conversationLifecycle, archive: conversationArchive ?? undefined, marks: taskMarks, questions, events: options.eventLog, queue: chatQueueService }) }
         actorProductScopes.set(principal.actorId, scope)
       }
       const actorScope = scope

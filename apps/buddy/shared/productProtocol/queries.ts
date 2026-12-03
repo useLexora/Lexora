@@ -11,6 +11,7 @@ import { publicRunEventSchema } from '../runs/publicRunEvent'
 import { runStatusSchema } from '../runs/runApi'
 import { timestampSchema } from '../runtime/apiValidation'
 import { productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema } from './activityStepDetail'
+import { productAttentionSchema } from './attention'
 import { productBuddyAvatarSchema } from './avatars'
 import { productContentSchema } from './content'
 import { PRODUCT_LIMITS } from './limits'
@@ -19,9 +20,13 @@ import { productIdSchema as id, productRevisionSchema as revision } from './scal
 import { productActivityStepsInputSchema, productActivityStepsPageSchema, productOrderedActivityStepsPageSchema, productTurnWindowInputSchema, productTurnWindowSchema } from './turns'
 import { productApprovalDecisionSchema, productApprovalSchema, productMessageSchema, productModelSchema, productModelSnapshotSchema, productProviderSchema, productQueueItemSchema, productResourceSchema, productRunEventSchema, productRunSchema } from './views'
 
+import { productWorkbenchListFields } from './workbench'
+
 export { productRunSchema } from './views'
 
 export const productPageInputSchema = z.object({ limit: z.number().int().min(1).max(PRODUCT_LIMITS.pageItems).default(PRODUCT_LIMITS.pageItems), cursor: z.string().max(4096).nullable().default(null) }).strict()
+export const productWorkbenchListInputSchema = productPageInputSchema.extend(productWorkbenchListFields)
+export const productAttentionListInputSchema = productPageInputSchema.extend({ conversationId: id.optional() })
 export function productPageSchema<T extends ZodType>(item: T) {
   return z.object({ items: z.array(item).max(PRODUCT_LIMITS.pageItems), nextCursor: z.string().max(4096).nullable() }).strict()
 }
@@ -72,6 +77,8 @@ export const productModelControlsSchema = productModelControlsInputSchema.extend
   activeRun: z.object({ runId: id, generation: revision, modelSelection: modelSelectionSchema }).strict().nullable(),
 })
 export const PRODUCT_QUERY_METHODS = {
+  'workbench.listTasks': query(productWorkbenchListInputSchema, productPageSchema(productTaskSummarySchema)),
+  'attention.list': query(productAttentionListInputSchema, productPageSchema(productAttentionSchema)),
   'conversations.readLiveText': query(productReadLiveTextInputSchema, productReadLiveTextResultSchema),
   'conversations.readSavedText': query(productReadSavedTextInputSchema, productReadLiveTextResultSchema),
   'conversations.readActivityStepDetail': query(productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema),
