@@ -74,7 +74,7 @@ const scene = computed(() => scenes.value.find(scene => scene.id === selected.va
 .reference-sources > span { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--site-muted); }
 .reference-sources svg { width: 15px; height: 15px; }
 .evidence-screen { padding: 12px; border: 1px solid var(--site-line); border-radius: 16px; background: var(--site-inset); box-shadow: 0 20px 55px var(--site-shadow); }
-.evidence-screen :deep(.preview-trigger) { aspect-ratio: 1760 / 1080; border-radius: 6px; }
+.evidence-screen :deep(.preview-trigger) { aspect-ratio: 2400 / 1380; border-radius: 6px; }
 .evidence-screen :deep(picture) { display: block; height: 100%; }
 .evidence-screen :deep(picture > img) { width: 100%; height: 100%; object-fit: contain; }
 .evidence-copy { display: grid; grid-template-columns: .8fr 1.2fr; align-items: start; gap: 35px; padding-top: 30px; }
