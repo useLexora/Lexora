@@ -80,7 +80,10 @@ fun MobileShell(
         if (manualReconnect && state.connected) {
             manualReconnect = false
             reconnectMessages.showSnackbar(mobileText(R.string.service_restored))
-        } else if (state.connectionPhase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) manualReconnect = false
+        } else if (manualReconnect && state.connectionPhase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) {
+            manualReconnect = false
+            state.connectionFailure?.let { reconnectMessages.showSnackbar(it.connectionMessage()) }
+        }
     }
     val act: (MobileAction) -> Unit = { onAction(it, null) }
     LaunchedEffect(state.screen, deviceId, state.topic) { sheet = null; state.modelPickerOpen = false; state.executionPickerOpen = false; state.messageMenu = null }
@@ -252,19 +255,6 @@ fun MobileShell(
                             sheet = null; onAction(MobileAction.StopRun, run)
                         }
                     }
-                    MobileSheet.Devices -> {
-                        items(state.devices, key = { it.id }) { device ->
-                            ActionRow(device.label, Icons.Outlined.Dns, subtitle = if (device.selected) state.connectionLabel else device.address, checked = device.selected) {
-                                sheet = null
-                                onAction(MobileAction.SelectDevice, JSONObject().put("id", device.id))
-                            }
-                        }
-                        item { ActionRow(mobileText(R.string.label_scan_to_connect_alternate), Icons.Outlined.QrCodeScanner) { sheet = null; act(MobileAction.ScanDevice) } }
-                        if (state.devices.isNotEmpty()) {
-                            item { ActionRow(mobileText(R.string.label_manage_services), Icons.Outlined.Settings) { sheet = null; act(MobileAction.ShowDevices) } }
-                            if (!state.connected && state.devices.any { it.selected }) item { ActionRow(mobileText(R.string.label_reconnect), Icons.Outlined.Refresh) { sheet = null; act(MobileAction.Reconnect) } }
-                        }
-                    }
                     MobileSheet.Attachments -> {
                         if (state.canCheckInputReceipt) item {
                             ActionRow(mobileText(R.string.send_check_status), Icons.Outlined.History, subtitle = state.sendFeedback) {
@@ -332,7 +322,7 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updat
             HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
             Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when (state.screen) {
-                MobileScreen.Devices -> HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
+                MobileScreen.Devices -> if (state.devices.isNotEmpty()) HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
                 MobileScreen.Tasks -> {
                     SpaceFilterAction(state) { act(MobileAction.ChooseSpaceFilter) }
                     if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
@@ -376,21 +366,6 @@ private fun SpaceFilterAction(state: MobileUiState, choose: () -> Unit) {
             Spacer(Modifier.width(4.dp))
             Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
         }
-    }
-}
-
-@Composable
-private fun DeviceChip(state: MobileUiState, open: () -> Unit) {
-    Row(
-        Modifier.heightIn(min = 48.dp).widthIn(max = 148.dp).clip(MaterialTheme.shapes.small)
-            .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }
-            .clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(if (state.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
-        Spacer(Modifier.width(7.dp))
-        Text(state.deviceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -480,27 +455,30 @@ private fun SectionHeading(title: String, actionLabel: String? = null, action: (
 @Composable
 private fun DeviceList(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
     if (state.devices.isEmpty()) {
-        EmptyPane(mobileText(R.string.label_connect_your_service), mobileText(R.string.mobile_scan_the_pairing_qr_code_on_lexora_desktop_each), mobileText(R.string.label_scan_to_connect)) { onAction(MobileAction.ScanDevice, null) }
+        EmptyPane(mobileText(R.string.label_no_saved_services), mobileText(R.string.service_scan_desktop_code), mobileText(R.string.label_scan_to_connect)) { onAction(MobileAction.ScanDevice, null) }
     } else LazyColumn(state = rememberLazyListState(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
         items(state.devices, key = { it.id }) { device ->
             val payload = JSONObject().put("id", device.id)
+            val recovery = state.serviceAttention.takeIf { device.selected }
             Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { onAction(MobileAction.SelectDevice, payload) }.padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 16.dp),
+                Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                    if (recovery?.scanLabel != null) onAction(MobileAction.ScanDevice, null) else onAction(MobileAction.SelectDevice, payload)
+                }.padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.Dns, null, Modifier.size(24.dp), tint = if (device.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(device.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(when { device.connected -> mobileText(R.string.label_connected); device.selected -> state.connectionLabel; else -> device.lastConnectedLabel ?: mobileText(R.string.label_tap_to_connect) }, style = MaterialTheme.typography.labelMedium, color = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.devices.count { it.label == device.label } > 1) Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (device.selected) Text(recovery?.connectionMessage() ?: mobileText(state.workbenchServiceLabel), style = MaterialTheme.typography.labelMedium, color = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    recovery?.scanLabel?.let { Text(mobileText(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
                 }
                 if (device.selected) Icon(Icons.Outlined.Check, mobileText(R.string.label_current_service), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 IconButton(onClick = { onAction(MobileAction.ManageDevice, payload) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.MoreHoriz, mobileText(R.string.mobile_manage, device.label)) }
             }
             RowDivider()
         }
-        item { ActionRow(mobileText(R.string.label_add_another_service), Icons.Outlined.Add, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.ScanDevice, null) } }
         if (state.connected) item { ActionRow(mobileText(R.string.label_disconnect), Icons.Outlined.LinkOff, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.Disconnect, null) } }
     }
 }

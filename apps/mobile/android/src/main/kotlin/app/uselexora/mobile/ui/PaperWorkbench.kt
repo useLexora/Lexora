@@ -58,19 +58,13 @@ internal fun PaperWorkbench(
 ) {
     val palette = paperPalette()
     val skinHome = currentSkinHome()
-    var connectionPrompt by remember { mutableStateOf(false) }
     fun connectedAction(action: MobileAction, payload: JSONObject? = null) {
         val cachedDiscovery = state.devices.any { it.selected } && action == MobileAction.ShowTaskFilter
         val localInput = action == MobileAction.NewTask && state.devices.any { it.selected }
         val allTasks = action == MobileAction.ShowTaskFilter && payload?.optString("filter") == MobileTaskFilter.All.name
-        if (state.connected || cachedDiscovery || localInput || allTasks) onAction(action, payload) else connectionPrompt = true
+        if (state.connected || cachedDiscovery || localInput || allTasks) onAction(action, payload) else devices()
     }
     val filter: (MobileTaskFilter) -> Unit = { connectedAction(MobileAction.ShowTaskFilter, JSONObject().put("filter", it.name)) }
-    LaunchedEffect(state.connected) { if (state.connected) connectionPrompt = false }
-    if (connectionPrompt) ConnectionPromptDialog({ connectionPrompt = false }) {
-        connectionPrompt = false
-        if (state.devices.isEmpty()) onAction(MobileAction.ScanDevice, null) else devices()
-    }
     if (skinHome != null) {
         SkinnedWorkbench(skinHome, state, { connectedAction(MobileAction.NewTask) }, filter, devices, settings) { onAction(it, null) }
         return
@@ -133,7 +127,7 @@ private fun PaperWorkbenchHeader(state: MobileUiState, palette: PaperPalette, de
 private fun PaperServiceSelector(state: MobileUiState, modifier: Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Box(modifier.heightIn(min = 48.dp).testTag("service-selector")
-        .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }
+        .semantics { contentDescription = state.serviceDescription }
         .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.CenterStart) {
         Row(Modifier.testTag("service-selector-surface").clip(RoundedCornerShape(6.dp)).indication(interaction, ripple()).padding(horizontal = 4.dp, vertical = 6.dp),
@@ -164,25 +158,6 @@ private fun PaperSpaceFilter(state: MobileUiState, palette: PaperPalette, modifi
                 Icon(Icons.Outlined.ExpandMore, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-@Composable
-private fun ConnectionPromptDialog(dismiss: () -> Unit, connect: () -> Unit) {
-    SkinnedAlertDialog(
-        onDismissRequest = dismiss,
-        title = mobileText(R.string.connection_not_connected),
-        icon = Icons.Outlined.Link,
-        dismissLabel = mobileText(R.string.label_later),
-        onDismiss = dismiss,
-        confirmLabel = mobileText(R.string.label_connect_service),
-        onConfirm = connect,
-    ) {
-        Text(
-            text = mobileText(R.string.label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

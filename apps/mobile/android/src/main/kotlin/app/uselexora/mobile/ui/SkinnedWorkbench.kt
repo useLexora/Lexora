@@ -198,7 +198,7 @@ private fun SkinServiceSelector(home: SkinHome, state: MobileUiState, modifier: 
     val fonts = LocalSkinTypefaces.current
     val compact = home.layout.serviceLayout == "compact"
     SkinSurface(style, modifier.heightIn(min = home.layout.serviceHeight.dp).testTag("service-selector")
-        .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }, onClick) {
+        .semantics { contentDescription = state.serviceDescription }, onClick) {
         SkinContentRegion(home.layout.serviceContentBounds, home.layout.serviceHeight, Modifier.testTag("service-selector-surface")) {
             if (compact) {
                 Row(Modifier.fillMaxWidth().testTag("service-selector-content"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
