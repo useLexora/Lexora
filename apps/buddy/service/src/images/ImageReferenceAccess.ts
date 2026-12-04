@@ -5,6 +5,7 @@ import type { ConversationRepository } from '../storage/conversationRepository'
 import type { ConversationTreeRepository } from '../storage/conversationTreeRepository'
 import type { ExecutionRepository } from '../storage/executionRepository'
 import type { RunInputRepository } from '../storage/runInputRepository'
+import { isAttachmentImageMimeType } from '../../../shared/conversation/attachmentFormats'
 import { buddyRunOutputPayloadSchema } from '../../../shared/runs/runOutput'
 import { ArtifactError } from '../artifacts/ArtifactService'
 import { AttachmentError } from '../attachments/AttachmentService'
@@ -130,7 +131,7 @@ export class ImageReferenceAccess {
         return
       try {
         const record = this.options.attachments.getInputMetadata([id], conversationId)[0]
-        if (record?.mimeType.startsWith('image/') && record.conversationId === conversationId && record.draftId === null) {
+        if (record && isAttachmentImageMimeType(record.mimeType) && record.conversationId === conversationId && record.draftId === null) {
           items.set(id, {
             referenceId: id,
             sourceKind: 'attachment',

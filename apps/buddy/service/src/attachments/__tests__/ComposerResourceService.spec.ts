@@ -383,6 +383,25 @@ describe('review turn boundaries', () => {
 })
 
 describe('attachment working copies', () => {
+  it.each([['application/zip', 'archive.zip'], ['image/x-fixture', 'scan.raw']])('keeps %s as a file-only input through send and recovery', async (mimeType, name) => {
+    const f = await checkedTurns({ input: ['text', 'image'] })
+    const bytes = Buffer.from([0x50, 0x4B, 0x03, 0x04, 0xFE, 0xFF])
+    const draft = f.drafts.open({ draftId: 'binary', scope: { kind: 'global' }, initialContent: { ...createBuddyUserContent(), panelResourceIds: ['file'] }, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, now: new Date().toISOString() })
+    await f.service.accept({ draftId: draft.draftId, resources: [{ resourceId: 'file', name, mimeType, sizeBytes: bytes.length }] })
+    expect(await f.service.complete({ draftId: draft.draftId, resourceId: 'file', bytes })).toMatchObject({ kind: 'binary', previewUrl: null, state: 'ready' })
+    const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'send' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.prompt).toContain(`[FILE#1] "${name}" (BINARY)`)
+    for (const resolve of [f.attachments.resolveInputReferences.bind(f.attachments), f.attachments.resolveRecoveryInputReferences.bind(f.attachments)])
+      expect(await resolve(input.attachmentIds, turn.conversationId, input.prompt)).toMatchObject({ images: [], documents: [] })
+    const scratch = f.paths.conversationWorkspace(turn.conversationId)
+    await mkdir(scratch, { recursive: true })
+    const manifest = await f.attachments.materializeInputResources(createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [], messageId: 'message', prompt: input.prompt }), turn.conversationId, new AttachmentToolWorkspace(scratch))
+    const [file] = JSON.parse(manifest.split('\n')[1]!)
+    expect(file).toMatchObject({ mimeType, name, label: '[FILE#1]', content: 'file_only' })
+    expect(await readFile(file.path)).toEqual(bytes)
+  })
+
   it('preserves working edits across restart and restores deleted copies without modifying the snapshot', async () => {
     const fixture = await checkedTurns({ api: 'openai-completions' })
     const bytes = Buffer.from([0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0])
@@ -1301,7 +1320,7 @@ describe('composer resource import', () => {
     await service.accept({ draftId: 'draft-1', resources: [text] })
     await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, name: 'changed.txt' }] })).rejects.toThrow()
     expect(service.list('draft-1').map(resource => resource.resourceId)).toEqual(['existing'])
-    await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, resourceId: 'bad', name: 'bad.zip', mimeType: 'application/zip' }] })).rejects.toMatchObject({ code: 'ATTACHMENT_UNSUPPORTED' })
+    await expect(service.accept({ draftId: 'draft-1', resources: [{ ...text, resourceId: 'new' }, { ...text, resourceId: 'bad', name: 'empty.pdf', mimeType: 'application/pdf', sizeBytes: 0 }] })).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
     expect(service.list('draft-1')).toHaveLength(1)
   })
 

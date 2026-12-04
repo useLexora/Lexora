@@ -8,7 +8,7 @@ import { escapeLiteralMarkers, projectBuddyUserText, sessionReferenceText } from
 import { InputMaterialProjectionBudget } from './inputMaterialProjection'
 
 export type BuddyProjectionResource
-  = | { kind: 'image' | 'pdf' | 'audio' | 'video', name: string, nameSource?: 'file' | 'clipboard', localReference?: BuddyLocalResource }
+  = | { kind: 'image' | 'pdf' | 'audio' | 'video' | 'binary', name: string, nameSource?: 'file' | 'clipboard', localReference?: BuddyLocalResource }
     | { kind: 'text', name: string, text: string }
     | { kind: 'local', name: string, localReference: BuddyLocalResource }
 

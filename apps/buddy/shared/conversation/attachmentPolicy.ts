@@ -1,4 +1,4 @@
-import { BUDDY_MEDIA_EXTENSIONS } from './attachmentFormats'
+import { BUDDY_MEDIA_EXTENSIONS, isAttachmentImageMimeType, isDocumentMimeType } from './attachmentFormats'
 
 export const BUDDY_ATTACHMENT_COUNT_LIMIT = 16
 export const BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT = 32 * 1024 * 1024
@@ -75,14 +75,12 @@ export interface BuddyAttachmentUpload {
   name: string
 }
 
-export function getAttachmentKind(mimeType: string): 'image' | 'pdf' | 'audio' | 'video' | 'text' {
+export function getAttachmentKind(mimeType: string): 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'binary' {
   if (mimeType === 'application/pdf')
     return 'pdf'
-  if (mimeType.startsWith('image/'))
+  if (isAttachmentImageMimeType(mimeType))
     return 'image'
-  if (mimeType.startsWith('audio/'))
-    return 'audio'
-  if (mimeType.startsWith('video/'))
-    return 'video'
-  return 'text'
+  if (isDocumentMimeType(mimeType))
+    return mimeType.startsWith('audio/') ? 'audio' : 'video'
+  return isTextAttachmentMimeType(mimeType) ? 'text' : 'binary'
 }

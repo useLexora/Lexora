@@ -476,7 +476,7 @@
     <string name="error_resource_unavailable">文件或草稿已不可用 · 本地输入和已有副本保留</string>
     <string name="error_upload_conflict">文件内容或上传断点不一致 · 原副本保留，请取消后重新选择</string>
     <string name="error_local_storage_failed">文件未能完整保存 · 已下载的副本保留，请检查存储空间</string>
-    <string name="error_file_type_unsupported">当前不支持此文件类型 · 请选择文本、图片、PDF 或受支持的音视频</string>
+    <string name="error_file_type_unsupported">服务未接受此文件类型</string>
     <string name="error_method_not_available">服务当前版本尚未提供此功能 · 请更新后重试</string>
     <string name="error_desktop_unavailable">桌面端暂时无法打开 · 请确认服务所在设备已解锁</string>
     <string name="error_content_unsupported">此输入包含本版无法编辑的内容 · 原稿保留，请在桌面端处理</string>

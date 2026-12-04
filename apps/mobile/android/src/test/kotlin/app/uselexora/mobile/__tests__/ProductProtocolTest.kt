@@ -22,6 +22,13 @@ class ProductProtocolTest {
         assertTrue(schemas.valid(JSONObject().put("major", 1).put("minor", 1), outputProtocol))
         assertFalse(schemas.valid(JSONObject().put("major", 1).put("minor", 0), outputProtocol))
     }
+    @Test fun attachmentUploadSizeTiersIncludeUnrecognizedTypesWithoutChangingKnownBudgets() {
+        val policy = schemas.document.getJSONObject("uploadPolicy")
+        fun limit(mimeType: String) = app.uselexora.mobile.network.MobileFiles.uploadLimit(policy, mimeType)
+        for (type in listOf("text/csv", "application/json", "image/svg+xml")) assertEquals(type, policy.getLong("textBytes"), limit(type))
+        for (type in listOf("image/png", "audio/mpeg", "video/mp4")) assertEquals(type, policy.getLong("mediaBytes"), limit(type))
+        for (type in listOf("application/pdf", "application/zip", "application/octet-stream", "application/x-custom", "image/x-custom")) assertEquals(type, policy.getLong("maxBytes"), limit(type))
+    }
     @Test fun supportedObjectAndExclusiveBoundsAreEnforced() {
         val bounded = JSONObject("""{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":2}""")
         assertFalse(schemas.valid(0, bounded)); assertFalse(schemas.valid(2, bounded)); assertTrue(schemas.valid(1, bounded))

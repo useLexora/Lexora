@@ -27,6 +27,15 @@ class MaterialFlowInstrumentedTest {
         val parsed = IncomingMaterial.read(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(uri, uri)).putExtra(Intent.EXTRA_TEXT, "材料说明"), context.packageName)!!
         assertEquals(listOf(uri), parsed.uris)
         assertEquals(parsed, IncomingMaterial.restore(parsed.json()))
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+            for (mime in listOf("application/zip", "application/x-custom")) {
+                val share = Intent(action).setPackage(context.packageName).setType(mime)
+                assertEquals(MainActivity::class.java.name, share.resolveActivity(context.packageManager)?.className)
+                assertTrue(runCatching { IncomingMaterial.read(share, context.packageName) }.isFailure)
+            }
+        }
+        val tooMany = ArrayList((0..IncomingMaterial.MAX_FILES).map { Uri.withAppendedPath(uri, it.toString()) })
+        assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, tooMany), context.packageName) }.isFailure)
         for (blocked in listOf("file:///data/private", "content://${context.packageName}.files/exports/private")) assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, Uri.parse(blocked)), context.packageName) }.isFailure)
         assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "x".repeat(65537)), context.packageName) }.isFailure)
     }

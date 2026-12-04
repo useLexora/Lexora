@@ -24,15 +24,6 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         catch (error: SecurityException) { throw ProtocolFailure("LOCAL_STORAGE_FAILED", error) }
     private val localFiles = LocalFiles(context, transfers, store)
     private val policy = JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }).getJSONObject("uploadPolicy")
-    private fun uploadLimit(mimeType: String): Long {
-        fun includes(key: String): Boolean = policy.getJSONArray(key).let { values -> (0 until values.length()).any { values.getString(it) == mimeType } }
-        return when {
-            mimeType.startsWith("text/") || includes("textMimeTypes") -> policy.getLong("textBytes")
-            mimeType == "application/pdf" -> policy.getLong("maxBytes")
-            includes("imageMimeTypes") || includes("documentMimeTypes") -> policy.getLong("mediaBytes")
-            else -> throw ProtocolFailure("FILE_TYPE_UNSUPPORTED")
-        }
-    }
     fun stage(uri: Uri, partition: String, scope: String, targetScope: JSONObject, inputId: String? = null): JSONObject = synchronized(TransferStore.fileLock) {
         try { stageLocked(uri, partition, scope, targetScope, inputId = inputId) }
         catch (error: IOException) { throw ProtocolFailure("LOCAL_FILE_FAILED", error) }
@@ -50,8 +41,8 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         val destination = File(directory, id)
         val name = suppliedName ?: context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "attachment"
         val safeName = name.replace(Regex("[\\\\/\\p{Cntrl}]"), "_").take(255).ifBlank { "attachment" }
-        val mimeType = suppliedMime ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
-        val limit = uploadLimit(mimeType)
+        val mimeType = (suppliedMime ?: context.contentResolver.getType(uri)).orEmpty().substringBefore(';').trim().lowercase().ifEmpty { "application/octet-stream" }
+        val limit = uploadLimit(policy, mimeType)
         var capacity = localFiles.capacity()
         var available = minOf(capacity.remaining, capacity.freeDisk)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -321,6 +312,15 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         return complete
     }
     companion object {
+        internal fun uploadLimit(policy: JSONObject, mimeType: String): Long {
+            fun includes(key: String): Boolean = policy.getJSONArray(key).let { values -> (0 until values.length()).any { values.getString(it) == mimeType } }
+            return when {
+                mimeType.startsWith("text/") || includes("textMimeTypes") -> policy.getLong("textBytes")
+                mimeType == "application/pdf" -> policy.getLong("maxBytes")
+                includes("imageMimeTypes") || includes("documentMimeTypes") -> policy.getLong("mediaBytes")
+                else -> policy.getLong("maxBytes")
+            }
+        }
         internal fun stagedFile(context: Context, transfer: JSONObject): File? {
             val id = transfer.optString("id")
             val directory = File(context.filesDir, "staging")

@@ -12,8 +12,8 @@ import { createReadStream } from 'node:fs'
 import { mkdir, open, readFile, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileStorage } from '../../../platform/filesystem/fileStorage'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
-import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../../shared/conversation/attachmentPolicy'
+import { isAttachmentImageMimeType, isDocumentMimeType, normalizeAttachmentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { getBuddyUserContentResourceIds } from '../../../shared/conversation/buddyUserContent'
 import { PRIVATE_NETWORK_LIMITS as limits } from '../../../shared/privateNetwork/limits'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
@@ -197,7 +197,7 @@ export class RemoteUploadService {
         const generation = database.prepare('SELECT data_generation FROM storage_profile WHERE id = 1').get()!.data_generation
         const grant = Number(database.prepare('SELECT grant_generation FROM remote_devices WHERE id = ?').get(principal.actorId)?.grant_generation ?? 0)
         database.prepare(`INSERT INTO remote_uploads (id,actor_id,data_generation,grant_generation,draft_id,expected_revision,file_id,name,mime_type,size_bytes,sha256,state,resource_id,attachment_id,created_ms,expires_ms,input_id)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,'receiving',?,?,?,?,?)`).run(id, principal.actorId, generation, grant, intent.draftId, intent.expectedRevision, file.id, intent.file.name, intent.file.mimeType, intent.file.sizeBytes, intent.file.sha256, randomUUID(), randomUUID(), this.#now(), this.#now() + limits.uploadLifetimeMs, inputId)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,'receiving',?,?,?,?,?)`).run(id, principal.actorId, generation, grant, intent.draftId, intent.expectedRevision, file.id, intent.file.name, normalizeAttachmentMimeType(intent.file.mimeType), intent.file.sizeBytes, intent.file.sha256, randomUUID(), randomUUID(), this.#now(), this.#now() + limits.uploadLifetimeMs, inputId)
         return { target: { uploadId: id, draftId: intent.draftId }, result: { uploadId: id } }
       }
     }
@@ -223,7 +223,8 @@ export class RemoteUploadService {
         }
         if (isDocumentMimeType(row.mime_type))
           await validateDocumentBytes(path, row.mime_type)
-        else await validateResourceBytes({ mimeType: row.mime_type, sizeBytes: row.size_bytes }, await readFile(path))
+        else if (isAttachmentImageMimeType(row.mime_type) || isTextAttachmentMimeType(row.mime_type))
+          await validateResourceBytes({ mimeType: row.mime_type, sizeBytes: row.size_bytes }, await readFile(path))
         this.#owned(row.id, principal)
         if (path !== row.path) {
           await fileStorage.replace(path, row.path)

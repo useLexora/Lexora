@@ -33,6 +33,7 @@ import type { ComposerResourceChange, ComposerResourceChangeReason } from './com
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, getAttachmentKind } from '../../../shared/conversation/attachmentPolicy'
 import { getBuddyUserContentResourceIds, readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 import { buddyComposerResourceAcceptSchema, buddyComposerSourceListSchema, buddyComposerSourceSelectSchema, buddyComposerSpaceFileSelectSchema } from '../../../shared/conversation/composerResource'
@@ -46,6 +47,7 @@ import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { requireActiveSpace } from '../spaces/requireActiveSpace'
 import { ComposerResourceConflictError } from '../storage/composerResourceRepository'
 import { readTransactionFailure } from '../storage/transaction'
+import { storedAttachmentMetadata } from './attachmentMetadata'
 import { AttachmentError, DRAFT_ATTACHMENT_RETENTION_MS, normalizeAttachmentMetadata } from './AttachmentService'
 import { ComposerDirectorySources } from './ComposerDirectorySources'
 import { historicalComposerSources } from './historicalComposerSources'
@@ -394,7 +396,7 @@ export class ComposerResourceService {
     }
     if ('messageId' in source) {
       const attachment = this.#resolveMessageInput(source)
-      return { metadata: { ...normalizeAttachmentMetadata(attachment), nameSource: attachment.nameSource, sourcePath: attachment.sourcePath }, source }
+      return { metadata: storedAttachmentMetadata(attachment), source }
     }
     const resolved = await this.#resolveSpaceFile(source)
     return { metadata: resolved.metadata, source: { localReference: resolved.localReference, origin: resolved.source } }
@@ -427,7 +429,7 @@ export class ComposerResourceService {
       if (scope.branchId !== source.branchId)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
       const attachment = this.#resolveMessageInput(source)
-      return { attachmentId: attachment.id, bytes: new Uint8Array(), metadata: { ...normalizeAttachmentMetadata(attachment), nameSource: attachment.nameSource, sourcePath: attachment.sourcePath } }
+      return { attachmentId: attachment.id, bytes: new Uint8Array(), metadata: storedAttachmentMetadata(attachment) }
     }
     const resolved = await this.#resolveSpaceFile(source)
     if (resolved.source.bindingRevision !== source.bindingRevision)
@@ -470,9 +472,9 @@ export class ComposerResourceService {
     if (localReference.path !== source.localReference.path || localReference.kind !== source.localReference.kind)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const input: BuddyUserMessageResourceSnapshot = { localReference, resourceId: resource.resourceId }
-    const nativeSupported = model && (localReference.mimeType.startsWith('image/')
+    const nativeSupported = model && (isAttachmentImageMimeType(localReference.mimeType)
       ? model.input.includes('image')
-      : (model.fileInputMimeTypes as readonly string[]).includes(localReference.mimeType))
+      : isDocumentMimeType(localReference.mimeType) && model.fileInputMimeTypes.includes(localReference.mimeType))
     if (!uploads || localReference.kind !== 'file' || !nativeSupported || localReference.sizeBytes > remainingBytes)
       return { bytes: 0, input }
     try {
@@ -826,7 +828,7 @@ function toPublicResource(resource: ComposerResourceRecord): BuddyComposerResour
   const localReference = resource.source && 'localReference' in resource.source ? resource.source.localReference : undefined
   const base = {
     draftId: resource.draftId,
-    kind: localReference?.kind === 'directory' ? 'directory' as const : resource.mimeType === 'application/octet-stream' ? 'binary' as const : getAttachmentKind(resource.mimeType),
+    kind: localReference?.kind === 'directory' ? 'directory' as const : localReference?.mimeType.startsWith('image/') ? 'image' as const : getAttachmentKind(resource.mimeType),
     localReference,
     mimeType: resource.mimeType,
     name: resource.name,
