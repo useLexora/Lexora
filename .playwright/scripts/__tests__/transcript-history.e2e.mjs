@@ -539,11 +539,11 @@ async function localStream() {
   }
 }
 
-async function configureProvider(history, baseUrl) {
+async function configureProvider(history, baseUrl, protocol = 'openai-completions') {
   await useSyntheticCredentialStorage(history)
-  await history.page.evaluate(async (baseUrl) => {
+  await history.page.evaluate(async ({ baseUrl, protocol }) => {
     const api = window.lexoraDesktop.localChat.providers
-    await api.upsertCustom({ id: 'transcript-fixture', displayName: 'Transcript fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'transcript-fixture', name: 'Transcript fixture', input: ['text'], reasoning: false, contextWindow: 1000000, maxTokens: 65536 }] })
+    await api.upsertCustom({ id: 'transcript-fixture', displayName: 'Transcript fixture', api: protocol, baseUrl, enabled: true, models: [{ id: 'transcript-fixture', name: 'Transcript fixture', input: ['text'], reasoning: false, contextWindow: 1000000, maxTokens: 65536 }] })
     const stop = api.onAuthChallenge((challenge) => {
       if (challenge.providerId === 'transcript-fixture' && challenge.type === 'secret')
         void api.respondToAuth(challenge.challengeId, 'offline-fixture-key')
@@ -555,12 +555,275 @@ async function configureProvider(history, baseUrl) {
       stop()
     }
     await api.setDefaultModel({ providerId: 'transcript-fixture', modelId: 'transcript-fixture', reasoning: null })
-  }, baseUrl)
+  }, { baseUrl, protocol })
 }
 
 async function waitForChunk(history, marker) {
   await expect.poll(() => history.page.evaluate(marker => window.__transcriptHistory.events.some(event => event.includes(marker)), marker), { timeout: 15000 }).toBe(true)
 }
+
+async function localResponses(maxRequests = 1) {
+  let response
+  let requests = 0
+  let sequence = 0
+  function send(type, fields) {
+    const data = { type, sequence_number: sequence++, ...fields }
+    response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+  const server = createServer(async (request, reply) => {
+    if (request.method !== 'POST' || request.url !== '/v1/responses') {
+      reply.writeHead(404).end()
+      return
+    }
+    request.resume()
+    await once(request, 'end')
+    if (++requests > maxRequests) {
+      reply.writeHead(409).end()
+      return
+    }
+    response = reply
+    reply.writeHead(200, { 'content-type': 'text/event-stream' })
+    sequence = 0
+    send('response.created', { response: { id: `resp_${requests}`, status: 'in_progress' } })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    get requests() { return requests },
+    send,
+    start: (index, item) => send('response.output_item.added', { output_index: index, item: { ...item, status: 'in_progress' } }),
+    append: (index, item, delta) => send('response.output_text.delta', { output_index: index, item_id: item.id, content_index: 0, delta }),
+    end: (index, item) => send('response.output_item.done', { output_index: index, item: { ...item, status: 'completed' } }),
+    complete(items) {
+      send('response.completed', { response: { id: `resp_${requests}`, status: 'completed', output: items.map(item => ({ ...item, status: 'completed' })) } })
+      response.end()
+    },
+    async close() {
+      response?.end()
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+function responseText(id, phase, text = '') {
+  return { id, type: 'message', role: 'assistant', phase, content: text ? [{ type: 'output_text', text, annotations: [] }] : [] }
+}
+
+test('keeps same-message commentary above a growing answer table across an in-flight renderer reload', async ({ buddy }, testInfo) => {
+  const lead = '先说明核对方法，再按阶段列出结果。'
+  const first = '| 阶段 | 核对项 |\n| --- | --- |\n| 初始 | 范围 |'
+  const extra = '\n| 复核 | 边界 |\n| 收尾 | 验收 |'
+  const leadItem = responseText('msg_commentary', 'commentary', lead)
+  const finalItem = responseText('msg_final_answer', 'final_answer', first + extra)
+  const stream = await localResponses()
+  const evidence = { checkpoints: [] }
+  try {
+    const instance = await buddy.createInstance('mixed-phases')
+    const desktop = await instance.launch({ storageAuthority: 'sqlite' })
+    const { page } = desktop
+    await configureProvider(desktop, stream.baseUrl, 'openai-responses')
+    await page.reload()
+    const editor = page.locator('.desktop-chat-composer__prosemirror:visible')
+    await expect(editor).toBeVisible()
+    evidence.window = await desktop.app.evaluate(({ app }) => ({ name: app.getName(), profile: process.env.LEXORA_BUDDY_PROFILE, display: process.env.DISPLAY }))
+    const viewport = page.locator('[data-chat-scroll-viewport]:visible')
+    const commentary = viewport.getByText(lead, { exact: true })
+    const table = viewport.getByRole('table')
+    const stop = page.getByRole('button', { name: '停止运行', exact: true })
+    async function observe() {
+      await page.evaluate(() => {
+        window.__mixedPhaseEvents = []
+        window.lexoraDesktop.localChat.chat.onRunEvent((event) => {
+          if (event.type.startsWith('message.'))
+            window.__mixedPhaseEvents.push(event)
+        })
+      })
+    }
+    async function check(name, rows, running) {
+      await expect(table).toHaveCount(1)
+      await expect(table.getByRole('row')).toHaveCount(rows + 1)
+      await expect(table.getByRole('row')).toHaveText(['阶段核对项', '初始范围', '复核边界', '收尾验收'].slice(0, rows + 1), { useInnerText: false })
+      await expect(commentary).toHaveCount(1)
+      await expect(commentary).toBeInViewport()
+      await expect(table).toBeInViewport()
+      if (running)
+        await expect(stop).toBeVisible()
+      else
+        await expect(stop).toHaveCount(0)
+      const [leadBox, tableBox] = await Promise.all([commentary.boundingBox(), table.boundingBox()])
+      const navigation = await page.evaluate(() => ({ origin: performance.timeOrigin, type: performance.getEntriesByType('navigation')[0].type }))
+      const status = await page.evaluate(id => window.lexoraDesktop.localChat.runs.get(id).then(run => run.status), evidence.runId)
+      expect(status).toBe(running ? 'running' : 'completed')
+      evidence.checkpoints.push({ name, rows, navigation, leadBox, tableBox, status })
+      const file = testInfo.outputPath(`${name}.png`)
+      await page.screenshot({ path: file, animations: 'disabled' })
+      await testInfo.attach(name, { path: file, contentType: 'image/png' })
+      expect.soft(leadBox.y + leadBox.height, `${name}: commentary bottom must not overlap or follow the table`).toBeLessThanOrEqual(tableBox.y)
+    }
+    await observe()
+    await editor.fill('请按阶段整理核对项。')
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect.poll(() => stream.requests, { timeout: 45000 }).toBe(1)
+    stream.start(0, { ...leadItem, content: [] })
+    stream.append(0, leadItem, lead)
+    stream.end(0, leadItem)
+    await expect(commentary).toBeVisible({ timeout: 45000 })
+    stream.start(1, { ...finalItem, content: [] })
+    stream.append(1, finalItem, first)
+    await expect(table.getByText('范围', { exact: true })).toBeVisible()
+    const live = await page.evaluate(() => window.__mixedPhaseEvents)
+    const closedLead = live.find(event => event.type === 'message.block.completed' && event.payload.phase === 'commentary' && event.payload.content === lead)
+    const firstDelta = live.find(event => event.type === 'message.delta' && event.payload.phase === 'final_answer')
+    expect(closedLead).toBeDefined()
+    expect(firstDelta).toBeDefined()
+    expect(firstDelta.runId).toBe(closedLead.runId)
+    expect(firstDelta.payload.messageId).toBe(closedLead.payload.messageId)
+    expect(firstDelta.sequence).toBeGreaterThan(closedLead.sequence)
+    Object.assign(evidence, { runId: firstDelta.runId, messageId: firstDelta.payload.messageId, closedLead, firstDelta })
+    await check('01-stream-before-reload', 1, true)
+    await page.reload()
+    await check('02-stream-after-reload', 1, true)
+    expect(evidence.checkpoints[1].navigation.type).toBe('reload')
+    expect(evidence.checkpoints[1].navigation.origin).toBeGreaterThan(evidence.checkpoints[0].navigation.origin)
+    await observe()
+    stream.append(1, finalItem, extra)
+    await check('03-stream-after-growth', 3, true)
+    evidence.growth = await page.evaluate(() => window.__mixedPhaseEvents.find(event => event.type === 'message.delta' && event.payload.phase === 'final_answer'))
+    expect(evidence.growth).toMatchObject({ runId: evidence.runId, payload: { delta: extra, messageId: evidence.messageId } })
+    stream.end(1, finalItem)
+    stream.complete([leadItem, finalItem])
+    await expect(stop).toHaveCount(0, { timeout: 45000 })
+    await check('04-answer-completed', 3, false)
+    evidence.answers = await page.evaluate(async (id) => {
+      const api = window.lexoraDesktop.localChat
+      const { conversationId } = await api.runs.get(id)
+      const { items } = await api.conversations.listMessages({ conversationId })
+      return items.filter(message => message.role === 'assistant').map(message => ({ id: message.id, text: message.content.text }))
+    }, evidence.runId)
+    expect(evidence.answers).toEqual([{ id: evidence.messageId, text: first + extra }])
+    expect(stream.requests).toBe(1)
+    expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+  }
+  finally {
+    await stream.close()
+    const file = testInfo.outputPath('mixed-phase-order.json')
+    await fs.writeFile(file, JSON.stringify(evidence, null, 2))
+    await testInfo.attach('mixed-phase-order', { path: file, contentType: 'application/json' })
+  }
+})
+
+test('withdraws a reclassified answer while tool arguments are still generating', async ({ buddy }, testInfo) => {
+  const chunks = ['我理解错了方向。', '现在按 cli', '-example 项目的语境，先查找“', '宿主”在这个项目里', '指的是什么、配置在哪里。']
+  const full = chunks.join('')
+  const answer = '只读工具目录已核对。'
+  const summary = '只读核对当前工具目录。'
+  const reasoning = { type: 'reasoning', id: 'rs_context', summary: [{ type: 'summary_text', text: summary }] }
+  const draft = responseText('msg_reclassified', 'final_answer')
+  const lead = responseText(draft.id, 'commentary', full)
+  const tool = { type: 'function_call', id: 'fc_lookup', call_id: 'call_lookup', name: 'lexora_tool_search', arguments: '{"namespace":"lexora_reference"}' }
+  const result = responseText('msg_result', 'final_answer', answer)
+  const stream = await localResponses(2)
+  const evidence = { checkpoints: [] }
+  let page
+  try {
+    const instance = await buddy.createInstance('reclassified-answer')
+    const desktop = await instance.launch({ storageAuthority: 'sqlite' })
+    page = desktop.page
+    await configureProvider(desktop, stream.baseUrl, 'openai-responses')
+    await page.reload()
+    const editor = page.locator('.desktop-chat-composer__prosemirror:visible')
+    await expect(editor).toBeVisible()
+    await page.evaluate(() => {
+      window.__reclassification = []
+      window.lexoraDesktop.localChat.chat.onRunEvent((event) => {
+        if (event.type.startsWith('message.') || event.type.startsWith('tool.') || event.type === 'run.progress' || event.type === 'run.completed')
+          window.__reclassification.push(event)
+      })
+    })
+    const events = () => page.evaluate(() => window.__reclassification)
+    const viewport = page.locator('[data-chat-scroll-viewport]:visible')
+    const body = viewport.locator('.is-assistant .buddy-chat-message__body')
+    const narration = viewport.locator('.buddy-chat-narration-body')
+    const stop = page.getByRole('button', { name: '停止运行', exact: true })
+    async function checkpoint(name) {
+      const file = testInfo.outputPath(`${name}.png`)
+      await page.screenshot({ path: file, animations: 'disabled' })
+      await testInfo.attach(name, { path: file, contentType: 'image/png' })
+      evidence.checkpoints.push({ name, body: await body.allTextContents(), narration: await narration.allTextContents(), sequence: (await events()).at(-1).sequence })
+    }
+    async function expectOnlyNarration() {
+      await expect(narration).toHaveText([full])
+      await expect(narration).toBeInViewport()
+      await expect(viewport.getByText(chunks[0])).toHaveCount(1)
+      await expect(body.filter({ hasText: chunks[0] })).toHaveCount(0)
+    }
+    await editor.fill('请只读核对工具目录。')
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect.poll(() => stream.requests, { timeout: 45000 }).toBe(1)
+    stream.start(0, { ...reasoning, summary: [] })
+    stream.send('response.reasoning_summary_text.delta', { item_id: reasoning.id, output_index: 0, summary_index: 0, delta: summary })
+    stream.end(0, reasoning)
+    stream.start(1, draft)
+    let expected = ''
+    for (const chunk of chunks) {
+      stream.append(1, draft, chunk)
+      expected += chunk
+      await expect(body).toHaveText([expected])
+    }
+    const deltas = (await events()).filter(e => e.type === 'message.delta')
+    const { runId, payload: { messageId } } = deltas[0]
+    expect(deltas.map(e => [e.runId, e.payload.messageId, e.payload.contentIndex, e.payload.phase, e.payload.delta]))
+      .toEqual(chunks.map(chunk => [runId, messageId, 1, 'final_answer', chunk]))
+    await expect(narration).toHaveCount(0)
+    stream.end(1, lead)
+    await expectOnlyNarration()
+    const closed = (await events()).find(e => e.type === 'message.block.completed' && e.payload.kind === 'text')
+    expect(closed).toMatchObject({ runId, payload: { messageId, contentIndex: 1, phase: 'commentary', content: full } })
+    expect(closed.sequence).toBeGreaterThan(deltas.at(-1).sequence)
+    stream.start(2, { ...tool, arguments: '' })
+    const args = delta => stream.send('response.function_call_arguments.delta', { item_id: tool.id, output_index: 2, delta })
+    args(tool.arguments.slice(0, -2))
+    await expect.poll(async () => (await events()).find(e => e.type === 'run.progress' && e.payload.phase === 'tool_input_generating')).toMatchObject({ runId, payload: { toolName: tool.name } })
+    await expect(page.getByText('正在生成参数', { exact: true }).first()).toBeVisible()
+    await expect(stop).toBeVisible()
+    await expectOnlyNarration()
+    await expect(body).toHaveCount(0)
+    const pending = await events()
+    const generating = pending.find(e => e.type === 'run.progress' && e.payload.phase === 'tool_input_generating')
+    expect(generating.sequence).toBeGreaterThan(closed.sequence)
+    expect(pending.some(e => e.type === 'message.completed' || e.type === 'tool.started')).toBe(false)
+    await checkpoint('01-tool-arguments-generating')
+    args(tool.arguments.slice(-2))
+    stream.end(2, tool)
+    stream.complete([reasoning, lead, tool])
+    await expect.poll(() => stream.requests, { timeout: 45000 }).toBe(2)
+    const afterTool = await events()
+    const completed = afterTool.find(e => e.type === 'message.completed' && e.payload.messageId === messageId)
+    expect(completed).toMatchObject({ runId, payload: { phase: 'commentary', stopReason: 'tool_use', content: { text: full } } })
+    expect(completed.sequence).toBeGreaterThan(generating.sequence)
+    expect(afterTool.find(e => e.type === 'tool.completed')).toMatchObject({ runId, payload: { toolName: tool.name, isError: false } })
+    await expectOnlyNarration()
+    stream.start(0, { ...result, content: [] })
+    stream.append(0, result, answer)
+    stream.end(0, result)
+    stream.complete([result])
+    await expect(stop).toHaveCount(0, { timeout: 45000 })
+    await expect(body).toHaveText([answer])
+    await expectOnlyNarration()
+    expect(await page.evaluate(id => window.lexoraDesktop.localChat.runs.get(id).then(run => run.status), runId)).toBe('completed')
+    expect(stream.requests).toBe(2)
+    await checkpoint('02-tool-turn-completed')
+  }
+  finally {
+    await stream.close()
+    evidence.events = await page?.evaluate(() => window.__reclassification).catch(() => [])
+    const file = testInfo.outputPath('reclassified-answer.json')
+    await fs.writeFile(file, JSON.stringify(evidence, null, 2))
+    await testInfo.attach('reclassified-answer', { path: file, contentType: 'application/json' })
+  }
+})
 
 test.describe('long transcript reading', () => {
   test.use({ historyShape: 'long' })

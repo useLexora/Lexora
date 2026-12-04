@@ -2,7 +2,7 @@ import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 
 import type { ChatProjectionReducer } from './chatRunEventProjection'
-import { readAssistantTextPhase, readPayload } from './chatRunEventProjection'
+import { readAssistantTextPhase, readNonnegativeInteger, readPayload } from './chatRunEventProjection'
 
 export interface StreamingAssistantMessage {
   id: string
@@ -64,8 +64,19 @@ export function createChatRunStreamingMessageReducer(
     orderCreatedAt: string
     orderSequence: number
     sourceCreatedAt: string
-    text: string
+    // null 键用于无索引的旧事件；null 值阻止已转为说明的块被迟到增量恢复。
+    blocks: Map<number | null, string | null>
   }>()
+
+  function candidateFor(messageId: string, event: LocalRunEvent) {
+    let candidate = candidates.get(messageId)
+    if (!candidate) {
+      candidate = { blocks: new Map(), orderCreatedAt: event.createdAt, orderSequence: event.sequence, sourceCreatedAt: event.createdAt }
+      candidates.set(messageId, candidate)
+    }
+    candidate.sourceCreatedAt = event.createdAt
+    return candidate
+  }
 
   function append(events: ReadonlyArray<LocalRunEvent>) {
     for (const event of events) {
@@ -80,30 +91,26 @@ export function createChatRunStreamingMessageReducer(
           messageStartedAtById.set(messageId, event.createdAt)
         if (!isActive)
           continue
-        const current = candidates.get(messageId)
-        candidates.set(messageId, {
-          orderCreatedAt: current?.orderCreatedAt ?? event.createdAt,
-          orderSequence: current?.orderSequence ?? event.sequence,
-          sourceCreatedAt: event.createdAt,
-          text: '',
-        })
+        candidateFor(messageId, event).blocks.clear()
         continue
       }
       if (!isActive && event.type !== 'message.completed')
         continue
-      if (event.type === 'message.delta') {
+      if (event.type === 'message.delta' || (event.type === 'message.block.completed' && payload.kind === 'text')) {
+        const index = readNonnegativeInteger(payload.contentIndex)
         if (readAssistantTextPhase(payload.phase) === 'commentary') {
-          candidates.delete(messageId)
-          continue
+          const { blocks } = candidateFor(messageId, event)
+          if (index === null)
+            blocks.delete(null)
+          else
+            blocks.set(index, null)
         }
-        const delta = typeof payload.delta === 'string' ? payload.delta : ''
-        const current = candidates.get(messageId)
-        candidates.set(messageId, {
-          orderCreatedAt: current?.orderCreatedAt ?? event.createdAt,
-          orderSequence: current?.orderSequence ?? event.sequence,
-          sourceCreatedAt: event.createdAt,
-          text: (current?.text ?? '') + delta,
-        })
+        else if (event.type === 'message.delta' && typeof payload.delta === 'string') {
+          const { blocks } = candidateFor(messageId, event)
+          const previous = blocks.get(index)
+          if (previous !== null)
+            blocks.set(index, (previous ?? '') + payload.delta)
+        }
         continue
       }
       if (event.type === 'message.completed') {
@@ -113,29 +120,25 @@ export function createChatRunStreamingMessageReducer(
           continue
         }
         const content = readPayload(payload.content)
-        const text = typeof content?.text === 'string'
-          ? content.text
-          : candidates.get(messageId)?.text ?? ''
-        const current = candidates.get(messageId)
-        candidates.set(messageId, {
-          orderCreatedAt: current?.orderCreatedAt ?? event.createdAt,
-          orderSequence: current?.orderSequence ?? event.sequence,
-          sourceCreatedAt: event.createdAt,
-          text,
-        })
+        const { blocks } = candidateFor(messageId, event)
+        if (typeof content?.text === 'string') {
+          blocks.clear()
+          blocks.set(null, content.text)
+        }
       }
     }
   }
 
   function project(): ReadonlyArray<ChatRunStreamingMessage> {
     return [...candidates.entries()].flatMap(([messageId, candidate]): ChatRunStreamingMessage[] => {
-      if (!candidate.text.trim())
+      const text = [...candidate.blocks.values()].join('')
+      if (!text.trim())
         return []
       return [{
         message: {
           attachments: [],
           branchId: run.branchId,
-          content: { text: candidate.text },
+          content: { text },
           conversationId: run.conversationId,
           createdAt: messageStartedAtById.get(messageId) ?? candidate.sourceCreatedAt,
           id: messageId,
@@ -144,7 +147,7 @@ export function createChatRunStreamingMessageReducer(
         },
         orderCreatedAt: candidate.orderCreatedAt,
         orderSequence: candidate.orderSequence,
-        text: candidate.text,
+        text,
       }]
     })
   }
