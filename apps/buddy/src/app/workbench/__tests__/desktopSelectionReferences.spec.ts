@@ -1,5 +1,5 @@
 import type { DesktopBrowserApi } from '@buddy-shared/browser/browserDesktopApi'
-import type { BuddyViewQuote } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyMessageQuote, BuddyViewQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { TaskWorkspacePool } from '../TaskWorkspacePool'
 import type { TaskCapability } from '@/modules/tasks'
 import type { TaskResourcePanel } from '@/modules/tasks/contracts'
@@ -39,7 +39,7 @@ async function fixture() {
       restoration: { state: shallowRef('ready') },
       status: { isClosing: shallowRef(false) },
       execution: { isSending: shallowRef(false), isMutatingBranch: shallowRef(false) },
-      session: { currentTitle: shallowRef('Same title'), activeConversationId: shallowRef(id) },
+      session: { currentTitle: shallowRef('Same title'), activeConversationId: shallowRef(id), activeBranchId: shallowRef(`branch-${id}`), activeConversation: shallowRef<{ archivedAt?: string | null } | null>(null) },
       composer: { content: drafts.content, draftId: drafts.draftId, editorKey: drafts.editorKey, composerContent: drafts.composerContent, updateComposerContent: drafts.updateComposerContent, target: shallowRef({ kind: 'conversation', conversationId: id, branchId: 'branch' }) },
     } } as unknown as TaskCapability
   }
@@ -287,5 +287,63 @@ describe('desktop resource quote adapter', () => {
     expect(f.openFile).not.toHaveBeenCalled()
     expect(await f.host.locate(f.quote)).toBe(true)
     expect(f.locateFile).toHaveBeenCalledWith(f.quote.source.file)
+  })
+
+  it('captures chat pane selections with self as default target and routes message quotes to other split panes', async () => {
+    const f = await fixture()
+    const messageQuote: BuddyMessageQuote = {
+      id: 'chat-quote-1',
+      text: 'Quoted from pane A',
+      textOffset: 5,
+      source: { conversationId: 'a', branchId: 'branch-a', messageId: 'msg-1', role: 'assistant', runId: 'run-1' },
+    }
+    const request = f.host.capture(f.a, messageQuote)!
+    expect(request.defaultId).toBe(f.a)
+    expect(request.isSplit).toBe(true)
+    expect(request.targets.map(target => target.id)).toEqual([f.a, f.b])
+    f.draftsB.updateComposerContent('Follow-up in pane B', userContentToChatComposerDocument(createBuddyUserContent('Follow-up in pane B')))
+    expect(f.host.add(request, f.b)).toBe('added')
+    expect(chatComposerDocumentToUserContent(f.draftsA.composerContent.value).quotes).toBeUndefined()
+    expect(chatComposerDocumentToUserContent(f.draftsB.composerContent.value).quotes).toEqual([messageQuote])
+    expect(chatComposerDocumentToUserContent(f.draftsB.composerContent.value).resourceQuotes).toBeUndefined()
+    expect(f.draftsB.draft.value).toBe('Follow-up in pane B')
+  })
+
+  it('allows quoting from a sending or archived chat pane into another writable pane without substituting defaultId', async () => {
+    const f = await fixture()
+    const messageQuote: BuddyMessageQuote = {
+      id: 'chat-quote-busy',
+      text: 'Streaming text',
+      source: { conversationId: 'a', branchId: 'branch-a', messageId: 'msg-2', role: 'assistant', runId: 'run-2' },
+    }
+    ;(f.tasks.get('a')!.workspace.execution.isSending as { value: boolean }).value = true
+    const busyRequest = f.host.capture(f.a, messageQuote)!
+    expect(busyRequest.defaultId).toBeNull()
+    expect(busyRequest.targets.map(target => target.id)).toEqual([f.b])
+    expect(f.host.add(busyRequest, f.b)).toBe('added')
+    ;(f.tasks.get('a')!.workspace.execution.isSending as { value: boolean }).value = false
+    ;(f.tasks.get('a')!.workspace.session.activeConversation as { value: { archivedAt: string } | null }).value = { archivedAt: '2026-10-01T00:00:00.000Z' }
+    const archivedRequest = f.host.capture(f.a, { ...messageQuote, id: 'chat-quote-archived', text: 'Archived text' })!
+    expect(archivedRequest.defaultId).toBeNull()
+    expect(archivedRequest.targets.map(target => target.id)).toEqual([f.b])
+  })
+
+  it('locates cross-pane message quotes by revealing and focusing the matching open pane', async () => {
+    const f = await fixture()
+    f.controller.focus(f.b)
+    const messageQuote: BuddyMessageQuote = {
+      id: 'chat-quote-locate',
+      text: 'Locate me in pane A',
+      source: { conversationId: 'a', branchId: 'branch-a', messageId: 'msg-3', role: 'assistant', runId: 'run-3' },
+    }
+    const revealMessage = vi.fn(async () => {
+      f.controller.updateView(f.a, { state: { ...f.controller.layout.views[f.a]!.state, viewMode: 'canvas' } })
+      return true
+    })
+    f.host.registerMessageReveal(f.a, revealMessage)
+    expect(await f.host.locateMessage(messageQuote)).toBe(true)
+    expect(revealMessage).toHaveBeenCalledWith(messageQuote, expect.any(Function))
+    expect(f.controller.layout.views[f.controller.pane(f.controller.layout.activePane)!.view!]!.id).toBe(f.a)
+    expect(await f.host.locateMessage({ ...messageQuote, source: { ...messageQuote.source, conversationId: 'missing' } })).toBe(false)
   })
 })

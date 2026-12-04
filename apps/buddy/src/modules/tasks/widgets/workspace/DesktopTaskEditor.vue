@@ -28,7 +28,7 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopTaskArchiveNotice from '../task-index/DesktopTaskArchiveNotice.vue'
 import DesktopTaskPartners from './DesktopTaskPartners.vue'
 
-const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean, viewId?: string }>(), { active: true })
 const emit = defineEmits<{ ready: [] }>()
 const router = useRouter()
 const {
@@ -150,6 +150,7 @@ useProvideChatContent({
     <DesktopTaskArchiveNotice v-if="tasks.session.activeTask.value?.archivedAt" :task="tasks.session.activeTask.value" :actions="tasks.index.archive" :language="language" />
     <DesktopChatWorkspace
       :active="active"
+      :view-id="viewId"
       :reading-positions="readingPositions"
       :view-mode="viewMode"
       :reveal-message-id="notificationTargetMessageId"

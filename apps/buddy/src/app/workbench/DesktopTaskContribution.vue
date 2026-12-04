@@ -119,7 +119,7 @@ watch(() => task.value?.session.currentTitle.value, (title) => {
 
 <template>
   <DesktopTaskViewProvider v-if="editorTask" :context="context">
-    <DesktopTaskEditor v-model:view-mode="viewMode" :active="visible" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
+    <DesktopTaskEditor v-model:view-mode="viewMode" :active="visible" :view-id="view.id" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
       <template #title>
         <WorkbenchPaneTitle :view="view" />
       </template>

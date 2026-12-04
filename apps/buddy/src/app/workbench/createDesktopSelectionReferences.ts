@@ -1,6 +1,5 @@
 import type { Ref } from 'vue'
 import type { BuiltinSelectionReferenceOptions } from './builtinSelectionReferenceProviders'
-import type { TaskWorkspacePool } from './TaskWorkspacePool'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { SelectionReferenceTarget } from '@/shared/ui/selection/workbenchSelectionReferences'
 import { buddyUserContentToText } from '@buddy-shared/conversation/buddyUserContent'
@@ -12,7 +11,6 @@ import { panes } from '@/workbench/common/workbench'
 import { registerBuiltinSelectionReferenceProviders } from './builtinSelectionReferenceProviders'
 
 export function createDesktopSelectionReferences(options: BuiltinSelectionReferenceOptions & {
-  pool: TaskWorkspacePool
   language: Readonly<Ref<BuddyLocale>>
 }) {
   const references = new WorkbenchSelectionReferences({
@@ -33,7 +31,8 @@ export function createDesktopSelectionReferences(options: BuiltinSelectionRefere
         const view = pane.view ? options.controller.layout.views[pane.view] : null
         const task = view && options.pool.peek(view.resource)
         if (!view || !task || task.workspace.restoration.state.value !== 'ready' || task.workspace.status.isClosing.value
-          || task.workspace.execution.isSending.value || task.workspace.execution.isMutatingBranch.value) {
+          || task.workspace.execution.isSending.value || task.workspace.execution.isMutatingBranch.value
+          || task.workspace.session.activeConversation?.value?.archivedAt) {
           return []
         }
         const workspace = task.workspace

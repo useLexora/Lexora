@@ -7,6 +7,7 @@ import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 
 export interface ChatWorkspaceProps {
   active?: boolean
+  viewId?: string
   readingPositions?: ChatReadingPositions
   viewMode?: 'chat' | 'canvas'
   revealMessageId: string | null
