@@ -4,6 +4,23 @@ import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
 import app.uselexora.mobile.session.MobileOperationFailure
 
+internal val MobileOperationFailure.scanLabel: Int? get() = when (code) {
+    "NOT_AUTHORIZED", "DATA_GENERATION_CHANGED" -> R.string.service_pair_again
+    "TLS_IDENTITY_MISMATCH" -> R.string.service_check_code
+    else -> null
+}
+
+internal val MobileUiState.serviceAttention: MobileOperationFailure? get() =
+    connectionFailure?.takeIf { !connected && (it.scanLabel != null || it.code == "PROTOCOL_INCOMPATIBLE") }
+
+internal fun MobileOperationFailure.connectionMessage(): String = when (code) {
+    "NOT_AUTHORIZED" -> mobileText(R.string.service_authorization_expired)
+    "TLS_IDENTITY_MISMATCH" -> mobileText(R.string.service_identity_mismatch)
+    "DATA_GENERATION_CHANGED" -> mobileText(R.string.service_data_changed)
+    "PROTOCOL_INCOMPATIBLE", "INVALID_ENDPOINT", "INVALID_PAIRING_CODE", "PAIRING_EXPIRED", "PAIRING_UNAVAILABLE", "RECOVERY_CLOSED", "SERVICE_UNREACHABLE" -> MobileFailurePresentation.message(this)
+    else -> mobileText(R.string.mobile_pairing_failed)
+}
+
 object MobileFailurePresentation {
     val NETWORK_UNAVAILABLE_NOTICE get() = mobileText(R.string.error_service_unreachable)
     fun message(failure: MobileOperationFailure): String = when (failure.code) {

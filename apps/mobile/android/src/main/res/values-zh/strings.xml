@@ -5,7 +5,13 @@
     <string name="mobile_partner_model_default">伙伴默认模型</string>
     <string name="mobile_partner_model_explicit">此任务的模型设置</string>
     <string name="mobile_partner_model_snapshot">加入任务时的模型快照</string>
-    <string name="mobile_pairing_close_hint">关闭只收起此页面，不会删除已保存连接。</string>
+    <string name="service_scan_desktop_code">扫描桌面端的配对码</string>
+    <string name="service_authorization_expired">设备授权已失效</string>
+    <string name="service_identity_mismatch">服务身份不匹配</string>
+    <string name="service_data_changed">服务数据已变更</string>
+    <string name="service_pair_again">重新配对</string>
+    <string name="service_check_code">核对二维码</string>
+    <string name="service_action_named">%1$s：%2$s</string>
     <string name="command_history_empty">此连接没有操作记录。</string>
     <string name="command_no_record_hint">尚未找到回执，不代表原操作从未执行。请核对原回执或任务，不会自动重发。</string>
     <string name="command_record_identifier">原操作编号：%1$s</string>
@@ -75,10 +81,10 @@
     <string name="mobile_partner_scope">只影响后续输入，不改变历史作者或已接受运行。</string>
     <string name="mobile_remove_partner_confirm">将此伙伴移出任务？已有历史与已接受运行会保留。</string>
     <string name="mobile_pairing_title">连接服务</string>
-    <string name="mobile_pairing_wait">正在验证服务身份并建立安全连接…</string>
-    <string name="mobile_pairing_sync">已配对，正在连接并加载任务信息…</string>
-    <string name="mobile_pairing_done">配对成功，任务信息已就绪。</string>
-    <string name="mobile_pairing_failed">连接尚未完成，已保存连接和输入会保留。</string>
+    <string name="mobile_pairing_wait">正在验证服务身份…</string>
+    <string name="mobile_pairing_sync">已配对，等待任务同步…</string>
+    <string name="mobile_pairing_done">已连接，任务已同步。</string>
+    <string name="mobile_pairing_failed">连接未完成</string>
     <string name="mobile_check_receipt">查询原回执</string>
     <string name="mobile_view_original_input">查看已保存输入</string>
     <string name="mobile_source_changed_input">原来源已失效，请查看保留的输入并重新选择有效来源，不要重发此次操作。</string>
@@ -206,7 +212,6 @@
     <string name="label_light">浅色</string>
     <string name="label_dark">深色</string>
     <string name="label_add_to_input">添加到输入</string>
-    <string name="label_add_another_service">添加另一个服务</string>
     <string name="label_add_attachment">添加附件</string>
     <string name="label_clear_search">清空搜索</string>
     <string name="label_tap_to_connect">点按连接</string>
@@ -239,7 +244,6 @@
     <string name="label_no_tasks_in_this_space_yet">这个空间还没有任务</string>
     <string name="label_progress_history">进展与历史</string>
     <string name="label_in_progress">进行中</string>
-    <string name="label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress">连接 Lexora 服务后，即可开始任务和查看进展。</string>
     <string name="label_connection_history">连接与记录</string>
     <string name="label_connect_your_service">连接你的服务</string>
     <string name="label_connect_service">连接服务</string>
@@ -548,8 +552,6 @@
     <string name="mobile_view_spaces">查看空间</string>
     <string name="mobile_my_lexora_service">我的 Lexora 服务</string>
     <string name="mobile_local_interface_demo">本地界面示例</string>
-    <string name="mobile_last_connected">最近连接 %1$s</string>
-    <string name="mobile_switching_services">正在切换服务…</string>
     <string name="mobile_rename">重命名</string>
     <string name="mobile_connection_settings">连接设置</string>
     <string name="mobile_unpair">退出配对</string>
@@ -610,7 +612,6 @@
     <string name="mobile_the_service_updated_this_task_s_execution_mode">服务已更新此任务的执行方式</string>
     <string name="mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code">尚未完成配对 · 请扫描服务的配对二维码</string>
     <string name="mobile_currently_disconnected">当前未连接</string>
-    <string name="mobile_authenticated_connection_established">已建立身份验证连接</string>
     <string name="mobile_address">地址：%1$s\n%2$s</string>
     <string name="mobile_cancel_pairing">放弃配对</string>
     <string name="mobile_remove_incomplete_pairing">移除未完成的配对</string>
@@ -625,7 +626,6 @@
     <string name="mobile_remove_connection">移除连接</string>
     <string name="mobile_revoking_service_access">正在撤销服务授权…</string>
     <string name="mobile_removing_phone_connection">正在移除手机连接…</string>
-    <string name="mobile_no_service_connected_scan_a_qr_code_to_connect">未连接服务 · 扫码建立新连接</string>
     <string name="mobile_service_access_revoked_local_inputs_remain_available_in_draft">服务已撤销授权，本地输入仍保存在手机上。</string>
     <string name="mobile_phone_connection_removed_service_access_revocation_is_unconfirmed">手机连接已移除 · 服务授权尚未确认撤销</string>
     <string name="mobile_review_operation">审阅操作</string>
@@ -711,9 +711,7 @@
     <string name="mobile_could_not_open_the_save_location_the_phone_copy">无法打开保存位置 · 手机副本保留</string>
     <string name="mobile_no_compatible_app_available_save_to_a_file_instead">没有可用的应用 · 可以保存到文件</string>
     <string name="mobile_could_not_grant_another_app_read_access_the_phone">无法授权其他应用读取 · 手机副本保留</string>
-    <string name="mobile_verifying_service_identity">正在验证服务身份…</string>
     <string name="mobile_service_paired">服务已配对</string>
-    <string name="mobile_pairing_incomplete_restoring_the_previous_service_connection">配对未完成，正在恢复原服务连接</string>
     <string name="mobile_task_input_and_recovery">任务 %1$s · 中文输入与恢复 😀</string>
     <string name="mobile_demo_streaming_frame">示例持续输出 · 第 %1$s 帧</string>
     <string name="mobile_restoring_connection">正在恢复连接…</string>
@@ -791,7 +789,6 @@
     <string name="mobile_still_connected_retry_loading_tasks">连接仍在，请重试获取任务。</string>
     <string name="mobile_syncing_this_service_s_tasks_and_spaces">正在同步这个服务的任务和空间。</string>
     <string name="mobile_write_a_question_or_idea_lexora_will_send_it">写下问题或想法，Lexora 会交给服务处理。</string>
-    <string name="mobile_scan_the_pairing_qr_code_on_lexora_desktop_each">扫描 Lexora 桌面端的配对二维码。每个服务的任务与空间会分别保留。</string>
     <string name="mobile_manage">管理%1$s</string>
     <string name="mobile_view">查看 %1$s</string>
     <plurals name="mobile_view_attachments">

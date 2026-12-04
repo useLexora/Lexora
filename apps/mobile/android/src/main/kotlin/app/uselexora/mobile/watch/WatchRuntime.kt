@@ -18,8 +18,6 @@ import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProductProjection
 import app.uselexora.mobile.protocol.ProductSubscription
 import app.uselexora.mobile.session.MobileConnectionSession
-import app.uselexora.mobile.session.MobileOperationFailure
-import app.uselexora.mobile.ui.MobileFailurePresentation
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.Executors
@@ -46,10 +44,8 @@ internal class WatchRuntime private constructor(private val context: Context) {
             display.reportBackground(WatchStatus.Offline())
         },
         connected = { client, identity -> onBackgroundConnected(client, identity.partition) },
-        status = { _, phase -> display.reportBackground(WatchStatus.Offline(phase)) },
-        failureMessage = { error -> MobileFailurePresentation.message(MobileOperationFailure.from(error)) },
+        status = { phase, _ -> display.reportBackground(WatchStatus.Offline(phase)) },
         synchronization = {}, projection = { _, _, _ -> },
-        recoverable = { error -> MobileOperationFailure.from(error).code == "SERVICE_UNREACHABLE" },
     )
 
     fun resume() {

@@ -70,7 +70,8 @@ object MobileUiTestDriver {
 
     fun exists(value: String, prefix: Boolean = false): Boolean = find(value, prefix) != null
     fun contains(value: String): Boolean = visit { node -> visible(node) && listOf(node.text?.toString(), node.contentDescription?.toString()).filterNotNull().any { it.contains(value) } } != null
-    fun connected(): Boolean = contains("已连接服务") || (existsTag("conversation-settings") && exists("已连接"))
+    fun connected(): Boolean = byId("service-selector")?.contentDescription?.toString()?.endsWith(" · 已连接") == true ||
+        (existsTag("conversation-settings") && exists("已连接"))
     fun enabled(value: String): Boolean = find(value)?.let { node ->
         var current: AccessibilityNodeInfo = node
         while (current.refresh() && !current.isClickable && current.isEnabled) current = current.parent ?: break

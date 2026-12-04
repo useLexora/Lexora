@@ -17,10 +17,11 @@ import app.uselexora.mobile.session.MobileConnectionPhase
 
 internal val MobileUiState.workbenchServiceLabel: Int get() = when {
     connected -> R.string.label_connected
-    connectionPhase == MobileConnectionPhase.Retrying || connectionPhase == MobileConnectionPhase.Connecting && overview != null -> R.string.service_reconnecting
-    connectionPhase == MobileConnectionPhase.Connecting -> R.string.service_connecting
+    connectionPhase == MobileConnectionPhase.Retrying || connectionPhase == MobileConnectionPhase.Connecting -> R.string.service_connecting
     else -> R.string.service_offline
 }
+
+internal val MobileUiState.serviceDescription: String get() = listOf(deviceLabel, mobileText(workbenchServiceLabel)).joinToString(" · ")
 
 @Composable
 internal fun WorkbenchTaskStatus(state: MobileUiState, modifier: Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, retry: () -> Unit) {

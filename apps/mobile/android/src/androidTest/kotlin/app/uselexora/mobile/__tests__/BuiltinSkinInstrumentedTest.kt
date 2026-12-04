@@ -58,7 +58,7 @@ class BuiltinSkinInstrumentedTest {
     }
 
     private fun state() = MobileUiState().apply {
-        connected = true; connectionLabel = mobileText(R.string.connection_connected); deviceLabel = "工作室电脑"
+        connected = true; deviceLabel = "工作室电脑"
         devices = listOf(MobileDeviceItem("studio", deviceLabel, "studio.invalid", selected = true, connected = true))
         overview = WorkbenchCounts(all = 3, approvals = 1, questions = 1, unread = 3, marked = 2)
     }
@@ -161,10 +161,10 @@ class BuiltinSkinInstrumentedTest {
                     state.connected = false
                     state.devices = state.devices.map { it.copy(label = state.deviceLabel, connected = false) }
                     state.connectionPhase = MobileConnectionPhase.Retrying
-                    state.connectionLabel = mobileText(R.string.connection_reconnecting)
                 }
                 compose.mainClock.advanceTimeBy(64)
-                label.assertTextEquals(mobileText(R.string.service_reconnecting))
+                compose.onNodeWithTag("service-selector").assertContentDescriptionEquals("${state.deviceLabel} · ${mobileText(R.string.service_connecting)}")
+                label.assertTextEquals(mobileText(R.string.service_connecting))
                 val anchor = label.fetchSemanticsNode().boundsInRoot
                 val before = signal.captureToImage().asAndroidBitmap()
                 compose.mainClock.advanceTimeBy(480)
@@ -186,7 +186,8 @@ class BuiltinSkinInstrumentedTest {
             compose.runOnIdle { state.connectionPhase = MobileConnectionPhase.Unavailable }
             signal.assertDoesNotExist()
             label.assertTextEquals(mobileText(R.string.service_offline))
-            compose.runOnIdle { state.connected = true; state.devices = state.devices.map { it.copy(connected = true) }; state.connectionLabel = mobileText(R.string.connection_connected) }
+            compose.runOnIdle { state.connected = true; state.devices = state.devices.map { it.copy(connected = true) } }
+            compose.onNodeWithTag("service-selector").assertContentDescriptionEquals("${state.deviceLabel} · 已连接")
             signal.assertDoesNotExist()
         }
     }
@@ -231,7 +232,6 @@ class BuiltinSkinInstrumentedTest {
             MobileAppearance.selectSkin(context, skinId)
             MobileAppearance.selectTheme(context, if (dark) "dark" else "light")
             MobileAppearance.selectLanguage(context, language)
-            state.connectionLabel = mobileText(R.string.connection_connected)
             if (large) state.deviceLabel = if (language == "en") "Studio editing workstation" else "工作室的剪辑工作站"
             state.devices = state.devices.map { it.copy(label = state.deviceLabel) }
         }
@@ -251,10 +251,9 @@ class BuiltinSkinInstrumentedTest {
                 state.connected = false
                 state.devices = state.devices.map { it.copy(connected = false) }
                 state.connectionPhase = MobileConnectionPhase.Retrying
-                state.connectionLabel = mobileText(R.string.connection_reconnecting)
             }
             val status = compose.onNode(hasTestTag("service-state-label") and hasAnyAncestor(hasTestTag("service-selector")), useUnmergedTree = true)
-            status.assertIsDisplayed().assertTextEquals(mobileText(R.string.service_reconnecting))
+            status.assertIsDisplayed().assertTextEquals(mobileText(R.string.service_connecting))
             val layouts = mutableListOf<TextLayoutResult>()
             status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             assertSingleLineFits(layouts.single(), "$skinId/$language reconnecting")
@@ -273,7 +272,6 @@ class BuiltinSkinInstrumentedTest {
                 state.connected = true
                 state.devices = state.devices.map { it.copy(connected = true) }
                 state.connectionPhase = MobileConnectionPhase.Idle
-                state.connectionLabel = mobileText(R.string.connection_connected)
             }
             status.assertTextEquals(mobileText(R.string.label_connected))
         }
@@ -349,8 +347,6 @@ class BuiltinSkinInstrumentedTest {
                 actions.filter { it.first == MobileAction.ShowTaskFilter }.map { it.second!!.getString("filter") }.toSet())
             state.connected = false
             state.overview = null
-
-            state.connectionLabel = mobileText(R.string.connection_disconnected)
         }
         compose.onNodeWithTag("workbench-settings").performScrollTo()
         compose.onNodeWithTag("space-filter").assertDoesNotExist()

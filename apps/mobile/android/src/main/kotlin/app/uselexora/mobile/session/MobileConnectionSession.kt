@@ -1,7 +1,5 @@
 package app.uselexora.mobile.session
 
-import app.uselexora.mobile.i18n.mobileText
-import app.uselexora.mobile.R
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -34,11 +32,9 @@ class MobileConnectionSession(
     private val onUi: (() -> Unit) -> Unit,
     private val released: () -> Unit,
     private val connected: (ProductClient, ProductIdentity) -> Unit,
-    private val status: (String, MobileConnectionPhase) -> Unit,
-    private val failureMessage: (Exception) -> String,
+    private val status: (MobileConnectionPhase, MobileOperationFailure?) -> Unit,
     private val synchronization: (String) -> Unit,
     private val projection: (String, List<JSONObject>, Long) -> Unit,
-    private val recoverable: (Exception) -> Boolean,
     private val synchronizationFailure: (Exception) -> Unit = {},
 ) {
     @Volatile var client: ProductClient? = null
@@ -93,7 +89,7 @@ class MobileConnectionSession(
         val point = if (closed) null else backgroundPoint ?: subscription?.checkpoint?.copy(recordedAt = System.nanoTime())
         invalidate()
         backgroundPoint = point
-        if (enabled() && reconnectAllowed) status(mobileText(if (connection.hasSavedIdentity()) R.string.connection_disconnected else R.string.connection_not_connected), MobileConnectionPhase.Idle)
+        if (enabled() && reconnectAllowed) status(MobileConnectionPhase.Idle, null)
     }
     fun invalidate(): Long {
         backgroundPoint = null
@@ -116,14 +112,14 @@ class MobileConnectionSession(
     private fun connectSaved() {
         if (!enabled() || !reconnectAllowed || connecting || closed) return
         connecting = true
-        if (connection.hasSavedIdentity()) status(if (reconnectAttempts > 0) mobileText(R.string.connection_retrying) else mobileText(R.string.connection_connecting), MobileConnectionPhase.Connecting)
+        if (connection.hasSavedIdentity()) status(if (reconnectAttempts > 0) MobileConnectionPhase.Retrying else MobileConnectionPhase.Connecting, null)
         handler.removeCallbacks(retry)
         reconnectRequested = false
         val requestedGeneration = generation
         work {
             try {
                 val candidate = connection.connect() ?: run {
-                    onUi { if (generation == requestedGeneration) status(mobileText(R.string.connection_not_connected), MobileConnectionPhase.Idle) }
+                    onUi { if (generation == requestedGeneration) status(MobileConnectionPhase.Idle, null) }
                     return@work
                 }
                 val identity = candidate.identity ?: throw ProtocolFailure("NOT_CONNECTED")
@@ -139,7 +135,7 @@ class MobileConnectionSession(
                 candidate.onDisconnected = { onUi {
                     if (client === candidate && generation == requestedGeneration) {
                         if (backgroundPoint == null) backgroundPoint = subscription?.checkpoint?.copy(recordedAt = System.nanoTime())
-                        released(); status(mobileText(R.string.connection_reconnecting), MobileConnectionPhase.Connecting); requestReconnect()
+                        released(); status(MobileConnectionPhase.Connecting, null); requestReconnect()
                     }
                 } }
                 val published = CompletableFuture<Unit>()
@@ -157,8 +153,9 @@ class MobileConnectionSession(
                 catch (error: Exception) { published.cancel(false); fresh.close(); candidate.close(); throw error }
             } catch (error: Exception) {
                 onUi { if (generation == requestedGeneration) {
-                    if (recoverable(error)) status(mobileText(R.string.connection_retrying), MobileConnectionPhase.Retrying)
-                    else { reconnectAllowed = false; status(failureMessage(error), MobileConnectionPhase.Unavailable) }
+                    val failure = MobileOperationFailure.from(error)
+                    if (failure.code == "SERVICE_UNREACHABLE") status(MobileConnectionPhase.Retrying, null)
+                    else { reconnectAllowed = false; status(MobileConnectionPhase.Unavailable, failure) }
                 } }
             } finally {
                 connecting = false

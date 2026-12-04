@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -289,15 +290,21 @@ class TaskDiscoveryInstrumentedTest {
     }
 
     @Test fun pairedButUnsynchronizedServiceRetriesDataWithoutAnotherScan() {
-        val state = MobileUiState().apply { pairingPhase = "syncing"; connected = true; syncFailure = "Fixture sync failed" }
+        val state = MobileUiState().apply { pairingPhase = "syncing"; connected = true; syncFailure = "Fixture sync failed"; overviewError = "Other sync error" }
         val actions = mutableListOf<MobileAction>()
         compose.setContent { LexoraTheme { PairingStatusPanel(state) { actions.add(it) } } }
-        compose.onNodeWithText(mobileText(R.string.mobile_pairing_sync)).assertIsDisplayed()
+        val panelText = SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and hasAnyAncestor(hasTestTag("pairing-status"))
+        compose.onAllNodes(panelText, useUnmergedTree = true).assertCountEquals(4)
+        compose.onNodeWithText(mobileText(R.string.mobile_service_paired)).assertIsDisplayed()
         compose.onNodeWithText("Fixture sync failed").assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.review_close)).assertIsDisplayed()
         capture("pairing-sync-failed.png")
         compose.onNodeWithText(mobileText(R.string.label_scan_to_connect)).assertDoesNotExist()
         compose.onNodeWithText(mobileText(R.string.label_retry)).performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.Refresh), actions); state.pairingPhase = "ready"; state.syncFailure = "" }
         compose.onNodeWithText(mobileText(R.string.mobile_pairing_done)).assertIsDisplayed()
+        compose.onAllNodes(panelText, useUnmergedTree = true).assertCountEquals(3)
+        compose.onNodeWithText(mobileText(R.string.review_close)).performClick()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.Refresh, MobileAction.ClosePairing), actions) }
     }
 }

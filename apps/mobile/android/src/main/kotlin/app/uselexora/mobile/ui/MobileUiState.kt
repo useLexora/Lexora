@@ -2,6 +2,7 @@ package app.uselexora.mobile.ui
 
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
+import app.uselexora.mobile.session.MobileOperationFailure
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +33,6 @@ data class MobileDeviceItem(
     val address: String,
     val selected: Boolean = false,
     val connected: Boolean = false,
-    val lastConnectedLabel: String? = null,
     val platform: String? = null,
 )
 
@@ -117,7 +117,7 @@ class MobileUiState {
     var messageMenu by mutableStateOf<MobileMessageMenu?>(null)
     var screen by mutableStateOf(MobileScreen.Workbench)
     var notice by mutableStateOf("")
-    var connectionLabel by mutableStateOf(mobileText(R.string.connection_not_connected))
+    var connectionFailure by mutableStateOf<MobileOperationFailure?>(null)
     var devicePlatform by mutableStateOf<String?>(null)
     var connectionPhase by mutableStateOf(app.uselexora.mobile.session.MobileConnectionPhase.Idle)
     var deviceLabel by mutableStateOf(mobileText(R.string.label_choose_service))

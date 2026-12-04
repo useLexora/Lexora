@@ -216,7 +216,7 @@ class DeviceSwitchInstrumentedTest {
                 } finally { automation.serviceInfo = automation.serviceInfo.apply { flags = previousFlags } }
             }
             fun awaitComputer(name: String, config: JSONObject) {
-                waitUntil(30000) { MobileUiTestDriver.contains("$name · 已连接服务") }
+                waitUntil(30000) { MobileUiTestDriver.exists("$name · 已连接") }
                 MobileUiTestDriver.clickTag("home-all-tasks")
                 waitUntil { MobileUiTestDriver.contains(config.getString("assignedTitle")) }
                 MobileUiTestDriver.openWorkbench()
@@ -241,7 +241,7 @@ class DeviceSwitchInstrumentedTest {
             awaitComputer("验收服务 B", second)
             assertFalse(MobileUiTestDriver.contains(first.getString("assignedTitle")))
             switchComputer("验收服务 B", "验收服务 A", first, captureSheet = true)
-            capture("workbench") { MobileUiTestDriver.existsTag("workbench-list") && MobileUiTestDriver.contains("验收服务 A · 已连接服务") }
+            capture("workbench") { MobileUiTestDriver.existsTag("workbench-list") && MobileUiTestDriver.exists("验收服务 A · 已连接") }
             assertFalse(MobileUiTestDriver.contains(second.getString("assignedTitle")))
             clickId("space-filter")
             waitUntil { MobileUiTestDriver.exists(first.getString("spaceName")) }

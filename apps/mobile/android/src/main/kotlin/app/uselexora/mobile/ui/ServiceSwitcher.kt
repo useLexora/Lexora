@@ -30,10 +30,10 @@ import app.uselexora.mobile.session.MobileConnectionPhase
 import org.json.JSONObject
 
 @Composable
-private fun ServiceConnectButton(device: MobileDeviceItem, onClick: () -> Unit) {
+private fun ServiceConnectButton(device: MobileDeviceItem, scanLabel: Int?, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(6.dp)
-    val description = mobileText(R.string.service_connect_named, device.label)
+    val description = if (scanLabel == null) mobileText(R.string.service_connect_named, device.label) else mobileText(R.string.service_action_named, mobileText(scanLabel), device.label)
     Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).testTag("connect-service-${device.id}")
         .semantics(mergeDescendants = true) { contentDescription = description }
         .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
@@ -41,7 +41,7 @@ private fun ServiceConnectButton(device: MobileDeviceItem, onClick: () -> Unit) 
         Surface(modifier = Modifier.heightIn(min = 32.dp).testTag("service-action-surface-${device.id}").clip(shape).indication(interaction, ripple()), shape = shape,
             color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
             Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-                Text(mobileText(R.string.service_connect), style = MaterialTheme.typography.labelMedium)
+                Text(mobileText(scanLabel ?: R.string.service_connect), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -59,19 +59,22 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(mobileText(R.string.label_connect_service), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = { close(); onAction(MobileAction.ShowDevices, null) }, modifier = Modifier.testTag("manage-services")) { Icon(Icons.Outlined.Settings, mobileText(R.string.label_manage_services), Modifier.size(21.dp)) }
-                IconButton(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) { Icon(Icons.Outlined.QrCodeScanner, mobileText(R.string.label_scan_to_connect_alternate), Modifier.size(21.dp)) }
+                if (state.devices.isNotEmpty()) IconButton(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) { Icon(Icons.Outlined.QrCodeScanner, mobileText(R.string.label_scan_to_connect_alternate), Modifier.size(21.dp)) }
             }
             if (state.devices.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 32.dp).testTag("service-empty-area"), contentAlignment = Alignment.Center) {
                     Column(Modifier.padding(horizontal = 24.dp).testTag("service-empty-message"), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(mobileText(R.string.label_no_saved_services), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
-                        Text(mobileText(R.string.label_scan_a_qr_code_to_connect_to_lexora), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Text(mobileText(R.string.service_scan_desktop_code), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        Button(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) {
+                            Text(mobileText(R.string.label_scan_to_connect))
+                        }
                     }
                 }
             } else {
                 LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 440.dp), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(state.devices, key = { it.id }) { device ->
                         val connecting = device.selected && !device.connected && state.connectionPhase in setOf(MobileConnectionPhase.Connecting, MobileConnectionPhase.Retrying)
+                        val recovery = state.serviceAttention.takeIf { device.selected }
                         val shape = RoundedCornerShape(12.dp)
                         val switching = hasCurrentService && !device.selected
                         val description = mobileText(if (switching) R.string.service_switch_named else R.string.service_connect_named, device.label)
@@ -85,27 +88,23 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
                                     ServiceIcon(Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (device.selected) Icon(Icons.Outlined.Check, mobileText(R.string.mobile_current_connection), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Text(device.label, Modifier.weight(1f).testTag("service-name-${device.id}"), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (device.selected && !device.connected && state.connectionPhase == MobileConnectionPhase.Unavailable) {
-                                        Text(state.connectionLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(device.label, Modifier.testTag("service-name-${device.id}"), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (recovery != null) {
+                                        Text(recovery.connectionMessage(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     if (state.devices.count { it.label == device.label } > 1) {
                                         Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 when {
-                                    device.connected -> Row(Modifier.testTag("service-status-${device.id}"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.secondary)
-                                        Text(mobileText(R.string.label_connected), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
-                                    }
+                                    device.connected -> Text(mobileText(R.string.label_connected), Modifier.testTag("service-status-${device.id}"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                                     connecting -> Row(Modifier.testTag("service-status-${device.id}"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                                         Text(mobileText(R.string.service_connecting), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    device.selected -> ServiceConnectButton(device, connect)
+                                    device.selected -> ServiceConnectButton(device, recovery?.scanLabel) {
+                                        if (recovery?.scanLabel == null) connect() else { close(); onAction(MobileAction.ScanDevice, null) }
+                                    }
                                     else -> Text(mobileText(if (switching) R.string.service_switch else R.string.service_connect), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                 }
                             }

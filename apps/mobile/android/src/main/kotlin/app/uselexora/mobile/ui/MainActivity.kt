@@ -42,6 +42,7 @@ import app.uselexora.mobile.network.ApprovalDocuments
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.storage.TransferStore
 import app.uselexora.mobile.network.MobileConnection
+import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.session.MobileConnectionSession
 import app.uselexora.mobile.session.AcceptedInputEcho
 import app.uselexora.mobile.session.MobileComposerSession
@@ -256,9 +257,10 @@ class MainActivity : ComponentActivity() {
                 operations.closeReview(); questions.close()
             },
             connected = { authenticated, identity ->
-                ui.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Idle
+                ui.connectionPhase = MobileConnectionPhase.Idle
+                ui.connectionFailure = null
                 if (partition != identity.partition) restoreNavigation(identity.partition)
-                partition = identity.partition; restoreInput(); refreshDevices(); refreshSpaces(); refreshPendingOperations(); ui.connectionLabel = mobileText(R.string.connection_connected)
+                partition = identity.partition; restoreInput(); refreshDevices(); refreshSpaces(); refreshPendingOperations()
                 if (ui.notice == MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE || ui.notice == mobileText(R.string.error_not_connected)) ui.notice = ""
                 bindPrimary(); bindQuestions(); if (conversationTarget != null) loadBranches()
                 if (ui.screen == MobileScreen.Tasks) loadTaskPage()
@@ -269,17 +271,14 @@ class MainActivity : ComponentActivity() {
                 if (incomingMaterials.isNotEmpty() && !ui.importingMaterial) ui.incomingMaterial = incomingMaterials.first()
                 syncUi()
             },
-            status = { label, phase ->
-                ui.connectionLabel = label; ui.connectionPhase = phase
+            status = { phase, failure ->
+                ui.connectionPhase = phase; ui.connectionFailure = failure
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline(phase))
                 if (client?.isConnected != true && ui.devices.any { it.connected }) ui.devices = ui.devices.map { it.copy(connected = false) }
-                if (ui.pairingPhase == "syncing") ui.pairingError = if (phase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) label else ""
                 syncUi()
             },
-            failureMessage = { MobileFailurePresentation.message(MobileOperationFailure.from(it)) },
             synchronization = { state ->
                 ui.synchronization = state
-                if (state == "SYNCHRONIZED") ui.connectionLabel = mobileText(R.string.connection_connected)
                 if (state != "SYNCHRONIZED") { readyContext = null; ui.conversationReady = false }
                 if (state == "SYNCING") ui.syncFailure = ""
                 if (conversationTarget == null && state == "UNSYNCHRONIZED") ui.overviewError = mobileText(R.string.mobile_task_update_failed)
@@ -288,7 +287,6 @@ class MainActivity : ComponentActivity() {
                 syncUi()
             },
             projection = { topic, items, serial -> readyContext = liveContext(); ui.readingCached = false; ui.syncFailure = ""; renderProjection(topic, items, serial); syncUi() },
-            recoverable = { MobileOperationFailure.from(it).code == "SERVICE_UNREACHABLE" },
             synchronizationFailure = { error ->
                 val notice = MobileFailurePresentation.message(MobileOperationFailure.from(error))
                 if (conversationTarget == null) ui.overviewError = notice else ui.syncFailure = notice
@@ -352,7 +350,6 @@ class MainActivity : ComponentActivity() {
                 }
             })
         }
-        ui.connectionLabel = if (demo) mobileText(R.string.mobile_local_demo) else mobileText(R.string.mobile_not_connected)
         ui.screen = MobileScreen.Workbench
         refreshDevices()
         setContent {
@@ -692,8 +689,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val devices = connection.savedDevices()
-        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint, it.selected, it.selected && client?.isConnected == true,
-            if (it.lastConnectedAt > 0) mobileText(R.string.mobile_last_connected, java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, MobileStrings.locale).format(java.util.Date(it.lastConnectedAt))) else null, platform = it.platform) }
+        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint, it.selected, it.selected && client?.isConnected == true, platform = it.platform) }
         val selected = devices.firstOrNull { it.selected }
         ui.deviceLabel = selected?.name ?: mobileText(R.string.label_connect_service)
         ui.devicePlatform = selected?.platform
@@ -724,7 +720,7 @@ class MainActivity : ComponentActivity() {
         val pending = input.flush()
         disconnecting = true; composer.isEnabled = false; navigation++
         session.invalidate()
-        ui.connectionLabel = mobileText(R.string.mobile_switching_services)
+        ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
         work {
             try {
                 pending?.get()
@@ -746,6 +742,7 @@ class MainActivity : ComponentActivity() {
         MobileDialog.showList(
             activity = this,
             title = device.name,
+            subtitle = device.endpoint.takeUnless { device.selected },
             icon = Icons.Outlined.Dns,
             items = actions.map { actionId ->
                 MobileDialogListItem(
@@ -795,8 +792,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun disconnect() {
         session.disconnect()
-        ui.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Idle
-        ui.connectionLabel = mobileText(R.string.connection_disconnected); refreshDevices()
+        ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
+        refreshDevices()
     }
     private var pendingInputScopes = emptyMap<MobileComposerSession.Scope, Boolean>()
     private var sendIssue: Pair<MobileComposerSession.Scope, String>? = null
@@ -1708,14 +1705,14 @@ class MainActivity : ComponentActivity() {
                     mobileText(
                         R.string.mobile_address,
                         current.getString("endpoint"),
-                        if (client?.isConnected != true) mobileText(R.string.mobile_currently_disconnected) else mobileText(R.string.mobile_authenticated_connection_established),
+                        ui.connectionFailure?.connectionMessage() ?: mobileText(ui.workbenchServiceLabel),
                     )
                 },
                 icon = Icons.Outlined.Dns,
                 selectable = true,
                 negative = MobileDialogAction(mobileText(R.string.review_close)),
                 positive = if (current != null && client?.isConnected != true) {
-                    MobileDialogAction(mobileText(R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
+                    MobileDialogAction(mobileText(ui.connectionFailure?.scanLabel ?: R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
                 } else null,
                 neutral = if (hasSaved) {
                     MobileDialogAction(
@@ -1760,7 +1757,7 @@ class MainActivity : ComponentActivity() {
                                     ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
                                     ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All; syncUi()
                                     ui.screen = MobileScreen.Devices; refreshDevices(); restoreInput()
-                                    ui.connectionLabel = mobileText(R.string.mobile_no_service_connected_scan_a_qr_code_to_connect)
+                                    ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
                                     ui.notice = if (revoked) mobileText(R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft) else mobileText(R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed)
                                 }
                             } finally { onUi { disconnecting = false } }
@@ -2630,7 +2627,7 @@ class MainActivity : ComponentActivity() {
         rememberNavigation()
         val previous = connection.activeDeviceId()
         val generation = session.invalidate()
-        ui.connectionLabel = mobileText(R.string.mobile_verifying_service_identity)
+        ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
         ui.pairingPhase = "verifying"; ui.pairingError = ""
         work {
             try {
@@ -2639,15 +2636,13 @@ class MainActivity : ComponentActivity() {
             } catch (failure: Exception) {
                 onUi {
                     if (generation == connectionGeneration) {
-                        if (ui.pairingPhase != null) { ui.pairingPhase = "failed"; ui.pairingError = MobileFailurePresentation.message(MobileOperationFailure.from(failure)) }
+                        val message = MobileOperationFailure.from(failure).connectionMessage()
+                        if (ui.pairingPhase != null) { ui.pairingPhase = "failed"; ui.pairingError = message }
+                        else ui.notice = message
                         refreshDevices()
-                        if (previous != null && previous == connection.activeDeviceId()) {
-                            ui.connectionLabel = mobileText(R.string.mobile_pairing_incomplete_restoring_the_previous_service_connection)
-                            resumeConnection()
-                        } else ui.connectionLabel = mobileText(R.string.connection_not_connected)
+                        if (previous != null && previous == connection.activeDeviceId()) resumeConnection()
                     }
                 }
-                throw failure
             }
         }
     }

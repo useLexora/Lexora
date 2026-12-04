@@ -5,7 +5,13 @@
     <string name="mobile_partner_model_default">Partner default model</string>
     <string name="mobile_partner_model_explicit">Task model setting</string>
     <string name="mobile_partner_model_snapshot">Model snapshot from joining this task</string>
-    <string name="mobile_pairing_close_hint">Closing only dismisses this page; saved connections are kept.</string>
+    <string name="service_scan_desktop_code">Scan the pairing code on Lexora Desktop</string>
+    <string name="service_authorization_expired">Device authorization expired</string>
+    <string name="service_identity_mismatch">Service identity mismatch</string>
+    <string name="service_data_changed">Service data changed</string>
+    <string name="service_pair_again">Pair again</string>
+    <string name="service_check_code">Verify QR code</string>
+    <string name="service_action_named">%1$s: %2$s</string>
     <string name="command_history_empty">No operation records on this connection.</string>
     <string name="command_no_record_hint">No receipt was found. This does not prove the operation never ran. Check the original receipt or task; nothing is resent automatically.</string>
     <string name="command_record_identifier">Original operation: %1$s</string>
@@ -76,10 +82,10 @@
     <string name="mobile_partner_scope">Changes affect future input only, not past authors or accepted runs.</string>
     <string name="mobile_remove_partner_confirm">Remove this partner from the task? Existing history and accepted runs are kept.</string>
     <string name="mobile_pairing_title">Connect to a service</string>
-    <string name="mobile_pairing_wait">Verifying the service identity and establishing a secure connection…</string>
-    <string name="mobile_pairing_sync">Paired. Connecting and loading task information…</string>
-    <string name="mobile_pairing_done">Paired successfully. Task information is ready.</string>
-    <string name="mobile_pairing_failed">Connection not complete. Saved connections and input are kept.</string>
+    <string name="mobile_pairing_wait">Verifying service identity…</string>
+    <string name="mobile_pairing_sync">Paired. Waiting for task sync…</string>
+    <string name="mobile_pairing_done">Connected. Tasks are up to date.</string>
+    <string name="mobile_pairing_failed">Could not connect</string>
     <string name="mobile_check_receipt">Check original receipt</string>
     <string name="mobile_view_original_input">View saved input</string>
     <string name="mobile_source_changed_input">The original source is no longer available. Review your saved input and choose a valid source; do not resend this operation.</string>
@@ -207,7 +213,6 @@
     <string name="label_light">Light</string>
     <string name="label_dark">Dark</string>
     <string name="label_add_to_input">Add to input</string>
-    <string name="label_add_another_service">Add another service</string>
     <string name="label_add_attachment">Add attachment</string>
     <string name="label_clear_search">Clear search</string>
     <string name="label_tap_to_connect">Tap to connect</string>
@@ -240,7 +245,6 @@
     <string name="label_no_tasks_in_this_space_yet">No tasks in this space yet</string>
     <string name="label_progress_history">Progress &amp; history</string>
     <string name="label_in_progress">In progress</string>
-    <string name="label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress">Connect to a Lexora service to start tasks and follow progress.</string>
     <string name="label_connection_history">Connection &amp; history</string>
     <string name="label_connect_your_service">Connect your service</string>
     <string name="label_connect_service">Connect service</string>
@@ -551,8 +555,6 @@
     <string name="mobile_view_spaces">View spaces</string>
     <string name="mobile_my_lexora_service">My Lexora service</string>
     <string name="mobile_local_interface_demo">Local interface demo</string>
-    <string name="mobile_last_connected">Last connected %1$s</string>
-    <string name="mobile_switching_services">Switching services…</string>
     <string name="mobile_rename">Rename</string>
     <string name="mobile_connection_settings">Connection settings</string>
     <string name="mobile_unpair">Unpair</string>
@@ -613,7 +615,6 @@
     <string name="mobile_the_service_updated_this_task_s_execution_mode">The service updated this task\'s execution mode</string>
     <string name="mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code">Pairing incomplete. Scan the service\'s pairing QR code.</string>
     <string name="mobile_currently_disconnected">Currently disconnected</string>
-    <string name="mobile_authenticated_connection_established">Authenticated connection established</string>
     <string name="mobile_address">Address: %1$s\n%2$s</string>
     <string name="mobile_cancel_pairing">Cancel pairing</string>
     <string name="mobile_remove_incomplete_pairing">Remove incomplete pairing</string>
@@ -628,7 +629,6 @@
     <string name="mobile_remove_connection">Remove connection</string>
     <string name="mobile_revoking_service_access">Revoking service access…</string>
     <string name="mobile_removing_phone_connection">Removing phone connection…</string>
-    <string name="mobile_no_service_connected_scan_a_qr_code_to_connect">No service connected. Scan a QR code to connect.</string>
     <string name="mobile_service_access_revoked_local_inputs_remain_available_in_draft">Service access revoked. Local input stays on this phone.</string>
     <string name="mobile_phone_connection_removed_service_access_revocation_is_unconfirmed">Phone connection removed. Service access revocation is unconfirmed.</string>
     <string name="mobile_review_operation">Review operation</string>
@@ -714,9 +714,7 @@
     <string name="mobile_could_not_open_the_save_location_the_phone_copy">Could not open the save location. The phone copy is retained.</string>
     <string name="mobile_no_compatible_app_available_save_to_a_file_instead">No compatible app available. Save to a file instead.</string>
     <string name="mobile_could_not_grant_another_app_read_access_the_phone">Could not grant another app read access. The phone copy is retained.</string>
-    <string name="mobile_verifying_service_identity">Verifying service identity…</string>
     <string name="mobile_service_paired">Service paired</string>
-    <string name="mobile_pairing_incomplete_restoring_the_previous_service_connection">Pairing incomplete. Restoring the previous service connection…</string>
     <string name="mobile_task_input_and_recovery">Task %1$s · Input and recovery 😀</string>
     <string name="mobile_demo_streaming_frame">Demo streaming · Frame %1$s</string>
     <string name="mobile_restoring_connection">Restoring connection…</string>
@@ -800,7 +798,6 @@
     <string name="mobile_still_connected_retry_loading_tasks">Still connected. Retry loading tasks.</string>
     <string name="mobile_syncing_this_service_s_tasks_and_spaces">Syncing this service\'s tasks and spaces…</string>
     <string name="mobile_write_a_question_or_idea_lexora_will_send_it">Write a question or idea. Lexora will send it to the service.</string>
-    <string name="mobile_scan_the_pairing_qr_code_on_lexora_desktop_each">Scan the pairing QR code on Lexora Desktop. Each service keeps its own tasks and spaces.</string>
     <string name="mobile_manage">Manage %1$s</string>
     <string name="mobile_view">View %1$s</string>
     <plurals name="mobile_view_attachments">

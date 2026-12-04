@@ -17,22 +17,30 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun PairingStatusPanel(state: MobileUiState, action: (MobileAction) -> Unit) {
     val phase = state.pairingPhase ?: return
-    val failure = state.pairingError.ifBlank { if (phase == "syncing") state.syncFailure else "" }
     val ready = phase == "ready"
+    val connectionFailure = state.connectionFailure.takeIf { phase == "syncing" && !state.connected }
+    val failure = when (phase) {
+        "failed" -> state.pairingError
+        "syncing" -> connectionFailure?.connectionMessage() ?: if (state.connected) state.syncFailure.ifBlank { state.overviewError } else ""
+        else -> ""
+    }
     val failed = phase == "failed" || failure.isNotBlank()
     SkinnedBottomSheet(onDismissRequest = { action(MobileAction.ClosePairing) }) {
         Column(Modifier.fillMaxWidth().padding(24.dp).testTag("pairing-status"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 when { ready -> Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary); failed -> Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error); else -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
-                Text(mobileText(R.string.mobile_pairing_title), style = MaterialTheme.typography.titleLarge)
+                Text(mobileText(if (phase == "syncing" && failed) R.string.mobile_service_paired else R.string.mobile_pairing_title), style = MaterialTheme.typography.titleLarge)
             }
-            Text(mobileText(when { ready -> R.string.mobile_pairing_done; phase == "failed" -> R.string.mobile_pairing_failed; phase == "syncing" -> R.string.mobile_pairing_sync; else -> R.string.mobile_pairing_wait }))
-            if (phase == "syncing" && !ready && state.connectionLabel.isNotBlank()) Text(state.connectionLabel, style = MaterialTheme.typography.bodySmall)
-            if (failure.isNotBlank()) Text(failure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            Text(mobileText(R.string.mobile_pairing_close_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(failure.ifBlank { mobileText(when {
+                ready -> R.string.mobile_pairing_done
+                failed -> R.string.mobile_pairing_failed
+                phase == "syncing" -> R.string.mobile_pairing_sync
+                else -> R.string.mobile_pairing_wait
+            }) }, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (phase == "failed") TextButton(onClick = { action(MobileAction.ClosePairing); action(MobileAction.ScanDevice) }) { Text(mobileText(R.string.label_scan_to_connect)) }
-                if (phase == "syncing" && (failed || !state.connected)) TextButton(onClick = { action(if (state.connected) MobileAction.Refresh else MobileAction.Reconnect) }) { Text(mobileText(R.string.label_retry)) }
+                val scan = connectionFailure?.scanLabel
+                if (phase == "failed" || scan != null) TextButton(onClick = { action(MobileAction.ClosePairing); action(MobileAction.ScanDevice) }) { Text(mobileText(scan ?: R.string.label_scan_to_connect)) }
+                else if (phase == "syncing" && failed) TextButton(onClick = { action(if (state.connected) MobileAction.Refresh else MobileAction.Reconnect) }) { Text(mobileText(R.string.label_retry)) }
                 TextButton(onClick = { action(MobileAction.ClosePairing) }) { Text(mobileText(R.string.review_close)) }
             }
         }
