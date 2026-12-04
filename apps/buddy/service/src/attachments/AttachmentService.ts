@@ -11,7 +11,7 @@ import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, realpath, rmdir
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
 import { fileStorage } from '../../../platform/filesystem/fileStorage'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import {
   BUDDY_ATTACHMENT_COUNT_LIMIT,
   BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT,
@@ -534,7 +534,7 @@ export class AttachmentService {
     if (!record)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     this.#assertFileReady(record)
-    if (!record.mimeType.startsWith('image/'))
+    if (!isAttachmentImageMimeType(record.mimeType))
       throw new AttachmentError('VALIDATION_FAILED')
     return record
   }

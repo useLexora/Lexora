@@ -477,7 +477,7 @@
     <string name="error_resource_unavailable">The file or draft is unavailable. Local input and existing copies are retained.</string>
     <string name="error_upload_conflict">File contents or upload position do not match. The original copy is retained; cancel and select it again.</string>
     <string name="error_local_storage_failed">The file was not fully saved. Downloaded copies are retained; check storage space.</string>
-    <string name="error_file_type_unsupported">This file type is unsupported. Choose text, images, PDF or supported media.</string>
+    <string name="error_file_type_unsupported">The service did not accept this file type.</string>
     <string name="error_method_not_available">This service version does not support the feature. Update and retry.</string>
     <string name="error_desktop_unavailable">The service desktop cannot open right now. Check that it is unlocked.</string>
     <string name="error_content_unsupported">This app version cannot edit this content. The original is retained; use the desktop.</string>

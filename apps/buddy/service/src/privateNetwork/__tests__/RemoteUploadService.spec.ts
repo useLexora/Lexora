@@ -7,13 +7,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../shared/permissions/networkPermissions'
+import { REMOTE_UPLOAD_POLICY } from '../../../../shared/privateNetwork/uploads'
+import { DEFAULT_RUNTIME_PREFERENCES } from '../../../../shared/runtime/runtimePreferences'
+import { startBuddyService } from '../../BuddyService'
 import { ComposerDraftService } from '../../chat/ComposerDraftService'
 import { CommandAdmissionService, createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
+import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
+import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
 import { ProductContentReferences } from '../../productProtocol/ProductContentReferences'
 import { ProductReadViews } from '../../productProtocol/ProductReadViews'
+import { createServiceConnection } from '../../rpc/__tests__/serviceConnectionHarness'
+import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
 import { createAttachmentPersistenceRepository } from '../../storage/attachmentPersistenceRepository'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
+import { createChatQueueRepository } from '../../storage/chatQueueRepository'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
+import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
 import { RemoteUploadService } from '../RemoteUploadService'
 
@@ -44,6 +54,7 @@ async function fixture() {
     const result = await commands().execute('uploads.create', envelope(id, { draftId: 'draft', expectedRevision: repository.findById('draft')!.revision, file: { name: '示例.txt', mimeType: 'text/plain', sizeBytes: bytes.length, sha256: hash(bytes) } }))
     return String(result.receipt.result.uploadId)
   }
+  const stage = (file: { name: string, mimeType: string, sizeBytes: number, sha256: string }) => commands().execute('uploads.stage', envelope(`stage-${file.name}`, { inputId: 'mobile-input', file }))
   const server = createServer((request, response) => {
     void service.bytes(request, response, principal).catch((error) => {
       response.statusCode = 409
@@ -71,7 +82,34 @@ async function fixture() {
     database.close()
     await rm(root, { recursive: true, force: true })
   })
-  return { root, database, repository, draft, commands, envelope, create, put, restart, service: () => service, revoke: () => active = false }
+  return { root, database, repository, draft, commands, envelope, create, stage, put, restart, service: () => service, revoke: () => active = false }
+}
+
+async function reopenCoreWithPausedQueue(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.service().close()
+  const peer = createServiceConnection()
+  const events = new SqliteRunEventLog({ database: f.database })
+  cleanups.push(async () => {
+    await events.close()
+    peer.close()
+  })
+  for (const method of ['extensions.agent.list', 'extensions.skills.list', 'host.extensions.shells.list'])
+    peer.client.onRequest(method, () => [])
+  peer.client.onRequest('host.networkPermissions.get', () => DEFAULT_NETWORK_PERMISSIONS)
+  peer.client.onRequest('host.images.preferences', () => ({}))
+  peer.client.onRequest('host.runtimePreferences.get', () => ({ ...DEFAULT_RUNTIME_PREFERENCES, cacheWarming: 'off' }))
+  peer.client.onRequest('host.credentials.list', () => ({ ok: true, providers: [] }))
+  peer.client.onRequest('host.credentials.read', () => ({ ok: true, value: null }))
+  const core = await startBuddyService({ buddyHome: f.root, database: f.database, serviceInstanceId: 'instance', productIdentity: { serviceId: 'test-service', profileId: 'test-profile' }, eventLog: events, platform: createRpcRuntimePlatform(peer.server), builtinSkillsDirectories: [] })
+  cleanups.push(() => core.dispose())
+  core.connectClient('management', peer.server)
+  await peer.client.request('providers.createCustom', { id: 'offline', displayName: 'Offline', api: 'openai-completions', authentication: 'none', baseUrl: 'http://127.0.0.1:1/v1', enabled: true, models: [{ id: 'offline-model', name: 'Offline model' }] })
+  const scope = { conversationId: 'task-1', branchId: 'branch-task-1' }
+  const executionConfig = { approvalPolicy: 'policy', executionProfile: 'workspace_write' } as const
+  createConversationRepository(f.database).create({ id: scope.conversationId, branchId: scope.branchId, title: null, spaceId: null, createdAt: new Date().toISOString(), ...executionConfig })
+  seedSqliteRun(f.database, 'stopped-run', { conversationId: scope.conversationId })
+  f.database.prepare('UPDATE runs SET status = \'cancelled\' WHERE id = ?').run('stopped-run')
+  return { commands: core.commands!, scope, executionConfig }
 }
 
 describe('durable remote uploads', () => {
@@ -126,6 +164,72 @@ describe('durable remote uploads', () => {
     expect(createAttachmentRepository(f.database).findById(ready.attachmentId!)).toBeNull()
     expect(f.database.prepare('SELECT id FROM composer_resources WHERE id = ?').get(ready.resourceId)).toBeUndefined()
     expect(f.repository.findById('draft')).toEqual(before)
+  })
+
+  it('adopts staged ZIP and uncommon binary MIME files into the submitted queue item without changing bytes', async () => {
+    const f = await fixture()
+    const files = [
+      { name: 'empty.zip', mimeType: 'application/zip', bytes: Buffer.from(`504b0506${'00'.repeat(18)}`, 'hex') },
+      { name: 'scan.fits', mimeType: 'image/fits', bytes: Buffer.from([0, 255, 128, 13, 10, 0]) },
+    ]
+    const ready = []
+    for (const { name, mimeType, bytes } of files) {
+      const staged = await f.stage({ name, mimeType, sizeBytes: bytes.length, sha256: hash(bytes) })
+      const id = String(staged.receipt.result.uploadId)
+      expect(await f.put(id, bytes, 0, bytes.length)).toMatchObject({ status: 200, body: { confirmedBytes: bytes.length } })
+      const complete = await f.commands().execute('uploads.complete', f.envelope(`complete-${name}`, { uploadId: id }))
+      expect(complete.receipt).toMatchObject({ decision: 'accepted', result: { contentVersion: hash(bytes) } })
+      const upload = await f.commands().get(id)
+      expect(upload).toMatchObject({ state: 'ready', inputId: 'mobile-input' })
+      ready.push(upload)
+    }
+    const { commands, scope, executionConfig } = await reopenCoreWithPausedQueue(f)
+    const input = {
+      inputId: 'mobile-input',
+      scope: { kind: 'conversation_branch', ...scope },
+      content: { ...createBuddyUserContent('Keep these originals'), panelResourceIds: ready.map(({ resourceId }) => resourceId!) },
+      executionConfig,
+      modelSelection: { providerId: 'offline', modelId: 'offline-model', reasoning: null, serviceTier: null },
+    }
+    const envelope = f.envelope('submit-binary', { operation: 'enqueue', input })
+    const accepted = await commands.input.execute('chat.submitInput', envelope)
+    expect(accepted.receipt).toMatchObject({ decision: 'accepted', target: scope })
+    expect(await commands.input.execute('chat.submitInput', envelope)).toEqual({ created: false, receipt: accepted.receipt })
+    const queueId = accepted.receipt.target.queueId
+    expect(createChatQueueRepository(f.database).list(scope)).toMatchObject([{ id: queueId, attachments: files.map(({ name, mimeType, bytes }) => ({ name, mimeType, sizeBytes: bytes.length })) }])
+    for (const [index, upload] of ready.entries()) {
+      expect(await commands.uploads.get(upload.uploadId)).toMatchObject({ state: 'adopted' })
+      const attachment = createAttachmentRepository(f.database).findById(upload.attachmentId!)!
+      expect(attachment.draftId).toBe(queueId)
+      expect(await readFile(attachment.storedPath)).toEqual(files[index]!.bytes)
+    }
+  })
+
+  it('reserves opaque files up to the total byte limit while retaining the lower limits for recognized types', async () => {
+    const f = await fixture()
+    const bytes = Buffer.from([0, 128, 255])
+    for (const [name, mimeType, limit] of [
+      ['large.zip', 'application/zip', REMOTE_UPLOAD_POLICY.maxBytes],
+      ['large.txt', 'text/plain; charset=utf-8', REMOTE_UPLOAD_POLICY.textBytes],
+      ['large.png', 'IMAGE/PNG', REMOTE_UPLOAD_POLICY.mediaBytes],
+    ] as const) {
+      await expect(f.stage({ name, mimeType, sizeBytes: limit + 1, sha256: hash(bytes) })).rejects.toThrow()
+    }
+    expect(f.database.prepare('SELECT count(*) AS count FROM file_preparations').get()).toEqual({ count: 0 })
+    const boundary = await f.stage({ name: 'boundary.zip', mimeType: 'application/zip', sizeBytes: REMOTE_UPLOAD_POLICY.maxBytes, sha256: hash(bytes) })
+    expect(boundary.receipt.decision).toBe('accepted')
+    expect(await f.commands().get(String(boundary.receipt.result.uploadId))).toMatchObject({ state: 'receiving', sizeBytes: REMOTE_UPLOAD_POLICY.maxBytes, confirmedBytes: 0 })
+  })
+
+  it('never publishes binary content with a mismatched digest', async () => {
+    const f = await fixture()
+    const bytes = Buffer.from([0, 128, 255])
+    const staged = await f.stage({ name: 'data.bin', mimeType: 'application/octet-stream', sizeBytes: bytes.length, sha256: hash(Buffer.from('bad')) })
+    const id = String(staged.receipt.result.uploadId)
+    expect((await f.put(id, bytes, 0, bytes.length)).status).toBe(200)
+    const complete = await f.commands().execute('uploads.complete', f.envelope('wrong-digest', { uploadId: id }))
+    expect(complete.receipt).toMatchObject({ decision: 'rejected', errorCode: 'RESOURCE_UNAVAILABLE' })
+    expect(await f.commands().get(id)).toMatchObject({ state: 'failed', resourceId: null, attachmentId: null })
   })
 
   it('keeps ready bytes on draft conflict and adopts once without overwriting text', async () => {

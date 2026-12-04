@@ -10,7 +10,7 @@ import type { PreparedAttachmentImage } from './AttachmentImageStore'
 import type { AttachmentInputReader } from './AttachmentInputReader'
 import type { AttachmentToolWorkspace } from './AttachmentToolWorkspace'
 import type { InputMaterialProjector } from './InputMaterialProjector'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { AttachmentError } from './AttachmentError'
 import { AttachmentImageStore } from './AttachmentImageStore'
@@ -44,7 +44,7 @@ export class AttachmentInputMaterializer {
     ids?: readonly string[],
   ): Promise<{ images: ImageContent[], records: AttachmentRecord[] }> {
     const available = this.#listForConversation(conversationId)
-      .filter(record => record.mimeType.startsWith('image/'))
+      .filter(record => isAttachmentImageMimeType(record.mimeType))
     const selectedIds = ids === undefined
       ? available.slice(-1).map(record => record.id)
       : ids
@@ -115,7 +115,7 @@ export class AttachmentInputMaterializer {
     return {
       resourceLabels: getAttachmentLabels(records, prompt),
       images: records.flatMap(record => (
-        record.mimeType.startsWith('image/') && record.mimeType !== 'image/svg+xml'
+        isAttachmentImageMimeType(record.mimeType)
           ? [toImageReference(record)]
           : []
       )),
@@ -132,8 +132,7 @@ export class AttachmentInputMaterializer {
       const record = this.#reader.get(reference.attachmentId, { conversationId, draftId })
       if (
         record.mimeType !== reference.mimeType
-        || !record.mimeType.startsWith('image/')
-        || record.mimeType === 'image/svg+xml'
+        || !isAttachmentImageMimeType(record.mimeType)
       ) {
         throw new AttachmentError('VALIDATION_FAILED')
       }
@@ -230,7 +229,7 @@ export class AttachmentInputMaterializer {
         const metadata = await this.#reader.inspect(record)
         if (!metadata.isFile || metadata.size !== record.sizeBytes)
           return { images: [], missingAttachmentId: id }
-        if (!isDocumentMimeType(record.mimeType) && (!record.mimeType.startsWith('image/') || record.mimeType === 'image/svg+xml'))
+        if (!isDocumentMimeType(record.mimeType) && !isAttachmentImageMimeType(record.mimeType))
           return { images: [], missingAttachmentId: null }
         return isDocumentMimeType(record.mimeType)
           ? { documents: [toDocumentReference(record)], images: [], missingAttachmentId: null }

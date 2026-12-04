@@ -83,7 +83,7 @@ class FileWorkflowInstrumentedTest {
             File(copied.getString("path")).delete()
         } }
     }
-    @Test fun providerMetadataCannotBypassFormatOrStreamSizeLimits() {
+    @Test fun providerMetadataCannotBypassTextOrGenericStreamSizeLimits() {
         val owner = "provider-limits-${UUID.randomUUID()}"
         LocalStore(context).use { store -> TransferStore(context).use { transfers ->
             val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
@@ -91,9 +91,9 @@ class FileWorkflowInstrumentedTest {
             store.edit(owner, "global", JSONObject().put("content", MobileContentAdapter.textContent("拒绝附件仍保留输入")))
             val staging = File(context.filesDir, "staging").apply { mkdirs() }
             val before = staging.list()!!.toSet()
-            for ((path, code) in mapOf("unknown" to "FILE_TYPE_UNSUPPORTED", "oversize" to "FILE_TOO_LARGE")) {
+            for (path in listOf("oversize", "oversize.bin")) {
                 val error = runCatching { files.stage(uri(path), owner, "global", JSONObject().put("kind", "global")) }.exceptionOrNull()
-                assertEquals(code, (error as? ProtocolFailure)?.code)
+                assertEquals(path, "FILE_TOO_LARGE", (error as? ProtocolFailure)?.code)
                 assertEquals(before, staging.list()!!.toSet())
                 assertTrue(transfers.list(owner).isEmpty())
             }
@@ -124,16 +124,17 @@ class FileWorkflowInstrumentedTest {
             }
         } finally { instrumentation.removeMonitor(monitor) }
     }
-    @Test fun multiDocumentResultKeepsBothReadableFilesOnTheOriginalInput() {
+    @Test fun multiDocumentResultStagesZipAndUntypedFilesOnTheOriginalInput() {
         val owner = "fixture:service:profile:generation:device"
         val body = "多选保留输入 ${UUID.randomUUID()}"
-        context.contentResolver.call(uri("output"), "reset", null, null)
         val clip = ClipData.newRawUri("files", uri("source")).apply {
-            addItem(ClipData.Item(uri("unknown"))); addItem(ClipData.Item(uri("output")))
+            for (path in listOf("archive.zip", "unknown.bin", "missing")) addItem(ClipData.Item(uri(path)))
         }
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 if (intent.action != Intent.ACTION_OPEN_DOCUMENT || !intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)) return null
+                assertEquals("*/*", intent.type)
+                assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES).orEmpty().all { it == "*/*" })
                 return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri("source")).apply { clipData = clip })
             }
         }
@@ -145,10 +146,15 @@ class FileWorkflowInstrumentedTest {
                     instrumentation.addMonitor(monitor)
                     click("新任务"); MobileUiTestDriver.setComposerText(body)
                     click("添加附件"); click("选择文件")
-                    waitText("附件就绪：0/3")
+                    waitText("附件就绪：0/4")
                     val records = added()
-                    assertEquals(2, records.size)
-                    assertEquals(setOf("原附件😀", "old content must be truncated".repeat(100)), records.map { File(it.getString("path")).readText() }.toSet())
+                    assertEquals(3, records.size)
+                    fun staged(type: String) = File(records.single { it.getJSONObject("file").getString("mimeType") == type }.getString("path"))
+                    assertEquals("原附件😀", staged("text/plain").readText())
+                    assertEquals("unknown fixture", staged("application/octet-stream").readText())
+                    java.util.zip.ZipFile(staged("application/zip")).use { zip ->
+                        assertEquals("archive fixture", zip.getInputStream(zip.getEntry("fixture.txt")).bufferedReader().use { it.readText() })
+                    }
                     val draft = store.draft(owner, records.map { it.getString("scope") }.distinct().single())!!
                     assertEquals(listOf(draft.value.getString("inputId")), records.map { it.getString("inputId") }.distinct())
                     assertEquals(body, MobileContentAdapter.text(draft.value.getJSONObject("content")))

@@ -15,7 +15,7 @@ import type { RunRepository } from '../storage/runRepository'
 import type { PrepareTurnRequestInput, TurnRequestRepository } from '../storage/turnRequestRepository'
 import type { ChatTurnService, PreparedStartTurnInput } from './ChatTurnService'
 import { createHash, randomUUID } from 'node:crypto'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { createBuddyInputReference } from '../agent/context/BuddyInputReference'
@@ -540,10 +540,9 @@ export class ChatQueueService {
       ...(documents.length ? { documents } : {}),
       messageId: input.userMessageId,
       prompt: input.runInput.prompt,
-      images: input.attachmentBindings.flatMap((binding) => {
-        const metadata = binding.mimeType
-        return metadata?.startsWith('image/') && metadata !== 'image/svg+xml' ? [{ attachmentId: binding.id, mimeType: metadata }] : []
-      }),
+      images: input.attachmentBindings.flatMap(binding => isAttachmentImageMimeType(binding.mimeType)
+        ? [{ attachmentId: binding.id, mimeType: binding.mimeType }]
+        : []),
     })
   }
 

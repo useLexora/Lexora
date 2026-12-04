@@ -4,7 +4,7 @@ import type { AttachmentRecord } from '../storage/attachmentRepository'
 import type { AttachmentDocumentReference } from './AttachmentDocumentReference'
 import type { AttachmentImageReference } from './AttachmentImageReference'
 import type { AttachmentInputReader } from './AttachmentInputReader'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { projectBuddyUserContent } from '../../../shared/conversation/buddyUserContentProjection'
 import { InputMaterialProjectionBudget, InputMaterialProjectionError } from '../../../shared/conversation/inputMaterialProjection'
@@ -35,22 +35,22 @@ export class InputMaterialProjector {
       text: string | null
     }> => {
       try {
-        if (isDocumentMimeType(record.mimeType)) {
-          return {
-            documentReference: toDocumentReference(record),
-            imageReference: null,
-            section: `附件：${record.name}（${record.mimeType}，attachmentId=${record.id}）`,
-            text: null,
-          }
-        }
-        if (record.mimeType.startsWith('image/') && record.mimeType !== 'image/svg+xml') {
+        if (isAttachmentImageMimeType(record.mimeType)) {
           return {
             imageReference: toImageReference(record),
             section: `附件：${record.name}（图像，attachmentId=${record.id}）`,
             text: null,
           }
         }
-        if (!isTextAttachmentMimeType(record.mimeType) || record.sizeBytes > BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT)
+        if (!isTextAttachmentMimeType(record.mimeType)) {
+          return {
+            documentReference: isDocumentMimeType(record.mimeType) ? toDocumentReference(record) : undefined,
+            imageReference: null,
+            section: `附件：${record.name}（${record.mimeType}，attachmentId=${record.id}）`,
+            text: null,
+          }
+        }
+        if (record.sizeBytes > BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT)
           throw new AttachmentError('VALIDATION_FAILED')
         const text = (await this.#reader.read(record)).toString('utf8')
         return {
@@ -81,11 +81,11 @@ export class InputMaterialProjector {
             const value = materialized[index]
             if (!record || !value)
               throw new AttachmentError('ATTACHMENT_NOT_FOUND')
-            return value.imageReference
-              ? { kind: 'image', name: record.name, nameSource: record.nameSource, localReference }
-              : value.documentReference
-                ? { kind: getDocumentKind(value.documentReference.mimeType), name: record.name, localReference }
-                : { kind: 'text', name: record.name, text: value.text! }
+            if (value.imageReference)
+              return { kind: 'image', name: record.name, nameSource: record.nameSource, localReference }
+            if (value.documentReference)
+              return { kind: getDocumentKind(value.documentReference.mimeType), name: record.name, localReference }
+            return value.text === null ? { kind: 'binary', name: record.name } : { kind: 'text', name: record.name, text: value.text }
           }, (directive) => {
             if (!composer.resolveDirective)
               throw new AttachmentError('VALIDATION_FAILED')
