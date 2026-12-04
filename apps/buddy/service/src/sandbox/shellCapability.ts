@@ -16,8 +16,9 @@ import { createBashToolDefinition, createPowerShellToolDefinition, defineTool, g
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
-import { buildShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
+import { buildHostShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
+import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
 import { ShellSandboxError } from '../../../shared/permissions/shellSandbox'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
@@ -136,17 +137,29 @@ export function createShellCapability(options: {
                     const invocation = options.mutations?.getCurrentInvocation()
                     if (options.mutations && !invocation)
                       throw new Error('SHELL_INVOCATION_REQUIRED')
-                    const shell = selected ? buildShellInvocation(selected.program, command) : { ...(shellName === 'powershell' ? getPowerShellConfig() : getShellConfig()), command }
-                    const environment = selected ? createShellProgramEnvironment(selected.program, execOptions.env ?? process.env) : execOptions.env ?? process.env
-                    return runSupervisedShellProcess({ ...shell, cwd, environment }, {
-                      ...execOptions,
-                      receiptDirectory: options.receiptDirectory,
-                      onDispatched,
-                      onSettlement(settlement) {
-                        if (invocation && !options.mutations!.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
-                          throw new Error('SHELL_INVOCATION_EXPIRED')
-                      },
+                    const shell = buildHostShellInvocation({
+                      selected: selected?.program,
+                      defaultDialect: shellName,
+                      command,
+                      resolveDefault: () => (shellName === 'powershell' ? getPowerShellConfig() : getShellConfig()),
                     })
+                    const environment = selected ? createShellProgramEnvironment(selected.program, execOptions.env ?? process.env) : execOptions.env ?? process.env
+                    const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
+                    try {
+                      return await runSupervisedShellProcess({ ...shell, cwd, environment }, {
+                        ...execOptions,
+                        onData: output.onData,
+                        receiptDirectory: options.receiptDirectory,
+                        onDispatched,
+                        onSettlement(settlement) {
+                          if (invocation && !options.mutations!.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
+                            throw new Error('SHELL_INVOCATION_EXPIRED')
+                        },
+                      })
+                    }
+                    finally {
+                      output.flush()
+                    }
                   },
                 },
               }
@@ -203,6 +216,7 @@ export function createShellCapability(options: {
                       else
                         omitted++
                     }
+                    const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
                     try {
                       return await options.sandbox!.exec({
                         command,
@@ -214,7 +228,7 @@ export function createShellCapability(options: {
                         additionalDirectories: [...options.directoryPermissions.get(run)],
                         resourceReadRoots: [...(options.resourceReadRoots ?? [])],
                         timeout: execOptions.timeout,
-                      }, { ...execOptions, signal: executionSignal }, async (target) => {
+                      }, { ...execOptions, onData: output.onData, signal: executionSignal }, async (target) => {
                         if (executionSignal.aborted)
                           return false
                         try {
@@ -251,6 +265,7 @@ export function createShellCapability(options: {
                       })
                     }
                     finally {
+                      output.flush()
                       if (failures.length && !executionSignal.aborted) {
                         execOptions.onData(Buffer.from(`\n[Network authorization]\n${JSON.stringify({ requests: failures, omitted })}\nThese requests were not authorized. Do not retry a declined or cancelled request through another command or tool. An authorization error does not mean the user refused. These facts do not diagnose other command failures or override its exit status.\n`))
                       }
