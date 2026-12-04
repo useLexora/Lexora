@@ -71,13 +71,19 @@ const picker = useBrowserElementReference({
       message.success(t('desktop.chat.quoteAddedToTarget', { title: title ?? '' }))
     else if (result === 'duplicate')
       message.info(t('desktop.chat.quoteDuplicate'))
+    else if (result === 'limit')
+      message.warning(t('desktop.chat.quoteLimit'))
+    else if (result === 'no-target')
+      message.warning(t('desktop.chat.quoteNoTarget'))
+    else if (result === 'target-changed')
+      message.warning(t('desktop.chat.quoteTargetChanged'))
     else
-      message.warning(t(result === 'limit' ? 'desktop.chat.quoteLimit' : 'desktop.context.browserPickUnavailable'))
+      message.warning(t('desktop.context.browserPickUnavailable'))
   },
   choose(request, anchor) {
     const rect = surfaceElement.value?.getBoundingClientRect()
     if (!rect?.width || !rect.height) {
-      message.warning(t('desktop.context.browserPickUnavailable'))
+      message.warning(t('desktop.chat.quoteTargetChanged'))
       return
     }
     const position = browserElementPickMenuPosition(anchor, rect)

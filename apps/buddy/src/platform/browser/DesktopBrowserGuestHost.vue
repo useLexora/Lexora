@@ -162,7 +162,7 @@ async function present(entry: BrowserGuestEntry): Promise<void> {
   const request = { geometry, surface }
   entry.previous = request
   const current = () => mounted && guests.get(entry.descriptor.sessionId) === entry && entry.previous === request && surfaces.get(entry.descriptor.sessionId) === surface
-  const input = { presentationId, sessionId: entry.descriptor.sessionId, pageId, visible, bounds, clip }
+  const input = { presentationId, sessionId: entry.descriptor.sessionId, pageId, visible, occluded: covered, bounds, clip }
   try {
     entry.pageId = pageId
     if (covered) {

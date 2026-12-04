@@ -146,6 +146,7 @@ export const browserPresentationInputSchema = z.object({
   pageId: z.uuid(),
   visible: z.boolean(),
   previewOnly: z.boolean().optional(),
+  occluded: z.boolean().optional(),
   bounds: browserPresentationRectSchema,
   clip: browserPresentationRectSchema,
-}).strict()
+}).strict().refine(input => !(input.visible && input.occluded))

@@ -3,7 +3,7 @@ import type {
   DesktopBrowserState,
 } from '@buddy-electron/shared/desktopApi'
 
-import type { DropdownOption } from 'naive-ui'
+import type { DropdownOption, TooltipInst } from 'naive-ui'
 import type { Component } from 'vue'
 import type {
   BrowserToolbarBusyAction,
@@ -25,7 +25,7 @@ import {
   Warning16Regular,
 } from '@vicons/fluent'
 import { NDropdown, NTooltip } from 'naive-ui'
-import { computed, h, useId } from 'vue'
+import { computed, h, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { getBrowserToolbarMenuActions } from './browserToolbarMenu'
@@ -51,6 +51,7 @@ const emit = defineEmits<{
 }>()
 const address = defineModel<string>('address', { required: true })
 const addressId = useId()
+const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
 
 const securityIcon = computed(() => {
@@ -132,6 +133,11 @@ function toggleLoading(): void {
     emit('reload')
 }
 
+function togglePick(): void {
+  pickTooltip.value?.setShow(false)
+  emit('pick')
+}
+
 function selectAddress(event: FocusEvent): void {
   if (event.currentTarget instanceof HTMLInputElement)
     event.currentTarget.select()
@@ -150,7 +156,7 @@ function selectAddress(event: FocusEvent): void {
       {{ t('desktop.context.browserPickHint') }}
       <kbd class="border border-solid border-accent-border rounded-[3px] px-1 text-[10px] leading-[16px] font-sans">Esc</kbd>
     </span>
-    <NTooltip v-if="!picking" placement="bottom">
+    <NTooltip v-if="!picking" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -165,7 +171,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ t('desktop.context.browserBack') }}</span>
     </NTooltip>
-    <NTooltip v-if="!picking" placement="bottom">
+    <NTooltip v-if="!picking" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -187,7 +193,7 @@ function selectAddress(event: FocusEvent): void {
       class="desktop-browser-toolbar__address-shell flex min-w-0 h-9 flex-1 items-center border-1 border-solid border-transparent rounded-[0.625rem] bg-subtle focus-within:outline-solid focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-[-2px] hover:border-border focus-within:border-transparent focus-within:bg-surface"
       :data-security-kind="state?.security.kind ?? 'blank'"
     >
-      <NTooltip placement="bottom">
+      <NTooltip placement="top">
         <template #trigger>
           <span
             class="desktop-browser-toolbar__security grid w-8 h-full flex-none place-items-center text-muted"
@@ -213,7 +219,7 @@ function selectAddress(event: FocusEvent): void {
         @focus="selectAddress"
       >
     </div>
-    <NTooltip v-if="isIncognito" placement="bottom">
+    <NTooltip v-if="isIncognito" placement="top">
       <template #trigger>
         <span
           class="desktop-browser-toolbar__incognito flex h-8 flex-none items-center gap-[0.3rem] rounded-[0.375rem] text-fg text-[0.72rem] font-600 py-0 px-[0.375rem] whitespace-nowrap"
@@ -225,7 +231,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ t('desktop.context.browserIncognitoHint') }}</span>
     </NTooltip>
-    <NTooltip placement="bottom">
+    <NTooltip placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -245,13 +251,13 @@ function selectAddress(event: FocusEvent): void {
         {{ t(isLoading ? 'desktop.context.browserStop' : 'desktop.context.browserReload') }}
       </span>
     </NTooltip>
-    <NTooltip placement="bottom">
+    <NTooltip ref="pickTooltip" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40" :class="{ 'desktop-browser-toolbar__action--picking': picking }"
           data-testid="browser-pick-element" type="button" :disabled="pickDisabled"
           :aria-pressed="Boolean(picking)" :aria-label="picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement')"
-          @click="emit('pick')"
+          @click="togglePick"
         >
           <DesktopIcon name="browserPickElement" />
         </button>

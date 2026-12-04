@@ -117,4 +117,27 @@ describe('browser presentation ownership', () => {
     expect(page.isDestroyed()).toBe(false)
     host.dispose()
   })
+
+  it('parks an occluded page for overlays without marking the session hidden', async () => {
+    const surfaceChanges: Array<[string, boolean]> = []
+    const host = new BrowserPresentationHost((sessionId, visible) => surfaceChanges.push([sessionId, visible]))
+    const page = host.createPage({ sessionId: 'session', partition: 'persist:isolated-fixture' })
+    const window = new BrowserWindow()
+    host.bindWindow(window)
+    const token = host.acquire(window)
+    surfaceChanges.length = 0
+    await host.present(window, input(token))
+    expect(window.contentView.children).toHaveLength(1)
+    expect(surfaceChanges).toEqual([['session', true]])
+    const occluded = { ...input(token), visible: false, occluded: true }
+    expect(await host.present(window, { ...occluded, previewOnly: true })).toMatch(/^data:image\/png/)
+    expect(window.contentView.children).toHaveLength(1)
+    await host.present(window, occluded)
+    expect(window.contentView.children).toHaveLength(0)
+    expect(surfaceChanges).toEqual([['session', true], ['session', true]])
+    await host.present(window, { ...input(token), visible: false })
+    expect(surfaceChanges).toEqual([['session', true], ['session', true], ['session', false]])
+    expect(page.isDestroyed()).toBe(false)
+    host.dispose()
+  })
 })

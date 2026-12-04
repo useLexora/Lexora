@@ -82,6 +82,8 @@ export interface DesktopBrowserPresentationInput {
   visible: boolean
   /** Read a frame for an overlapping workbench menu without changing the native view. */
   previewOnly?: boolean
+  /** Park the native view behind an overlapping workbench surface while keeping the session foregrounded. */
+  occluded?: boolean
   bounds: { x: number, y: number, width: number, height: number }
   clip: { x: number, y: number, width: number, height: number }
 }
