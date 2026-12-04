@@ -100,7 +100,13 @@ export class BrowserPresentationHost {
       )
     }
     if (!input.visible) {
-      this.hide(input.sessionId)
+      if (input.occluded) {
+        this.#park(input.sessionId)
+        this.#setSurface(input.sessionId, true)
+      }
+      else {
+        this.hide(input.sessionId)
+      }
       return Promise.resolve(null)
     }
     const zoom = window.webContents.getZoomFactor()
@@ -127,16 +133,22 @@ export class BrowserPresentationHost {
   }
 
   hide(sessionId: string): void {
+    if (!this.#park(sessionId))
+      return
+    this.#setSurface(sessionId, false)
+  }
+
+  #park(sessionId: string): boolean {
     const page = this.#pages.get(sessionId)
     if (!page)
-      return
+      return false
     if (page.displayed && this.#window && !this.#window.isDestroyed() && !page.contents.isDestroyed() && page.contents.isFocused())
       this.#window.webContents.focus()
     this.#remove(page)
     if (this.#parking && !this.#parking.isDestroyed())
       this.#parking.contentView.addChildView(page.clip)
     page.displayed = false
-    this.#setSurface(sessionId, false)
+    return true
   }
 
   detachWindow(): void {
