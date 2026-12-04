@@ -85,7 +85,7 @@ async function fixture() {
   return { root, database, repository, draft, commands, envelope, create, stage, put, restart, service: () => service, revoke: () => active = false }
 }
 
-async function reopenCoreWithPausedQueue(f: Awaited<ReturnType<typeof fixture>>) {
+async function reopenCore(f: Awaited<ReturnType<typeof fixture>>, baseUrl = 'http://127.0.0.1:1/v1') {
   await f.service().close()
   const peer = createServiceConnection()
   const events = new SqliteRunEventLog({ database: f.database })
@@ -103,12 +103,10 @@ async function reopenCoreWithPausedQueue(f: Awaited<ReturnType<typeof fixture>>)
   const core = await startBuddyService({ buddyHome: f.root, database: f.database, serviceInstanceId: 'instance', productIdentity: { serviceId: 'test-service', profileId: 'test-profile' }, eventLog: events, platform: createRpcRuntimePlatform(peer.server), builtinSkillsDirectories: [] })
   cleanups.push(() => core.dispose())
   core.connectClient('management', peer.server)
-  await peer.client.request('providers.createCustom', { id: 'offline', displayName: 'Offline', api: 'openai-completions', authentication: 'none', baseUrl: 'http://127.0.0.1:1/v1', enabled: true, models: [{ id: 'offline-model', name: 'Offline model' }] })
+  await peer.client.request('providers.createCustom', { id: 'offline', displayName: 'Offline', api: 'openai-completions', authentication: 'none', baseUrl, enabled: true, models: [{ id: 'offline-model', name: 'Offline model' }] })
   const scope = { conversationId: 'task-1', branchId: 'branch-task-1' }
   const executionConfig = { approvalPolicy: 'policy', executionProfile: 'workspace_write' } as const
   createConversationRepository(f.database).create({ id: scope.conversationId, branchId: scope.branchId, title: null, spaceId: null, createdAt: new Date().toISOString(), ...executionConfig })
-  seedSqliteRun(f.database, 'stopped-run', { conversationId: scope.conversationId })
-  f.database.prepare('UPDATE runs SET status = \'cancelled\' WHERE id = ?').run('stopped-run')
   return { commands: core.commands!, scope, executionConfig }
 }
 
@@ -183,7 +181,9 @@ describe('durable remote uploads', () => {
       expect(upload).toMatchObject({ state: 'ready', inputId: 'mobile-input' })
       ready.push(upload)
     }
-    const { commands, scope, executionConfig } = await reopenCoreWithPausedQueue(f)
+    const { commands, scope, executionConfig } = await reopenCore(f)
+    seedSqliteRun(f.database, 'stopped-run', { conversationId: scope.conversationId })
+    f.database.prepare('UPDATE runs SET status = \'cancelled\' WHERE id = ?').run('stopped-run')
     const input = {
       inputId: 'mobile-input',
       scope: { kind: 'conversation_branch', ...scope },
@@ -203,6 +203,43 @@ describe('durable remote uploads', () => {
       expect(attachment.draftId).toBe(queueId)
       expect(await readFile(attachment.storedPath)).toEqual(files[index]!.bytes)
     }
+  })
+
+  it('delivers a staged mobile attachment to the current run once, without a desktop draft', async () => {
+    const f = await fixture()
+    const bytes = Buffer.from('Supplemental notes')
+    const staged = await f.stage({ name: 'notes.txt', mimeType: 'text/plain', sizeBytes: bytes.length, sha256: hash(bytes) })
+    const uploadId = String(staged.receipt.result.uploadId)
+    expect((await f.put(uploadId, bytes, 0, bytes.length)).status).toBe(200)
+    await f.commands().execute('uploads.complete', f.envelope('complete-notes', { uploadId }))
+    const ready = await f.commands().get(uploadId)
+
+    let streaming = false
+    const provider = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders()
+      streaming = true
+    })
+    provider.listen(0, '127.0.0.1')
+    await once(provider, 'listening')
+    cleanups.push(async () => {
+      provider.closeAllConnections()
+      await new Promise<void>(resolve => provider.close(() => resolve()))
+    })
+    const { commands, scope, executionConfig } = await reopenCore(f, `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1`)
+    const input = { inputId: 'initial-input', scope: { kind: 'conversation_branch', ...scope }, executionConfig, modelSelection: { providerId: 'offline', modelId: 'offline-model', reasoning: null, serviceTier: null }, content: createBuddyUserContent('Start the task') }
+    const started = await commands.input.execute('chat.submitInput', f.envelope('start', { operation: 'start', input }))
+    const runId = String(started.receipt.target.runId)
+    await expect.poll(() => streaming).toBe(true)
+    const envelope = f.envelope('supplement', { operation: 'enqueue', delivery: { mode: 'current', actorId: 'default', target: { runId, rootRunId: runId } }, input: { ...input, inputId: 'mobile-input', content: { ...createBuddyUserContent('See attached notes'), panelResourceIds: [ready.resourceId] } } })
+    const accepted = await commands.input.execute('chat.submitInput', envelope)
+    expect(accepted.receipt).toMatchObject({ decision: 'accepted', target: scope })
+    const queueId = String(accepted.receipt.target.queueId)
+    await expect.poll(() => f.database.prepare('SELECT state, run_id FROM chat_queue WHERE id = ?').get(queueId)).toEqual({ state: 'sent', run_id: runId })
+    expect(await commands.input.execute('chat.submitInput', envelope)).toEqual({ created: false, receipt: accepted.receipt })
+    expect(await commands.uploads.get(uploadId)).toMatchObject({ state: 'adopted' })
+    const attachment = createAttachmentRepository(f.database).findById(ready.attachmentId!)!
+    expect(attachment).toMatchObject({ messageId: queueId, draftId: null })
+    expect(await readFile(attachment.storedPath)).toEqual(bytes)
   })
 
   it('reserves opaque files up to the total byte limit while retaining the lower limits for recognized types', async () => {
