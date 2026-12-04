@@ -24,7 +24,7 @@ export function interleaveChatTranscriptSegments(
     const replyBoundaries = new Map<string, number>()
     let replyBoundary = timeline.length
     for (const node of row.turn.nodes.toReversed()) {
-      if (node.kind === 'reasoning') {
+      if (node.kind === 'reasoning' || (node.kind === 'text' && node.phase === 'commentary')) {
         const replyPosition = positions.get(`message:${node.messageId}`)
         if (replyPosition !== undefined && replyPosition > trigger)
           replyBoundary = Math.min(replyBoundary, replyPosition)
