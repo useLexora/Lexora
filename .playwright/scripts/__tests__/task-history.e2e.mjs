@@ -1,5 +1,7 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import path from 'node:path'
-import { expect, test } from '../fixtures/electron.mjs'
+import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 
 const taskCount = 10_000
 const taskId = index => `history-${String(index).padStart(5, '0')}`
@@ -296,11 +298,39 @@ test('10,000-task history pages ordinary tasks without hiding attention, searche
   }
 })
 
-test('marked tasks beyond the space quota remain visible and empty pins stay hidden', async ({ buddy }) => {
+test('marked tasks beyond the space quota remain visible and expanded history survives first send and mark changes', async ({ buddy }) => {
   const markedCount = 7
+  const seededCount = 32
   const instance = await buddy.createInstance('task-history-quota')
-  const { app, page, diagnostics } = await instance.launch()
-  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.runtime.getStatus()).status), { timeout: 45000 }).toBe('ready')
+  const desktop = await instance.launch()
+  const { app, page, diagnostics } = desktop
+  await useSyntheticCredentialStorage(desktop)
+  const reply = '历史回归测试回复。'
+  await using provider = createServer((request, response) => {
+    if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+      response.writeHead(404).end()
+      return
+    }
+    request.resume()
+    const chunk = { id: 'history-reply', model: 'history-model', object: 'chat.completion.chunk', created: 1 }
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: reply }, finish_reason: null }] })}\n\n`)
+    response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+    response.end('data: [DONE]\n\n')
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  await page.evaluate(async (baseUrl) => {
+    const providers = window.lexoraDesktop.localChat.providers
+    const id = 'history-model'
+    await providers.upsertCustom({ id, displayName: 'History fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id, name: 'History fixture', input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
+    const stop = providers.onAuthChallenge((challenge) => {
+      if (challenge.providerId === id && challenge.type === 'secret')
+        void providers.respondToAuth(challenge.challengeId, 'offline-fixture-key')
+    })
+    await providers.login(id, 'api_key').finally(stop)
+    await providers.setDefaultModel({ providerId: id, modelId: id, reasoning: null })
+  }, `http://127.0.0.1:${provider.address().port}/v1`)
   const browserWindow = await app.browserWindow(page)
   await browserWindow.evaluate(window => window.setSize(1280, 800))
   const { spaceId, markId } = await page.evaluate(async () => {
@@ -309,7 +339,7 @@ test('marked tasks beyond the space quota remain visible and empty pins stay hid
     const mark = await api.taskMarks.create({ name: '重要', description: '合成验收标记', color: '#3979d6' })
     return { spaceId: space.id, markId: mark.id }
   })
-  await app.evaluate(({ app }, { databasePath, spaceId, markId, markedCount }) => {
+  await app.evaluate(({ app }, { databasePath, spaceId, markId, markedCount, seededCount }) => {
     if (app.getName() !== 'Lexora Buddy Test')
       throw new Error('History seeding requires an isolated test profile')
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
@@ -319,7 +349,7 @@ test('marked tasks beyond the space quota remain visible and empty pins stay hid
       const insertTask = db.prepare('INSERT INTO conversations (id, title, space_id, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
       const insertBranch = db.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (?, ?, ?)')
       const insertMark = db.prepare('INSERT INTO task_attention (conversation_id, mark_id) VALUES (?, ?)')
-      for (let index = 0; index < 20; index++) {
+      for (let index = 0; index < seededCount; index++) {
         const id = `quota-${index}`
         const marked = index >= 10 && index < 10 + markedCount
         const timestamp = new Date(Date.UTC(2025, 0, 1) - index * 3_600_000).toISOString()
@@ -331,12 +361,12 @@ test('marked tasks beyond the space quota remain visible and empty pins stay hid
       db.exec('COMMIT')
     }
     finally { db.close() }
-  }, { databasePath: path.join(instance.home, 'buddy/buddy.sqlite3'), spaceId, markId, markedCount })
+  }, { databasePath: path.join(instance.home, 'buddy/buddy.sqlite3'), spaceId, markId, markedCount, seededCount })
   await page.reload()
   const sidebar = page.locator('.desktop-task-sidebar')
   const viewport = sidebar.locator('.desktop-task-sidebar__spaces .v-vl')
   const markedIds = Array.from({ length: markedCount }, (_, index) => `quota-${10 + index}`)
-  const ordinaryIds = Array.from({ length: 20 }, (_, index) => index)
+  const ordinaryIds = Array.from({ length: seededCount }, (_, index) => index)
     .filter(index => index < 10 || index >= 10 + markedCount)
     .map(index => `quota-${index}`)
   const initialOrdinary = Math.max(0, 5 - markedCount)
@@ -353,8 +383,47 @@ test('marked tasks beyond the space quota remain visible and empty pins stay hid
   await expect(pinned).toHaveCount(0)
   await expect.poll(() => collectTaskIds(viewport)).toEqual([...markedIds, ...ordinaryIds.slice(0, initialOrdinary)].sort())
 
-  const more = await revealRow(viewport, `more:space:${spaceId}`)
-  await more.getByRole('button', { name: '展开显示', exact: true }).click()
-  await expect.poll(() => collectTaskIds(viewport)).toEqual([...markedIds, ...ordinaryIds.slice(0, initialOrdinary + 10)].sort())
+  const loadMore = async () => {
+    const more = await revealRow(viewport, `more:space:${spaceId}`)
+    await more.getByRole('button', { name: '展开显示', exact: true }).click()
+  }
+  const expectSpaceIds = ids => expect.poll(() => collectTaskIds(viewport)).toEqual([...ids].sort())
+  await loadMore()
+  const expanded = [...markedIds, ...ordinaryIds.slice(0, initialOrdinary + 10)]
+  await expectSpaceIds(expanded)
+
+  const spaceRow = await revealRow(viewport, `space:${spaceId}`)
+  await spaceRow.getByRole('button', { name: '标记计数验收', exact: true }).click({ button: 'right' })
+  const menu = page.locator('.n-dropdown-menu:visible')
+  await menu.getByText('新任务', { exact: true }).click()
+  await page.locator('.desktop-chat-composer__prosemirror:visible').fill('在展开的空间中首次发送。')
+  await expectSpaceIds(expanded)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await expect(page.locator('.desktop-workbench-area__tasks').getByText(reply, { exact: true })).toBeVisible()
+  const [created] = await page.evaluate(() => window.lexoraDesktop.localChat.conversations.list(1))
+  expect(created.spaceId).toBe(spaceId)
+  expect(created.id).not.toMatch(/^quota-/)
+  const afterSend = [...expanded, created.id]
+  await expectSpaceIds(afterSend)
+
+  const previousTask = await revealRow(viewport, `conversation:${ordinaryIds[0]}`)
+  await previousTask.locator('.desktop-task-sidebar__task').click()
+  await expect(previousTask.locator('[data-task-id]')).toHaveClass(/is-active/)
+  await expectSpaceIds(afterSend)
+
+  const changeMark = async (id, label, expectedMarkId) => {
+    const row = await revealRow(viewport, `conversation:${id}`)
+    await row.locator('[data-task-id]').click({ button: 'right' })
+    await menu.getByText('标记', { exact: true }).hover()
+    await menu.getByText(label, { exact: true }).click()
+    await expect(menu).toHaveCount(0)
+    await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.localChat.taskMarks.states([id]))[0]?.markId, id)).toBe(expectedMarkId)
+    await expectSpaceIds(afterSend)
+  }
+  await changeMark(ordinaryIds[9], '重要', markId)
+  await changeMark(markedIds.at(-1), '移除标记', null)
+
+  await loadMore()
+  await expectSpaceIds([...afterSend, ...ordinaryIds.slice(initialOrdinary + 10, initialOrdinary + 20)])
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })

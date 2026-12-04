@@ -44,6 +44,7 @@ function fixture() {
     page,
     intercept(value: typeof intercept) { intercept = value },
     interceptLookup(value: typeof interceptLookup) { interceptLookup = value },
+    add(value: LocalConversationHistoryItem) { items.push(value) },
     replace(value: LocalConversationHistoryItem) { items = items.map(entry => entry.conversation.id === value.conversation.id ? value : entry) },
     remove(id: string) { items = items.filter(entry => entry.conversation.id !== id) },
   }
@@ -86,6 +87,7 @@ describe('progressive task history', () => {
 
   it('does not report discarded pages after invalidation or disposal', async () => {
     const f = fixture()
+    await f.refreshAttention()
     const durations: number[] = []
     f.onDidReceiveFirstGlobalPage(duration => durations.push(duration))
     const stale = deferred<LocalConversationHistoryPage>()
@@ -178,7 +180,27 @@ describe('progressive task history', () => {
     expect(f.history.scopes.value.get('space:space')?.hasMore).toBe(false)
   })
 
-  it('rebalances ordinary slots as marks cross the quota without resetting an expanded window', async () => {
+  it.each([false, true])('adds a new space task without evicting any displayed history (expanded: %s)', async (expanded) => {
+    const f = fixture()
+    await f.history.ensureScope('space')
+    if (expanded)
+      await f.history.loadMore('space')
+    const before = ids(f)
+    expect(before).toHaveLength(expanded ? 15 : 5)
+    const next = item(120, 'space')
+    f.add(next)
+    await f.applyConversation(next.conversation)
+    expect(ids(f)).toEqual([next.conversation.id, ...before])
+    await f.refreshConversations()
+    const inSpace = () => f.conversations.value.filter(task => task.spaceId === 'space').map(task => task.id)
+    expect(inSpace()).toEqual([next.conversation.id, ...before])
+    await f.history.loadMore('space')
+    const count = expanded ? 21 : 16
+    expect(inSpace()).toEqual(Array.from({ length: count }, (_, i) => `task-${120 - i}`))
+    expect(f.history.scopes.value.get('space:space')?.hasMore).toBe(!expanded)
+  })
+
+  it('retains tasks when marks enter and leave the window, and pages only unseen history', async () => {
     const f = fixture()
     await f.history.ensureScope('space')
     expect(ids(f)).not.toContain('task-100')
@@ -188,19 +210,20 @@ describe('progressive task history', () => {
       await f.applyMarkState(entry.markState)
       expect(ids(f)).toContain(entry.conversation.id)
       expect(f.markStates.value.get(entry.conversation.id)?.markId).toBe('keep')
-      expect(ids(f)).toHaveLength(Math.max(5, index - 99))
+      expect(ids(f)).toHaveLength(5 + index - 99)
     }
     for (let index = 103; index < 107; index++) {
       f.replace(item(index, 'space'))
       await f.applyMarkState(item(index).markState)
     }
-    expect(ids(f)).toHaveLength(5)
-    expect(ids(f)).toEqual(expect.arrayContaining(['task-118', 'task-119']))
+    expect(ids(f)).toEqual([119, 118, 117, 116, 115, 106, 105, 104, 103, 102, 101, 100].map(i => `task-${i}`))
     await f.history.loadMore('space')
-    expect(ids(f)).toHaveLength(15)
+    expect(ids(f)).toEqual(Array.from({ length: 20 }, (_, i) => `task-${119 - i}`))
+    expect(f.history.scopes.value.get('space:space')?.hasMore).toBe(false)
     f.replace(item(100, 'space'))
     await f.applyMarkState(item(100).markState)
-    expect(ids(f)).toHaveLength(15)
+    expect(ids(f)).toHaveLength(20)
+    expect(f.history.scopes.value.get('space:space')?.hasMore).toBe(false)
   })
 
   it('rebalances both scopes when a marked task moves during an attention refresh', async () => {
@@ -212,8 +235,8 @@ describe('progressive task history', () => {
     f.replace({ ...marked, conversation: { ...marked.conversation, spaceId: null, activity: 'awaiting_approval' } })
     await f.refreshAttention()
     expect(f.conversations.value.filter(task => task.spaceId === 'space')).toHaveLength(5)
-    expect(f.conversations.value.filter(task => task.spaceId === null)).toHaveLength(10)
-    expect(new Set(ids(f)).size).toBe(15)
+    expect(f.conversations.value.filter(task => task.spaceId === null).map(task => task.id)).toEqual(['task-100', ...Array.from({ length: 10 }, (_, i) => `task-${39 - i}`)])
+    expect(new Set(ids(f)).size).toBe(16)
     expect(f.conversations.value.find(task => task.id === 'task-100')?.activity).toBe('awaiting_approval')
   })
 
@@ -287,17 +310,45 @@ describe('progressive task history', () => {
     expect(f.markStates.value.get('task-39')?.markId).toBe('keep')
   })
 
-  it('keeps only the active old task in addition to ordinary history and searches the complete index', async () => {
+  it('retains an opened old task without adding search results or counting it again during pagination', async () => {
     const f = fixture()
     await f.refreshConversations()
-    await f.history.setActiveTask('task-0')
-    expect(ids(f)).toContain('task-0')
-    await f.history.setActiveTask('task-1')
-    expect(ids(f)).not.toContain('task-0')
-    expect(ids(f)).toHaveLength(11)
     const result = await f.history.search('task-0')
     expect(result.items.map(entry => entry.conversation.id)).toEqual(['task-0'])
     expect(ids(f)).not.toContain('task-0')
+    await f.history.setActiveTask('task-25')
+    await f.history.setActiveTask('task-39')
+    expect(ids(f)).toHaveLength(11)
+    expect(ids(f)).toContain('task-25')
+    await f.history.loadMore(null)
+    expect(ids(f)).toEqual(Array.from({ length: 21 }, (_, i) => `task-${39 - i}`))
+  })
+
+  it('does not offer another page when the last ordinary row was already opened', async () => {
+    const f = fixture()
+    for (let i = 100; i < 104; i++)
+      f.remove(`task-${i}`)
+    await f.history.ensureScope('space')
+    await f.history.setActiveTask('task-104')
+    await f.history.loadMore('space')
+    expect(ids(f)).toHaveLength(16)
+    expect(f.history.scopes.value.get('space:space')?.hasMore).toBe(false)
+  })
+
+  it('catches up to the retained boundary in bounded pages instead of querying each new task', async () => {
+    const f = fixture()
+    for (let i = 100; i < 104; i++)
+      f.replace({ ...item(i, 'space'), markState: { ...item(i).markState, unread: true } })
+    await f.history.ensureScope('space')
+    for (let i = 120; i < 220; i++)
+      f.add(item(i, 'space'))
+    const before = f.queries.length
+    await f.refreshConversations()
+    const requests = f.queries.slice(before).filter(q => q.kind === 'ordinary' && q.spaceId === 'space')
+    expect(requests.length).toBeLessThanOrEqual(4)
+    expect(f.conversations.value.filter(task => task.spaceId === 'space')).toHaveLength(105)
+    await f.history.loadMore('space')
+    expect(f.conversations.value.filter(task => task.spaceId === 'space')).toHaveLength(115)
   })
 
   it('does not restore a deleted task from a pending page', async () => {
@@ -321,6 +372,29 @@ describe('progressive task history', () => {
     await Promise.all([loading, deleting])
     expect(ids(f)).not.toContain('task-25')
     expect(ids(f)).toHaveLength(20)
+  })
+
+  it('does not revive a row from an earlier page after an authoritative lookup removes it', async () => {
+    const f = fixture()
+    await f.history.ensureScope('space')
+    await f.history.setActiveTask('task-118')
+    f.add(item(120, 'space'))
+    const secondPage = deferred<LocalConversationHistoryPage>()
+    const started = deferred<void>()
+    f.intercept((query) => {
+      if (query.spaceId === 'space' && query.cursor) {
+        f.intercept(undefined)
+        f.remove('task-118')
+        started.resolve()
+        return secondPage.promise
+      }
+    })
+    const refresh = f.refreshConversations()
+    await started.promise
+    await vi.waitFor(() => expect(ids(f)).not.toContain('task-118'))
+    secondPage.resolve({ items: [], nextCursor: null })
+    await refresh
+    expect(f.conversations.value.filter(task => task.spaceId === 'space').map(task => task.id)).toEqual(['task-120', 'task-119', 'task-117', 'task-116', 'task-115'])
   })
 
   it('refills both scopes without promoting an older task after moving it', async () => {

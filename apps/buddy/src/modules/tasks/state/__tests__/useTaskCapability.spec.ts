@@ -1269,13 +1269,16 @@ function createDesktopApi() {
         activateBranch: vi.fn(),
         delete: vi.fn(),
         list: conversationsList,
+        get: vi.fn(async (id: string) => (await conversationsList()).find(task => task.id === id) ?? null),
         listHistory: vi.fn(async (query: ConversationHistoryQuery) => ({
           items: query.kind === 'attention'
             ? []
-            : (await conversationsList()).map(conversation => ({
-                conversation,
-                markState: { conversationId: conversation.id, markId: null, unread: false, resultRunId: null, readRevision: 0 },
-              })),
+            : (await conversationsList())
+                .filter(task => query.kind !== 'ordinary' || task.spaceId === query.spaceId)
+                .map(conversation => ({
+                  conversation,
+                  markState: { conversationId: conversation.id, markId: null, unread: false, resultRunId: null, readRevision: 0 },
+                })),
           nextCursor: null,
         })),
         getHistoryEntries: vi.fn(async () => []),
