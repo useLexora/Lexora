@@ -1,5 +1,6 @@
 package app.uselexora.mobile
 
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.DraftContext
 import app.uselexora.mobile.protocol.MobileContentAdapter
 import android.content.Intent
@@ -9,6 +10,7 @@ import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.uselexora.mobile.network.LiveUploadSelection
 import app.uselexora.mobile.network.MobileConnection
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.protocol.ProtocolSchemas
@@ -50,6 +52,12 @@ class DesktopWorkflowInstrumentedTest {
             val source = File(File(context.filesDir, "exports").apply { mkdirs() }, "$token.txt").apply { writeText("附件内容完整保留😀") }
             val files = MobileFiles(context, transfers, store, connection)
             val transfer = try { files.stage(FileProvider.getUriForFile(context, "${context.packageName}.files", source), owner, scope, targetScope) } finally { source.delete() }
+            val before = store.outbox(owner).map { it.id }
+            val blocked = assertThrows(app.uselexora.mobile.protocol.ProtocolFailure::class.java) {
+                app.uselexora.mobile.protocol.MobileInputCommands(store).send(client, store.draft(owner, scope)!!, targetScope)
+            }
+            assertEquals("ATTACHMENTS_NOT_READY", blocked.code)
+            assertEquals(before, store.outbox(owner).map { it.id })
             assertEquals("accepted", files.upload(client, transfer, JSONObject().put("inputId", store.inputId(owner, scope))).getString("decision"))
             assertEquals(1, store.draft(owner, scope)!!.value.getJSONObject("content").getJSONArray("panelResourceIds").length())
             val originalInput = store.inputId(owner, scope)
@@ -83,7 +91,7 @@ class DesktopWorkflowInstrumentedTest {
                 waitFor { input() == firstText && MobileUiTestDriver.contains("$token.txt") }
                 scenario.recreate()
                 waitFor { input() == firstText && MobileUiTestDriver.contains("$token.txt") }
-                assertTrue(MobileUiTestDriver.exists("权限：本机只读"))
+                waitFor { MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_read_only))) && MobileUiTestDriver.enabled("发送") }
                 click("发送")
                 scenario.onActivity { it.findViewById<EditText>(MainActivity.INPUT_ID).setText("发送期间继续写的下一条😀") }
                 fun destination() = store.drafts(owner).singleOrNull { it.value.optString("inputId") == originalInput && it.scope.startsWith("conversation:") }
@@ -149,6 +157,10 @@ class DesktopWorkflowInstrumentedTest {
                     assertEquals(0, store.outbox(owner).count { it.method == "chat.submitInput" })
                 }
                 instrumentation.uiAutomation.takeScreenshot()?.let { bitmap -> File(context.filesDir, "desktop-$token.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle() }
+            }
+            if (!config.optBoolean("networkRecovery")) LiveUploadSelection(connection, client).apply {
+                unknownReceiptRetainsBytes()
+                withdrawalStopsUploadAndReadyDetachRetainsCopy()
             }
         } } } catch (error: Throwable) { primaryFailure = error; throw error } finally {
             client.close()

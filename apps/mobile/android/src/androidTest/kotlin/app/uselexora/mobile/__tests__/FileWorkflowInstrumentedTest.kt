@@ -146,10 +146,14 @@ class FileWorkflowInstrumentedTest {
                     instrumentation.addMonitor(monitor)
                     click("新任务"); MobileUiTestDriver.setComposerText(body)
                     click("添加附件"); click("选择文件")
-                    waitText("附件就绪：0/4")
+                    waitFor { added().let { batch -> batch.count { it.optString("state") == "staged" } == 3 && batch.count { it.optString("state") == "prepareFailed" } == 1 } }
                     val records = added()
-                    assertEquals(3, records.size)
-                    fun staged(type: String) = File(records.single { it.getJSONObject("file").getString("mimeType") == type }.getString("path"))
+                    assertEquals(4, records.size)
+                    val failed = records.single { it.optString("state") == "prepareFailed" }
+                    assertEquals("LOCAL_FILE_FAILED", failed.getString("failureCode"))
+                    assertFalse(failed.has("path"))
+                    assertFalse(MobileUiTestDriver.enabled("发送"))
+                    fun staged(type: String) = File(records.single { it.optString("state") == "staged" && it.getJSONObject("file").getString("mimeType") == type }.getString("path"))
                     assertEquals("原附件😀", staged("text/plain").readText())
                     assertEquals("unknown fixture", staged("application/octet-stream").readText())
                     java.util.zip.ZipFile(staged("application/zip")).use { zip ->
@@ -163,7 +167,7 @@ class FileWorkflowInstrumentedTest {
                 instrumentation.removeMonitor(monitor)
                 for (record in added()) {
                     transfers.writableDatabase.delete("transfers", "id=?", arrayOf(record.getString("id")))
-                    File(record.getString("path")).delete()
+                    record.optString("path").takeIf(String::isNotEmpty)?.let { File(it).delete() }
                 }
             }
         } }

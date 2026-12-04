@@ -36,13 +36,21 @@ data class MobileDeviceItem(
     val platform: String? = null,
 )
 
+enum class AttachmentRetry(val labelRes: Int) {
+    Resume(R.string.incoming_retry), ChooseFile(R.string.attachment_choose_again),
+}
+
 data class MobileAttachmentItem(
     val id: String,
     val name: String,
     val mimeType: String,
     val stateLabel: String,
     val canRemove: Boolean,
-)
+    val retry: AttachmentRetry? = null,
+) {
+    val transferId: String? get() = id.takeIf { it.startsWith("transfer:") }?.removePrefix("transfer:")
+    val ready: Boolean get() = transferId == null
+}
 
 data class MobileMessageMenu(
     val message: JSONObject,

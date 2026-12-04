@@ -100,6 +100,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var connection: MobileConnection
     private lateinit var transfers: TransferStore
     private lateinit var files: MobileFiles
+    private lateinit var attachmentWork: ComposerAttachmentWork
+    private val registering = mutableMapOf<String, JSONObject>()
+    private var displayedInputId: String? = null
+    private var attachmentRead = 0L
+    private var refreshScheduled = false
     private lateinit var downloadActions: DownloadActions
     private val taskFileCopies by lazy { TaskFileCopies(this, transfers, store) }
     private val downloadingResources = mutableSetOf<String>()
@@ -195,6 +200,9 @@ class MainActivity : ComponentActivity() {
         transfers = TransferStore(this)
         input = MobileComposerSession(store, ComposerMemory(store, transfers), disk, streamHandler, ::onUi)
         files = MobileFiles(this, transfers, store, connection)
+        attachmentWork = ComposerAttachmentWork(store, transfers, files, ::attachmentChanged) { record, failure ->
+            onUi { if (ownsVisibleSlot(record)) showNotice(MobileFailurePresentation.message(failure)) }
+        }
         downloadActions = DownloadActions(this, ui, connection, taskFileCopies, app.uselexora.mobile.storage.SavedDownloadFiles(this, transfers, store), ::operationOwner, ::showNotice, state)
         pendingFileTarget = state?.getString("fileTarget")?.let { JSONObject(it) }
         pendingCapturePath = state?.getString("capturePath")
@@ -256,6 +264,7 @@ class MainActivity : ComponentActivity() {
                 if (ui.screen == MobileScreen.Tasks) loadTaskPage()
                 startTaskFeed(authenticated, identity.partition)
                 checkInputReceipts(authenticated)
+                attachmentWork.connected(identity.partition, authenticated)
                 openNotificationTarget()
                 if (incomingMaterials.isNotEmpty() && !ui.importingMaterial) ui.incomingMaterial = incomingMaterials.first()
                 syncUi()
@@ -296,6 +305,7 @@ class MainActivity : ComponentActivity() {
         if (savedState == null && !demo && partition != "unpaired-local") restoreNavigation(partition)
         savedState?.getStringArrayList("screenHistory")?.forEach { value -> MobileScreen.entries.firstOrNull { it.name == value }?.let(screenHistory::addLast) }
         buildLayout()
+        attachmentWork.reconcile(partition, null)
         if (savedState != null) {
             ui.selectedSpaceId = savedState.getString("selectedSpaceId")
             ui.discovery.archived = savedState.getBoolean("listArchived")
@@ -516,7 +526,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun syncUi() {
-        ui.connected = demo || client?.isConnected == true
+        val online = demo || client?.isConnected == true
+        if (online != ui.connected) attachmentChanged(partition)
+        ui.connected = online
         if (!ui.connected || ui.syncFailure.isNotBlank()) ui.awaitingCachedStructure = false
         ui.partition = partition
         WatchRuntime.existing()?.suppress(if (ui.screen == MobileScreen.Conversation) conversationTarget else null)
@@ -573,7 +585,7 @@ class MainActivity : ComponentActivity() {
             else -> ""
         }
         ui.canCheckInputReceipt = waiting != null && !input.isSubmitting && ui.connected && checkingReceipts !== client
-        val readyToSend = !ui.newTaskOpening && canStartInput() && composer.isEnabled && ui.hasInput && waiting == null && !input.isSubmitting && !writingCurrentModel() && ui.conversationReady && !ui.viewingArchived
+        val readyToSend = !attachmentsBlockSend() && !ui.newTaskOpening && canStartInput() && composer.isEnabled && ui.hasInput && waiting == null && !input.isSubmitting && !writingCurrentModel() && ui.conversationReady && !ui.viewingArchived
         ui.sendEnabled = readyToSend && executionConfig != null
         ui.choosePermissionToSend = readyToSend && isNewTaskPage() && ui.executionEnabled && executionConfig == null
         val fallback = if (isNewTaskPage()) entry?.defaults?.model else inheritedModel.takeIf { modelContextKey == modelKey() }
@@ -813,7 +825,8 @@ class MainActivity : ComponentActivity() {
         checkingReceipts = current
         work {
             try {
-                for (item in store.pendingComposerCommands(owner)) {
+                val pending = store.pendingComposerCommands(owner)
+                for (item in pending) {
                     if (!foreground || connectionGeneration != generation || !current.isConnected) break
                     val source = item.inputScope ?: continue
                     if (targetScope != null && source != targetScope) continue
@@ -835,6 +848,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (pending.isNotEmpty()) attachmentWork.reconcile(owner, current)
             } finally { onUi { if (checkingReceipts === current) checkingReceipts = null; refreshPendingOperations() } }
         }
     }
@@ -961,21 +975,22 @@ class MainActivity : ComponentActivity() {
             if (!newTask) refreshModelContext()
         }
         if (!input.displayingScope) {
+            displayedInputId = null
             writingView = true; composer.setText(""); writingView = false
             composer.isEnabled = false; ui.sendEnabled = false; ui.inputEnabled = false; ui.executionEnabled = false; ui.spaceEnabled = false; model = null; ui.attachments = emptyList(); ui.attachmentCount = 0; saveFeedback(if (newTask || afterSend) "" else mobileText(R.string.mobile_opening_draft), false)
         }
-        input.restore(::draftAttachments, ready = { current, attachments ->
+        val online = demo || client?.isConnected == true
+        input.restore({ attachmentWork.items(it, online) }, ready = { current, attachments ->
             openingNewTaskDraft = false
             writingView = true
             val echo = localEcho?.takeIf { it.belongsTo(operationOwner()) }
             composer.setText(if (echo?.nextEdit == false) "" else current?.value?.optJSONObject("content")?.let { MobileContentAdapter.text(it) }.orEmpty())
             composer.setSelection(composer.text.length)
             composer.isEnabled = current == null || MobileContentAdapter.canEditAsText(current.value.getJSONObject("content"))
-            ui.sendEnabled = composer.isEnabled; ui.inputEnabled = composer.isEnabled
+            ui.inputEnabled = composer.isEnabled
             writingView = false
-            val hidden = echo?.takeUnless { it.failure != null }?.attachments?.map { it.id }.orEmpty().toSet()
-            ui.attachments = attachments.filterNot { it.id in hidden }
-            ui.attachmentCount = ui.attachments.count { !it.id.startsWith("transfer:") }
+            displayedInputId = current?.value?.optString("inputId")?.takeIf(String::isNotEmpty)
+            displayAttachments(attachments)
             saveFeedback(if (!composer.isEnabled) mobileText(R.string.mobile_edit_this_content_on_the_desktop) else "", false)
             model = current?.value?.optJSONObject("modelSelection")
             savedExecution = if (newTask && !demo) current?.value?.optJSONObject("executionConfig") else ExecutionSettings.resolve(current?.value, task)
@@ -1326,7 +1341,7 @@ class MainActivity : ComponentActivity() {
     private fun renderRows() { syncUi() }
     private fun send(method: String = "chat.startTurn", reviewed: LocalDraft? = null) {
         if (!demo && client?.isConnected != true) { syncUi(); return }
-        if (ui.newTaskOpening || !canStartInput() || input.scope in pendingInputScopes || input.isSubmitting) return
+        if (attachmentsBlockSend() || ui.newTaskOpening || !canStartInput() || input.scope in pendingInputScopes || input.isSubmitting) return
         if (writingCurrentModel()) {
             if (pendingModel()) { sendIssue = input.scope to mobileText(R.string.error_command_result_unknown); syncUi() }
             return
@@ -1345,11 +1360,19 @@ class MainActivity : ComponentActivity() {
         val sendingWhileWorking = method == "chat.startTurn" && scope.startsWith("conversation:") && visibleRunIds.isNotEmpty()
         val echo = if (method == "chat.startTurn" && !sendingWhileWorking) {
             val text = reviewed?.value?.optJSONObject("content")?.let { MobileContentAdapter.text(it) } ?: composer.text.toString()
-            val attachments = ui.attachments.filterNot { it.id.startsWith("transfer:") }
+            val attachments = ui.attachments.filter { it.ready }
             if (text.isBlank() && attachments.isEmpty()) return
             LocalInputEcho(owner, text, attachments, ui.messages)
         } else null
-        input.submit(sendingClient, method, visibleRunIds, execution, ::work, reviewed = reviewed, attachmentNames = attachmentNames, accepted = { result ->
+        input.submit(sendingClient, method, visibleRunIds, execution, ::work, reviewed = reviewed, attachmentNames = attachmentNames, queued = { unchanged ->
+            if (echo != null && isCurrent(owner)) {
+                localEcho?.let { details = details - it.id }; localEcho = echo
+                echo.nextEdit = !unchanged
+                if (unchanged) { writingView = true; composer.setText(""); writingView = false }
+                displayAttachments(ui.attachments)
+                saveFeedback("")
+            }
+        }, accepted = { result ->
             if (isCurrent(owner)) {
                 if (echo == null && result.inputUnchanged && conversationTarget == result.target && scope == result.target.localKey) {
                     writingView = true; composer.setText(""); writingView = false
@@ -1381,15 +1404,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }, settled = {
+            refreshAttachments()
             if (echo != null && localEcho === echo && !isCurrent(owner)) { localEcho = null; restoreInput() }
             refreshPendingOperations()
         })
-        if (echo != null) {
-            localEcho?.let { details = details - it.id }; localEcho = echo
-            writingView = true; composer.setText(""); writingView = false
-            ui.attachments = ui.attachments.filter { it.id.startsWith("transfer:") }; ui.attachmentCount = 0
-            saveFeedback("")
-        }
         syncUi()
     }
     private fun canStartInput() = !ui.historyDetached && (localEcho?.let { it.failure != null && it.nextEdit } ?: true)
@@ -1400,7 +1418,7 @@ class MainActivity : ComponentActivity() {
         echo.failure = failure
         details = details + (echo.id to MobileMessageDetail(error = failure))
         displayedMessages = null
-        ui.attachments = (ui.attachments + echo.attachments).distinctBy { it.id }; ui.attachmentCount = ui.attachments.count { !it.id.startsWith("transfer:") }
+        displayAttachments(ui.attachments + echo.attachments)
     }
     private fun acceptRecoveredInput(item: app.uselexora.mobile.storage.OutboxItem) {
         val receipt = item.receipt ?: return
@@ -1790,7 +1808,7 @@ class MainActivity : ComponentActivity() {
             if (quick == MobileAction.EditMessage && echo.failure != null && composer.isEnabled && composer.text.isEmpty()) {
                 localEcho = null; details = details - echo.id
                 composer.setText(echo.text); composer.setSelection(composer.length())
-                ui.attachments = (ui.attachments + echo.attachments).distinctBy { it.id }; ui.attachmentCount = ui.attachments.count { !it.id.startsWith("transfer:") }; syncUi()
+                displayAttachments(ui.attachments + echo.attachments); syncUi()
             }
             return
         }
@@ -1998,6 +2016,7 @@ class MainActivity : ComponentActivity() {
         input.flush()
         val target = DraftContext.scope(JSONObject().put("spaceId", spaceId ?: JSONObject.NULL), DraftContext.target(scope))
         pendingFileTarget = JSONObject().put("partition", partition).put("scope", scope).put("targetScope", target)
+            .put("resumeOnReturn", client?.isConnected == true)
         return true
     }
     private fun selectAttachments(imagesOnly: Boolean) {
@@ -2106,72 +2125,41 @@ class MainActivity : ComponentActivity() {
         if (requestCode == CAMERA_REQUEST) pendingCapturePath = null
         if (resultCode != RESULT_OK || target == null) { if (target?.optString("kind") == "capture") work { PhotoStore(this, transfers).discard(target) } else capture?.delete(); ui.notice = if (target == null && resultCode == RESULT_OK) mobileText(R.string.mobile_attachment_destination_not_found_select_it_again_your_input) else mobileText(R.string.mobile_attachment_cancelled_your_input_is_retained); return }
         if (requestCode == CAMERA_REQUEST) {
-            work {
-                val transfer = files.stageCapture(target)
-                onUi { restoreInput(); saveFeedback(mobileText(R.string.mobile_uploading_attachment), false); uploadTransfer(transfer) }
-            }
+            if (ownsVisibleSlot(target)) displayAttachments(ui.attachments + placeholderAttachmentItem(target.getString("id"), editable = true))
+            uploadTransfer(target)
+            syncUi()
             return
         }
         val uris = OpenMultipleDocuments().parseResult(resultCode, data)
         when {
             uris.isEmpty() -> ui.notice = mobileText(R.string.mobile_selected_file_unavailable_select_it_again)
-            uris.size > IncomingMaterial.MAX_FILES -> ui.notice = mobileText(R.string.incoming_file_limit)
+            uris.size > IncomingMaterial.MAX_FILES || (target.has("replaceSelection") && uris.size != 1) -> ui.notice = mobileText(R.string.incoming_file_limit)
+            uris.any { it.scheme != "content" || it.authority == "$packageName.files" } -> ui.notice = mobileText(R.string.mobile_selected_file_unavailable_select_it_again)
             else -> addPickedAttachments(target, uris)
         }
     }
     private fun addPickedAttachments(target: JSONObject, uris: List<Uri>) {
-        val owner = target.getString("partition"); val slot = target.getString("scope")
-        val destination = target.getJSONObject("targetScope")
-        localWork {
-            val inputId = target.optString("inputId").ifEmpty { store.inputId(owner, slot) }
-            var firstFailure: MobileOperationFailure? = null
-            fun <T> attempt(action: () -> T): T? = try { action() } catch (error: Exception) {
-                if (firstFailure == null) firstFailure = MobileOperationFailure.from(error)
-                null
-            }
-            val staged = uris.mapNotNull { uri -> attempt {
-                if (uri.scheme != "content" || uri.authority == "$packageName.files") throw ProtocolFailure("LOCAL_FILE_FAILED")
-                files.stage(uri, owner, slot, destination, inputId)
-            } }
-            fun showingInput() = partition == owner && ui.screen == MobileScreen.Conversation &&
-                store.draft(owner, scope)?.value?.optString("inputId") == inputId
-            onUi {
-                if (staged.isNotEmpty() && showingInput()) {
-                    restoreInput(); saveFeedback(mobileText(R.string.mobile_uploading_attachment), false)
-                }
-                work {
-                    val ready = staged.count { transfer -> attempt { upload(connected(), transfer) } != null }
-                    onUi finished@{
-                        if (!showingInput()) return@finished
-                        restoreInput()
-                        val error = firstFailure
-                        when {
-                            error == null -> showNotice(mobileText(R.string.mobile_attachment_added))
-                            error.code == "NOT_CONNECTED" && staged.size == uris.size -> ui.notice = mobileText(R.string.attachments_saved_offline)
-                            else -> ui.notice = mobileText(R.string.attachment_batch_result, ready, uris.size, MobileFailurePresentation.message(error))
-                        }
-                    }
+        val replacement = target.optString("replaceSelection").takeIf(String::isNotEmpty)
+        val selections = uris.associateBy { replacement ?: store.newId() }
+        selections.keys.forEach { registering[it] = target }
+        if (ownsVisibleSlot(target)) { displayAttachments(ui.attachments); syncUi() }
+        val current = client
+        disk.execute {
+            try {
+                if (replacement == null) attachmentWork.register(target, selections.keys.toList())
+                attachmentWork.prepare(target, selections, current)
+            } catch (error: Exception) {
+                onUi { if (ownsVisibleSlot(target)) showNotice(MobileFailurePresentation.message(MobileOperationFailure.from(error))) }
+            } finally {
+                onUi {
+                    selections.keys.forEach(registering::remove)
+                    if (ownsVisibleSlot(target)) refreshAttachments()
                 }
             }
         }
     }
-    private fun upload(current: ProductClient, original: JSONObject) {
-        val owner = original.getString("partition")
-        if (current.identity?.partition != owner) throw ProtocolFailure("DATA_GENERATION_CHANGED")
-        val transfer = transfers.list(owner).first { it.getString("id") == original.getString("id") }
-        val target = JSONObject().put("inputId", transfer.optString("inputId").takeIf { it.isNotEmpty() } ?: store.inputId(owner, transfer.getString("scope")))
-        files.upload(current, transfer, target)
-    }
-    private fun uploadTransfer(original: JSONObject) = work {
-        upload(connected(), original)
-        val owner = original.getString("partition")
-        onUi {
-            if (partition == owner && ownsTransfer(original, store.draft(owner, scope))) {
-                restoreInput()
-                showNotice(mobileText(R.string.mobile_attachment_added))
-            }
-        }
-    }
+    private fun uploadTransfer(record: JSONObject) = attachmentWork.resume(record, client)
+
     private fun showTransfers() {
         val items = transfers.list(partition).filter { it.optString("kind") == "upload" || it.optString("kind") == "capture" && it.optString("state") == "captured" }
         items.filter { store.uploadSubmitted(it) }.forEach { it.put("state", "adopted"); transfers.save(it) }
@@ -2191,7 +2179,7 @@ class MainActivity : ComponentActivity() {
                 val transfer = items[index]
                 val positive = when {
                     transfer.optString("kind") == "capture" -> MobileDialogAction(mobileText(R.string.mobile_continue_adding_photo)) {
-                        work { val staged = files.stageCapture(transfer); onUi { uploadTransfer(staged) } }
+                        uploadTransfer(transfer)
                     }
                     transfer.optString("state") !in setOf("adopted", "cancelled") -> {
                         if (transfer.optString("state") == "ready" && !transfer.has("inputId")) {
@@ -2280,45 +2268,70 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun draftAttachments(draft: LocalDraft?): List<MobileAttachmentItem> {
-        if (draft == null) return emptyList()
-        val resources = draft.value.getJSONObject("content").optJSONArray("panelResourceIds") ?: JSONArray()
-        val ids = (0 until resources.length()).map { resources.getString(it) }
-        val records = transfers.list(draft.partition)
-        val editable = !store.hasPendingDraftCommand(draft)
-        val attached = ids.map { id ->
-            val record = records.firstOrNull { it.optString("resourceId") == id }
-            val file = record?.optJSONObject("file")
-            MobileAttachmentItem(id, file?.optString("name")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.mobile_file_attached), file?.optString("mimeType").orEmpty(), mobileText(R.string.mobile_ready), editable)
-        }
-        val unfinished = records.filter { ownsTransfer(it, draft) &&
-            it.optString("kind") in setOf("upload", "capture") && it.optString("state") in setOf("staged", "receiving", "captured") && it.optString("resourceId") !in ids }
-            .map { record -> val file = record.getJSONObject("file")
-                MobileAttachmentItem("transfer:${record.getString("id")}", file.getString("name"), file.optString("mimeType"), if (record.optString("state") == "captured") mobileText(R.string.mobile_photo_awaiting_attachment) else mobileText(R.string.mobile_upload_incomplete), false)
-            }
-        return attached + unfinished
+    private fun ownsVisibleSlot(record: JSONObject): Boolean {
+        if (ui.screen != MobileScreen.Conversation || partition != record.optString("partition")) return false
+        val id = record.optString("inputId").takeIf(String::isNotEmpty)
+        return if (id != null && displayedInputId != null) displayedInputId == id else scope == record.optString("scope")
     }
+
+    private fun attachmentsBlockSend() = registering.values.any(::ownsVisibleSlot) || ui.attachments.any { !it.ready }
+
+    private fun displayAttachments(items: List<MobileAttachmentItem>) {
+        val hidden = localEcho?.takeUnless { it.failure != null }?.attachments.orEmpty().mapTo(mutableSetOf()) { it.id }
+        val placeholders = registering.filterValues(::ownsVisibleSlot).keys.map { placeholderAttachmentItem(it, editable = true) }
+        ui.attachments = (items + placeholders).distinctBy { it.id }.filterNot { it.id in hidden }
+        ui.attachmentCount = ui.attachments.count { it.ready }
+    }
+
+    private fun attachmentChanged(owner: String) {
+        streamHandler.post {
+            if (!destroyed && partition == owner && ui.screen == MobileScreen.Conversation && !refreshScheduled) {
+                refreshScheduled = true
+                streamHandler.postDelayed({ refreshScheduled = false; refreshAttachments() }, 120L)
+            }
+        }
+    }
+
+    private fun refreshAttachments() {
+        if (!input.displayingScope || ui.screen != MobileScreen.Conversation) return
+        val original = input.scope
+        val request = ++attachmentRead
+        val online = demo || client?.isConnected == true
+        localWork {
+            val draft = store.draft(original.partition, original.target)
+            val items = attachmentWork.items(draft, online)
+            onUi {
+                if (request == attachmentRead && original == input.scope && input.displayingScope) {
+                    displayedInputId = draft?.value?.optString("inputId")?.takeIf(String::isNotEmpty)
+                    displayAttachments(items)
+                }
+            }
+        }
+    }
+
     private fun ownsTransfer(record: JSONObject, draft: LocalDraft?): Boolean =
         draft != null && record.optString("partition") == draft.partition &&
             (record.optString("inputId").takeIf(String::isNotEmpty)?.let { it == draft.value.optString("inputId") }
                 ?: (record.optString("scope") == draft.scope))
 
     private fun openAttachment(id: String) {
+        val item = ui.attachments.firstOrNull { it.id == id } ?: return
         val owner = partition; val targetScope = scope; val current = client
-        if (id.startsWith("transfer:")) {
-            val record = transfers.get(id.removePrefix("transfer:"))?.takeIf {
-                it.optString("partition") == owner && ownsTransfer(it, store.draft(owner, targetScope))
-            } ?: return
+        val transferId = item.transferId
+        if (transferId != null) {
+            val record = transfers.get(transferId)?.takeIf { ownsTransfer(it, store.draft(owner, targetScope)) } ?: return
             MobileDialog.showMessage(
                 activity = this,
-                title = record.getJSONObject("file").getString("name"),
-                message = mobileText(R.string.mobile_this_file_is_saved_on_the_phone_and_will),
+                title = item.name,
+                message = item.stateLabel,
                 icon = Icons.Outlined.AttachFile,
                 negative = MobileDialogAction(mobileText(R.string.review_close)),
-                positive = MobileDialogAction(mobileText(R.string.incoming_retry)) {
-                    if (owner == partition && targetScope == scope) {
-                        if (record.optString("kind") == "capture") work { val staged = files.stageCapture(record); onUi { uploadTransfer(staged) } }
-                        else uploadTransfer(record)
+                positive = item.retry?.let { retry ->
+                    MobileDialogAction(mobileText(retry.labelRes),
+                        enabled = item.canRemove && !input.isSubmitting) {
+                        if (ui.screen == MobileScreen.Conversation && ownsTransfer(record, store.draft(partition, scope)) && !input.isSubmitting) {
+                            if (retry == AttachmentRetry.ChooseFile) replaceAttachment(record) else uploadTransfer(record)
+                        }
                     }
                 },
             )
@@ -2326,6 +2339,17 @@ class MainActivity : ComponentActivity() {
         }
         val draft = store.draft(owner, targetScope) ?: return
         inspectAttachment(draft, id, current)
+    }
+    private fun replaceAttachment(record: JSONObject) {
+        val target = JSONObject(record.toString()).put("replaceSelection", record.getString("id")).put("resumeOnReturn", client?.isConnected == true)
+        pendingFileTarget = target
+        try {
+            startActivityForResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument().createIntent(this, arrayOf("*/*")), FILE_REQUEST)
+        } catch (error: android.content.ActivityNotFoundException) {
+            pendingFileTarget = null; showNotice(mobileText(R.string.mobile_no_file_picker_available_your_input_is_retained))
+        } catch (error: SecurityException) {
+            pendingFileTarget = null; showNotice(mobileText(R.string.mobile_could_not_open_the_file_picker_check_system_permissions))
+        }
     }
     private fun inspectAttachment(draft: LocalDraft, binding: String, current: ProductClient?) {
         val ids = draft.value.getJSONObject("content").getJSONArray("panelResourceIds")
@@ -2351,16 +2375,26 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun removeAttachment(id: String) {
-        if (ui.attachments.none { it.id == id && it.canRemove }) return
-        val owner = partition; val targetScope = scope
-        val expectedInput = store.draft(owner, targetScope)?.value?.optString("inputId") ?: return
+        val item = ui.attachments.firstOrNull { it.id == id && it.canRemove } ?: return
+        if (input.isSubmitting || !composer.isEnabled) return
+        val original = input.scope
+        val expectedInput = store.draft(partition, scope)?.value?.optString("inputId") ?: return
         input.flush()
-        composer.isEnabled = false
-        disk.execute {
+        val current = client
+        localWork {
             try {
-                ComposerMemory(store, transfers).detach(owner, targetScope, expectedInput, id)
-                onUi { if (partition == owner && scope == targetScope) { restoreInput(); showNotice(mobileText(R.string.mobile_removed_from_input_the_phone_file_is_retained)) } }
-            } catch (_: Exception) { onUi { if (partition == owner && scope == targetScope) { restoreInput(); ui.notice = mobileText(R.string.mobile_attachment_operations_remain_unconfirmed_check_send_history_before_retrying) } } }
+                val draft = store.draft(original.partition, original.target) ?: throw ProtocolFailure("EMPTY_DRAFT")
+                if (draft.value.optString("inputId") != expectedInput) throw ProtocolFailure("DRAFT_CONFLICT")
+                val transferId = item.transferId
+                if (transferId != null) store.removePendingAttachment(draft, transferId, transfers)
+                else ComposerMemory(store, transfers).detach(original.partition, original.target, expectedInput, item.id)
+                onUi {
+                    if (input.scope == original) { refreshAttachments(); showNotice(mobileText(R.string.attachment_removed_from_input)) }
+                }
+                if (transferId != null) attachmentWork.reconcile(original.partition, current)
+            } catch (error: Exception) {
+                onUi { if (input.scope == original) { refreshAttachments(); showNotice(MobileFailurePresentation.message(MobileOperationFailure.from(error))) } }
+            }
         }
     }
     private fun showDraftFiles() {
@@ -2661,6 +2695,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() {
         taskFeed?.close(); taskFeed = null
-        destroyed = true; downloadActions.close(); avatars.close(); input.close(); readerBenchmark?.close(); runTranscripts.close(); session.close(); streamHandler.removeCallbacksAndMessages(null); network.execute { disk.execute { store.close(); transfers.close() } }; network.shutdown(); readModel.close(); super.onDestroy() }
+        destroyed = true; attachmentWork.stopObserving(); downloadActions.close(); avatars.close(); input.close(); readerBenchmark?.close(); runTranscripts.close(); session.close(); streamHandler.removeCallbacksAndMessages(null)
+        network.execute { disk.execute { attachmentWork.close { store.close(); transfers.close() } } }; network.shutdown(); readModel.close(); super.onDestroy() }
     companion object { private val disk = Executors.newSingleThreadExecutor(); const val INPUT_ID = 0x2101; const val EXECUTION_ID = 0x2102; const val SPACE_ID = 0x2103; const val SEND_ID = 0x2104; const val HISTORY_ID = 0x2105; const val FILE_REQUEST = 4001; const val CAMERA_REQUEST = 4002; const val PREVIEW_REQUEST = 4005; const val SAVE_REQUEST = 4003; const val CAMERA_PERMISSION = 4004; const val INSTALL_REQUEST = 4006 }
 }

@@ -277,7 +277,7 @@ fun MobileShell(
                                 val payload = JSONObject().put("id", attachment.id)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     ActionRow(attachment.name, Icons.Outlined.AttachFile, subtitle = attachment.stateLabel, modifier = Modifier.weight(1f)) { sheet = null; onAction(MobileAction.OpenAttachment, payload) }
-                                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp)) }
+                                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled && !state.submittingInput, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp)) }
                                 }
                             }
                         }
@@ -302,7 +302,7 @@ fun MobileShell(
                     }
                     else -> {
                         items(sheetEntries(current, state), key = { it.title }) { entry ->
-                            ActionRow(entry.title, entry.icon) {
+                            ActionRow(entry.title, entry.icon, enabled = entry.action != MobileAction.QueueInput || state.sendEnabled) {
                                 if (entry.next != null) sheet = entry.next
                                 else { sheet = null; entry.action?.let(act) }
                             }
@@ -537,7 +537,7 @@ private fun AttachmentStrip(state: MobileUiState, onAction: (MobileAction, JSONO
                             if (attachment.stateLabel.isNotBlank()) Text(attachment.stateLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled, modifier = Modifier.size(48.dp)) {
+                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled && !state.submittingInput, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }

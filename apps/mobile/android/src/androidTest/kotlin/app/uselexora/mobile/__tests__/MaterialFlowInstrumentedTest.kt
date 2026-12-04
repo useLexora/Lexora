@@ -66,18 +66,21 @@ class MaterialFlowInstrumentedTest {
         val originalLanguage = MobileAppearance.language
         InstrumentationRegistry.getInstrumentation().runOnMainSync { MobileAppearance.selectLanguage(context, "en") }
         val text = "Share acceptance ${UUID.randomUUID()}"
+        val scope = app.uselexora.mobile.protocol.DraftContext.newTaskKey(null)
+        val previous = LocalStore(context).use { it.draft("fixture:service:profile:generation:device", scope) }
+        val expected = listOfNotNull(previous?.value?.getJSONObject("content")?.let(MobileContentAdapter::text)?.takeIf(String::isNotBlank), text).joinToString("\n\n")
         try { ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra("fixture", true)).use { scenario ->
             MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains("Add to a task") }
             scenario.recreate()
             MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains("Add to a task") }
             MobileUiTestDriver.click("New task")
             var input = ""
-            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == text }
+            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == expected }
             scenario.recreate()
-            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == text }
+            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == expected }
             LocalStore(context).use { store ->
-                val drafts = store.drafts().filter { MobileContentAdapter.text(it.value.getJSONObject("content")) == text }
-                assertEquals(1, drafts.size)
+                val drafts = store.drafts().filter { MobileContentAdapter.text(it.value.getJSONObject("content")).contains(text) }
+                assertEquals(listOf(scope), drafts.map { it.scope })
                 assertTrue(store.outbox(drafts.single().partition).none { it.envelope.toString().contains(text) })
             }
         } } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync { MobileAppearance.selectLanguage(context, originalLanguage) } }

@@ -9,7 +9,7 @@ class MobileInputCommands(private val store: LocalStore) {
     fun send(client: ProductClient, snapshot: LocalDraft, targetScope: JSONObject, method: String = "chat.startTurn"): JSONObject =
         CommandReceipt.requireAccepted(submit(client, snapshot, targetScope, method))
 
-    fun submit(client: ProductClient, snapshot: LocalDraft, targetScope: JSONObject, method: String, visibleRunIds: Set<String> = emptySet(), confirmedRepeat: Boolean = false, displayedExecution: JSONObject? = null): JSONObject {
+    fun submit(client: ProductClient, snapshot: LocalDraft, targetScope: JSONObject, method: String, visibleRunIds: Set<String> = emptySet(), confirmedRepeat: Boolean = false, displayedExecution: JSONObject? = null, queued: () -> Unit = {}): JSONObject {
         if (!client.isConnected) throw ProtocolFailure("NOT_CONNECTED")
         if (client.identity?.partition != snapshot.partition) throw ProtocolFailure("DATA_GENERATION_CHANGED")
         if (!client.supports("chat.submitInput")) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
@@ -32,6 +32,6 @@ class MobileInputCommands(private val store: LocalStore) {
         val intent = MobileInputRouting.intent(method, input, visibleRunIds, readDelivery)
         val effect = JSONObject().put("scope", snapshot.scope).put("editSequence", snapshot.editSequence).put("kind", "submit").put("bodySequence", snapshot.bodySequence).put("untilDecided", true)
         if (confirmedRepeat) effect.put("confirmedRepeat", true)
-        return CommandOutbox(store).submit(client, "chat.submitInput", intent, effect)
+        return CommandOutbox(store).submit(client, "chat.submitInput", intent, effect, queued)
     }
 }
