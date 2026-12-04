@@ -299,7 +299,9 @@ export class ChatTurnService {
       contextWindow: input.modelParameters?.contextWindow ?? null,
       maxTokens: input.modelParameters?.maxTokens ?? null,
       prompt: input.runInput.prompt,
-      attachments: this.#options.attachments.getInputMetadata(input.runInput.attachmentIds, input.conversationId, input.queuedMessageId ?? input.draft?.draftId ?? null),
+      attachments: input.queuedMessageId
+        ? this.#options.attachments.getInputMetadata(input.runInput.attachmentIds, input.conversationId, input.queuedMessageId)
+        : input.attachmentBindings.flatMap(binding => this.#options.attachments.getInputMetadata([binding.sourceAttachmentId], input.conversationId, binding.sourceDraftId)),
     })
   }
 
