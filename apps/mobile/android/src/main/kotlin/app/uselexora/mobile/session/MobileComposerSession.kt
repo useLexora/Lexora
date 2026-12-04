@@ -12,6 +12,7 @@ import app.uselexora.mobile.storage.ComposerEdit
 import app.uselexora.mobile.storage.ComposerMemory
 import app.uselexora.mobile.storage.LocalDraft
 import app.uselexora.mobile.storage.LocalStore
+import app.uselexora.mobile.storage.panelIds
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
@@ -115,7 +116,7 @@ class MobileComposerSession(
         }
     }
     fun submit(client: ProductClient, method: String, visibleRunIds: Set<String>, execution: JSONObject, work: (() -> Unit) -> Unit, reviewed: LocalDraft? = null,
-        attachmentNames: Map<String, String> = emptyMap(), accepted: (Submission) -> Unit, failed: (MobileOperationFailure) -> Unit, settled: () -> Unit) {
+        attachmentNames: Map<String, String> = emptyMap(), queued: (Boolean) -> Unit = {}, accepted: (Submission) -> Unit, failed: (MobileOperationFailure) -> Unit, settled: () -> Unit) {
         val target = scope
         if (!submitting.add(target)) return
         val submittedRevision = revision
@@ -139,9 +140,12 @@ class MobileComposerSession(
                 val latest = captured.get() ?: throw ProtocolFailure("EMPTY_DRAFT")
                 val draft = reviewed ?: latest
                 if (draft.partition != target.partition || draft.scope != target.target) throw ProtocolFailure("DRAFT_CONFLICT")
+                if (draft.value.getJSONObject("content").panelIds().toSet() != attachmentNames.keys) throw ProtocolFailure("ATTACHMENTS_NOT_READY")
                 val context = DraftContext.target(target.target)
                 val receipt = CommandReceipt.requireAccepted(
-                    MobileInputCommands(store).submit(client, draft, context, method, visibleRunIds, confirmedRepeat = reviewed != null, displayedExecution = execution))
+                    MobileInputCommands(store).submit(client, draft, context, method, visibleRunIds, confirmedRepeat = reviewed != null, displayedExecution = execution) {
+                        onUi { if (!closed && scope == target) queued(revision == submittedRevision) }
+                    })
                 val acceptedTarget = ConversationTarget.fromTarget(receipt.getJSONObject("target"))
                 val echo = AcceptedInputEcho.from(receipt, method, draft.value.getJSONObject("content"), attachmentNames)
                 onUi { if (!closed) accepted(Submission(target, acceptedTarget, echo, receipt.getJSONObject("target").has("queueId"), scope == target && revision == submittedRevision && draft.editSequence == latest.editSequence)) }

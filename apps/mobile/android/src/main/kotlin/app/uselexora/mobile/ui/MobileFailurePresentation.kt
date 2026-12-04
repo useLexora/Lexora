@@ -27,6 +27,7 @@ object MobileFailurePresentation {
         "DRAFT_CONFLICT" -> mobileText(R.string.error_draft_conflict)
         "SOURCE_CHANGED" -> mobileText(R.string.error_source_changed)
         "LOCAL_COPY_UNAVAILABLE" -> mobileText(R.string.error_local_copy_unavailable)
+        "ATTACHMENTS_NOT_READY" -> mobileText(R.string.error_attachments_not_ready)
         "SERVICE_UNREACHABLE" -> NETWORK_UNAVAILABLE_NOTICE
         "FILE_TOO_LARGE" -> mobileText(R.string.error_file_too_large)
         "LOCAL_PREVIEW_FULL" -> mobileText(R.string.preview_cache_full)

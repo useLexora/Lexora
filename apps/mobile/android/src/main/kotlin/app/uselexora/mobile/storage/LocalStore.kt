@@ -47,17 +47,22 @@ data class OutboxItem(val id: String, val partition: String, val method: String,
     val untilDecided get() = method == "chat.submitInput" && inputScope != null && localEffect?.optBoolean("untilDecided") == true
 }
 
-class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db", null, 3) {
+class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db", null, 4) {
+    private val transferRecords = TransferStore(context)
+    private val selections = AttachmentSelection(this, transferRecords)
+    @Synchronized override fun close() { transferRecords.close(); super.close() }
     private companion object { const val PENDING = "state NOT IN ('accepted','rejected','not_received','reviewed')" }
     override fun onConfigure(db: SQLiteDatabase) { db.execSQL("PRAGMA synchronous=FULL"); db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE drafts(partition TEXT NOT NULL,scope TEXT NOT NULL,edit_sequence INTEGER NOT NULL,value TEXT NOT NULL,confirmed_sequence INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(partition,scope))")
         db.execSQL("CREATE TABLE outbox(id TEXT PRIMARY KEY,partition TEXT NOT NULL,method TEXT NOT NULL,envelope TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,local_effect TEXT)")
         createReceiptStorage(db)
+        AttachmentSelection.create(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) db.execSQL("ALTER TABLE outbox ADD COLUMN local_effect TEXT")
         if (old < 3) createReceiptStorage(db)
+        if (old < 4) AttachmentSelection.create(db)
     }
     private fun createReceiptStorage(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE submitted_resources(partition TEXT NOT NULL,input_id TEXT NOT NULL,resource_id TEXT NOT NULL,PRIMARY KEY(partition,input_id,resource_id))")
@@ -74,7 +79,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
     // previous and value belong to the same locked read/modify/write operation.
     internal fun writeDraft(partition: String, scope: String, previous: LocalDraft?, value: JSONObject, bodyChanged: Boolean): LocalDraft {
         if (scope.startsWith("conversation:") && previous?.value?.optBoolean("followsTaskModel") == true) TaskModelTarget.followConfirmed(value)
-        value.put("inputId", previous?.value?.optString("inputId")?.takeIf { it.isNotEmpty() } ?: value.optString("inputId").takeIf { it.isNotEmpty() } ?: newId())
+        value.put("inputId", previous?.value?.ownerId?.takeIf { it.isNotEmpty() } ?: value.ownerId.ifEmpty { newId() })
         val sequence = (previous?.editSequence ?: 0) + 1
         value.put("bodySequence", if (bodyChanged || previous == null) sequence else previous.bodySequence)
         if (!bodyChanged && previous?.value?.optBoolean("reviewSubmittedText") == true) value.put("reviewSubmittedText", true)
@@ -84,8 +89,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
         check(writableDatabase.insertWithOnConflict("drafts", null, entry, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "LOCAL_STORAGE_FAILED" }
         return LocalDraft(partition, scope, sequence, JSONObject(encoded), previous?.confirmedSequence ?: 0)
     }
-    @Synchronized fun updateExecutionConfig(partition: String, scope: String, config: JSONObject) {
-        val current = draft(partition, scope) ?: return
+    @Synchronized fun updateExecutionConfig(partition: String, scope: String, config: JSONObject): Unit = writableDatabase.transaction {
+        val current = draft(partition, scope) ?: return@transaction
         if (!sameDraftJson(current.value.opt("executionConfig"), config))
             writeDraft(partition, scope, current, current.value.put("executionConfig", config), bodyChanged = false)
     }
@@ -171,9 +176,10 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
         db.beginTransaction()
         try {
             val intent = envelope.optJSONObject("intent")
+            val input = if (method == "chat.submitInput") intent?.optJSONObject("input") else null
             if (method == "chat.submitInput" && localEffect?.optString("kind") == "submit") {
                 val current = draft(partition, localEffect.getString("scope")) ?: throw ProtocolFailure("DRAFT_CONFLICT")
-                if (entry.untilDecided && intent?.optJSONObject("input")?.optString("inputId") != current.value.optString("inputId")) throw ProtocolFailure("DRAFT_CONFLICT")
+                if (entry.untilDecided && input?.optString("inputId") != current.value.optString("inputId")) throw ProtocolFailure("DRAFT_CONFLICT")
                 if (localEffect.optBoolean("confirmedRepeat")) {
                     if (!current.value.optBoolean("reviewSubmittedText") || current.editSequence != localEffect.getLong("editSequence")) throw ProtocolFailure("DRAFT_CONFLICT")
                     current.value.remove("reviewSubmittedText")
@@ -181,6 +187,9 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
                         "partition=? AND scope=?", arrayOf(partition, current.scope))
                 } else if (current.value.optBoolean("reviewSubmittedText")) throw SubmittedTextReview(current)
                 if (hasPendingDraftCommand(current)) throw ProtocolFailure("COMMAND_RESULT_UNKNOWN")
+                selections.requireReady(current, input)
+            } else input?.optString("inputId")?.takeIf { it.isNotEmpty() }?.let { id ->
+                selections.requireReady(draftByInputId(partition, id) ?: throw ProtocolFailure("DRAFT_CONFLICT"), input)
             }
             val lane = intent?.let { TaskModelLane.of(method, it) }
             if (intent != null && lane != null) {
@@ -191,7 +200,6 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
                         if (pending != null && lane.overlaps(pending)) throw ProtocolFailure("COMMAND_RESULT_UNKNOWN")
                     }
                 }
-                val input = intent.optJSONObject("input")
                 val scope = localEffect?.optString("scope")
                 if (input != null && !input.isNull("modelSelection") && scope?.startsWith("conversation:") == true &&
                     draft(partition, scope)?.value?.optBoolean("followsTaskModel") == true) throw ProtocolFailure("DRAFT_CONFLICT")
@@ -230,8 +238,10 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
         buildList { while (cursor.moveToNext()) add(OutboxItem(cursor.getString(0), partition, cursor.getString(1), JSONObject(cursor.getString(2)), cursor.getString(3), if (cursor.isNull(4)) null else JSONObject(cursor.getString(4)), if (cursor.isNull(5)) null else JSONObject(cursor.getString(5)))) }
     }
     @Synchronized fun hasPendingDraftCommand(draft: LocalDraft): Boolean = pendingOutbox(draft.partition).any { item ->
-        item.localEffect?.optString("scope") == draft.scope ||
-            (draft.value.optString("draftId").isNotEmpty() && item.envelope.optJSONObject("intent")?.optString("draftId") == draft.value.optString("draftId"))
+        !item.method.startsWith("uploads.") && (item.localEffect?.optString("scope") == draft.scope ||
+            (item.method == "chat.submitInput" && draft.value.optString("inputId").isNotEmpty() &&
+                item.envelope.optJSONObject("intent")?.optJSONObject("input")?.optString("inputId") == draft.value.optString("inputId")) ||
+            (draft.value.optString("draftId").isNotEmpty() && item.envelope.optJSONObject("intent")?.optString("draftId") == draft.value.optString("draftId")))
     }
     @Synchronized fun resolve(item: OutboxItem, receipt: JSONObject) {
         val db = writableDatabase
@@ -304,7 +314,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
             if (receipt.getString("decision") == "accepted" && item.method == "uploads.adopt") item.localEffect?.let { effect ->
                 val scope = effect.getString("scope")
                 val current = draft(item.partition, scope)
-                if (current != null && current.value.optString("draftId") == item.envelope.getJSONObject("intent").getString("draftId")) {
+                if (current != null && current.value.optString("draftId") == item.envelope.getJSONObject("intent").getString("draftId") &&
+                    !selections.removed(item.partition, current.value.optString("inputId"), effect.optString("transferId"))) {
                     val value = JSONObject(current.value.toString())
                     val resources = value.getJSONObject("content").getJSONArray("panelResourceIds")
                     val resource = receipt.getJSONObject("result").getString("resourceId")
@@ -331,12 +342,33 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
             writeDraft(partition, current.scope, current, value, bodyChanged = false)
         }
     }
-    @Synchronized fun detach(partition: String, inputId: String, resourceId: String) {
-        val current = draftByInputId(partition, inputId) ?: return
-        if (current.removeResource(resourceId)) writeDraft(partition, current.scope, current, current.value, bodyChanged = false)
+    @Synchronized fun detach(partition: String, inputId: String, resourceId: String) = writableDatabase.transaction {
+        val current = draftByInputId(partition, inputId) ?: return@transaction
+        if (resourceId in current.value.getJSONObject("content").panelIds()) selections.detachResource(current, resourceId, transferRecords, deleteEmpty = false)
+    }
+    @Synchronized internal fun detachResource(draft: LocalDraft, resourceId: String, transfers: TransferStore) =
+        selections.detachResource(draft, resourceId, transfers, deleteEmpty = true)
+    @Synchronized fun pendingAttachments(draft: LocalDraft, transfers: TransferStore): List<JSONObject> = selections.pending(draft, transfers)
+    @Synchronized fun removePendingAttachment(draft: LocalDraft, transferId: String, transfers: TransferStore) = writableDatabase.transaction {
+        selections.remove(draft, transferId, transfers)
+    }
+    @Synchronized fun attachmentSelected(partition: String, inputId: String, transferId: String): Boolean =
+        writableDatabase.transaction { selections.selected(partition, inputId, transferId) }
+    @Synchronized fun attachmentRemoved(partition: String, inputId: String, transferId: String): Boolean = selections.removed(partition, inputId, transferId)
+    @Synchronized fun attachmentCleanupRequested(partition: String, inputId: String, transferId: String): Boolean =
+        selections.removed(partition, inputId, transferId, cleanupOnly = true)
+    @Synchronized fun attachSelected(partition: String, inputId: String, transferId: String, resourceId: String, replacingResourceId: String? = null): Boolean =
+        writableDatabase.transaction { selections.attach(partition, inputId, transferId, resourceId, replacingResourceId) }
+    @Synchronized fun hasPendingAttachmentSubmit(partition: String, inputId: String): Boolean {
+        val current = draftByInputId(partition, inputId)
+        return pendingOutbox(partition).any { item ->
+            item.method.startsWith("chat.") && ((item.method == "chat.submitInput" && inputId.isNotEmpty() &&
+                item.envelope.optJSONObject("intent")?.optJSONObject("input")?.optString("inputId") == inputId) ||
+                (current != null && item.inputScope == current.scope && item.localEffect?.optString("kind") in setOf("submit", "send")))
+        }
     }
     internal fun draftByInputId(partition: String, id: String): LocalDraft? = if (id.isEmpty()) null else
-        drafts(partition, limit = 1) { it.value.optString("inputId") == id }.firstOrNull()
+        drafts(partition, limit = 1) { it.value.ownerId == id }.firstOrNull()
     @Synchronized fun <T> publishAttachment(partition: String, scope: String, existingId: String?, publish: (String) -> T): T {
         // The transfer is in a separate database. Commit its input identity first, then
         // hold the draft write lock while checking ownership and publishing the transfer.
@@ -351,11 +383,11 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
             return result
         } finally { db.endTransaction() }
     }
-    @Synchronized fun inputId(partition: String, scope: String): String {
+    @Synchronized fun inputId(partition: String, scope: String): String = writableDatabase.transaction {
         val current = draft(partition, scope)
-        current?.value?.optString("inputId")?.takeIf { it.isNotEmpty() }?.let { return it }
+        current?.value?.ownerId?.takeIf { it.isNotEmpty() }?.let { return@transaction it }
         val value = current?.value ?: JSONObject().put("content", app.uselexora.mobile.protocol.MobileContentAdapter.textContent(""))
-        return writeDraft(partition, scope, current, value, bodyChanged = false).value.getString("inputId")
+        writeDraft(partition, scope, current, value, bodyChanged = false).value.getString("inputId")
     }
     @Synchronized fun uploadSubmitted(transfer: JSONObject): Boolean {
         val resourceId = transfer.optString("resourceId").takeIf { it.isNotEmpty() } ?: return false
