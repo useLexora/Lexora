@@ -4,18 +4,22 @@ import type { LocalConversationTimelineItem } from '@buddy-shared/conversation/c
 import type { LocalConversationTreeNode } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyChatMessageListHandle } from '../transcript/chatMessageViewport'
 import type { ChatWorkspaceEmits, ChatWorkspaceProps } from './typing'
-import { readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
+import { isBuddyMessageQuote, readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
 import { conversationTreePreview } from '@buddy-shared/conversation/conversationTreePreview'
-import { useElementSize } from '@vueuse/core'
+import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
+import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
+import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
+import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import { getChatMessageDisplayText } from '../../model/transcript/chatMessageContent'
 import { useConversationNodeDetail } from '../../state/conversations/useConversationNodeDetail'
 import { provideExecutionTree } from '../../state/runs/chatExecutionContext'
 import ConversationNodeDetail from '../canvas/ConversationNodeDetail.vue'
 import { useConversationDetailResize } from '../canvas/useConversationDetailResize'
+import { readChatQuoteSelection } from '../quotes/chatQuoteSelection'
 import { useChatQuoteNavigation } from '../quotes/useChatQuoteNavigation'
 import { useTaskResultRead } from '../task-index/useTaskResultRead'
 import { useProvideChatActorMention } from '../transcript/chatActorMentionContext'
@@ -23,7 +27,6 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
-import ChatSelectionQuoteMenu from './ChatSelectionQuoteMenu.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
@@ -178,7 +181,41 @@ async function openModelSelector() {
 
 const quoteContextKey = computed(() => [props.workspace.session.activeConversationId.value, props.workspace.session.activeBranchId.value, props.workspace.composer.editorKey.value].join(':'))
 const quoteOwnerKey = computed(() => [quoteContextKey.value, props.viewMode, nodeDetail.visible.value, nodeDetail.target.value?.kind === 'question' ? nodeDetail.target.value.messageId : nodeDetail.target.value?.runId].join(':'))
-const quoteDisabled = computed(() => isLoading.value || props.workspace.execution.isSending.value || props.workspace.execution.isMutatingBranch.value)
+const selectionReferences = useSelectionReferences()
+const selectionQuote = useResourceSelectionQuote({
+  viewId: () => props.viewId ?? '',
+  ownerKey: () => quoteOwnerKey.value,
+  visible: () => props.active && !isLoading.value && !!props.viewId,
+  language: () => language.value,
+  deliver: (request, targetId) => {
+    if (targetId !== props.viewId || !isBuddyMessageQuote(request.quote))
+      return undefined
+    if (!selectionReferences?.canAdd(request, targetId))
+      return 'unavailable'
+    return composerRef.value?.quote(request.quote) ?? 'unavailable'
+  },
+  notifyAdded: targetId => targetId !== props.viewId,
+  onAccepted: (targetId) => {
+    window.getSelection()?.removeAllRanges()
+    if (targetId === props.viewId)
+      void focusComposer()
+  },
+})
+useEventListener(pageRef, 'contextmenu', (event: MouseEvent) => {
+  selectionQuote.close()
+  if (!pageRef.value || !props.viewId || isLoading.value || !selectionReferences?.targets().length)
+    return
+  const selected = readChatQuoteSelection(pageRef.value, window.getSelection())
+  if (!selected || !(event.target instanceof Node) || !selected.body.contains(event.target))
+    return
+  const rect = window.getSelection()!.getRangeAt(0).getBoundingClientRect()
+  const show = selectionQuote.prepare(selected.quote, event.clientX || rect.left, event.clientY || rect.bottom, 'menu')
+  if (show) {
+    event.preventDefault()
+    show()
+  }
+}, { capture: true })
+useEventListener(pageRef, 'scroll', selectionQuote.close, { capture: true, passive: true })
 const hasInteractions = computed(() => !props.workspace.session.activeConversation.value?.archivedAt && !followup.value && (
   props.workspace.questions.pending.value.length > 0 || props.workspace.questions.loadError.value || props.workspace.execution.approvalViews.value.length > 0
 ))
@@ -225,7 +262,15 @@ const quoteNavigation = useChatQuoteNavigation({
     canvasRef.value?.focusNode(node.id)
     return nodeDetail.error.value ? 'unavailable' : 'opened'
   },
+  locateExternal: quote => selectionReferences?.locateMessage(quote) ?? Promise.resolve(false),
 })
+watch(() => props.viewId, (viewId, _, onCleanup) => {
+  if (!viewId || !selectionReferences)
+    return
+  onCleanup(selectionReferences.registerMessageReveal(viewId, async (quote, current) => {
+    return await quoteNavigation.revealLocal(quote, current) === 'located'
+  }))
+}, { immediate: true, flush: 'sync' })
 
 async function editNode(node: LocalConversationTreeNode) {
   if (node.kind !== 'question' || !node.messageId)
@@ -378,10 +423,7 @@ function openDetailChanges(id: string) {
           </div>
         </div>
       </footer>
-      <ChatSelectionQuoteMenu
-        :root="pageRef" :language="language" :owner-key="quoteOwnerKey" :disabled="quoteDisabled"
-        :add-quote="quote => composerRef?.quote(quote) ?? 'unavailable'" @accepted="focusComposer"
-      />
+      <ResourceSelectionQuoteMenu v-if="selectionQuote.enabled" :selection="selectionQuote" :language="language" />
       <div v-if="detailResize.dragging.value" class="absolute inset-0 z-3 cursor-col-resize" />
     </section>
   </DesktopRuntimePane>

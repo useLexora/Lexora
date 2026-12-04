@@ -1,20 +1,25 @@
-import type { BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
-import type { SelectionReferenceRequest } from './workbenchSelectionReferences'
+import type { BuddyResourceQuote, BuddySelectionQuote } from '@buddy-shared/conversation/buddyUserContent'
+import type { SelectionReferenceRequest, SelectionReferenceResult } from './workbenchSelectionReferences'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { buddyResourceQuoteSchema } from '@buddy-shared/conversation/buddyUserContent'
+import { buddyMessageQuoteSchema, buddyResourceQuoteSchema, isBuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import { useEventListener } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { getDirectSelectionReferenceTarget, useSelectionReferences } from './workbenchSelectionReferences'
 
-export type PrepareResourceQuote = (quote: BuddyResourceQuote, x: number, y: number, intent: 'menu' | 'quote') => (() => void) | null
+export type PrepareResourceQuote<T extends BuddySelectionQuote = BuddyResourceQuote> = (quote: T, x: number, y: number, intent: 'menu' | 'quote') => (() => void) | null
+
+let activeMenuClose: (() => void) | null = null
 
 export function useResourceSelectionQuote(options: {
   viewId: () => string
   ownerKey: () => string
   visible: () => boolean
   language: () => BuddyLocale
+  deliver?: (request: SelectionReferenceRequest, targetId: string) => SelectionReferenceResult | undefined
+  notifyAdded?: (targetId: string) => boolean
+  onAccepted?: (targetId: string, result: 'added' | 'duplicate') => void
 }) {
   const references = useSelectionReferences()
   const message = useMessage()
@@ -27,19 +32,29 @@ export function useResourceSelectionQuote(options: {
   function close() {
     generation++
     pending.value = null
+    if (activeMenuClose === close)
+      activeMenuClose = null
   }
 
   function add(request: SelectionReferenceRequest, targetId: string) {
-    const result = references?.add(request, targetId) ?? 'unavailable'
-    if (result === 'added')
-      message.success(t('desktop.chat.quoteAddedToTarget', { title: request.targets.find(target => target.id === targetId)?.label ?? '' }))
-    else if (result === 'duplicate')
+    const result = options.deliver?.(request, targetId) ?? references?.add(request, targetId) ?? 'unavailable'
+    if (result === 'added') {
+      if (options.notifyAdded?.(targetId) ?? true)
+        message.success(t('desktop.chat.quoteAddedToTarget', { title: request.targets.find(target => target.id === targetId)?.label ?? '' }))
+      options.onAccepted?.(targetId, result)
+    }
+    else if (result === 'duplicate') {
       message.info(t('desktop.chat.quoteDuplicate'))
-    else
+      options.onAccepted?.(targetId, result)
+    }
+    else {
       message.warning(t(result === 'limit' ? 'desktop.chat.quoteLimit' : 'desktop.chat.quoteTargetChanged'))
+    }
   }
 
   function openRequest(request: SelectionReferenceRequest, x: number, y: number) {
+    if (activeMenuClose && activeMenuClose !== close)
+      activeMenuClose()
     close()
     if (disposed)
       return
@@ -49,9 +64,10 @@ export function useResourceSelectionQuote(options: {
     }
     position.value = { x, y }
     pending.value = request
+    activeMenuClose = close
   }
 
-  const prepare: PrepareResourceQuote = (quote, x, y, intent) => {
+  const prepare: PrepareResourceQuote<BuddySelectionQuote> = (quote, x, y, intent) => {
     if (disposed || !options.visible() || !references)
       return null
     close()
@@ -67,7 +83,8 @@ export function useResourceSelectionQuote(options: {
         return
       }
       if (!request) {
-        message.warning(t(buddyResourceQuoteSchema.safeParse(quote).success ? 'desktop.chat.quoteTargetChanged' : 'desktop.chat.quoteLimit'))
+        const valid = isBuddyMessageQuote(quote) ? buddyMessageQuoteSchema.safeParse(quote).success : buddyResourceQuoteSchema.safeParse(quote).success
+        message.warning(t(valid ? 'desktop.chat.quoteTargetChanged' : 'desktop.chat.quoteLimit'))
         return
       }
       const target = getDirectSelectionReferenceTarget(request)

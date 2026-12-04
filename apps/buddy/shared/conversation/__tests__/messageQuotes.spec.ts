@@ -1,6 +1,6 @@
 import type { BuddyMessageQuote } from '../buddyUserContent'
 import { describe, expect, it } from 'vitest'
-import { BUDDY_QUOTE_COUNT_LIMIT, BUDDY_QUOTE_TEXT_LIMIT, buddyUserContentV1Schema, buddyUserMessageContentV1Schema, createBuddyUserContent } from '../buddyUserContent'
+import { appendBuddyMessageQuote, BUDDY_QUOTE_COUNT_LIMIT, BUDDY_QUOTE_TEXT_LIMIT, buddyUserContentV1Schema, buddyUserMessageContentV1Schema, createBuddyUserContent } from '../buddyUserContent'
 import { projectBuddyUserContent } from '../buddyUserContentProjection'
 
 const quote: BuddyMessageQuote = {
@@ -51,5 +51,19 @@ describe('message quotes', () => {
     expect(JSON.parse(projected.prompt.split('\n')[1]!)).toEqual([{ referenceId: quoted.id, kind: 'message', source: quoted.source, text: quoted.text.replace('[FILE#1]', '［FILE#1］') }])
     expect(projected.prompt.endsWith('\n\nExplain this setting.')).toBe(true)
     expect(projected.resources).toEqual([])
+  })
+
+  it('appends message quotes, deduplicates matching excerpts, and enforces shared quote limits', () => {
+    const first = appendBuddyMessageQuote(createBuddyUserContent('Follow up'), quote)
+    expect(first.result).toBe('added')
+    expect(first.content.quotes).toEqual([quote])
+    expect(first.content.body[0]!.content).toContainEqual({ type: 'quote_ref', quoteKind: 'message', quoteId: quote.id })
+    expect(appendBuddyMessageQuote(first.content, { ...quote, id: 'dup-id' }).result).toBe('duplicate')
+    const second = appendBuddyMessageQuote(first.content, { ...quote, id: 'quote-2', text: 'Another snippet' })
+    expect(second.result).toBe('added')
+    expect(second.content.quotes).toHaveLength(2)
+    const filled = { ...createBuddyUserContent(), quotes: Array.from({ length: BUDDY_QUOTE_COUNT_LIMIT }, (_, index) => ({ ...quote, id: `q-${index}`, textOffset: index })) }
+    expect(appendBuddyMessageQuote(filled, { ...quote, id: 'overflow', textOffset: 99 }).result).toBe('limit')
+    expect(appendBuddyMessageQuote(createBuddyUserContent(), { ...quote, text: 'x'.repeat(BUDDY_QUOTE_TEXT_LIMIT + 1) }).result).toBe('limit')
   })
 })

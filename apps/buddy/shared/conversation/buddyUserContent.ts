@@ -110,6 +110,10 @@ export type BuddyArtifactQuote = z.infer<typeof buddyArtifactQuoteSchema>
 export type BuddyTextQuote = z.infer<typeof buddyTextQuoteSchema>
 export type BuddyBrowserQuote = z.infer<typeof buddyBrowserQuoteSchema>
 export type BuddyResourceQuote = z.infer<typeof buddyResourceQuoteSchema>
+export type BuddySelectionQuote = BuddyResourceQuote | BuddyMessageQuote
+export function isBuddyMessageQuote(quote: BuddySelectionQuote): quote is BuddyMessageQuote {
+  return !('kind' in quote.source)
+}
 export const buddyResourceQuotesSchema = z.array(buddyResourceQuoteSchema)
   .max(BUDDY_QUOTE_COUNT_LIMIT)
   .refine(quotes => new Set(quotes.map(quote => quote.id)).size === quotes.length)
@@ -332,6 +336,33 @@ function sameResourceQuote(a: BuddyResourceQuote, b: BuddyResourceQuote): boolea
       && a.source.file.revision === b.source.file.revision && a.source.file.path === b.source.file.path
   return sameSource && a.source.format === b.source.format
     && a.text === b.text && a.textOffset === b.textOffset && JSON.stringify(a.range) === JSON.stringify(b.range)
+}
+
+export function sameBuddyMessageQuote(a: BuddyMessageQuote, b: BuddyMessageQuote): boolean {
+  return a.source.conversationId === b.source.conversationId
+    && a.source.messageId === b.source.messageId
+    && a.text === b.text
+    && (a.textOffset === undefined || b.textOffset === undefined || a.textOffset === b.textOffset)
+}
+
+export function appendBuddyMessageQuote(content: BuddyUserContentV1, quote: BuddyMessageQuote): { result: 'added' | 'duplicate' | 'limit', content: BuddyUserContentV1 } {
+  const parsed = buddyMessageQuoteSchema.safeParse(quote)
+  if (!parsed.success)
+    return { result: 'limit', content }
+  const quotes = content.quotes ?? []
+  const candidate = parsed.data
+  if (quotes.some(item => sameBuddyMessageQuote(item, candidate))) {
+    return { result: 'duplicate', content }
+  }
+  const next: BuddyUserContentV1 = {
+    ...content,
+    body: content.body.map((paragraph, index) => index === content.body.length - 1
+      ? { ...paragraph, content: [...paragraph.content, { type: 'quote_ref', quoteKind: 'message', quoteId: candidate.id }] }
+      : paragraph),
+    quotes: [...quotes, candidate],
+  }
+  const validated = buddyUserContentV1Schema.safeParse(next)
+  return validated.success ? { result: 'added', content: validated.data } : { result: 'limit', content }
 }
 
 export function appendBuddyResourceQuote(content: BuddyUserContentV1, quote: BuddyResourceQuote): { result: 'added' | 'duplicate' | 'limit', content: BuddyUserContentV1 } {

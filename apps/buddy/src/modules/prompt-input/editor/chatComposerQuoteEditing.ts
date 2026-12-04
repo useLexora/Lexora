@@ -1,7 +1,7 @@
 import type { BuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 import type { BuddyMessageQuote, BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { Editor } from '@tiptap/core'
-import { BUDDY_QUOTE_COUNT_LIMIT, BUDDY_QUOTE_TOTAL_TEXT_LIMIT, buddyMessageQuoteSchema, buddyQuoteSnapshotLength } from '@buddy-shared/conversation/buddyUserContent'
+import { BUDDY_QUOTE_COUNT_LIMIT, BUDDY_QUOTE_TOTAL_TEXT_LIMIT, buddyMessageQuoteSchema, buddyQuoteSnapshotLength, sameBuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import { Node } from '@tiptap/core'
 import { Plugin } from '@tiptap/pm/state'
 import { watchEffect } from 'vue'
@@ -94,9 +94,7 @@ export function addChatComposerQuote(editor: Editor | undefined, quote: BuddyMes
   if (!parsed.success)
     return 'limit'
   const quotes: readonly BuddyMessageQuote[] = editor.state.doc.attrs.quotes ?? []
-  if (quotes.some(item => item.source.conversationId === quote.source.conversationId
-    && item.source.messageId === quote.source.messageId && item.text === quote.text
-    && (item.textOffset === undefined || quote.textOffset === undefined || item.textOffset === quote.textOffset))) {
+  if (quotes.some(item => sameBuddyMessageQuote(item, quote))) {
     return 'duplicate'
   }
   const resourceQuotes: readonly BuddyResourceQuote[] = editor.state.doc.attrs.resourceQuotes ?? []

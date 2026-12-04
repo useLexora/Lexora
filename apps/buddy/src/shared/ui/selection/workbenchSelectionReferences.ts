@@ -1,6 +1,6 @@
-import type { BuddyResourceQuote, BuddyTextQuote, BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyMessageQuote, BuddyResourceQuote, BuddySelectionQuote, BuddyTextQuote, BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserContent'
 import type { InjectionKey } from 'vue'
-import { appendBuddyResourceQuote, buddyResourceQuoteSchema } from '@buddy-shared/conversation/buddyUserContent'
+import { appendBuddyMessageQuote, appendBuddyResourceQuote, buddyMessageQuoteSchema, buddyResourceQuoteSchema, isBuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import { inject, nextTick, shallowReactive, shallowRef, watch } from 'vue'
 
 export interface SelectionReferenceTarget {
@@ -13,10 +13,10 @@ export interface SelectionReferenceTarget {
   write: (content: BuddyUserContentV1) => void
 }
 export interface SelectionReferenceSource { identity: string, owner: string | null }
-export interface SelectionReferenceRequest {
+export interface SelectionReferenceRequest<T extends BuddySelectionQuote = BuddySelectionQuote> {
   viewId: string
   sourceIdentity: string
-  quote: BuddyResourceQuote
+  quote: T
   targets: readonly Pick<SelectionReferenceTarget, 'id' | 'identity' | 'label' | 'pane'>[]
   defaultId: string | null
   isSplit: boolean
@@ -30,11 +30,13 @@ export interface SelectionReferenceLocateRequest {
   current: () => boolean
   navigate: SelectionReferenceNavigate
   reveal: (id: string, quote: BuddyTextQuote, current?: () => boolean) => Promise<boolean>
+  revealMessage: (id: string, quote: BuddyMessageQuote, current?: () => boolean) => Promise<boolean>
 }
 export type SelectionReferenceLocateHandler = (request: SelectionReferenceLocateRequest) => Promise<boolean>
 export interface SelectionReferenceProvider {
   captureSource?: (viewId: string) => SelectionReferenceSource | null
   resolveLocate?: (quote: BuddyResourceQuote) => SelectionReferenceLocateHandler | null
+  resolveMessageLocate?: (quote: BuddyMessageQuote) => SelectionReferenceLocateHandler | null
 }
 
 interface ProviderRegistration {
@@ -43,6 +45,7 @@ interface ProviderRegistration {
   provider: SelectionReferenceProvider
 }
 type RevealHandler = (quote: BuddyTextQuote, current: () => boolean) => Promise<boolean>
+type MessageRevealHandler = (quote: BuddyMessageQuote, current: () => boolean) => Promise<boolean>
 
 export function getDirectSelectionReferenceTarget(request: Pick<SelectionReferenceRequest, 'targets' | 'defaultId' | 'isSplit'>) {
   const target = request.targets[0]
@@ -52,6 +55,7 @@ export function getDirectSelectionReferenceTarget(request: Pick<SelectionReferen
 export class WorkbenchSelectionReferences {
   readonly #providers = shallowReactive(new Map<string, ProviderRegistration>())
   readonly #reveals = shallowReactive(new Map<string, { reveal: RevealHandler }>())
+  readonly #messageReveals = shallowReactive(new Map<string, { reveal: MessageRevealHandler }>())
   readonly #operation = shallowRef(0)
   #generation = 0
   #disposed = false
@@ -105,6 +109,26 @@ export class WorkbenchSelectionReferences {
     return await registration.reveal(quote, active) && active()
   }
 
+  registerMessageReveal(id: string, reveal: MessageRevealHandler): () => void {
+    if (this.#disposed)
+      return () => {}
+    const registration = { reveal }
+    this.#messageReveals.set(id, registration)
+    return () => {
+      if (this.#messageReveals.get(id) === registration)
+        this.#messageReveals.delete(id)
+    }
+  }
+
+  async revealMessage(id: string, quote: BuddyMessageQuote, current: () => boolean): Promise<boolean> {
+    await nextTick()
+    const registration = this.#messageReveals.get(id)
+    const active = () => !this.#disposed && current() && this.#messageReveals.get(id) === registration
+    if (!registration || !active())
+      return false
+    return await registration.reveal(quote, active) && active()
+  }
+
   captureSource(viewId: string): SelectionReferenceSource | null {
     if (!this.#available())
       return null
@@ -120,10 +144,10 @@ export class WorkbenchSelectionReferences {
     return null
   }
 
-  capture(viewId: string, quote: BuddyResourceQuote): SelectionReferenceRequest | null {
+  capture<T extends BuddySelectionQuote>(viewId: string, quote: T): SelectionReferenceRequest<T> | null {
     const scope = this.captureScope(viewId)
-    const parsed = buddyResourceQuoteSchema.safeParse(quote)
-    return scope && parsed.success ? { ...scope, quote: parsed.data } : null
+    const parsed = isBuddyMessageQuote(quote) ? buddyMessageQuoteSchema.safeParse(quote) : buddyResourceQuoteSchema.safeParse(quote)
+    return scope && parsed.success ? { ...scope, quote: parsed.data as T } : null
   }
 
   captureScope(viewId: string): Omit<SelectionReferenceRequest, 'quote'> | null {
@@ -141,12 +165,20 @@ export class WorkbenchSelectionReferences {
     }
   }
 
+  canAdd(request: SelectionReferenceRequest, targetId: string): boolean {
+    const captured = request.targets.find(target => target.id === targetId)
+    const target = this.targets().find(target => target.id === targetId)
+    return Boolean(this.isSourceCurrent(request) && captured && target && captured.identity === target.identity)
+  }
+
   add(request: SelectionReferenceRequest, targetId: string): SelectionReferenceResult {
     const captured = request.targets.find(target => target.id === targetId)
     const target = this.targets().find(target => target.id === targetId)
     if (!this.isSourceCurrent(request) || !captured || !target || captured.identity !== target.identity)
       return 'unavailable'
-    const appended = appendBuddyResourceQuote(target.read(), request.quote)
+    const appended = isBuddyMessageQuote(request.quote)
+      ? appendBuddyMessageQuote(target.read(), request.quote)
+      : appendBuddyResourceQuote(target.read(), request.quote)
     if (appended.result === 'added')
       target.write(appended.content)
     return appended.result
@@ -157,6 +189,14 @@ export class WorkbenchSelectionReferences {
   }
 
   async locate(quote: BuddyResourceQuote): Promise<boolean> {
+    return this.#runLocate(provider => provider.resolveLocate?.(quote) ?? null)
+  }
+
+  async locateMessage(quote: BuddyMessageQuote): Promise<boolean> {
+    return this.#runLocate(provider => provider.resolveMessageLocate?.(quote) ?? null)
+  }
+
+  async #runLocate(resolve: (provider: SelectionReferenceProvider) => SelectionReferenceLocateHandler | null): Promise<boolean> {
     const operation = ++this.#operation.value
     this.#pending?.cancel()
     this.#pending = null
@@ -165,7 +205,7 @@ export class WorkbenchSelectionReferences {
     try {
       const scopeCurrent = this.options.captureLocateScope?.() ?? (() => true)
       for (const registration of [...this.#providers.values()].reverse()) {
-        const handler = registration.provider.resolveLocate?.(quote)
+        const handler = resolve(registration.provider)
         if (handler)
           return await this.#locate(registration, handler, operation, scopeCurrent)
       }
@@ -213,6 +253,7 @@ export class WorkbenchSelectionReferences {
           finally { navigating.value = undefined }
         },
         reveal: (id, quote, sourceCurrent) => this.reveal(id, quote, () => current() && (sourceCurrent?.() ?? true)),
+        revealMessage: (id, quote, sourceCurrent) => this.revealMessage(id, quote, () => current() && (sourceCurrent?.() ?? true)),
       })
       return await Promise.race([result.then(value => value && current()), cancelled.promise])
     }
@@ -237,6 +278,7 @@ export class WorkbenchSelectionReferences {
     this.#pending = null
     this.#providers.clear()
     this.#reveals.clear()
+    this.#messageReveals.clear()
   }
 }
 export const workbenchSelectionReferencesKey: InjectionKey<WorkbenchSelectionReferences> = Symbol('workbench-selection-references')
