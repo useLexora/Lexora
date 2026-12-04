@@ -3,17 +3,19 @@ import type { LocalConversation, LocalConversationSummary } from '@buddy-shared/
 import type { ConversationHistoryQuery, LocalConversationHistoryItem } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalTaskMarkState } from '@buddy-shared/conversation/taskMarkApi'
 import type { TaskHistory, TaskHistoryScopeState } from '../../contracts'
-import { CONVERSATION_HISTORY_LOOKUP_LIMIT } from '@buddy-shared/conversation/conversationHistoryApi'
+import { CONVERSATION_HISTORY_LOOKUP_LIMIT, CONVERSATION_HISTORY_PAGE_LIMIT } from '@buddy-shared/conversation/conversationHistoryApi'
 import { Emitter } from '@buddy-shared/events/Emitter'
 import { readonly, shallowRef } from 'vue'
 
 const ENTRY_BATCH_WINDOW_MS = 16
 
+type HistoryPosition = Pick<LocalConversationSummary, 'lastActivityAt' | 'createdAt' | 'id'>
+
 interface HistoryScope {
   spaceId: string | null
-  ids: string[]
+  ids: Set<string>
   cursor: string | null
-  quota: number
+  through: HistoryPosition | null
   hasMore: boolean
   initialized: boolean
   dirty: boolean
@@ -29,10 +31,10 @@ function needsAttention(item: LocalConversationHistoryItem) {
   return item.markState.markId !== null || item.markState.unread || item.conversation.activity !== 'idle'
 }
 
-function compareTasks(left: LocalConversationSummary, right: LocalConversationSummary) {
+function compareTasks(left: HistoryPosition, right: HistoryPosition) {
   return right.lastActivityAt.localeCompare(left.lastActivityAt)
     || right.createdAt.localeCompare(left.createdAt)
-    || right.id.localeCompare(left.id)
+    || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)
 }
 
 export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHistory' | 'getHistoryEntries'>) {
@@ -51,6 +53,7 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
   let attentionIds = new Set<string>()
   let pinnedIds = new Set<string>()
   let activeTaskId: string | null = null
+  let initialAttentionLoaded = false
   let attentionGeneration = 0
   let attentionPending: Promise<void> | null = null
   let disposed = false
@@ -80,26 +83,25 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
     }
   }
 
-  function attentionCount(spaceId: string | null) {
-    let count = 0
-    for (const id of attentionIds) {
-      if (!pinnedIds.has(id) && entries.get(id)?.conversation.spaceId === spaceId)
-        count += 1
-    }
-    return count
-  }
-
   function publish() {
     if (disposed)
       return
     const ids = new Set([...attentionIds, ...pinnedIds])
     if (activeTaskId)
       ids.add(activeTaskId)
+    for (const id of attentionIds) {
+      const entry = entries.get(id)
+      const scope = entry && records.get(scopeKey(entry.conversation.spaceId))
+      if (scope?.initialized && !pinnedIds.has(id))
+        scope.ids.add(id)
+    }
     for (const scope of records.values()) {
-      const ordinaryQuota = Math.max(0, scope.quota - attentionCount(scope.spaceId))
-      const ordinaryIds = scope.ids.filter(id => !attentionIds.has(id) && !pinnedIds.has(id))
-      for (const id of ordinaryIds.slice(0, ordinaryQuota))
-        ids.add(id)
+      for (const id of scope.ids) {
+        if (pinnedIds.has(id) || entries.get(id)?.conversation.spaceId !== scope.spaceId)
+          scope.ids.delete(id)
+        else
+          ids.add(id)
+      }
     }
     const next = [...ids].flatMap(id => entries.get(id)?.conversation ?? []).sort(compareTasks)
     if (next.length !== conversations.value.length || next.some((item, index) => item !== conversations.value[index]))
@@ -124,10 +126,81 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
     const key = scopeKey(spaceId)
     let scope = records.get(key)
     if (!scope) {
-      scope = { spaceId, ids: [], cursor: null, quota: spaceId === null ? 10 : 5, hasMore: true, initialized: false, dirty: true, generation: 0, pending: null }
+      scope = { spaceId, ids: new Set(), cursor: null, through: null, hasMore: true, initialized: false, dirty: true, generation: 0, pending: null }
       records.set(key, scope)
     }
     return scope
+  }
+  async function readWindow(scope: HistoryScope, expanding: boolean, generation: number) {
+    const append = !scope.dirty && scope.initialized
+    const ids = new Set(scope.ids)
+    for (const id of attentionIds) {
+      if (!pinnedIds.has(id) && entries.get(id)?.conversation.spaceId === scope.spaceId)
+        ids.add(id)
+    }
+    const minimum = scope.spaceId === null ? 10 : 5
+    const ordinaryToVisit = new Set([...scope.ids].filter((id) => {
+      const task = entries.get(id)?.conversation
+      return task && !attentionIds.has(id) && (!append || !scope.through || compareTasks(task, scope.through) > 0)
+    }))
+    let additional = expanding ? 10 : 0
+    const coversAll = scope.initialized && !scope.hasMore
+    const collected: LocalConversationHistoryItem[] = []
+    let cursor = append ? scope.cursor : null
+    let through = scope.through
+    let hasMore = true
+    while (hasMore) {
+      const startedAt = awaitingFirstGlobalPage && scope.spaceId === null && cursor === null ? performance.now() : undefined
+      const lastRead = collected.at(-1)?.conversation
+      const catchingUp = lastRead && (coversAll || (scope.through && compareTasks(lastRead, scope.through) < 0))
+      const needed = ordinaryToVisit.size + Math.max(minimum - ids.size, additional)
+      const page = await api.listHistory({
+        kind: 'ordinary',
+        spaceId: scope.spaceId,
+        excludeIds: [...pinnedIds].sort(),
+        limit: catchingUp ? CONVERSATION_HISTORY_PAGE_LIMIT : Math.max(1, Math.min(CONVERSATION_HISTORY_PAGE_LIMIT, needed)),
+        ...(cursor ? { cursor } : {}),
+      })
+      if (disposed || generation !== scope.generation)
+        return
+      if (startedAt !== undefined) {
+        awaitingFirstGlobalPage = false
+        firstGlobalPageReceived.fire(Math.round(performance.now() - startedAt))
+      }
+      let hidden = false
+      for (const item of page.items) {
+        const task = item.conversation
+        const inWindow = coversAll || (scope.through && compareTasks(task, scope.through) < 0)
+        if (!ids.has(task.id) && !inWindow) {
+          if (additional > 0) {
+            additional -= 1
+          }
+          else if (ids.size >= minimum) {
+            through ??= task
+            hidden = true
+            break
+          }
+        }
+        ids.add(task.id)
+        ordinaryToVisit.delete(task.id)
+        collected.push(item)
+        if (!through || compareTasks(task, through) > 0)
+          through = task
+      }
+      // A partial page must resume from its incoming cursor, not skip its unseen suffix.
+      if (hidden)
+        break
+      cursor = page.nextCursor
+      hasMore = cursor !== null
+      const last = page.items.at(-1)?.conversation
+      if (!coversAll && !ordinaryToVisit.size && ids.size >= minimum && !additional
+        && (!scope.through || (last && compareTasks(last, scope.through) >= 0))) {
+        break
+      }
+    }
+    if (!append && generation === scope.generation && ordinaryToVisit.size)
+      await refreshEntries([...ordinaryToVisit])
+    return { collected, ids, cursor, through, hasMore }
   }
 
   function readScope(scope: HistoryScope, more = false): Promise<void> {
@@ -137,67 +210,33 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       return scope.pending
     if (!scope.dirty && scope.initialized && (!more || !scope.hasMore))
       return Promise.resolve()
-    const expanding = more && scope.initialized
+    let expanding = more && scope.initialized
     const request = Promise.resolve().then(async () => {
       while (true) {
         if (disposed)
           return
         const generation = scope.generation
-        const retainedCount = attentionCount(scope.spaceId)
-        const quota = expanding ? Math.max(scope.quota, retainedCount) + 10 : scope.quota
-        const ordinaryQuota = Math.max(0, quota - retainedCount)
-        const append = !scope.dirty && scope.initialized
-        const ids = append ? [...scope.ids] : []
-        const collected: LocalConversationHistoryItem[] = []
-        let cursor = append ? scope.cursor : null
-        let hasMore = scope.hasMore
         try {
-          do {
-            const startedAt = awaitingFirstGlobalPage && scope.spaceId === null && cursor === null ? performance.now() : undefined
-            const page = await api.listHistory({
-              kind: 'ordinary',
-              spaceId: scope.spaceId,
-              excludeIds: [...pinnedIds].sort(),
-              limit: Math.max(1, Math.min(100, ordinaryQuota - ids.length)),
-              ...(cursor ? { cursor } : {}),
-            })
-            if (disposed)
-              return
-            if (generation !== scope.generation)
-              break
-            if (startedAt !== undefined) {
-              awaitingFirstGlobalPage = false
-              firstGlobalPageReceived.fire(Math.round(performance.now() - startedAt))
-            }
-            if (ordinaryQuota === 0) {
-              hasMore = page.items.length > 0
-              cursor = null
-              break
-            }
-            collected.push(...page.items)
-            ids.push(...page.items.map(item => item.conversation.id))
-            cursor = page.nextCursor
-            hasMore = cursor !== null
-          } while (hasMore && ids.length < ordinaryQuota)
+          const window = await readWindow(scope, expanding, generation)
+          if (!window || disposed || generation !== scope.generation)
+            continue
+          merge(window.collected)
+          scope.ids = window.ids
+          scope.cursor = window.cursor
+          scope.through = window.through
+          scope.hasMore = window.hasMore
+          scope.initialized = true
+          scope.dirty = false
+          publish()
+          if (!retainActiveTask(scope))
+            return
+          scope.dirty = true
+          expanding = false
         }
         catch (error) {
-          if (disposed)
-            return
-          if (generation !== scope.generation)
-            continue
-          throw error
+          if (!disposed && generation === scope.generation)
+            throw error
         }
-        if (generation !== scope.generation)
-          continue
-        merge(collected)
-        scope.ids = [...new Set(ids)]
-        scope.cursor = cursor
-        scope.quota = quota
-        scope.hasMore = hasMore
-        scope.initialized = true
-        scope.dirty = false
-        publish()
-        return
       }
     }).finally(() => {
       scope.pending = null
@@ -277,6 +316,7 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
         affected.forEach(invalidateScope)
         merge(items)
         attentionIds = nextIds
+        initialAttentionLoaded = true
         if (removed.length)
           await refreshEntries(removed)
         publish()
@@ -310,6 +350,9 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
             invalidateEntry(id)
           if (queuedEntries.has(id))
             continue
+          const previous = entries.get(id)
+          if (previous && (!item || item.conversation.deletedAt || item.conversation.archivedAt || previous.conversation.spaceId !== item.conversation.spaceId))
+            invalidateScope(previous.conversation.spaceId)
           if (item) {
             merge([item])
           }
@@ -317,8 +360,6 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
             entries.delete(id)
             signatures.delete(id)
             attentionIds.delete(id)
-            for (const scope of records.values())
-              scope.ids = scope.ids.filter(value => value !== id)
           }
           entryRequests.get(id)!.resolve()
           entryRequests.delete(id)
@@ -358,11 +399,25 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       await refreshEntries([id])
   }
 
+  function retainActiveTask(scope: HistoryScope) {
+    if (!activeTaskId || !scope.initialized || scope.ids.has(activeTaskId) || pinnedIds.has(activeTaskId)
+      || entries.get(activeTaskId)?.conversation.spaceId !== scope.spaceId) {
+      return false
+    }
+    scope.ids.add(activeTaskId)
+    return true
+  }
+
   async function setActiveTask(id: string | null) {
     activeTaskId = id
     publish()
-    if (id)
+    if (id) {
       await ensureConversation(id)
+      const task = entries.get(id)?.conversation
+      const scope = task && records.get(scopeKey(task.spaceId))
+      if (scope && retainActiveTask(scope))
+        await refreshScopes([scope.spaceId])
+    }
     publish()
   }
 
@@ -385,7 +440,7 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       refreshAttention(),
       refreshScopes([...records.values()].map(scope => scope.spaceId)),
       refreshEntries([...retained]),
-      readScope(getScope(null)),
+      ensureHistoryScope(null),
     ])
   }
 
@@ -482,11 +537,17 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       scope.generation += 1
   }
 
+  function ensureHistoryScope(spaceId: string | null, more = false) {
+    return initialAttentionLoaded
+      ? readScope(getScope(spaceId), more)
+      : (attentionPending ?? refreshAttention()).then(() => readScope(getScope(spaceId), more))
+  }
+
   const history: TaskHistory = {
     scopes: readonly(scopes),
     anchors: readonly(anchors),
-    ensureScope: spaceId => readScope(getScope(spaceId)),
-    loadMore: spaceId => readScope(getScope(spaceId), true),
+    ensureScope: spaceId => ensureHistoryScope(spaceId),
+    loadMore: spaceId => ensureHistoryScope(spaceId, true),
     setActiveTask,
     async search(query, cursor) {
       const page = await api.listHistory({ kind: 'search', query, limit: 50, ...(cursor ? { cursor } : {}) })
