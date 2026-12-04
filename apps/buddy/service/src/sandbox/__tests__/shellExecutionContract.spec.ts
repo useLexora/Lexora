@@ -58,6 +58,20 @@ describe.each(['win32', 'linux'] as const)('shell execution contract on %s', (pl
     }
   })
 
+  it('keeps sandbox commands and approval metadata free of host encoding prefixes', async () => {
+    const receivedCommands: string[] = []
+    const f = await fixture('workspace_write', platform, { exec: async (input, options) => {
+      receivedCommands.push(input.command)
+      options.onData(Buffer.from('ok'))
+      return { exitCode: 0 }
+    } })
+    const command = 'Write-Output "中文"'
+    const classification = await f.capability.classify({ type: 'tool_call', toolCallId: 'approve', toolName: 'lexora_shell', input: { command } }, f.signal)
+    expect(JSON.stringify(classification)).not.toContain('OutputEncoding')
+    await f.tools.get('lexora_shell')!.execute('sandbox-clean', { command }, f.signal, undefined, {} as never)
+    expect(receivedCommands).toEqual([command])
+  })
+
   it.each(profiles)('keeps advertised inputs and effective execution consistent in %s', async (profile) => {
     const f = await fixture(profile, platform)
     for (const name of f.names) {
