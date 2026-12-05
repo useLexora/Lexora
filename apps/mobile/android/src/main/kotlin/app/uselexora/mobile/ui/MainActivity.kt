@@ -130,8 +130,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var input: MobileComposerSession
     private var saveFeedbackClear: Runnable? = null
     private var resultReadKey: String? = null
-    private val readResults = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val suppressedReadResults = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var notificationResultRun: String? = null
+    private var readerResumed by androidx.compose.runtime.mutableStateOf(false)
+    @Volatile private var readerFocused = false
+    private val readResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Long, Triple<String, String, String>>>()
+    private val suppressedReadResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
     private lateinit var session: MobileConnectionSession
     private val client get() = session.client
     private val subscription get() = session.subscription
@@ -227,7 +230,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         operations.onReadStateChanged = { state, read ->
-            val key = "${partition}:${state.getString("conversationId")}:${state.optString("resultRunId")}"
+            val key = Triple(partition, state.getString("conversationId"), state.optString("resultRunId"))
             if (!read) suppressedReadResults.add(key) else suppressedReadResults.remove(key)
         }
         questions = MobileQuestions(this, store, schemas, ::work, ::onUi, { ui.questions = it }, ::showNotice)
@@ -249,6 +252,7 @@ class MainActivity : ComponentActivity() {
             released = {
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
                 taskFeed?.close(); taskFeed = null
+                resultReadKey = null; ui.resultRead = null
                 selection = null
                 taskPager.disconnected(); materialPager.disconnected()
                 historyRequest++; reading.disconnected(); ui.historyLoading = false
@@ -381,7 +385,8 @@ class MainActivity : ComponentActivity() {
                             composer = ui.composerSource, onComposerActivity = { ui.composerActivity = it }),
                         onOlder = { retry -> if (retry || ui.historyError.isBlank()) moreHistory() },
                         transcripts = if (ui.turnWindow) emptyMap() else transcriptRecords, onLoadTranscript = runTranscripts::request,
-                        resultRunId = ui.resultRunId.takeUnless { ui.historyDetached }, onReadResult = ::readVisibleResult, onMessageAction = ::messageActions, onQuickAction = ::messageQuickAction, onResource = ::openResource, onLoadDetail = ::loadMessageDetail)
+                        resultRunId = ui.resultRead?.onlyRun.takeIf { readerResumed && ui.conversationReady && !ui.historyDetached },
+                        resultReadToken = ui.resultRead?.token.takeIf { readerResumed && ui.conversationReady && !ui.historyDetached }, onReadResult = ::readVisibleResult, onMessageAction = ::messageActions, onQuickAction = ::messageQuickAction, onResource = ::openResource, onLoadDetail = ::loadMessageDetail)
                 }
             }
         }
@@ -510,11 +515,31 @@ class MainActivity : ComponentActivity() {
             val branchId = target.optString("branchId").ifEmpty { task?.optString("activeBranchId").orEmpty() }
             val destination = ConversationTarget(conversationId, branchId).takeIf { branches.any { branch -> branch.optString("id") == branchId } }
             val action = destination?.let { NotificationTarget.pendingAction(current, it, kind, objectId) }
+            val resultClick = kind == TaskNotificationKind.Result.name
+            val run = if (resultClick && destination != null && objectId.isNotEmpty() && current.supports("runs.get"))
+                (current.callValue("runs.get", JSONObject().put("runId", objectId)) as? JSONObject)?.takeIf {
+                    it.optString("id") == objectId && it.optString("conversationId") == conversationId && it.optString("branchId") == branchId
+                } else null
+            // A stale notification may refer to a run older than the tail. Navigate without acknowledging it.
+            val window = if (run != null && destination != null)
+                app.uselexora.mobile.notifications.locateResultNotification(destination, run, current::supports, current::call) else null
             onUi {
                 if (client !== current || !current.isConnected || partition != owner || navigation != generation) return@onUi
                 if (task == null) { showNotice(mobileText(R.string.notification_target_missing)); return@onUi }
                 if (destination == null) { showNotice(mobileText(R.string.notification_branch_missing)); return@onUi }
+                if (resultClick && (target.optString("branchId").isEmpty() || objectId.isEmpty() || (current.supports("runs.get") && run == null))) {
+                    showNotice(mobileText(R.string.notification_target_missing)); return@onUi
+                }
                 showTask(task, branches, destination)
+                if (resultClick) {
+                    notificationResultRun = objectId
+                    if (run != null && window != null) {
+                        val page = readPage(window).copy(runs = listOf(run))
+                        reading.pin(page); ui.historyPinned = true
+                        ui.anchorMessageId = window.getString("anchorMessageId")
+                        ui.anchorRequestId = java.util.UUID.randomUUID().toString(); displayReading()
+                    }
+                }
                 if (objectId.isNotEmpty() && kind in setOf(TaskNotificationKind.Approval.name, TaskNotificationKind.Question.name)) {
                     if (action == null) showNotice(mobileText(R.string.notification_action_inactive))
                     else if (kind == TaskNotificationKind.Approval.name) operations.review(action) else questions.show(action)
@@ -941,7 +966,7 @@ class MainActivity : ComponentActivity() {
         ui.historyPinned = false; ui.historyCursor = null; ui.historyHasMore = false; ui.historyLoading = false; ui.historyError = ""
         ui.anchorMessageId = null; ui.anchorRequestId = null; ui.membersOpen = false; ui.members = null
         readModel.resetTopic(); ui.readingCached = false; projectedTaskSource = null
-        resultReadKey = null; ui.resultRunId = null
+        resultReadKey = null; ui.resultRead = null; notificationResultRun = null
         readResults.clear(); suppressedReadResults.clear()
         questions.close(); ui.questions = emptyList(); ui.runs = emptyList(); ui.queueItems = emptyList(); ui.approvalItems = emptyList(); ui.stoppingRunId = null
         ui.branches = emptyList()
@@ -1122,7 +1147,8 @@ class MainActivity : ComponentActivity() {
         historyRequest++; ui.historyLoading = false; ui.historyError = ""
         ui.latestLoading = false; ui.latestError = ""
         ui.historyPinned = false; ui.anchorMessageId = null; ui.anchorRequestId = null
-        reading.resume(page); displayReading(); renderRows()
+        notificationResultRun = null
+        reading.resume(page); displayReading(); refreshReaderResult(); renderRows()
     }
     private fun bindPrimary(force: Boolean = false) {
         val topic = activeTopic
@@ -1231,7 +1257,7 @@ class MainActivity : ComponentActivity() {
         val generation = ++navigation
         selectedTask = task
         conversationTarget = target
-        if (!demo && task != null) app.uselexora.mobile.notifications.MobileNotifier(this).clearConversation(target.conversationId, target.branchId)
+        if (!demo && task != null) app.uselexora.mobile.notifications.MobileNotifier(this).clearConversation(target.conversationId, target.branchId, includeResults = false)
         if (!demo) navigationStore.edit().putString(branchPreference(partition, target.conversationId), target.branchId).apply()
         messageItems = emptyList(); details = emptyMap(); navigate(MobileScreen.Conversation)
         scope = target.localKey
@@ -1299,40 +1325,50 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun refreshReaderResult() {
-        val task = selectedTask ?: return
-        val current = client?.takeIf { it.isConnected && it.supports("taskMarks.states") } ?: return
-        val completed = ui.runs.filter { it.optString("executionKind") == "root" && it.optString("purpose") != "conversation.compaction" && it.optString("status") in setOf("completed", "failed") }.map { it.getString("id") }.sorted()
-        val owner = partition; val topic = activeTopic; val generation = connectionGeneration; val visit = navigation
-        val key = "$owner:$topic:$generation:$visit:${completed.joinToString(",")}"
+        val target = conversationTarget ?: return
+        val current = client?.takeIf { it.identity?.partition == partition && it.supports("taskMarks.states") } ?: return
+        val exact = current.supports(ResultReadObservation.ACKNOWLEDGE)
+        if (!exact && !current.supports(ResultReadObservation.SET_READ)) return // paired reader without write access
+        val completed = ui.runs.filter { it.optString("branchId") == target.branchId && it.optString("executionKind") == "root" && it.optString("status") in setOf("completed", "failed") }.map { it.getString("id") }.sorted()
+        val owner = partition; val generation = connectionGeneration; val visit = navigation; val requested = notificationResultRun
+        val key = JSONArray(listOf(owner, target.topic, generation, visit, requested, JSONArray(completed))).toString()
         if (resultReadKey == key) return
-        resultReadKey = key; ui.resultRunId = null
-        if (completed.isEmpty()) return
+        resultReadKey = key; ui.resultRead = null
         work {
-            val states = current.callValue("taskMarks.states", JSONObject().put("conversationIds", JSONArray().put(task.getString("id")))) as? JSONArray ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-            val state = objects(states).singleOrNull { it.optString("conversationId") == task.getString("id") } ?: return@work
+            val states = current.callValue("taskMarks.states", JSONObject().put("conversationIds", JSONArray().put(target.conversationId))) as? JSONArray ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
+            val state = objects(states).singleOrNull { it.optString("conversationId") == target.conversationId } ?: return@work
+            val latest = (state.opt("resultRunId") as? String)?.takeIf { state.optBoolean("unread") }
             onUi {
-                if (resultReadKey == key && client === current && partition == owner && activeTopic == topic && connectionGeneration == generation && navigation == visit) {
-                    ui.resultRunId = state.optString("resultRunId").takeIf { state.optBoolean("unread") && it in completed }
+                if (resultReadKey == key && client === current && partition == owner && conversationTarget == target && connectionGeneration == generation && navigation == visit && (exact || (latest != null && (requested == null || requested == latest)))) {
+                    ui.resultRead = ResultReadObservation(target, state.getString("readRevision"), exact, latest, requested, visit)
                 }
             }
         }
     }
-    private fun readVisibleResult(runId: String) {
-        if (demo || !foreground || ui.readingCached || ui.historyPinned || ui.historyDetached || ui.screen != MobileScreen.Conversation) return
-        val task = selectedTask ?: return
-        if (ui.resultRunId != runId) return
-        val current = client?.takeIf { it.isConnected && it.supports("taskMarks.setRead") } ?: return
-        val taskId = task.getString("id")
-        val owner = partition; val topic = activeTopic; val generation = connectionGeneration; val visit = navigation
-        val key = "$owner:$taskId:$runId"
-        if (key in suppressedReadResults || !readResults.add(key)) return
+    private fun readVisibleResult(runId: String, messageId: String?, token: String?, stillVisible: () -> Boolean) {
+        val observation = ui.resultRead?.takeIf { it.token == token && it.visit == navigation && it.accepts(runId) } ?: return
+        val current = client?.takeIf { it.supports(observation.method) } ?: return
+        val owner = partition; val generation = connectionGeneration; val visit = navigation; val target = observation.target
+        val key = Triple(owner, target.conversationId, runId)
+        val visitKey = visit to key
+        fun currentVisit() = stillVisible() && !demo && !destroyed && foreground && readerResumed && readerFocused && ui.screen == MobileScreen.Conversation &&
+            ui.conversationReady && !ui.readingCached && !ui.historyDetached && !ui.viewingArchived && ui.resultRead === observation &&
+            client === current && current.identity?.partition == owner && current.isConnected && connectionGeneration == generation && navigation == visit && conversationTarget == target && key !in suppressedReadResults
+        if (!currentVisit() || visitKey in readResults) return
+        val message = messageId?.let { id -> ui.messages.firstOrNull { it.optString("id") == id && it.optString("branchId") == target.branchId && it.optString("runId") == runId && it.optString("role") == "assistant" } ?: return }
+        val projected = ui.readerRuns.firstOrNull { it.optString("id") == runId }
+        val transcript = transcriptRecords[runId]
         work {
-            fun currentVisit() = foreground && ui.screen == MobileScreen.Conversation && client === current && partition == owner && activeTopic == topic && connectionGeneration == generation && navigation == visit && key !in suppressedReadResults
-            if (!currentVisit()) return@work
-            val states = current.callValue("taskMarks.states", JSONObject().put("conversationIds", JSONArray().put(taskId))) as? JSONArray ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-            val state = objects(states).singleOrNull { it.optString("conversationId") == taskId } ?: return@work
-            if (!state.optBoolean("unread") || state.optString("resultRunId") != runId || !currentVisit()) return@work
-            CommandOutbox(store).submit(current, "taskMarks.setRead", JSONObject().put("conversationId", taskId).put("resultRunId", runId).put("readRevision", state.getString("readRevision")).put("read", true))
+            if (visitKey in readResults) return@work
+            val receipt = observation.acknowledgeVisible(runId, message, projected, transcript, ::currentVisit, current::supports, current::callValue) {
+                method, intent -> CommandOutbox(store).submit(current, method, intent)
+            } ?: return@work
+            if (receipt.optString("decision") == "accepted") {
+                readResults.add(visitKey)
+                app.uselexora.mobile.notifications.MobileNotifier(this).retract(owner, "result:$runId")
+            } else if (receipt.optString("errorCode") == "SOURCE_CHANGED") {
+                readResults.add(visitKey) // don't upgrade the revision after manual unread in this visit
+            }
         }
     }
     private fun renderRows() { syncUi() }
@@ -1935,7 +1971,7 @@ class MainActivity : ComponentActivity() {
         messageItems = reading.display.messages; ui.activityGroups = reading.display.groups
         val detached = reading.mode == ConversationReadingWindow.Mode.Detached
         ui.readerRuns = when {
-            reading.mode == ConversationReadingWindow.Mode.Search -> ui.runs
+            reading.mode == ConversationReadingWindow.Mode.Search -> (ui.runs + reading.display.runs).distinctBy { it.getString("id") }
             detached -> {
                 val latest = ui.runs.associateBy { it.getString("id") }
                 val historical = reading.display.runs.mapNotNull { run ->
@@ -2681,6 +2717,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         session.start(!demo)
     }
+    override fun onResume() { super.onResume(); readerResumed = true }
+    override fun onPause() { readerResumed = false; super.onPause() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); readerFocused = hasFocus }
     override fun onStop() {
         input.flush(); readerBenchmark?.close(); readModel.flush(); rememberNavigation()
         if (!demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())

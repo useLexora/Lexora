@@ -28,6 +28,7 @@ import app.uselexora.mobile.protocol.MobileMessagePresentation
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun WebMessageTimeline(
@@ -43,7 +44,8 @@ fun WebMessageTimeline(
     transcripts: Map<String, JSONObject> = emptyMap(),
     onLoadTranscript: (String, Boolean) -> Unit = { _, _ -> },
     resultRunId: String? = null,
-    onReadResult: (String) -> Unit = {},
+    resultReadToken: String? = null,
+    onReadResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> },
     avatarContext: ReaderAvatars? = null,
     anchorMessageId: String? = null,
     anchorRequestId: String? = null,
@@ -60,13 +62,14 @@ fun WebMessageTimeline(
     artifactDownloadLevels: Map<ReaderArtifactKey, Double> = emptyMap(),
 ) {
     val dark = LocalMobileDarkTheme.current
+    val exposed = LocalReaderExposed.current
     val fontScale = LocalConfiguration.current.fontScale
     val language = MobileAppearance.language
     val skinId = MobileAppearance.skinId
     AndroidView(
         factory = { ReaderView(it) }, modifier = modifier.testTag("message-list"),
         onRelease = { it.dispose() },
-        update = { it.update(messages, topic, details, runs, dark, fontScale, onMessageAction, onResource, onLoadDetail, onQuickAction, language, transcripts, onLoadTranscript, resultRunId, onReadResult, avatarContext, anchorMessageId, anchorRequestId, hasLaterMessages, onLatest, artifactContext, onResourceActions, branches, selectedBranchId, onBranch, onMessageMenu, turn, onOlder, skinId, artifactDownloadLevels) },
+        update = { it.update(messages, topic, details, runs, dark, fontScale, onMessageAction, onResource, onLoadDetail, onQuickAction, language, transcripts, onLoadTranscript, resultRunId.takeIf { exposed }, resultReadToken.takeIf { exposed }, onReadResult, avatarContext, anchorMessageId, anchorRequestId, hasLaterMessages, onLatest, artifactContext, onResourceActions, branches, selectedBranchId, onBranch, onMessageMenu, turn, onOlder, skinId, artifactDownloadLevels) },
     )
 }
 
@@ -127,7 +130,10 @@ class ReaderView(context: Context) : FrameLayout(context) {
     }
     private var recoveryAttempts = 0
     private var resultRunId: String? = null
-    private var readResult: (String) -> Unit = {}
+    private var resultReadToken: String? = null
+    private var readResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> }
+    private val visibleResults = mutableMapOf<Pair<String, String?>, AtomicBoolean>()
+    private fun revokeResultVisibility() { visibleResults.values.forEach { it.set(false) }; visibleResults.clear() }
     private var anchorMessageId: String? = null
     private var anchorRequestId: String? = null
     private var hasLaterMessages = false
@@ -157,7 +163,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     private fun restartBrowser() {
         if (disposed) return
-        stepReads.reset()
+        revokeResultVisibility(); stepReads.reset()
         ready = false; port?.close(); port = null
         browser?.let { removeView(it); it.destroy() }; browser = null
         recoveryAttempts = 0
@@ -186,7 +192,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse = localAsset(request.url)
                 override fun onPageFinished(view: WebView, url: String) {
                     if (view !== browser || url != PAGE) return
-                    stepReads.reset(); port?.close()
+                    revokeResultVisibility(); stepReads.reset(); port?.close()
                     val channel = view.createWebMessageChannel()
                     port = channel[0]
                     ready = false
@@ -204,7 +210,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     if (view === browser) {
                         turn.onComposerActivity(null)
-                        stepReads.reset(); ready = false; port?.close(); port = null
+                        revokeResultVisibility(); stepReads.reset(); ready = false; port?.close(); port = null
                         removeView(view); view.destroy(); browser = null
                         if (recoveryAttempts++ == 0) post { createBrowser() }
                         else showLoadFailure()
@@ -245,7 +251,8 @@ class ReaderView(context: Context) : FrameLayout(context) {
         transcripts: Map<String, JSONObject> = emptyMap(),
         onLoadTranscript: (String, Boolean) -> Unit = { _, _ -> },
         resultRunId: String? = null,
-        onReadResult: (String) -> Unit = {},
+        resultReadToken: String? = null,
+        onReadResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> },
         avatarContext: ReaderAvatars? = null,
         anchorMessageId: String? = null,
         anchorRequestId: String? = null,
@@ -309,13 +316,15 @@ class ReaderView(context: Context) : FrameLayout(context) {
         messageAction = onMessageAction; resourceAction = onResource; detailAction = onLoadDetail
         val levelsChanged = this.artifactDownloadLevels != artifactDownloadLevels
         this.artifactDownloadLevels = artifactDownloadLevels
-        if (!levelsChanged && !turnChanged && this.messages === messages && this.topic == topic && this.details === details && this.runs === runs && this.dark == dark && this.appearanceRevision == appearanceRevision && this.fontScale == fontScale && this.language == language && this.transcripts === transcripts && this.resultRunId == resultRunId && this.anchorMessageId == anchorMessageId && this.anchorRequestId == anchorRequestId && this.hasLaterMessages == hasLaterMessages && this.branches === branches && this.selectedBranchId == selectedBranchId) return
+        if (!levelsChanged && !turnChanged && this.messages === messages && this.topic == topic && this.details === details && this.runs === runs && this.dark == dark && this.appearanceRevision == appearanceRevision && this.fontScale == fontScale && this.language == language && this.transcripts === transcripts && this.resultRunId == resultRunId && this.resultReadToken == resultReadToken && this.anchorMessageId == anchorMessageId && this.anchorRequestId == anchorRequestId && this.hasLaterMessages == hasLaterMessages && this.branches === branches && this.selectedBranchId == selectedBranchId) return
         this.branches = branches
         this.selectedBranchId = selectedBranchId
         this.anchorMessageId = anchorMessageId
         this.anchorRequestId = anchorRequestId
         this.hasLaterMessages = hasLaterMessages
+        if (this.topic != topic || this.resultReadToken != resultReadToken || this.resultRunId != resultRunId) revokeResultVisibility()
         this.resultRunId = resultRunId
+        this.resultReadToken = resultReadToken
         this.transcripts = transcripts
         this.messages = messages; this.topic = topic; this.details = details; this.runs = runs
         this.dark = dark; this.appearanceRevision = appearanceRevision; this.appearanceSkin = skin; this.fontScale = fontScale; this.language = language
@@ -327,13 +336,18 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (ready && !disposed) publish()
+        if (ready && !disposed) {
+            if (!hasWindowFocus) revokeResultVisibility()
+            publish()
+        }
     }
+
+    private fun readerVisible() = isShown && hasWindowFocus() && windowVisibility == View.VISIBLE
 
     private fun publish(bodyPage: JSONObject? = null) {
         if (!ready || disposed) return
         val snapshot = ReaderSnapshot(messages, topic, details, runs, transcripts, dark, fontScale, language,
-            resultRunId?.takeIf { hasWindowFocus() && isShown }, avatarSources, anchorMessageId, anchorRequestId, hasLaterMessages, artifacts?.imageEpoch, turn, steps.wire, appearanceRevision, buddyNames = buddyNames)
+            resultRunId?.takeIf { readerVisible() }, avatarSources, anchorMessageId, anchorRequestId, hasLaterMessages, artifacts?.imageEpoch, turn, steps.wire, appearanceRevision, buddyNames = buddyNames, resultReadToken = resultReadToken?.takeIf { readerVisible() })
         val update = projection.encode(snapshot, { (appearanceSkin ?: BuiltinSkins.current(context)).variant(dark).palette }, { MobileTheme.typography(context) }) {
             artifacts?.photoState(it) ?: ReaderPhotoState("unavailable")
         }
@@ -442,7 +456,16 @@ class ReaderView(context: Context) : FrameLayout(context) {
         }
         if (data.optString("action") == "read-result") {
             val id = data.optString("runId")
-            if (id == resultRunId && isShown && hasWindowFocus() && runs.any { it.optString("id") == id && it.optString("status") in setOf("completed", "failed", "cancelled") }) readResult(id)
+            val token = data.opt("token") as? String
+            val messageId = data.opt("messageId") as? String
+            val key = id to messageId
+            if (token != resultReadToken) return
+            if (data.optBoolean("hidden")) { visibleResults.remove(key)?.set(false); return }
+            if (readerVisible() && (id == resultRunId || (resultRunId == null && token != null))) {
+                val lease = AtomicBoolean(true)
+                visibleResults.put(key, lease)?.set(false)
+                readResult(id, messageId, token, lease::get)
+            }
             return
         }
         if (data.optString("action") in setOf("outputs", "artifact", "artifact-actions", "artifact-thumbnail")) {
@@ -517,7 +540,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     fun dispose() {
         turn.onComposerActivity(null)
-        disposed = true; ready = false; stepReads.reset(); steps.close()
+        disposed = true; ready = false; revokeResultVisibility(); stepReads.reset(); steps.close()
         avatars?.remove(this); avatars = null; avatarUrls = emptySet()
         toolImages?.close(); toolImages = null
         artifacts?.close(); artifacts = null

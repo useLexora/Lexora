@@ -27,6 +27,30 @@ class AttentionIdentityInstrumentedTest {
         } finally { firstIntent.cancel(); otherIntent.cancel(); differentDevice.cancel() }
     }
 
+    @Test fun openingBranchKeepsBothResultNotificationsUntilTheirOwnReceipt() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedResultRead") == "true" && android.os.Build.HARDWARE in setOf("goldfish", "ranchu"))
+        val system = context.getSystemService(android.app.NotificationManager::class.java)
+        assertTrue(system.areNotificationsEnabled())
+        val partition = "fixture:${UUID.randomUUID()}"; val target = ConversationTarget(UUID.randomUUID().toString(), "branch")
+        val notifier = MobileNotifier(context); notifier.ensureChannels()
+        val items = listOf("A", "B", "Q").map { id -> TaskNotificationState(if (id == "Q") TaskNotificationKind.Question else TaskNotificationKind.Result, id, target, id, null, false, null) }
+        fun active() = system.activeNotifications.filter { it.notification.extras.getString(NotificationTarget.EXTRA_PARTITION) == partition }
+            .associateBy { it.notification.extras.getString(android.app.Notification.EXTRA_TITLE) }
+        try {
+            items.forEach { notifier.show(partition, it, NotificationSettingsSnapshot(), true, java.time.Instant.now()) }
+            app.uselexora.mobile.MobileUiTestDriver.waitUntil { active().size == 3 }
+            val result = active().getValue("A").notification
+            assertEquals(0, result.flags and android.app.Notification.FLAG_AUTO_CANCEL)
+            assertNotEquals(0, active().getValue("Q").notification.flags and android.app.Notification.FLAG_AUTO_CANCEL)
+            val intent = android.content.Intent(NotificationTarget.ACTION).putExtras(result.extras)
+            assertEquals("A", NotificationTarget.read(intent)?.getString("objectId"))
+            notifier.clearConversation(target.conversationId, target.branchId, includeResults = false)
+            app.uselexora.mobile.MobileUiTestDriver.waitUntil { active().keys == setOf("A", "B") }
+            notifier.retract(partition, "result:A")
+            app.uselexora.mobile.MobileUiTestDriver.waitUntil { active().keys == setOf("B") }
+        } finally { items.forEach { notifier.retract(partition, it.id) } }
+    }
+
     @Test fun restoredBaselineCarriesOnlyObjectKeysAndDoesNotCrossDevicePartitions() {
         val file = "test-attention-${UUID.randomUUID()}"
         val local = object : ContextWrapper(context) {

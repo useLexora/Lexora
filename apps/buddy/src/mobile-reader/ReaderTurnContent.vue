@@ -72,7 +72,7 @@ useProvideChatContent({ terminalRenderer: ReaderTerminal, toolImageRenderer: Rea
     </div>
     <ReaderMessage v-for="(message, index) in results" :key="message.id" :message="{ ...message, showIdentity: false }" :output="index === results.length - 1 ? output : undefined" :dark="dark" :language="language" :send="send" @interact="emit('interact')" />
     <template v-if="!results.length">
-      <p v-if="emptyResultStatus" class="reader-turn-status" role="status">
+      <p v-if="emptyResultStatus" class="reader-turn-status" role="status" :data-result-run-id="turn.status === 'failed' || turn.status === 'completed' ? turn.runId : undefined">
         {{ emptyResultStatus }}
       </p>
       <ReaderArtifacts :run-id="turn.runId" :output="output" :send="send" @interact="emit('interact')" />

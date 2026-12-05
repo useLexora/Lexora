@@ -16,7 +16,7 @@ const statuses = { failed: 'failed', cancelled: 'stopped', completed: 'noReply' 
 </script>
 
 <template>
-  <p v-if="status.run.status !== 'running' && status.run.status !== 'queued'" class="message-meta" role="status">
+  <p v-if="status.run.status !== 'running' && status.run.status !== 'queued'" class="message-meta" role="status" :data-result-run-id="status.run.status === 'failed' || status.run.status === 'completed' ? status.run.id : undefined">
     {{ labels[statuses[status.run.status]] }}
   </p>
   <template v-if="!status.hasReply">

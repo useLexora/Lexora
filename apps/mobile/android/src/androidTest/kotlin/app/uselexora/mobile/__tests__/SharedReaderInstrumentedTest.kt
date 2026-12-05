@@ -23,6 +23,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.ui.ReaderTurnContext
 import app.uselexora.mobile.ui.ReaderView
+import app.uselexora.mobile.ui.ResultReadObservation
 import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.ReaderArtifactContext
@@ -52,6 +53,9 @@ class SharedReaderInstrumentedTest {
     private var dark = false
     private var scale = 1f
     private var readTarget: String? = null
+    private var readToken: String? = null
+    private val readEvidence = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String?, String?>>()
+    private val visibilityLeases = java.util.concurrent.ConcurrentHashMap<String, () -> Boolean>()
     private var anchorMessageId: String? = null
     private var anchorRequestId: String? = null
     private var hasLaterMessages = false
@@ -77,7 +81,7 @@ class SharedReaderInstrumentedTest {
     }
     private fun update() {
         compose.runOnUiThread { host.update(messages, topic, details, runs.map(::completeRun), dark, scale,
-            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, onReadResult = { readResults.add(it) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
+            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, resultReadToken = readToken, onReadResult = { run, message, token, lease -> visibilityLeases[run] = lease; readResults.add(run); readEvidence.add(Triple(run, message, token)) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
     }
     private fun js(script: String): String {
         val result = AtomicReference<String>()
@@ -958,6 +962,48 @@ class SharedReaderInstrumentedTest {
         readTarget = "stream-run"; update()
         Thread.sleep(300)
         assertEquals(1, readResults.size)
+    }
+
+    @Test fun scopedReaderReportsHistoricalFinalMessageOrFailedCardButNeverAStaleVisit() {
+        turn = ReaderTurnContext(enabled = true)
+        messages = listOf(message("answer-A", "Historical A").put("runId", "A"), message("user-B", "Next question", "user").put("runId", JSONObject.NULL))
+        runs = listOf(JSONObject().put("id", "A").put("status", "completed"), JSONObject().put("id", "B").put("triggeringMessageId", "user-B").put("status", "failed"))
+        readTarget = "A"; readToken = "visit-one"; show()
+        compose.waitUntil(10_000) { readEvidence.contains(Triple("A", "answer-A", "visit-one")) }
+        assertFalse(readResults.contains("B"))
+        readTarget = null; readToken = "visit-two"; update()
+        compose.waitUntil(10_000) { readEvidence.contains(Triple("B", null, "visit-two")) }
+        val before = readEvidence.size
+        compose.runOnUiThread {
+            val receive = ReaderView::class.java.getDeclaredMethod("receive", JSONObject::class.java).apply { isAccessible = true }
+            receive.invoke(host, JSONObject().put("action", "read-result").put("topic", topic).put("token", "visit-one").put("runId", "A").put("messageId", "answer-A"))
+            receive.invoke(host, JSONObject().put("action", "read-result").put("topic", "other-branch").put("token", "visit-two").put("runId", "B"))
+        }
+        assertEquals(before, readEvidence.size)
+    }
+
+    @Test fun scrollingOffscreenDuringAResultLookupRevokesThePendingWrite() {
+        val run = completeRun(JSONObject().put("id", "A").put("status", "completed").put("executionKind", "root"))
+        runs = listOf(run)
+        val final = message("final-A", "Visible historical result").put("runId", "A")
+        messages = (1..80).map { message("old-$it", "Older text. ".repeat(40), "user") } + final
+        readTarget = "A"; readToken = "observed"; show()
+        compose.waitUntil(10_000) { visibilityLeases.containsKey("A") }
+        val lease = visibilityLeases.getValue("A")
+        val started = CountDownLatch(1); val release = CountDownLatch(1)
+        val observation = ResultReadObservation(ConversationTarget("conversation", "branch"), "4", true, "B", "A")
+        val delayed = java.util.concurrent.CompletableFuture.supplyAsync {
+            observation.acknowledgeVisible("A", final, run, null, lease, { true }, { method, _ ->
+                assertEquals("runs.getResultAnchor", method); started.countDown(); check(release.await(15, TimeUnit.SECONDS))
+                JSONObject().put("kind", "final").put("messageId", "final-A")
+            }, { _, _ -> error("Scrolled-away result must never submit") })
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            js("document.querySelector('.reader-viewport').scrollTop=0")
+            compose.waitUntil(10_000) { !lease() }
+        } finally { release.countDown() }
+        assertNull(delayed.get(5, TimeUnit.SECONDS))
     }
 
     @Test fun nativeComposerKeepsItsCompositionWhileSharedBodyStreams() {
