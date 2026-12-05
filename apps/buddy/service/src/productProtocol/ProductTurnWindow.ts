@@ -74,14 +74,33 @@ export class ProductTurnWindow {
     return { id: row.id, role: row.role, conversationId: scope.conversationId, runId: row.runId, branchId: row.branchId, createdAt: row.createdAt, content: JSON.parse(String(source.content_json)) as unknown }
   }
 
+  #lastAssistantId(runId: string) {
+    return this.database.prepare(`SELECT id FROM messages WHERE run_id = ? AND role = 'assistant'
+      ORDER BY created_at DESC, id DESC LIMIT 1`).get(runId)?.id as string | undefined
+  }
+
+  resultAnchor(scope: RunScope) {
+    const run = readProductRun(this.database, scope.runId)
+    if (!run || run.conversationId !== scope.conversationId || run.branchId !== scope.branchId || run.executionKind !== 'root'
+      || run.purpose === 'conversation.compaction' || (run.status !== 'completed' && run.status !== 'failed')) {
+      throw new ProductProtocolError('OBJECT_DELETED')
+    }
+    const finalId = this.#lastAssistantId(run.id)
+    if (finalId && this.replyTarget({ ...scope, messageId: finalId }).resultRunId === run.id)
+      return { kind: 'final', messageId: finalId }
+    const trigger = this.#header(scope.conversationId, run.triggeringMessageId)
+    if (trigger?.role !== 'user' || !this.#visible(trigger, this.#segments(scope)))
+      throw new ProductProtocolError('OBJECT_DELETED')
+    // Use the input only to load the terminal status card, not as evidence of a read.
+    return { kind: 'status', messageId: trigger.id }
+  }
+
   replyTarget(scope: Scope & { messageId: string }) {
     const segments = this.#segments(scope)
     const row = this.#header(scope.conversationId, scope.messageId)
     if (!row?.runId || row.role !== 'assistant' || row.rootId !== row.runId || !this.#visible(row, segments))
       return { resultRunId: null }
-    const final = this.database.prepare(`SELECT id FROM messages WHERE run_id = ? AND role = 'assistant'
-      ORDER BY created_at DESC, id DESC LIMIT 1`).get(row.runId)
-    if (final?.id !== row.id)
+    if (this.#lastAssistantId(row.runId) !== row.id)
       return { resultRunId: null }
     const source = this.database.prepare(`SELECT e.event_type AS type, json_extract(e.payload_json,'$.phase') AS phase,
       json_extract(e.payload_json,'$.stopReason') AS stop FROM conversation_publications p

@@ -55,6 +55,25 @@ it('只为所选分支可见的最终答复核实操作目标，不把最后一�
   expect(target(empty.messageId)).toEqual({ resultRunId: null })
 })
 
+it('按历史运行定位实际结果窗口，不把触发消息或过程说明当作最终答复', () => {
+  const { append, queries, db } = fixture()
+  const anchor = () => queries.read('runs.getResultAnchor', { ...scope, runId: 'root' })
+  expect(anchor).toThrow('OBJECT_DELETED') // Not terminal.
+  const note = append('root', [text('过程说明', 'commentary')])
+  db.prepare('UPDATE runs SET status = ?, completed_at = ? WHERE id = ?').run('failed', note.completion.createdAt, 'root')
+  expect(anchor()).toEqual({ kind: 'status', messageId: 'input-root' })
+  const final = append('root', [text('最终答复', 'final_answer')])
+  seedSqliteRun(db, 'newer')
+  append('newer', [text('另一轮答复', 'final_answer')])
+  const result = anchor()
+  expect(result).toEqual({ kind: 'final', messageId: final.messageId })
+  const window = queries.read('conversations.getMessageWindow', { ...scope, messageId: final.messageId, limit: 2 })
+  expect(window).toMatchObject({ anchorMessageId: final.messageId, hasLater: true, items: [{ id: note.messageId }, { id: final.messageId }] })
+  expect(() => queries.read('runs.getResultAnchor', { ...scope, branchId: 'another', runId: 'root' })).toThrow('OBJECT_DELETED')
+  db.prepare('UPDATE runs SET execution_kind = ? WHERE id = ?').run('actor_child', 'root')
+  expect(anchor).toThrow('OBJECT_DELETED')
+})
+
 it('用同一公开消息身份发布和恢复混合说明：独立说明不重复，推理不入正文，长说明按保存版本读取', () => {
   const { append, queries, db } = fixture()
   const standalone = append('root', [text('独立说明', 'commentary')])

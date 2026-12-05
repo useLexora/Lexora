@@ -11,6 +11,7 @@ import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesRpc } from '../../../../
 import { terminalDirectoryRpc } from '../../../../shared/terminal/terminalDirectory'
 import { startBuddyService } from '../../BuddyService'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
+import { seedAutomationResult } from '../../notifications/__tests__/automationResultFixture'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
 import { createServiceConnection } from '../../rpc/__tests__/serviceConnectionHarness'
 import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
@@ -47,24 +48,33 @@ describe('product service transport ownership', () => {
     try {
       const conversationId = 'task-1'
       const method = 'taskMarks.acknowledgeRunResult'
-      const now = Date.now()
-      for (const [id, at] of [['old', new Date(now - 2000).toISOString()], ['latest', new Date(now - 1000).toISOString()]] as const) {
-        seedSqliteRun(f.database, id, { conversationId })
-        f.database.prepare('UPDATE runs SET status = ?, completed_at = ? WHERE id = ?').run('completed', at, id)
-      }
+      const { resultRunId } = seedAutomationResult(f.database, conversationId)
+      seedSqliteRun(f.database, 'latest', { conversationId })
+      f.database.prepare('UPDATE runs SET status = ?, completed_at = ? WHERE id = ?').run('completed', new Date().toISOString(), 'latest')
+      f.service.connectClient('product', f.peer.server)
+      const desktopInbox = () => f.peer.client.request('notifications.list', {})
+      expect(await desktopInbox()).toMatchObject({ unseenCount: 1, items: [{ attention: 'unseen' }] })
+      const changes: unknown[] = []
+      f.peer.client.onNotification((method, params) => {
+        if (method === 'notifications.changed')
+          changes.push(params)
+      })
       const { dataGeneration, serviceInstanceId: expectedServiceInstanceId } = f.service.commands!.identity
       const envelope = (commandId: string, intent: Record<string, unknown>) => ({ commandId, dataGeneration, expectedServiceInstanceId, intent: { conversationId, ...intent } })
       const reader = await f.connect('reader', 'reader')
       expect(reader.result()).toMatchObject({ capabilities: expect.not.arrayContaining([method]) })
-      const historical = envelope('historical', { resultRunId: 'old', readRevision: '0' })
+      const historical = envelope('historical', { resultRunId, readRevision: '0' })
       await reader.send(method, historical)
       expect(reader.error()).toMatchObject({ code: 'NOT_AUTHORIZED' })
 
-      const actor = String(f.database.prepare('SELECT local_actor_id FROM storage_profile').get()!.local_actor_id)
+      const actor = 'paired-phone'
+      f.database.prepare('INSERT INTO storage_actors VALUES (?, ?, ?, ?)').run(actor, 'device', 'active', new Date().toISOString())
       const owner = await f.connect(actor)
       expect(owner.result()).toMatchObject({ capabilities: expect.arrayContaining([method]) })
       await owner.send(method, historical)
-      expect(owner.result()).toMatchObject({ receipt: { decision: 'accepted', target: { conversationId, runId: 'old' } } })
+      expect(owner.result()).toMatchObject({ receipt: { decision: 'accepted', target: { conversationId, runId: resultRunId } } })
+      expect(changes).toHaveLength(1)
+      expect(await desktopInbox()).toMatchObject({ unseenCount: 0, items: [{ attention: 'seen', action: { runId: resultRunId } }] })
       await owner.send('taskMarks.states', { conversationIds: [conversationId] })
       expect(owner.result()).toMatchObject([{ resultRunId: 'latest', unread: true, readRevision: '0' }])
       await owner.send('attention.list', { conversationId })
