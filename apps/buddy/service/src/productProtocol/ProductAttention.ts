@@ -44,7 +44,7 @@ const sources = {
         AND latest.execution_kind = 'root' AND latest.status IN ('completed', 'failed') AND latest.purpose <> 'conversation.compaction'
         ORDER BY latest.completed_at DESC, latest.rowid DESC LIMIT 1) ${visibleBranch}`,
     effective: `${finishedAt} > ${clock} - ${resultWindowSeconds} AND ${finishedAt} <= ${clock}
-      AND (attention.forced_unread = 1 OR attention.seen_run_id IS NOT r.id)`,
+      AND attention.seen_run_id IS NOT r.id`,
   },
 } as const
 

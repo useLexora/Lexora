@@ -20,7 +20,7 @@ export type ConversationCommandMethod
     | 'conversations.archive' | 'conversations.restoreArchive' | 'conversations.deleteArchived' | 'conversations.deleteLegacyRemoved' | 'conversations.setArchivePolicy'
     | 'conversations.setPermissionSettings' | 'conversations.setModelSelection' | 'conversations.setBuddy'
     | 'conversations.addMember' | 'conversations.removeMember' | 'conversations.moveToSpace'
-    | 'taskMarks.create' | 'taskMarks.update' | 'taskMarks.delete' | 'taskMarks.assign' | 'taskMarks.setRead' | 'taskMarks.clear'
+    | 'taskMarks.create' | 'taskMarks.update' | 'taskMarks.delete' | 'taskMarks.assign' | 'taskMarks.setRead' | 'taskMarks.clear' | 'taskMarks.acknowledgeRunResult'
 
 type MetadataCommands = Pick<ConversationMetadataService, 'withMutationScope' | 'rename' | 'forkBranch' | 'activateBranch' | 'commitPermissionSettings' | 'getModelControls' | 'prepareModelSelection' | 'commitModelSelection'
   | 'addMember' | 'removeMember' | 'setBuddy' | 'prepareSpaceMove' | 'commitSpaceMove'>
@@ -45,7 +45,7 @@ interface ConversationCommandServiceOptions {
   archive?: ConversationArchiveCommands
   metadata: MetadataCommands
   lifecycle: Pick<ConversationLifecycleService, 'commitDelete' | 'finishDeletion'>
-  marks: Pick<TaskMarkService, 'create' | 'update' | 'delete' | 'assign' | 'setRead' | 'clear'>
+  marks: Pick<TaskMarkService, 'create' | 'update' | 'delete' | 'assign' | 'setRead' | 'clear' | 'acknowledgeRunResult'>
   onEffectError: (error: unknown) => void
 }
 
@@ -246,6 +246,14 @@ export class ConversationCommandService {
             repository.markRevision(input.markId)
           marks.assign(input.conversationId, input.markId)
           return { target: { conversationId: input.conversationId }, result: { assignmentRevision: repository.assignmentRevision(input.conversationId) } }
+        } }
+      }
+      case 'taskMarks.acknowledgeRunResult': {
+        const input = intent as InputCommandIntent<typeof method>
+        return { commit: () => {
+          repository.conversationRevision(input.conversationId)
+          const state = marks.acknowledgeRunResult(input)
+          return { target: { conversationId: input.conversationId, runId: input.resultRunId }, result: { readRevision: state.readRevision } }
         } }
       }
       case 'taskMarks.setRead':

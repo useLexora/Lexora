@@ -125,7 +125,7 @@ export class DesktopProductCommands {
 }
 
 export function isStaleReadReceipt(record: ProductOutboxRecord): boolean {
-  return record.method === 'taskMarks.setRead' && record.receipt?.decision === 'rejected'
+  return (record.method === 'taskMarks.setRead' || record.method === 'taskMarks.acknowledgeRunResult') && record.receipt?.decision === 'rejected'
     && record.receipt.errorCode === 'SOURCE_CHANGED' && !record.recovery
 }
 

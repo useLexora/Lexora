@@ -42,11 +42,14 @@ export const taskMarkReadSchema = z.object({
   read: z.boolean(),
 }).strict()
 
+export const taskResultReadSchema = taskMarkReadSchema.omit({ read: true }).extend({ resultRunId: idSchema })
+
 export const taskMarkClearSchema = taskMarkReadSchema.omit({ read: true }).extend({ expectedAssignmentRevision: z.number().int().nonnegative().optional() })
 
 export type LocalTaskMark = DeepReadonly<z.infer<typeof taskMarkSchema>>
 export type LocalTaskMarkState = DeepReadonly<z.infer<typeof taskMarkStateSchema>>
 export type TaskMarkInput = z.infer<typeof taskMarkInputSchema>
+export type TaskResultReadInput = z.infer<typeof taskResultReadSchema>
 export type TaskMarkReadInput = z.infer<typeof taskMarkReadSchema>
 export type TaskMarkClearInput = z.infer<typeof taskMarkClearSchema>
 
@@ -57,6 +60,7 @@ export const taskMarksRpc = {
   delete: { method: 'taskMarks.delete', input: z.object({ id: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(), response: validationResponseSchemas.mutation },
   states: { method: 'taskMarks.states', input: z.object({ conversationIds: z.array(idSchema).max(500) }).strict(), response: z.array(taskMarkStateSchema) },
   assign: { method: 'taskMarks.assign', input: z.object({ conversationId: idSchema, markId: idSchema.nullable(), expectedAssignmentRevision: z.number().int().nonnegative().optional() }).strict(), response: taskMarkStateSchema },
+  acknowledgeRunResult: { method: 'taskMarks.acknowledgeRunResult', input: taskResultReadSchema, response: taskMarkStateSchema },
   setRead: { method: 'taskMarks.setRead', input: taskMarkReadSchema, response: taskMarkStateSchema },
   clear: { method: 'taskMarks.clear', input: taskMarkClearSchema, response: taskMarkStateSchema },
 } as const satisfies Record<string, RuntimeRequestContract>

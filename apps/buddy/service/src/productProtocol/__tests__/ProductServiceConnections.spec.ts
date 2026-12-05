@@ -13,6 +13,7 @@ import { startBuddyService } from '../../BuddyService'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
 import { createServiceConnection } from '../../rpc/__tests__/serviceConnectionHarness'
+import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
 import { createBuddyRepository } from '../../storage/buddyRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
 
@@ -41,6 +42,54 @@ describe('product service transport ownership', () => {
       await close()
     }
   })
+  it('accepts an exact mobile result receipt only for owners, without clearing another run or a later manual unread', async () => {
+    const f = await fixture()
+    try {
+      const conversationId = 'task-1'
+      const method = 'taskMarks.acknowledgeRunResult'
+      const now = Date.now()
+      for (const [id, at] of [['old', new Date(now - 2000).toISOString()], ['latest', new Date(now - 1000).toISOString()]] as const) {
+        seedSqliteRun(f.database, id, { conversationId })
+        f.database.prepare('UPDATE runs SET status = ?, completed_at = ? WHERE id = ?').run('completed', at, id)
+      }
+      const { dataGeneration, serviceInstanceId: expectedServiceInstanceId } = f.service.commands!.identity
+      const envelope = (commandId: string, intent: Record<string, unknown>) => ({ commandId, dataGeneration, expectedServiceInstanceId, intent: { conversationId, ...intent } })
+      const reader = await f.connect('reader', 'reader')
+      expect(reader.result()).toMatchObject({ capabilities: expect.not.arrayContaining([method]) })
+      const historical = envelope('historical', { resultRunId: 'old', readRevision: '0' })
+      await reader.send(method, historical)
+      expect(reader.error()).toMatchObject({ code: 'NOT_AUTHORIZED' })
+
+      const actor = String(f.database.prepare('SELECT local_actor_id FROM storage_profile').get()!.local_actor_id)
+      const owner = await f.connect(actor)
+      expect(owner.result()).toMatchObject({ capabilities: expect.arrayContaining([method]) })
+      await owner.send(method, historical)
+      expect(owner.result()).toMatchObject({ receipt: { decision: 'accepted', target: { conversationId, runId: 'old' } } })
+      await owner.send('taskMarks.states', { conversationIds: [conversationId] })
+      expect(owner.result()).toMatchObject([{ resultRunId: 'latest', unread: true, readRevision: '0' }])
+      await owner.send('attention.list', { conversationId })
+      expect(owner.result()).toMatchObject({ items: [{ kind: 'result', resultRunId: 'latest' }] })
+      const latest = envelope('read-latest', { resultRunId: 'latest', readRevision: '0' })
+      await owner.send(method, latest)
+      expect(owner.result()).toMatchObject({ receipt: { decision: 'accepted', target: { runId: 'latest' } } })
+      await owner.send('taskMarks.setRead', envelope('mark-unread', { resultRunId: 'latest', readRevision: '1', read: false }))
+      expect(owner.result()).toMatchObject({ receipt: { decision: 'accepted' } })
+
+      const reconnected = await f.connect(actor)
+      await reconnected.send(method, latest)
+      expect(reconnected.result()).toMatchObject({ receipt: { commandId: 'read-latest', decision: 'accepted' } })
+      await reconnected.send(method, { ...latest, commandId: 'stale-callback' })
+      expect(reconnected.result()).toMatchObject({ receipt: { decision: 'rejected', errorCode: 'SOURCE_CHANGED' } })
+      await reconnected.send('taskMarks.states', { conversationIds: [conversationId] })
+      expect(reconnected.result()).toMatchObject([{ resultRunId: 'latest', unread: true, readRevision: '2' }])
+      await reconnected.send('attention.list', { conversationId })
+      expect(reconnected.result()).toMatchObject({ items: [] })
+    }
+    finally {
+      await f.close()
+    }
+  })
+
   it('keeps the terminal working directory query on the local management connection', async () => {
     const f = await fixture()
     try {
