@@ -224,6 +224,55 @@ describe('attentionNotificationService', () => {
       unseenCount: 2,
     })
   })
+
+  it('marks only the matching automation run notification seen and ignores non-automation or already-seen runs', () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    databases.push(database)
+    const runs = [
+      {
+        automationId: 'automation-1',
+        automationName: '每日巡检',
+        completedAt: '2026-08-20T00:01:00.000Z',
+        conversationId: 'conversation-1',
+        errorCode: null,
+        runId: 'run-1',
+        status: 'completed' as const,
+      },
+      {
+        automationId: 'automation-1',
+        automationName: '每日巡检',
+        completedAt: '2026-08-20T00:02:00.000Z',
+        conversationId: 'conversation-1',
+        errorCode: 'AUTOMATION_RUN_TIMEOUT',
+        runId: 'run-2',
+        status: 'failed' as const,
+      },
+    ]
+    const service = new AttentionNotificationService({
+      attention: createNotificationAttentionRepository(database),
+      listAutomationRuns: () => runs,
+      listModels: () => [],
+      now: () => '2026-08-20T00:03:00.000Z',
+    })
+    const events: NotificationCommit[] = []
+    service.onDidCommit(event => events.push(event))
+
+    // Marking run-2 seen before an explicit list() reconciles both runs and marks only run-2 seen.
+    expect(service.markAutomationRunSeen('run-2')).toBe(true)
+    expect(service.snapshot.unseenCount).toBe(1)
+    expect(service.snapshot.items).toEqual([
+      expect.objectContaining({ id: 'local:automation-run:run-1', attention: 'unseen' }),
+      expect.objectContaining({ id: 'local:automation-run:run-2', attention: 'seen' }),
+    ])
+    expect(events).toHaveLength(1)
+
+    // Repeated call on already-seen run or non-automation run is a no-op.
+    expect(service.markAutomationRunSeen('run-2')).toBe(false)
+    expect(service.markAutomationRunSeen('regular-run')).toBe(false)
+    expect(events).toHaveLength(1)
+    expect(service.snapshot.unseenCount).toBe(1)
+    service.dispose()
+  })
 })
 
 function modelState() {

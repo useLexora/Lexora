@@ -1,4 +1,5 @@
 import type { AutomationCommit } from '../../automations/AutomationEvents'
+import type { TaskMarkCommit } from '../../conversations/TaskMarkService'
 import type { BuddyRunEvent } from '../../events/BuddyRunEvent'
 import type { ProviderCommit } from '../../providers/ProviderState'
 import type { RunSqlReconciliation } from '../../runs/RunLifecycleService'
@@ -15,7 +16,8 @@ function sources() {
   const automations = new Emitter<AutomationCommit>(() => {})
   const runs = new Emitter<BuddyRunEvent>(() => {})
   const lifecycle = new Emitter<RunSqlReconciliation>(() => {})
-  return { providers, automations, runs, lifecycle, options: { runRecords: { findById: () => ({ executionKind: 'root' } as RunRecord) }, providers: { onDidCommit: providers.event }, automations: { onDidCommit: automations.event }, runs: { onDidCommit: runs.event, state: 'open' as const }, lifecycle: { onDidReconcile: lifecycle.event } } }
+  const taskMarks = new Emitter<TaskMarkCommit>(() => {})
+  return { providers, automations, runs, lifecycle, taskMarks, options: { runRecords: { findById: () => ({ executionKind: 'root' } as RunRecord) }, providers: { onDidCommit: providers.event }, automations: { onDidCommit: automations.event }, runs: { onDidCommit: runs.event, state: 'open' as const }, lifecycle: { onDidReconcile: lifecycle.event }, taskMarks: { onDidCommit: taskMarks.event } } }
 }
 
 describe('notification projection', () => {
@@ -78,5 +80,59 @@ describe('notification projection', () => {
     await projection.whenIdle()
     expect(projection.snapshot.status).toBe('ready')
     await projection.dispose()
+  })
+
+  it('marks only the read automation run seen when task marks clear unread and ignores manual unread', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const sources_ = sources()
+    const runs = [
+      { automationId: 'automation', automationName: 'Fixture', completedAt: '2026-09-28T00:00:00.000Z', conversationId: 'conversation', errorCode: null, runId: 'run-1', status: 'completed' as const },
+      { automationId: 'automation', automationName: 'Fixture', completedAt: '2026-09-28T00:01:00.000Z', conversationId: 'conversation', errorCode: 'AUTOMATION_RUN_TIMEOUT', runId: 'run-2', status: 'failed' as const },
+    ]
+    const service = new AttentionNotificationService({
+      attention: createNotificationAttentionRepository(database),
+      listModels: () => [],
+      listAutomationRuns: () => runs,
+      now: () => '2026-09-28T00:02:00.000Z',
+    })
+    const projection = new NotificationProjection({ ...sources_.options, service, record: () => {} })
+    try {
+      await projection.whenIdle()
+      expect(service.snapshot.unseenCount).toBe(2)
+
+      // Marking run-2 read clears only run-2 in the notification center.
+      sources_.taskMarks.fire({
+        commitId: 'commit-1',
+        kind: 'attention',
+        conversationId: 'conversation',
+        assignmentChanged: false,
+        readChanged: true,
+        state: { conversationId: 'conversation', markId: null, resultRunId: 'run-2', readRevision: 1, unread: false },
+      })
+      await projection.whenIdle()
+      expect(service.snapshot.unseenCount).toBe(1)
+      expect(service.snapshot.items).toEqual([
+        expect.objectContaining({ id: 'local:automation-run:run-1', attention: 'unseen' }),
+        expect.objectContaining({ id: 'local:automation-run:run-2', attention: 'seen' }),
+      ])
+
+      // Manually marking the conversation unread again does not re-light the notification bell.
+      sources_.taskMarks.fire({
+        commitId: 'commit-2',
+        kind: 'attention',
+        conversationId: 'conversation',
+        assignmentChanged: false,
+        readChanged: true,
+        state: { conversationId: 'conversation', markId: null, resultRunId: 'run-2', readRevision: 2, unread: true },
+      })
+      await projection.whenIdle()
+      expect(service.snapshot.unseenCount).toBe(1)
+      expect(service.snapshot.items.find(item => item.id === 'local:automation-run:run-2')?.attention).toBe('seen')
+    }
+    finally {
+      await projection.dispose()
+      service.dispose()
+      database.close()
+    }
   })
 })

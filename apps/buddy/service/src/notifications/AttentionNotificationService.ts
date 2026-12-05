@@ -126,6 +126,18 @@ export class AttentionNotificationService {
     return this.#read()
   }
 
+  markAutomationRunSeen(runId: string): boolean {
+    return this.#commit('seen', () => {
+      const now = this.#now()
+      this.#reconcile(now)
+      const notificationId = `local:automation-run:${runId}`
+      const record = this.#attention.findById(notificationId)
+      if (!record || record.seenRevision === record.revision)
+        return false
+      return this.#attention.markSeen(notificationId, record.revision, now)
+    })
+  }
+
   removeAutomationRun(runId: string): boolean {
     return this.#commit('removed', () => this.#attention.remove(`local:automation-run:${runId}`))
   }

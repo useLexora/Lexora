@@ -63,11 +63,16 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     }
   }
 
-  async function openTask(conversationId: string, runId?: string) {
+  async function openTask(conversationId: string, runId?: string): Promise<boolean> {
+    let opened = false
     await openWorkspace({ taskId: conversationId }, async (signal) => {
       await session.openTask(conversationId, signal)
-      if (signal.aborted || session.activeTaskId.value !== conversationId || !runId)
+      if (signal.aborted || session.activeTaskId.value !== conversationId)
         return
+      if (!runId) {
+        opened = true
+        return
+      }
       const run = await options.getRun(runId)
       if (signal.aborted || session.activeTaskId.value !== conversationId || run?.conversationId !== conversationId)
         return
@@ -75,7 +80,9 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
         return
       notificationTarget.value = { conversationId, branchId: run.branchId, messageId: run.triggeringMessageId }
       highlightTimer.start()
+      opened = true
     })
+    return opened
   }
 
   async function openSpace(spaceId: string) {
@@ -107,6 +114,17 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
   actions.register('open-app-update', options.openUpdate)
 
   async function openNotification(notification: DesktopNotification) {
+    if (notification.action.type === 'open-conversation') {
+      try {
+        const opened = await openTask(notification.action.conversationId, notification.action.runId)
+        if (opened && notification.attention === 'unseen')
+          void options.notifications.markSeen(notification)
+      }
+      catch (error) {
+        options.onError(error)
+      }
+      return
+    }
     if (notification.attention === 'unseen')
       void options.notifications.markSeen(notification)
     try {

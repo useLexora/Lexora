@@ -2,6 +2,7 @@ import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/
 import type { Event } from '../../../shared/events/Emitter'
 import type { EventSubscription } from '../../../shared/events/eventTypes'
 import type { AutomationService } from '../automations/AutomationService'
+import type { TaskMarkService } from '../conversations/TaskMarkService'
 import type { RunEventObservation } from '../events/RunEventPorts'
 import type { ProviderService } from '../providers/ProviderService'
 import type { RunLifecycleService } from '../runs/RunLifecycleService'
@@ -12,22 +13,24 @@ import { Emitter } from '../../../shared/events/Emitter'
 
 export class NotificationProjection {
   readonly #subscriptions: EventSubscription[]
-  readonly #source: Pick<AttentionNotificationService, 'reconcile'>
+  readonly #source: Pick<AttentionNotificationService, 'reconcile'> & Partial<Pick<AttentionNotificationService, 'markAutomationRunSeen'>>
   readonly #record: ApplicationDiagnosticReporter
   readonly #changes = new Emitter<{ readonly status: 'ready' | 'pending' | 'degraded' | 'stopped' }>(() => console.error('NOTIFICATION_PROJECTION_OBSERVER_FAILED'))
   readonly onDidChange: Event<{ readonly status: 'ready' | 'pending' | 'degraded' | 'stopped' }> = this.#changes.event
+  readonly #pendingSeenRunIds = new Set<string>()
   #status: 'ready' | 'pending' | 'degraded' | 'stopped' = 'ready'
   #pending: Promise<void> | undefined
   #dirty = false
   #stopping = false
 
   constructor(options: {
-    service: Pick<AttentionNotificationService, 'reconcile'>
+    service: Pick<AttentionNotificationService, 'reconcile'> & Partial<Pick<AttentionNotificationService, 'markAutomationRunSeen'>>
     providers: Pick<ProviderService, 'onDidCommit'>
     automations: Pick<AutomationService, 'onDidCommit'>
     runs: RunEventObservation
     runRecords: Pick<RunRepository, 'findById'>
     lifecycle: Pick<RunLifecycleService, 'onDidReconcile'>
+    taskMarks?: Pick<TaskMarkService, 'onDidCommit'>
     record: ApplicationDiagnosticReporter
   }) {
     this.#source = options.service
@@ -49,6 +52,14 @@ export class NotificationProjection {
         if (options.runRecords.findById(event.runId)?.executionKind === 'root')
           this.reconcile()
       }),
+      ...(options.taskMarks
+        ? [options.taskMarks.onDidCommit((event) => {
+            if (!this.#stopping && event.kind === 'attention' && event.readChanged && !event.state.unread && event.state.resultRunId) {
+              this.#pendingSeenRunIds.add(event.state.resultRunId)
+              this.#schedule()
+            }
+          })]
+        : []),
     ]
     this.reconcile()
   }
@@ -66,11 +77,17 @@ export class NotificationProjection {
     if (this.#pending)
       return
     this.#pending = Promise.resolve().then(() => {
-      while (this.#dirty) {
+      while (this.#dirty || this.#pendingSeenRunIds.size > 0) {
+        const shouldReconcile = this.#dirty
         this.#dirty = false
+        const seenRunIds = [...this.#pendingSeenRunIds]
+        this.#pendingSeenRunIds.clear()
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            this.#source.reconcile()
+            if (shouldReconcile)
+              this.#source.reconcile()
+            for (const runId of seenRunIds)
+              this.#source.markAutomationRunSeen?.(runId)
             this.#setStatus('ready')
             break
           }
@@ -84,7 +101,7 @@ export class NotificationProjection {
       }
     }).finally(() => {
       this.#pending = undefined
-      if (this.#dirty)
+      if (this.#dirty || this.#pendingSeenRunIds.size > 0)
         this.#schedule()
     })
     this.#setStatus('pending')

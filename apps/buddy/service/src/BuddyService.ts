@@ -1038,7 +1038,7 @@ export async function startBuddyService(
       })
       const changed = service.onDidCommit(event => notify(notificationsChanged.method, { revision: event.revision }))
       const diagnostics = service.onDidCommit(event => record({ event: `notifications.${event.reason}`, level: 'info', operationId: event.operationId, revision: event.revision, count: event.changes.length }))
-      const projection = new NotificationProjection({ service, providers: providerService, automations: automationService, runs: options.eventLog, runRecords: runs, lifecycle: runLifecycleService, record })
+      const projection = new NotificationProjection({ service, providers: providerService, automations: automationService, runs: options.eventLog, runRecords: runs, lifecycle: runLifecycleService, taskMarks, record })
       defer(async () => {
         await projection.dispose()
         service.dispose()
