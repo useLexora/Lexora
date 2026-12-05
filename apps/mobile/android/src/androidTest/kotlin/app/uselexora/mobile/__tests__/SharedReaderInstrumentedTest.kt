@@ -16,9 +16,13 @@ import app.uselexora.mobile.ui.composerSource
 import app.uselexora.mobile.ui.projectComposerRuns
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.dp
+import app.uselexora.mobile.ui.MessageBranchGroup
+import app.uselexora.mobile.ui.MobileAction
+import app.uselexora.mobile.ui.MobileAppearance
+import app.uselexora.mobile.ui.MobileMessageMenu
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.ui.ReaderTurnContext
@@ -49,6 +53,7 @@ class SharedReaderInstrumentedTest {
     private var transcripts = emptyMap<String, JSONObject>()
     private var branches = emptyList<JSONObject>()
     private var selectedBranchId: String? = null
+    private var onMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null
     private var language = "zh"
     private var dark = false
     private var scale = 1f
@@ -81,7 +86,7 @@ class SharedReaderInstrumentedTest {
     }
     private fun update() {
         compose.runOnUiThread { host.update(messages, topic, details, runs.map(::completeRun), dark, scale,
-            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, resultReadToken = readToken, onReadResult = { run, message, token, lease -> visibilityLeases[run] = lease; readResults.add(run); readEvidence.add(Triple(run, message, token)) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
+            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, resultReadToken = readToken, onReadResult = { run, message, token, lease -> visibilityLeases[run] = lease; readResults.add(run); readEvidence.add(Triple(run, message, token)) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, onMessageMenu = onMenu, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
     }
     private fun js(script: String): String {
         val result = AtomicReference<String>()
@@ -655,6 +660,71 @@ class SharedReaderInstrumentedTest {
         dark = true; scale = 1.5f; update()
         until("document.querySelector('main.dark') !== null")
         assertEquals("true", js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.message-branches').getBoundingClientRect().width>0"))
+    }
+
+    @Test fun numberedMenuTargetsOnlyTheDisplayedForkAndSupportsTouchAndKeyboard() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val originalSkin = MobileAppearance.skinId
+        val ids = (1..50).map { "choice-${101 - it}" }
+        fun branch(i: Int) = JSONObject().put("id", ids[i]).put("conversationId", "conversation")
+            .put("parentBranchId", if (i == 0) JSONObject.NULL else ids.first())
+            .put("forkedFromMessageId", if (i == 0) JSONObject.NULL else "user").put("createdAt", "2026-11-11T14:23:${i.toString().padStart(2, '0')}Z")
+        val other = branch(10).put("id", "other-group").put("forkedFromMessageId", "another-input")
+        branches = (ids.indices.reversed().map(::branch) + other)
+        val user = message("user", "切换分支时，其他任务和未发送的草稿会怎样？", "user").put("branchId", ids.first()).put("createdAt", "2026-11-11T14:23:00+08:00")
+        val state = MobileUiState().apply {
+            screen = MobileScreen.Conversation; connected = true; conversationReady = true; sendEnabled = true
+            selectedTask = JSONObject().put("id", "conversation").put("title", "切换分支与草稿")
+        }
+        fun select(id: String) {
+            selectedBranchId = id; topic = "conversation:$id"
+            val body = if (id == ids.first()) "有其他任务或未发送的草稿，会原样保留。\n\n已通过 3 个桌面端回归用例、Lint 和类型检查。" else "目标分支 ${ids.indexOf(id) + 1}"
+            messages = listOf(user, message("reply-$id", body).put("branchId", id).put("createdAt", "2026-11-11T14:24:00+08:00"))
+            runs = listOf(completeRun(JSONObject().put("branchId", id).put("status", "completed")))
+            state.topic = topic; state.viewBranchId = id; state.messages = messages; state.runs = runs
+        }
+        onMenu = { source, anchor, contextual, group ->
+            assertNotNull(anchor)
+            state.messageMenu = MobileMessageMenu(source, "", true, false, false, canRegenerate = true, canFollowup = true, anchor = anchor, contextual = contextual, branchGroup = group)
+        }
+        val chosen = mutableListOf<String>()
+        try {
+            compose.runOnUiThread { MobileAppearance.selectSkin(ctx, "color-play"); select(ids.first()) }
+            compose.setContent {
+                val local = androidx.compose.ui.platform.LocalContext.current
+                val editor = androidx.compose.runtime.remember { EditText(local).apply { hint = app.uselexora.mobile.i18n.mobileText(R.string.label_what_would_you_like_lexora_to_do) } }
+                LexoraTheme(darkTheme = false) {
+                    MobileShell(state, editor, { action, payload ->
+                        assertEquals(MobileAction.JumpToMessageBranch, action)
+                        chosen.add(requireNotNull(state.messageMenu?.branchGroup?.target(payload!!.getInt("ordinal"))))
+                        state.messageMenu = null
+                    }) { modifier -> AndroidView(factory = { ReaderView(it).also { view -> host = view } }, modifier = modifier, onRelease = { it.dispose() }) }
+                }
+            }
+            update()
+            until("document.querySelector('.message-branches')?.textContent.includes('1/50') === true")
+            val more = ".assistant button[aria-label=更多消息操作]"
+            tap(more)
+            compose.onNodeWithText("当前 1/50").assertIsDisplayed()
+            compose.onNodeWithText("重新生成这条回复").assertIsDisplayed()
+            compose.onNodeWithText("从这条回复继续").assertIsDisplayed()
+            val field = compose.onNodeWithTag("branch-number").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            val jump = compose.onNodeWithText("跳转")
+            fun writeNumber(value: String) = field.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) { set ->
+                set(androidx.compose.ui.text.AnnotatedString(value))
+            }
+            for (input in listOf("", "0", "1", "51", "2.5", "-4", "abc")) {
+                writeNumber(input); jump.assertIsNotEnabled()
+            }
+            writeNumber("50"); jump.assertIsEnabled()
+            snapshot("numbered-branch-menu")
+            field.performClick()
+            compose.waitUntil(5_000) { compose.runOnUiThread { androidx.core.view.ViewCompat.getRootWindowInsets(host)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true } }
+            field.performImeAction()
+            assertEquals(listOf(ids.last()), chosen)
+            compose.runOnUiThread { select(chosen.last()) }; update()
+            until("document.querySelector('.message-branches')?.textContent.includes('50/50') === true && document.body.innerText.includes('目标分支 50')")
+        } finally { compose.runOnUiThread { MobileAppearance.selectSkin(ctx, originalSkin) } }
     }
 
     @Test fun emptyReplyBranchesKeepNavigationAndTheirTerminalStatus() {

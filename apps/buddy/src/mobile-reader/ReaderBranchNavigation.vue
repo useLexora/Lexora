@@ -11,11 +11,11 @@ const labels = useReaderStrings()
 <template>
   <div class="message-branches" role="group" :aria-label="`${labels.branches} ${navigator.index}/${navigator.count}`">
     <button :disabled="!navigator.previousBranchId" :aria-label="labels.previousBranch" @click="navigator.previousBranchId && emit('branch', navigator.previousBranchId)">
-      <DesktopIcon name="messageBranchPrevious" :size="14" />
+      <DesktopIcon name="messageBranchPrevious" size="1rem" />
     </button>
     <span>{{ navigator.index }}/{{ navigator.count }}</span>
     <button :disabled="!navigator.nextBranchId" :aria-label="labels.nextBranch" @click="navigator.nextBranchId && emit('branch', navigator.nextBranchId)">
-      <DesktopIcon name="messageBranchNext" :size="14" />
+      <DesktopIcon name="messageBranchNext" size="1rem" />
     </button>
   </div>
 </template>

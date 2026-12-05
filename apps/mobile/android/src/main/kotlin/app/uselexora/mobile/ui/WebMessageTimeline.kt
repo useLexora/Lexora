@@ -56,7 +56,7 @@ fun WebMessageTimeline(
     branches: List<JSONObject> = emptyList(),
     selectedBranchId: String? = null,
     onBranch: (JSONObject) -> Unit = {},
-    onMessageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null,
+    onMessageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null,
     turn: ReaderTurnContext = ReaderTurnContext(),
     onOlder: (Boolean) -> Unit = {},
     artifactDownloadLevels: Map<ReaderArtifactKey, Double> = emptyMap(),
@@ -99,7 +99,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
     private var appearanceSkin: BuiltinSkin? = null
     private var fontScale = 1f
     private var messageAction: (JSONObject) -> Unit = {}
-    private var messageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null
+    private var messageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null
     private var branches = emptyList<JSONObject>()
     private var selectedBranchId: String? = null
     private var sentBranches: List<JSONObject>? = null
@@ -263,7 +263,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
         branches: List<JSONObject> = emptyList(),
         selectedBranchId: String? = null,
         onBranch: (JSONObject) -> Unit = {},
-        onMessageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null,
+        onMessageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null,
         turn: ReaderTurnContext = ReaderTurnContext(),
         onOlder: (Boolean) -> Unit = {},
         skinId: String = MobileAppearance.skinId,
@@ -499,7 +499,12 @@ class ReaderView(context: Context) : FrameLayout(context) {
                     val top = location[1] + (rect.getDouble("y") * height).toInt()
                     IntRect(left, top, left + (rect.getDouble("width") * width).toInt(), top + (rect.getDouble("height") * height).toInt())
                 }
-                messageMenu?.invoke(source, anchor, data.optBoolean("contextual")) ?: messageAction(source)
+                val group = data.optJSONObject("branchGroup")?.let { value ->
+                    val ids = value.getJSONArray("ids").let { array -> List(array.length(), array::getString) }
+                    val known = branches.mapTo(hashSetOf()) { it.getString("id") }
+                    MessageBranchGroup(ids, value.getInt("index")).takeIf { it.index in 1..ids.size && ids.all(known::remove) }
+                }
+                messageMenu?.invoke(source, anchor, data.optBoolean("contextual"), group) ?: messageAction(source)
             }
             "edit", "regenerate", "followup" -> message?.let { quickAction(it, data.getString("action")) }
             "detail" -> if (message != null) detailAction(message) else steps.detail(data.getString("id"))

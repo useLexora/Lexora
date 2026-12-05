@@ -109,7 +109,7 @@ function mountNavigation() {
         return h(BuddyChatActionToolbar, {
           actions: { disabled: bindings.actionsDisabled, showCopy: false, showEdit: true, showRegenerate: false, showFollowup: false, showTime: false },
           branchNavigationDisabled: bindings.branchNavigationDisabled,
-          branchNavigator: { activeBranchId: activeBranchId.value, count: branchIds.length, index: index + 1, previousBranchId: branchIds[index - 1] ?? null, nextBranchId: branchIds[index + 1] ?? null },
+          branchNavigator: { activeBranchId: activeBranchId.value, branchIds, count: branchIds.length, index: index + 1, previousBranchId: branchIds[index - 1] ?? null, nextBranchId: branchIds[index + 1] ?? null },
           copyText: '',
           createdAt: '2026-10-01T00:00:00Z',
           language: 'zh-CN',

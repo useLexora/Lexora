@@ -378,7 +378,7 @@ class MainActivity : ComponentActivity() {
                             taskFileCopies.forThumbnail(owner, resource) ?: files.download(connection, resource, previewOnly = true)
                         } }, onResourceActions = ::resourceActions,
                         branches = ui.branches, selectedBranchId = ui.viewBranchId, onBranch = ::selectBranch,
-                        onMessageMenu = { message, anchor, contextual -> prepareMessageAction(message, null, anchor, contextual) },
+                        onMessageMenu = { message, anchor, contextual, group -> prepareMessageAction(message, null, anchor, contextual, group) },
                         turn = ReaderTurnContext(conversationTarget, readerClient, ui.turnWindow, ui.activityGroups,
                             ui.historyHasMore && ui.connected && ui.conversationReady, ui.historyLoading, ui.historyError.ifBlank { null }, ui.historyPage,
                             latestLoading = ui.latestLoading, latestError = ui.latestError.ifBlank { null },
@@ -475,7 +475,7 @@ class MainActivity : ComponentActivity() {
             MobileAction.ReadState -> selectedTask?.let { operations.readState(JSONObject(it.toString())) }
             MobileAction.Disconnect -> disconnect()
             MobileAction.MessageActions -> payload?.let(::messageActions)
-            MobileAction.CopyMessage, MobileAction.EditMessage, MobileAction.ContinueMessage, MobileAction.RegenerateMessage, MobileAction.OpenMessageDetail -> performMessageAction(action)
+            MobileAction.CopyMessage, MobileAction.EditMessage, MobileAction.ContinueMessage, MobileAction.RegenerateMessage, MobileAction.OpenMessageDetail, MobileAction.JumpToMessageBranch -> performMessageAction(action, payload)
             MobileAction.DismissNotice -> ui.notice = ""
             MobileAction.StopRun -> payload?.let { run -> operations.stopRun(run) { id ->
                 if (ui.runs.any { it.optString("id") == id && it.optString("status") in setOf("queued", "running") }) ui.stoppingRunId = id
@@ -1835,7 +1835,7 @@ class MainActivity : ComponentActivity() {
             it.optString("role") == "assistant" && it.optString("runId") == runId
         }?.optString("id") == message.optString("id")
     }
-    private fun prepareMessageAction(message: JSONObject, quick: MobileAction?, anchor: androidx.compose.ui.unit.IntRect? = null, contextual: Boolean = false) {
+    private fun prepareMessageAction(message: JSONObject, quick: MobileAction?, anchor: androidx.compose.ui.unit.IntRect? = null, contextual: Boolean = false, branchGroup: MessageBranchGroup? = null) {
         if (ui.historyDetached) { ui.notice = mobileText(R.string.mobile_reading_previous_window); return }
         localEcho?.takeIf { it.row === message }?.let { echo ->
             if (quick == MobileAction.EditMessage && echo.failure != null && composer.isEnabled && composer.text.isEmpty()) {
@@ -1860,7 +1860,7 @@ class MainActivity : ComponentActivity() {
             (!presentation.needsDetail && (message.optJSONObject("textRange")?.optLong("start") ?: 0L) == 0L))
         val candidate = visibleReplyCandidate(message) && client != null && !demo
         val menu = MobileMessageMenu(message, text, copyable, editable,
-            presentation.needsDetail && detail?.text == null, loading = candidate, anchor = anchor, contextual = contextual)
+            presentation.needsDetail && detail?.text == null, loading = candidate, anchor = anchor, contextual = contextual, branchGroup = branchGroup)
         fun deliver(value: MobileMessageMenu) {
             if (request != messageActionRequest || "$partition:$activeTopic" != owner) return
             if (quick == null) {
@@ -1896,11 +1896,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun performMessageAction(action: MobileAction) {
+    private fun performMessageAction(action: MobileAction, payload: JSONObject?) {
         val menu = ui.messageMenu ?: return
         ui.messageMenu = null
         if (messageMenuOwner != "$partition:$activeTopic") return
-        applyMessageAction(action, menu)
+        if (action == MobileAction.JumpToMessageBranch) {
+            val id = menu.branchGroup?.target(payload?.optInt("ordinal")) ?: return
+            ui.branches.firstOrNull { it.optString("id") == id }?.let(::selectBranch)
+        } else applyMessageAction(action, menu)
     }
     private fun applyMessageAction(action: MobileAction, menu: MobileMessageMenu) {
         val message = menu.message

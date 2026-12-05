@@ -60,7 +60,8 @@ async function execute(key: string): Promise<void> {
 </script>
 
 <template>
-  <NDropdown v-if="items.length" trigger="click" :options="items" :disabled="disabled || busy" @select="execute">
+  <slot v-if="$slots.default" :menu="{ items, disabled: !!disabled || busy, execute }" />
+  <NDropdown v-else-if="items.length" trigger="click" :options="items" :disabled="disabled || busy" @select="execute">
     <NButton quaternary class="buddy-icon-button" :data-workbench-menu="target" :disabled="disabled || busy" :loading="busy" :aria-label="language === 'en-US' ? 'More actions' : '更多操作'">
       <template #icon>
         <DesktopIcon :component="MoreHorizontal20Regular" />

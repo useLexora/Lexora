@@ -236,6 +236,11 @@
     <string name="task_last_run_failed">Last run failed</string>
     <string name="task_last_run_stopped">Last run stopped</string>
     <string name="label_run_failed">Run failed</string>
+    <string name="message_branch_jump_title">Jump to branch</string>
+    <string name="message_branch_position">Current %1$d/%2$d</string>
+    <string name="message_branch_range">Enter 1–%1$d</string>
+    <string name="message_branch_number">Branch number</string>
+    <string name="message_branch_jump">Jump</string>
     <string name="message_regenerate_reply">Regenerate this reply</string>
     <string name="message_continue_from_reply">Continue from this reply</string>
     <string name="label_run_details">Run details</string>

@@ -10,6 +10,7 @@ import ReaderLiveBody from './ReaderLiveBody.vue'
 import ReaderMessageActions from './ReaderMessageActions.vue'
 import ReaderMessagePhoto from './ReaderMessagePhoto.vue'
 import { useReaderStrings } from './readerStrings'
+import { useReaderBranch } from './useReaderBranches'
 
 const props = defineProps<{
   message: ReaderMessage
@@ -20,6 +21,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ interact: [] }>()
 const labels = useReaderStrings()
+const navigator = useReaderBranch(() => props.message)
 const resultRun = computed(() => props.message.role === 'assistant' && (props.message.resultCandidate ?? props.message.canRegenerate) ? props.message.runId : undefined)
 function action(value: Extract<ReaderActionInput, { action: 'message' | 'detail' | 'copy' | 'resource' | 'edit' | 'branch' }>) {
   emit('interact')
@@ -37,7 +39,14 @@ function openActions(event: MouseEvent) {
     ? { x: event.clientX, y: event.clientY, width: 0, height: 0 }
     : (event.currentTarget as HTMLElement).getBoundingClientRect()
   const clamp = (value: number) => Math.min(1, Math.max(0, value))
-  action({ action: 'message', id: props.message.id, ...(event.type === 'contextmenu' ? { contextual: true } : {}), anchor: { x: clamp(rect.x / innerWidth), y: clamp(rect.y / innerHeight), width: clamp(rect.width / innerWidth), height: clamp(rect.height / innerHeight) } })
+  const group = navigator.value
+  action({
+    action: 'message',
+    id: props.message.id,
+    ...(group ? { branchGroup: { ids: [...group.branchIds], index: group.index } } : {}),
+    ...(event.type === 'contextmenu' ? { contextual: true } : {}),
+    anchor: { x: clamp(rect.x / innerWidth), y: clamp(rect.y / innerHeight), width: clamp(rect.width / innerWidth), height: clamp(rect.height / innerHeight) },
+  })
 }
 async function copy(text: string) {
   action({ action: 'copy', id: props.message.id, text })
@@ -98,7 +107,7 @@ async function copy(text: string) {
     <ReaderArtifacts v-if="message.runId" :run-id="message.runId" :output="output" :send="send" @interact="emit('interact')" />
     <ReaderMessageActions
       v-if="message.actionsVisible && (message.role === 'user' || (message.role === 'assistant' && message.final))"
-      :message="message" :language="language"
+      :message="message" :language="language" :navigator="navigator"
       @copy="action({ action: 'copy', id: message.id, text: message.text, feedback: 'message' })" @more="openActions" @edit="action({ action: 'edit', id: message.id })" @branch="branchId => action({ action: 'branch', branchId })"
     />
   </article>

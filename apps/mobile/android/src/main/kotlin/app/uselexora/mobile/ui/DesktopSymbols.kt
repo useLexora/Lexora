@@ -17,7 +17,7 @@ import org.json.JSONObject
 internal enum class DesktopSymbol(val key: String) {
     Back("back"), More("more"), Check("check"), Close("close"), Search("search"), Add("add"), ArrowUp("arrowUp"), ChevronDown("chevronDown"), Maximize("maximize"), Minimize("minimize"),
     ReadOnly("readOnly"), ManualApproval("manualApproval"), SmartApproval("smartApproval"), FullAccess("fullAccess"), Partners("partners"),
-    AwaitingApproval("awaitingApproval"), AwaitingAnswer("awaitingAnswer")
+    AwaitingApproval("awaitingApproval"), AwaitingAnswer("awaitingAnswer"), MessageBranch("messageBranch")
 }
 
 @Composable
