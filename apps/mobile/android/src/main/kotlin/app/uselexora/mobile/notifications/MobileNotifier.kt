@@ -65,7 +65,7 @@ internal class MobileNotifier(private val context: Context) {
             .setCategory(if (event.kind == TaskNotificationKind.Result) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
-            .setAutoCancel(true)
+            .setAutoCancel(event.kind != TaskNotificationKind.Result)
             .setOnlyAlertOnce(true)
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
@@ -89,8 +89,9 @@ internal class MobileNotifier(private val context: Context) {
         active.notification.extras.getString(NotificationTarget.EXTRA_PARTITION)?.let { it != partition } == true
     }
 
-    fun clearConversation(conversationId: String, branchId: String? = null) = clearMatching { active ->
+    fun clearConversation(conversationId: String, branchId: String? = null, includeResults: Boolean = true) = clearMatching { active ->
         val extras = active.notification.extras
+        if (!includeResults && (extras.getString(NotificationTarget.EXTRA_KIND) == TaskNotificationKind.Result.name || active.tag.endsWith(":" + TaskNotificationKind.Result.tag))) return@clearMatching false
         (extras.getString(NotificationTarget.EXTRA_CONVERSATION) == conversationId &&
             (branchId == null || extras.getString(NotificationTarget.EXTRA_BRANCH) == branchId)) ||
             TaskNotificationKind.entries.any { active.tag == "$TAG_PREFIX$conversationId:${it.tag}" }

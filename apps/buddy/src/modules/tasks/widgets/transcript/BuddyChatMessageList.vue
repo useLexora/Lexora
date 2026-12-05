@@ -134,6 +134,10 @@ function scrollToTail(): ChatMessageScrollMetrics | null {
   return transcriptViewport.value?.scrollToTail() ?? null
 }
 
+function scrollToResult(resultRunId: string, current: () => boolean): ChatMessageScrollMetrics | null {
+  return transcriptViewport.value?.scrollToResult(resultRunId, current) ?? null
+}
+
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
@@ -188,6 +192,7 @@ defineExpose<BuddyChatMessageListHandle>({
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
+  scrollToResult,
   scrollToMessage,
   scrollToTail,
 })

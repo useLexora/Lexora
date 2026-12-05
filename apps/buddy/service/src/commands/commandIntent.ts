@@ -6,7 +6,7 @@ import { buddyComposerDraftDiscardSchema, buddyComposerDraftOpenSchema, buddyCom
 import { conversationRequestSchemas } from '../../../shared/conversation/conversationApi'
 import { conversationArchivePolicySchema, conversationArchiveTargetSchema } from '../../../shared/conversation/conversationArchiveApi'
 import { submitInputIntentSchema } from '../../../shared/conversation/submittedInput'
-import { taskMarkClearSchema, taskMarkInputSchema, taskMarkReadSchema } from '../../../shared/conversation/taskMarkApi'
+import { taskMarkClearSchema, taskMarkInputSchema, taskMarkReadSchema, taskResultReadSchema } from '../../../shared/conversation/taskMarkApi'
 
 import { uploadCommandIntents } from '../../../shared/privateNetwork/uploads'
 import { productCommandIntents } from '../../../shared/productProtocol/methods'
@@ -78,6 +78,7 @@ export const commandIntentSchemas = {
   'taskMarks.update': taskMarkInputSchema.extend({ id, expectedRevision: revision }).strict(),
   'taskMarks.delete': z.object({ id, expectedRevision: revision }).strict(),
   'taskMarks.assign': z.object({ conversationId: id, markId: id.nullable(), expectedAssignmentRevision: revision }).strict(),
+  'taskMarks.acknowledgeRunResult': taskResultReadSchema,
   'taskMarks.setRead': taskMarkReadSchema,
   'taskMarks.clear': taskMarkClearSchema.extend({ expectedAssignmentRevision: revision }).strict(),
   'runtime.stop': z.object({ targetServiceInstanceId: id, scope: z.enum(['stop_service', 'keep_service']) }).strict(),

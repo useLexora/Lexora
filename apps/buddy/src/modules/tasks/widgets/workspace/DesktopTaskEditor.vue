@@ -36,6 +36,8 @@ const {
   clipboard,
   tasks,
   notificationTargetMessageId,
+  resultIntent,
+  unseenAutomationRuns,
   startTask: navigateDraft,
 } = useTaskContext()
 const { language } = useDesktopUi()
@@ -81,10 +83,15 @@ provideConversationStatusPanel({
     void loadStatus()
   },
 })
-watch(notificationTargetMessageId, (messageId) => {
-  if (messageId)
+const unreadRunsOnBranch = computed(() => {
+  const ids = activeTaskId.value && unseenAutomationRuns.value.get(activeTaskId.value)
+  return new Set(ids ? workspace.transcript.runs.value.filter(run => ids.has(run.id) && run.branchId === chatSession.activeBranchId.value).map(run => run.id) : [])
+})
+const taskResultIntent = computed(() => resultIntent.value?.conversationId === activeTaskId.value ? resultIntent.value : null)
+watch([notificationTargetMessageId, () => taskResultIntent.value?.location], ([messageId, location]) => {
+  if (messageId || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
     viewMode.value = 'chat'
-}, { flush: 'sync' })
+}, { flush: 'sync', immediate: true })
 useProvideChatContent({
   openWebLink: contextActions.openWebLink,
   canPreviewFile: contextActions.canPreviewFile,
@@ -153,6 +160,8 @@ useProvideChatContent({
       :view-id="viewId"
       :reading-positions="readingPositions"
       :view-mode="viewMode"
+      :unseen-run-ids="unreadRunsOnBranch"
+      :result-intent="taskResultIntent"
       :reveal-message-id="notificationTargetMessageId"
       :workspace="workspace"
       @ready="emit('ready')"

@@ -133,9 +133,13 @@ watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
 }, { flush: 'post' })
 useTaskResultRead({
   root: pageRef,
+  branchId: computed(() => props.workspace.session.activeBranchId.value),
+  resultIntent: computed(() => props.resultIntent ?? null),
+  unseenRunIds: computed(() => props.unseenRunIds),
   conversationId: computed(() => props.workspace.session.activeConversationId.value),
   marks: () => props.workspace.marks,
-  disabled: computed(() => !props.active || isLoading.value
+  disabled: computed(() => !props.active || isLoading.value || (!!props.resultIntent && props.viewMode === 'canvas')
+    || (!!props.resultIntent?.location?.viewId && props.resultIntent.location.viewId !== props.viewId)
     || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
     || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
 })

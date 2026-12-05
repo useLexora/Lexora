@@ -202,12 +202,31 @@ async function mountViewport() {
         offsetParent: { get: () => content },
       })
       currentVirtualizer.elementsCache.set(`row-${index}`, element)
+      return element
     },
     resize(width = 700) {
       rectListeners.forEach(listener => listener({ width, height: 200 }))
     },
   }
 }
+
+it('seeks the failed run row and then its actual failure below the process trace, not either neighboring message', async () => {
+  const f = await mountViewport()
+  const makeTurn = (id: string) => ({ kind: 'agent-turn', key: 'row-5', turn: { runId: id, status: 'failed' } }) as ChatTranscriptDisplayRow
+  f.rows.value = f.rows.value.map((row, index) => index === 5 ? makeTurn('A') : row)
+  await nextTick()
+  const row = f.measured(5)
+  const failure = document.createElement('p')
+  failure.dataset.taskResultRunId = 'A'
+  row.append(failure)
+  failure.getBoundingClientRect = () => DOMRect.fromRect({ y: 75, height: 10 })
+  expect(f.handle.scrollToResult('missing', () => true)).toBeNull()
+  expect(f.handle.scrollToResult('A', () => false)).toBeNull()
+  f.handle.scrollToResult('A', () => true)
+  expect(f.scrollport.scrollTop).toBe(524)
+  f.report()
+  expect(f.scrollport.scrollTop).toBe(599)
+})
 
 it('does not interpret a hidden viewport as a measured empty transcript', async () => {
   const fixture = await mountViewport()

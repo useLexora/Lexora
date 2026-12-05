@@ -24,7 +24,7 @@ import type { ConversationArchivePage, ConversationArchivePolicy, ConversationAr
 import type { ConversationHistoryQuery, LocalConversationHistoryItem, LocalConversationHistoryPage } from '../../shared/conversation/conversationHistoryApi'
 import type { ConversationNodeDetailRequest, LocalConversationTree } from '../../shared/conversation/conversationTree'
 import type { DraftRecoveryApi } from '../../shared/conversation/draftRecovery'
-import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput } from '../../shared/conversation/taskMarkApi'
+import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../shared/conversation/taskMarkApi'
 import type { LocalWorkspaceSetting, LocalWorkspaceStateValue } from '../../shared/conversation/workspaceApi'
 import type { LocalExecutionInputsPage } from '../../shared/executions/executionInputReceipt'
 import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
@@ -95,6 +95,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   taskMarksDelete: 'lexora:buddy:task-marks:delete',
   taskMarksStates: 'lexora:buddy:task-marks:states',
   taskMarksAssign: 'lexora:buddy:task-marks:assign',
+  taskMarksAcknowledgeRunResult: 'lexora:buddy:task-marks:acknowledge-run-result',
   taskMarksSetRead: 'lexora:buddy:task-marks:set-read',
   taskMarksClear: 'lexora:buddy:task-marks:clear',
   changesOverview: 'lexora:buddy:changes:overview',
@@ -330,6 +331,7 @@ export interface LocalChatApi {
     delete: (id: string, expectedRevision?: number) => Promise<boolean>
     states: (conversationIds: readonly string[]) => Promise<readonly LocalTaskMarkState[]>
     assign: (conversationId: string, markId: string | null, expectedAssignmentRevision?: number) => Promise<LocalTaskMarkState>
+    acknowledgeRunResult: (input: TaskResultReadInput) => Promise<LocalTaskMarkState>
     setRead: (input: TaskMarkReadInput) => Promise<LocalTaskMarkState>
     clear: (input: TaskMarkClearInput) => Promise<LocalTaskMarkState>
   }

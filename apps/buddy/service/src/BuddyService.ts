@@ -397,38 +397,6 @@ export async function startBuddyService(
       defer(() => subscription.dispose())
     })
     const conversationDirectoryGrants = createConversationDirectoryGrantRepository(options.database)
-    const taskMarkRepository = createTaskMarkRepository(options.database)
-    const taskMarks = await host.start('runtime.task_marks', ({ defer }) => {
-      const service = new TaskMarkService(taskMarkRepository, () => record({ event: 'observer.failed', component: 'runtime.task_marks', level: 'warn' }), commandContext ? options.database : undefined)
-      const diagnostics = service.onDidCommit(event => record({
-        event: `task.mark.${event.kind}`,
-        level: 'info',
-        operationId: event.commitId,
-        ...('markId' in event ? { markId: event.markId } : {}),
-        ...(event.kind === 'attention' ? { conversationId: event.conversationId, revision: event.state.readRevision } : {}),
-        ...(event.kind === 'deleted' ? { count: event.conversationIds.length } : {}),
-      }))
-      defer(() => {
-        service.dispose()
-        diagnostics.dispose()
-      })
-      return service
-    })
-    const taskAttention = await host.start('runtime.task_attention', ({ defer }) => {
-      const projection = new TaskAttentionProjection({
-        marks: taskMarks,
-        eventLog: options.eventLog,
-        repository: taskMarkRepository,
-        runs,
-        onError: () => record({ event: 'task.attention.reconciliation_failed', level: 'warn' }),
-      })
-      const diagnostics = projection.onDidChange(event => record({ event: 'task.attention.changed', level: 'info', revision: event.revision, count: event.conversationIds.length }))
-      defer(() => {
-        projection.dispose()
-        diagnostics.dispose()
-      })
-      return projection
-    })
     const runInputs = createRunInputRepository(options.database)
     const approvalsRepository = createApprovalRepository(options.database)
     const usageRepository = createUsageRepository(options.database)
@@ -1046,6 +1014,38 @@ export async function startBuddyService(
         diagnostics.dispose()
       })
       return service
+    })
+    const taskMarkRepository = createTaskMarkRepository(options.database, change => notificationService.publishRunSeen(change))
+    const taskMarks = await host.start('runtime.task_marks', ({ defer }) => {
+      const service = new TaskMarkService(taskMarkRepository, () => record({ event: 'observer.failed', component: 'runtime.task_marks', level: 'warn' }))
+      const diagnostics = service.onDidCommit(event => record({
+        event: `task.mark.${event.kind}`,
+        level: 'info',
+        operationId: event.commitId,
+        ...('markId' in event ? { markId: event.markId } : {}),
+        ...(event.kind === 'attention' ? { conversationId: event.conversationId, revision: event.state.readRevision } : {}),
+        ...(event.kind === 'deleted' ? { count: event.conversationIds.length } : {}),
+      }))
+      defer(() => {
+        service.dispose()
+        diagnostics.dispose()
+      })
+      return service
+    })
+    const taskAttention = await host.start('runtime.task_attention', ({ defer }) => {
+      const projection = new TaskAttentionProjection({
+        marks: taskMarks,
+        eventLog: options.eventLog,
+        repository: taskMarkRepository,
+        runs,
+        onError: () => record({ event: 'task.attention.reconciliation_failed', level: 'warn' }),
+      })
+      const diagnostics = projection.onDidChange(event => record({ event: 'task.attention.changed', level: 'info', revision: event.revision, count: event.conversationIds.length }))
+      defer(() => {
+        projection.dispose()
+        diagnostics.dispose()
+      })
+      return projection
     })
     let automationScheduler: AutomationScheduler | null = null
     let automationDispatcher: AutomationDispatcher | null = null

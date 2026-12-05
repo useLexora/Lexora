@@ -36,6 +36,20 @@ import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposer
 
 type State<T> = Readonly<Ref<DeepReadonly<T>>>
 
+// Present from the start of notification navigation, before the task/branch is opened.
+export interface TaskResultIntent {
+  conversationId: string
+  resultRunId: string
+  location?: { branchId: string, triggeringMessageId: string, viewId?: string }
+  current: () => boolean
+  cancel: () => void
+}
+
+export interface TaskResultObservation {
+  current: () => boolean
+  targeted: boolean
+}
+
 export interface TaskMarks {
   items: State<readonly LocalTaskMark[]>
   states: State<ReadonlyMap<string, LocalTaskMarkState>>
@@ -48,7 +62,7 @@ export interface TaskMarks {
   assign: (conversationId: string, markId: string | null) => Promise<boolean>
   clear: (conversationId: string) => Promise<boolean>
   setRead: (conversationId: string, read: boolean) => Promise<boolean>
-  readResult: (conversationId: string, resultRunId: string, readRevision: number) => Promise<void>
+  readResult: (conversationId: string, resultRunId: string, readRevision: number, observation?: TaskResultObservation) => Promise<boolean>
   beginVisit: (conversationId: string) => void
 }
 
@@ -192,7 +206,7 @@ export interface TaskComposer {
   updateComposerContent: (text: string, content: JSONContent | null) => void
 }
 
-export type OpenTaskBranch = (conversationId: string, branchId: string, options: { sourceBranchId: string, editMessageId?: string, beside?: boolean }) => Promise<boolean>
+export type OpenTaskBranch = (conversationId: string, branchId: string, options: { sourceBranchId: string, editMessageId?: string, beside?: boolean, signal?: AbortSignal }) => Promise<boolean>
 
 export interface TaskExecution {
   inputDelivery: State<BuddyInputDelivery | undefined>
@@ -238,7 +252,7 @@ export interface TaskTranscript {
   runOutputs: State<readonly LocalRunOutput[]>
   runs: State<readonly LocalRun[]>
   timelineItems: State<readonly LocalConversationTimelineItem[]>
-  activateBranch: (branchId: string, beside?: boolean) => Promise<boolean>
+  activateBranch: (branchId: string, beside?: boolean, signal?: AbortSignal) => Promise<boolean>
   refreshBranches: () => Promise<void>
   loadOlderMessages: () => Promise<boolean>
 }

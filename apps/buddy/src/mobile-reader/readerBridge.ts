@@ -58,6 +58,7 @@ export function useReaderBridge() {
   const language = shallowRef('zh')
   provide(readerLanguageKey, language)
   const resultRunId = shallowRef<string | null>(null)
+  const resultReadToken = shallowRef<string>()
   const anchor = shallowRef<ReaderAnchor | null>(null)
   const latestState = shallowRef<ReaderUpdate['latest']>()
   const hasLaterMessages = shallowRef(false)
@@ -135,6 +136,7 @@ export function useReaderBridge() {
       latestState.value = update.latest
       hasLaterMessages.value = update.hasLaterMessages ?? false
       resultRunId.value = update.resultRunId ?? null
+      resultReadToken.value = update.resultReadToken
       dark.value = update.dark
       fontScale.value = update.fontScale
       language.value = update.language === 'en' ? 'en' : 'zh'
@@ -152,5 +154,5 @@ export function useReaderBridge() {
     window.removeEventListener('message', connect)
     port?.close()
   })
-  return { entries, composerActivity, turnWindow, canLoadTranscript, history, runs, buddyNames, transcripts, outputs, branches, selectedBranchId, topic, dark, fontScale, appearance, typography, language, resultRunId, anchor, hasLaterMessages, latestState, send }
+  return { entries, composerActivity, turnWindow, canLoadTranscript, history, runs, buddyNames, transcripts, outputs, branches, selectedBranchId, topic, dark, fontScale, appearance, typography, language, resultRunId, resultReadToken, anchor, hasLaterMessages, latestState, send }
 }

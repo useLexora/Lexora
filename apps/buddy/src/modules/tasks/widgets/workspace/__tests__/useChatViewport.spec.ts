@@ -1,3 +1,4 @@
+import type { TaskResultIntent } from '../../../contracts'
 import type { BuddyChatMessageListHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatReadingPositions } from '../../transcript/chatMessageViewport'
 import { deferred } from '@buddy-tests/deferred'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -25,6 +26,10 @@ function createList() {
       metrics.scrollTop = geometry.anchorTop - anchor.messageOffsetTop
       return { ...metrics }
     },
+    scrollToResult: (id) => {
+      revealed.push(`result:${id}`)
+      return { ...metrics }
+    },
     scrollToMessage: (id, behavior) => {
       revealed.push(id)
       revealBehaviors.push(behavior)
@@ -50,6 +55,7 @@ function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
     readingPositions: initial.readingPositions,
     activeBranchId: shallowRef<string | null>('branch-1'),
     activeConversationId: shallowRef<string | null>('conversation-1'),
+    resultIntent: shallowRef<TaskResultIntent | null>(null),
     revealMessageId: shallowRef<string | null>(initial.revealMessageId ?? null),
     hasOlderMessages: shallowRef(true),
     isLoading: shallowRef(initial.isLoading ?? false),
@@ -100,6 +106,46 @@ async function invalidate(fixture: ReturnType<typeof createViewport>, reason: In
 }
 
 describe('chat viewport operations', () => {
+  it.each([false, true])('uses a historical trigger only for pagination, not result positioning (canceled=%s)', async (cancel) => {
+    const page = deferred<boolean>()
+    const f = createViewport(() => page.promise)
+    let current = true
+    f.options.resultIntent.value = {
+      conversationId: 'conversation-1',
+      resultRunId: 'failed-A',
+      location: { branchId: 'branch-1', triggeringMessageId: 'trigger-A' },
+      current: () => current,
+      cancel: () => { current = false },
+    }
+    await nextTick()
+    if (cancel) {
+      f.options.resultIntent.value.cancel()
+      f.options.resultIntent.value = null
+    }
+    f.options.timelineItems.value = [{ id: 'trigger-A', kind: 'message' }]
+    page.resolve(true)
+    await page.promise
+    await nextTick()
+    await nextTick()
+    expect(f.original.revealed).toEqual(cancel ? [] : ['result:failed-A'])
+  })
+
+  it('does not cancel Return to latest when its own result-intent prop clears on the next render', async () => {
+    const f = createViewport(async () => false)
+    f.options.resultIntent.value = {
+      conversationId: 'conversation-1',
+      resultRunId: 'old-A',
+      location: { branchId: 'branch-1', triggeringMessageId: 'visible' },
+      current: () => true,
+      cancel: () => void nextTick(() => { f.options.resultIntent.value = null }),
+    }
+    await nextTick()
+    await nextTick()
+    expect(f.original.revealed).toEqual(['result:old-A'])
+    await f.viewport.returnToLatest()
+    expect(f.original.metrics.scrollTop).toBe(600)
+  })
+
   it('inherits the reader anchor across a regeneration branch and its completion', async () => {
     const fixture = createViewport(async () => false)
     fixture.options.hasOlderMessages.value = false

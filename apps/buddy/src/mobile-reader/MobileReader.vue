@@ -18,7 +18,7 @@ import { useReaderResultRead } from './useReaderResultRead'
 import { useReaderTurns } from './useReaderTurns'
 import { useReaderViewport } from './useReaderViewport'
 
-const { entries: messages, composerActivity, history, turnWindow, canLoadTranscript, runs, buddyNames, transcripts, outputs, branches, selectedBranchId, topic, dark, fontScale, appearance, typography, language, resultRunId, anchor, hasLaterMessages, latestState, send } = useReaderBridge()
+const { entries: messages, composerActivity, history, turnWindow, canLoadTranscript, runs, buddyNames, transcripts, outputs, branches, selectedBranchId, topic, dark, fontScale, appearance, typography, language, resultRunId, resultReadToken, anchor, hasLaterMessages, latestState, send } = useReaderBridge()
 provideReaderBranches(messages, runs, branches, selectedBranchId)
 const labels = useReaderStrings(language)
 const entries = useReaderTurns(messages, runs, transcripts, topic, anchor, turnWindow, outputs)
@@ -29,7 +29,7 @@ useReaderComposerActivity(composerActivity, () => legacyActivity.value, language
 const lastAssistantIds = computed(() => new Map(messages.value.flatMap(entry => entry.messages).filter(message => message.role === 'assistant' && message.runId).map(message => [message.runId, message.id])))
 provideChatTranscriptPresentation(() => topic.value, () => entries.value.map(entry => entry.id))
 const viewport = useTemplateRef('viewport')
-useReaderResultRead(viewport, resultRunId, topic, send)
+useReaderResultRead(viewport, resultRunId, resultReadToken, topic, send)
 const { rows, height, nearHistoryStart, retryOlder, followsEnd, showLatest, anchorStatus, locatedMessageId, latest, scroll, touch, measure } = useReaderViewport(viewport, entries, topic, anchor, hasLaterMessages, {
   state: history,
   load: retry => send(retry ? { action: 'older', retry: true } : { action: 'older' }),

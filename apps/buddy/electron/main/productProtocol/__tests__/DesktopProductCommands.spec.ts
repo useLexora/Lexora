@@ -58,9 +58,9 @@ describe('desktop durable command delivery', () => {
     await expect(restarted.execute({ ...command, intent: { ...command.intent, expectedRevision: '3' } })).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
   })
 
-  it('retires a confirmed stale read from an earlier Desktop without prompting on restart', async () => {
+  it.each(['taskMarks.setRead', 'taskMarks.acknowledgeRunResult'] as const)('retires a confirmed stale %s without prompting on restart', async (method) => {
     const { client, store } = await fixture()
-    const read = { method: 'taskMarks.setRead' as const, commandId: 'read', intent: { conversationId: 'task', resultRunId: 'run', readRevision: '0', read: true } }
+    const read = { method, commandId: 'read', intent: { conversationId: 'task', resultRunId: 'run', readRevision: '0', ...(method === 'taskMarks.setRead' ? { read: true } : {}) } }
     const rejected = { ...receipt, commandId: read.commandId, method: read.method, decision: 'rejected', target: {}, result: {}, errorCode: 'SOURCE_CHANGED' }
     client.attach(connection(async () => ({ receipt: rejected })))
     const { record } = await client.execute(read)

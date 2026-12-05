@@ -16,15 +16,15 @@ export function useChatBranchNavigation(options: NavigationOptions, mutating: Re
     && options.runtimeSupervisor.runtimeState.value.status === 'ready' && !mutating.value && !opening.value
     && !options.isSending.value && !options.isUpdatingPermissionSettings.value && !composerTarget.editing.value)
 
-  async function activateBranch(branchId: string, beside = false) {
+  async function activateBranch(branchId: string, beside = false, signal?: AbortSignal) {
     const conversationId = session.activeConversationId.value
     const sourceBranchId = session.activeBranchId.value
-    if (!conversationId || !sourceBranchId || !canNavigateBranches.value || disposed)
+    if (!conversationId || !sourceBranchId || !canNavigateBranches.value || disposed || signal?.aborted)
       return false
     if (!session.branches.value.some(branch => branch.id === branchId))
       return false
     const generation = session.generation()
-    const current = () => !disposed && session.isCurrent(generation, conversationId, sourceBranchId)
+    const current = () => !disposed && !signal?.aborted && session.isCurrent(generation, conversationId, sourceBranchId)
     opening.value = true
     mutating.value = true
     options.setErrorMessage(null)
@@ -37,7 +37,7 @@ export function useChatBranchNavigation(options: NavigationOptions, mutating: Re
       if (options.openBranch) {
         // Closing the source pane waits for committed mutations, not for navigation itself.
         mutating.value = false
-        return await options.openBranch(conversationId, branchId, { sourceBranchId, beside })
+        return await options.openBranch(conversationId, branchId, { sourceBranchId, beside, ...(signal ? { signal } : {}) })
       }
       session.setActiveBranch(branchId)
       await refresh(conversationId)

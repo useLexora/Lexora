@@ -1,3 +1,4 @@
+import type { AutomationRunNotificationSource, RunNotificationChange } from '../storage/automationRunNotification'
 import type {
   NotificationAttentionRecord,
   NotificationAttentionRepository,
@@ -6,19 +7,9 @@ import type { ProviderModelStateRecord } from '../storage/providerModelStateRepo
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { automationRunObservation, notificationRetentionCutoff } from '../storage/automationRunNotification'
 
 const MODEL_UPDATE_NOTIFICATION_ID = 'local:model-source-parameters-updated'
-const RETENTION_MILLISECONDS = 7 * 24 * 60 * 60 * 1000
-
-export interface AutomationRunNotificationSource {
-  automationId: string
-  automationName: string
-  completedAt: string
-  conversationId: string
-  errorCode: string | null
-  runId: string
-  status: 'completed' | 'failed'
-}
 
 interface ModelUpdateAttentionNotification {
   action: { type: 'open-model-settings' }
@@ -126,6 +117,11 @@ export class AttentionNotificationService {
     return this.#read()
   }
 
+  // The exact receipt is already durable: publish its change without projecting other sources.
+  publishRunSeen({ id, kind, unseenCount }: RunNotificationChange): void {
+    this.#commits.fire(copyEventSnapshot({ revision: ++this.#revision, operationId: randomUUID(), reason: 'seen', changes: [{ id, kind }], unseenCount }))
+  }
+
   removeAutomationRun(runId: string): boolean {
     return this.#commit('removed', () => this.#attention.remove(`local:automation-run:${runId}`))
   }
@@ -163,32 +159,14 @@ export class AttentionNotificationService {
   #reconcile(now = this.#now()): void {
     this.#reconcileModelUpdates(now)
     this.#reconcileAutomationRuns(now)
-    this.#attention.pruneResolvedLocalBefore(
-      new Date(Date.parse(now) - RETENTION_MILLISECONDS).toISOString(),
-    )
+    this.#attention.pruneResolvedLocalBefore(new Date(notificationRetentionCutoff(now)).toISOString())
   }
 
   #reconcileAutomationRuns(now: string): void {
-    const cutoff = Date.parse(now) - RETENTION_MILLISECONDS
     for (const run of this.#listAutomationRuns()) {
-      if (Date.parse(run.completedAt) < cutoff)
-        continue
-      this.#attention.observe({
-        kind: `automation.run.${run.status}`,
-        notificationId: `local:automation-run:${run.runId}`,
-        observedAt: now,
-        occurredAt: run.completedAt,
-        origin: 'local-runtime',
-        payload: {
-          automationId: run.automationId,
-          automationName: run.automationName,
-          errorCode: run.errorCode,
-          conversationId: run.conversationId,
-          runId: run.runId,
-        },
-        resolvedAt: run.completedAt,
-        revision: run.completedAt,
-      })
+      const observation = automationRunObservation(run, now)
+      if (observation)
+        this.#attention.observe(observation)
     }
   }
 

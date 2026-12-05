@@ -27,6 +27,7 @@ export interface ObserveNotificationInput {
 }
 
 export interface NotificationAttentionRepository {
+  countUnseenApplicationNotifications: () => number
   findById: (notificationId: string) => NotificationAttentionRecord | null
   list: () => NotificationAttentionRecord[]
   markAllSeen: (seenAt: string) => number
@@ -101,6 +102,12 @@ export function createNotificationAttentionRepository(
   `)
 
   return {
+    countUnseenApplicationNotifications() {
+      const row = database.prepare(`SELECT COUNT(*) AS count FROM notification_attention_states
+        WHERE kind IN ('model.source-parameters-updated', 'automation.run.completed', 'automation.run.failed')
+          AND seen_revision IS NOT revision`).get()!
+      return Number(row.count)
+    },
     findById(notificationId) {
       const row = find.get(notificationId) as NotificationAttentionRow | undefined
       return row ? toRecord(row) : null

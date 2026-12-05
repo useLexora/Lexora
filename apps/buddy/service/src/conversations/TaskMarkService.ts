@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput } from '../../../shared/conversation/taskMarkApi'
+import type { LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../../shared/conversation/taskMarkApi'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { TaskMarkRepository } from '../storage/taskMarkRepository'
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
-import { afterTransactionCommit } from '../storage/transaction'
+import { afterTransactionCommit, withTransaction } from '../storage/transaction'
 
 export type TaskMarkCommit = EventSnapshot<{ commitId: string } & (
   | { kind: 'created' | 'updated', markId: string }
@@ -15,14 +15,14 @@ export type TaskMarkCommit = EventSnapshot<{ commitId: string } & (
 )>
 
 export class TaskMarkService {
-  readonly #database?: DatabaseSync
+  readonly #database: DatabaseSync
   readonly #onObserverError: (error: unknown) => void
   readonly #repository: TaskMarkRepository
   readonly #committed: Emitter<TaskMarkCommit>
   readonly onDidCommit: Emitter<TaskMarkCommit>['event']
   #disposed = false
 
-  constructor(repository: TaskMarkRepository, onObserverError: (error: unknown) => void = () => {}, database?: DatabaseSync) {
+  constructor(repository: TaskMarkRepository, onObserverError: (error: unknown) => void = () => {}, database = repository.database) {
     this.#database = database
     this.#onObserverError = onObserverError
     this.#repository = repository
@@ -65,20 +65,16 @@ export class TaskMarkService {
     return state
   }
 
+  acknowledgeRunResult(input: TaskResultReadInput): LocalTaskMarkState {
+    return this.#changeReadState(input.conversationId, () => this.#repository.acknowledgeRunResult(input))
+  }
+
   setRead(input: TaskMarkReadInput): LocalTaskMarkState {
-    this.#requireActive()
-    const before = this.#repository.getState(input.conversationId)
-    const state = this.#repository.setRead(input)
-    this.#publishAttention(before, state)
-    return state
+    return this.#changeReadState(input.conversationId, () => this.#repository.setRead(input))
   }
 
   clear(input: TaskMarkClearInput): LocalTaskMarkState {
-    this.#requireActive()
-    const before = this.#repository.getState(input.conversationId)
-    const state = this.#repository.clear(input)
-    this.#publishAttention(before, state)
-    return state
+    return this.#changeReadState(input.conversationId, () => this.#repository.clear(input))
   }
 
   dispose(): void {
@@ -86,11 +82,18 @@ export class TaskMarkService {
     this.#committed.dispose()
   }
 
+  #changeReadState(conversationId: string, change: () => LocalTaskMarkState): LocalTaskMarkState {
+    this.#requireActive()
+    return withTransaction(this.#database, () => {
+      const before = this.#repository.getState(conversationId)
+      const state = change()
+      this.#publishAttention(before, state)
+      return state
+    })
+  }
+
   #publish(event: TaskMarkCommit): void {
-    if (this.#database)
-      afterTransactionCommit(this.#database, () => this.#committed.fire(event), this.#onObserverError)
-    else
-      this.#committed.fire(event)
+    afterTransactionCommit(this.#database, () => this.#committed.fire(event), this.#onObserverError)
   }
 
   #requireActive(): void {

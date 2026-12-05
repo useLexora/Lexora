@@ -147,7 +147,7 @@ class MobileUiState {
     var questionsSupported by mutableStateOf(false)
     var branches by mutableStateOf<List<JSONObject>>(emptyList())
     var attachments by mutableStateOf<List<MobileAttachmentItem>>(emptyList())
-    var resultRunId by mutableStateOf<String?>(null)
+    internal var resultRead by mutableStateOf<ResultReadObservation?>(null)
     var stoppingRunId by mutableStateOf<String?>(null)
     var selectedTask by mutableStateOf<JSONObject?>(null)
     var viewBranchId by mutableStateOf<String?>(null)

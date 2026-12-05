@@ -52,6 +52,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 import java.time.Instant
 
+internal val LocalReaderExposed = androidx.compose.runtime.compositionLocalOf { true }
+
 private enum class MobileSheet { Task, TaskMore, Queue, Attachments, InputSettings, Devices, Questions, PendingQuestions, UndeliveredResults, Approvals, Runs }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
@@ -140,7 +142,9 @@ fun MobileShell(
                                     else Text(mobileText(R.string.mobile_connect_to_view_conversation), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                        } else timeline(Modifier.weight(1f).fillMaxWidth())
+                        } else androidx.compose.runtime.CompositionLocalProvider(LocalReaderExposed provides (!fullscreenInput && !taskSettings && !appearanceSettings && sheet == null)) {
+                            timeline(Modifier.weight(1f).fillMaxWidth())
+                        }
                     }
                     key(deviceId, state.topic) {
                         ConversationFeedbackLayer(state, connectionNotice, visible = !fullscreenInput && !taskSettings && !appearanceSettings && sheet == null,

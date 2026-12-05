@@ -22,6 +22,14 @@ export function useChatWorkspace(
     activeBranchId: computed(() => session.value.activeBranchId.value),
     activeConversationId: computed(() => session.value.activeConversationId.value),
     revealMessageId,
+    resultIntent: computed(() => {
+      const intent = props.resultIntent
+      const location = intent?.location
+      return props.active !== false && props.viewMode !== 'canvas' && location && location.branchId === session.value.activeBranchId.value
+        && (!location.viewId || location.viewId === props.viewId)
+        ? intent
+        : null
+    }),
     hasOlderMessages: computed(() => transcript.value.hasOlderMessages.value),
     isLoading: computed(() => status.value.isLoading.value),
     isLoadingOlderMessages: computed(() => transcript.value.isLoadingOlderMessages.value),

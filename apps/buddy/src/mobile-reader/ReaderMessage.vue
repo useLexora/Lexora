@@ -2,6 +2,7 @@
 import type { ReaderMessage } from './readerBridge'
 import type { ReaderActionInput, ReaderOutput, ReaderSend } from './readerProtocol'
 import { Document20Regular } from '@vicons/fluent'
+import { computed } from 'vue'
 import ChatMarkdownBody from '../shared/ui/markdown/ChatMarkdownBody.vue'
 import MessageAvatar from './MessageAvatar.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
@@ -19,6 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ interact: [] }>()
 const labels = useReaderStrings()
+const resultRun = computed(() => props.message.role === 'assistant' && (props.message.resultCandidate ?? props.message.canRegenerate) ? props.message.runId : undefined)
 function action(value: Extract<ReaderActionInput, { action: 'message' | 'detail' | 'copy' | 'resource' | 'edit' | 'branch' }>) {
   emit('interact')
   props.send(value)
@@ -51,7 +53,7 @@ async function copy(text: string) {
     <div v-if="message.role === 'assistant' && message.commentary" class="reader-narration" @contextmenu.stop>
       <ReaderLiveBody :message="{ id: message.id, text: message.commentary.text, textRange: message.commentary.range }" :send="send" @interact="emit('interact')" />
     </div>
-    <div v-if="message.resources.length" class="message-resources">
+    <div v-if="message.resources.length" class="message-resources" :data-result-run-id="resultRun" :data-result-message-id="message.id">
       <template v-for="resource in message.resources" :key="resource.id">
         <ReaderMessagePhoto
           v-if="message.role === 'user' && resource.photo" :key="resource.photo.revision"
@@ -65,7 +67,7 @@ async function copy(text: string) {
         </button>
       </template>
     </div>
-    <div v-if="message.text || message.role !== 'user'" class="message-body" :data-result-run-id="message.canRegenerate ? message.runId : undefined">
+    <div v-if="message.text || message.role !== 'user'" class="message-body" :data-result-run-id="resultRun" :data-result-message-id="message.id">
       <ReaderLiveBody v-if="message.role === 'assistant' && message.textRange && message.textRange.start > 0" :message="message" :send="send" @interact="emit('interact')" />
       <ChatMarkdownBody v-else-if="message.role === 'assistant' && message.text && message.markdown" :animate="false" :content="message.text" :is-dark="dark" :final="message.final" :allow-images="false" code-overflow="scroll" :write-clipboard-text="copy" />
       <p v-else-if="message.text" class="plain-message">
