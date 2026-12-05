@@ -4,6 +4,7 @@ import type { ChatAgentTurn } from '../../model/transcript/chatAgentTurn'
 import type { ChatMessageBranchNavigator } from '../../model/transcript/chatMessageBranches'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { projectChatAgentTurnActions } from '../../model/transcript/chatMessageActions'
 import BuddyChatActionToolbar from './BuddyChatActionToolbar.vue'
 
@@ -22,14 +23,15 @@ const emit = defineEmits<{
   regenerate: []
   followup: []
 }>()
+const { t } = useBuddyI18n(() => props.language)
 const actions = computed(() => projectChatAgentTurnActions(props.turn, props.actionsDisabled, true, props.canFollowup))
 </script>
 
 <template>
   <footer
     class="buddy-chat-turn-result flex flex-wrap items-center gap-x-3 gap-y-1 pb-[var(--buddy-chat-gap-turn)] text-muted text-[length:var(--buddy-chat-tool-font-size)]"
-    :data-task-result-run-id="turn.runId"
   >
+    <span :data-task-result-run-id="turn.runId">{{ t(`run.status.${turn.status}`) }}</span>
     <BuddyChatActionToolbar
       :actions="actions"
       :branch-navigation-disabled="branchNavigationDisabled"

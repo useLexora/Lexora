@@ -339,15 +339,17 @@ const navigation = useDesktopNavigation({
     openTask: (id, signal) => workbench.openTask(id, { signal }),
     startTask: spaceId => workbench.newTask({ spaceId }),
   },
+  activeBranchId: computed(() => selectedTask.value?.workspace.session.activeBranchId.value ?? null),
+  activeViewId: workbench.activeViewId,
   notifications: stores.notifications,
   openUpdate: () => stores.updates.openDetails(false),
   getRun: api.localChat.runs.get,
-  activateRunBranch: async (run) => {
+  activateRunBranch: async (run, signal) => {
     const task = selectedTask.value
     if (task?.session.activeTaskId.value !== run.conversationId)
       return false
     return task.workspace.session.activeBranchId.value === run.branchId
-      || await task.workspace.transcript.activateBranch(run.branchId)
+      || await task.workspace.transcript.activateBranch(run.branchId, false, signal)
   },
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })
@@ -444,6 +446,19 @@ useProvideTaskEnvironment({
   browserGuests,
   clipboard: api.clipboard,
   notificationTarget,
+  resultIntent: navigation.resultIntent,
+  unseenAutomationRuns: computed(() => {
+    const byTask = new Map<string, Set<string>>()
+    for (const item of stores.notifications.items.value) {
+      if (item.attention !== 'unseen' || (item.kind !== 'automation.run.completed' && item.kind !== 'automation.run.failed'))
+        continue
+      const { conversationId, runId } = item.action
+      const ids = byTask.get(conversationId) ?? new Set<string>()
+      ids.add(runId)
+      byTask.set(conversationId, ids)
+    }
+    return byTask
+  }),
 })
 useProvideSettingsContext({
   openOnboarding: onboarding.open,

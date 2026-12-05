@@ -100,7 +100,7 @@ export const DESKTOP_IPC_CHANNELS = {
   windowToggleMaximize: 'lexora:window:toggle-maximize',
 } as const
 
-export type DesktopOpenTarget = { conversationId: string, runId?: string } | { kind: 'settings' | 'tasks' }
+export type DesktopOpenTarget = { conversationId: string, runId?: string, reveal?: 'result' } | { kind: 'settings' | 'tasks' }
 
 export interface DesktopWindowState {
   isMaximized: boolean

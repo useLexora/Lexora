@@ -137,6 +137,10 @@ function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScroll
   return messageList.value?.restoreScrollAnchor(anchor) ?? null
 }
 
+function scrollToResult(resultRunId: string, current: () => boolean): ChatMessageScrollMetrics | null {
+  return messageList.value?.scrollToResult(resultRunId, current) ?? null
+}
+
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
@@ -156,6 +160,7 @@ defineExpose<BuddyChatMessageListHandle>({
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
+  scrollToResult,
   scrollToMessage,
   scrollToTail,
 })

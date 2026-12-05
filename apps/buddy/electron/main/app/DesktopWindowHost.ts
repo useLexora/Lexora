@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { ThemeColors } from '../../../shared/theme/themeDocument'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { DesktopWindowControls } from '../../shared/desktopWindowControls'
+import type { DesktopNotificationTarget } from '../DesktopNotificationService'
 import type { DesktopEnvironment } from './typing'
 import process from 'node:process'
 import { app, screen } from 'electron'
@@ -111,7 +112,7 @@ export class DesktopWindowHost {
     })
   }
 
-  async openTarget(target: { conversationId: string, runId: string }): Promise<void> {
+  async openTarget(target: DesktopNotificationTarget): Promise<void> {
     if (!this.#manager)
       return
     if (this.#manager.recoveryExhausted) {

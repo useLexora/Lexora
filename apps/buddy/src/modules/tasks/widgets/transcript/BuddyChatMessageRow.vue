@@ -129,6 +129,9 @@ async function copyMessage() {
     />
     <BuddyChatActorProcess v-if="processRunId" :run-id="processRunId" :language="language" @open-artifact="emit('openArtifact', $event)" @open-changes="emit('openChanges', $event)" />
     <slot name="before-actions" />
+    <small v-if="turnResult && turnResult.runId !== resultRunId" :data-task-result-run-id="turnResult.runId" class="text-muted">
+      {{ t(`run.status.${turnResult.status}`) }}
+    </small>
     <BuddyChatActionToolbar
       v-if="hasActions"
       :actions="actions"
@@ -137,7 +140,6 @@ async function copyMessage() {
       class="buddy-chat-message__actions"
       :class="{ 'has-usage': turnUsage, 'has-turn-result': turnResult, 'has-branches': branchNavigator }"
       :data-turn-result-run-id="turnResult?.runId"
-      :data-task-result-run-id="turnResult?.runId"
       :copy-text="messageText"
       :write-copy="copyMessage"
       :created-at="message.createdAt"

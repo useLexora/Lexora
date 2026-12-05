@@ -1,6 +1,6 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { TaskChatWorkspace, TaskComposer, TaskDraftRestoration, TaskExecution, TaskStatus } from '../../contracts'
+import type { TaskChatWorkspace, TaskComposer, TaskDraftRestoration, TaskExecution, TaskResultIntent, TaskStatus } from '../../contracts'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
@@ -10,6 +10,8 @@ export interface ChatWorkspaceProps {
   viewId?: string
   readingPositions?: ChatReadingPositions
   viewMode?: 'chat' | 'canvas'
+  unseenRunIds?: ReadonlySet<string>
+  resultIntent?: TaskResultIntent | null
   revealMessageId: string | null
   workspace: TaskChatWorkspace
 }

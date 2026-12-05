@@ -233,6 +233,8 @@ describe('instant task switching', () => {
     const navigation = scope.run(() => useDesktopNavigation({
       router,
       ready: Promise.resolve(),
+      activeBranchId: branch,
+      activeViewId: f.projection.viewId,
       notifications: { markSeen: async () => true },
       openUpdate: async () => {},
       onError: error => f.errors.push(error),

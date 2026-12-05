@@ -83,6 +83,7 @@ export function useChatTranscriptViewport(
     const index = requestedAnchor.value ? anchorIndex(requestedAnchor.value) : undefined
     return index === undefined ? extract : (range: Parameters<typeof extract>[0]) => [...new Set([...extract(range), index])].sort((a, b) => a - b)
   })
+  let resultPosition: { key: string, runId: string, current: () => boolean } | null = null
   let layoutAnchor: ChatMessageScrollAnchor | null = null
   let width = 0
   let generation = 0
@@ -232,6 +233,22 @@ export function useChatTranscriptViewport(
       const items = instance.getVirtualItems()
       const item = items.find(item => item.index === index)
       if (item && isMeasured(item)) {
+        const position = resultPosition
+        if (position?.key === item.key && position.current()) {
+          // A failure notice or output can follow a long process trace inside
+          // one virtual row. Refine the row-level seek after it has mounted.
+          const row = instance.elementsCache.get(item.key)!
+          const marker = [...row.querySelectorAll<HTMLElement>('[data-task-result-run-id]')]
+            .find(el => el.dataset.taskResultRunId === position.runId && el.getBoundingClientRect().height > 0)
+          if (marker) {
+            resultPosition = null
+            const inset = marker.getBoundingClientRect().top - row.getBoundingClientRect().top
+            if (inset > 1) {
+              restoreScrollAnchor({ ...anchor, messageOffsetTop: -inset })
+              return
+            }
+          }
+        }
         const tail = items.filter(row => row.index >= item.index)
         const measuredTail = tail.length === rows.value.length - item.index && tail.every(isMeasured)
         const message = rows.value[item.index]!.items.find(row => row.kind === 'message')
@@ -344,6 +361,7 @@ export function useChatTranscriptViewport(
   }
 
   function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScrollMetrics | null {
+    resultPosition = null
     const index = anchorIndex(anchor)
     if (index === undefined)
       return null
@@ -368,7 +386,26 @@ export function useChatTranscriptViewport(
     return readScrollMetrics()
   }
 
+  function scrollToResult(runId: string, current: () => boolean): ChatMessageScrollMetrics | null {
+    const index = rows.value.findIndex(row => row.items.some((item) => {
+      if (item.kind === 'message')
+        return !item.streaming && (item.resultRunId === runId || item.turnResult?.runId === runId)
+      if (item.kind === 'agent-turn')
+        return item.turn.runId === runId && item.showOutcome !== false && (item.turn.status === 'failed' || item.turn.status === 'cancelled')
+      return item.kind === 'turn-result' && item.turn.runId === runId
+    }))
+    const metrics = readScrollMetrics()
+    if (index < 0 || !metrics || !current())
+      return null
+    const row = rows.value[index]!
+    const result = restoreScrollAnchor({ rowKey: row.key, messageId: row.messageId ?? '', messageOffsetTop: 0, metrics })
+    resultPosition = { key: row.key, runId, current }
+    report.schedule()
+    return result
+  }
+
   function scrollToMessage(id: string, behavior: ScrollBehavior = 'auto'): ChatMessageScrollMetrics | null {
+    resultPosition = null
     const index = indexes.value.messages.get(id)
     const metrics = readScrollMetrics()
     if (index === undefined || !metrics)
@@ -388,6 +425,7 @@ export function useChatTranscriptViewport(
   }
 
   function scrollToTail(): ChatMessageScrollMetrics | null {
+    resultPosition = null
     generation++
     layoutAnchor = null
     requestedAnchor.value = null
@@ -397,6 +435,7 @@ export function useChatTranscriptViewport(
   }
 
   function readerIntent() {
+    resultPosition = null
     generation++
     requestedAnchor.value = null
     layoutAnchor = null
@@ -454,6 +493,7 @@ export function useChatTranscriptViewport(
       if (metrics)
         events.onScroll(metrics, { userInitiated: true })
     },
+    scrollToResult,
     scrollToMessage,
     scrollToTail,
   }

@@ -207,7 +207,7 @@ describe('desktopNotificationService', () => {
     await f.service.handle(f.event())
     expect(f.notifications).toEqual([{ body: '任务已完成', title: '整理发布说明' }])
     f.clicks[0]!()
-    expect(f.openTarget).toHaveBeenCalledWith({ conversationId: f.run.conversationId, runId: f.run.id })
+    expect(f.openTarget).toHaveBeenCalledWith({ conversationId: f.run.conversationId, runId: f.run.id, reveal: 'result' })
     f.state.focused = true
     f.state.settings.notificationsEnabled = false
     f.state.settings.notifyWhenFocused = true
@@ -227,6 +227,10 @@ describe('desktopNotificationService', () => {
       { body: '任务已完成', title: '整理发布说明' },
       { body: '任务失败', title: '整理发布说明' },
     ])
+    f.clicks[1]!()
+    expect(f.openTarget).toHaveBeenLastCalledWith({ conversationId: f.run.conversationId, runId: f.run.id })
+    f.clicks[3]!()
+    expect(f.openTarget).toHaveBeenLastCalledWith({ conversationId: f.run.conversationId, runId: f.run.id, reveal: 'result' })
   })
 
   it.each(['npc_child', 'actor_child'] as const)('identifies %s and independently suppresses its approval, completion and failure notifications', async (kind) => {
