@@ -402,16 +402,20 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     return (await controller.closeMany(contextViews(options.resources().allTabs.value.filter(tab => tab.scope === `task:${id}`).map(tab => tab.id)))).status === 'closed'
   }
 
-  function discardTask(id: string) {
+  async function discardTask(id: string, { openDraftIfEmpty = false } = {}): Promise<void> {
     const remaining = { ...localBranches() }
     delete remaining[id]
     controller.setAuxiliary('taskBranches', remaining)
     deletedTasks.add(id)
     options.resources().discardConversation(id)
-    for (const view of Object.values(controller.layout.views)) {
-      if (view.resource.scheme === 'task' && view.resource.id === id)
-        void controller.close(view.id).catch(options.onError)
-    }
+    const removed = Object.values(controller.layout.views).filter(view => view.resource.scheme === 'task' && view.resource.id === id).map(view => view.id)
+    if (!removed.length)
+      return
+    if (openDraftIfEmpty && router.currentRoute.value.path === '/tasks' && panes(controller.layout.root).every(pane => pane.view && removed.includes(pane.view)))
+      await controller.open(draftResource(crypto.randomUUID()), labels().newTask, { paneId: center() }).catch(options.onError)
+    const remainingViews = removed.filter(viewId => controller.layout.views[viewId])
+    if (remainingViews.length)
+      await controller.closeMany(remainingViews).catch(options.onError)
   }
 
   async function beforeClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal): Promise<ViewCloseDecision> {
