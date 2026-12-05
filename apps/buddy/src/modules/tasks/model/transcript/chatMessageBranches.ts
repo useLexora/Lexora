@@ -9,6 +9,7 @@ import type {
 
 export interface ChatMessageBranchNavigator {
   activeBranchId: string
+  branchIds: readonly string[]
   count: number
   index: number
   nextBranchId: string | null
@@ -123,6 +124,7 @@ export function projectMessageBranchNavigators(
       continue
     navigators.set(targetId, {
       activeBranchId: activeGroupBranchId,
+      branchIds: group.branchIds,
       count: group.branchIds.length,
       index: index + 1,
       nextBranchId: group.branchIds[index + 1] ?? null,

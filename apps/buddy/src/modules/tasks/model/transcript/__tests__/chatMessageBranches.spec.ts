@@ -45,6 +45,7 @@ describe('projectChatMessageBranchNavigators', () => {
 
     expect(actual.get(turn.runId)).toEqual({
       activeBranchId: 'branch-retry',
+      branchIds: ['branch-root', 'branch-retry'],
       count: 2,
       index: 2,
       nextBranchId: null,
@@ -87,6 +88,7 @@ describe('projectChatMessageBranchNavigators', () => {
 
     expect(actual.get(turn.runId)).toEqual({
       activeBranchId: 'branch-retry-3',
+      branchIds: ['branch-root', 'branch-retry-1', 'branch-retry-2', 'branch-retry-3'],
       count: 4,
       index: 4,
       nextBranchId: null,
@@ -129,6 +131,7 @@ describe('projectChatMessageBranchNavigators', () => {
 
     expect(actual.get(turn.runId)).toEqual({
       activeBranchId: 'branch-root',
+      branchIds: ['branch-root', 'branch-retry'],
       count: 2,
       index: 1,
       nextBranchId: 'branch-retry',
@@ -155,6 +158,7 @@ describe('projectChatMessageBranchNavigators', () => {
 
     expect(actual.get('user-2-edited')).toEqual({
       activeBranchId: 'branch-edit-2',
+      branchIds: ['branch-root', 'branch-edit-1', 'branch-edit-2'],
       count: 3,
       index: 3,
       nextBranchId: null,
@@ -177,6 +181,7 @@ describe('projectChatMessageBranchNavigators', () => {
 
     expect(actual.get('user-1-edited')).toEqual({
       activeBranchId: 'branch-root-edit',
+      branchIds: ['branch-root', 'branch-root-edit'],
       count: 2,
       index: 2,
       nextBranchId: null,

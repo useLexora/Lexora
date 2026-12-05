@@ -235,6 +235,11 @@
     <string name="task_last_run_failed">上次运行失败</string>
     <string name="task_last_run_stopped">上次运行已停止</string>
     <string name="label_run_failed">运行失败</string>
+    <string name="message_branch_jump_title">跳转到分支</string>
+    <string name="message_branch_position">当前 %1$d/%2$d</string>
+    <string name="message_branch_range">请输入 1–%1$d</string>
+    <string name="message_branch_number">分支编号</string>
+    <string name="message_branch_jump">跳转</string>
     <string name="message_regenerate_reply">重新生成这条回复</string>
     <string name="message_continue_from_reply">从这条回复继续</string>
     <string name="label_run_details">运行详情</string>

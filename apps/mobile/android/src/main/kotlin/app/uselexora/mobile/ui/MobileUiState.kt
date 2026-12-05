@@ -23,7 +23,7 @@ enum class MobileAction {
     ChooseModel, ToggleFast, ApplyModel, ChooseExecution, ApplyExecution, ChooseSpace, Send,
     MoreHistory, Refresh, Reconnect, TaskControls, TaskQueue,
     QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, MessageActions, DismissNotice,
-    CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail,
+    CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail, JumpToMessageBranch,
     StopRun, ReviewApproval, AnswerQuestion, OpenAttachment, RemoveAttachment,
 }
 
@@ -52,6 +52,10 @@ data class MobileAttachmentItem(
     val ready: Boolean get() = transferId == null
 }
 
+data class MessageBranchGroup(val ids: List<String>, val index: Int) {
+    fun target(ordinal: Int?): String? = ordinal?.takeIf { it in 1..ids.size && it != index }?.let { ids[it - 1] }
+}
+
 data class MobileMessageMenu(
     val message: JSONObject,
     val text: String,
@@ -64,6 +68,7 @@ data class MobileMessageMenu(
     val loading: Boolean = false,
     val anchor: androidx.compose.ui.unit.IntRect? = null,
     val contextual: Boolean = false,
+    val branchGroup: MessageBranchGroup? = null,
 )
 
 data class MobileTaskFiles(

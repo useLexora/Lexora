@@ -36,6 +36,11 @@ export interface WorkbenchMenuSelection {
   resource?: SpaceFileTarget
   apply?: (result: JsonValue) => void
 }
+export interface WorkbenchMenuActions {
+  items: readonly { key: string, label: string }[]
+  disabled: boolean
+  execute: (key: string) => Promise<void>
+}
 export interface WorkbenchMenuProps {
   target: WorkbenchMenu
   taskId?: string | null

@@ -3,7 +3,6 @@ package app.uselexora.mobile.ui
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -51,8 +50,10 @@ internal fun releasedReplyRun(run: JSONObject?, execution: JSONObject?) = run !=
     run.has("id") && run.has("generation") && run.optString("id") == execution.optString("runId") && run.optString("generation") == execution.optString("generation") &&
     execution.optString("resources") == "released"
 
-internal val MobileMessageMenu.hasMessageActions: Boolean get() =
+private val MobileMessageMenu.hasMenuItems: Boolean get() =
     ((contextual || message.optString("role") == "tool") && canCopy) || (contextual && canEdit) || canFollowup || canRegenerate || needsDetail
+
+internal val MobileMessageMenu.hasMessageActions: Boolean get() = hasMenuItems || branchGroup != null
 
 @Composable
 internal fun ConversationMessageMenu(menu: MobileMessageMenu, connected: Boolean, onAction: (MobileAction, JSONObject?) -> Unit, close: () -> Unit) {
@@ -61,6 +62,10 @@ internal fun ConversationMessageMenu(menu: MobileMessageMenu, connected: Boolean
     Popup(popupPositionProvider = position, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
         SkinnedPopupSurface {
             Column(Modifier.width(224.dp).padding(vertical = 6.dp).testTag("message-menu")) {
+                menu.branchGroup?.let { group ->
+                    MessageBranchJump(group) { ordinal -> onAction(MobileAction.JumpToMessageBranch, JSONObject().put("ordinal", ordinal)) }
+                    if (menu.hasMenuItems) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 if ((menu.contextual || menu.message.optString("role") == "tool") && menu.canCopy) DropdownMenuItem(
                     text = { Text(mobileText(R.string.label_copy), style = MaterialTheme.typography.bodyMedium) },
                     leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
@@ -80,7 +85,7 @@ internal fun ConversationMessageMenu(menu: MobileMessageMenu, connected: Boolean
                 )
                 if (menu.canFollowup) DropdownMenuItem(
                     text = { Text(mobileText(R.string.message_continue_from_reply), style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Outlined.ForkRight, null, Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(desktopSymbol(DesktopSymbol.MessageBranch), null, Modifier.size(18.dp)) },
                     enabled = connected,
                     onClick = { onAction(MobileAction.ContinueMessage, null) },
                 )

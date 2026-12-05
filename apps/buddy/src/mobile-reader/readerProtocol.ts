@@ -137,7 +137,7 @@ export const readerActionSchema = schema.discriminatedUnion('action', [
   action('tool-image', { ...toolImageIdentity, retry: schema.literal('true').optional() }),
   action('tool-image-preview', toolImageIdentity),
   action('branch', { branchId: id }),
-  action('message', { id, contextual: schema.literal(true).optional(), anchor: schema.object({ x: schema.number().min(0).max(1), y: schema.number().min(0).max(1), width: schema.number().min(0).max(1), height: schema.number().min(0).max(1) }).strict().optional() }),
+  action('message', { id, branchGroup: schema.object({ ids: schema.array(id).min(2), index: schema.number().int().positive() }).strict().optional(), contextual: schema.literal(true).optional(), anchor: schema.object({ x: schema.number().min(0).max(1), y: schema.number().min(0).max(1), width: schema.number().min(0).max(1), height: schema.number().min(0).max(1) }).strict().optional() }),
   action('edit', { id }),
   action('regenerate', { id }),
   action('followup', { id }),
