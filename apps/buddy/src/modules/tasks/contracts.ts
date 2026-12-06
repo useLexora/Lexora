@@ -1,4 +1,4 @@
-import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference, DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
+import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference, DesktopTaskPinnedItem, DesktopTaskSidebarPreferences, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserContent'
@@ -101,6 +101,8 @@ export interface TaskArchiveActions {
   setPolicy: LocalChatApi['conversations']['setArchivePolicy']
 }
 
+export type TaskSidebarLayoutPatch = Partial<Pick<DesktopTaskSidebarPreferences, 'collapsed' | 'width'>>
+
 export interface TaskIndex {
   archive: TaskArchiveActions
   activities: Readonly<Ref<ReadonlyMap<string, TaskActivity>>>
@@ -114,10 +116,9 @@ export interface TaskIndex {
     collapsedSpaceIds: State<ReadonlySet<string>>
     width: State<number | null>
     pruneSpaces: (validSpaceIds: ReadonlySet<string>) => void
-    setCollapsed: (collapsed: boolean) => Promise<boolean>
+    setLayout: (layout: TaskSidebarLayoutPatch) => Promise<boolean>
     setSectionExpanded: (section: DesktopTaskSidebarSection, expanded: boolean) => Promise<boolean>
     setSpaceExpanded: (spaceId: string, expanded: boolean) => Promise<boolean>
-    setWidth: (width: number | null) => Promise<boolean>
   }
   spaces: State<readonly LocalSpace[]>
   tasks: State<readonly LocalConversationSummary[]>

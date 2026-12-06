@@ -42,6 +42,24 @@ export const DESKTOP_WORKBENCH_WIDTH_LIMITS = {
   },
 } as const
 
+export interface WorkbenchSidebarLayoutChange {
+  collapsed: boolean
+  width?: number
+}
+
+const SIDEBAR_SNAP_HYSTERESIS = 8
+
+export function resolveSidebarDragWidth(targetWidth: number, range: DesktopWorkbenchPanelRange, snap?: { startedCollapsed: boolean, collapsed: boolean }): number {
+  if (snap) {
+    let threshold = range.minimum / 2
+    if (snap.collapsed !== snap.startedCollapsed)
+      threshold += snap.collapsed ? SIDEBAR_SNAP_HYSTERESIS : -SIDEBAR_SNAP_HYSTERESIS
+    if (targetWidth < threshold)
+      return 0
+  }
+  return clampDesktopWorkbenchPanelWidth(targetWidth, range)
+}
+
 export function resolveDesktopWorkbenchWidths(
   input: DesktopWorkbenchPreferredWidths,
 ): DesktopWorkbenchPanelWidths {

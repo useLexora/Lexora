@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
 import type { DesktopShellBindings } from '../shell/desktopShellBindings'
+import type { WorkbenchSidebarLayoutChange } from '@/workbench/common/workbenchPanelLayout'
+import { useMessage } from 'naive-ui'
 import { computed, useTemplateRef, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useProvideArtifactActions } from '@/modules/tasks'
 import { DesktopTaskResourcePanel } from '@/modules/tasks/ui'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
@@ -33,8 +36,12 @@ useProvideArtifactActions({
   language: () => language.value,
 })
 const sidebar = props.bindings.taskIndex.sidebar
-const collapsed = computed({ get: () => sidebar.collapsed.value, set: value => void sidebar.setCollapsed(value) })
-const width = computed({ get: () => sidebar.width.value, set: value => void sidebar.setWidth(value) })
+const message = useMessage()
+const { t } = useBuddyI18n(language)
+async function commitSidebarLayout(change: WorkbenchSidebarLayoutChange) {
+  if (!await sidebar.setLayout(change))
+    message.error(t('desktop.settings.saveFailed'))
+}
 const fileTab = computed(() => props.bindings.resources.activeTab.value?.kind === 'files' ? props.bindings.resources.activeTab.value : null)
 const selectedFile = computed(() => {
   void revision.value
@@ -61,7 +68,7 @@ function focusContext() {
 </script>
 
 <template>
-  <WorkbenchLayout v-model:sidebar-collapsed="collapsed" v-model:sidebar-width="width" :language="language" :context-visible="contextVisible" :context-on-left="panels.contextOnLeft.value" :context-maximized="panels.contextMaximized.value" :sidebar-collapsible="tasksVisible" :sidebar-resizable="tasksVisible" :sidebar-toggle-visible="bindings.navigationLayout.value === 'full'">
+  <WorkbenchLayout :sidebar-collapsed="sidebar.collapsed.value" :sidebar-width="sidebar.width.value" :language="language" :context-visible="contextVisible" :context-on-left="panels.contextOnLeft.value" :context-maximized="panels.contextMaximized.value" :sidebar-collapsible="tasksVisible" :sidebar-resizable="tasksVisible" @commit-sidebar-layout="commitSidebarLayout">
     <template v-if="tasksVisible" #sidebar>
       <DesktopTaskHistory :bindings="bindings">
         <template #footer>

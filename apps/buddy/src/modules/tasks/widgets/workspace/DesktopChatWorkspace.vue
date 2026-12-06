@@ -33,11 +33,12 @@ import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
 import DesktopTaskNotices from './DesktopTaskNotices.vue'
 import { useChatWorkspace } from './useChatWorkspace'
 
-const props = withDefaults(defineProps<ChatWorkspaceProps>(), { active: true })
+const props = withDefaults(defineProps<ChatWorkspaceProps & { paneHeight: number }>(), { active: true })
 const emit = defineEmits<ChatWorkspaceEmits>()
 defineSlots<{
   composerLeadingContext?: () => unknown
 }>()
+const paneHeightStyle = computed(() => ({ '--task-pane-height': `${props.paneHeight}px` }))
 const executionTree = provideExecutionTree(props.workspace.executionTree)
 provideChatBuddyIdentity(() => [
   ...props.workspace.transcript.runs.value,
@@ -332,6 +333,7 @@ function openDetailChanges(id: string) {
         />
         <WorkbenchSlot v-if="viewMode !== 'canvas' && isEmpty && !isLoading && workspace.welcomeEnabled.value" target="task.welcome">
           <DesktopChatWelcome
+            :style="paneHeightStyle"
             :language="language"
             :variant="welcomeVariant"
             :greeting-enabled="workspace.welcomeGreetingEnabled.value"
@@ -379,7 +381,7 @@ function openDetailChanges(id: string) {
         />
       </aside>
 
-      <footer v-show="dockVisible" ref="composerDockRef" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 min-w-0 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible && !foreignDetail ? 'detail' : 'bottom' : 'hidden'">
+      <footer v-show="dockVisible" ref="composerDockRef" :style="paneHeightStyle" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 min-w-0 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible && !foreignDetail ? 'detail' : 'bottom' : 'hidden'">
         <div class="desktop-chat-page__composer-stack grid grid-cols-[minmax(0,_1fr)] min-w-0 w-[min(100%,_var(--buddy-chat-reading-width))] gap-[0.55rem] my-0 mx-auto">
           <DesktopTaskNotices
             v-if="composerVisible"
@@ -577,9 +579,9 @@ function openDetailChanges(id: string) {
   padding: 8px 12px 12px;
 }
 
-@container task-pane (max-height: 620px) {
-  .desktop-chat-page {
-    --desktop-chat-composer-editor-max-height: calc(35cqh - 5rem);
+@container task-pane style(--task-pane-short: 1) {
+  .desktop-chat-page__composer-dock {
+    --desktop-chat-composer-editor-max-height: calc(var(--task-pane-height) * 0.35 - 5rem);
   }
 
   .desktop-chat-page.is-empty {

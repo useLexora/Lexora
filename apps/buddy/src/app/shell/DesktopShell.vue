@@ -42,19 +42,26 @@ const message = useMessage()
 const { t } = useBuddyI18n(language)
 watch([activeView, navigationLayout], () => historyDrawerOpen.value = false)
 
-async function togglePrimarySidebar() {
+async function toggleTaskHistory() {
+  if (!await bindings.taskIndex.sidebar.setLayout({ collapsed: !bindings.taskIndex.sidebar.collapsed.value }))
+    message.error(t('desktop.settings.saveFailed'))
+}
+function togglePrimarySidebar() {
   if (navigationLayout.value === 'full') {
     bindings.toggleAppSidebar()
   }
   else if (tasksVisible.value) {
-    if (!await bindings.taskIndex.sidebar.setCollapsed(!bindings.taskIndex.sidebar.collapsed.value))
-      message.error(t('desktop.settings.saveFailed'))
+    void toggleTaskHistory()
   }
   else {
     historyDrawerOpen.value = !historyDrawerOpen.value
   }
 }
 function navigate(id: string) {
+  if (navigationLayout.value === 'full' && tasksVisible.value && id === activeView.value) {
+    void toggleTaskHistory()
+    return
+  }
   const entry = navigation.value.find(entry => entry.id === id)
   if (entry) {
     historyDrawerOpen.value = false
@@ -101,7 +108,7 @@ function showTasks() {
         <NDrawer
           v-if="navigationLayout !== 'full' && !tasksVisible"
           v-model:show="historyDrawerOpen" class="desktop-history-drawer" placement="left" :width="historyDrawerWidth"
-          :style="{ '--buddy-workspace-sidebar-width': `${historyDrawerWidth}px` }" to=".desktop-shell__body"
+          to=".desktop-shell__body"
         >
           <DesktopTaskHistory :bindings="bindings" @navigate="showTasks">
             <template v-if="navigationLayout === 'immersive'" #footer>

@@ -67,13 +67,13 @@ withDefaults(defineProps<{
   min-height: var(--welcome-companion-height);
 }
 
-@container task-pane (max-height: 620px) {
+@container task-pane style(--task-pane-short: 1) {
   .desktop-chat-composer__header.has-welcome {
-    --welcome-companion-height: clamp(2rem, 12cqh, 4.55rem);
+    --welcome-companion-height: clamp(2rem, calc(var(--task-pane-height) * 0.12), 4.55rem);
   }
 }
 
-@container task-pane (max-height: 340px) {
+@container task-pane style(--task-pane-tiny: 1) {
   .desktop-chat-composer__header.has-welcome {
     min-height: 0;
   }

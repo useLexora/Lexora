@@ -75,6 +75,8 @@ export default {
   'desktop.layout.expandTaskSidebar': '展开任务侧栏',
   'desktop.layout.resizeContext': '调整上下文面板宽度',
   'desktop.layout.resizeTaskSidebar': '调整任务侧栏宽度',
+  'desktop.layout.taskSidebarCollapsed': '已折叠',
+  'desktop.layout.panelWidthPixels': '{width} 像素',
   'desktop.menu.help': '帮助',
   'desktop.menu.window': '窗口',
   'desktop.window.maximize': '最大化',

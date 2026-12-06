@@ -77,6 +77,8 @@ export default {
   'desktop.layout.expandTaskSidebar': 'Expand task sidebar',
   'desktop.layout.resizeContext': 'Resize context panel',
   'desktop.layout.resizeTaskSidebar': 'Resize task sidebar',
+  'desktop.layout.taskSidebarCollapsed': 'Collapsed',
+  'desktop.layout.panelWidthPixels': '{width} pixels',
   'desktop.menu.help': 'Help',
   'desktop.menu.window': 'Window',
   'desktop.window.maximize': 'Maximize',

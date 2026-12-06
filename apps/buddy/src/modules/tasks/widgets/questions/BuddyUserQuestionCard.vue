@@ -71,7 +71,7 @@ const canSubmit = computed(() => {
       </NTooltip>
       <DesktopIcon v-else :component="ChatHelp20Regular" :size="24" class="shrink-0 text-muted" :aria-label="buddyName" />
       <strong v-if="expanded && (showAuthor || !buddyId)" class="max-w-24 truncate pt-1 text-[length:var(--buddy-chat-caption-font-size)] font-500 text-muted">{{ buddyName }}</strong>
-      <BuddyQuestionPrompt v-if="expanded && activeField" :id="`${id}-prompt`" :key="activeField.question.id" class="question-prompt max-h-[min(18cqh,10rem)] min-w-0 flex-1 overflow-y-auto overscroll-contain" tabindex="0" prominent :content="activeField.question.question" :language="language" :position="activeIndex + 1" :total="fields.length" :multiple="activeField.question.kind === 'multiple'">
+      <BuddyQuestionPrompt v-if="expanded && activeField" :id="`${id}-prompt`" :key="activeField.question.id" class="question-prompt max-h-[min(calc(var(--task-pane-height,100cqh)*0.18),10rem)] min-w-0 flex-1 overflow-y-auto overscroll-contain" tabindex="0" prominent :content="activeField.question.question" :language="language" :position="activeIndex + 1" :total="fields.length" :multiple="activeField.question.kind === 'multiple'">
         <template #navigation>
           <div v-if="fields.length > 1" class="flex shrink-0 items-center gap-1">
             <NButton class="buddy-icon-button" size="tiny" quaternary :disabled="busy || !ready || activeIndex === 0" :aria-label="t('questions.previousQuestion')" @click="navigateQuestion(-1)">

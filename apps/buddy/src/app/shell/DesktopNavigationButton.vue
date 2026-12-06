@@ -3,7 +3,7 @@ import type { DesktopNavigationEntry } from '@/shared/navigation/desktopPages'
 import { NTooltip } from 'naive-ui'
 import DesktopNavigationIcon from './DesktopNavigationIcon.vue'
 
-defineProps<{ entry: DesktopNavigationEntry, iconOnly?: boolean, dense?: boolean }>()
+withDefaults(defineProps<{ entry: DesktopNavigationEntry, iconOnly?: boolean, dense?: boolean, historyExpanded?: boolean }>(), { historyExpanded: undefined })
 defineEmits<{ navigate: [id: string] }>()
 </script>
 
@@ -18,6 +18,8 @@ defineEmits<{ navigate: [id: string] }>()
         ]"
         :aria-label="iconOnly ? entry.title : undefined"
         :aria-current="entry.active ? 'page' : undefined"
+        :aria-controls="historyExpanded === undefined ? undefined : 'desktop-task-history'"
+        :aria-expanded="historyExpanded"
         :data-extension-navigation="entry.extensionId"
         :data-navigation-id="entry.id"
         type="button"

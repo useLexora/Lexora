@@ -392,7 +392,7 @@ const featureDiscovery = useFeatureDiscovery({
     await navigation.navigate(location)
     if (router.currentRoute.value.path !== router.resolve(location).path)
       return false
-    return id === 'additional-directories' ? taskIndex.index.sidebar.setCollapsed(false) : true
+    return id === 'additional-directories' ? taskIndex.index.sidebar.setLayout({ collapsed: false }) : true
   },
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })

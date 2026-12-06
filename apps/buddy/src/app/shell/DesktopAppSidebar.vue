@@ -24,7 +24,7 @@ useWorkbenchAnchor('app.sidebar', () => sidebar.value)
         <span class="flex-none text-muted text-[11px]">{{ bindings.appInfo.value?.version ? `v${bindings.appInfo.value.version}` : '' }}</span>
       </header>
       <nav class="flex min-h-0 flex-1 flex-col overflow-y-auto" :class="compact ? 'items-center gap-1 py-2' : 'gap-[0.125rem] p-2'">
-        <DesktopNavigationButton v-for="entry in bindings.pages.navigation.value" :key="entry.id" :entry="entry" :icon-only="compact" @navigate="$emit('navigate', $event)" />
+        <DesktopNavigationButton v-for="entry in bindings.pages.navigation.value" :key="entry.id" :entry="entry" :icon-only="compact" :history-expanded="!compact && entry.active && entry.id === 'lexora.tasks' ? !bindings.taskIndex.sidebar.collapsed.value : undefined" @navigate="$emit('navigate', $event)" />
       </nav>
       <footer class="flex-none border-t-1 border-t-solid border-t-border">
         <DesktopNavigationControls :bindings="props.bindings" :presentation="compact ? 'compact' : 'full'" />
