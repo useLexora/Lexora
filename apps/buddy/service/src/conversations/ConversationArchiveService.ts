@@ -197,6 +197,10 @@ export class ConversationArchiveService {
       catch (error) {
         this.#options.onError(error)
       }
+
+      // File and SQLite cleanup work is synchronous. Let pending RPC and I/O
+      // callbacks run before starting the next expired conversation.
+      await new Promise<void>(resolve => setImmediate(resolve))
     }
   }
 
