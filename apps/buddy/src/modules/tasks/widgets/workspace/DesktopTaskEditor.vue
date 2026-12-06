@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import { Pulse20Regular } from '@vicons/fluent'
+import { useElementSize } from '@vueuse/core'
 import { NButton, NPopover } from 'naive-ui'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useFileOpening } from '@/modules/files'
@@ -31,6 +32,8 @@ import DesktopTaskPartners from './DesktopTaskPartners.vue'
 const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean, viewId?: string }>(), { active: true })
 const emit = defineEmits<{ ready: [] }>()
 const router = useRouter()
+const pane = useTemplateRef<HTMLElement>('pane')
+const { height: paneHeight } = useElementSize(pane)
 const {
   resources: contextActions,
   clipboard,
@@ -104,7 +107,7 @@ useProvideChatContent({
 </script>
 
 <template>
-  <div class="desktop-task-editor flex flex-1 min-w-0 min-h-0 flex-col">
+  <div ref="pane" class="desktop-task-editor flex flex-1 min-w-0 min-h-0 flex-col" :class="{ 'is-short': paneHeight <= 620, 'is-tiny': paneHeight <= 340 }">
     <DesktopMcpDialog v-if="mcpPanelOpen" @close="mcpPanelOpen = false" />
     <DesktopChatWorkspaceHeader
       :task-id="activeTaskId"
@@ -157,6 +160,7 @@ useProvideChatContent({
     <DesktopTaskArchiveNotice v-if="tasks.session.activeTask.value?.archivedAt" :task="tasks.session.activeTask.value" :actions="tasks.index.archive" :language="language" />
     <DesktopChatWorkspace
       :active="active"
+      :pane-height="paneHeight"
       :view-id="viewId"
       :reading-positions="readingPositions"
       :view-mode="viewMode"
@@ -187,5 +191,10 @@ useProvideChatContent({
 </template>
 
 <style scoped lang="scss">
-.desktop-task-editor { container: task-pane / size; }
+.desktop-task-editor {
+  contain: size layout style;
+  container-name: task-pane;
+  &.is-short { --task-pane-short: 1; }
+  &.is-tiny { --task-pane-tiny: 1; }
+}
 </style>

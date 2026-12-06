@@ -1,32 +1,26 @@
 import type { Ref } from 'vue'
-import type { DesktopWorkbenchResizablePanel } from '../../common/workbenchPanelLayout'
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  readonly,
-  shallowRef,
-  watch,
-} from 'vue'
+import type { DesktopWorkbenchResizablePanel, WorkbenchSidebarLayoutChange } from '../../common/workbenchPanelLayout'
+import { computed, onBeforeUnmount, onMounted, readonly, shallowRef, watch } from 'vue'
 import {
   clampDesktopWorkbenchPanelWidth,
   DESKTOP_WORKBENCH_WIDTH_LIMITS,
   resolveDesktopWorkbenchPanelRange,
   resolveDesktopWorkbenchWidths,
+  resolveSidebarDragWidth,
 } from '../../common/workbenchPanelLayout'
 
 interface UseDesktopWorkbenchResizeOptions {
-  workspaceMinimumWidth?: () => number
+  workspaceMinimumWidth: () => number
   container: Readonly<Ref<HTMLElement | null>>
   context: Readonly<Ref<HTMLElement | null>>
-  contextOnLeft?: () => boolean
-  contextVisible?: () => boolean
+  contextOnLeft: () => boolean
+  contextVisible: () => boolean
   sidebar: Readonly<Ref<HTMLElement | null>>
   sidebarResizable: () => boolean
-  sidebarVisible: () => boolean
-  sidebarPreferredWidth?: () => number | null
-  onSidebarWidthCommit?: (width: number) => void
+  sidebarCollapsible: () => boolean
+  sidebarCollapsed: () => boolean
+  sidebarPreferredWidth: () => number | null
+  onSidebarCommit: (change: WorkbenchSidebarLayoutChange) => void
 }
 
 const KEYBOARD_RESIZE_STEP = 16
@@ -36,117 +30,97 @@ export function useWorkbenchPanelResize(options: UseDesktopWorkbenchResizeOption
   const activePanel = shallowRef<DesktopWorkbenchResizablePanel | null>(null)
   const containerWidth = shallowRef(0)
   const preferredContextWidth = shallowRef<number | null>(null)
-  const preferredSidebarWidth = shallowRef<number | null>(null)
-  const renderedSidebarWidth = shallowRef<number | null>(null)
-  let resizeObserver: ResizeObserver | null = null
-  let activePointerId: number | null = null
-  let activePointerTarget: HTMLElement | null = null
-  let resizeBounds: Pick<DOMRect, 'left' | 'right'> | null = null
-  let pendingClientX: number | null = null
-  let resizeFrame: number | null = null
-  let sidebarWidthTouched = false
-
-  const contextVisible = computed(() => options.context.value !== null && (options.contextVisible?.() ?? true))
+  const defaultSidebarWidth = shallowRef<number | null>(null)
+  const previewWidth = shallowRef<number | null>(null)
+  const sidebarVisible = computed(() => previewWidth.value !== null ? previewWidth.value > 0 : !(options.sidebarCollapsible() && options.sidebarCollapsed()))
+  const preferredSidebarWidth = computed(() => previewWidth.value ?? options.sidebarPreferredWidth() ?? defaultSidebarWidth.value)
+  const contextVisible = computed(() => options.context.value !== null && options.contextVisible())
   const widths = computed(() => resolveDesktopWorkbenchWidths({
-    workspaceMinimumWidth: options.workspaceMinimumWidth?.(),
+    workspaceMinimumWidth: options.workspaceMinimumWidth(),
     containerWidth: containerWidth.value,
     contextVisible: contextVisible.value,
-    preferredContextWidth: preferredContextWidth.value
-      ?? DESKTOP_WORKBENCH_WIDTH_LIMITS.context.minimum,
-    preferredSidebarWidth: preferredSidebarWidth.value
-      ?? DESKTOP_WORKBENCH_WIDTH_LIMITS.sidebar.minimum,
-    sidebarVisible: options.sidebarVisible(),
+    preferredContextWidth: preferredContextWidth.value ?? DESKTOP_WORKBENCH_WIDTH_LIMITS.context.minimum,
+    preferredSidebarWidth: preferredSidebarWidth.value ?? DESKTOP_WORKBENCH_WIDTH_LIMITS.sidebar.minimum,
+    sidebarVisible: !!options.sidebar.value && sidebarVisible.value,
   }))
   const sidebarRange = computed(() => resolvePanelRange('sidebar'))
   const contextRange = computed(() => resolvePanelRange('context'))
-  const layoutStyle = computed<Record<string, string>>(() => {
-    const style: Record<string, string> = {}
-    if (preferredSidebarWidth.value !== null && options.sidebarResizable())
-      style['--buddy-workspace-sidebar-width'] = `${renderedSidebarWidth.value ?? widths.value.sidebarWidth}px`
-    return style
-  })
+  const sidebarStyle = computed(() => options.sidebarResizable() && preferredSidebarWidth.value !== null
+    ? { width: `${widths.value.sidebarWidth}px` }
+    : undefined)
   const contextStyle = computed(() => preferredContextWidth.value !== null && contextVisible.value
     ? { width: `${widths.value.contextWidth}px` }
     : undefined)
+  let observer: ResizeObserver | null = null
+  let drag: { pointerId: number, target: HTMLElement, startX: number, startWidth: number, otherPanelWidth: number } | null = null
+  let pendingX: number | null = null
+  let frame: number | null = null
 
   function measureLayout(): void {
-    const container = options.container.value
-    if (!container)
+    if (!options.container.value)
       return
-
-    const bounds = container.getBoundingClientRect()
-    containerWidth.value = bounds.width
-    if (activePanel.value)
-      resizeBounds = bounds
-    if (preferredSidebarWidth.value === null && options.sidebar.value)
-      preferredSidebarWidth.value = options.sidebar.value.getBoundingClientRect().width
-    if (preferredContextWidth.value === null && contextVisible.value && options.context.value) {
-      const sidebarWidth = options.sidebarVisible() ? preferredSidebarWidth.value ?? 0 : 0
+    containerWidth.value = options.container.value.getBoundingClientRect().width
+    if (preferredSidebarWidth.value === null && sidebarVisible.value && options.sidebar.value) {
+      const width = options.sidebar.value.getBoundingClientRect().width
+      if (width > 0)
+        defaultSidebarWidth.value = width
+    }
+    if (preferredContextWidth.value === null && contextVisible.value) {
       preferredContextWidth.value = Math.max(
         DESKTOP_WORKBENCH_WIDTH_LIMITS.context.minimum,
-        (bounds.width - sidebarWidth) * 0.4,
+        (containerWidth.value - widths.value.sidebarWidth) * 0.4,
       )
     }
   }
 
   function resolvePanelRange(panel: DesktopWorkbenchResizablePanel) {
+    const fixedNeighbor = activePanel.value === panel ? drag?.otherPanelWidth : undefined
     return resolveDesktopWorkbenchPanelRange(panel, {
-      workspaceMinimumWidth: options.workspaceMinimumWidth?.(),
+      workspaceMinimumWidth: options.workspaceMinimumWidth(),
       containerWidth: containerWidth.value,
       contextVisible: contextVisible.value,
-      contextWidth: widths.value.contextWidth,
-      sidebarWidth: widths.value.sidebarWidth,
-      sidebarVisible: options.sidebarVisible(),
+      contextWidth: panel === 'sidebar' ? fixedNeighbor ?? widths.value.contextWidth : widths.value.contextWidth,
+      sidebarWidth: panel === 'context' ? fixedNeighbor ?? widths.value.sidebarWidth : widths.value.sidebarWidth,
+      sidebarVisible: !!options.sidebar.value && sidebarVisible.value,
     })
   }
 
-  function setPanelWidth(panel: DesktopWorkbenchResizablePanel, width: number): void {
-    const nextWidth = clampDesktopWorkbenchPanelWidth(width, resolvePanelRange(panel))
-    if (panel === 'sidebar') {
-      preferredSidebarWidth.value = nextWidth
-      sidebarWidthTouched = true
+  function resizeFromClientX(x: number): void {
+    if (!drag)
+      return
+    const delta = x - drag.startX
+    if (activePanel.value === 'sidebar') {
+      const snap = options.sidebarCollapsible() ? { startedCollapsed: drag.startWidth === 0, collapsed: !sidebarVisible.value } : undefined
+      const width = resolveSidebarDragWidth(drag.startWidth + delta, sidebarRange.value, snap)
+      if (width === 0 && sidebarVisible.value && options.sidebar.value?.contains(drag.target.ownerDocument.activeElement))
+        drag.target.focus({ preventScroll: true })
+      previewWidth.value = width
     }
     else {
-      preferredContextWidth.value = nextWidth
+      preferredContextWidth.value = clampDesktopWorkbenchPanelWidth(drag.startWidth + (options.contextOnLeft() ? delta : -delta), contextRange.value)
     }
-  }
-
-  function resizeFromClientX(panel: DesktopWorkbenchResizablePanel, clientX: number): void {
-    const bounds = resizeBounds
-    if (!bounds)
-      return
-    const width = panel === 'sidebar'
-      ? clientX - bounds.left
-      : options.contextOnLeft?.()
-        ? clientX - bounds.left - widths.value.sidebarWidth
-        : bounds.right - clientX
-    setPanelWidth(panel, width)
   }
 
   function flushResize(): void {
-    resizeFrame = null
-    if (activePanel.value && pendingClientX !== null)
-      resizeFromClientX(activePanel.value, pendingClientX)
-    pendingClientX = null
+    frame = null
+    if (pendingX !== null)
+      resizeFromClientX(pendingX)
+    pendingX = null
   }
 
   function beginResize(panel: DesktopWorkbenchResizablePanel, event: PointerEvent): void {
-    if (event.button !== 0 || !event.isPrimary)
+    if (drag || event.button !== 0 || !event.isPrimary || !(event.currentTarget instanceof HTMLElement))
       return
     measureLayout()
-    preferredSidebarWidth.value = options.sidebar.value?.getBoundingClientRect().width
-      ?? preferredSidebarWidth.value
-    if (contextVisible.value && options.context.value)
-      preferredContextWidth.value = options.context.value.getBoundingClientRect().width
+    const target = event.currentTarget
+    const startWidth = panel === 'sidebar' ? widths.value.sidebarWidth : widths.value.contextWidth
+    const otherPanelWidth = panel === 'sidebar' ? widths.value.contextWidth : widths.value.sidebarWidth
+    drag = { pointerId: event.pointerId, target, startX: event.clientX, startWidth, otherPanelWidth }
     activePanel.value = panel
-    resizeBounds = options.container.value?.getBoundingClientRect() ?? null
-    activePointerId = event.pointerId
-    activePointerTarget = event.currentTarget instanceof HTMLElement
-      ? event.currentTarget
-      : null
-    activePointerTarget?.setPointerCapture(event.pointerId)
-    resizeFromClientX(panel, event.clientX)
-    window.addEventListener('blur', finishResize)
+    target.setPointerCapture(event.pointerId)
+    target.addEventListener('lostpointercapture', handlePointerEnd)
+    window.addEventListener('blur', cancelResize)
+    window.addEventListener('keydown', handleDragKey, true)
     window.addEventListener('pointercancel', handlePointerEnd)
     window.addEventListener('pointermove', handlePointerMove, { passive: false })
     window.addEventListener('pointerup', handlePointerEnd)
@@ -154,110 +128,113 @@ export function useWorkbenchPanelResize(options: UseDesktopWorkbenchResizeOption
   }
 
   function handlePointerMove(event: PointerEvent): void {
-    if (event.pointerId !== activePointerId || !activePanel.value)
+    if (event.pointerId !== drag?.pointerId)
       return
-    pendingClientX = event.clientX
-    if (resizeFrame === null)
-      resizeFrame = requestAnimationFrame(flushResize)
+    pendingX = event.clientX
+    if (frame === null)
+      frame = requestAnimationFrame(flushResize)
     event.preventDefault()
   }
 
   function handlePointerEnd(event: PointerEvent): void {
-    if (event.pointerId === activePointerId) {
-      if (event.type === 'pointerup')
-        pendingClientX = event.clientX
-      finishResize()
+    if (event.pointerId !== drag?.pointerId)
+      return
+    if (event.type === 'pointerup') {
+      resizeFromClientX(event.clientX)
+      if (activePanel.value === 'sidebar' && previewWidth.value !== null && previewWidth.value !== drag.startWidth) {
+        options.onSidebarCommit(previewWidth.value === 0 ? { collapsed: true } : { collapsed: false, width: previewWidth.value })
+      }
     }
+    cancelResize()
   }
 
-  function finishResize(): void {
-    if (resizeFrame !== null)
-      cancelAnimationFrame(resizeFrame)
-    flushResize()
-    if (
-      activePointerId !== null
-      && activePointerTarget?.hasPointerCapture(activePointerId)
-    ) {
-      activePointerTarget.releasePointerCapture(activePointerId)
-    }
-    if (activePanel.value === 'sidebar' && sidebarWidthTouched && preferredSidebarWidth.value !== null)
-      options.onSidebarWidthCommit?.(preferredSidebarWidth.value)
+  function handleDragKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || activePanel.value !== 'sidebar')
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    cancelResize()
+  }
+
+  function cancelResize(): void {
+    if (!drag)
+      return
+    const { pointerId, target } = drag
+    drag = null
+    if (frame !== null)
+      cancelAnimationFrame(frame)
+    frame = null
+    pendingX = null
+    previewWidth.value = null
     activePanel.value = null
-    activePointerId = null
-    activePointerTarget = null
-    resizeBounds = null
-    window.removeEventListener('blur', finishResize)
+    target.removeEventListener('lostpointercapture', handlePointerEnd)
+    if (target.hasPointerCapture(pointerId))
+      target.releasePointerCapture(pointerId)
+    window.removeEventListener('blur', cancelResize)
+    window.removeEventListener('keydown', handleDragKey, true)
     window.removeEventListener('pointercancel', handlePointerEnd)
     window.removeEventListener('pointermove', handlePointerMove)
     window.removeEventListener('pointerup', handlePointerEnd)
   }
 
-  function handleResizeKeydown(
-    panel: DesktopWorkbenchResizablePanel,
-    event: KeyboardEvent,
-  ): void {
-    const range = resolvePanelRange(panel)
-    const currentWidth = panel === 'sidebar'
-      ? widths.value.sidebarWidth
-      : widths.value.contextWidth
-    const step = event.shiftKey ? KEYBOARD_RESIZE_LARGE_STEP : KEYBOARD_RESIZE_STEP
-    const growsLeft = panel === 'context' && !options.contextOnLeft?.()
-    let nextWidth: number | null = null
-
-    if (event.key === 'Home')
-      nextWidth = range.minimum
-    else if (event.key === 'End')
-      nextWidth = range.maximum
-    else if (event.key === 'ArrowLeft')
-      nextWidth = currentWidth + (growsLeft ? step : -step)
-    else if (event.key === 'ArrowRight')
-      nextWidth = currentWidth + (growsLeft ? -step : step)
-
-    if (nextWidth === null)
+  function handleResizeKeydown(panel: DesktopWorkbenchResizablePanel, event: KeyboardEvent): void {
+    if (drag)
       return
-    setPanelWidth(panel, nextWidth)
-    if (panel === 'sidebar' && preferredSidebarWidth.value !== null)
-      options.onSidebarWidthCommit?.(preferredSidebarWidth.value)
+    if (panel === 'sidebar' && options.sidebarCollapsible() && (event.key === 'Enter' || (!sidebarVisible.value && event.key === 'ArrowRight'))) {
+      if (!event.repeat)
+        options.onSidebarCommit({ collapsed: sidebarVisible.value })
+      event.preventDefault()
+      return
+    }
+    const range = resolvePanelRange(panel)
+    const currentWidth = panel === 'sidebar' ? widths.value.sidebarWidth : widths.value.contextWidth
+    const step = (event.shiftKey ? KEYBOARD_RESIZE_LARGE_STEP : KEYBOARD_RESIZE_STEP) * (panel === 'context' && !options.contextOnLeft() ? -1 : 1)
+    let width: number
+    if (event.key === 'Home')
+      width = range.minimum
+    else if (event.key === 'End')
+      width = range.maximum
+    else if (event.key === 'ArrowLeft')
+      width = currentWidth - step
+    else if (event.key === 'ArrowRight')
+      width = currentWidth + step
+    else
+      return
     event.preventDefault()
+    if (width <= 0 && currentWidth === 0)
+      return
+    width = clampDesktopWorkbenchPanelWidth(width, range)
+    if (width === currentWidth)
+      return
+    if (panel === 'sidebar')
+      options.onSidebarCommit({ collapsed: false, width })
+    else
+      preferredContextWidth.value = width
   }
 
   onMounted(() => {
-    const preferred = options.sidebarPreferredWidth?.() ?? null
-    if (preferred !== null)
-      preferredSidebarWidth.value = preferred
     measureLayout()
-    resizeObserver = new ResizeObserver(measureLayout)
+    observer = new ResizeObserver(measureLayout)
     if (options.container.value)
-      resizeObserver.observe(options.container.value)
+      observer.observe(options.container.value)
   })
-
-  watch(
-    () => options.sidebarPreferredWidth?.() ?? null,
-    (width) => {
-      if (width === null || sidebarWidthTouched || activePanel.value !== null)
-        return
-      preferredSidebarWidth.value = width
-    },
-  )
-
-  watch(contextVisible, async (visible) => {
-    if (!visible) {
-      if (activePanel.value === 'context')
-        finishResize()
-      return
-    }
-    await nextTick()
-    measureLayout()
+  watch(() => !!options.sidebar.value && sidebarVisible.value && preferredSidebarWidth.value === null, (needsDefault) => {
+    if (needsDefault)
+      measureLayout()
   }, { flush: 'post' })
-
-  watch(widths, (nextWidths) => {
-    if (options.sidebarVisible())
-      renderedSidebarWidth.value = nextWidths.sidebarWidth
-  }, { immediate: true })
-
+  watch(contextVisible, (visible) => {
+    if (visible)
+      measureLayout()
+    else if (activePanel.value === 'context')
+      cancelResize()
+  }, { flush: 'post' })
+  watch(options.sidebarResizable, (resizable) => {
+    if (!resizable && activePanel.value === 'sidebar')
+      cancelResize()
+  })
   onBeforeUnmount(() => {
-    resizeObserver?.disconnect()
-    finishResize()
+    observer?.disconnect()
+    cancelResize()
   })
 
   return {
@@ -265,8 +242,9 @@ export function useWorkbenchPanelResize(options: UseDesktopWorkbenchResizeOption
     contextRange,
     contextStyle,
     contextWidth: computed(() => widths.value.contextWidth),
-    layoutStyle,
     sidebarRange,
+    sidebarStyle,
+    sidebarVisible,
     sidebarWidth: computed(() => widths.value.sidebarWidth),
     beginResize,
     handleResizeKeydown,

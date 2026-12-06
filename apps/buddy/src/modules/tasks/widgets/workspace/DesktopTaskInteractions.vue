@@ -13,7 +13,7 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex max-h-[clamp(6rem,min(50cqh,calc(100cqh_-_12rem)),50cqh)] min-h-0 min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain">
+  <div class="flex max-h-[clamp(6rem,calc(var(--task-pane-height)_-_12rem),calc(var(--task-pane-height)/2))] min-h-0 min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain">
     <DesktopApprovalCard
       v-for="approval in execution.approvalViews.value" :key="approval.id" class="shrink-0"
       :approval="approval" :language="language" :resolving-action="execution.resolvingApprovalActions.value.get(approval.id) ?? null"
