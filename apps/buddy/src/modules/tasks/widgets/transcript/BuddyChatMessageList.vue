@@ -180,7 +180,7 @@ function scrollTranscript(deltaY: number) {
 }
 
 function handleReaderLayoutIntent(event: MouseEvent) {
-  if (event.target instanceof Element && event.target.closest('button[aria-expanded]'))
+  if (event.target instanceof Element && event.target.closest('button[aria-expanded], [data-reader-layout-intent] [role="tab"]'))
     emit('readerLayoutIntent')
 }
 
