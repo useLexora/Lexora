@@ -207,6 +207,12 @@ async function copyContent() {
   }
 }
 
+@container (max-width: 20rem) {
+  .buddy-chat-action-toolbar {
+    column-gap: 0;
+  }
+}
+
 .buddy-chat-action-toolbar:has([aria-haspopup='dialog'][aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;

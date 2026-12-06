@@ -85,8 +85,13 @@ function runMenuItem(key: string) {
 </script>
 
 <template>
-  <div class="relative inline-flex items-center" :class="usage ? 'flex-1 min-w-6' : 'flex-none'">
-    <div v-if="hasMenu" class="inline-flex flex-none" :class="{ absolute: !hasActions }">
+  <div class="relative inline-flex items-center gap-[0.15rem]" :class="usage ? 'flex-1 min-w-6' : 'flex-none'">
+    <div v-if="usage" ref="available" class="min-w-0 flex-initial" :class="{ 'overflow-clip': folded }">
+      <div ref="summary" class="flex w-max pl-3" :class="{ invisible: folded }" :inert="folded">
+        <BuddyChatTokenUsage :language="language" :usage="usage" />
+      </div>
+    </div>
+    <div v-if="hasMenu" class="inline-flex flex-none" :class="{ 'absolute left-0': !hasActions, 'order-first': folded && hasActions }">
       <NPopover :show="open" trigger="click" placement="bottom-end" to=".buddy-app" :show-arrow="false" @update:show="setOpen">
         <template #trigger>
           <NButton
@@ -125,11 +130,6 @@ function runMenuItem(key: string) {
           </div>
         </section>
       </NPopover>
-    </div>
-    <div v-if="usage" ref="available" class="min-w-0 flex-1" :class="{ 'overflow-clip': folded }">
-      <div ref="summary" class="flex w-max pl-3" :class="{ invisible: folded }" :inert="folded">
-        <BuddyChatTokenUsage :language="language" :usage="usage" />
-      </div>
     </div>
   </div>
 </template>
