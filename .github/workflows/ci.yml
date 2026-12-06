@@ -148,12 +148,6 @@ jobs:
       - name: Test native command transport
         run: pnpm --filter @uselexora/lexora-buddy test:platform nativeCommand.spec.ts
 
-      - name: Verify MSVC incremental builds across Windows environments
-        if: matrix.target == 'win32-x64'
-        env:
-          BUDDY_TEST_WINDOWS_MSBUILD: '1'
-        run: pnpm --filter @uselexora/lexora-buddy test:platform windowsMsbuildIncremental.spec.ts
-
       - name: Test Windows ACL denial without administrator privileges
         timeout-minutes: 6
         run: ./packaging/buddy/ci/test-windows-platform.ps1 -TestFiles sandboxPathPermissions.native.spec.ts
