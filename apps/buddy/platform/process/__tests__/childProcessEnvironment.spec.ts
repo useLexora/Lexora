@@ -19,6 +19,13 @@ describe('child process environment', () => {
     })).toEqual({ PATH: 'D:\\中文 路径', SYSTEMROOT: 'D:\\Windows', NO_PROXY: 'localhost', TOKEN: 'last' })
   })
 
+  it('keeps the Windows processor architecture so build tools pick the host toolchain', () => {
+    expect(createChildProcessEnvironment({
+      platform: resolveBuddyPlatform('win32'),
+      source: { Processor_Architecture: 'AMD64', PROCESSOR_IDENTIFIER: 'fixture' },
+    })).toEqual({ PROCESSOR_ARCHITECTURE: 'AMD64' })
+  })
+
   it('preserves distinct case-sensitive Linux inputs and excludes undefined and inherited shell functions', () => {
     expect(createChildProcessEnvironment({
       platform: resolveBuddyPlatform('linux'),
