@@ -3,6 +3,7 @@ import { userInfo } from 'node:os'
 import { delimiter, join, win32 } from 'node:path'
 import process from 'node:process'
 import { OPERATING_SYSTEM } from '../../shared/platform/identifiers'
+import windowsArchitectureEnvironment from '../../shared/platform/windowsArchitectureEnvironment.json'
 import { createToolchainEnvironment } from './toolchainEnvironment'
 
 export const SANDBOX_LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1'
@@ -28,7 +29,7 @@ export function createSandboxEnvironment(source: NodeJS.ProcessEnv, directory: s
     const userProfile = inherited.USERPROFILE
     if (!systemRoot || !userProfile)
       throw new Error('Windows system or user directory is unavailable')
-    for (const name of ['APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME']) {
+    for (const name of ['APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', ...windowsArchitectureEnvironment]) {
       if (inherited[name])
         environment[name] = inherited[name]
     }

@@ -59,6 +59,28 @@ describe('buddyServiceEnvironment', () => {
       expect(command, name).not.toHaveProperty(name)
   })
 
+  it.each([
+    ['AMD64', undefined],
+    ['ARM64', undefined],
+    ['x86', 'AMD64'],
+    [undefined, undefined],
+  ])('preserves the parent Windows architecture (%s, WOW64 %s) through both handoffs', (arch, wow64) => {
+    const service = createBuddyServiceEnvironment({
+      SystemRoot: 'C:\\Windows',
+      UserProfile: 'C:\\Users\\Fixture',
+      Processor_Architecture: arch,
+      Processor_ArchiteW6432: wow64,
+      PROCESSOR_IDENTIFIER: 'not part of the architecture contract',
+    }, 'D:\\buddy', 'win32')
+    for (const env of [service, createSandboxEnvironment(service, 'D:\\private', 'win32')]) {
+      const architecture = Object.fromEntries(Object.entries(env).filter(([name]) => /^processor_/i.test(name)))
+      expect(architecture).toEqual({
+        ...(arch && { PROCESSOR_ARCHITECTURE: arch }),
+        ...(wow64 && { PROCESSOR_ARCHITEW6432: wow64 }),
+      })
+    }
+  })
+
   it.each(['linux', 'win32'] as const)('passes only the explicit full-recovery diagnostic switch on %s', (platform) => {
     const name = platform === 'win32' ? 'lexora_buddy_event_recovery' : 'LEXORA_BUDDY_EVENT_RECOVERY'
     const source = { [name]: 'full', UNRELATED_SECRET: 'secret' }
