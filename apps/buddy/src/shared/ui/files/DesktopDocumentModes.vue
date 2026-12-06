@@ -23,9 +23,10 @@ function navigate(event: KeyboardEvent, index: number) {
   if (next < 0)
     return
   event.preventDefault()
-  mode.value = props.modes[next]!
   const group = (event.currentTarget as HTMLElement).parentElement
-  group?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus()
+  const tab = group?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]
+  tab?.focus()
+  tab?.click()
 }
 </script>
 
