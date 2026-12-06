@@ -71,14 +71,17 @@ fn service_config(script: &Path, node: &Path) -> PathBuf {
 }
 
 #[test]
-fn service_launcher_matches_direct_node_architecture_without_forwarding_unrelated_env() {
+fn service_launcher_forwards_architecture_and_captures_only_host_shell_directories() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("environment.cjs");
-    std::fs::write(
-        &script,
-        "const keys = ['PROCESSOR_ARCHITECTURE', 'PROCESSOR_ARCHITEW6432', 'PROCESSOR_IDENTIFIER', 'OPENAI_API_KEY']; process.stdout.write(JSON.stringify(keys.map(key => process.env[key])))",
-    )
-    .unwrap();
+    let directories = ["WINDIR", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA"];
+    let mut keys = vec![
+        "PROCESSOR_ARCHITECTURE".to_owned(),
+        "PROCESSOR_ARCHITEW6432".to_owned(),
+        "PROCESSOR_IDENTIFIER".to_owned(),
+        "OPENAI_API_KEY".to_owned(),
+        "LEXORA_HOST_SHELL_UNKNOWN".to_owned(),
+    ];
     let node = node_executable();
     let config = service_config(&script, &node);
     let parent = |program: &Path| {
@@ -95,12 +98,32 @@ fn service_launcher_matches_direct_node_architecture_without_forwarding_unrelate
         }
         command
     };
-    // Compare what the same Node binary sees after Windows process initialization.
-    let direct = parent(&node).arg(&script).output().unwrap();
+    let mut direct = parent(&node);
+    let mut launcher = parent(&process_control());
+    for name in directories {
+        let alias = format!("LEXORA_HOST_SHELL_{name}");
+        let value = format!(r"Q:\Fixture Path\{name}");
+        direct.env(&alias, &value);
+        launcher
+            .env(name.to_ascii_lowercase(), &value)
+            .env(&alias, "external-alias");
+        keys.extend([name.to_owned(), alias]);
+    }
+    std::fs::write(
+        &script,
+        format!(
+            "const keys = {}; process.stdout.write(JSON.stringify(keys.map(key => process.env[key])))",
+            serde_json::to_string(&keys).unwrap()
+        ),
+    )
+    .unwrap();
+    // The same Node binary is the baseline for any standard values Windows itself supplies.
+    let direct = direct.arg(&script).output().unwrap();
     assert!(direct.status.success(), "{direct:?}");
-    let launched = parent(&process_control())
+    let launched = launcher
         .arg("--launch-service")
         .arg(config)
+        .env("LEXORA_HOST_SHELL_UNKNOWN", "external-alias")
         .env("PROCESSOR_IDENTIFIER", "not-allowlisted")
         .env("NODE_OPTIONS", "--invalid-fixture-option")
         .env("OPENAI_API_KEY", "fixture-secret")

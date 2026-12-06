@@ -23,6 +23,7 @@ import { ShellSandboxError } from '../../../shared/permissions/shellSandbox'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { ApprovalCancelledError, ApprovalExpiredError } from '../approvals/ApprovalService'
+import { hostShellEnvironment } from '../platform/hostShellDirectories'
 import { resolveShellCallExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from './shellExecution'
 import { SHELL_COMMAND_DISCLOSURE, SHELL_COMMAND_TOOL_NAME, SYSTEM_SHELL_ID } from './ShellSelection'
 
@@ -143,7 +144,8 @@ export function createShellCapability(options: {
                       command,
                       resolveDefault: () => (shellName === 'powershell' ? getPowerShellConfig() : getShellConfig()),
                     })
-                    const environment = selected ? createShellProgramEnvironment(selected.program, execOptions.env ?? process.env) : execOptions.env ?? process.env
+                    const source = hostShellEnvironment(execOptions.env ?? process.env)
+                    const environment = selected ? createShellProgramEnvironment(selected.program, source) : source
                     const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
                     try {
                       return await runSupervisedShellProcess({ ...shell, cwd, environment }, {

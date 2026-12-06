@@ -1,8 +1,10 @@
 import type { startLocalServiceSupervisor } from './LocalServiceSupervisor'
 import process from 'node:process'
+import { captureHostShellDirectories } from './platform/hostShellDirectories'
 import { writeServiceStderr } from './writeServiceStderr'
 
 async function main() {
+  captureHostShellDirectories()
   if (process.argv[2] === '--verify-install' || process.argv[2]?.startsWith('--verify-install=')) {
     if (process.argv.length !== 3)
       throw new Error('SERVICE_INSTALL_ARGUMENTS_INVALID')

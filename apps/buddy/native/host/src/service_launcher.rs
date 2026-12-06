@@ -96,6 +96,7 @@ pub fn run(path: &Path) -> io::Result<std::convert::Infallible> {
         use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 
         inherit_windows_architecture(&mut command, |key| env::var_os(key))?;
+        capture_windows_host_shell_directories(&mut command, |key| env::var_os(key))?;
         command.creation_flags(DETACHED_PROCESS);
         let _job = crate::runtime_guard::guard_current_process()
             .map_err(|_| io::ErrorKind::PermissionDenied)?;
@@ -121,6 +122,22 @@ fn inherit_windows_architecture(
     for name in names {
         if let Some(value) = parent(name) {
             command.env(name, value);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn capture_windows_host_shell_directories(
+    command: &mut Command,
+    parent: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<()> {
+    let names: [&str; 4] = serde_json::from_str(include_str!(
+        "../../../shared/platform/windowsHostShellDirectories.json"
+    ))?;
+    for name in names {
+        if let Some(value) = parent(name) {
+            command.env(format!("LEXORA_HOST_SHELL_{name}"), value);
         }
     }
     Ok(())

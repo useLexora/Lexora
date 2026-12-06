@@ -4,11 +4,13 @@ import { z } from 'zod'
 import { establishWindowsRuntimeGuard } from '../../../platform/windows/runtimeGuard'
 import { readRuntimeProxy } from '../../../service/src/network/runtimeNetwork'
 import { createRpcRuntimePlatform } from '../../../service/src/platform/createRpcRuntimePlatform'
+import { captureHostShellDirectories } from '../../../service/src/platform/hostShellDirectories'
 import { prepareRuntimeEnvironment } from '../../../service/src/platform/prepareRuntimeEnvironment'
 import { createBuddyService, notifyBuddyServiceFailure, notifyBuddyServiceReady } from '../../../service/src/rpc/BuddyServiceRpcServer'
 import { readBuddyServiceFailureCode, startServiceRuntime } from '../../../service/src/startServiceRuntime'
 import { ApplicationEvents } from '../../../shared/observability/ApplicationEvents'
 
+captureHostShellDirectories()
 const port = process.parentPort
 if (!port) {
   process.stderr.write('Buddy Local Service requires an Electron utility process parent\n')
