@@ -80,7 +80,12 @@ pub fn run(path: &Path) -> io::Result<std::convert::Infallible> {
         "APPDATA",
         "LOCALAPPDATA",
     ];
-    for key in NAMES {
+    let names = NAMES.iter().copied();
+    #[cfg(windows)]
+    let names = names.chain(serde_json::from_str::<[&str; 2]>(include_str!(
+        "../../../shared/platform/windowsArchitectureEnvironment.json"
+    ))?);
+    for key in names {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }

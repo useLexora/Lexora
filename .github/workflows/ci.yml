@@ -148,6 +148,12 @@ jobs:
       - name: Test native command transport
         run: pnpm --filter @uselexora/lexora-buddy test:platform nativeCommand.spec.ts
 
+      - name: Verify MSVC incremental builds across Windows environments
+        if: matrix.target == 'win32-x64'
+        env:
+          BUDDY_TEST_WINDOWS_MSBUILD: '1'
+        run: pnpm --filter @uselexora/lexora-buddy test:platform windowsMsbuildIncremental.spec.ts
+
       - name: Test Windows ACL denial without administrator privileges
         timeout-minutes: 6
         run: ./packaging/buddy/ci/test-windows-platform.ps1 -TestFiles sandboxPathPermissions.native.spec.ts
@@ -358,7 +364,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/buddy/.output/build/native
-          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/resources/icons/app-icon.png', 'packages/assets/buddy/pets/default/**') }}
+          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/shared/platform/windowsArchitectureEnvironment.json', 'apps/buddy/resources/icons/app-icon.png', 'packages/assets/buddy/pets/default/**') }}
           restore-keys: |
             native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-
           lookup-only: ${{ github.event_name != 'pull_request' }}

@@ -47,9 +47,7 @@ fn start(executable: &Path) -> Running {
     )
 }
 
-#[test]
-fn service_launcher_preserves_redirected_core_output_and_full_exit_status() {
-    let root = tempfile::tempdir().unwrap();
+fn service_config(script: &Path) -> PathBuf {
     let node =
         Command::new(std::env::var_os("LEXORA_TEST_NODE").unwrap_or_else(|| "node.exe".into()))
             .args(["-p", "process.execPath"])
@@ -57,8 +55,7 @@ fn service_launcher_preserves_redirected_core_output_and_full_exit_status() {
             .unwrap();
     assert!(node.status.success());
     let node = String::from_utf8(node.stdout).unwrap();
-    let script = root.path().join("status.cjs");
-    let config = root.path().join("launch.json");
+    let config = script.with_extension("json");
     std::fs::write(
         &config,
         serde_json::to_vec(&serde_json::json!({
@@ -67,6 +64,49 @@ fn service_launcher_preserves_redirected_core_output_and_full_exit_status() {
         .unwrap(),
     )
     .unwrap();
+    config
+}
+
+#[test]
+fn service_launcher_passes_only_present_windows_architecture_values() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("environment.cjs");
+    std::fs::write(&script, "process.stdout.write(JSON.stringify(process.env))").unwrap();
+    let config = service_config(&script);
+    for arch in [Some("parent-supplied-value"), None] {
+        let mut command = Command::new(process_control());
+        command
+            .arg("--launch-service")
+            .arg(&config)
+            .env_clear()
+            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("PROCESSOR_IDENTIFIER", "not-allowlisted")
+            .env("NODE_OPTIONS", "--invalid-fixture-option")
+            .env("OPENAI_API_KEY", "fixture-secret");
+        if let Some(value) = arch {
+            command.env("processor_Architecture", value);
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(env.get("PROCESSOR_ARCHITECTURE").map(String::as_str), arch);
+        for excluded in [
+            "PROCESSOR_ARCHITEW6432",
+            "PROCESSOR_IDENTIFIER",
+            "NODE_OPTIONS",
+            "OPENAI_API_KEY",
+        ] {
+            assert!(!env.contains_key(excluded));
+        }
+    }
+}
+
+#[test]
+fn service_launcher_preserves_redirected_core_output_and_full_exit_status() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("status.cjs");
+    let config = service_config(&script);
     let helper = process_control();
     for code in [0, 7, 0x1234, 0x8123_4567u32 as i32] {
         std::fs::write(

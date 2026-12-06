@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import definitions from './definitions.json'
 import { CPU_ARCHITECTURE, OPERATING_SYSTEM, SHELL_SANDBOX_BACKEND } from './identifiers'
+import windowsArchitectureEnvironment from './windowsArchitectureEnvironment.json'
 
 export { CPU_ARCHITECTURE, isLinux, isMacOS, isWindows, OPERATING_SYSTEM, SHELL_SANDBOX_BACKEND } from './identifiers'
 export type { CpuArchitecture, OperatingSystem, PlatformTarget, ShellSandboxBackend } from './identifiers'
@@ -34,6 +35,7 @@ export type BuddyPlatform = z.infer<typeof platformSchema> & { id: BuddyPlatform
 export const BUDDY_FEATURES = z.record(buddyFeatureIdSchema, featureSchema).parse(definitions.features)
 export const BUDDY_BUILTIN_SKILLS = definitions.skills
 const platforms = z.record(buddyPlatformIdSchema, platformSchema).parse(definitions.platforms)
+platforms.win32.environment.names.push(...windowsArchitectureEnvironment)
 
 export function resolveBuddyPlatform(platform: string): BuddyPlatform {
   const id = buddyPlatformIdSchema.parse(platform)
