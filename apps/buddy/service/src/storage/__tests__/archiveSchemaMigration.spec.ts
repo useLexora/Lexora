@@ -109,7 +109,7 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(readdirSync(external)).toEqual(['session.jsonl'])
   })
 
-  it.each([42, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
+  it.each([42, 43, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
     const { databasePath, database: previous } = fixture()
     seed(previous, '/synthetic/session.jsonl')
     apply(previous, BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version >= 42 && migration.version <= version))

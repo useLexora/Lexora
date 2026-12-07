@@ -210,7 +210,7 @@ function validateRecoverableDatabase(databasePath: string, targetVersion: number
     const recovered = new NodeDatabaseSync(copy)
     try {
       const version = validateDatabaseVersion(recovered, targetVersion, sqliteAuthority)
-      if (version >= BUDDY_MIGRATION_SCHEMA_VERSION)
+      if (version >= 43)
         assertForeignKeysIntact(recovered)
     }
     finally { recovered.close() }
@@ -230,6 +230,8 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertCurrentSchema(database)
   if (currentVersion >= 43)
     assertMigrationSchema(database)
+  if (currentVersion >= 44)
+    assertChangeSnapshotSchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -250,13 +252,21 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
   completeMutationCallIdentitySchema(database)
   assertSchemaLineage(database, targetVersion === 42 ? BUDDY_SCHEMA_LINEAGE : BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
   assertCurrentSchema(database)
-  if (targetVersion >= BUDDY_MIGRATION_SCHEMA_VERSION) {
+  if (targetVersion >= 44)
+    assertChangeSnapshotSchema(database)
+  if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
     completeDeviceProfileSchema(database)
     if (currentVersion < targetVersion || verifyExistingForeignKeys)
       assertForeignKeysIntact(database)
   }
+}
+
+function assertChangeSnapshotSchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(change_snapshot_cleanup)').all().map(row => row.name)
+  if (!['change_set_id', 'name', 'content_hash'].every(name => columns.includes(name)))
+    throw new BuddyDatabaseVersionError('incomplete change snapshot schema')
 }
 
 function assertMigrationSchema(database: DatabaseSync): void {

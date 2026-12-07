@@ -3,6 +3,7 @@ import type { BackupOptions } from '../../../shared/storage/backupScope'
 import type { StorageSummary } from '../../../shared/storage/storageApi'
 import type { DesktopRuntimeHost } from '../app/DesktopRuntimeHost'
 import type { DesktopEnvironment } from '../app/typing'
+import type { SnapshotWorkerHandle } from './runStorageWorker'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -19,7 +20,7 @@ import { runsRpc } from '../../../shared/runs/runApi'
 import { snapshotSummary } from '../../../shared/storage/snapshot'
 import { STORAGE_CHANGED } from '../../../shared/storage/storageApi'
 import { exportBackupCredentials, stageBackupCredentials } from './backupCredentials'
-import { runSnapshotWorker } from './runStorageWorker'
+import { startSnapshotWorker } from './runStorageWorker'
 
 export class StorageBackupService {
   readonly snapshots: SnapshotRepository
@@ -79,17 +80,30 @@ export class StorageBackupService {
     if (runsRpc.isBusy.response.parse(await this.runtime.service.request(runsRpc.isBusy.method, {}, { timeoutMs: 5000 })))
       throw new Error('SNAPSHOT_RUNTIME_BUSY')
     const startedAt = Date.now()
+    const taskController = new AbortController()
+    const forwardAbort = () => taskController.abort()
+    if (this.controller.signal.aborted)
+      taskController.abort()
+    else
+      this.controller.signal.addEventListener('abort', forwardAbort, { once: true })
+    const active: { handle: SnapshotWorkerHandle | null } = { handle: null }
     try {
-      const manifest = await this.runtime.withStoppedStorage(async () => {
+      const handle = await this.runtime.withStoppedStorage(async () => {
         const encrypted = options.credentials ? await encryptBackupCredentials(await exportBackupCredentials(this.environment.paths.buddyHome, options.scopes), options.password!) : undefined
-        return runSnapshotWorker(this.environment.paths.lexoraHome, this.environment.storage.state.identity!.dataId, (progress) => {
+        const started = startSnapshotWorker(this.environment.paths.lexoraHome, this.environment.storage.state.identity!.dataId, (progress) => {
           this.getWindow()?.webContents.send(STORAGE_CHANGED, progress)
-        }, this.controller.signal, this.environment.storage.privateDirectoriesExecutable, { scopes: options.scopes, credentials: options.credentials, ...(automatic ? { automatic } : {}) }, encrypted)
+        }, taskController.signal, this.environment.storage.privateDirectoriesExecutable, { scopes: options.scopes, credentials: options.credentials, ...(automatic ? { automatic } : {}) }, encrypted)
+        active.handle = started
+        await started.staged
+        return started
       })
+      const manifest = await handle.completed
       await this.prune(manifest.id).catch(() => {})
       return snapshotSummary(manifest)
     }
     catch (error) {
+      taskController.abort()
+      await active.handle?.completed.catch(() => {})
       try {
         const code = error instanceof Error ? error.message : ''
         if (code !== 'SNAPSHOT_RUNTIME_BUSY' && code !== 'STORAGE_OPERATION_PENDING') {
@@ -106,6 +120,7 @@ export class StorageBackupService {
       throw error
     }
     finally {
+      this.controller.signal.removeEventListener('abort', forwardAbort)
       this.getWindow()?.webContents.send(STORAGE_CHANGED, null)
     }
   }
@@ -190,6 +205,7 @@ export class StorageBackupService {
         if (!retainedIds.has(item.id) && !protectedIds.has(item.id))
           await this.snapshots.remove(item.id)
       }
+      await this.snapshots.cleanupOrphanStages(this.controller.signal)
       this.#cleanupError = false
     }
     catch (error) {

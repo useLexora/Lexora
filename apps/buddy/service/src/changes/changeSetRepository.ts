@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ChangeCoverageReason } from '../../../shared/changes/changeApi'
+import type { ChangeSnapshotRepository } from './changeSnapshotRepository'
 import { changeCoverageReasonSchema } from '../../../shared/changes/changeApi'
+import { createChangeSnapshotRepository } from './changeSnapshotRepository'
 
 export type ChangeCoverage = 'complete' | 'partial'
 export type ChangeSetStatus = 'capturing' | 'completed'
@@ -84,6 +86,7 @@ export interface ChangeSetRepository {
   findVisibleSetById: (id: string) => ChangeSetRecord | null
   finalizeSet: (id: string, fileCount: number, updatedAt: string) => boolean
   listCaptures: (changeSetId: string) => FileChangeCaptureRecord[]
+  snapshots?: ChangeSnapshotRepository
   listSetsForRuns: (runIds: readonly string[]) => ChangeSetRecord[]
   markPartial: (id: string, updatedAt: string, reason?: ChangeCoverageReason) => boolean
   updateFileCount: (id: string, fileCount: number, updatedAt: string) => boolean
@@ -225,7 +228,6 @@ export function createChangeSetRepository(database: DatabaseSync): ChangeSetRepo
     SET status = 'completed', file_count = ?, updated_at = ?
     WHERE id = ? AND (status <> 'completed' OR file_count <> ?)
   `)
-
   return {
     findVisibleRun(runId) {
       const row = database.prepare(`SELECT runs.id, runs.conversation_id, runs.root_run_id, runs.status FROM runs INNER JOIN conversations ON conversations.id = runs.conversation_id WHERE runs.id = ? AND conversations.deleted_at IS NULL`).get(runId) as { id: string, conversation_id: string, root_run_id: string, status: string } | undefined
@@ -334,6 +336,7 @@ export function createChangeSetRepository(database: DatabaseSync): ChangeSetRepo
     listCaptures(changeSetId) {
       return (listCaptures.all(changeSetId) as unknown as FileCaptureRow[]).map(toFileCapture)
     },
+    snapshots: createChangeSnapshotRepository(database),
     listSetsForRuns(runIds) {
       if (runIds.length === 0)
         return []

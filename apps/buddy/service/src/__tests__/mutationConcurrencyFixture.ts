@@ -7,7 +7,7 @@ import type { MutationLease } from '../changes/MutationCoordinator'
 import type { BuddyServiceRpcServer } from '../rpc/BuddyServiceRpcServer'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +21,7 @@ import { DEFAULT_RUNTIME_PREFERENCES } from '../../../shared/runtime/runtimePref
 import { readCheckpoint } from '../agent/sessions/tree/BuddyTreeStore'
 import { startBuddyService as startService } from '../BuddyService'
 import { createChangeSetRepository } from '../changes/changeSetRepository'
+import { readChangeSnapshot } from '../changes/changeSnapshotPack'
 import { MutationCoordinator } from '../changes/MutationCoordinator'
 import { createRunEventLog } from '../events/createRunEventLog'
 import { createRpcRuntimePlatform } from '../platform/createRpcRuntimePlatform'
@@ -411,7 +412,7 @@ export async function assertCaptureChain(f: ConcurrencyRuntime, path: string, be
       expect(capture.before.hash).toBe(chain[index - 1]!.after?.hash)
     for (const state of [capture.before, capture.after!]) {
       expect(state.kind).toBe('text')
-      expect(hash(await readFile(state.snapshotPath!, 'utf8'))).toBe(state.hash)
+      expect(hash((await readChangeSnapshot(state.snapshotPath!))!)).toBe(state.hash)
     }
   }
   return chain

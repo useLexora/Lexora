@@ -212,7 +212,7 @@ describe('persistence schema migration', { timeout: MIGRATION_TEST_TIMEOUT }, ()
       const db = new DatabaseSync(process.argv[1]);
       db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
       db.exec(readFileSync(0, 'utf8'));
-      if (process.argv[2] !== 'partial') db.exec('PRAGMA user_version=${BUDDY_MIGRATION_SCHEMA_VERSION}');
+      if (process.argv[2] !== 'partial') db.exec('PRAGMA user_version=43');
       if (process.argv[2] === 'after-commit') db.exec('COMMIT');
       writeSync(1, JSON.stringify(db.prepare('SELECT data_generation FROM storage_profile').get()));
       process.kill(process.pid, 'SIGKILL');
@@ -220,7 +220,7 @@ describe('persistence schema migration', { timeout: MIGRATION_TEST_TIMEOUT }, ()
     expect(interrupted.error, 'Migration test subprocess must start').toBeUndefined()
     expect(interrupted.signal, interrupted.stderr).toBe('SIGKILL')
     const raw = new DatabaseSync(databasePath)
-    expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: checkpoint === 'after-commit' ? BUDDY_MIGRATION_SCHEMA_VERSION : BUDDY_SCHEMA_VERSION })
+    expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: checkpoint === 'after-commit' ? 43 : BUDDY_SCHEMA_VERSION })
     if (checkpoint !== 'after-commit')
       expect(raw.prepare('SELECT name FROM sqlite_master WHERE name = \'storage_profile\'').get()).toBeUndefined()
     raw.close()

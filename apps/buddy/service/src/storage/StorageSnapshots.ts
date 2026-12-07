@@ -8,7 +8,7 @@ import { rawFsPromises } from '../../../platform/storage/rawFs'
 import { packSnapshotFile } from '../../../platform/storage/snapshotFile'
 import { readSnapshotManifest, writeSnapshotManifest } from '../../../platform/storage/SnapshotRepository'
 import { isMissing, readStorageJson, storageError, syncStorageDirectory, syncStorageFile } from '../../../platform/storage/storageFiles'
-import { copyStorageTree, syncStorageDirectories, walkStorage } from '../../../platform/storage/storageTree'
+import { copyStorageTree, hashStorageFile, syncStorageDirectories, walkStorage } from '../../../platform/storage/storageTree'
 import { verifySnapshotFiles } from '../../../platform/storage/verifySnapshotFiles'
 import { summarizeStorageBackupCategories } from '../../../shared/diagnostics/storageBackupFailure'
 import { backupCollectionAllowed, backupScopes } from '../../../shared/storage/backupScope'
@@ -66,13 +66,26 @@ function pruneEmptyDraftDirectories(entries: StorageEntry[], draftIds?: Readonly
   return entries.filter(entry => !entry.directory || !entry.path.startsWith('buddy/drafts/') || retained.has(entry.path.split('/', 3)[2]!.toLowerCase()))
 }
 
+export interface StagedStorageSnapshot {
+  copiedHashes: Map<string, string>
+  createdAt: string
+  id: string
+  root: string
+  dataId: string
+  stage: string
+  excludedLinks: number
+  paths: string[]
+  options: BackupOptions & { automatic?: string }
+  hasEncryptedCredentials: boolean
+}
+
 export function snapshotDirectory(root: string, id: string): string {
   return join(root, 'exports', 'snapshots', id)
 }
-export async function createStorageSnapshot(root: string, dataId: string, signal: AbortSignal, report: StorageReporter, privateDirectoriesExecutable?: string, options: BackupOptions & { automatic?: string } = { scopes: [...backupScopes], credentials: false }, encryptedCredentials?: Uint8Array): Promise<SnapshotManifest> {
+
+export async function stageStorageSnapshot(root: string, dataId: string, signal: AbortSignal, report: StorageReporter, privateDirectoriesExecutable?: string, options: BackupOptions & { automatic?: string } = { scopes: [...backupScopes], credentials: false }, encryptedCredentials?: Uint8Array): Promise<StagedStorageSnapshot> {
   signal.throwIfAborted()
   const id = randomUUID()
-  const directory = snapshotDirectory(root, id)
   const stage = snapshotDirectory(root, `.storage-${id}`)
   let excludedLinks = 0
   await ensurePrivateDirectories([stage], privateDirectoriesExecutable)
@@ -113,7 +126,8 @@ export async function createStorageSnapshot(root: string, dataId: string, signal
       entries,
       totalBytes: entries.reduce((sum, entry) => sum + entry.size, 0),
     }
-    await copyStorageTree(root, join(stage, 'files'), { signal, report, privateDirectoriesExecutable, plan: copyPlan })
+    const copiedHashes = new Map<string, string>()
+    await copyStorageTree(root, join(stage, 'files'), { signal, report, privateDirectoriesExecutable, plan: copyPlan, deferCopyVerification: (path, digest) => copiedHashes.set(path, digest) })
     signal.throwIfAborted()
     if (!(await lstat(join(stage, 'files', 'buddy', 'buddy.sqlite3')).catch((error) => {
       if (isMissing(error))
@@ -122,8 +136,40 @@ export async function createStorageSnapshot(root: string, dataId: string, signal
     })).isFile()) {
       throw storageError('SNAPSHOT_DATABASE_MISSING')
     }
+    if (encryptedCredentials)
+      await writeFile(join(stage, 'files', 'credentials.enc'), encryptedCredentials, { mode: 0o600, flush: true })
+    return {
+      id,
+      root,
+      createdAt: new Date().toISOString(),
+      copiedHashes,
+      dataId,
+      stage,
+      excludedLinks,
+      paths,
+      options,
+      hasEncryptedCredentials: !!encryptedCredentials,
+    }
+  }
+  catch (error) {
+    await rm(stage, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export async function finalizeStorageSnapshot(staged: StagedStorageSnapshot, signal: AbortSignal, report: StorageReporter): Promise<SnapshotManifest> {
+  const { id, root, dataId, stage, excludedLinks, paths, options, hasEncryptedCredentials } = staged
+  const directory = snapshotDirectory(root, id)
+  try {
+    signal.throwIfAborted()
+    report({ phase: 'verifying', completedBytes: 0, totalBytes: null, files: 0, error: null })
+    for (const [path, digest] of staged.copiedHashes) {
+      if (await hashStorageFile(join(stage, 'files', path), signal) !== digest)
+        throw storageError('STORAGE_COPY_INVALID')
+    }
+    report({ phase: 'converting', completedBytes: 0, totalBytes: null, files: 0, error: null })
     const databaseVersion = await rewriteIsolatedSnapshotDatabase(join(stage, 'files', 'buddy', 'buddy.sqlite3'), (database) => {
-      sanitizeRestoredDatabase(database, !!encryptedCredentials)
+      sanitizeRestoredDatabase(database, hasEncryptedCredentials)
       selectBackupDatabase(database, options.scopes, paths)
       if (Object.values(database.prepare('PRAGMA quick_check').get() ?? {})[0] !== 'ok' || database.prepare('PRAGMA foreign_key_check').all().length)
         throw storageError('SNAPSHOT_DATABASE_INVALID')
@@ -142,10 +188,19 @@ export async function createStorageSnapshot(root: string, dataId: string, signal
       if (text !== null)
         await writeFile(path, portableSettings(text), { mode: 0o600, flush: true })
     }
-    if (encryptedCredentials)
-      await writeFile(join(stage, 'files', 'credentials.enc'), encryptedCredentials, { mode: 0o600, flush: true })
-    const files: SnapshotManifest['files'] = []
+    const stagedEntries: StorageEntry[] = []
+    let totalBytes = 0
     for await (const entry of walkStorage(join(stage, 'files'))) {
+      signal.throwIfAborted()
+      stagedEntries.push(entry)
+      if (!entry.directory)
+        totalBytes += entry.size
+    }
+    const files: SnapshotManifest['files'] = []
+    let completedBytes = 0
+    let packedFiles = 0
+    let lastReport = 0
+    for (const entry of stagedEntries) {
       signal.throwIfAborted()
       if (entry.directory) {
         files.push({ kind: 'directory', path: entry.path })
@@ -154,8 +209,15 @@ export async function createStorageSnapshot(root: string, dataId: string, signal
       if (entry.link !== null)
         throw storageError('SNAPSHOT_INVALID_LINK')
       files.push({ kind: 'file', path: entry.path, executable: entry.executable, ...await packSnapshotFile(join(stage, 'files', entry.path), entry.size, entry.executable, signal) })
+      completedBytes += entry.size
+      packedFiles++
+      if (Date.now() - lastReport >= 120 || completedBytes === totalBytes) {
+        lastReport = Date.now()
+        report({ phase: 'converting', completedBytes, totalBytes, files: packedFiles, error: null })
+      }
     }
-    const manifest = snapshotManifestSchema.parse({ version: 4, ...(options.automatic ? { automatic: options.automatic } : {}), scopes: options.scopes, credentials: !!encryptedCredentials, id, dataId, sourceRoot: root, createdAt: new Date().toISOString(), databaseVersion, files, excludedLinks })
+    const manifest = snapshotManifestSchema.parse({ version: 4, ...(options.automatic ? { automatic: options.automatic } : {}), scopes: options.scopes, credentials: hasEncryptedCredentials, id, dataId, sourceRoot: root, createdAt: staged.createdAt, databaseVersion, files, excludedLinks })
+    report({ phase: 'verifying', completedBytes: 0, totalBytes: null, files: packedFiles, error: null })
     await verifySnapshotFiles(stage, manifest, signal)
     await writeSnapshotManifest(stage, manifest)
     await syncStorageDirectories(stage)
@@ -168,6 +230,11 @@ export async function createStorageSnapshot(root: string, dataId: string, signal
     await rm(stage, { recursive: true, force: true })
     throw error
   }
+}
+
+export async function createStorageSnapshot(root: string, dataId: string, signal: AbortSignal, report: StorageReporter, privateDirectoriesExecutable?: string, options: BackupOptions & { automatic?: string } = { scopes: [...backupScopes], credentials: false }, encryptedCredentials?: Uint8Array): Promise<SnapshotManifest> {
+  const staged = await stageStorageSnapshot(root, dataId, signal, report, privateDirectoriesExecutable, options, encryptedCredentials)
+  return finalizeStorageSnapshot(staged, signal, report)
 }
 export async function verifyStorageSnapshot(directory: string, signal: AbortSignal): Promise<SnapshotManifest> {
   const manifest = await readSnapshotManifest(directory)

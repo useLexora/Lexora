@@ -83,6 +83,7 @@ export async function copyStorageTree(source: string, target: string, options: {
   privateDirectoriesExecutable?: string
   plan?: StorageCopyPlan
   overwrite?: boolean
+  deferCopyVerification?: (relativePath: string, sha256: string) => void
 }): Promise<void> {
   const { entries, totalBytes } = options.plan ?? await planStorageCopy(source, options)
   await ensurePrivateDirectories([target], options.privateDirectoriesExecutable)
@@ -158,7 +159,10 @@ export async function copyStorageTree(source: string, target: string, options: {
       finally {
         await Promise.all([input.close(), output.close()])
       }
-      if (await hashStorageFile(to, options.signal) !== expected.digest('hex'))
+      const digest = expected.digest('hex')
+      if (options.deferCopyVerification)
+        options.deferCopyVerification(entry.path, digest)
+      else if (await hashStorageFile(to, options.signal) !== digest)
         throw storageError('STORAGE_COPY_INVALID')
     }
     files++

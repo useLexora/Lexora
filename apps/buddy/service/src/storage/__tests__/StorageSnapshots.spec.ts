@@ -15,7 +15,7 @@ import { createAutomationRepositories } from '../automationRepository'
 import { createComposerDraftRepository } from '../composerDraftRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
 import { runStorageMigration } from '../StorageMigration'
-import { createStorageSnapshot, snapshotDirectory, verifyStorageSnapshot } from '../StorageSnapshots'
+import { createStorageSnapshot, finalizeStorageSnapshot, snapshotDirectory, stageStorageSnapshot, verifyStorageSnapshot } from '../StorageSnapshots'
 
 const privateDirectoriesExecutable = resolveBuddyPrivateDirectories({ appPath: process.cwd(), resourcesPath: '', isPackaged: false })
 const directories: string[] = []
@@ -177,4 +177,45 @@ it('excludes regenerable workspace caches, web-cache, retired sqlite events, unu
   expect(backupDirectoryAllowed('buddy/conversations/task-1/workspace/node_modules/pkg/index.js', backupScopes)).toBe(true)
   expect(backupDirectoryAllowed('buddy/conversations/task-1/events/legacy-run.jsonl', backupScopes)).toBe(true)
   expect(backupDirectoryAllowed('buddy/conversations/task-1/web-cache/cached.txt', backupScopes)).toBe(true)
+})
+
+it('finalizes a staged snapshot independently from live writes and cleans up stage on background abort', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lexora-snapshot-two-phase-'))
+  directories.push(directory)
+  const root = join(directory, 'profile')
+  const identity = { version: 1 as const, layoutVersion: 1 as const, dataId: randomUUID(), generation: randomUUID() }
+  await writeStorageJson(join(root, 'storage.json'), identity)
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'workspace'), { recursive: true })
+  const liveFile = join(root, 'buddy', 'conversations', 'task-1', 'workspace', 'note.txt')
+  await writeFile(liveFile, 'frozen-version')
+  const database = openBuddyDatabase({ databasePath: join(root, 'buddy', 'buddy.sqlite3') })
+  database.close()
+
+  const controller = new AbortController()
+  const phases: string[] = []
+  const staged = await stageStorageSnapshot(root, identity.dataId, controller.signal, progress => phases.push(progress.phase), privateDirectoriesExecutable)
+
+  // Live writes after stage completes must not corrupt or alter the finalized snapshot.
+  await writeFile(liveFile, 'mutated-after-stage')
+  const manifest = await finalizeStorageSnapshot(staged, controller.signal, progress => phases.push(progress.phase))
+  expect(await verifyStorageSnapshot(snapshotDirectory(root, manifest.id), controller.signal)).toEqual(manifest)
+  expect(phases).toContain('converting')
+  expect(phases).toContain('verifying')
+
+  const extracted = join(directory, 'extracted')
+  await extractSnapshotFiles(snapshotDirectory(root, manifest.id), extracted, manifest, { signal: controller.signal, report: () => {}, privateDirectoriesExecutable })
+  expect(await readFile(join(extracted, 'buddy', 'conversations', 'task-1', 'workspace', 'note.txt'), 'utf8')).toBe('frozen-version')
+  expect((await readdir(join(root, 'exports', 'snapshots'))).filter(name => name.startsWith('.storage-'))).toEqual([])
+
+  const damaged = await stageStorageSnapshot(root, identity.dataId, controller.signal, () => {}, privateDirectoriesExecutable)
+  await writeFile(join(damaged.stage, 'files', 'buddy', 'conversations', 'task-1', 'workspace', 'note.txt'), 'corrupt-stage')
+  await expect(finalizeStorageSnapshot(damaged, controller.signal, () => {})).rejects.toThrow('STORAGE_COPY_INVALID')
+  expect(await readdir(join(root, 'exports', 'snapshots'))).toEqual([manifest.id])
+
+  // Aborting during background finalize cleans up the temporary stage directory.
+  const abortedController = new AbortController()
+  const secondStage = await stageStorageSnapshot(root, identity.dataId, abortedController.signal, () => {}, privateDirectoriesExecutable)
+  abortedController.abort()
+  await expect(finalizeStorageSnapshot(secondStage, abortedController.signal, () => {})).rejects.toMatchObject({ name: 'AbortError' })
+  expect((await readdir(join(root, 'exports', 'snapshots'))).filter(name => name.startsWith('.storage-'))).toEqual([])
 })

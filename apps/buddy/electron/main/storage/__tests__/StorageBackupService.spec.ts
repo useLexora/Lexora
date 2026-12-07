@@ -16,9 +16,13 @@ import { applicationLogRecordSchema } from '../../../../shared/diagnostics/appli
 import { summarizeStorageBackupCategories } from '../../../../shared/diagnostics/storageBackupFailure'
 import { LexoraConfigStore } from '../../config/LexoraConfigStore'
 import { DesktopDiagnosticLogger } from '../../desktopDiagnostics'
+import { startSnapshotWorker } from '../runStorageWorker'
 import { StorageBackupService } from '../StorageBackupService'
 
 vi.mock('electron', () => ({ safeStorage: {} }))
+vi.mock('../runStorageWorker', () => ({
+  startSnapshotWorker: vi.fn(),
+}))
 
 async function retentionFixture() {
   const root = await createTemporaryDirectory('lexora-backup-retention-')
@@ -215,4 +219,54 @@ it('deletes only the selected backup and protects pending uploads and restores',
   await f.backups.run(() => f.backups.remove(id))
   await expect(access(f.backups.snapshots.directory(id))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readFile(join(f.backups.snapshots.directory(neighbor), 'files/buddy/buddy.sqlite3'), 'utf8')).toBe('snapshot-2')
+})
+
+it('resumes runtime immediately after stage completes and cleans orphan stage directories during prune', async () => {
+  const f = await retentionFixture()
+  const orphanStage = join(f.backups.snapshots.root, `.storage-${randomUUID()}`)
+  const existingId = await f.add(1)
+  await mkdir(orphanStage, { recursive: true })
+  await writeFile(join(orphanStage, 'partial'), 'temp')
+  await f.backups.run(() => f.backups.prune())
+  await expect(access(orphanStage)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(access(f.backups.snapshots.directory(existingId))).resolves.toBeUndefined()
+
+  const events: string[] = []
+  const staged = Promise.withResolvers<void>()
+  const completed = Promise.withResolvers<Awaited<ReturnType<typeof f.backups.snapshots.read>>>()
+  vi.mocked(startSnapshotWorker).mockImplementationOnce(() => ({
+    staged: staged.promise,
+    completed: completed.promise,
+  }))
+  const runtime = {
+    configStore: f.configStore,
+    service: { request: async () => false },
+    withStoppedStorage: async <T>(operation: () => Promise<T>): Promise<T> => {
+      events.push('stopped')
+      try {
+        return await operation()
+      }
+      finally {
+        events.push('resumed')
+      }
+    },
+  } as unknown as DesktopRuntimeHost
+  const environment = {
+    paths: { lexoraHome: f.root, buddyHome: join(f.root, 'buddy') },
+    storage: {
+      state: { identity: { dataId: randomUUID() } },
+      privateDirectoriesExecutable: resolveBuddyPrivateDirectories({ appPath: process.cwd(), resourcesPath: '', isPackaged: false }),
+      store: { read: async () => ({ pending: null }) },
+    },
+    diagnostics: { record: () => {} },
+  } as unknown as DesktopEnvironment
+  const service = new StorageBackupService(environment, () => null, runtime)
+  const createPromise = service.create({ scopes: ['tasks'], credentials: false })
+  await vi.waitFor(() => expect(events).toEqual(['stopped']))
+  staged.resolve()
+  await vi.waitFor(() => expect(events).toEqual(['stopped', 'resumed']))
+
+  const manifest = await f.backups.snapshots.read(existingId)
+  completed.resolve(manifest)
+  expect(await createPromise).toMatchObject({ id: existingId })
 })

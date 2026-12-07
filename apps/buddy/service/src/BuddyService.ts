@@ -554,7 +554,7 @@ export async function startBuddyService(
       await service.start()
     }, ['runtime.mutations'])
     const changeCaptureService = await host.start('runtime.change_capture', ({ defer }) => {
-      const service = new ChangeCaptureService({ paths, repository: createChangeSetRepository(options.database), onListenerError: () => record({ event: 'observer.failed', component: 'runtime.change_capture', level: 'warn' }) })
+      const service = new ChangeCaptureService({ paths, repository: createChangeSetRepository(options.database), onMaintenanceDeferred: count => record({ event: 'changes.maintenance_deferred', level: 'warn', count }), onMaintenanceFailure: () => record({ event: 'changes.maintenance_failed', level: 'warn' }), onListenerError: () => record({ event: 'observer.failed', component: 'runtime.change_capture', level: 'warn' }) })
       service.onDidChange(event => record({ event: `changes.${event.kind.replaceAll('-', '_')}`, level: event.errorCode ? 'warn' : 'info', producerInstanceId: event.sourceId, operationId: event.operationId, conversationId: event.conversationId, runId: event.runId, toolCallId: event.toolCallId, revision: event.revision, count: event.count, errorCode: event.errorCode }))
       service.onDidChange((event) => {
         if (event.conversationId && !event.errorCode)
@@ -1440,9 +1440,9 @@ export async function startBuddyService(
           chatQueue.pause(conversationId)
           await extensionActions.cancelAndWait(conversationId)
         },
-        purge: id => attachmentService.withStorageScope(() => options.eventLog instanceof RunEventLog
+        purge: id => changeCaptureService.withConversationPurge(id, () => attachmentService.withStorageScope(() => options.eventLog instanceof RunEventLog
           ? options.eventLog.withConversationPurge(id, () => conversationPurge.purge(id))
-          : conversationPurge.purge(id)),
+          : conversationPurge.purge(id))),
         onObserverError: () => record({ event: 'task.deletion_observer_failed', level: 'warn' }),
       })
       const notification = service.onDidCommit((event) => {
@@ -2140,7 +2140,10 @@ export async function startBuddyService(
           throw error
         }
       },
-      startMaintenance: () => options.eventLog.startMaintenance({ isBusy }),
+      startMaintenance: () => {
+        options.eventLog.startMaintenance({ isBusy })
+        changeCaptureService.startMaintenance({ isBusy })
+      },
       async dispose() {
         productStopping = true
         for (const [actorId, scope] of actorProductScopes) {
@@ -2152,7 +2155,10 @@ export async function startBuddyService(
         for (const scope of actorCommandScopes.values()) scope.stopAccepting()
         clients.stopAccepting()
         try {
-          await options.eventLog.stopMaintenance()
+          await Promise.all([
+            options.eventLog.stopMaintenance(),
+            changeCaptureService.stopMaintenance(),
+          ])
         }
         finally {
           await host.stop().finally(stopLifecycleDiagnostics)
@@ -2165,6 +2171,7 @@ export async function startBuddyService(
         for (const scope of actorCommandScopes.values()) scope.stopAccepting()
         clients.stopAccepting()
         void options.eventLog.stopMaintenance().catch(() => record({ event: 'runtime.maintenance.stop_failed', level: 'error' }))
+        void changeCaptureService.stopMaintenance().catch(() => record({ event: 'runtime.maintenance.stop_failed', level: 'error' }))
         void composerDraftService.dispose()
         void chatTurnService.dispose()
         void chatCommandService.dispose()
