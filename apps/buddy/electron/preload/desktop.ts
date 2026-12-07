@@ -170,10 +170,12 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
     window: Object.freeze({
       // eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
       controls: resolveDesktopWindowControls(process.platform),
+      closeImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId),
       getState: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowGetState),
       minimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),
       onStateChanged: (listener: (state: DesktopWindowState) => void) =>
         subscribe(DESKTOP_IPC_CHANNELS.windowStateChanged, listener),
+      openImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowOpenImagePreview, sessionId),
       toggleMaximize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowToggleMaximize),
     }),
   }

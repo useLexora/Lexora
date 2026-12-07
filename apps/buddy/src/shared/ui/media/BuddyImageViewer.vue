@@ -1,20 +1,15 @@
 <script setup lang="ts">
-import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { ImagePreviewProps } from './imagePreviewChannel'
 import { Add24Regular, ArrowClockwise24Regular, ArrowCounterclockwise24Regular, ArrowDownload24Regular, ChevronLeft24Regular, ChevronRight24Regular, Copy24Regular, Dismiss24Regular, FullScreenMaximize24Regular, Subtract24Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSpin, NTooltip } from 'naive-ui'
-import { computed, shallowRef, useTemplateRef } from 'vue'
+import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useImagePreviewActions } from './useImagePreviewActions'
 import { useImageViewer } from './useImageViewer'
 
-const props = defineProps<{
-  language: BuddyLocale
-  sources: readonly string[]
-  names?: readonly string[]
-  clickToInspect?: boolean
-  referenceImage?: (index: number) => Promise<boolean>
-  referenced?: boolean
+const props = defineProps<ImagePreviewProps & {
+  copySource?: (src: string, signal: AbortSignal) => Promise<void>
 }>()
 const emit = defineEmits<{ close: [] }>()
 const current = defineModel<number>('current', { required: true })
@@ -25,7 +20,7 @@ const index = computed(() => Math.max(0, Math.min(current.value, props.sources.l
 const source = computed(() => props.sources[index.value] ?? '')
 const name = computed(() => props.names?.[index.value] || 'image.png')
 const { ready, failed, ratio, dimensions, fit, originalSize, toggleSize, zoomIn, zoomOut, rotateLeft, rotateRight } = useImageViewer(stage, () => source.value, () => name.value)
-const { busy, feedback, copy, save } = useImagePreviewActions(() => source.value, () => name.value)
+const { busy, feedback, copy, save } = useImagePreviewActions(() => source.value, () => name.value, props.copySource)
 const referencing = shallowRef(false)
 const referencedSources = shallowRef<ReadonlySet<string>>(new Set())
 const alreadyReferenced = computed(() => props.referenced || referencedSources.value.has(source.value))
@@ -68,6 +63,8 @@ const navigationTheme = {
   colorQuaternaryHover: 'color-mix(in srgb, var(--buddy-media-overlay-background) 88%, var(--buddy-media-overlay-text))',
   colorQuaternaryPressed: 'color-mix(in srgb, var(--buddy-media-overlay-background) 82%, var(--buddy-media-overlay-text))',
 }
+
+onMounted(() => root.value?.focus({ preventScroll: true }))
 
 function navigate(delta: number) {
   current.value = Math.max(0, Math.min(index.value + delta, props.sources.length - 1))
@@ -257,6 +254,7 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--buddy-media-overlay-text);
   background: var(--buddy-media-overlay-background);
   backdrop-filter: blur(12px);
+  -webkit-app-region: no-drag;
 }
 
 .buddy-image-viewer__stage {

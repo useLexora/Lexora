@@ -109,6 +109,7 @@ export default {
   'desktop.imagePreview.referenced': 'Referenced',
   'desktop.imagePreview.referenceFailed': 'Could not reference the image. Check that the image and current composer are still available.',
   'desktop.imagePreview.title': 'Image viewer',
+  'desktop.imagePreview.openFailed': 'Could not open the image preview.',
   'desktop.imagePreview.copy': 'Copy image',
   'desktop.imagePreview.copied': 'Image copied',
   'desktop.imagePreview.copyFailed': 'Could not copy the image. It may be unavailable or exceed the size limit.',

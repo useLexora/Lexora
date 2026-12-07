@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { BrowserWindow, Menu, shell } from 'electron'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { createDesktopContextMenuTemplate } from './desktopContextMenu'
-import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
+import { desktopRendererDocumentUrl, isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { microphoneAllowed } from './speech/microphonePermission'
 
 type DesktopWindowColors = Pick<ThemeColors, 'canvas' | 'muted'>
@@ -190,13 +190,7 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
   return {
     window,
     async load() {
-      if (options.rendererUrl) {
-        trustedRendererUrl = new URL('/', options.rendererUrl).toString()
-        await window.loadURL(`${trustedRendererUrl}#/tasks`)
-        return
-      }
-
-      trustedRendererUrl = 'lexora-app://renderer/index.html'
+      trustedRendererUrl = desktopRendererDocumentUrl(options.rendererUrl)
       await window.loadURL(`${trustedRendererUrl}#/tasks`)
     },
   }
