@@ -18,6 +18,7 @@ import { NButton, NSpin } from 'naive-ui'
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
+import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
 import {
   formatChatDayDividerLabel,
 } from '../../model/transcript/chatMessageTime'
@@ -38,6 +39,7 @@ import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
 import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
 import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
+import { useChatImagePreview } from './useChatImagePreview'
 
 const props = defineProps<{
   activeBranchId: string
@@ -80,6 +82,7 @@ const emit = defineEmits<{
 defineSlots<{ tail?: () => unknown }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const { preview, prepareImage, openImage } = useChatImagePreview(() => props.language)
 provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
 provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
@@ -95,6 +98,7 @@ const executionAnchors = computed(() => bindings.value.executionAnchors)
 let outlineHighlightTimer: number | null = null
 watch([() => props.conversationId, () => props.activeBranchId], () => {
   activeOutlineMessageId.value = null
+  preview.value = null
   clearOutlineHighlight()
 })
 
@@ -207,7 +211,14 @@ onBeforeUnmount(clearOutlineHighlight)
     role="log"
     data-theme-surface="layout"
     @click.capture="handleReaderLayoutIntent"
+    @load.capture="prepareImage"
+    @click="openImage"
+    @keydown="openImage"
   >
+    <BuddyImagePreview
+      v-if="preview" show click-to-inspect :language="language" :sources="[preview.src]" :names="[preview.name]"
+      @update:show="show => { if (!show) preview = null }"
+    />
     <div
       v-if="isRestoringPosition || isLoadingOlderMessages"
       class="buddy-chat-message-list__history-status absolute z-2 top-[0.45rem] left-[50%] flex max-w-[calc(100%_-_1rem)] items-center gap-[0.4rem] border-1 border-solid border-border rounded-micro bg-raised text-muted text-[0.68rem] py-1 px-[0.6rem]"
@@ -425,6 +436,15 @@ onBeforeUnmount(clearOutlineHighlight)
 </template>
 
 <style scoped lang="scss">
+.buddy-chat-message-list :deep(img[aria-haspopup='dialog']) {
+  cursor: zoom-in;
+
+  &:focus-visible {
+    outline: 2px solid var(--buddy-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
 .buddy-chat-message-list__history-status {
   transform: translateX(-50%);
 }

@@ -12,6 +12,7 @@ const props = defineProps<{
   language: BuddyLocale
   sources: readonly string[]
   names?: readonly string[]
+  clickToInspect?: boolean
   referenceImage?: (index: number) => Promise<boolean>
   referenced?: boolean
 }>()
@@ -71,6 +72,28 @@ const navigationTheme = {
 function navigate(delta: number) {
   current.value = Math.max(0, Math.min(index.value + delta, props.sources.length - 1))
   root.value?.focus({ preventScroll: true })
+}
+
+let press: PointerEvent | null = null
+
+function startStagePress(event: PointerEvent) {
+  press = props.clickToInspect && event.isPrimary && event.button === 0 ? event : null
+}
+
+function trackStagePress(event: PointerEvent) {
+  if (press && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 4)
+    press = null
+}
+
+function clickStage(event: MouseEvent) {
+  const start = press
+  press = null
+  if (!start || event.detail > 1 || event.target !== start.target)
+    return
+  if (event.target instanceof HTMLImageElement)
+    toggleSize()
+  else if (event.target instanceof Element && (event.target === stage.value || event.target.matches('.viewer-canvas, .viewer-container')))
+    emit('close')
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -146,7 +169,12 @@ function onKeydown(event: KeyboardEvent) {
     </header>
 
     <div class="relative min-h-0 min-w-0">
-      <div ref="stage" class="buddy-image-viewer__stage absolute inset-0 overflow-hidden" @dblclick="toggleSize" />
+      <div
+        ref="stage" class="buddy-image-viewer__stage absolute inset-0 overflow-hidden"
+        :class="{ 'is-inspectable': clickToInspect, 'is-original-size': Math.abs(ratio - 1) < 0.001 }"
+        @pointerdown="startStagePress" @pointermove="trackStagePress" @pointercancel="press = null"
+        @click="clickStage" @dblclick="!clickToInspect && toggleSize()"
+      />
       <div v-if="failed" class="absolute inset-0 flex items-center justify-center pointer-events-none" role="alert">
         {{ t('desktop.imagePreview.loadFailed') }}
       </div>
@@ -242,6 +270,18 @@ function onKeydown(event: KeyboardEvent) {
 
   :deep(.viewer-canvas:active) {
     cursor: grabbing;
+  }
+
+  &.is-inspectable :deep(.viewer-canvas) {
+    cursor: default;
+  }
+
+  &.is-inspectable :deep(.viewer-canvas img) {
+    cursor: zoom-in;
+  }
+
+  &.is-inspectable.is-original-size :deep(.viewer-canvas img) {
+    cursor: zoom-out;
   }
 }
 

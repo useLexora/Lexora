@@ -8,6 +8,7 @@ const props = defineProps<{
   language: BuddyLocale
   sources: readonly string[]
   names?: readonly string[]
+  clickToInspect?: boolean
   referenceImage?: (index: number) => Promise<boolean>
   referenced?: boolean
 }>()
@@ -24,7 +25,7 @@ watch(() => props.sources.length, (length) => {
     <BuddyImageViewer
       v-if="show && sources.length"
       v-model:current="current"
-      :language="language" :sources="sources" :names="names" :reference-image="referenceImage" :referenced="referenced"
+      :language="language" :sources="sources" :names="names" :reference-image="referenceImage" :referenced="referenced" :click-to-inspect="clickToInspect"
       @close="show = false"
     />
   </NModal>
