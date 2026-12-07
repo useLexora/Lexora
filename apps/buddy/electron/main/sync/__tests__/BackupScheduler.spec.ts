@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { backupScopes } from '../../../../shared/storage/backupScope'
 import { nextBackupTime } from '../../../../shared/sync/backupSchedule'
 import { BackupScheduler } from '../BackupScheduler'
 
 async function fixture() {
+  const elapsedClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+  onTestFinished(() => elapsedClock.mockRestore())
   const root = await createTemporaryDirectory('lexora-scheduler-')
   const connectionId = randomUUID()
   const created: string[] = []
@@ -88,6 +90,7 @@ it('defers busy tasks, persists the failed upload, and retries the same snapshot
   scheduler.dispose()
   const schedulePath = join(f.root, 'device/backup-schedules.json')
   const legacy = JSON.parse(await readFile(schedulePath, 'utf8'))
+  delete legacy.records[0].consecutiveFailures
   legacy.records[0].policy.localKeep = 1
   legacy.records[0].policy.remoteKeep = 1
   await writeFile(schedulePath, JSON.stringify(legacy))
@@ -218,4 +221,117 @@ it('defers a failed upload when switching back while preserving its pending snap
   await scheduler.tick(new Date(scheduler.state()[0]!.nextRunAt!))
   expect(f.created).toHaveLength(1)
   expect(f.uploaded).toEqual([...pending])
+})
+
+it('stops retrying deterministic snapshot failures immediately and advances to the next scheduled occurrence', async () => {
+  const f = await fixture()
+  const backups = {
+    busy: false,
+    run: async <T>(action: () => Promise<T>) => action(),
+    prune: async () => {},
+    create: async () => {
+      throw new Error('SNAPSHOT_ENTRY_LIMIT_EXCEEDED')
+    },
+  }
+  const hub = {
+    state: () => ({ enabled: true, selectedAdapter: 'webdav' as const, activeConnectionId: f.connectionId, activity: null, schedules: [], scheduleError: false, connections: [{ id: f.connectionId, adapter: 'webdav' as const, name: 'fixture', endpoint: 'https://example.invalid', username: 'fixture' }] }),
+    run: async () => {},
+  }
+  const scheduler = new BackupScheduler(f.root, backups, hub, { read: async () => null, write: async () => {}, delete: async () => {}, listProviders: async () => [] }, () => {})
+  await scheduler.initialize()
+  const due = new Date('2026-10-14T20:00:00Z')
+  await scheduler.save(f.connectionId, f.policy, new Date('2026-10-14T00:00:00Z'))
+  await scheduler.tick(due)
+  expect(scheduler.state()[0]).toMatchObject({ status: 'failed', error: 'SNAPSHOT_ENTRY_LIMIT_EXCEEDED', retryAt: null })
+  expect(Date.parse(scheduler.state()[0]!.nextRunAt!)).toBeGreaterThan(due.getTime())
+  await scheduler.tick(new Date(due.getTime() + 10 * 60_000))
+  expect(scheduler.state()[0]?.retryAt).toBeNull()
+})
+
+it('bounds local snapshot transient retries across restarts and backs off pending remote uploads up to three times', async () => {
+  const f = await fixture()
+  let localAttempts = 0
+  let failLocal = true
+  const uploadAttempts: string[] = []
+  let uploadError = 'SYNC_NETWORK_ERROR'
+  const created: string[] = []
+  const backups = {
+    busy: false,
+    run: async <T>(action: () => Promise<T>) => action(),
+    prune: async () => {},
+    create: async () => {
+      localAttempts += 1
+      if (failLocal)
+        throw new Error('STORAGE_SOURCE_CHANGED')
+      const id = randomUUID()
+      created.push(id)
+      return { id, scopes: [...backupScopes], credentials: false, createdAt: new Date().toISOString(), files: 1, bytes: 1, excludedLinks: 0 }
+    },
+  }
+  const hub = {
+    state: () => ({ enabled: true, selectedAdapter: 'webdav' as const, activeConnectionId: f.connectionId, activity: null, schedules: [], scheduleError: false, connections: [{ id: f.connectionId, adapter: 'webdav' as const, name: 'fixture', endpoint: 'https://example.invalid', username: 'fixture' }] }),
+    run: async (_action: string, _connection: string, id?: string) => {
+      uploadAttempts.push(id!)
+      throw new Error(uploadError)
+    },
+  }
+  const make = () => new BackupScheduler(f.root, backups, hub, { read: async () => null, write: async () => {}, delete: async () => {}, listProviders: async () => [] }, () => {})
+  let scheduler = make()
+  await scheduler.initialize()
+  const start = new Date('2026-10-14T00:00:00Z')
+  await scheduler.save(f.connectionId, f.policy, start)
+  const due = new Date(scheduler.state()[0]!.nextRunAt!)
+  await scheduler.tick(due)
+  expect(localAttempts).toBe(1)
+  expect(scheduler.state()[0]).toMatchObject({ status: 'failed', error: 'STORAGE_SOURCE_CHANGED', retryAt: new Date(due.getTime() + 5 * 60_000).toISOString() })
+  scheduler.dispose()
+  scheduler = make()
+  await scheduler.initialize()
+  const second = new Date(due.getTime() + 5 * 60_000)
+  await scheduler.tick(second)
+  expect(localAttempts).toBe(2)
+  expect(scheduler.state()[0]).toMatchObject({ status: 'failed', error: 'STORAGE_SOURCE_CHANGED', retryAt: null })
+  expect(Date.parse(scheduler.state()[0]!.nextRunAt!)).toBeGreaterThan(second.getTime())
+  await scheduler.tick(new Date(second.getTime() + 10 * 60_000))
+  expect(localAttempts).toBe(2)
+
+  const nextCycle = new Date(scheduler.state()[0]!.nextRunAt!)
+  await scheduler.tick(nextCycle)
+  const localRetry = new Date(nextCycle.getTime() + 5 * 60_000)
+  expect(scheduler.state()[0]?.retryAt).toBe(localRetry.toISOString())
+  failLocal = false
+  await scheduler.tick(localRetry)
+  let attempt = localRetry
+  for (const minutes of [5, 15, 60]) {
+    attempt = new Date(attempt.getTime() + minutes * 60_000)
+    expect(scheduler.state()[0]?.retryAt).toBe(attempt.toISOString())
+    scheduler.dispose()
+    scheduler = make()
+    await scheduler.initialize()
+    await scheduler.tick(attempt)
+  }
+  expect(scheduler.state()[0]?.retryAt).toBeNull()
+  expect(created).toHaveLength(1)
+  expect(uploadAttempts).toEqual(Array.from({ length: 4 }).fill(created[0]))
+
+  const schedulePath = join(f.root, 'device/backup-schedules.json')
+  const legacy = JSON.parse(await readFile(schedulePath, 'utf8'))
+  legacy.records[0].consecutiveFailures = 4
+  await writeFile(schedulePath, JSON.stringify(legacy))
+  scheduler.dispose()
+  scheduler = make()
+  await scheduler.initialize()
+  const nextUpload = new Date(scheduler.state()[0]!.nextRunAt!)
+  await scheduler.tick(nextUpload)
+  expect(scheduler.state()[0]?.retryAt).toBe(new Date(nextUpload.getTime() + 5 * 60_000).toISOString())
+  uploadError = 'SYNC_AUTHENTICATION_FAILED'
+  await scheduler.tick(new Date(scheduler.state()[0]!.retryAt!))
+  expect(scheduler.state()[0]).toMatchObject({ retryAt: null, error: uploadError })
+  uploadError = 'SYNC_NETWORK_ERROR'
+  const afterAuth = new Date(scheduler.state()[0]!.nextRunAt!)
+  await scheduler.tick(afterAuth)
+  expect(scheduler.state()[0]?.retryAt).toBe(new Date(afterAuth.getTime() + 5 * 60_000).toISOString())
+  expect(scheduler.protectedSnapshots()).toEqual(new Set(created))
+  expect(created).toHaveLength(1)
+  expect(uploadAttempts).toEqual(Array.from({ length: 7 }).fill(created[0]))
 })

@@ -1,10 +1,12 @@
 import type { SnapshotManifest } from '../../shared/storage/snapshot'
-import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { snapshotStoredBytes } from '../../shared/storage/snapshot'
+import { rawFsPromises } from './rawFs'
 import { consumeSnapshotFile } from './snapshotFile'
 import { storageError } from './storageFiles'
 import { walkStorage } from './storageTree'
+
+const { lstat } = rawFsPromises
 
 export async function verifySnapshotFiles(directory: string, manifest: SnapshotManifest, signal: AbortSignal): Promise<void> {
   const root = join(directory, 'files')

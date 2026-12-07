@@ -315,11 +315,39 @@ describe('durable event maintenance', () => {
     expect(await f.log.compactTerminalRun('run-1')).toBe(0)
     f.database.exec('UPDATE run_event_maintenance SET compaction_version = 0')
     expect(await f.log.compactTerminalRuns()).toBe(0)
-    expect(maintenance(f.database)).toMatchObject({ compaction_version: 1, compaction_pending: 0 })
+    expect(maintenance(f.database)).toMatchObject({ compaction_version: 2, compaction_pending: 0 })
     f.database.exec('UPDATE run_event_maintenance SET projection_version = 0')
     expect(await f.log.recoverAll()).toMatchObject({ scanned: 1, rebuilt: 1 })
     expect((await f.log.read('run-1')).map(event => event.sequence)).toEqual([1, 3])
     expect(await f.log.append({ runId: 'run-1', type: 'audit.next', payload: {} })).toMatchObject({ sequence: 4 })
+  })
+
+  it('prunes intermediate tool.phase rows for completed tools while preserving cancelled and unfinished tool phases', async () => {
+    const f = await fixture()
+    await f.log.appendBatch([
+      { runId: 'run-1', type: 'run.started', payload: {} },
+      { runId: 'run-1', type: 'tool.started', payload: { toolCallId: 'done-1', toolName: 'bash' } },
+      { runId: 'run-1', type: 'tool.phase', payload: { toolCallId: 'done-1', toolName: 'bash', timing: { phase: 'executing', executionBasis: 'backend' } } },
+      { runId: 'run-1', type: 'tool.phase', payload: { toolCallId: 'done-1', toolName: 'bash', timing: { phase: 'finished', outcome: 'completed' } } },
+      { runId: 'run-1', type: 'tool.completed', payload: { toolCallId: 'done-1', toolName: 'bash' } },
+      { runId: 'run-1', type: 'tool.started', payload: { toolCallId: 'cancelled-1', toolName: 'bash' } },
+      { runId: 'run-1', type: 'tool.phase', payload: { toolCallId: 'cancelled-1', toolName: 'bash', timing: { phase: 'executing', executionBasis: 'backend' } } },
+      { runId: 'run-1', type: 'tool.phase', payload: { toolCallId: 'cancelled-1', toolName: 'bash', timing: { phase: 'finished', outcome: 'cancelled' } } },
+      { runId: 'run-1', type: 'tool.completed', payload: { toolCallId: 'cancelled-1', toolName: 'bash' } },
+      { runId: 'run-1', type: 'tool.started', payload: { toolCallId: 'interrupted-1', toolName: 'bash' } },
+      { runId: 'run-1', type: 'tool.phase', payload: { toolCallId: 'interrupted-1', toolName: 'bash', timing: { phase: 'executing', executionBasis: 'backend' } } },
+      { runId: 'run-1', type: 'run.completed', payload: {} },
+    ])
+    expect(await f.log.compactTerminalRun('run-1')).toBe(3)
+    const retainedPhases = (await f.log.read('run-1')).filter(event => event.type === 'tool.phase')
+    expect(retainedPhases.map(event => ({
+      toolCallId: (event.payload as { toolCallId?: string }).toolCallId,
+      phase: (event.payload as { timing?: { phase?: string, outcome?: string } }).timing?.phase,
+      outcome: (event.payload as { timing?: { phase?: string, outcome?: string } }).timing?.outcome,
+    }))).toEqual([
+      { toolCallId: 'cancelled-1', phase: 'finished', outcome: 'cancelled' },
+      { toolCallId: 'interrupted-1', phase: 'executing', outcome: undefined },
+    ])
   })
 })
 

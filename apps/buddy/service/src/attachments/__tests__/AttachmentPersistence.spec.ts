@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Buffer } from 'node:buffer'
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -66,6 +66,23 @@ function bind(database: DatabaseSync, path: string, id: string) {
 }
 
 describe('persistent managed attachment lifecycle', () => {
+  it('keeps empty directories for every persisted draft and protected managed file, not just local draft slots', async () => {
+    const { database, paths, service, repository } = await setup()
+    database.exec(`INSERT INTO storage_actors VALUES ('device-1', 'device', 'active', '2026-10-01');
+      INSERT INTO composer_drafts (id, owner_actor_id, scope_kind, content_json, approval_policy, execution_profile, created_at, updated_at)
+        VALUES ('local-draft', 'desktop-local', 'global', '{}', 'policy', 'workspace_write', '2026-10-01', '2026-10-01'),
+               ('remote-draft', 'device-1', 'global', '{}', 'policy', 'workspace_write', '2026-10-01', '2026-10-01')`)
+    for (const id of ['local-draft', 'remote-draft', 'exported', 'orphan'])
+      await mkdir(paths.draftAttachments(id), { recursive: true })
+    const file = repository.persistence!.adopt({ path: join(paths.draftAttachments('exported'), 'file.txt'), sizeBytes: 0, sha256: '0'.repeat(64) })
+    repository.persistence!.reference(file.id, { kind: 'export', ownerId: 'export', bindingId: 'snapshot' })
+
+    await service.reconcileStorage()
+    for (const id of ['local-draft', 'remote-draft', 'exported'])
+      expect(await readdir(paths.draftAttachments(id))).toEqual([])
+    await expect(readdir(dirname(paths.draftAttachments('orphan')))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('protects source and destination through preparation and atomically changes ownership', async () => {
     const fixture = await setup()
     const { record, prepared, target } = await prepare(fixture)

@@ -10,6 +10,35 @@ import { readStorageJson, writeStorageJson } from '../../../platform/storage/sto
 import { backupScopes } from '../../../shared/storage/backupScope'
 import { backupScheduleInputSchema, backupScheduleSchema, nextBackupTime } from '../../../shared/sync/backupSchedule'
 
+const WAITING_ERROR_CODES = new Set(['SNAPSHOT_RUNTIME_BUSY', 'STORAGE_OPERATION_PENDING', 'SYNC_BUSY'])
+const DETERMINISTIC_ERROR_CODES = new Set([
+  'SNAPSHOT_ENTRY_LIMIT_EXCEEDED',
+  'SNAPSHOT_MANIFEST_TOO_LARGE',
+  'SNAPSHOT_DATABASE_MISSING',
+  'SNAPSHOT_DATABASE_INVALID',
+  'STORAGE_NO_SPACE',
+  'STORAGE_SPECIAL_FILE',
+  'STORAGE_INVALID_METADATA',
+  'STORAGE_INVALID_PATH',
+  'BACKUP_PASSWORD_REQUIRED',
+  'BACKUP_SCHEDULE_UNAVAILABLE',
+  'CREDENTIAL_STORE_UNAVAILABLE',
+  'SYNC_AUTHENTICATION_FAILED',
+  'SYNC_PERMISSION_DENIED',
+  'SYNC_ENDPOINT_MISSING',
+  'SYNC_REMOTE_DIRECTORY_MISSING',
+  'SYNC_REMOTE_DIRECTORY_INVALID',
+  'SYNC_BUCKET_MISSING',
+  'SYNC_QUOTA_EXCEEDED',
+  'SYNC_REDIRECT_REFUSED',
+  'SYNC_WEBDAV_UNAVAILABLE',
+  'SYNC_S3_UNAVAILABLE',
+  'SYNC_CONFIGURATION_INVALID',
+  'SYNC_REMOTE_CONFLICT',
+])
+const LOCAL_SNAPSHOT_RETRY_DELAYS_MS = [5 * 60_000] as const
+const REMOTE_UPLOAD_RETRY_DELAYS_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000] as const
+
 const recordSchema = z.object({
   connectionId: z.uuid(),
   automatic: z.uuid(),
@@ -25,7 +54,8 @@ const recordSchema = z.object({
   error: z.string().nullable(),
   cleanupError: z.boolean(),
   manual: z.boolean().default(false),
-}).strict()
+  consecutiveFailures: z.number().int().min(0).default(0),
+}).strict().transform(record => ({ ...record, consecutiveFailures: record.retryAt ? record.consecutiveFailures : 0 }))
 const storeSchema = z.object({ version: z.literal(1), records: z.array(recordSchema).max(32) }).strict()
 type ScheduleRecord = z.infer<typeof recordSchema>
 type Backups = Pick<StorageBackupService, 'busy' | 'run' | 'create' | 'prune'>
@@ -126,6 +156,7 @@ export class BackupScheduler {
       error: null,
       cleanupError: false,
       manual: immediate,
+      consecutiveFailures: 0,
     }
     const records = [...this.#records.filter(item => item.connectionId !== connectionId), record]
     await writeStorageJson(this.#path, { version: 1, records })
@@ -154,6 +185,7 @@ export class BackupScheduler {
       record.nextRunAt = nextBackupTime(record.policy, now)
     record.retryAt = null
     record.error = null
+    record.consecutiveFailures = 0
     this.#statuses.set(connectionId, immediate ? 'waiting' : 'idle')
     await this.#persist()
   }
@@ -211,6 +243,7 @@ export class BackupScheduler {
           return
         this.#statuses.set(record.connectionId, 'running')
         this.publish()
+        const startedWallMs = Date.now()
         try {
           if (!record.pendingId) {
             const password = record.credentialId ? await this.credentials.read('backup', record.credentialId) : undefined
@@ -218,15 +251,18 @@ export class BackupScheduler {
               throw new Error('BACKUP_PASSWORD_REQUIRED')
             const snapshot = await this.backups.create({ scopes: record.policy.scopes, credentials: record.policy.credentials, ...(typeof password === 'string' ? { password } : {}) }, record.manual ? undefined : record.automatic)
             record.pendingId = snapshot.id
+            record.consecutiveFailures = 0
             await this.#persist()
           }
           await this.hub.run('upload', record.connectionId, record.pendingId)
-          record.lastSuccessAt = now.toISOString()
-          record.nextRunAt = nextBackupTime(record.policy, now)
+          const completedAt = new Date(now.getTime() + Math.max(0, Date.now() - startedWallMs))
+          record.lastSuccessAt = completedAt.toISOString()
+          record.nextRunAt = nextBackupTime(record.policy, completedAt)
           record.error = null
           record.retryAt = null
           record.pendingId = null
           record.manual = false
+          record.consecutiveFailures = 0
           await this.#persist()
           try {
             await this.backups.prune()
@@ -238,10 +274,28 @@ export class BackupScheduler {
         }
         catch (error) {
           const code = error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : 'BACKUP_FAILED'
-          const waiting = ['SNAPSHOT_RUNTIME_BUSY', 'STORAGE_OPERATION_PENDING', 'SYNC_BUSY'].includes(code)
-          this.#statuses.set(record.connectionId, waiting ? 'waiting' : 'failed')
-          record.error = waiting ? null : code
-          record.retryAt = new Date(now.getTime() + (waiting ? 60_000 : 5 * 60_000)).toISOString()
+          const failedAt = new Date(now.getTime() + Math.max(0, Date.now() - startedWallMs))
+          if (WAITING_ERROR_CODES.has(code)) {
+            this.#statuses.set(record.connectionId, 'waiting')
+            record.error = null
+            record.retryAt = new Date(failedAt.getTime() + 60_000).toISOString()
+            await this.#persist()
+            return
+          }
+          this.#statuses.set(record.connectionId, 'failed')
+          record.error = code
+          const retryDelays = record.pendingId ? REMOTE_UPLOAD_RETRY_DELAYS_MS : LOCAL_SNAPSHOT_RETRY_DELAYS_MS
+          const delayMs = DETERMINISTIC_ERROR_CODES.has(code) ? undefined : retryDelays[record.consecutiveFailures]
+          if (delayMs !== undefined) {
+            record.consecutiveFailures += 1
+            record.retryAt = new Date(failedAt.getTime() + delayMs).toISOString()
+          }
+          else {
+            record.consecutiveFailures = 0
+            record.retryAt = null
+            record.nextRunAt = nextBackupTime(record.policy, failedAt)
+            record.manual = false
+          }
           await this.#persist()
         }
       })

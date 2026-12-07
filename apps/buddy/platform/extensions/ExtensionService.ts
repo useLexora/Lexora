@@ -1851,6 +1851,7 @@ export class ExtensionService {
         throw this.#viewCleanupError
       await this.scheduler.drain()
       await this.store.inference.drain()
+      await this.store.pruneUnusedPackages().catch(() => {})
       return await operation()
     }
     finally {

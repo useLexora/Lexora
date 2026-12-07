@@ -61,6 +61,28 @@ describe('attachment ownership', () => {
     await expect(readFile(attachment!.storedPath)).resolves.toEqual(Buffer.from([1, 2, 3]))
   })
 
+  it('preserves empty directories while a staged copy is leased or an attachment record still points there', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lexora-buddy-draft-lease-'))
+    directories.push(root)
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    databases.push(database)
+    const paths = new BuddyDataPaths(root)
+    const service = new AttachmentService({ paths, repository: createAttachmentRepository(database) })
+    const [record] = await service.registerUploads('source', [{ bytes: Uint8Array.of(1), mimeType: 'text/plain', name: 'source.txt' }])
+    const copy = await service.prepareDraftCopy({ sourceDraftId: 'source', targetDraftId: 'target', attachmentIds: [record!.id] })
+    await unlink(copy.records[0]!.storedPath)
+    await unlink(record!.storedPath)
+    database.prepare('UPDATE attachments SET draft_id = ? WHERE id = ?').run('queue-id', record!.id)
+
+    await service.reconcileStorage()
+    expect(await readdir(paths.draftAttachments('source'))).toEqual([])
+    expect(await readdir(paths.draftAttachments('target'))).toEqual([])
+    await copy.rollback()
+    await service.reconcileStorage()
+    await expect(readdir(paths.draftAttachments('target'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(paths.draftAttachments('source'))).toEqual([])
+  })
+
   it('removes unpublished files while preserving and reporting database-owned files', async () => {
     const root = await mkdtemp(join(tmpdir(), 'lexora-buddy-reconcile-'))
     directories.push(root)
@@ -93,6 +115,6 @@ describe('attachment ownership', () => {
       removedOrphanFiles: 2,
     })
     await expect(readFile(available!.storedPath)).resolves.toEqual(Buffer.from([1]))
-    await expect(readdir(orphanDirectory)).resolves.toEqual([])
+    await expect(readdir(orphanDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
