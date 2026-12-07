@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { ArrowClockwise20Regular, ArrowDown20Regular } from '@vicons/fluent'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { provideChatTranscriptPresentation } from '../modules/tasks/reader'
 import ReaderActivityGroup from './ReaderActivityGroup.vue'
@@ -7,6 +6,7 @@ import { useReaderBridge } from './readerBridge'
 import ReaderHistoryState from './ReaderHistoryState.vue'
 import ReaderMessage from './ReaderMessage.vue'
 import ReaderProgress from './ReaderProgress.vue'
+import ReaderReturnToLatest from './ReaderReturnToLatest.vue'
 import ReaderRunStatus from './ReaderRunStatus.vue'
 import { useReaderStrings } from './readerStrings'
 import ReaderToolCall from './ReaderToolCall.vue'
@@ -37,6 +37,8 @@ const { rows, height, nearHistoryStart, retryOlder, followsEnd, showLatest, anch
 const loadingLatest = computed(() => hasLaterMessages.value && latestState.value?.loading === true)
 const latestError = computed(() => hasLaterMessages.value ? latestState.value?.error : null)
 const latestLabel = computed(() => loadingLatest.value ? labels.value.loadingLatest : latestError.value ? `${labels.value.retryLatest}: ${latestError.value}` : labels.value.latest)
+const latestShape = computed<'rounded' | 'cut'>(() => appearance.value['--reader-latest-shape'] === 'cut' ? 'cut' : 'rounded')
+const latestAccentBar = computed(() => Boolean(appearance.value['--reader-latest-accent-bar']))
 function activateLatest() {
   if (hasLaterMessages.value) {
     if (!loadingLatest.value)
@@ -151,11 +153,15 @@ watch(topic, () => {
       <ReaderProgress :label="labels.loadingLatest" />
     </div>
     <ReaderHistoryState v-if="history && nearHistoryStart && anchorStatus !== 'missing'" :key="topic" :history="history" @retry="retryOlder" />
-    <button v-if="hasLaterMessages || showLatest" type="button" class="latest-button" :class="{ 'latest-failed': latestError }" :disabled="loadingLatest" :aria-busy="loadingLatest" :aria-label="latestLabel" :title="latestLabel" @click="activateLatest">
-      <span v-if="loadingLatest" class="latest-spinner" aria-hidden="true" />
-      <ArrowClockwise20Regular v-else-if="latestError" class="reader-icon" aria-hidden="true" />
-      <ArrowDown20Regular v-else class="reader-icon" aria-hidden="true" />
-    </button>
+    <ReaderReturnToLatest
+      v-if="hasLaterMessages || showLatest"
+      :label="latestLabel"
+      :loading="loadingLatest"
+      :failed="Boolean(latestError)"
+      :shape="latestShape"
+      :accent-bar="latestAccentBar"
+      @activate="activateLatest"
+    />
   </main>
 </template>
 
@@ -167,19 +173,6 @@ watch(topic, () => {
   place-items: center;
   pointer-events: none;
   color: var(--reader-muted);
-}
-.latest-failed { color: var(--reader-accent); }
-.latest-spinner {
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--reader-border);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: latest-spin .8s linear infinite;
-}
-@keyframes latest-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .latest-spinner { animation: none; }
 }
 .anchor-notice {
   position: absolute;

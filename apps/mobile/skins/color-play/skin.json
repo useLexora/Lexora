@@ -20,6 +20,18 @@
         "underlay": "#B5C7FF",
         "offset": 4
       },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#FFFFFF",
+        "activeSurface": "#DCEAFF",
+        "border": "#283DB7",
+        "activeBorder": "#063CE8",
+        "icon": "#173EC9",
+        "activeIcon": "#063CE8",
+        "underlay": "#B5C7FF",
+        "offset": 2,
+        "shadow": "none"
+      },
       "colors": {
         "canvas": "#FCF8F2",
         "app-sidebar": "#FCF8F2",
@@ -584,6 +596,18 @@
         "outline": "#9FAEFF",
         "underlay": "#43588A",
         "offset": 4
+      },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#232D49",
+        "activeSurface": "#303F61",
+        "border": "#9FAEFF",
+        "activeBorder": "#82B2FF",
+        "icon": "#C4D4FF",
+        "activeIcon": "#FFFFFF",
+        "underlay": "#43588A",
+        "offset": 2,
+        "shadow": "none"
       },
       "colors": {
         "canvas": "#171D32",

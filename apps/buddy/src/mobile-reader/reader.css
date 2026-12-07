@@ -196,24 +196,6 @@ button:active {
   display: block;
   font-size: .9231em;
 }
-.latest-button {
-  position: absolute;
-  bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--reader-panel);
-  color: var(--reader-muted);
-  border: 1px solid var(--reader-border);
-  box-shadow: 0 2px 8px #27233012;
-}
 .reader-empty {
   color: var(--reader-muted);
   text-align: center;

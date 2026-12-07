@@ -27,6 +27,20 @@ export function loadSkinCompiler() {
       underlay: color,
       offset: z.number().min(0).max(4),
     }).strict()
+    const returnToLatest = z.object({
+      corners: z.enum(['rounded', 'cut']),
+      surface: color,
+      surfaceEnd: color.optional(),
+      activeSurface: color,
+      border: color,
+      activeBorder: color,
+      icon: color,
+      activeIcon: color,
+      underlay: color,
+      offset: z.number().min(0).max(3),
+      shadow: z.enum(['soft', 'none']).optional(),
+      accentBar: color.optional(),
+    }).strict()
     const variant = z.object({
       connectionSignal: color.optional(),
       feedbackSurface: color.optional(),
@@ -35,6 +49,7 @@ export function loadSkinCompiler() {
       colors: z.record(z.string(), z.string()),
       home: z.record(z.string(), z.unknown()).nullable(),
       newTask: newTask.optional(),
+      returnToLatest: returnToLatest.optional(),
     }).strict()
     const schema = z.object({
       schemaVersion: z.literal(1),
