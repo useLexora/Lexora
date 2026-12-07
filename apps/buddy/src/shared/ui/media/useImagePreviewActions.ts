@@ -2,7 +2,42 @@ import { CLIPBOARD_IMAGE_MAX_BYTES, CLIPBOARD_IMAGE_MAX_PIXELS } from '@buddy-el
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 
-export function useImagePreviewActions(source: () => string, name: () => string) {
+async function readPreviewBlob(src: string, signal: AbortSignal) {
+  const response = await fetch(src, { signal, cache: 'no-store' })
+  if (!response.ok)
+    throw new Error('Image resource is unavailable')
+  const blob = await response.blob()
+  signal.throwIfAborted()
+  return blob
+}
+
+export async function copyPreviewSource(src: string, signal: AbortSignal) {
+  const blob = await readPreviewBlob(src, signal)
+  if (blob.size > CLIPBOARD_IMAGE_MAX_BYTES)
+    throw new Error('Image is too large to copy')
+  const bitmap = await createImageBitmap(blob)
+  try {
+    signal.throwIfAborted()
+    if (bitmap.width * bitmap.height > CLIPBOARD_IMAGE_MAX_PIXELS)
+      throw new Error('Image is too large to copy')
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const context = canvas.getContext('2d')
+    if (!context)
+      throw new Error('Image conversion is unavailable')
+    context.drawImage(bitmap, 0, 0)
+    const png = await canvas.convertToBlob({ type: 'image/png' })
+    if (png.size > CLIPBOARD_IMAGE_MAX_BYTES)
+      throw new Error('Image is too large to copy')
+    const bytes = new Uint8Array(await png.arrayBuffer())
+    signal.throwIfAborted()
+    await requireDesktopApi().clipboard.writeImage(bytes)
+  }
+  finally {
+    bitmap.close()
+  }
+}
+
+export function useImagePreviewActions(source: () => string, name: () => string, copySource = copyPreviewSource) {
   const busy = shallowRef(false)
   const feedback = shallowRef<'desktop.imagePreview.copied' | 'desktop.imagePreview.copyFailed' | 'desktop.imagePreview.saveFailed' | 'desktop.imagePreview.referenced' | 'desktop.imagePreview.referenceFailed' | null>(null)
   let request: AbortController | null = null
@@ -25,12 +60,13 @@ export function useImagePreviewActions(source: () => string, name: () => string)
     const src = source()
     const filename = name()
     try {
-      const response = await fetch(src, { signal: controller.signal, cache: 'no-store' })
-      if (!response.ok)
-        throw new Error('Image resource is unavailable')
-      const blob = await response.blob()
-      controller.signal.throwIfAborted()
-      if (action === 'save') {
+      if (action === 'copy') {
+        await copySource(src, controller.signal)
+        if (!controller.signal.aborted)
+          feedback.value = 'desktop.imagePreview.copied'
+      }
+      else {
+        const blob = await readPreviewBlob(src, controller.signal)
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
         link.href = url
@@ -40,31 +76,6 @@ export function useImagePreviewActions(source: () => string, name: () => string)
           URL.revokeObjectURL(url)
           downloads.delete(url)
         }, 30_000))
-        return
-      }
-      if (blob.size > CLIPBOARD_IMAGE_MAX_BYTES)
-        throw new Error('Image is too large to copy')
-      const bitmap = await createImageBitmap(blob)
-      try {
-        controller.signal.throwIfAborted()
-        if (bitmap.width * bitmap.height > CLIPBOARD_IMAGE_MAX_PIXELS)
-          throw new Error('Image is too large to copy')
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-        const context = canvas.getContext('2d')
-        if (!context)
-          throw new Error('Image conversion is unavailable')
-        context.drawImage(bitmap, 0, 0)
-        const png = await canvas.convertToBlob({ type: 'image/png' })
-        if (png.size > CLIPBOARD_IMAGE_MAX_BYTES)
-          throw new Error('Image is too large to copy')
-        const bytes = new Uint8Array(await png.arrayBuffer())
-        controller.signal.throwIfAborted()
-        await requireDesktopApi().clipboard.writeImage(bytes)
-        if (!controller.signal.aborted)
-          feedback.value = 'desktop.imagePreview.copied'
-      }
-      finally {
-        bitmap.close()
       }
     }
     catch {

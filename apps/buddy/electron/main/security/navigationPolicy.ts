@@ -1,3 +1,7 @@
+export function desktopRendererDocumentUrl(rendererUrl: string | null): string {
+  return rendererUrl ? new URL('/', rendererUrl).href : 'lexora-app://renderer/index.html'
+}
+
 export function isAllowedRendererNavigation(targetUrl: string, rendererUrl: string): boolean {
   const target = parseUrl(targetUrl)
   const renderer = parseUrl(rendererUrl)

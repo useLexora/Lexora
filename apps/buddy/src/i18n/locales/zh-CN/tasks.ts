@@ -107,6 +107,7 @@ export default {
   'desktop.imagePreview.referenced': '已引用',
   'desktop.imagePreview.referenceFailed': '引用失败，请检查图片或当前输入框是否仍可用。',
   'desktop.imagePreview.title': '图片查看',
+  'desktop.imagePreview.openFailed': '无法打开图片预览。',
   'desktop.imagePreview.copy': '复制图片',
   'desktop.imagePreview.copied': '图片已复制',
   'desktop.imagePreview.copyFailed': '复制失败，图片可能不可用或超过大小限制。',

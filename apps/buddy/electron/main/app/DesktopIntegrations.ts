@@ -44,6 +44,7 @@ import { readAuthorizedFileResource, readSpaceFileResource } from '../extensions
 import { registerExtensionIpc } from '../extensions/registerExtensionIpc'
 import { createFeedbackIssueUrl } from '../feedbackIssue'
 import { registerImageIpc } from '../images/registerImageIpc'
+import { registerImagePreviewIpc } from '../images/registerImagePreviewIpc'
 import { registerOcrIpc } from '../images/registerOcrIpc'
 import { registerDesktopIpc } from '../ipc'
 import { registerLocalChatIpc } from '../localChatIpc'
@@ -247,6 +248,7 @@ export class DesktopIntegrations {
       },
       readText: async (target, signal) => spaceTextDocumentSchema.parse(await service.request('spaceFiles.readDocument', target, { signal })).text,
     })
+    this.#subscriptions.push(registerImagePreviewIpc(() => windows.window))
     this.#subscriptions.push(registerImageIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), request: (method, input) => service.request(method, input) }))
     this.#subscriptions.push(registerOcrIpc(() => windows.window, runtime.ocr))
     runtime.speechModels = () => extensions.speech?.list() ?? Promise.resolve([])

@@ -1,19 +1,16 @@
 <script setup lang="ts">
-import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { ImagePreviewProps } from './imagePreviewChannel'
 import { NModal } from 'naive-ui'
 import { watch } from 'vue'
 import BuddyImageViewer from './BuddyImageViewer.vue'
+import { useNativeImagePreview } from './useNativeImagePreview'
 
-const props = defineProps<{
-  language: BuddyLocale
-  sources: readonly string[]
-  names?: readonly string[]
-  clickToInspect?: boolean
-  referenceImage?: (index: number) => Promise<boolean>
-  referenced?: boolean
-}>()
+const props = defineProps<ImagePreviewProps>()
+const native = window.lexoraDesktop?.window?.controls === 'windows-overlay'
 const current = defineModel<number>('current', { default: 0 })
 const show = defineModel<boolean>('show', { default: false })
+if (native)
+  useNativeImagePreview(props, current, show)
 watch(() => props.sources.length, (length) => {
   if (!length)
     show.value = false
@@ -21,7 +18,7 @@ watch(() => props.sources.length, (length) => {
 </script>
 
 <template>
-  <NModal v-model:show="show" :close-on-esc="true" :mask-closable="false">
+  <NModal v-if="!native" v-model:show="show" :close-on-esc="true" :mask-closable="false">
     <BuddyImageViewer
       v-if="show && sources.length"
       v-model:current="current"
