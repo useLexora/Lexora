@@ -185,6 +185,11 @@ it('publishes packaged skills without activating hosts and follows dependency, e
     hashes: { [path]: pending.hashes[path] },
   }])
   expect(pending.hashes[path]).not.toBe(initial.hashes[path])
+  expect(await readFile(join(descriptors[0]!.root, path), 'utf8')).toBe(content)
+  await service.withStoppedStorage(async () => {
+    await expect(readFile(join(descriptors[0]!.root, path))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(store.packageRoot(pending), path), 'utf8')).toBe(updatedContent)
+  })
   await service.uninstall(id)
   expect(await service.skillContributions()).toEqual([])
   expect(hosts).toHaveLength(0)

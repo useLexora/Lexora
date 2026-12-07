@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applicationDiagnosticSchema, readDiagnosticError } from '../applicationDiagnostic'
 import { NetworkStartupError } from '../networkStartupFailure'
+import { summarizeStorageBackupCategories } from '../storageBackupFailure'
 
 describe('safe diagnostic errors', () => {
   it('preserves network startup evidence without inferring a cause or copying endpoint details', () => {
@@ -13,6 +14,25 @@ describe('safe diagnostic errors', () => {
     expect(applicationDiagnosticSchema.safeParse({ event: 'network.start_failed', level: 'warn', failure: { ...error.failure, address: 'fixture-private-endpoint' } }).success).toBe(false)
     expect(new NetworkStartupError('configure_sessions', { code: 'fixture-secret', errno: 'fixture-secret' }).failure).toEqual({ kind: 'network_startup', operation: 'configure_sessions' })
   })
+  it('aggregates across private owners and bounds encoded backup categories and counts', () => {
+    const groups = [
+      ['changes', 'conversations/private-task/changes'],
+      ['workspace', 'spaces/private-space/workspace'],
+      ['events', 'conversations/private-task/events'],
+      ['plugin_packages', 'extensions/packages/private-plugin'],
+      ['web_cache', 'conversations/private-task/web-cache'],
+      ['drafts', 'drafts/private-draft'],
+      ['other', 'private-directory/private-user'],
+    ] as const
+    const paths = groups.flatMap(([, path], i) => Array.from({ length: groups.length - i }, (_, n) => ({ path: `buddy/${path}/${n}` })))
+    const topCategories = summarizeStorageBackupCategories(paths)
+    expect(topCategories).toEqual(groups.slice(0, 5).map(([category], i) => ({ category, entries: groups.length - i })))
+    const record = { event: 'storage.backup.failed', level: 'error', count: paths.length, failure: { kind: 'storage_backup', limit: 10, topCategories } }
+    expect(applicationDiagnosticSchema.parse(record)).toEqual(record)
+    for (const extra of [{ limit: -1 }, { path: 'private/path' }, { topCategories: [...topCategories, topCategories[0]] }, { topCategories: [{ category: 'private-owner', entries: 1 }] }, { topCategories: [{ category: 'other', entries: 1.5 }] }, { topCategories: [{ category: 'other', entries: 1, id: 'private-user' }] }])
+      expect(applicationDiagnosticSchema.safeParse({ ...record, failure: { ...record.failure, ...extra } }).success).toBe(false)
+  })
+
   it('preserves bounded ACL evidence but rejects identities, paths and arbitrary failure details', () => {
     const acl = { reason: 'untrusted_access', aceIndex: 3, aceType: 0, aceFlags: 19, accessMask: 0xFFFFFFFF, principal: 'other' }
     const failure = { kind: 'private_directories', operation: 'validate_acl', acl }

@@ -18,7 +18,9 @@ import { StorageLocationStore } from '../../../../platform/storage/StorageLocati
 import { restoreCredentialStage } from '../../../../platform/storage/storageOperationFiles'
 import { extensionManifestSchema } from '../../../../shared/extensions/extensionManifest'
 import { backupScopes } from '../../../../shared/storage/backupScope'
+import { ArtifactService } from '../../artifacts/ArtifactService'
 import { conversationImageDirectory, ImageBlobStore } from '../../attachments/ImageBlobStore'
+import { createArtifactRepository } from '../artifactRepository'
 import { prepareRestoreCommit, restoreRetained, restoreStage } from '../commitBackupRestore'
 import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase } from '../database'
@@ -326,6 +328,44 @@ it('backs up workspace files with minimal owner metadata, without task messages 
   expect(restored.prepare('SELECT actor_id FROM conversation_members').all()).toEqual([{ actor_id: 'default' }])
   restored.close()
   expect(await readFile(join(target.root, 'buddy/conversations/owner/workspace/result.txt'), 'utf8')).toBe('workspace result')
+})
+it('opens registered file and directory outputs from a restored workspace without importing unrelated cache entries', async () => {
+  const source = await fixture()
+  const workspace = 'buddy/conversations/owner/workspace'
+  const path = join(source.root, workspace)
+  const run = '.playwright/runs/check'
+  await mkdir(join(path, run, 'bundle', 'nested'), { recursive: true })
+  await writeFile(join(path, run, 'report.html'), '<title>Verified</title>')
+  await writeFile(join(path, run, 'bundle', 'nested', 'result.txt'), 'delivered')
+  await writeFile(join(path, run, 'trace.zip'), 'not delivered')
+  const db = source.database()
+  createConversationRepository(db).create({ id: 'owner', branchId: 'branch', title: 'Owner', spaceId: null, approvalPolicy: 'policy', executionProfile: 'workspace_write', createdAt: now })
+  const service = new ArtifactService({ repository: createArtifactRepository(db) })
+  const [file, bundle] = await service.presentOutputs({ conversationId: 'owner', cwd: path, grants: [{ kind: 'workspace', grantId: 'owner', root: path, canonicalRoot: path }], paths: [`${run}/report.html`, `${run}/bundle`] })
+  await service.dispose()
+  db.close()
+  const manifest = await source.snapshot(['tasks', 'workspaces'])
+  expect(manifest.files.map(entry => entry.path)).not.toContain(`${workspace}/${run}/trace.zip`)
+  const tasksOnly = await source.snapshot(['tasks'])
+  expect(tasksOnly.files.some(entry => entry.path.startsWith(workspace))).toBe(false)
+
+  const target = await fixture()
+  await copySnapshot(snapshotDirectory(source.root, manifest.id), snapshotDirectory(target.root, manifest.id), { signal, report, privateDirectoriesExecutable })
+  await target.store.request('restore', target.root, [], manifest.id)
+  await target.run()
+  const restored = target.database()
+  const history = new ArtifactService({ repository: createArtifactRepository(restored) })
+  try {
+    const { entryPath } = await history.resolveBrowserEntry('owner', file!.id)
+    expect(entryPath).toBe(join(target.root, workspace, run, 'report.html'))
+    expect(await readFile(entryPath, 'utf8')).toBe('<title>Verified</title>')
+    const directory = await history.locate(bundle!.id)
+    expect(await readFile(join(directory.path, 'nested', 'result.txt'), 'utf8')).toBe('delivered')
+  }
+  finally {
+    await history.dispose()
+    restored.close()
+  }
 })
 it('resumes an interrupted in-place replacement and preserves original settings and plugin data for recovery', async () => {
   const f = await fixture()

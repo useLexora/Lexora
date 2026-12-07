@@ -1,16 +1,17 @@
 import type { SnapshotCatalog, SnapshotManifest, SnapshotSummary } from '../../shared/storage/snapshot'
 import type { SyncAdapter } from './SyncAdapter'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { SNAPSHOT_CHUNK_BYTES, SNAPSHOT_MANIFEST_BYTES, snapshotSummary } from '../../shared/storage/snapshot'
 import { ensurePrivateDirectories } from '../filesystem/privateDirectories'
+import { rawFsPromises } from '../storage/rawFs'
 import { readSnapshotChunks } from '../storage/snapshotFile'
 import { collectSnapshotCatalog, encodeSnapshotManifest, parseSnapshotManifest, SnapshotRepository, writeSnapshotManifest } from '../storage/SnapshotRepository'
 import { isMissing, syncStorageDirectory } from '../storage/storageFiles'
 import { syncStorageDirectories } from '../storage/storageTree'
 import { verifySnapshotFiles } from '../storage/verifySnapshotFiles'
 
+const { mkdir, open, rename, rm } = rawFsPromises
 const chunkKey = (manifest: SnapshotManifest, hash: string) => `objects/${manifest.automatic ? `${manifest.id}-` : ''}${hash}`
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 export class SnapshotTransfer {

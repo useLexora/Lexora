@@ -9,7 +9,13 @@ import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { expect, it, vi } from 'vitest'
 import { resolveBuddyPrivateDirectories } from '../../../../platform/native/nativeHost'
 import { writeSnapshotManifest } from '../../../../platform/storage/SnapshotRepository'
+import { snapshotWorkerFailure } from '../../../../platform/storage/storageBackupDiagnostic'
+import { readStorageErrorDetail, storageError } from '../../../../platform/storage/storageFiles'
+import { copyStorageTree, planStorageCopy } from '../../../../platform/storage/storageTree'
+import { applicationLogRecordSchema } from '../../../../shared/diagnostics/applicationLog'
+import { summarizeStorageBackupCategories } from '../../../../shared/diagnostics/storageBackupFailure'
 import { LexoraConfigStore } from '../../config/LexoraConfigStore'
+import { DesktopDiagnosticLogger } from '../../desktopDiagnostics'
 import { StorageBackupService } from '../StorageBackupService'
 
 vi.mock('electron', () => ({ safeStorage: {} }))
@@ -59,6 +65,70 @@ async function retentionFixture() {
     },
   }
 }
+
+it('writes only classified backup failures to JSONL without changing the worker or caller error codes', async () => {
+  const root = await createTemporaryDirectory('lexora-backup-diagnostics-')
+  const privateId = 'private-owner-fixture'
+  const relative = `buddy/conversations/${privateId}/changes/private-file.txt`
+  const source = join(root, 'source')
+  const signal = new AbortController().signal
+  const copy = { signal, report: () => {} }
+  await mkdir(join(source, 'buddy/conversations', privateId, 'changes'), { recursive: true })
+  await writeFile(join(source, relative), 'planned')
+  const plan = await planStorageCopy(source, copy)
+  await writeFile(join(source, relative), 'changed after planning')
+  const changed = await copyStorageTree(source, join(root, 'copy'), { ...copy, plan }).catch(error => error)
+  const changedDetail = { category: 'changes', stage: 'before_open' }
+  expect(readStorageErrorDetail(changed)).toEqual(changedDetail)
+
+  const topCategories = summarizeStorageBackupCategories([
+    { path: relative },
+    { path: 'buddy/conversations/another-owner/changes/another-file' },
+    { path: `buddy/spaces/${privateId}/workspace/private-file` },
+  ], true)
+  expect(topCategories).toEqual([{ category: 'changes', entries: 2 }, { category: 'credentials', entries: 1 }, { category: 'workspace', entries: 1 }])
+  const logger = new DesktopDiagnosticLogger({ directory: join(root, 'logs'), appVersion: 'fixture', userHome: root })
+  const workerErrors = [
+    storageError('SNAPSHOT_ENTRY_LIMIT_EXCEEDED', { count: 4, limit: 3, topCategories }),
+    changed,
+    Object.assign(new Error(`open: ${relative}`), { code: 'ENOENT', path: relative }),
+    storageError('STORAGE_SPECIAL_FILE', { category: 'other', path: relative, owner: privateId }),
+    storageError('PRIVATE_OWNER_FIXTURE', { path: relative }),
+    new Error('SNAPSHOT_RUNTIME_BUSY'),
+  ]
+  const environment = { paths: { lexoraHome: root }, storage: { store: { read: async () => ({}) } }, diagnostics: logger } as unknown as DesktopEnvironment
+  const rejectBackup = (error: Error) => {
+    const runtime = { service: { request: async () => false }, withStoppedStorage: () => Promise.reject(error) } as unknown as DesktopRuntimeHost
+    return new StorageBackupService(environment, () => null, runtime).create({ scopes: ['tasks'], credentials: false })
+  }
+  try {
+    for (const [index, workerError] of workerErrors.entries()) {
+      const message = snapshotWorkerFailure(workerError)
+      if (index === 2)
+        expect(message).toEqual({ error: 'SNAPSHOT_FAILED', detail: { diagnosticCode: 'ENOENT' } })
+      expect(JSON.stringify(message.detail)).not.toEqual(expect.stringContaining(privateId))
+      const error = storageError(message.error, message.detail)
+      await expect(rejectBackup(error)).rejects.toBe(error)
+    }
+    vi.spyOn(logger, 'record').mockImplementationOnce(() => {
+      throw new Error('logger unavailable')
+    })
+    const error = new Error('SNAPSHOT_DATABASE_INVALID')
+    await expect(rejectBackup(error)).rejects.toBe(error)
+  }
+  finally { await logger.close() }
+  const log = await readFile(join(root, 'logs/application.jsonl'), 'utf8')
+  for (const secret of [privateId, 'PRIVATE_OWNER_FIXTURE', 'private-file', 'another-owner', root])
+    expect(log).not.toContain(secret)
+  const records = log.trimEnd().split('\n').map(line => applicationLogRecordSchema.parse(JSON.parse(line)))
+  expect(records.map(record => [record.event, record.errorCode, record.count, record.failure])).toEqual([
+    ['storage.backup.failed', 'SNAPSHOT_ENTRY_LIMIT_EXCEEDED', 4, { kind: 'storage_backup', limit: 3, topCategories }],
+    ['storage.backup.failed', 'STORAGE_SOURCE_CHANGED', undefined, { kind: 'storage_backup', ...changedDetail }],
+    ['storage.backup.failed', 'ENOENT', undefined, undefined],
+    ['storage.backup.failed', 'STORAGE_SPECIAL_FILE', undefined, { kind: 'storage_backup', category: 'other' }],
+    ['storage.backup.failed', 'OPERATION_FAILED', undefined, undefined],
+  ])
+})
 
 it('applies the shared limit to manual and all cloud copies only when cleanup is requested', async () => {
   const f = await retentionFixture()

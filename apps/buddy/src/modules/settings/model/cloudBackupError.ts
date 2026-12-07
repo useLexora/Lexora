@@ -24,10 +24,18 @@ const messages: Record<string, readonly [string, string]> = {
   SYNC_SNAPSHOT_CHANGED: ['本地备份在上传时发生变化，请重新创建备份。', 'The local backup changed during upload. Create a new backup.'],
   SYNC_SNAPSHOT_MISSING: ['待上传的本地备份不存在，请重新创建备份。', 'The local backup to upload is missing. Create a new backup.'],
   SYNC_TIMEOUT: ['连接测试超时，请检查网络和存储服务后重试。', 'The connection test timed out. Check the network and storage service, then retry.'],
+  STORAGE_SOURCE_CHANGED: ['备份过程中源文件发生变化，请等待文件写入稳定后重试。', 'A source file changed during backup. Retry once file writes settle.'],
+  STORAGE_NO_SPACE: ['本地磁盘可用空间不足，请释放空间后重试。', 'Not enough local disk space to create the backup. Free up space and retry.'],
+  STORAGE_SPECIAL_FILE: ['备份目录中存在不支持的特殊文件（如管道或套接字），请移除后重试。', 'The backup directory contains an unsupported special file (such as a FIFO or socket). Remove it and retry.'],
+  SNAPSHOT_ENTRY_LIMIT_EXCEEDED: ['待备份文件数量超过快照上限（100,000 条），请清理托管工作区中的大目录或调整备份范围后重试。', 'The backup exceeds the snapshot entry limit (100,000 entries). Clean up large folders in managed workspaces or adjust backup scopes and retry.'],
+  SNAPSHOT_MANIFEST_TOO_LARGE: ['快照清单体积超出上限，请减少备份文件数量后重试。', 'The snapshot manifest exceeds the size limit. Reduce the number of backed-up files and retry.'],
+  SNAPSHOT_DATABASE_MISSING: ['本地数据库缺失，无法创建快照。', 'The local database is missing and the snapshot could not be created.'],
+  SNAPSHOT_DATABASE_INVALID: ['本地数据库一致性校验未通过，无法创建快照。', 'The local database failed integrity checks and could not be backed up.'],
+  SNAPSHOT_FAILED: ['本地快照创建失败，请查看诊断日志后重试。', 'The local snapshot could not be created. Check the diagnostic logs and retry.'],
 }
 
 export function cloudBackupError(error: unknown, english: boolean): string {
-  const code = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').match(/\b(?:SYNC_[A-Z_]+|BACKUP_[A-Z_]+|CREDENTIAL_STORE_UNAVAILABLE)\b/)?.[0]
+  const code = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').match(/\b(?:SYNC_[A-Z_]+|BACKUP_[A-Z_]+|STORAGE_[A-Z_]+|SNAPSHOT_[A-Z_]+|CREDENTIAL_STORE_UNAVAILABLE)\b/)?.[0]
   if (code === 'CREDENTIAL_STORE_UNAVAILABLE')
     return english ? 'Secure storage is unavailable. Credentials have not been saved.' : '系统安全存储不可用，凭据尚未保存。'
   return (code && messages[code]?.[english ? 1 : 0]) || (english ? 'The operation did not complete. Retry, or check the logs for diagnostic information.' : '操作未完成，请重试；若持续失败，可在日志中查看诊断信息。')

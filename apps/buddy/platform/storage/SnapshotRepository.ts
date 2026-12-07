@@ -1,9 +1,11 @@
 import type { SnapshotCatalog, SnapshotManifest } from '../../shared/storage/snapshot'
-import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { SNAPSHOT_MANIFEST_BYTES, snapshotManifestSchema, snapshotSummary } from '../../shared/storage/snapshot'
+import { rawFsPromises } from './rawFs'
 import { isMissing, readStorageJson, storageError, writeStorageJson } from './storageFiles'
+
+const { readdir, rm } = rawFsPromises
 
 export function parseSnapshotManifest(value: unknown, id?: string): SnapshotManifest {
   const result = snapshotManifestSchema.safeParse(value)

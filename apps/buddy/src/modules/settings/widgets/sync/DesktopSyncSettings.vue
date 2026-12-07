@@ -56,8 +56,12 @@ const status = computed(() => {
   }
   if (current?.status === 'waiting')
     return text('准备备份，任务忙时会等待空闲。', 'Preparing backup; waiting for tasks to finish if needed.')
-  if (current?.status === 'failed')
-    return `${cloudBackupError(current.error, english.value)} ${text('将自动重试，也可点击立即备份。', 'It will retry automatically, or you can back up now.')}`
+  if (current?.status === 'failed') {
+    const suffix = current.retryAt
+      ? text('将自动重试，也可点击立即备份。', 'It will retry automatically, or you can back up now.')
+      : text('已暂停本次自动重试，可处理后点击立即备份。', 'Automatic retries for this run have stopped. Resolve the issue or back up now.')
+    return `${cloudBackupError(current.error, english.value)} ${suffix}`
+  }
   const last = current?.lastSuccessAt ? new Date(current.lastSuccessAt).toLocaleString(english.value ? 'en-US' : 'zh-CN') : null
   const next = current?.nextRunAt ? new Date(current.nextRunAt).toLocaleString(english.value ? 'en-US' : 'zh-CN') : null
   return [

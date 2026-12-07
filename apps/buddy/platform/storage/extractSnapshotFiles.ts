@@ -1,11 +1,13 @@
 import type { SnapshotManifest } from '../../shared/storage/snapshot'
 import type { StorageReporter } from './storageTree'
-import { mkdir, open, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { ensurePrivateDirectories } from '../filesystem/privateDirectories'
+import { rawFsPromises } from './rawFs'
 import { consumeSnapshotFile } from './snapshotFile'
 import { storageError } from './storageFiles'
 import { hashStorageFile, syncStorageDirectories } from './storageTree'
+
+const { mkdir, open, statfs } = rawFsPromises
 
 export async function extractSnapshotFiles(directory: string, target: string, manifest: SnapshotManifest, options: {
   signal: AbortSignal

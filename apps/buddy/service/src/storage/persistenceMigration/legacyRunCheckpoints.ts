@@ -30,7 +30,7 @@ export function readLegacyCheckpoints(database: DatabaseSync): Map<string, Legac
     SELECT r.id, r.conversation_id AS conversation, r.status, c.file_fingerprint AS fingerprint,
       c.projection_version AS version, c.last_sequence AS last,
       COALESCE(MAX(e.sequence), 0) AS projectedLast, COUNT(e.sequence) AS retained,
-      ${maintenance ? `(m.recovery_pending = 0 AND m.compaction_pending = 0 AND m.projection_version = ${RUN_EVENT_PROJECTION_VERSION} AND m.compaction_version = ${RUN_EVENT_COMPACTION_VERSION})` : '0'} AS compacted
+      ${maintenance ? `(m.recovery_pending = 0 AND m.compaction_pending = 0 AND m.projection_version = ${RUN_EVENT_PROJECTION_VERSION} AND m.compaction_version BETWEEN 1 AND ${RUN_EVENT_COMPACTION_VERSION})` : '0'} AS compacted
     FROM runs r LEFT JOIN run_event_checkpoints c ON c.run_id = r.id
     LEFT JOIN run_events e ON e.run_id = r.id
     ${maintenance ? 'LEFT JOIN run_event_maintenance m ON m.run_id = r.id' : ''}

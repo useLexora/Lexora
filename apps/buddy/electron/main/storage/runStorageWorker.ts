@@ -1,7 +1,9 @@
+import type { StorageErrorDetail } from '../../../platform/storage/storageFiles'
 import type { BackupOptions } from '../../../shared/storage/backupScope'
 import type { SnapshotManifest } from '../../../shared/storage/snapshot'
 import type { StorageProgress } from '../../../shared/storage/storageApi'
 import { Worker } from 'node:worker_threads'
+import { storageError } from '../../../platform/storage/storageFiles'
 
 export function runSnapshotWorker(root: string, dataId: string, report: (progress: StorageProgress) => void, signal: AbortSignal, privateDirectoriesExecutable?: string, options?: BackupOptions & { automatic?: string }, encryptedCredentials?: Uint8Array): Promise<SnapshotManifest> {
   signal.throwIfAborted()
@@ -14,6 +16,7 @@ export function runSnapshotWorker(root: string, dataId: string, report: (progres
       progress?: StorageProgress
       snapshot?: SnapshotManifest
       error?: string
+      detail?: StorageErrorDetail
     }) => {
       if (message.progress)
         report(message.progress)
@@ -23,7 +26,7 @@ export function runSnapshotWorker(root: string, dataId: string, report: (progres
       }
       if (message.error) {
         settled = true
-        reject(new Error(message.error))
+        reject(storageError(message.error, message.detail))
       }
     })
     worker.on('error', reject)

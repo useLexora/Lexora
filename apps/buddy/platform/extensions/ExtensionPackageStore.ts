@@ -8,8 +8,8 @@ import type { ExtensionPackageProcessor, ExtensionPackageRequests, ReviewedExten
 import type { ExtensionPackage, extensionIndexSchema as indexSchema, InstalledExtension, ReviewedFileOpening, extensionSourceSchema as sourceSchema, storedPackageSchema, storedRecordSchema } from './extensionState'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { basename, dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { gt, satisfies } from 'semver'
 import { z } from 'zod'
@@ -48,6 +48,7 @@ export class ExtensionPackageStore {
   readonly #unavailablePending = new Map<string, { package: z.infer<typeof storedPackageSchema>, error: ExtensionCompatibilityError }>()
   #tail = Promise.resolve()
   readonly #dataWrites = new Map<string, Promise<unknown>>()
+  readonly #prunedRegistry = new Map<string, string>()
   #loaded = false
   #reviewing = 0
   readonly processPackage: ExtensionPackageProcessor
@@ -383,6 +384,43 @@ export class ExtensionPackageStore {
     await rm(join(this.root, 'packages', extensionIdSchema.parse(id)), { recursive: true, force: true })
   }
 
+  async pruneUnusedPackages(): Promise<string[]> {
+    const root = join(await realpath(dirname(this.root)), basename(this.root), 'packages')
+    if (!await physicalDirectory(root))
+      return []
+    const removed: string[] = []
+    for (const [id, record] of Object.entries(this.installed)) {
+      const retained = [record.current.revision, record.pending?.revision, this.#unavailablePending.get(id)?.package.revision].filter((revision): revision is string => !!revision)
+      const registry = retained.join(':')
+      if (this.#prunedRegistry.get(id) === registry)
+        continue
+      const parent = join(root, id)
+      if (!await physicalDirectory(parent) || (await Promise.all(retained.map(revision => physicalDirectory(join(parent, revision))))).some(info => !info))
+        continue
+      const entries = await readdir(parent, { withFileTypes: true }).catch(() => null)
+      if (!entries)
+        continue
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name) || retained.includes(entry.name))
+          continue
+        const path = join(parent, entry.name)
+        const before = await physicalDirectory(path)
+        if (!before || !(await lstat(join(path, 'extension.json')).catch(() => null))?.isFile())
+          continue
+        const pkg = await this.processPackage({ kind: 'read', path, development: true, appVersion: this.appVersion }).catch(() => null)
+        if (pkg?.manifest.id !== id || pkg.revision !== entry.name)
+          continue
+        const after = await physicalDirectory(path)
+        if (!after || before.dev !== after.dev || before.ino !== after.ino)
+          continue
+        if (await rm(path, { recursive: true }).then(() => true, () => false))
+          removed.push(`${id}/${entry.name}`)
+      }
+      this.#prunedRegistry.set(id, registry)
+    }
+    return removed
+  }
+
   async removeData(id: string): Promise<void> {
     const target = extensionIdSchema.parse(id)
     if (this.installed[target]?.enabled)
@@ -573,6 +611,11 @@ export function extensionActivationOrder(installed: Readonly<Record<string, Inst
   }
   visit(id)
   return order
+}
+
+async function physicalDirectory(path: string) {
+  const info = await lstat(path, { bigint: true }).catch(() => null)
+  return info?.isDirectory() && info.ino !== 0n && await realpath(path).then(actual => !relative(path, actual), () => false) ? info : null
 }
 
 function serviceDependencyRevisions(installed: Readonly<Record<string, InstalledExtension>>, candidate: ExtensionPackage): Record<string, string> {

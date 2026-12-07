@@ -128,6 +128,12 @@ export function createAttachmentPersistenceRepository(database: DatabaseSync) {
           WHERE owner_instance <> ? AND state IN ('preparing', 'published')${remote}`).run(new Date().toISOString(), ownerInstance)
       })
     },
+    protectedPaths(): string[] {
+      isolation.assertAvailable()
+      return (database.prepare(`SELECT f.path FROM file_preparations p
+        JOIN managed_files f ON f.id IN (p.id, p.source_file_id) WHERE p.state IN ('preparing', 'published')
+        UNION SELECT f.path FROM file_references r JOIN managed_files f ON f.id = r.file_id WHERE r.kind = 'export'`).all() as { path: string }[]).map(row => row.path)
+    },
     hasProtection(path: string): boolean {
       isolation.assertAvailable()
       return Boolean(database.prepare(`SELECT 1 FROM managed_files WHERE path = ? AND EXISTS

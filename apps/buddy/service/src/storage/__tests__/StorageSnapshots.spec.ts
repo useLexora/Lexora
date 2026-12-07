@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -8,14 +8,20 @@ import { resolveBuddyPrivateDirectories } from '../../../../platform/native/nati
 import { extractSnapshotFiles } from '../../../../platform/storage/extractSnapshotFiles'
 import { writeStorageJson } from '../../../../platform/storage/storageFiles'
 import { StorageLocationStore } from '../../../../platform/storage/StorageLocationStore'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { backupDirectoryAllowed, backupScopes } from '../../../../shared/storage/backupScope'
 import { AutomationService } from '../../automations/AutomationService'
 import { createAutomationRepositories } from '../automationRepository'
-import { openBuddyDatabase } from '../database'
+import { createComposerDraftRepository } from '../composerDraftRepository'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
 import { runStorageMigration } from '../StorageMigration'
 import { createStorageSnapshot, snapshotDirectory, verifyStorageSnapshot } from '../StorageSnapshots'
 
 const privateDirectoriesExecutable = resolveBuddyPrivateDirectories({ appPath: process.cwd(), resourcesPath: '', isPackaged: false })
 const directories: string[] = []
+function saveDraft(database: ReturnType<typeof openBuddyDatabase>, draftId: string) {
+  createComposerDraftRepository(database).open({ draftId, scope: { kind: 'task', draftId, spaceId: null }, initialContent: createBuddyUserContent('Draft without attachments'), initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, initialModelSelection: null, now: new Date().toISOString() })
+}
 afterEach(async () => {
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
@@ -68,4 +74,107 @@ it('creates portable snapshots without credentials or recursive backups and rest
   expect(await readFile(join(target, asset), 'utf8')).toBe('result')
   const retained = (await store.read()).history.at(-1)!.retainedTarget!
   expect(await readFile(join(retained, asset), 'utf8')).toBe('newer result')
+})
+
+it.each(['DELETE', 'WAL'] as const)('does not modify the frozen source database or create sidecars in %s mode', async (journalMode) => {
+  const root = await mkdtemp(join(tmpdir(), 'lexora-snapshot-readonly-'))
+  directories.push(root)
+  const home = join(root, 'buddy')
+  const path = join(home, 'buddy.sqlite3')
+  const database = openBuddyDatabase({ databasePath: path })
+  database.exec(`PRAGMA journal_mode = ${journalMode}`)
+  database.close()
+  const digest = async () => createHash('sha256').update(await readFile(path)).digest('hex')
+  const before = await digest()
+  const dataId = randomUUID()
+  await expect(createStorageSnapshot(root, dataId, AbortSignal.abort(), () => {}, privateDirectoriesExecutable)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(await readdir(root)).toEqual(['buddy'])
+  await createStorageSnapshot(root, dataId, new AbortController().signal, () => {}, privateDirectoriesExecutable)
+  expect(await digest()).toBe(before)
+  expect(await readdir(home)).toEqual(['buddy.sqlite3'])
+})
+
+it('does not discard draft roots using stale metadata when committed rows are still in the WAL', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lexora-snapshot-wal-'))
+  directories.push(directory)
+  const root = join(directory, 'profile')
+  const path = join(root, 'buddy/buddy.sqlite3')
+  const writerPath = join(directory, 'writer.sqlite3')
+  const draftId = 'wal-draft'
+  await mkdir(join(root, 'buddy/drafts', draftId, 'attachments'), { recursive: true })
+  const writer = openBuddyDatabase({ databasePath: writerPath })
+  try {
+    writer.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    saveDraft(writer, draftId)
+    await copyFile(writerPath, path)
+    await copyFile(`${writerPath}-wal`, `${path}-wal`)
+  }
+  finally { writer.close() }
+  const wal = await readFile(`${path}-wal`)
+  expect(wal.length).toBeGreaterThan(0)
+  const manifest = await createStorageSnapshot(root, randomUUID(), new AbortController().signal, () => {}, privateDirectoriesExecutable)
+  expect(manifest.files.some(entry => entry.path === `buddy/drafts/${draftId}/attachments`)).toBe(true)
+  expect(await readFile(`${path}-wal`)).toEqual(wal)
+  expect(await readdir(join(root, 'buddy'))).not.toContain('buddy.sqlite3-shm')
+})
+
+it('excludes regenerable workspace caches, web-cache, retired sqlite events, unused plugin revisions, and empty drafts while keeping deliverables and legacy manifest compatibility', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lexora-snapshot-filter-'))
+  directories.push(directory)
+  const root = join(directory, 'profile')
+  const identity = { version: 1 as const, layoutVersion: 1 as const, dataId: randomUUID(), generation: randomUUID() }
+  await writeStorageJson(join(root, 'storage.json'), identity)
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'workspace', 'node_modules', 'pkg'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'workspace', '.playwright', 'runs', 'run-1'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'workspace', '.playwright', 'scripts'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'web-cache'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'conversations', 'task-1', 'events'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'drafts', 'empty-draft', 'attachments'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'drafts', 'active-draft', 'attachments'), { recursive: true })
+  await mkdir(join(root, 'buddy', 'drafts', 'saved-empty', 'attachments'), { recursive: true })
+  const activeRevision = 'a'.repeat(64)
+  const staleRevision = 'b'.repeat(64)
+  await mkdir(join(root, 'buddy', 'extensions', 'packages', 'demo.plugin', activeRevision), { recursive: true })
+  await mkdir(join(root, 'buddy', 'extensions', 'packages', 'demo.plugin', staleRevision), { recursive: true })
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'workspace', 'node_modules', 'pkg', 'index.js'), 'dep')
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'workspace', '.playwright', 'runs', 'run-1', 'trace.zip'), 'trace')
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'workspace', '.playwright', 'scripts', 'check.mjs'), 'script')
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'workspace', 'deliverable.asar'), 'asar-binary-payload')
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'web-cache', 'cached.txt'), 'cached')
+  await writeFile(join(root, 'buddy', 'conversations', 'task-1', 'events', 'legacy-run.jsonl'), '{}\n')
+  await writeFile(join(root, 'buddy', 'drafts', 'active-draft', 'attachments', 'note.txt'), 'draft-file')
+  await writeFile(join(root, 'buddy', 'extensions', 'packages', 'demo.plugin', activeRevision, 'main.js'), 'active')
+  await writeFile(join(root, 'buddy', 'extensions', 'packages', 'demo.plugin', staleRevision, 'main.js'), 'stale')
+  await writeStorageJson(join(root, 'buddy', 'extensions', 'installed.json'), {
+    version: 1,
+    installed: {
+      'demo.plugin': { current: { revision: activeRevision }, pending: null, enabled: true },
+    },
+  })
+  const database = openBuddyMigrationCandidate({ databasePath: join(root, 'buddy', 'buddy.sqlite3') })
+  database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+  saveDraft(database, 'saved-empty')
+  database.close()
+
+  const signal = new AbortController().signal
+  const snapshot = await createStorageSnapshot(root, identity.dataId, signal, () => {}, privateDirectoriesExecutable)
+  const paths = new Set(snapshot.files.map(entry => entry.path))
+
+  expect(paths.has('buddy/conversations/task-1/workspace/.playwright/scripts/check.mjs')).toBe(true)
+  expect(paths.has('buddy/conversations/task-1/workspace/deliverable.asar')).toBe(true)
+  expect(paths.has('buddy/drafts/active-draft/attachments/note.txt')).toBe(true)
+  expect(paths.has('buddy/drafts/saved-empty/attachments')).toBe(true)
+  expect(paths.has(`buddy/extensions/packages/demo.plugin/${activeRevision}/main.js`)).toBe(true)
+
+  expect(paths.has('buddy/conversations/task-1/workspace/node_modules/pkg/index.js')).toBe(false)
+  expect(paths.has('buddy/conversations/task-1/workspace/.playwright/runs/run-1/trace.zip')).toBe(false)
+  expect(paths.has('buddy/conversations/task-1/web-cache/cached.txt')).toBe(false)
+  expect(paths.has('buddy/conversations/task-1/events/legacy-run.jsonl')).toBe(false)
+  expect(paths.has('buddy/drafts/empty-draft')).toBe(false)
+  expect(paths.has(`buddy/extensions/packages/demo.plugin/${staleRevision}/main.js`)).toBe(false)
+
+  // Legacy manifests containing those paths remain valid for restore.
+  expect(backupDirectoryAllowed('buddy/conversations/task-1/workspace/node_modules/pkg/index.js', backupScopes)).toBe(true)
+  expect(backupDirectoryAllowed('buddy/conversations/task-1/events/legacy-run.jsonl', backupScopes)).toBe(true)
+  expect(backupDirectoryAllowed('buddy/conversations/task-1/web-cache/cached.txt', backupScopes)).toBe(true)
 })

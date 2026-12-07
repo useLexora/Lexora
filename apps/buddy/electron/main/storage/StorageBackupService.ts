@@ -11,6 +11,7 @@ import { decryptBackupCredentials, encryptBackupCredentials } from '../../../pla
 import { copySnapshot } from '../../../platform/storage/copySnapshot'
 import { consumeSnapshotFile } from '../../../platform/storage/snapshotFile'
 import { readSnapshotManifest, SnapshotRepository } from '../../../platform/storage/SnapshotRepository'
+import { storageBackupDiagnostic } from '../../../platform/storage/storageBackupDiagnostic'
 import { assertStorageIdentity } from '../../../platform/storage/StorageLocationStore'
 import { restoreCredentialStage } from '../../../platform/storage/storageOperationFiles'
 import { verifySnapshotFiles } from '../../../platform/storage/verifySnapshotFiles'
@@ -77,6 +78,7 @@ export class StorageBackupService {
       throw new Error('STORAGE_OPERATION_PENDING')
     if (runsRpc.isBusy.response.parse(await this.runtime.service.request(runsRpc.isBusy.method, {}, { timeoutMs: 5000 })))
       throw new Error('SNAPSHOT_RUNTIME_BUSY')
+    const startedAt = Date.now()
     try {
       const manifest = await this.runtime.withStoppedStorage(async () => {
         const encrypted = options.credentials ? await encryptBackupCredentials(await exportBackupCredentials(this.environment.paths.buddyHome, options.scopes), options.password!) : undefined
@@ -86,6 +88,22 @@ export class StorageBackupService {
       })
       await this.prune(manifest.id).catch(() => {})
       return snapshotSummary(manifest)
+    }
+    catch (error) {
+      try {
+        const code = error instanceof Error ? error.message : ''
+        if (code !== 'SNAPSHOT_RUNTIME_BUSY' && code !== 'STORAGE_OPERATION_PENDING') {
+          this.environment.diagnostics.record({
+            scope: 'desktop',
+            level: 'error',
+            event: 'storage.backup.failed',
+            durationMs: Math.max(0, Date.now() - startedAt),
+            ...storageBackupDiagnostic(error),
+          })
+        }
+      }
+      catch {}
+      throw error
     }
     finally {
       this.getWindow()?.webContents.send(STORAGE_CHANGED, null)
