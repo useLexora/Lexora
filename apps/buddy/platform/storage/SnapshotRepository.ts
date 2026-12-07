@@ -56,6 +56,19 @@ export class SnapshotRepository {
     await rm(this.directory(id), { recursive: true, force: true })
   }
 
+  async cleanupOrphanStages(signal?: AbortSignal): Promise<void> {
+    const entries = await readdir(this.root).catch((error) => {
+      if (!isMissing(error))
+        throw error
+      return []
+    })
+    for (const name of entries) {
+      signal?.throwIfAborted()
+      if (/^\.storage-[a-f0-9-]{36}$/i.test(name))
+        await rm(join(this.root, name), { recursive: true, force: true })
+    }
+  }
+
   async list(): Promise<SnapshotCatalog> {
     const entries = await readdir(this.root).catch((error) => {
       if (!isMissing(error))

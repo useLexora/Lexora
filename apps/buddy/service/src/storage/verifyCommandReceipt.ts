@@ -13,7 +13,8 @@ export function verifyCommandReceipt(options: {
     throw new TypeError('Receipt verification requires an existing absolute database path')
   const database = new DatabaseSync(options.databasePath, { readOnly: true })
   try {
-    if (database.prepare('PRAGMA user_version').get()!.user_version !== BUDDY_MIGRATION_SCHEMA_VERSION)
+    const version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
+    if (version < 43 || version > BUDDY_MIGRATION_SCHEMA_VERSION)
       throw new Error('Receipt verification requires the supported storage schema')
     requireSqliteAuthority(database)
     return new CommandCommitter(database).find(options.identity)

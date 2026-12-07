@@ -25,7 +25,7 @@ export async function prepareTaskArchiveProfile(home, output, authority, { legac
   const open = authority === 'legacy_jsonl' ? openBuddyDatabase : openBuddySqliteDatabase
   const database = open({ databasePath })
   try {
-    assert.equal(database.prepare('PRAGMA user_version').get().user_version, authority === 'legacy_jsonl' ? 42 : 43)
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, authority === 'legacy_jsonl' ? 42 : 44)
     assert.deepEqual(database.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name IN (\'storage_profile\', \'managed_files\') ORDER BY name').all().map(row => row.name), authority === 'legacy_jsonl' ? [] : ['managed_files', 'storage_profile'])
     if (authority === 'sqlite')
       assert.equal(database.prepare('SELECT authority FROM storage_profile WHERE id = 1').get().authority, 'sqlite')

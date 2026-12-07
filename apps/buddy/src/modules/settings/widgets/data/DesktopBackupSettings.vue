@@ -15,6 +15,18 @@ const english = computed(() => applicationSettings.language.value === 'en-US')
 const text = (zh: string, en: string) => english.value ? en : zh
 const api = () => window.lexoraDesktop!.storage
 const { catalog, summary, progress, busy } = storage
+const progressLabel = computed(() => {
+  const phase = progress.value?.phase
+  if (phase === 'preparing')
+    return text('正在准备备份…', 'Preparing backup…')
+  if (phase === 'copying')
+    return text('正在复制数据…', 'Copying data…')
+  if (phase === 'converting')
+    return text('正在压缩备份…', 'Compressing backup…')
+  if (phase === 'verifying')
+    return text('正在校验备份…', 'Verifying backup…')
+  return text('正在处理备份…', 'Processing backup…')
+})
 const showBackups = shallowRef(false)
 const showSelection = shallowRef(false)
 const selected = shallowRef<SnapshotSummary | null>(null)
@@ -89,7 +101,7 @@ onMounted(() => {
   <DesktopSettingsGroup>
     <DesktopSettingRow :label="text('本地备份', 'Local backups')" toggle>
       <template #hint>
-        <small v-if="busy && progress" role="status" class="text-muted text-[0.7rem]">{{ text('正在处理备份…', 'Processing backup…') }} {{ progress.totalBytes ? `${Math.floor(progress.completedBytes / progress.totalBytes * 100)}%` : '' }}</small>
+        <small v-if="busy && progress" role="status" class="text-muted text-[0.7rem]">{{ progressLabel }} {{ progress.totalBytes ? `${Math.floor(progress.completedBytes / progress.totalBytes * 100)}%` : '' }}</small>
         <small v-else-if="catalog.snapshots.length" class="text-muted text-[0.7rem]">{{ text('最近备份', 'Latest backup') }} · {{ new Date(catalog.snapshots[0]!.createdAt).toLocaleString(english ? 'en-US' : 'zh-CN') }}</small>
       </template>
       <NButton :disabled="busy" @click="showBackups = true">

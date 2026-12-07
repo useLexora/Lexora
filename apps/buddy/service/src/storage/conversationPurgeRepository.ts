@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { BuddyDataPaths } from './BuddyDataPaths'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { resolveSnapshotFilePath } from '../changes/changeSnapshotPack'
 import { withTransaction } from './database'
 import { ExecutionResourceQueries } from './ExecutionResourceQueries'
 
@@ -155,8 +156,14 @@ export class ConversationPurgeRepository {
       UNION ALL SELECT after_snapshot_path FROM run_file_change_captures c JOIN run_change_sets s ON s.id = c.change_set_id WHERE s.conversation_id <> ?
       UNION ALL SELECT canonical_root FROM conversation_directory_grants WHERE conversation_id <> ? AND revoked_at IS NULL
       UNION ALL SELECT canonical_root FROM space_directory_bindings WHERE revoked_at IS NULL`).all(id, draftIds, id, id, id, id, id, id, id)
-    if (paths.some(row => typeof row.path === 'string' && directories.some(directory => resolve(String(row.path)) === directory || isPurgeDescendant(directory, String(row.path)))))
+    if (paths.some((row) => {
+      if (typeof row.path !== 'string')
+        return false
+      const targetPath = resolveSnapshotFilePath(row.path)
+      return directories.some(directory => resolve(targetPath) === directory || isPurgeDescendant(directory, targetPath))
+    })) {
       throw new ConversationPurgeError('CONVERSATION_FILES_REFERENCED')
+    }
     if (db.prepare(`SELECT 1 FROM composer_resources WHERE attachment_id IN (
         SELECT id FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
         OR draft_id IN (SELECT value FROM json_each(?))) AND draft_id NOT IN (SELECT value FROM json_each(?))`).get(id, draftIds, draftIds)) {
