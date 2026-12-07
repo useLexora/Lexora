@@ -19,6 +19,19 @@
         "underlay": "#E2DBEB",
         "offset": 2
       },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#FFFFFF",
+        "surfaceEnd": "#F3ECF9",
+        "activeSurface": "#EAE0F4",
+        "border": "#B8A0CF",
+        "activeBorder": "#875DA6",
+        "icon": "#73568C",
+        "activeIcon": "#543B6E",
+        "underlay": "#E2DBEB",
+        "offset": 1.5,
+        "shadow": "soft"
+      },
       "colors": {},
       "home": null
     },
@@ -33,6 +46,19 @@
         "outline": "#A68FBA",
         "underlay": "#4D415E",
         "offset": 2
+      },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#353140",
+        "surfaceEnd": "#272430",
+        "activeSurface": "#423B4F",
+        "border": "#A68FBA",
+        "activeBorder": "#C8A2DE",
+        "icon": "#DDC0F4",
+        "activeIcon": "#F1E3FC",
+        "underlay": "#4D415E",
+        "offset": 1.5,
+        "shadow": "soft"
       },
       "colors": {},
       "home": null

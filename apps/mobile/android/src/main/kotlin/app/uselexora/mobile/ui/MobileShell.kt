@@ -75,7 +75,7 @@ fun MobileShell(
     val savedPages = rememberSaveableStateHolder()
     val conversation = state.screen == MobileScreen.Conversation
     val isNewTask = conversation && state.selectedTask == null && state.viewBranchId == null && state.messages.isEmpty()
-    val newTaskStyle = if (isNewTask) BuiltinSkins.current(LocalContext.current).variant(LocalMobileDarkTheme.current).newTask else null
+    val composerStyle = if (conversation) BuiltinSkins.current(LocalContext.current).variant(LocalMobileDarkTheme.current).newTask else null
     val reconnectMessages = remember(deviceId, state.screen) { SnackbarHostState() }
     var manualReconnect by remember(deviceId, state.screen) { mutableStateOf(false) }
     LaunchedEffect(deviceId, state.screen, state.connected, state.connectionPhase) {
@@ -133,7 +133,7 @@ fun MobileShell(
             }
             Box(Modifier.fillMaxWidth().then(if (fullscreenInput) Modifier.height(0.dp).clipToBounds().clearAndSetSemantics {} else Modifier.weight(1f))) {
                 if (conversation) {
-                    if (isNewTask) NewTaskIntro(state, newTaskStyle) { act(MobileAction.ChooseSpace) }
+                    if (isNewTask) NewTaskIntro(state, composerStyle) { act(MobileAction.ChooseSpace) }
                     else Column(Modifier.fillMaxSize()) {
                         if ((noTranscript || waitingForStructure) && !state.conversationReady && !state.historyPinned && !state.historyDetached) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -185,7 +185,7 @@ fun MobileShell(
                     if (action == MobileAction.Send) fullscreenInput = false
                     onAction(action, payload)
                 }, inputMaxHeight, tightInput, { sheet = MobileSheet.Attachments }, { sheet = MobileSheet.Runs },
-                    newTaskStyle = newTaskStyle, fullscreen = fullscreenInput, onToggleFullscreen = { fullscreenInput = !fullscreenInput },
+                    composerStyle = composerStyle, fullscreen = fullscreenInput, onToggleFullscreen = { fullscreenInput = !fullscreenInput },
                     modifier = if (fullscreenInput) Modifier.weight(1f) else Modifier)
             }
         }
@@ -531,13 +531,13 @@ private fun AttachmentStrip(state: MobileUiState, onAction: (MobileAction, JSONO
 }
 
 @Composable
-private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (MobileAction, JSONObject?) -> Unit, inputMaxHeight: Dp, tight: Boolean, attachments: () -> Unit, runs: () -> Unit, newTaskStyle: NewTaskStyle?, fullscreen: Boolean, onToggleFullscreen: () -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (MobileAction, JSONObject?) -> Unit, inputMaxHeight: Dp, tight: Boolean, attachments: () -> Unit, runs: () -> Unit, composerStyle: NewTaskStyle?, fullscreen: Boolean, onToggleFullscreen: () -> Unit, modifier: Modifier = Modifier) {
     val focused = remember(composer) { mutableStateOf(composer.hasFocus()) }
     val active = activeRuns(state)
     val stopping = active.any { it.optString("id") == state.stoppingRunId }
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = if (tight) 2.dp else 4.dp, bottom = if (tight) 2.dp else 8.dp)) {
         ComposerPhase(state)
-        ComposerSurface(newTaskStyle, focused.value, if (fullscreen) Modifier.weight(1f) else Modifier) {
+        ComposerSurface(composerStyle, focused.value, if (fullscreen) Modifier.weight(1f) else Modifier) {
             Column(Modifier.fillMaxWidth().then(if (fullscreen) Modifier.fillMaxHeight() else Modifier).padding(if (tight) 0.dp else 6.dp)) {
                 if (!tight) AttachmentStrip(state, onAction)
                 NativeComposerInput(composer, state.inputEnabled, inputMaxHeight, fullscreen, onToggleFullscreen,

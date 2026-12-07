@@ -26,6 +26,58 @@ internal data class NewTaskStyle(
     }
 }
 
+internal data class ReturnToLatestStyle(
+    val cutCorners: Boolean,
+    val surface: String,
+    val surfaceEnd: String?,
+    val activeSurface: String,
+    val border: String,
+    val activeBorder: String,
+    val icon: String,
+    val activeIcon: String,
+    val underlay: String,
+    val offset: Float,
+    val softShadow: Boolean,
+    val accentBar: String?,
+) {
+    fun cssVariables(): Map<String, String> = buildMap {
+        put("--reader-latest-shape", if (cutCorners) "cut" else "rounded")
+        put("--reader-latest-bg", if (surfaceEnd != null) "linear-gradient(155deg, $surface 0%, $surfaceEnd 100%)" else surface)
+        put("--reader-latest-active-bg", activeSurface)
+        put("--reader-latest-border", border)
+        put("--reader-latest-active-border", activeBorder)
+        put("--reader-latest-icon", icon)
+        put("--reader-latest-active-icon", activeIcon)
+        put("--reader-latest-underlay", underlay)
+        put("--reader-latest-offset", "${offset}px")
+        if (!softShadow) put("--reader-latest-shadow", "none")
+        if (accentBar != null) put("--reader-latest-accent-bar", accentBar)
+    }
+
+    companion object {
+        fun parse(value: JSONObject): ReturnToLatestStyle {
+            val cut = when (value.getString("corners")) {
+                "rounded" -> false
+                "cut" -> true
+                else -> error("Unknown returnToLatest corners")
+            }
+            val shadow = value.optString("shadow", "soft")
+            require(shadow in setOf("soft", "none")) { "Unknown returnToLatest shadow" }
+            val surface = value.getString("surface").requireRgbColor()
+            val surfaceEnd = value.optString("surfaceEnd").takeIf { it.isNotEmpty() }?.requireRgbColor()
+            val activeSurface = value.getString("activeSurface").requireRgbColor()
+            val border = value.getString("border").requireRgbColor()
+            val activeBorder = value.getString("activeBorder").requireRgbColor()
+            val icon = value.getString("icon").requireRgbColor()
+            val activeIcon = value.getString("activeIcon").requireRgbColor()
+            val underlay = value.getString("underlay").requireRgbColor()
+            val offset = value.getDouble("offset").toFloat().also { require(it in 0f..3f) }
+            val accentBar = value.optString("accentBar").takeIf { it.isNotEmpty() }?.requireRgbColor()
+            return ReturnToLatestStyle(cut, surface, surfaceEnd, activeSurface, border, activeBorder, icon, activeIcon, underlay, offset, shadow == "soft", accentBar)
+        }
+    }
+}
+
 internal data class BuiltinSkinVariant(
     val palette: JSONObject,
     val home: JSONObject?,
@@ -34,7 +86,17 @@ internal data class BuiltinSkinVariant(
     val syncLine: Long,
     val syncLineCore: Long?,
     val newTask: NewTaskStyle?,
-)
+    val returnToLatest: ReturnToLatestStyle? = null,
+) {
+    fun readerAppearance(): JSONObject {
+        val style = returnToLatest ?: return palette
+        val variables = JSONObject(palette.getJSONObject("variables").toString())
+        for ((key, value) in style.cssVariables()) variables.put(key, value)
+        return JSONObject()
+            .put("colors", palette.getJSONObject("colors"))
+            .put("variables", variables)
+    }
+}
 
 internal data class BuiltinSkin(
     val id: String,
@@ -70,7 +132,8 @@ internal data class BuiltinSkin(
                 BuiltinSkinVariant(palette, home as? JSONObject, signal.skinColor(),
                     variant.optString("feedbackSurface", palette.getJSONObject("colors").getString("raised")).skinColor(),
                     variant.getString("syncLine").skinColor(), variant.optString("syncLineCore").takeIf { it.isNotEmpty() }?.skinColor(),
-                    variant.optJSONObject("newTask")?.let { NewTaskStyle.parse(it, id) })
+                    variant.optJSONObject("newTask")?.let { NewTaskStyle.parse(it, id) },
+                    variant.optJSONObject("returnToLatest")?.let { ReturnToLatestStyle.parse(it) })
             })
         }
     }
@@ -103,7 +166,9 @@ internal class MobileSkinCatalog private constructor(val skins: List<BuiltinSkin
 
 private val skinIdPattern = Regex("[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 private fun validSkinId(id: String): Boolean = id.length <= 80 && skinIdPattern.matches(id)
+private val rgbColorPattern = Regex("#[0-9a-fA-F]{6}")
 private val colorPattern = Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
+private fun String.requireRgbColor(): String = also { require(rgbColorPattern.matches(it)) { "Invalid skin color: $it" } }
 private val nativeColors = setOf(
     "accent", "on-accent", "selected", "selected-fg", "success", "success-surface", "canvas", "fg",
     "surface", "strong", "subtle", "muted", "composer", "raised", "border-strong", "border",

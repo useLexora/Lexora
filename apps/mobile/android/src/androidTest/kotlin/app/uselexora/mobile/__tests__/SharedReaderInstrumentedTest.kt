@@ -324,9 +324,12 @@ class SharedReaderInstrumentedTest {
             for (id in listOf("color-play", "mecha-armor", "paper")) {
                 compose.runOnUiThread { app.uselexora.mobile.ui.MobileAppearance.selectSkin(context, id) }
                 update()
-                val palette = app.uselexora.mobile.ui.BuiltinSkins.get(context, id).variant(false).palette
+                val variant = app.uselexora.mobile.ui.BuiltinSkins.get(context, id).variant(false)
+                val palette = variant.palette
                 val canvas = JSONObject.quote(palette.getJSONObject("variables").getString("--buddy-surface-canvas"))
-                until("getComputedStyle(document.querySelector('main')).getPropertyValue('--buddy-surface-canvas').trim() === $canvas")
+                val latestBorder = JSONObject.quote(requireNotNull(variant.returnToLatest).border)
+                val expectedShape = if (id == "mecha-armor") "cut" else "rounded"
+                until("getComputedStyle(document.querySelector('main')).getPropertyValue('--buddy-surface-canvas').trim() === $canvas && getComputedStyle(document.querySelector('main')).getPropertyValue('--reader-latest-border').trim() === $latestBorder && document.querySelector('.latest-button')?.dataset.latestShape === '$expectedShape'")
                 assertEquals("true", js("window.skinContent === document.querySelector('.reader-content') && window.skinContent.dataset.messageCount === '30' && !document.querySelector('main.dark')"))
                 assertEquals(before, js("document.querySelector('.reader-viewport').scrollTop").toDouble(), 2.0)
             }

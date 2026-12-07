@@ -70,8 +70,12 @@ test('built-in packages contain complete native and reader palettes for both app
       assert.equal(output.variants[mode].syncLineCore, input.variants[mode].syncLineCore)
       const newTask = output.variants[mode].newTask
       assert.deepEqual(newTask, input.variants[mode].newTask)
-      if (['paper', 'color-play', 'mecha-armor'].includes(id))
+      const returnToLatest = output.variants[mode].returnToLatest
+      assert.deepEqual(returnToLatest, input.variants[mode].returnToLatest)
+      if (['paper', 'color-play', 'mecha-armor'].includes(id)) {
         assert.notEqual(newTask.illustration, output.variants[mode === 'light' ? 'dark' : 'light'].newTask.illustration)
+        assert.ok(returnToLatest)
+      }
       const assets = [
         ...(newTask ? [newTask.illustration] : []),
         ...Object.values(home?.surfaces ?? {}).flatMap(surface => surface.image ? [surface.image.path] : []),
@@ -111,6 +115,8 @@ test('source schema rejects unsupported versions, unsafe ids, malformed variants
     skin => skin.variants.light.colors.accent = '#123',
     skin => skin.variants.light.colors['not-a-token'] = '#112233',
     skin => skin.variants.light.palette = {},
+    skin => skin.variants.light.returnToLatest = { corners: 'pill', surface: '#ffffff', activeSurface: '#eeeeee', border: '#111111', activeBorder: '#222222', icon: '#333333', activeIcon: '#444444', underlay: '#555555', offset: 1 },
+    skin => skin.variants.light.returnToLatest = { corners: 'rounded', surface: '#ffffff', activeSurface: '#eeeeee', border: '#111111', activeBorder: '#222222', icon: '#333333', activeIcon: '#444444', underlay: '#555555', offset: 4 },
   ]
   for (const change of cases) {
     const skin = fixture()

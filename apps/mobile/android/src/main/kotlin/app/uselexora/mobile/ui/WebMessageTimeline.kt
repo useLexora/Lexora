@@ -348,7 +348,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
         if (!ready || disposed) return
         val snapshot = ReaderSnapshot(messages, topic, details, runs, transcripts, dark, fontScale, language,
             resultRunId?.takeIf { readerVisible() }, avatarSources, anchorMessageId, anchorRequestId, hasLaterMessages, artifacts?.imageEpoch, turn, steps.wire, appearanceRevision, buddyNames = buddyNames, resultReadToken = resultReadToken?.takeIf { readerVisible() })
-        val update = projection.encode(snapshot, { (appearanceSkin ?: BuiltinSkins.current(context)).variant(dark).palette }, { MobileTheme.typography(context) }) {
+        val update = projection.encode(snapshot, { (appearanceSkin ?: BuiltinSkins.current(context)).variant(dark).readerAppearance() }, { MobileTheme.typography(context) }) {
             artifacts?.photoState(it) ?: ReaderPhotoState("unavailable")
         }
         if (update.optBoolean("reset") || branches !== sentBranches || selectedBranchId != sentSelectedBranchId) {

@@ -19,6 +19,20 @@
         "underlay": "#C6C1B9",
         "offset": 1.5
       },
+      "returnToLatest": {
+        "corners": "cut",
+        "surface": "#F7F5F1",
+        "surfaceEnd": "#EAE6DF",
+        "activeSurface": "#DFE8EB",
+        "border": "#8E8B86",
+        "activeBorder": "#126F87",
+        "icon": "#126F87",
+        "activeIcon": "#0B4F62",
+        "underlay": "#C6C1B9",
+        "offset": 1.5,
+        "shadow": "none",
+        "accentBar": "#2296B3"
+      },
       "colors": {
         "canvas": "#E8E5DF",
         "app-sidebar": "#E8E5DF",
@@ -572,6 +586,20 @@
         "outline": "#777F8A",
         "underlay": "#151921",
         "offset": 1.5
+      },
+      "returnToLatest": {
+        "corners": "cut",
+        "surface": "#323A47",
+        "surfaceEnd": "#262C37",
+        "activeSurface": "#293B43",
+        "border": "#777F8A",
+        "activeBorder": "#75C9DE",
+        "icon": "#8CE0F4",
+        "activeIcon": "#D4F5FF",
+        "underlay": "#151921",
+        "offset": 1.5,
+        "shadow": "none",
+        "accentBar": "#75C9DE"
       },
       "colors": {
         "canvas": "#1B2028",
