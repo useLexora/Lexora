@@ -14,6 +14,7 @@ import type {
   ChatMessageScrollMetrics,
 } from './chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import { useEventListener } from '@vueuse/core'
 import { NButton, NSpin } from 'naive-ui'
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -86,6 +87,7 @@ const { preview, prepareImage, openImage } = useChatImagePreview(() => props.lan
 provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
 provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
+useEventListener(historyElement, 'load', prepareImage, { capture: true })
 useWorkbenchAnchor('task.history', () => historyElement.value)
 const transcriptViewport = useTemplateRef<BuddyChatTranscriptViewportHandle>('transcriptViewport')
 const OUTLINE_HIGHLIGHT_DURATION_MS = 1_200
@@ -211,7 +213,6 @@ onBeforeUnmount(clearOutlineHighlight)
     role="log"
     data-theme-surface="layout"
     @click.capture="handleReaderLayoutIntent"
-    @load.capture="prepareImage"
     @click="openImage"
     @keydown="openImage"
   >
