@@ -63,40 +63,40 @@ export function useNotificationCenterStore(api: {
       refreshRequested = true
       return Promise.resolve(false)
     }
-    if (loadPromise) {
-      refreshRequested = true
+    if (loadPromise)
       return loadPromise
-    }
-    refreshRequested = false
     isLoading.value = true
     error.value = null
-    const current = generation
-    loadPromise = api.notifications.list()
-      .then((value) => {
-        if (stopped)
-          return false
-        if (current !== generation || pendingMutations > 0) {
-          refreshRequested = true
-          return false
-        }
-        apply(value)
-        return true
-      })
-      .catch((loadError) => {
-        if (!stopped && current === generation)
-          error.value = loadError
-        return false
-      })
-      .finally(() => {
-        if (!stopped)
-          isLoading.value = false
-        loadPromise = null
-        if (refreshRequested) {
-          refreshRequested = false
-          void load()
-        }
-      })
+    loadPromise = readCurrent().finally(() => {
+      isLoading.value = false
+      loadPromise = null
+      if (refreshRequested && !stopped && !pendingMutations)
+        void load()
+    })
     return loadPromise
+  }
+
+  async function readCurrent(): Promise<boolean> {
+    for (;;) {
+      if (stopped || pendingMutations)
+        return false
+      const current = generation
+      refreshRequested = false
+      try {
+        const value = await api.notifications.list()
+        if (!stopped && current === generation) {
+          apply(value)
+          return true
+        }
+      }
+      catch (loadError) {
+        if (!stopped && current === generation) {
+          error.value = loadError
+          return false
+        }
+      }
+      refreshRequested = true
+    }
   }
 
   function mutate(operation: () => Promise<DeviceNotificationList>): Promise<boolean> {

@@ -18,6 +18,8 @@ import { decodeSafeProductRevision, encodeProductRevision } from '../../../share
 import { desktopProductContentProject } from '../../../shared/productProtocol/transport'
 import { userQuestionRpc } from '../../../shared/questions/userQuestionApi'
 import { runsResponseSchemas } from '../../../shared/runs/runApi'
+import { LocalChatCommandError, readLocalChatErrorCode } from '../../../shared/runtime/localChatError'
+import { isDraftSubmissionMethod } from '../../../shared/runtime/productRecovery'
 import { DesktopProductCommands } from './DesktopProductCommands'
 import { DesktopTaskSynchronization } from './DesktopTaskSynchronization'
 import { isProductOutboxOwner, productOutboxRecordId, ProductOutboxStore, productRecoveryDigest } from './ProductOutboxStore'
@@ -45,6 +47,7 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
   #recoveryTail: Promise<unknown> = Promise.resolve()
   readonly #saving = new Set<Promise<unknown>>()
   #generation = 0
+  #ready = false
   #detach: (() => void) | null = null
 
   constructor(runtime: DesktopRuntimeGateway, directory: string, version: string, inbox: DesktopNotificationInbox, onNotificationError: (error: unknown) => void) {
@@ -53,10 +56,13 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     this.#commands = new DesktopProductCommands(new ProductOutboxStore(directory))
     this.#recoveryNotifications = new ProductRecoveryNotifications(inbox, () => this.#serialRecovery(async () => (await this.#reviews()).map(review => review.item)), onNotificationError)
     const onStateChange = (state: unknown) => {
-      if (state && typeof state === 'object' && 'status' in state && state.status === 'ready')
-        void this.#recoveryNotifications.reconcile()
-      else
+      if (state && typeof state === 'object' && 'status' in state && state.status === 'ready') {
+        this.#ready = true
+        void this.#recoveryNotifications.resume()
+      }
+      else {
         this.#reset()
+      }
     }
     this.#stopState = runtime.onStateChange(onStateChange)
     onStateChange(runtime.state)
@@ -154,7 +160,13 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
       const active = objectInput(intent.expectedActiveRun)
       intent.expectedActiveRun = { ...active, generation: encodeProductRevision(Number(active.generation)) }
     }
-    const recovery = await this.#recoveryInput(method, input, client, commandId, options?.recoveryScope)
+    const recovery = draftMethods.has(method) || isDraftSubmissionMethod(method)
+      ? async () => {
+        const snapshot = await this.#recoveryInput(method, input, options?.recoveryScope)
+        this.#assertClient(client)
+        return snapshot
+      }
+      : undefined
     this.#assertClient(client)
     const delivery = { client, commandId }
     this.#delivering.add(delivery)
@@ -168,25 +180,30 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     }
     try {
       outcome = await this.#commands.execute({ method: actualMethod as ProductCommandMethod, commandId, intent, recovery })
-      if (outcome.state !== 'decided' || !outcome.record.receipt)
-        throw gatewayError(outcome.state === 'trust_changed' ? 'AUTHENTICATION_REQUIRED' : 'COMMAND_RESULT_UNKNOWN')
-      const receipt = outcome.record.receipt
-      if (receipt.decision === 'rejected') {
+      this.#assertClient(client)
+      const { record, state } = outcome
+      const recoveryId = record.envelope || record.recovery ? productOutboxRecordId(record) : undefined
+      if (state === 'not_accepted')
+        throw new LocalChatCommandError('COMMAND_NOT_ACCEPTED', 'not_applied', recoveryId)
+      if (state !== 'decided' || !record.receipt)
+        throw new LocalChatCommandError(state === 'trust_changed' ? 'AUTHENTICATION_REQUIRED' : 'COMMAND_RESULT_UNKNOWN', 'indeterminate', recoveryId)
+      if (record.receipt.decision === 'rejected') {
         if (requiredClient)
-          await this.#commands.outbox.archive(outcome.record)
-        throw gatewayError(receipt.errorCode ?? 'LOCAL_CHAT_OPERATION_FAILED')
+          await this.#commands.outbox.archive(record)
+        throw new LocalChatCommandError(record.receipt.errorCode, 'not_applied', requiredClient ? undefined : recoveryId)
       }
-      if (this.#current !== client)
-        throw gatewayError('COMMAND_RESULT_UNKNOWN')
-      const result = await this.#projectResult(method, input, receipt, options, Boolean(requiredClient))
-      if (this.#current !== client)
-        throw gatewayError('COMMAND_RESULT_UNKNOWN')
-      void this.#commands.outbox.archive(outcome.record).then(() => finish(false), () => finish(true))
+      const result = await this.#projectResult(method, input, record.receipt, options, Boolean(requiredClient))
+      this.#assertClient(client)
+      await this.#commands.outbox.archive(record).then(() => finish(false), () => finish(true))
       return result
     }
     catch (error) {
       finish(true)
-      throw error
+      if (!outcome || error instanceof LocalChatCommandError)
+        throw error
+      const { record } = outcome
+      // A projection failure does not undo an accepted command.
+      throw new LocalChatCommandError(readLocalChatErrorCode(error) ?? 'COMMAND_RESULT_UNKNOWN', 'indeterminate', record.envelope || record.recovery ? productOutboxRecordId(record) : undefined)
     }
   }
 
@@ -207,16 +224,18 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
 
   async #reviews() {
     const generation = this.#generation
+    let connection: ProductRpcClient | null = null
     const assertCurrent = () => {
-      if (generation !== this.#generation)
+      if (generation !== this.#generation || (connection && connection !== this.#current))
         throw gatewayError('COMMAND_RESULT_UNKNOWN')
     }
     const available = (record: ProductOutboxRecord) => !Array.from(this.#delivering).some(delivery =>
       delivery.commandId === record.commandId && isProductOutboxOwner(record.owner, delivery.client.identity))
     const records = (await this.#commands.outbox.list()).filter(record => available(record) && (record.method !== 'composerDrafts.save' || record.recovery?.scope))
+    assertCurrent()
     if (!records.length)
       return []
-    const connection = await this.#connect().catch(() => null)
+    connection = this.#ready ? await this.#connect().catch(() => null) : null
     assertCurrent()
     const outcomes = (await this.#commands.recover(records)).filter(outcome => available(outcome.record))
     return reviewProductRecoveries({ outcomes, connection, assertCurrent, outbox: this.#commands.outbox, readLocalDraft: draftId => this.#runtime.request('composerDrafts.get', { draftId }) })
@@ -336,13 +355,11 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     return draftId
   }
 
-  async #recoveryInput(method: string, input: Record<string, unknown>, client: ProductRpcClient, commandId: string, recoveryScope?: RequestOptions['recoveryScope']): Promise<ProductRecoveryInput | undefined> {
-    const existing = await this.#commands.outbox.read(outboxOwner(client), commandId)
-    if (existing)
-      return existing.recovery ?? undefined
-    if (method === 'composerDrafts.open' || method === 'composerDrafts.save') {
+  async #recoveryInput(method: string, input: Record<string, unknown>, recoveryScope?: RequestOptions['recoveryScope']): Promise<ProductRecoveryInput | undefined> {
+    let draft: z.infer<typeof buddyComposerDraftSchema>
+    if (draftMethods.has(method)) {
       const opening = method === 'composerDrafts.open'
-      const draft = buddyComposerDraftSchema.parse({
+      draft = buddyComposerDraftSchema.parse({
         draftId: input.draftId,
         content: input[opening ? 'initialContent' : 'content'],
         modelSelection: input[opening ? 'initialModelSelection' : 'modelSelection'],
@@ -352,17 +369,16 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
         revision: input.expectedRevision ?? 0,
         updatedAt: new Date().toISOString(),
       })
-      const { scope } = draft
-      if (scope.kind === 'task' && scope.draftId !== draft.draftId)
-        throw gatewayError('VALIDATION_FAILED')
-      return { draftId: draft.draftId, scope, editSequence: String(draft.revision), content: draft.content, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection, participants: draft.participants }
     }
-    if (typeof input.draftId === 'string' && (turnMethods.has(method) || method === 'chat.queue.enqueue')) {
-      const draft = buddyComposerDraftSchema.parse(await this.#runtime.request('composerDrafts.get', { draftId: input.draftId }))
-      if (draft.revision === input.expectedRevision)
-        return { draftId: draft.draftId, scope: draft.scope, editSequence: String(draft.revision), content: draft.content, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection, participants: draft.participants }
+    else {
+      draft = buddyComposerDraftSchema.parse(await this.#runtime.request('composerDrafts.get', { draftId: input.draftId }))
+      if (draft.revision !== input.expectedRevision)
+        return undefined
     }
-    return undefined
+    const { draftId, scope, revision, content, executionConfig, modelSelection, participants } = draft
+    if (draftId !== input.draftId || (scope.kind === 'task' && scope.draftId !== draftId))
+      throw gatewayError('VALIDATION_FAILED')
+    return { draftId, scope, editSequence: String(revision), content, executionConfig, modelSelection, participants }
   }
 
   dispose(): void {
@@ -373,18 +389,26 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
 
   #reset(withdraw = true): void {
     this.#generation += 1
+    this.#ready = false
     if (withdraw)
       this.#recoveryNotifications.reset()
+    this.#disconnect()
+  }
+
+  #disconnect(): void {
+    const client = this.#current
+    this.#current = null
+    this.#client = null
     this.#synchronization?.close()
     this.#synchronization = null
     this.#detach?.()
     this.#detach = null
-    this.#current?.close()
-    this.#current = null
-    this.#client = null
+    client?.close()
   }
 
   #connect(): Promise<ProductRpcClient> {
+    if (!this.#ready)
+      return Promise.reject(gatewayError('RUNTIME_UNAVAILABLE'))
     if (this.#client)
       return this.#client
     const generation = this.#generation
@@ -397,11 +421,14 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
         if (value && typeof value === 'object' && 'frame' in value && typeof value.frame === 'string')
           listener(value.frame)
       }),
-      close: () => {},
+      close: () => {
+        if (this.#current === client)
+          this.#disconnect()
+      },
     })
     this.#current = client
     this.#client = client.initialize({ protocol: { major: PRODUCT_PROTOCOL_VERSION.major, minMinor: PRODUCT_PROTOCOL_VERSION.minor, maxMinor: PRODUCT_PROTOCOL_VERSION.minor }, client: { kind: 'desktop', version: this.#version }, supportedContentKinds: ['buddy-user-content-v1'], supportedReviewKinds: [...APPROVAL_REVIEW_KINDS] }).then(() => {
-      if (generation !== this.#generation) {
+      if (generation !== this.#generation || this.#current !== client) {
         client.close()
         throw gatewayError('RUNTIME_UNAVAILABLE')
       }

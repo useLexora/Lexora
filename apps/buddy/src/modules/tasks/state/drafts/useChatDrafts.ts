@@ -6,6 +6,7 @@ import type { JSONContent } from '@tiptap/core'
 import type { ComputedRef } from 'vue'
 import type { ChatDrafts, ChatDraftSnapshot, ChatDraftState, ComposerDraftReceipt } from './typing'
 import { buddyUserContentToText, createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
+import { buddyComposerDraftScopeKey } from '@buddy-shared/conversation/composerDraft'
 import { BUDDY_DEFAULT_PERMISSION_MODE, resolveBuddyPermissionSettings } from '@buddy-shared/permissions/permissionMode'
 import { computed, shallowReactive, shallowRef, watch } from 'vue'
 import {
@@ -192,6 +193,22 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
     },
     approvalPolicy,
     composerContent,
+    openSavedEdit(remote) {
+      const scope = remote.scope
+      if (scope.kind !== 'message_edit' || options.targetKey.value !== buddyComposerDraftScopeKey({ kind: 'conversation_branch', conversationId: scope.conversationId, branchId: scope.branchId }))
+        return false
+      const targetKey = buddyComposerDraftScopeKey(scope)
+      if (isolatedDraft.value && isolatedDraft.value.targetKey !== targetKey)
+        return false
+      const existing = draftsByScope.get(targetKey)
+      const fingerprint = createDraftValueFingerprint(remote)
+      if (existing && (existing.draftId !== remote.draftId || existing.revision !== remote.revision || stateValueFingerprint(existing) !== fingerprint))
+        return false
+      if (!existing)
+        draftsByScope.set(targetKey, fromRemote(remote))
+      isolatedDraft.value = { sourceKey: options.targetKey.value, targetKey }
+      return currentDraft.value.draftId === remote.draftId && stateValueFingerprint(currentDraft.value) === fingerprint
+    },
     resumeIsolated(targetKey: string) {
       if (!draftsByScope.has(targetKey)) {
         const current = currentDraft.value

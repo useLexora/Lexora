@@ -71,6 +71,19 @@ function notification(id: string): LocalNotification {
 }
 
 describe('desktop navigation intent', () => {
+  it('opens an edit recovery directly even without a notification entry', async () => {
+    const f = await fixture()
+    const review = vi.fn()
+    const id = 'ab'.repeat(32)
+    const stop = f.navigation.registerNotificationAction('review-operation', review)
+    try {
+      await f.navigation.reviewOperation(id)
+      expect(review).toHaveBeenCalledWith({ type: 'review-operation', recoveryId: id })
+      expect(f.markSeen).not.toHaveBeenCalled()
+    }
+    finally { stop() }
+  })
+
   it('replaces the previous result intent without writing either receipt on click', async () => {
     const f = await fixture()
 

@@ -1,11 +1,12 @@
 import type { z } from 'zod'
 import type { ProductRecoveryItem } from '../../../shared/runtime/productRecovery'
-import type { DesktopCommandOutcome, DesktopProductConnection } from './DesktopProductCommands'
+import type { DesktopProductConnection, DesktopReconciliationOutcome } from './DesktopProductCommands'
 import type { ProductOutboxRecord, ProductOutboxStore } from './ProductOutboxStore'
 import { isDeepStrictEqual } from 'node:util'
 import { buddyComposerDraftSchema } from '../../../shared/conversation/composerDraft'
 import { productCommandIntents } from '../../../shared/productProtocol/methods'
 import { productDraftSchema } from '../../../shared/productProtocol/queries'
+import { isDraftSubmissionMethod } from '../../../shared/runtime/productRecovery'
 import { isProductOutboxOwner, productOutboxRecordId, productRecoveryDigest } from './ProductOutboxStore'
 
 type CurrentDraft = z.infer<typeof productDraftSchema>
@@ -22,7 +23,7 @@ export function findRecoveryReview(reviews: ProductRecoveryReview[], id: string)
   return reviews.find(review => review.item.id === id) ?? reviews.find(review => recoveryRecordIds(review.record).includes(id))
 }
 
-function failedSave(outcome: DesktopCommandOutcome) {
+function failedSave(outcome: DesktopReconciliationOutcome) {
   const { record } = outcome
   const source = record.recovery
   if (record.method !== 'composerDrafts.save' || !source?.executionConfig || source.modelSelection === undefined
@@ -42,7 +43,7 @@ function failedSave(outcome: DesktopCommandOutcome) {
 }
 
 export async function reviewProductRecoveries(options: {
-  outcomes: DesktopCommandOutcome[]
+  outcomes: DesktopReconciliationOutcome[]
   connection: DesktopProductConnection | null
   assertCurrent: () => void
   readLocalDraft: (draftId: string) => Promise<unknown>
@@ -51,7 +52,7 @@ export async function reviewProductRecoveries(options: {
   const { connection, assertCurrent, outbox } = options
   const drafts = new Map<string, CurrentDraft | null>()
   const titles = new Map<string, string | undefined>()
-  const groups = new Map<string, DesktopCommandOutcome[]>()
+  const groups = new Map<string, DesktopReconciliationOutcome[]>()
   for (const outcome of options.outcomes) {
     const { record } = outcome
     const input = connection && isProductOutboxOwner(record.owner, connection.identity) && failedSave(outcome)
@@ -80,7 +81,9 @@ export async function reviewProductRecoveries(options: {
     const source = record.recovery
     const input = failedSave(first)
     const draftId = source?.draftId ?? record.receipt?.target.draftId ?? null
-    if (draftId && !drafts.has(draftId)) {
+    const failed = state === 'rejected' || state === 'not_accepted'
+    const failedEdit = record.method === 'chat.editUserMessage' && failed
+    if ((input || failedEdit) && draftId && !drafts.has(draftId)) {
       const current = await connection.request('composerDrafts.get', { draftId }).then(value => productDraftSchema.nullable().parse(value)).catch(() => null)
       drafts.set(draftId, current?.draftId === draftId && current.ownerDeviceId === record.owner.deviceId && current.writable ? current : null)
     }
@@ -101,15 +104,27 @@ export async function reviewProductRecoveries(options: {
         continue
       }
     }
-    const receiptTarget = record.method === 'composerDrafts.save' ? null : record.receipt?.target
-    const conversationId = scope && 'conversationId' in scope ? scope.conversationId : receiptTarget?.conversationId ?? null
-    const branchId = scope && 'branchId' in scope ? scope.branchId : receiptTarget?.branchId ?? null
+    const receiptTarget = record.receipt?.target
+    const submission = isDraftSubmissionMethod(record.method)
+    if (submission && state === 'accepted' && receiptTarget?.conversationId && receiptTarget.branchId)
+      item.acceptedTarget = { conversationId: receiptTarget.conversationId, branchId: receiptTarget.branchId }
+    const sourceTarget = !submission && record.method !== 'composerDrafts.save' ? receiptTarget : null
+    const conversationId = scope && 'conversationId' in scope ? scope.conversationId : sourceTarget?.conversationId ?? null
+    const branchId = scope && 'branchId' in scope ? scope.branchId : sourceTarget?.branchId ?? null
     if (conversationId && !titles.has(conversationId)) {
       const task = await connection.request('conversations.get', { conversationId }).catch(() => null)
       titles.set(conversationId, task && typeof task === 'object' && 'id' in task && task.id === conversationId && 'title' in task && typeof task.title === 'string' ? task.title : undefined)
     }
     item.content = source?.content ?? null
-    item.canRestore = (state === 'rejected' || state === 'not_accepted') && Boolean(source?.executionConfig)
+    item.canRestore = failed && Boolean(source?.executionConfig)
+    if (failedEdit && scope?.kind === 'message_edit'
+      && draft && isDeepStrictEqual(scope, draft.scope) && draft.revision === source?.editSequence) {
+      const intent = productCommandIntents['chat.editUserMessage'].safeParse(record.envelope?.intent)
+      if (intent.success && intent.data.draftId === draft.draftId && intent.data.expectedRevision === draft.revision
+        && intent.data.conversationId === scope.conversationId && intent.data.userMessageId === scope.userMessageId) {
+        item.editTarget = { userMessageId: scope.userMessageId, revision: draft.revision }
+      }
+    }
     item.conversationId = conversationId
     item.branchId = branchId
     item.draftId = draftId

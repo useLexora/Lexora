@@ -194,6 +194,38 @@ describe('attachment submission validation', () => {
     }
   })
 
+  it('forks before a delivered in-run supplement when editing after cancellation', async () => {
+    const f = await checkedTurns()
+    f.control.completeRuns = false
+    const executionConfig = { approvalPolicy: 'manual', executionProfile: 'read_only' } as const
+    const open = (draftId: string, text: string, scope: BuddyComposerDraftScope) => {
+      const now = new Date().toISOString()
+      const content = createBuddyUserContent(text)
+      const draft = f.drafts.open({ draftId, scope, initialContent: content, initialExecutionConfig: executionConfig, initialModelSelection: null, now })
+      return f.drafts.save({ ...draft, expectedRevision: draft.revision, content, now })
+    }
+    const first = open('first', 'original request', { kind: 'global' })
+    const { conversationId, branchId, runId } = await f.turns.start({ draftId: first.draftId, expectedRevision: first.revision, requestId: 'first' })
+    const firstId = f.runs.findById(runId)!.triggeringMessageId
+    f.conversations.createMessage({ id: 'intermediate-tool', role: 'tool', conversationId, branchId, runId, content: { text: 'Tool output' }, createdAt: new Date().toISOString() })
+    const supplement = open('more', 'original supplement', { kind: 'conversation_branch', conversationId, branchId })
+    const queue = createChatQueueRepository(f.database)
+    const { prepared, stagedAttachments } = await f.turns.prepareStart({ draftId: supplement.draftId, expectedRevision: supplement.revision, requestId: 'supplement' })
+    const queued = queue.enqueue(prepared)
+    await stagedAttachments.commit()
+    const pending = queue.pending(queued)!
+    queue.commitInRun({ ...pending, actorSnapshot: prepared.actorSnapshot }, runId, pending.runExecutionProfile)
+    f.runs.reconcileTerminal(runId, 'cancelled', new Date().toISOString(), null)
+    f.control.completeRuns = true
+    const editedDraft = open('edit', 'revised supplement', { kind: 'message_edit', conversationId, branchId, userMessageId: queued.id })
+    const edited = await f.turns.editUserMessage({ conversationId, userMessageId: queued.id, draftId: editedDraft.draftId, expectedRevision: editedDraft.revision, requestId: 'edit' })
+    const inputs = (branch: string) => f.conversations.listBranchMessages(conversationId, branch).filter(message => message.role === 'user').map(message => message.id)
+    expect(inputs(branchId)).toEqual([firstId, queued.id])
+    expect(inputs(edited.branchId)).toEqual([firstId, f.runs.findById(edited.runId)!.triggeringMessageId])
+    expect(f.conversations.listBranches(conversationId).find(branch => branch.id === edited.branchId)?.forkedFromMessageId).toBe(firstId)
+    expect(createRunInputRepository(f.database).findByRunId(edited.runId)?.prompt).toBe('revised supplement')
+  })
+
   it('retains an oversized second draft and permits a text-only continuation', async () => {
     const fixture = await checkedTurns()
     const bytes = Buffer.alloc(8 * 1024 * 1024)

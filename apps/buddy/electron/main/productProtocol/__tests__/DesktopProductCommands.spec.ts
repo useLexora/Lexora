@@ -9,6 +9,7 @@ import { DesktopProductCommands } from '../DesktopProductCommands'
 import { ProductOutboxStore } from '../ProductOutboxStore'
 import { ProductRecoveryNotifications } from '../ProductRecoveryNotifications'
 import { reviewProductRecoveries } from '../ProductRecoveryReview'
+import { ProductRequestNotSentError } from '../ProductRpcClient'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -31,16 +32,18 @@ function connection(request: DesktopProductConnection['request'], changes: Parti
 describe('desktop durable command delivery', () => {
   it('persists before dispatch, reconciles a lost response after restart and retains deduplication after archival', async () => {
     const { root, store, client } = await fixture()
-    let dispatched = 0
-    client.attach(connection(async () => {
-      dispatched += 1
+    const requests: string[] = []
+    client.attach(connection(async (method) => {
+      requests.push(method)
+      if (method === 'commands.get')
+        return { lookup: 'not_found' }
       const [persisted] = await new ProductOutboxStore(join(root, 'outbox')).list()
       expect(persisted).toMatchObject({ state: 'uncertain', envelope: { commandId: 'command', intent: command.intent } })
       throw new Error('transport lost after commit')
     }))
     const first = await client.execute(command)
     expect(first.state).toBe('unknown')
-    expect(dispatched).toBe(1)
+    expect(requests).toEqual([command.method, 'commands.get'])
     const restarted = new DesktopProductCommands(new ProductOutboxStore(store.directory))
     const calls: string[] = []
     restarted.attach(connection(async (method) => {
@@ -90,7 +93,7 @@ describe('desktop durable command delivery', () => {
       await notifications.reconcile()
       const [unknown] = await inbox.markAllSeen()
       expect(unknown).toMatchObject({ revision: 'unknown', attention: 'seen' })
-      client.attach(connection(async () => ({ lookup: 'not_found' })))
+      client.attach(connection(async () => ({ lookup: 'not_found' }), { serviceInstanceId: 'replacement' }))
       expect(await inbox.list()).toMatchObject([{ revision: 'unknown', attention: 'seen' }])
       await notifications.reconcile()
       const stale = { notificationId: unknown!.id, revision: unknown!.revision }
@@ -136,6 +139,78 @@ describe('desktop durable command delivery', () => {
     expect((await client.recover())[0]!.state).toBe('trust_changed')
     expect(calls).toEqual(['commands.get'])
     expect((await store.list())[0]!.owner.dataGeneration).toBe('data')
+  })
+
+  it('does not trust an active legacy not_accepted based only on a same-instance lookup', async () => {
+    const { store, client } = await fixture()
+    const { record } = await store.create({ identity, method: command.method, envelope: { dataGeneration: identity.dataGeneration, commandId: command.commandId, expectedServiceInstanceId: identity.serviceInstanceId, intent: command.intent } })
+    const [name] = await readdir(store.directory)
+    await writeFile(join(store.directory, name!), JSON.stringify({ ...record, state: 'not_accepted' }))
+    client.attach(connection(async () => ({ lookup: 'not_found' })))
+    const [unfenced] = await client.recover()
+    expect(unfenced?.state).toBe('unknown')
+    await expect(store.archive(unfenced!.record)).rejects.toThrow('OUTBOX_NOT_RECONCILED')
+    const next = { ...command, commandId: 'next' }
+    expect(await client.execute(next)).toMatchObject({ state: 'blocked', record: { commandId: command.commandId } })
+    client.attach(connection(async method => method === 'commands.get' ? { lookup: 'not_found' } : { receipt: { ...receipt, commandId: next.commandId } }, { serviceInstanceId: 'replacement' }))
+    expect(await client.execute(next)).toMatchObject({ state: 'decided', record: { commandId: next.commandId } })
+    const absent = await client.execute(command)
+    expect(absent.state).toBe('not_accepted')
+    expect(await store.archive(absent.record)).toMatchObject({ absenceCheckSafe: true, envelope: null, recovery: null })
+    client.attach(connection(async () => {
+      throw new Error('service unavailable')
+    }))
+    expect((await client.execute(command)).state).toBe('not_accepted')
+  })
+
+  it('repairs an unproven legacy archive by its exact receipt without reviving or redispatching the command', async () => {
+    const { store, client } = await fixture()
+    const { record } = await store.create({ identity, method: command.method, envelope: { dataGeneration: identity.dataGeneration, commandId: command.commandId, expectedServiceInstanceId: identity.serviceInstanceId, intent: command.intent } })
+    const { absenceCheckSafe: _, ...legacy } = await store.archive(await store.confirmAbsent(record))
+    const directory = join(store.directory, 'archive')
+    const [name] = await readdir(directory)
+    await writeFile(join(directory, name!), JSON.stringify(legacy))
+    const calls: string[] = []
+    let lookup: unknown
+    client.attach(connection(async (method) => {
+      calls.push(method)
+      return lookup
+    }, { serviceInstanceId: 'replacement' }))
+    for (const unavailable of [
+      { lookup: 'not_found' },
+      { lookup: 'pending' },
+      ...[{ commandId: 'wrong' }, { method: 'chat.cancel' }, { dataGeneration: 'wrong' }].map(change => ({ lookup: 'decided', receipt: { ...receipt, ...change } })),
+    ]) {
+      lookup = unavailable
+      expect((await client.execute(command)).state).toBe('unknown')
+      expect(await store.read(record.owner, record.commandId)).toEqual(legacy)
+    }
+    lookup = { lookup: 'decided', receipt }
+    const repaired = await client.execute(command)
+    expect(repaired).toMatchObject({ state: 'decided', record: { receipt, envelope: null, recovery: null } })
+    expect(JSON.parse(await readFile(join(directory, name!), 'utf8'))).toEqual(repaired.record)
+    expect(await store.list()).toEqual([])
+    expect(calls).toEqual(Array.from({ length: 6 }).fill('commands.get'))
+    client.attach(connection(async () => {
+      throw new Error('service unavailable')
+    }))
+    expect(await client.execute(command)).toEqual(repaired)
+  })
+
+  it('releases the draft after an explicitly unsent request, without mistaking an ordinary dropped connection for non-acceptance', async () => {
+    const { client } = await fixture()
+    client.attach(connection(async () => {
+      throw new ProductRequestNotSentError('PRODUCT_REQUEST_LIMIT')
+    }))
+    expect((await client.execute(command)).state).toBe('not_accepted')
+    client.attach(connection(async (method) => {
+      if (method === 'commands.get')
+        return { lookup: 'not_found' }
+      throw new Error('PRODUCT_CONNECTION_CLOSED')
+    }))
+    const next = { ...command, commandId: 'next' }
+    expect(await client.execute(next)).toMatchObject({ state: 'unknown', record: { commandId: next.commandId } })
+    expect(await client.execute({ ...command, commandId: 'third' })).toMatchObject({ state: 'blocked', record: { commandId: next.commandId } })
   })
 
   it('keeps unknown results and corrupted records without silently reconstructing an empty outbox', async () => {

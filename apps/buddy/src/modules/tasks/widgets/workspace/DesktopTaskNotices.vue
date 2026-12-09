@@ -2,9 +2,10 @@
 import type { TaskNoticesProps } from './typing'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 import { Dismiss16Regular } from '@vicons/fluent'
-import { NButton } from 'naive-ui'
-import { computed } from 'vue'
+import { NAlert, NButton } from 'naive-ui'
+import { computed, inject } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { reviewOperationKey } from '@/shared/navigation/reviewOperation'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopChatStatus from './DesktopChatStatus.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
@@ -23,6 +24,8 @@ const canRestartRuntime = computed(() => props.status.canRestartRuntime.value)
 const runtimeError = computed(() => props.status.runtimeError.value)
 const runtimeState = computed(() => props.status.runtimeState.value)
 const editingMessageId = computed(() => props.execution.editingMessageId.value)
+const editRecovery = computed(() => props.execution.editRecovery.value)
+const reviewOperation = inject(reviewOperationKey, null)
 </script>
 
 <template>
@@ -46,6 +49,12 @@ const editingMessageId = computed(() => props.execution.editingMessageId.value)
     @select-model="emit('selectModel')"
   />
 
+  <NAlert v-if="editRecovery" type="warning" :bordered="false" role="alert">
+    {{ editRecovery.message }}
+    <NButton v-if="reviewOperation" size="small" class="mt-2 block" @click="reviewOperation(editRecovery.recoveryId)">
+      {{ t('desktop.recovery.reviewEdit') }}
+    </NButton>
+  </NAlert>
   <article v-if="editingMessageId" class="desktop-chat-page__editing grid min-h-11 grid-cols-[auto_minmax(0,_1fr)_auto] items-center gap-[0.55rem] border-1 border-solid border-accent-border rounded-[0.625rem] bg-accent-surface text-accent-on-surface pt-[0.4rem] pr-[0.45rem] pb-[0.4rem] pl-[0.65rem]" role="status">
     <DesktopIcon class="desktop-chat-page__editing-icon" name="edit" />
     <strong>{{ t('desktop.chat.editingHistoryMessage') }}</strong>

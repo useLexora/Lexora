@@ -43,6 +43,31 @@ describe('useChatDrafts', () => {
     expect(drafts.snapshot('space:space-1').content).toEqual(createBuddyUserContent('space text'))
   })
 
+  it('opens the saved edit at its exact parent without overwriting branch input or newer edits', () => {
+    const { drafts, targetKey } = createFixture()
+    const remote = runtimeDraft({
+      scope: { kind: 'message_edit', conversationId: 'task', branchId: 'parent', userMessageId: 'source' },
+      draftId: 'saved-edit',
+      revision: 3,
+      content: { ...createBuddyUserContent('Revised input'), panelResourceIds: ['image-1'] },
+    })
+    targetKey.value = 'conversation:task:sibling'
+    expect(drafts.openSavedEdit(remote)).toBe(false)
+    targetKey.value = 'conversation:task:parent'
+    drafts.updateComposerContent('Other unsent input', null)
+    const ordinary = drafts.snapshot(targetKey.value)
+    expect(drafts.openSavedEdit(remote)).toBe(true)
+    const editor = drafts.editorKey.value
+    expect(drafts.targetKey.value).toBe('message-edit:task:parent:source')
+    expect(drafts.content.value).toEqual(remote.content)
+    expect(drafts.openSavedEdit(remote)).toBe(true)
+    expect(drafts.editorKey.value).toBe(editor)
+    drafts.updateComposerContent('Newer local change', null)
+    expect(drafts.openSavedEdit(remote)).toBe(false)
+    expect(drafts.draft.value).toBe('Newer local change')
+    expect(drafts.snapshot(targetKey.value)).toEqual(ordinary)
+  })
+
   it('clears and retargets exactly the persisted snapshot acknowledged by Runtime', () => {
     const { drafts, targetKey } = createFixture()
     drafts.updateComposerContent('sent', createChatComposerContentFromText('sent'))

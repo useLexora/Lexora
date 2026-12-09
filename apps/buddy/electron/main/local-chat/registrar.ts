@@ -11,7 +11,7 @@ import { ipcMain } from 'electron'
 import { ZodError } from 'zod'
 import { diagnosticIdentitySchema, safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { isRoutineRpc } from '../../../shared/diagnostics/rpcDiagnosticPolicy'
-import { formatLocalChatPublicError, readLocalChatErrorCode } from '../../../shared/runtime/localChatError'
+import { formatLocalChatPublicError, LocalChatCommandError, readLocalChatErrorCode } from '../../../shared/runtime/localChatError'
 import { assertTrustedSender } from '../ipc'
 
 export interface DesktopRuntimeGateway {
@@ -102,25 +102,22 @@ class DesktopRuntimeResponseError extends Error {
   readonly code = 'RUNTIME_PROTOCOL_ERROR'
 }
 
-function createLocalChatIpcError(error: unknown): Error {
-  if (error instanceof ZodError) {
-    return publicError('VALIDATION_FAILED', false)
-  }
-  const code = readLocalChatErrorCode(error)
-  if (code) {
-    return publicError(code, new Set<LocalChatErrorCode>([
-      'AUTHENTICATION_REQUIRED',
-      'CONNECTOR_UNAVAILABLE',
-      'PROVIDER_UNAVAILABLE',
-      'PROVIDER_HAS_ACTIVE_RUNS',
-      'RUNTIME_UNAVAILABLE',
-    ]).has(code))
-  }
-  return publicError('LOCAL_CHAT_OPERATION_FAILED', false)
-}
+const retryableErrors = new Set<LocalChatErrorCode>([
+  'AUTHENTICATION_REQUIRED',
+  'COMMAND_NOT_ACCEPTED',
+  'CONNECTOR_UNAVAILABLE',
+  'PROVIDER_UNAVAILABLE',
+  'PROVIDER_HAS_ACTIVE_RUNS',
+  'RUNTIME_UNAVAILABLE',
+])
 
-function publicError(code: LocalChatErrorCode, retryable: boolean): Error {
-  return new Error(formatLocalChatPublicError({ code, retryable }))
+function createLocalChatIpcError(error: unknown): Error {
+  const code = error instanceof ZodError ? 'VALIDATION_FAILED' : readLocalChatErrorCode(error) ?? 'LOCAL_CHAT_OPERATION_FAILED'
+  return new Error(formatLocalChatPublicError({
+    code,
+    retryable: retryableErrors.has(code),
+    ...(error instanceof LocalChatCommandError && { disposition: error.disposition, recoveryId: error.recoveryId }),
+  }))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

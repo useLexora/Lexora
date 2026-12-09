@@ -81,8 +81,8 @@ describe('notification state ownership', () => {
     const reading = f.store.load()
     f.changed()
     stale.resolve(list())
-    await reading
-    await vi.waitFor(() => expect(f.store.items.value[0]?.attention).toBe('seen'))
+    await expect(reading).resolves.toBe(true)
+    expect(f.store.items.value[0]?.attention).toBe('seen')
     expect(f.store.unseenCount.value).toBe(0)
     f.store.dispose()
   })
