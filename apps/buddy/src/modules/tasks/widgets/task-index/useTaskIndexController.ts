@@ -70,6 +70,8 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
   const pinnedRows = computed(() => projection.value.pinnedRows)
   const spaceRows = computed(() => projection.value.spaceRows)
   const globalTasks = computed(() => projection.value.globalTasks)
+  const unreadSections = computed(() => projection.value.unreadSections)
+  const unreadSpaceIds = computed(() => projection.value.unreadSpaceIds)
   const taskActivities = computed(options.activities)
   const spaceActivities = computed(() => resolveSpaceActivities(options.tasks.value, taskActivities.value))
   const historyRows = computed(() => resolveTaskHistoryRows({
@@ -275,6 +277,8 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
     spaceActivities,
     taskActivities,
     spaceRows,
+    unreadSections,
+    unreadSpaceIds,
     relativeTimeNow,
     toggleSpace,
     unpinItem,

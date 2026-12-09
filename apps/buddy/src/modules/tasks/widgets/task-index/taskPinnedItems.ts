@@ -37,6 +37,8 @@ export interface TaskIndexProjection {
   pinnedRows: TaskIndexRow[]
   spaceRows: TaskIndexRow[]
   globalTasks: LocalConversationSummary[]
+  unreadSections: ReadonlySet<DesktopTaskSidebarSection>
+  unreadSpaceIds: ReadonlySet<string>
 }
 
 export type DesktopTaskPinnedDropPosition = 'after' | 'before'
@@ -54,6 +56,7 @@ export function resolveTaskIndexProjection(input: {
   const globalTasks = input.tasks.filter(task => task.spaceId === null)
   const globalTasksById = new Map(globalTasks.map(task => [task.id, task]))
   const tasksBySpace = new Map<string, LocalConversationSummary[]>()
+  const unreadSpaceIds = new Set<string>()
 
   for (const task of input.tasks) {
     if (!task.spaceId)
@@ -61,6 +64,8 @@ export function resolveTaskIndexProjection(input: {
     const tasks = tasksBySpace.get(task.spaceId) ?? []
     tasks.push(task)
     tasksBySpace.set(task.spaceId, tasks)
+    if (input.unreadTaskIds.has(task.id))
+      unreadSpaceIds.add(task.spaceId)
   }
 
   const compareTasks = (left: LocalConversationSummary, right: LocalConversationSummary) => (
@@ -84,7 +89,18 @@ export function resolveTaskIndexProjection(input: {
     .filter(item => item.kind === 'conversation')
     .map(item => item.id))
 
+  const unpinnedGlobalTasks = globalTasks.filter(task => !pinnedConversationIds.has(task.id))
+  const unreadSections = new Set<DesktopTaskSidebarSection>()
+  if (pinnedItems.some(item => item.kind === 'space' ? unreadSpaceIds.has(item.id) : input.unreadTaskIds.has(item.id)))
+    unreadSections.add('pinned')
+  if (activeSpaces.some(space => !pinnedSpaceIds.has(space.id) && unreadSpaceIds.has(space.id)))
+    unreadSections.add('spaces')
+  if (unpinnedGlobalTasks.some(task => input.unreadTaskIds.has(task.id)))
+    unreadSections.add('tasks')
+
   return {
+    unreadSections,
+    unreadSpaceIds,
     pinnedItems,
     pinnedRows: pinnedItems.flatMap((item) => {
       const pinKey = getDesktopTaskPinnedItemKey(item)
@@ -124,7 +140,7 @@ export function resolveTaskIndexProjection(input: {
         tasksBySpace.get(space.id) ?? [],
         input.expandedSpaceIds.has(space.id),
       )),
-    globalTasks: globalTasks.filter(task => !pinnedConversationIds.has(task.id)),
+    globalTasks: unpinnedGlobalTasks,
   }
 }
 
