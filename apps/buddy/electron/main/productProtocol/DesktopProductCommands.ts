@@ -1,17 +1,21 @@
 import type { ProductIdentity } from '../../../shared/productProtocol/identity'
 import type { ProductCommandMethod } from '../../../shared/productProtocol/methods'
-import type { ProductOutboxRecord, ProductOutboxStore, ProductRecoveryInput } from './ProductOutboxStore'
+import type { ProductOutboxRecord, ProductOutboxStore, ProductRecoverySource } from './ProductOutboxStore'
 import { productCommandLookupSchema, productCommandResultSchema } from '../../../shared/productProtocol/receipts'
-import { isProductOutboxOwner } from './ProductOutboxStore'
+import { isConfirmedAbsent, isProductOutboxOwner } from './ProductOutboxStore'
+import { ProductRequestNotSentError, ProductResponseError } from './ProductRpcClient'
 
 export interface DesktopProductConnection {
   readonly identity: ProductIdentity
   request: (method: string, params: unknown) => Promise<unknown>
 }
-export interface DesktopCommandOutcome {
+export interface DesktopReconciliationOutcome {
   state: 'decided' | 'not_accepted' | 'unknown' | 'trust_changed' | 'connection_replaced'
   record: ProductOutboxRecord
 }
+
+export type DesktopCommandOutcome = DesktopReconciliationOutcome | { state: 'blocked', record: ProductOutboxRecord }
+interface CommandInput { method: ProductCommandMethod, commandId: string, intent: unknown, recovery?: ProductRecoverySource }
 
 export class DesktopProductCommands {
   #connection: DesktopProductConnection | null = null
@@ -31,7 +35,7 @@ export class DesktopProductCommands {
     }
   }
 
-  execute(input: { method: ProductCommandMethod, commandId: string, intent: unknown, recovery?: ProductRecoveryInput }): Promise<DesktopCommandOutcome> {
+  execute(input: CommandInput): Promise<DesktopCommandOutcome> {
     const connection = this.#connection
     if (!connection)
       return Promise.reject(new Error('PRODUCT_CONNECTION_UNAVAILABLE'))
@@ -47,38 +51,58 @@ export class DesktopProductCommands {
     return next
   }
 
-  async #execute(connection: DesktopProductConnection, input: { method: ProductCommandMethod, commandId: string, intent: unknown, recovery?: ProductRecoveryInput }): Promise<DesktopCommandOutcome> {
-    const { created, record } = await this.outbox.create({
+  async #execute(connection: DesktopProductConnection, input: CommandInput): Promise<DesktopCommandOutcome> {
+    const admit = () => this.outbox.create({
       identity: connection.identity,
       method: input.method,
       envelope: { commandId: input.commandId, dataGeneration: connection.identity.dataGeneration, expectedServiceInstanceId: connection.identity.serviceInstanceId, intent: input.intent },
       recovery: input.recovery,
     })
-    if (!created)
-      return this.#reconcile(record)
+    let admission = await admit()
+    while (admission.status === 'blocked') {
+      const { record } = admission
+      if (this.#connection !== connection)
+        return { state: 'connection_replaced', record }
+      if (record.receipt || this.#commands.has(commandKey(record.owner, record.commandId)))
+        return { state: 'blocked', record }
+      const prior = await this.reconcile(record)
+      if (this.#connection !== connection)
+        return { state: 'connection_replaced', record: prior.record }
+      if (prior.state !== 'not_accepted' && prior.record.receipt?.decision !== 'rejected' && prior.record.envelope)
+        return { state: 'blocked', record: prior.record }
+      admission = await admit()
+    }
+    const { record } = admission
     if (this.#connection !== connection)
       return { state: 'connection_replaced', record }
+    if (admission.status === 'existing')
+      return this.#reconcile(record)
     const uncertain = await this.outbox.markUncertain(record)
     if (this.#connection !== connection)
-      return { state: 'connection_replaced', record: uncertain }
+      return { state: 'connection_replaced', record: await this.outbox.confirmAbsent(uncertain) }
     try {
       const result = productCommandResultSchema.parse(await connection.request(record.method, record.envelope))
       const decided = await this.outbox.decide(uncertain, result.receipt)
       return { state: this.#connection === connection ? 'decided' : 'connection_replaced', record: decided }
     }
-    catch {
-      return { state: this.#connection === connection ? 'unknown' : 'connection_replaced', record: uncertain }
+    catch (error) {
+      let observed = uncertain
+      if (error instanceof ProductRequestNotSentError || (error instanceof ProductResponseError && error.acceptance === 'not_accepted'))
+        observed = await this.outbox.confirmAbsent(uncertain)
+      else if (error instanceof ProductResponseError)
+        observed = await this.outbox.observeDispatch(uncertain)
+      return this.#connection === connection ? this.#reconcile(observed) : { state: 'connection_replaced', record: observed }
     }
   }
 
-  async reconcile(record: ProductOutboxRecord): Promise<DesktopCommandOutcome> {
+  async reconcile(record: ProductOutboxRecord): Promise<DesktopReconciliationOutcome> {
     const pending = this.#commands.get(commandKey(record.owner, record.commandId))
     if (pending)
       await pending.catch(() => {})
     return this.#reconcile(await this.outbox.read(record.owner, record.commandId) ?? record)
   }
 
-  async #reconcile(record: ProductOutboxRecord): Promise<DesktopCommandOutcome> {
+  async #reconcile(record: ProductOutboxRecord): Promise<DesktopReconciliationOutcome> {
     const connection = this.#connection
     if (!connection)
       return { state: 'unknown', record }
@@ -86,7 +110,7 @@ export class DesktopProductCommands {
       return { state: 'trust_changed', record }
     if (record.state === 'decided')
       return { state: 'decided', record }
-    if (record.state === 'not_accepted' && !record.envelope && !record.recovery)
+    if (isConfirmedAbsent(record))
       return { state: 'not_accepted', record }
     try {
       const result = productCommandLookupSchema.parse(await connection.request('commands.get', { dataGeneration: record.owner.dataGeneration, commandId: record.commandId }))
@@ -96,19 +120,22 @@ export class DesktopProductCommands {
         const decided = await this.outbox.decide(record, result.receipt)
         return { state: this.#connection === connection ? 'decided' : 'connection_replaced', record: decided }
       }
-      if (result.lookup === 'not_found') {
-        const absent = await this.outbox.confirmAbsent(record)
-        return { state: this.#connection === connection ? 'not_accepted' : 'connection_replaced', record: absent }
-      }
-      return { state: 'unknown', record }
+      let current = record
+      if (result.lookup === 'pending')
+        current = await this.outbox.observeDispatch(record)
+      // A lookup can overtake an unobserved dispatch on the same service instance.
+      else if (record.absenceCheckSafe || record.state === 'prepared' || (record.envelope && record.envelope.expectedServiceInstanceId !== connection.identity.serviceInstanceId))
+        current = await this.outbox.confirmAbsent(record)
+      const state = current.state === 'decided' ? 'decided' : isConfirmedAbsent(current) ? 'not_accepted' : 'unknown'
+      return { state: this.#connection === connection ? state : 'connection_replaced', record: current }
     }
     catch {
       return { state: this.#connection === connection ? 'unknown' : 'connection_replaced', record }
     }
   }
 
-  async recover(records?: ProductOutboxRecord[]): Promise<DesktopCommandOutcome[]> {
-    const outcomes: DesktopCommandOutcome[] = []
+  async recover(records?: ProductOutboxRecord[]): Promise<DesktopReconciliationOutcome[]> {
+    const outcomes: DesktopReconciliationOutcome[] = []
     for (const record of records ?? await this.outbox.list()) {
       if (!record.envelope && !record.recovery)
         continue

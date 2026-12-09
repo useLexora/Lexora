@@ -19,7 +19,7 @@ const views = computed(() => {
   <div ref="parking" hidden />
   <template v-if="parking">
     <Teleport v-for="view in views" :key="view.id" defer :to="viewTarget(view.id) ?? parking">
-      <section :id="`workbench-view-${view.id}`" class="workbench__view flex flex-1 flex-col w-full h-full min-h-0 min-w-0 overflow-hidden" role="region" :aria-label="view.title" :data-view-id="view.id" :data-resource-id="view.resource.id">
+      <section :id="`workbench-view-${view.id}`" class="workbench__view flex flex-1 flex-col w-full h-full min-h-0 min-w-0 overflow-hidden" role="region" :aria-label="view.title" :data-view-id="view.id" :data-resource-id="view.resource.id" :data-resource-branch-id="view.resource.scheme === 'task' ? view.resource.data.branchId : undefined">
         <WorkbenchUiScope :instance-id="view.mountInstanceId ?? controller.navigation.find(view.id)?.paneId ?? panes(layout.root).find(pane => pane.view === view.id)?.id">
           <WorkbenchViewBoundary @error="controller.navigation.fail(view.id)">
             <slot v-if="controller.registry.views.has(view.type)" :view="view" :visible="viewVisible(view.id)" />

@@ -37,7 +37,7 @@ export interface TaskComposerHostProps {
 }
 
 export interface TaskNoticesProps {
-  execution: Pick<TaskExecution, 'editingMessageId' | 'cancelEditUserMessage'>
+  execution: Pick<TaskExecution, 'editingMessageId' | 'editRecovery' | 'cancelEditUserMessage'>
   language: BuddyLocale
   restoration: TaskDraftRestoration
   status: TaskStatus

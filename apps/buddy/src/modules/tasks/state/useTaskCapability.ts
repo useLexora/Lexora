@@ -2,6 +2,7 @@ import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { BuddyCatalog } from '@buddy-shared/buddies/buddyApi'
 import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
+import type { ProductRecoveryEditTarget } from '@buddy-shared/runtime/productRecovery'
 import type { JSONContent } from '@tiptap/core'
 import type { Ref } from 'vue'
 import type { OpenTaskBranch, TaskCapability } from '../contracts'
@@ -597,6 +598,25 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     return saved
   }
 
+  async function openSavedEdit(target: ProductRecoveryEditTarget, isFocused: () => boolean) {
+    const { conversationId, branchId, userMessageId } = target
+    const generation = chatSession.generation()
+    const canOpen = () => isFocused() && chatSession.isCurrent(generation, conversationId, branchId)
+      && workspacePersistence.restorationState.value === 'ready' && !isClosing.value
+      && !activeConversation.value?.archivedAt && !isSending.value && !isMutatingBranch.value
+    if (!canOpen())
+      return false
+    const [draft, hasSource] = await Promise.all([
+      api.localChat.composerDrafts.get(target.draftId),
+      messages.value.some(message => message.id === userMessageId && message.role === 'user')
+      || api.localChat.conversations.getNodeDetail({ conversationId, branchId, kind: 'question', messageId: userMessageId })
+        .then(detail => detail.items.some(item => item.kind === 'message' && item.id === userMessageId && item.role === 'user')),
+    ])
+    return canOpen() && hasSource && draft.draftId === target.draftId && String(draft.revision) === target.revision
+      && draft.scope.kind === 'message_edit' && draft.scope.conversationId === conversationId
+      && draft.scope.branchId === branchId && draft.scope.userMessageId === userMessageId && drafts.openSavedEdit(draft)
+  }
+
   function dismissChatBlocker() {
     if (visibleChatBlocker.value?.dismissible)
       dismissedChatBlockerKind.value = visibleChatBlocker.value.kind
@@ -732,6 +752,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       editUserMessage,
       beginFollowup: execution.beginFollowup,
       cancelFollowup: execution.cancelFollowup,
+      editRecovery: execution.editRecovery,
       editingMessageId,
       isMutatingBranch: readonly(isMutatingBranch),
       isSending: readonly(isSending),
@@ -756,6 +777,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     welcomeCompanionEnabled: readonly(welcomeCompanionEnabled),
     welcomeCompanionImage: readonly(welcomeCompanionImage),
     restoration: {
+      openSavedEdit,
       state: workspacePersistence.restorationState,
       conflict: workspacePersistence.restorationConflict,
       restore: lifecycle.refreshRuntimeDependentState,

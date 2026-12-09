@@ -17,8 +17,9 @@ async function prepareProfile(home) {
     target: 'node26',
     rolldownOptions: { external: isBuiltin, output: { entryFileNames: 'prepare.mjs', format: 'es' } },
   } })
-  const { prepareProductProfile } = await import(pathToFileURL(path.join(output, 'prepare.mjs')).href)
-  prepareProductProfile(home)
+  const profile = await import(pathToFileURL(path.join(output, 'prepare.mjs')).href)
+  profile.prepareProductProfile(home)
+  return profile
 }
 
 test('candidate Desktop persists inputs and recovers stale saves through the product protocol', async ({ buddy }) => {
@@ -157,4 +158,108 @@ test('draft recovery uses the source task conflict dialog and withdraws the matc
     await expect(editor).toHaveText(remoteText)
     await expect.poll(reminders).toHaveLength(0)
   }
+})
+
+test('edit recovery opens the accepted branch despite the remembered tab, resumes the exact editor and copies without overwriting it', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('edit-recovery')
+  const { ProductOutboxStore } = await prepareProfile(instance.home)
+  const conversationId = 'edit-recovery-task'
+  const parent = 'original-branch'
+  const child = 'accepted-branch'
+  const userMessageId = 'original-question'
+  const original = '历史原消息：保留第一版。'
+  const accepted = '已受理分支：这是第二版。'
+  const unsent = '等待恢复的修订：第三版，尚未提交。'
+  const newer = '打开原编辑器后保存的第四版。'
+  const at = new Date().toISOString()
+  const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'))
+  try {
+    db.prepare('INSERT INTO conversations(id, title, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(conversationId, '历史编辑恢复', parent, at, at)
+    const branch = db.prepare('INSERT INTO conversation_branches(id, conversation_id, parent_branch_id, forked_from_message_id, created_at) VALUES (?, ?, ?, ?, ?)')
+    branch.run(parent, conversationId, null, null, at)
+    const message = db.prepare('INSERT INTO messages(id, conversation_id, branch_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    message.run('shared-question', conversationId, parent, 'user', JSON.stringify({ text: '共同历史：请校对任务描述。' }), new Date(Date.parse(at) - 1000).toISOString())
+    message.run(userMessageId, conversationId, parent, 'user', JSON.stringify({ text: original }), at)
+    branch.run(child, conversationId, parent, 'shared-question', at)
+    message.run('accepted-question', conversationId, child, 'user', JSON.stringify({ text: accepted }), at)
+  }
+  finally { db.close() }
+
+  let { page } = await instance.launch({ storageAuthority: 'sqlite' })
+  const taskView = branch => page.locator(`.workbench__view[data-resource-id="${conversationId}"][data-resource-branch-id="${branch}"]:visible`)
+  const editor = view => view.locator('.desktop-chat-composer__prosemirror:visible')
+  await page.locator(`[data-task-id="${conversationId}"] .desktop-task-sidebar__task`).click()
+  await expect(taskView(parent).locator(`[data-message-id="${userMessageId}"]`)).toContainText(original)
+  await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.workbench.read())?.layout.auxiliary.taskBranches?.[id], conversationId)).toBe(parent)
+  const { draft, owner } = await page.evaluate(async ({ conversationId, parent, userMessageId, unsent }) => {
+    const api = window.lexoraDesktop.localChat
+    const draft = await api.composerDrafts.open({
+      draftId: crypto.randomUUID(),
+      scope: { kind: 'message_edit', conversationId, branchId: parent, userMessageId },
+      initialContent: { version: 1, body: [{ type: 'paragraph', content: [{ type: 'text', text: unsent }] }], panelResourceIds: [] },
+      initialModelSelection: null,
+      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'read_only' },
+    })
+    return { draft, owner: (await api.draftRecovery.load()).owner }
+  }, { conversationId, parent, userMessageId, unsent })
+  await instance.stop()
+
+  // Only the historical messages and lost edit submissions are synthetic; nothing is sent to a model.
+  const store = new ProductOutboxStore(path.join(instance.home, 'device/product-outbox'))
+  const identity = { ...owner, serviceInstanceId: 'previous-instance', clientSessionId: 'previous-session', connectionId: 'previous-connection' }
+  for (const decision of ['accepted', 'uncertain']) {
+    const method = 'chat.editUserMessage'
+    const commandId = `fixture-edit-${decision}`
+    const draftId = decision === 'accepted' ? 'consumed-edit-draft' : draft.draftId
+    const intent = { draftId, expectedRevision: String(draft.revision), conversationId, userMessageId }
+    const content = decision === 'accepted' ? { ...draft.content, body: [{ type: 'paragraph', content: [{ type: 'text', text: accepted }] }] } : draft.content
+    const { record } = await store.create({ identity, method, envelope: { commandId, expectedServiceInstanceId: identity.serviceInstanceId, dataGeneration: owner.dataGeneration, intent }, recovery: { draftId, scope: draft.scope, editSequence: intent.expectedRevision, content, modelSelection: draft.modelSelection, executionConfig: draft.executionConfig } })
+    if (decision === 'accepted')
+      await store.decide(record, { method, commandId, dataGeneration: owner.dataGeneration, decision, decidedAt: at, target: { conversationId, branchId: child }, result: {} })
+    else
+      await store.markUncertain(record)
+  }
+  page = (await instance.launch({ storageAuthority: 'sqlite' })).page
+  await expect(taskView(parent)).toBeVisible()
+  const capture = async (name) => {
+    const path = testInfo.outputPath(`${name}.png`)
+    await page.screenshot({ path, animations: 'disabled' })
+    await testInfo.attach(name, { path, contentType: 'image/png' })
+  }
+  const review = async (state) => {
+    await page.locator('.desktop-app-sidebar__notification-trigger:visible').click()
+    await page.locator('.desktop-notification-center').getByRole('button', { name: new RegExp(state) }).click()
+    await expect(page.getByText('历史消息编辑', { exact: true })).toBeVisible()
+  }
+  await review('已确认受理')
+  await page.getByRole('button', { name: '打开已受理的编辑分支' }).click()
+  await expect(taskView(child).locator('[data-message-id="accepted-question"]')).toContainText(accepted)
+  await expect(taskView(child).locator(`[data-message-id="${userMessageId}"]`)).toHaveCount(0)
+  await expect(page.getByText('历史消息编辑', { exact: true })).toHaveCount(0)
+  await capture('01-accepted-branch')
+
+  await review('已确认未受理')
+  await page.getByRole('button', { name: '打开编辑草稿' }).click()
+  const source = taskView(parent)
+  await expect(source.locator(`[data-message-id="${userMessageId}"]`)).toContainText('正在编辑此消息')
+  await expect(editor(source)).toHaveText(unsent)
+  await capture('02-original-edit-draft')
+  await editor(source).fill(newer)
+  const readEdit = () => page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), draft.draftId)
+  await expect.poll(async () => (await readEdit()).content.body[0].content[0].text).toBe(newer)
+  const saved = await readEdit()
+  expect(saved.revision).toBeGreaterThan(draft.revision)
+
+  await review('已确认未受理')
+  await expect(page.getByRole('button', { name: '打开编辑草稿' })).toHaveCount(0)
+  await page.getByRole('button', { name: '打开恢复草稿' }).click()
+  const copy = page.locator('.workbench__view:visible').filter({ has: page.locator('.desktop-chat-composer__prosemirror', { hasText: unsent }) })
+  await expect(editor(copy)).toHaveText(unsent)
+  const copiedId = await copy.getAttribute('data-resource-id')
+  expect(copiedId).not.toBe(draft.draftId)
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.notifications.list()).items.filter(item => item.kind === 'operation.recovery').map(item => item.revision))).toEqual(['accepted'])
+  expect(await page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), copiedId)).toMatchObject({ scope: { kind: 'task', draftId: copiedId }, content: draft.content })
+  expect(await readEdit()).toEqual(saved)
+  await expect(editor(source)).toHaveText(newer)
+  await capture('03-recovered-copy-and-source')
 })

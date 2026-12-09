@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ProductRecoveryEditTarget } from '@buddy-shared/runtime/productRecovery'
 import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
@@ -15,7 +16,7 @@ import { useProvideFileOpening } from '@/modules/files'
 import { fileOperationsKey } from '@/modules/files/ui'
 import { useProvideModelsContext } from '@/modules/models'
 import { useDesktopOnboarding, useFeatureDiscovery } from '@/modules/onboarding'
-import { DesktopRecoveryHost } from '@/modules/operation-recovery/ui'
+import { DesktopRecoveryHost, reviewOperationKey } from '@/modules/operation-recovery/ui'
 import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext, useSettingsRegistry } from '@/modules/settings'
 import { useProvideSkillsContext } from '@/modules/skills'
 import { DesktopSkillReviewHost } from '@/modules/skills/ui'
@@ -353,11 +354,30 @@ const navigation = useDesktopNavigation({
   },
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })
+provide(reviewOperationKey, navigation.reviewOperation)
 const recoveryWorkspace = computed(() => router.currentRoute.value.path === '/tasks' ? workbench.focusedTask.value?.workspace ?? null : null)
 async function openRecoveryTask(id: string, branchId: string, signal: AbortSignal) {
   await ready
   if (!signal.aborted)
     await workbench.openTask(id, { branchId, signal })
+  const workspace = recoveryWorkspace.value
+  const viewId = workbench.activeViewId.value
+  const view = viewId && workbench.controller.layout.views[viewId]
+  if (signal.aborted || !view || view.resource.scheme !== 'task' || view.resource.id !== id || view.resource.data.branchId !== branchId
+    || workspace?.session.activeConversationId.value !== id || workspace.session.activeBranchId.value !== branchId) {
+    return false
+  }
+  if (view.state.viewMode === 'canvas')
+    workbench.controller.updateView(view.id, { state: { ...view.state, viewMode: 'chat' } })
+  return true
+}
+async function openRecoveryEdit(target: ProductRecoveryEditTarget, signal: AbortSignal) {
+  if (!await openRecoveryTask(target.conversationId, target.branchId, signal))
+    return false
+  const workspace = recoveryWorkspace.value
+  const viewId = workbench.activeViewId.value
+  return !!workspace && workspace.restoration.openSavedEdit(target, () =>
+    !signal.aborted && workbench.activeViewId.value === viewId && recoveryWorkspace.value === workspace)
 }
 const { notificationTarget } = navigation
 onScopeDispose(api.app.onOpenTarget(navigation.openTarget))
@@ -518,7 +538,7 @@ watch(() => stores.applicationSettings.config.value?.desktop.language, (language
   <DesktopSkillReviewHost />
   <DesktopRecoveryHost
     :language="stores.applicationSettings.language.value" :register-action="navigation.registerNotificationAction" :notifications="stores.notifications.items.value"
-    :workspace="recoveryWorkspace" :open-task="openRecoveryTask" :open-draft="workbench.openRecoveredDraft"
+    :workspace="recoveryWorkspace" :open-task="openRecoveryTask" :open-edit="openRecoveryEdit" :open-draft="workbench.openRecoveredDraft"
   />
   <DesktopUpdateHost v-if="!onboarding.pending.value" :language="stores.applicationSettings.language.value" />
   <slot :shell="shellBindings" />

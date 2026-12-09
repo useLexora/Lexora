@@ -19,11 +19,10 @@ import type { RuntimeSupervisorStore } from '@/platform/runtime/useRuntimeSuperv
 import { isBuddyRunChatCommand, parseBuddyChatCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { getBuddyUserContentActorReferences, getBuddyUserContentResourceIds } from '@buddy-shared/conversation/buddyUserContent'
 import { isExecutionTextInput } from '@buddy-shared/executions/executionComposerInput'
-import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { computed, onScopeDispose, readonly, shallowReactive, shallowRef, watch } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { createRequestIdRegistry } from '@/modules/tasks/model/requests/chatRequestIdentity'
-import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
+import { readChatCommandFailure, resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { parseDraftScopeKey } from '../../model/drafts/draftScope'
 import { useChatQueue } from './useChatQueue'
 
@@ -82,7 +81,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
   const isSending = shallowRef(false)
   const submissionRevision = shallowRef(0)
   const requestIds = createRequestIdRegistry()
-  const pendingDeliveries = new Map<string, { delivery: BuddyInputDelivery, mailboxTarget: ExecutionTarget | null }>()
+  const pendingDeliveries = new Map<string, { delivery?: BuddyInputDelivery, mailboxTarget: ExecutionTarget | null, enqueue: boolean }>()
   const pendingCancellationWatches = new Set<() => void>()
   const pendingCancellations = shallowReactive(new Map<string, LocalRun>())
   const stoppingRunId = computed(() => {
@@ -139,19 +138,16 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     const buddyId = options.getNewBuddyId?.()
     const branchInput = targetKind.value === 'conversation_branch'
     const inputDelivery = branchInput ? options.actorInput?.delivery.value : undefined
-    let delivery = inputDelivery
+    const submittedDelivery = inputDelivery
       ? {
           mode: inputDelivery.mode,
           actorId: inputDelivery.actorId,
           target: inputDelivery.target ? { ...inputDelivery.target } : null,
         }
       : undefined
-    if (delivery?.mode === 'current' && options.actorInput?.execution.value?.canAnswer && !isExecutionTextInput(currentContent)) {
-      options.setErrorMessage(translateBuddy(options.language.value, 'desktop.chat.inputDeliveryAnswerTextOnly'))
-      return false
-    }
-    let supplementTarget = delivery?.mode === 'current' ? options.actorInput?.mailboxTarget.value : null
-    let deliveryKey: string | undefined
+    const mailboxTarget = submittedDelivery?.mode === 'current' ? options.actorInput?.mailboxTarget.value ?? null : null
+    const requiresTextAnswer = submittedDelivery?.mode === 'current' && options.actorInput?.execution.value?.canAnswer && !isExecutionTextInput(currentContent)
+    let sendingToMailbox = false
     let operationKey: string | undefined
     const sourceScopeKey = options.draftScopeKey.value
     const submittedDraft = options.drafts.snapshot(sourceScopeKey)
@@ -191,42 +187,41 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
         return false
       }
       const expectedRevision = confirmedDraft.revision!
-      if (delivery) {
-        deliveryKey = `${confirmedDraft.draftId}:${expectedRevision}:${delivery.actorId}`
-        const pending = pendingDeliveries.get(deliveryKey)
-        if (pending) {
-          delivery = pending.delivery
-          supplementTarget = pending.mailboxTarget
-        }
-        else {
-          pendingDeliveries.set(deliveryKey, { delivery, mailboxTarget: supplementTarget ?? null })
-        }
+      operationKey = `turn:${JSON.stringify([confirmedDraft.draftId, expectedRevision, buddyId, submittedDelivery?.actorId])}`
+      const pending = pendingDeliveries.get(operationKey)
+      if (!pending && requiresTextAnswer) {
+        if (isSourceViewCurrent())
+          options.setErrorMessage(translateBuddy(options.language.value, 'desktop.chat.inputDeliveryAnswerTextOnly'))
+        return false
       }
-      if (supplementTarget) {
+      const context = pending ?? {
+        delivery: submittedDelivery,
+        mailboxTarget,
+        enqueue: branchInput && Boolean(submittedDelivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length),
+      }
+      pendingDeliveries.set(operationKey, context)
+      const { delivery } = context
+      if (context.mailboxTarget) {
+        sendingToMailbox = true
         if (!options.api.executions)
           throw new Error('Execution input service unavailable')
-        const remote = await options.api.executions.sendDraft({ ...supplementTarget, draftId: confirmedDraft.draftId, expectedRevision, delivery })
+        const remote = await options.api.executions.sendDraft({ ...context.mailboxTarget, draftId: confirmedDraft.draftId, expectedRevision, delivery })
+        pendingDeliveries.delete(operationKey)
         if (!remote) {
-          if (deliveryKey)
-            pendingDeliveries.delete(deliveryKey)
           if (isSourceViewCurrent())
             options.setErrorMessage(translateBuddy(options.language.value, 'desktop.chat.inputDeliveryTargetUnavailable'))
           return false
         }
-        if (deliveryKey)
-          pendingDeliveries.delete(deliveryKey)
         options.drafts.confirmOpen(confirmedDraft, remote)
         if (isSourceViewCurrent())
           submissionRevision.value += 1
         return true
       }
-      operationKey = `turn:${confirmedDraft.draftId}:${expectedRevision}:${buddyId ?? ''}:${JSON.stringify(delivery ?? null)}`
       const requestId = requestIds.resolve(operationKey)
-      if (branchInput && (delivery?.target || stoppingRunId.value || options.activeRun.value || queue.queuedMessages.value.length)) {
+      if (context.enqueue) {
         const result = await options.api.chat.enqueue({ draftId: confirmedDraft.draftId, expectedRevision, requestId, ...(delivery ? { delivery } : {}) })
         requestIds.release(operationKey)
-        if (deliveryKey)
-          pendingDeliveries.delete(deliveryKey)
+        pendingDeliveries.delete(operationKey)
         if (result.draftReceipt)
           options.composerTarget.complete(result.draftReceipt, sourceScopeKey, sourceScopeKey)
         if (isSourceViewCurrent())
@@ -244,8 +239,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       if (!result.draftReceipt)
         throw new Error('Turn did not commit its Composer draft')
       requestIds.release(operationKey)
-      if (deliveryKey)
-        pendingDeliveries.delete(deliveryKey)
+      pendingDeliveries.delete(operationKey)
       const sourceViewIsCurrent = isSourceViewCurrent()
       const targetScopeKey = `conversation:${result.conversationId}:${result.branchId}`
       const source = parseDraftScopeKey(confirmedDraft.targetKey)
@@ -277,12 +271,11 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       return true
     }
     catch (error) {
-      const code = error instanceof Error ? parseLocalChatPublicError(error.message)?.code : undefined
-      if (code === 'INPUT_DELIVERY_TARGET_UNAVAILABLE' || code === 'INPUT_DELIVERY_INCOMPATIBLE' || code === 'DRAFT_CONFLICT') {
-        if (operationKey)
-          requestIds.release(operationKey)
-        if (deliveryKey)
-          pendingDeliveries.delete(deliveryKey)
+      const failure = readChatCommandFailure(error)
+      const mailboxRejected = sendingToMailbox && !failure?.disposition && (failure?.code === 'INPUT_DELIVERY_TARGET_UNAVAILABLE' || failure?.code === 'INPUT_DELIVERY_INCOMPATIBLE' || failure?.code === 'DRAFT_CONFLICT')
+      if (operationKey && (failure?.disposition === 'not_applied' || mailboxRejected)) {
+        requestIds.release(operationKey)
+        pendingDeliveries.delete(operationKey)
       }
       if (isSourceViewCurrent())
         setNormalizedError(error)
@@ -312,6 +305,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     }
     options.drafts.setUserContent(createActionCommandContent(command))
 
+    let operationKey: string | undefined
     const sourceScopeKey = options.draftScopeKey.value
     const navigationVersion = options.session.generation()
     const isSourceViewCurrent = () => options.session.isCurrent(
@@ -331,7 +325,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
         return false
       }
       const expectedRevision = confirmedDraft.revision!
-      const operationKey = `command:${confirmedDraft.draftId}:${expectedRevision}`
+      operationKey = `command:${confirmedDraft.draftId}:${expectedRevision}`
       const requestId = requestIds.resolve(operationKey)
       const result = await options.api.chat.executeCommand({
         draftId: confirmedDraft.draftId,
@@ -360,6 +354,8 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       return true
     }
     catch (error) {
+      if (operationKey && readChatCommandFailure(error)?.disposition === 'not_applied')
+        requestIds.release(operationKey)
       if (isSourceViewCurrent())
         setNormalizedError(error)
       return false

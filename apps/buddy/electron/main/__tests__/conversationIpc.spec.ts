@@ -1,11 +1,19 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { ProductConnection } from '../../../service/src/productProtocol/ProductConnection'
+import { createBuddyUserContent } from '../../../shared/conversation/buddyUserContent'
 import { conversationsRpc } from '../../../shared/conversation/conversationApi'
 import { conversationArchiveRpc } from '../../../shared/conversation/conversationArchiveApi'
+import { parseLocalChatPublicError } from '../../../shared/runtime/localChatError'
 import { createConversationApi } from '../../preload/local-chat/conversation'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { registerConversationIpc } from '../local-chat/conversation'
 import { createLocalChatIpcContext } from '../local-chat/registrar'
+import { DesktopNotificationInbox } from '../notifications/DesktopNotificationInbox'
+import { ProductDesktopGateway } from '../productProtocol/ProductDesktopGateway'
 
 const electron = vi.hoisted(() => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>>()
@@ -29,6 +37,83 @@ vi.mock('electron', () => ({
   },
   ipcRenderer: { invoke: electron.invoke },
 }))
+
+it('reconciles edits without redispatch, preserves draft recovery, and reports archived absence and rejection through IPC', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lexora-edit-recovery-'))
+  const input = { conversationId: 'task', draftId: 'draft', expectedRevision: 3, userMessageId: 'user', requestId: 'first' }
+  const draft = { draftId: 'draft', revision: 3, content: createBuddyUserContent('edited input'), executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, modelSelection: null, scope: { kind: 'message_edit', conversationId: 'task', branchId: 'branch', userMessageId: 'user' }, updatedAt: new Date().toISOString() }
+  const dispatched: string[] = []
+  let lookup = 'pending'
+  const listeners = new Set<(notification: { method: string, params: unknown }) => void>()
+  const connection = new ProductConnection({
+    context: { serviceId: 'service', profileId: 'profile', dataGeneration: 'data', serviceInstanceId: 'instance', connectionId: 'connection', clientSessionId: 'session', deviceId: 'desktop', ownerPrincipalId: 'owner', credentialId: 'credential', grantGeneration: '1', role: 'owner' },
+    assertCurrent() {},
+    phase: () => 'ready',
+    handlers: {
+      'chat.editUserMessage': { handle(params) {
+        const { commandId } = params as { commandId: string }
+        dispatched.push(commandId)
+        if (commandId !== 'rejected')
+          throw new Error('admission interrupted')
+        return { receipt: { commandId, method: 'chat.editUserMessage', dataGeneration: 'data', decision: 'rejected', errorCode: 'DRAFT_CONFLICT', target: {}, result: {}, decidedAt: draft.updatedAt } }
+      } },
+      'commands.get': { handle: () => ({ lookup }) },
+    },
+    send(frame) {
+      listeners.forEach(listener => listener({ method: 'product.frame', params: { frame } }))
+      return true
+    },
+    close() {},
+  })
+  const inbox = new DesktopNotificationInbox(join(directory, 'attention.json'), () => {})
+  const getDraft = vi.fn(() => draft)
+  const gateway = new ProductDesktopGateway({
+    state: { status: 'ready' },
+    onNotification(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    onStateChange: () => () => {},
+    restart: async () => {},
+    request: async (method, params) => {
+      if (method === 'product.exchange')
+        return connection.receive((params as { frame: string }).frame)
+      if (method === 'composerDrafts.get')
+        return getDraft()
+      throw new Error(`Unexpected runtime request: ${method}`)
+    },
+  }, join(directory, 'outbox'), 'test', inbox, () => {})
+  const context = createLocalChatIpcContext({ runtime: gateway, getLanguage: () => 'zh-CN', getWindow: () => ({ webContents: electron.webContents } as unknown as BrowserWindow), openModelSnapshotDirectory: async () => {}, readWebCredential: async () => null })
+  registerConversationIpc(context)
+  const edit = createConversationApi().chat.editUserMessage
+  try {
+    const failure = (request: typeof input) => edit(request).catch((error: Error) => parseLocalChatPublicError(error.message))
+    const first = await failure(input)
+    expect(first).toMatchObject({ code: 'COMMAND_RESULT_UNKNOWN', disposition: 'indeterminate', recoveryId: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(await failure(input)).toEqual(first)
+    expect(await failure({ ...input, requestId: 'changed', expectedRevision: 4 })).toEqual(first)
+    expect(await gateway.recover()).toMatchObject([{ state: 'unknown', canRestore: false }])
+    lookup = 'not_found'
+    const [item] = await gateway.recover()
+    expect(item).toMatchObject({ state: 'not_accepted', canRestore: true, content: draft.content, draftId: 'draft' })
+    await gateway.acknowledgeRecovery(item!.id)
+    expect(await failure(input)).toEqual({ code: 'COMMAND_NOT_ACCEPTED', disposition: 'not_applied', retryable: true })
+    expect(getDraft).toHaveBeenCalledTimes(1)
+    expect(await gateway.recover()).toEqual([])
+    expect(dispatched).toEqual(['first'])
+    await expect(edit({ ...input, requestId: 'absent' })).rejects.toThrow('COMMAND_NOT_ACCEPTED')
+    expect(await failure({ ...input, requestId: 'rejected' })).toMatchObject({ code: 'DRAFT_CONFLICT', disposition: 'not_applied', retryable: false })
+    expect(dispatched).toEqual(['first', 'absent', 'rejected'])
+    await gateway.recover()
+  }
+  finally {
+    context.dispose()
+    gateway.dispose()
+    inbox.dispose()
+    connection.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 describe('conversation archive IPC contract', () => {
   it.each([

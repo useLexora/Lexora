@@ -18,7 +18,7 @@ import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { LocalRun, LocalRunEvent, LocalRunOutput } from '@buddy-shared/runs/runApi'
-import type { ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
+import type { ProductRecoveryEditTarget, ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
 import type { LocalBuddyServiceSupervisorState } from '@buddy-shared/runtime/serviceState'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { JSONContent } from '@tiptap/core'
@@ -228,6 +228,7 @@ export interface TaskExecution {
   canNavigateBranches: State<boolean>
   canSend: State<boolean>
   editingMessageId: State<string | null>
+  editRecovery: State<{ recoveryId: string, message: string } | null>
   isMutatingBranch: State<boolean>
   isSending: State<boolean>
   submissionRevision: State<number>
@@ -272,6 +273,7 @@ export interface TaskStatus {
 }
 
 export interface TaskDraftRestoration {
+  openSavedEdit: (target: ProductRecoveryEditTarget, isFocused: () => boolean) => Promise<boolean>
   state: State<DraftRestorationState>
   conflict: State<DraftRestorationConflict | null>
   restore: () => Promise<void>

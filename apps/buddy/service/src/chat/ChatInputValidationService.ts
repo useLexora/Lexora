@@ -42,7 +42,7 @@ export interface ChatInputValidationServiceOptions {
   attachments: Pick<AttachmentService, 'getInputMetadata'>
   models: Pick<ProviderExecutionModelResolver, 'resolveAvailable'>
   paths: Pick<BuddyDataPaths, 'conversationWorkspace'>
-  runInputs: Pick<RunInputRepository, 'findByTriggeringMessageId'>
+  runInputs: Pick<RunInputRepository, 'findByMessageId'>
   runs: Pick<RunRepository, 'findById'>
   sessions: Pick<BuddySessionRegistry<ReusableBuddySession>, 'getReady'>
   tree: Pick<BuddyConversationTree, 'snapshot' | 'preview'>
@@ -102,7 +102,7 @@ export class ChatInputValidationService {
     }
     const sourceRunId = point.kind === 'after_run'
       ? point.runId
-      : this.#options.runInputs.findByTriggeringMessageId(point.messageId)?.runId
+      : this.#options.runInputs.findByMessageId(point.messageId)?.runId
     const run = sourceRunId ? this.#options.runs.findById(sourceRunId) : null
     const snapshot = run ? await this.#options.tree.snapshot(input.conversationId, run.branchId, cwd, run.id, point.kind === 'after_run' ? 'after' : 'before', threadId, point.messageId) : null
     if (snapshot)

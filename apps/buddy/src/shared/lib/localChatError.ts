@@ -3,13 +3,16 @@ import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 
 import { translateBuddy } from '@/i18n/buddyI18n'
 
+export function readChatCommandFailure(error: unknown) {
+  return error instanceof Error ? parseLocalChatPublicError(error.message) : null
+}
+
 export function isProviderLoginCancelled(error: unknown): boolean {
-  return error instanceof Error
-    && parseLocalChatPublicError(error.message)?.code === 'PROVIDER_LOGIN_CANCELLED'
+  return readChatCommandFailure(error)?.code === 'PROVIDER_LOGIN_CANCELLED'
 }
 
 export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLocale): string {
-  const parsed = error instanceof Error ? parseLocalChatPublicError(error.message) : null
+  const parsed = readChatCommandFailure(error)
   if (!parsed)
     return translateBuddy(language, 'desktop.chat.unknownError')
 
@@ -46,6 +49,7 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     BUDDY_RESET_UNAVAILABLE: 'desktop.error.buddyResetUnavailable',
     BUDDY_CONFLICT: 'desktop.error.buddyConflict',
     BUDDY_NOT_FOUND: 'desktop.error.buddyNotFound',
+    COMMAND_NOT_ACCEPTED: 'desktop.chat.commandNotAccepted',
     COMMAND_RESULT_UNKNOWN: 'desktop.chat.commandResultUnknown',
     SOURCE_CHANGED: 'desktop.chat.objectChanged',
     QUEUE_CHANGED: 'desktop.chat.objectChanged',

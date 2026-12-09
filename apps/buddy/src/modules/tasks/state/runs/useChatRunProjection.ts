@@ -185,7 +185,11 @@ export function useChatRunProjection() {
       upsertRuns([run])
       return
     }
-    const retainedTimeline = timelineItems.value.slice(0, replacedIndex + (retainReplacedMessage ? 1 : 0))
+    let retainedTimeline = timelineItems.value.slice(0, replacedIndex + (retainReplacedMessage ? 1 : 0))
+    if (!retainReplacedMessage) {
+      const anchor = retainedTimeline.findLastIndex(item => item.kind === 'message' && item.role !== 'tool')
+      retainedTimeline = retainedTimeline.filter((item, index) => index <= anchor || item.kind !== 'message')
+    }
     const retainedRunIds = new Set(retainedTimeline.flatMap(item => item.kind === 'message' && item.runId ? [item.runId] : []))
     timelineItems.value = retainedTimeline
     runs.value = runs.value.filter(run => retainedRunIds.has(run.id))

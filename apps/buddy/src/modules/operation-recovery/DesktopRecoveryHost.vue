@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import type { OperationRecoveryProps } from './useOperationRecovery'
 import { buddyUserContentToText } from '@buddy-shared/conversation/buddyUserContent'
-import { NButton, NDrawer, NDrawerContent, NSpin, useMessage } from 'naive-ui'
+import { NButton, NDrawer, NDrawerContent, NSpin } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopDraftConflictDialog } from '@/modules/tasks/ui'
 import { useOperationRecovery } from './useOperationRecovery'
 
 const props = defineProps<OperationRecoveryProps>()
 const { t } = useBuddyI18n(() => props.language)
-const message = useMessage()
-const { item, busy, loading, loadError, target, match, notification, reviewing, close, openSource, refresh, resolve, resolveConflict } = useOperationRecovery(props, error => message.error(error))
+const { selectedId, item, description, busy, loading, loadError, actionError, match, reviewing, close, perform, refresh, resolveConflict } = useOperationRecovery(props)
 </script>
 
 <template>
@@ -17,29 +16,32 @@ const { item, busy, loading, loadError, target, match, notification, reviewing, 
     v-if="reviewing && match" :conflict="match" :language="language"
     :resolve-conflict="resolveConflict" @close="reviewing = false"
   />
-  <NDrawer :show="!!notification && !reviewing" placement="right" :width="420" @update:show="!$event && close()">
+  <NDrawer :show="!!selectedId && !reviewing" placement="right" width="min(420px, 100vw)" @update:show="!$event && close()">
     <NDrawerContent :title="t('desktop.recovery.title')" closable>
-      <NSpin v-if="loading" size="small" />
+      <div v-if="loading" role="status" class="flex items-center gap-2">
+        <NSpin size="small" /> {{ t('desktop.recovery.checking') }}
+      </div>
       <p v-else-if="loadError" role="alert">
         {{ loadError }}
       </p>
-      <section v-else-if="item" class="grid gap-3">
-        <strong>{{ t(item.method === 'composerDrafts.save' && item.canRestore ? 'desktop.recovery.unsavedInput' : `desktop.recovery.${item.state}`) }}</strong>
+      <section v-else-if="item && description" class="grid gap-3">
+        <span v-if="description.heading" class="text-sm text-muted">{{ t(description.heading) }}</span>
+        <strong role="status">{{ t(description.status) }}</strong>
         <span v-if="item.sourceTitle || item.sourceKind === 'draft'" class="text-sm text-muted">{{ item.sourceTitle || t('desktop.tasks.newTask') }}</span>
         <time class="text-xs text-muted" :datetime="item.createdAt">{{ new Date(item.createdAt).toLocaleString(language) }}</time>
         <pre v-if="item.content" class="m-0 max-h-60 overflow-auto whitespace-pre-wrap font-inherit text-sm [overflow-wrap:anywhere]">{{ buddyUserContentToText(item.content) }}</pre>
         <div class="flex flex-wrap gap-2">
-          <NButton v-if="target" size="small" :disabled="busy" @click="openSource">
-            {{ t('desktop.recovery.openTask') }}
-          </NButton>
-          <NButton v-if="item.canRestore" size="small" :disabled="busy" @click="resolve('restore')">
-            {{ t('desktop.recovery.restore') }}
-          </NButton>
-          <NButton v-if="['accepted', 'rejected', 'not_accepted'].includes(item.state)" size="small" :disabled="busy" @click="resolve('acknowledge')">
-            {{ t('desktop.recovery.acknowledge') }}
+          <NButton v-for="action in description.actions" :key="action.kind" size="small" :disabled="busy" @click="perform(action)">
+            {{ t(action.label) }}
           </NButton>
         </div>
+        <p v-if="actionError" role="alert" class="m-0 text-sm">
+          {{ actionError }}
+        </p>
       </section>
+      <p v-else role="status">
+        {{ t('desktop.recovery.unavailable') }}
+      </p>
       <template #footer>
         <NButton :disabled="busy || loading" @click="refresh">
           {{ t('desktop.recovery.refresh') }}

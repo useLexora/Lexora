@@ -180,7 +180,8 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
       && ('kind' in target || session.activeTaskId.value === target.conversationId)
   }
 
-  return { registerNotificationAction: actions.register, navigate, resultIntent: readonly(resultIntent), notificationTarget: readonly(notificationTarget), openNotification, openSpace, openTarget, openTask }
+  const reviewOperation = (recoveryId: string) => actions.dispatch({ type: 'review-operation', recoveryId })
+  return { reviewOperation, registerNotificationAction: actions.register, navigate, resultIntent: readonly(resultIntent), notificationTarget: readonly(notificationTarget), openNotification, openSpace, openTarget, openTask }
 }
 
 export type DesktopNavigation = ReturnType<typeof useDesktopNavigation>
