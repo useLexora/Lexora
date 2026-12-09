@@ -7,10 +7,12 @@ import { createApp, h, nextTick, shallowRef } from 'vue'
 import { createChatImageResolver } from '@/modules/tasks/state/artifacts/createChatImageResolver'
 import ChatInputImageThumbnail from '../../materials/ChatInputImageThumbnail.vue'
 import BuddyChatMessageContent from '../BuddyChatMessageContent.vue'
+import BuddyChatMessageList from '../BuddyChatMessageList.vue'
 import BuddyChatNarrationBody from '../BuddyChatNarrationBody.vue'
 import { provideChatImageScope, useProvideChatContent } from '../chatContentContext'
 
 vi.mock('naive-ui', () => vi.importActual('naive-ui/es/index.mjs'))
+vi.mock('../BuddyChatTranscriptViewport.vue', () => ({ default: { inheritAttrs: false, template: '<slot name="tail" />' } }))
 vi.mock('@/modules/buddies', () => ({ useBuddyIdentity: () => shallowRef(null) }))
 vi.mock('@/shared/ui/desktopUiContext', () => ({ useDesktopUi: () => ({ isDark: shallowRef(false) }) }))
 
@@ -158,7 +160,9 @@ it('preserves encoded local paths and blocks remote images in chat by default', 
   expect(f.root.querySelector('.desktop-markdown-image-blocked')?.textContent).toBe('Remote')
 })
 
-it('loads a sent photo only near the viewport and retries inside the same slot without a caption', async () => {
+it('reveals a sent photo loaded in the same millisecond it is mounted after retry in the transcript', async () => {
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   let intersect!: (visible: boolean) => void
   vi.stubGlobal('IntersectionObserver', class {
     constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
@@ -169,14 +173,25 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     disconnect() {}
   })
   const root = document.createElement('div')
-  const app = createApp(ChatInputImageThumbnail, {
-    src: 'lexora-attachment://preview/photo',
-    name: 'photo.jpg',
-    label: 'photo.jpg',
-    detail: '2 KB',
+  const app = createApp(() => h(BuddyChatMessageList, {
+    activeBranchId: 'branch',
+    branchNavigators: new Map(),
+    conversationId: 'task',
+    displayRows: [],
     language: 'zh-CN',
-    expanded: true,
-  })
+    outlineItems: [],
+    outlineLoading: false,
+    outlinePosition: 'top-right',
+  }, {
+    tail: () => h(ChatInputImageThumbnail, {
+      src: 'lexora-attachment://preview/photo',
+      name: 'photo.jpg',
+      label: 'photo.jpg',
+      detail: '2 KB',
+      language: 'zh-CN',
+      expanded: true,
+    }),
+  }))
   try {
     app.mount(root)
     await nextTick()
@@ -191,6 +206,7 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     img.dispatchEvent(new Event('error'))
     await nextTick()
     expect(root.querySelector('button')!.textContent).toContain('重试')
+    clock.mockReturnValue(now + 1)
     root.querySelector('button')!.click()
     await nextTick()
     const retried = root.querySelector('img')!
@@ -198,11 +214,13 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     retried.dispatchEvent(new Event('load'))
     await nextTick()
     expect(root.querySelector('[role="status"]')).toBeNull()
-    expect(root.textContent?.trim()).toBe('')
+    expect(retried.closest('button')?.textContent?.trim()).toBe('')
+    expect(retried.classList.contains('opacity-0')).toBe(false)
     expect(retried.alt).toBe('photo.jpg')
   }
   finally {
     app.unmount()
+    clock.mockRestore()
     vi.unstubAllGlobals()
   }
 })
