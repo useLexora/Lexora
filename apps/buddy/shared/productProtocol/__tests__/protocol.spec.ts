@@ -49,4 +49,15 @@ describe('portable product contract', () => {
     const content = productEditableContentSchema.parse({ version: 1, body: [{ type: 'paragraph', content: [{ type: 'prompt_directive', directive: 'slash_command', commandMode: 'action', commandId: 'plugins.install', value: '/install' }] }], panelResourceIds: [] })
     expect(() => assertProductContentActions(content, new Set(['compact']))).toThrow('ACTION_NOT_ALLOWED')
   })
+
+  it('admits an id-less built-in run command by name and keeps explicit ids strict', () => {
+    const content = (value: string, commandId?: string) => productEditableContentSchema.parse({ version: 1, body: [{ type: 'paragraph', content: [{ type: 'prompt_directive', directive: 'slash_command', commandMode: 'action', value, ...(commandId ? { commandId } : {}) }] }], panelResourceIds: [] })
+    const allowed = new Set(['compact'])
+    expect(() => assertProductContentActions(content('/compact'), allowed)).not.toThrow()
+    expect(() => assertProductContentActions(content('/compact', 'compact'), allowed)).not.toThrow()
+    expect(() => assertProductContentActions(content('/status'), allowed)).toThrow('ACTION_NOT_ALLOWED')
+    expect(() => assertProductContentActions(content('/install'), allowed)).toThrow('ACTION_NOT_ALLOWED')
+    expect(() => assertProductContentActions(content('/compact'), new Set())).toThrow('ACTION_NOT_ALLOWED')
+    expect(() => assertProductContentActions(content('/compact', 'plugins.install'), allowed)).toThrow('ACTION_NOT_ALLOWED')
+  })
 })

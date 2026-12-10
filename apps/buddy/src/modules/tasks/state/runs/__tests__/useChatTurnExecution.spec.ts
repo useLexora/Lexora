@@ -101,6 +101,64 @@ describe('useChatTurnExecution cancellation ownership', () => {
   })
 })
 
+describe('action command submission', () => {
+  it('refuses /compact while the draft still carries materials the run cannot consume', async () => {
+    const f = createFixture()
+    f.projectedRuns.value = []
+    f.selectedModel.value = { modelId: 'model-a', providerId: 'provider-a' } as LocalRuntimeModelOption
+    const content = { ...createBuddyUserContent('/compact'), sessionReferences: [{ id: 'session-a', title: 'Other task' }] }
+    f.drafts.setUserContent(content)
+
+    expect(await f.execution.send({ content: '/compact', userContent: content })).toBe(false)
+    expect(f.api.chat.executeCommand.mock.calls).toEqual([])
+    expect(f.error.value).toBe('Command unavailable')
+  })
+
+  it('saves the id-less built-in directive and then executes the compact command', async () => {
+    const f = createFixture()
+    f.projectedRuns.value = []
+    f.selectedModel.value = { modelId: 'model-a', providerId: 'provider-a' } as LocalRuntimeModelOption
+    const key = 'conversation:conversation-a:branch-a'
+    const saved: BuddyUserContentV1[] = []
+    f.persistWorkspaceState.mockImplementation(async () => {
+      const pending = f.drafts.snapshot(key)
+      saved.push(pending.content)
+      f.drafts.confirmSave(pending, {
+        content: pending.content,
+        draftId: pending.draftId,
+        executionConfig: { approvalPolicy: pending.approvalPolicy, executionProfile: pending.executionProfile },
+        modelSelection: null,
+        revision: 1,
+        scope: { kind: 'conversation_branch', conversationId: 'conversation-a', branchId: 'branch-a' },
+        updatedAt: '2026-10-13T00:00:00.000Z',
+      })
+      return true
+    })
+    f.api.chat.executeCommand.mockResolvedValue({
+      branchId: 'branch-a',
+      conversationId: 'conversation-a',
+      draftReceipt: { committedRevision: 2, draftId: f.drafts.snapshot(key).draftId, sourceRevision: 1 },
+      run: { ...f.run, status: 'queued' },
+      runId: f.run.id,
+    })
+
+    expect(await f.execution.send({ content: '/compact focus', userContent: createBuddyUserContent('/compact focus') })).toBe(true)
+    expect(saved[0]).toEqual({
+      body: [{
+        content: [
+          { commandMode: 'action', directive: 'slash_command', type: 'prompt_directive', value: '/compact' },
+          { text: ' focus', type: 'text' },
+        ],
+        type: 'paragraph',
+      }],
+      panelResourceIds: [],
+      version: 1,
+    })
+    expect(f.api.chat.executeCommand.mock.calls[0]![0]).toMatchObject({ expectedRevision: 1 })
+    expect(f.error.value).toBeNull()
+  })
+})
+
 describe('turn submission conflicts', () => {
   it('submits a reference-only draft without requiring a question or comment', async () => {
     const f = createFixture()
