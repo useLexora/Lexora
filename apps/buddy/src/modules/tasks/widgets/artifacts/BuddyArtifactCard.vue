@@ -8,6 +8,7 @@ import { NButton, NDropdown, NTooltip } from 'naive-ui'
 import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { formatArtifactFileSize } from '@/modules/tasks/model/artifacts/artifactPresentation'
+import { useContentWindowPopup } from '@/platform/desktop/useContentWindowPopup'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useArtifactActions } from './artifactActionsContext'
@@ -27,6 +28,7 @@ const card = useTemplateRef<HTMLElement>('card')
 const busy = shallowRef(false)
 const menuOpen = shallowRef(false)
 const contextMenuOpen = shallowRef(false)
+const { overlayTarget, marker } = useContentWindowPopup(computed(() => menuOpen.value || contextMenuOpen.value), closeMenus)
 const hoveredHint = shallowRef<string | null>(null)
 const focusedHint = shallowRef<string | null>(null)
 const contextPosition = shallowRef({ x: 0, y: 0 })
@@ -190,11 +192,13 @@ function handleKeydown(event: KeyboardEvent) {
         <DesktopIcon :component="Open20Regular" :size="14" />
       </NButton>
       <NDropdown
-        v-model:show="menuOpen" trigger="click" placement="bottom-end" size="small" :options="menuOptions" :theme-overrides="menuTheme"
+        v-model:show="menuOpen" :to="overlayTarget"
+        :menu-props="() => marker" trigger="click" placement="bottom-end" size="small" :options="menuOptions" :theme-overrides="menuTheme"
         :render-label="renderMenuLabel" :render-option="renderMenuOption"
         @select="selectAction" @update:show="contextMenuOpen = false"
       >
         <NButton
+          v-bind="marker"
           class="buddy-icon-button buddy-artifact-collection__more focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus"
           quaternary size="tiny"
           :aria-label="t('desktop.artifacts.more')" aria-haspopup="menu" :aria-expanded="menuOpen"
@@ -209,6 +213,7 @@ function handleKeydown(event: KeyboardEvent) {
       <span class="buddy-artifact-collection__detail overflow-hidden text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[16px] text-ellipsis whitespace-nowrap">{{ detail }}</span>
     </div>
     <NDropdown
+      :to="overlayTarget" :menu-props="() => marker"
       :show="contextMenuOpen" trigger="manual" placement="bottom-start" size="small"
       :x="contextPosition.x" :y="contextPosition.y" :options="menuOptions" :theme-overrides="menuTheme"
       :render-label="renderMenuLabel" :render-option="renderMenuOption"

@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 defineProps<{ icon: Component, label: string, size?: number, active?: boolean, disabled?: boolean }>()
+
 defineEmits<{ click: [] }>()
 </script>
 
 <template>
-  <NTooltip trigger="hover" :delay="350">
+  <ContentWindowTooltip trigger="hover" :delay="350">
     <template #trigger>
       <NButton class="context-action buddy-icon-button" :class="{ 'is-active': active }" quaternary :disabled="disabled" :aria-label="label" :aria-pressed="active" @click="$emit('click')">
         <template #icon>
@@ -17,7 +19,7 @@ defineEmits<{ click: [] }>()
       </NButton>
     </template>
     {{ label }}
-  </NTooltip>
+  </ContentWindowTooltip>
 </template>
 
 <style scoped>

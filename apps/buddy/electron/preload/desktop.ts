@@ -7,7 +7,7 @@ import type { RendererLifecycleReport } from '../../shared/lifecycle/serviceLife
 import type { BackupOptions } from '../../shared/storage/backupScope'
 import type { StorageProgress } from '../../shared/storage/storageApi'
 import type { BackupConfiguration, SyncConnectionInput, SyncState } from '../../shared/sync/syncApi'
-import type { DesktopAppInfo, DesktopOpenTarget, DesktopWindowState, LexoraConfigPatch, LexoraDesktopApi } from '../shared/desktopApi'
+import type { ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowKind, ContentWindowOpenOptions, ContentWindowPlacement, ContentWindowPlacementChange, DesktopAppInfo, DesktopOpenTarget, DesktopWindowState, LexoraConfigPatch, LexoraDesktopApi } from '../shared/desktopApi'
 import type { DesktopCommandId } from '../shared/desktopCommands'
 import type { DesktopUpdateAction, DesktopUpdateState } from '../shared/desktopUpdates'
 import { ipcRenderer, webUtils } from 'electron'
@@ -20,7 +20,7 @@ import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { resolveDesktopWindowControls } from '../shared/desktopWindowControls'
 import { subscribe } from './subscribe'
 
-export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
+export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
   const quitListeners = new Set<(requestId: string) => Promise<boolean>>()
   async function prepareQuit(_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) {
     const requestId = input?.requestId
@@ -32,6 +32,27 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
   }
 
   return {
+    contentWindows: Object.freeze({
+      verifyTaskReturn: (source: string, release: ContentWindowDragPoint, target: string, enter: ContentWindowDragPoint) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowVerifyTaskReturn, source, { ...release }, target, { ...enter }),
+      supportsCursorPreview: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowSupportsCursorPreview),
+      supportsDragPlacement: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowSupportsDragPlacement),
+      beginDragPreview: (geometry: ContentWindowDragGeometry, kind: ContentWindowDragMode) => kind === null || kind === 'task' || kind === 'task-window' || kind === 'task-cursor' || kind === 'task-native'
+        ? ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowBeginDragPreview, { ...geometry }, kind)
+        : Promise.resolve(null),
+      waitForCursorDragPreview: (ticket: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowWaitForCursorDragPreview, ticket),
+      attachDragWindow: (ticket: string, name: string, point: ContentWindowDragPoint) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowAttachDragWindow, ticket, name, { ...point }),
+      updateDragPreview: (ticket: string, point: ContentWindowDragPoint | null, docked?: boolean, dockTargetName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowUpdateDragPreview, ticket, point && { ...point }, docked === true, typeof dockTargetName === 'string' ? dockTargetName : undefined),
+      endDragPreview: (ticket: string, point?: ContentWindowDragPoint, overName?: string, commit?: boolean) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowEndDragPreview, ticket, point && { ...point }, overName, commit === true),
+      reserve: (kind: ContentWindowKind, placement?: ContentWindowPlacement, options?: ContentWindowOpenOptions) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowReserve, kind, placement && { ...placement }, options && { inactive: options.inactive === true, dropInOpener: options.dropInOpener && { ...options.dropInOpener } }),
+      focus: (name: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowFocus, name),
+      getState: (name: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowGetState, name),
+      minimize: (name: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowMinimize, name),
+      toggleMaximize: (name: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowToggleMaximize, name),
+      onStateChanged: (listener: (change: { name: string, state: DesktopWindowState }) => void) => subscribe(DESKTOP_IPC_CHANNELS.contentWindowStateChanged, listener),
+      onPlacement: (listener: (change: ContentWindowPlacementChange) => void) => subscribe(DESKTOP_IPC_CHANNELS.contentWindowPlacement, listener),
+      onCloseRequested: (listener: (name: string) => void) => subscribe(DESKTOP_IPC_CHANNELS.contentWindowCloseRequested, listener),
+      release: (name: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowRelease, name),
+    }),
     notifications: Object.freeze({
       test: () => ipcRenderer.invoke(DESKTOP_NOTIFICATION_CHANNEL, { action: 'test' }),
     }),

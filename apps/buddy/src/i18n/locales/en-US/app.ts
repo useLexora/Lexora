@@ -1,6 +1,9 @@
 import type zhCN from '../zh-CN/app'
 
 export default {
+  'desktop.window.newDrop': 'New window',
+  'desktop.window.returnDrop': 'Main window',
+  'desktop.window.mergeDrop': 'This window',
   'desktop.error.buddyDisabled': 'This actor is disabled. Enable it before running.',
   'desktop.error.buddyNotMember': 'Add this companion to the task before using it.',
   'desktop.error.buddyLeaderProtected': 'Choose another task protagonist before removing this one.',

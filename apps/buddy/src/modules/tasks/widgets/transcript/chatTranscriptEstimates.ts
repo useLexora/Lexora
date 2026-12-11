@@ -14,7 +14,7 @@ export interface ChatTranscriptEstimateLayout {
 
 export function readChatTranscriptEstimateLayout(element: HTMLElement, width: number): ChatTranscriptEstimateLayout {
   const style = getComputedStyle(element)
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  const rem = Number.parseFloat(getComputedStyle(element.ownerDocument.documentElement).fontSize) || 16
   function pixels(property: string, fallback: number) {
     const value = style.getPropertyValue(property).trim()
     return (Number.parseFloat(value) || fallback) * (value.endsWith('rem') ? rem : 1)

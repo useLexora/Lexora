@@ -17,6 +17,7 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
   let connection: ReturnType<typeof attachTerminal> | undefined
   let palette: TerminalPalette | undefined
   let observer: ResizeObserver | undefined
+  let owner: Window | null = null
   let frame: number | undefined
   const addon = new FitAddon()
 
@@ -34,9 +35,9 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
     }
   }
   function queueFit() {
-    if (!terminal || frame !== undefined)
+    if (!terminal || !owner || frame !== undefined)
       return
-    frame = requestAnimationFrame(() => {
+    frame = owner.requestAnimationFrame(() => {
       frame = undefined
       fit()
     })
@@ -56,6 +57,8 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
 
   onMounted(() => {
     const element = host.value!
+    const doc = element.ownerDocument
+    owner = doc.defaultView
     const term = new Terminal({
       cursorBlink: true,
       disableStdin: true,
@@ -81,7 +84,7 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
         term.options.disableStdin = next.kind !== 'ready'
         if (next.kind === 'ready' || next.kind === 'exited') {
           fit()
-          if (next.kind === 'ready' && focusNew && document.activeElement === document.body)
+          if (next.kind === 'ready' && focusNew && doc.activeElement === doc.body)
             term.focus()
         }
       },
@@ -89,14 +92,14 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
     term.onData(connection.input)
     observer = new ResizeObserver(queueFit)
     observer.observe(element)
-    document.fonts.addEventListener('loadingdone', queueFit)
+    doc.fonts.addEventListener('loadingdone', queueFit)
   })
   onBeforeUnmount(() => {
     connection?.dispose()
     observer?.disconnect()
-    document.fonts.removeEventListener('loadingdone', queueFit)
+    owner?.document.fonts.removeEventListener('loadingdone', queueFit)
     if (frame !== undefined)
-      cancelAnimationFrame(frame)
+      owner?.cancelAnimationFrame(frame)
     terminal?.dispose()
     terminal = undefined
   })

@@ -7,7 +7,7 @@ import { getCurrentScope, onScopeDispose } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { userContentToChatComposerDocument } from '@/modules/prompt-input'
 import { WorkbenchSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
-import { panes } from '@/workbench/common/workbench'
+import { mainViews } from '@/workbench/common/workbench'
 import { registerBuiltinSelectionReferenceProviders } from './builtinSelectionReferenceProviders'
 
 export function createDesktopSelectionReferences(options: BuiltinSelectionReferenceOptions & {
@@ -15,7 +15,7 @@ export function createDesktopSelectionReferences(options: BuiltinSelectionRefere
 }) {
   const references = new WorkbenchSelectionReferences({
     available: options.ready,
-    isSplit: () => panes(options.controller.layout.root).length > 1,
+    isSplit: () => mainViews(options.controller.layout).length > 1,
     captureLocateScope() {
       const version = options.navigationVersion()
       const resources = options.resources()
@@ -27,10 +27,9 @@ export function createDesktopSelectionReferences(options: BuiltinSelectionRefere
     targets() {
       if (!options.ready())
         return []
-      return panes(options.controller.layout.root).flatMap((pane, index): SelectionReferenceTarget[] => {
-        const view = pane.view ? options.controller.layout.views[pane.view] : null
-        const task = view && options.pool.peek(view.resource)
-        if (!view || !task || task.workspace.restoration.state.value !== 'ready' || task.workspace.status.isClosing.value
+      return mainViews(options.controller.layout).flatMap((view, index): SelectionReferenceTarget[] => {
+        const task = options.pool.peek(view.resource)
+        if (!task || task.workspace.restoration.state.value !== 'ready' || task.workspace.status.isClosing.value
           || task.workspace.execution.isSending.value || task.workspace.execution.isMutatingBranch.value
           || task.workspace.session.activeConversation?.value?.archivedAt) {
           return []

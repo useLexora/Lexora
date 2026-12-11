@@ -80,9 +80,8 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function readSliderIndex(event: Event): number {
-  if (!(event.currentTarget instanceof HTMLInputElement))
-    return selectedIndex.value
-  return Math.max(0, Math.min(props.options.length - 1, Number(event.currentTarget.value)))
+  const input = event.currentTarget as HTMLInputElement
+  return Math.max(0, Math.min(props.options.length - 1, input.valueAsNumber))
 }
 </script>
 

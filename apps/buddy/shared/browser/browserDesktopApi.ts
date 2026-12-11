@@ -67,6 +67,16 @@ export interface DesktopBrowserState {
   visible: boolean
 }
 
+export function canKeepBrowserPageDetached(state: DesktopBrowserState): boolean {
+  return state.controller === 'human' && state.profileMode === 'default'
+    && !state.error && state.status !== 'error' && state.security.kind !== 'certificate-error'
+    && (state.url.startsWith('https://') || state.url.startsWith('http://'))
+}
+
+export function canDetachBrowserPage(state: DesktopBrowserState): boolean {
+  return state.status === 'ready' && canKeepBrowserPageDetached(state)
+}
+
 export interface DesktopBrowserGuestDescriptor {
   pageId?: string
   owner?: BrowserPageOwner
@@ -75,8 +85,19 @@ export interface DesktopBrowserGuestDescriptor {
   sessionId: string
 }
 
+export interface DesktopBrowserPageIdentity {
+  sessionId: string
+  pageId: string
+}
+
+export interface DesktopBrowserMovePresentationInput extends DesktopBrowserPageIdentity {
+  destination: 'window' | 'main' | 'focus'
+}
+
 export interface DesktopBrowserPresentationInput {
   presentationId: string
+  nativeName?: string
+  revision?: number
   sessionId: string
   pageId: string
   visible: boolean
@@ -124,6 +145,10 @@ export interface DesktopBrowserSetSurfaceInput {
 
 export interface DesktopBrowserApi {
   acquirePresentation: () => Promise<string>
+  movePresentation: (input: DesktopBrowserMovePresentationInput) => Promise<void>
+  listDetachedSessions: () => Promise<string[]>
+  onDetachedPageClosed: (listener: (page: DesktopBrowserPageIdentity) => void) => () => void
+  onPresentationLocationsChanged: (listener: () => void) => () => void
   present: (input: DesktopBrowserPresentationInput) => Promise<string | null>
   pickElement: (sessionId: string, requestId: string) => Promise<BrowserPickResult>
   cancelElementPick: (sessionId: string, requestId: string) => Promise<void>

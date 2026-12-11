@@ -13,6 +13,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopModelPicker from '@/modules/models/widgets/model-selector/DesktopModelPicker.vue'
 import DesktopReasoningMeter from '@/modules/models/widgets/model-selector/DesktopReasoningMeter.vue'
 import DesktopReasoningPicker from '@/modules/models/widgets/model-selector/DesktopReasoningPicker.vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import WorkbenchControl from '@/shared/ui/contributions/WorkbenchControl.vue'
 import DesktopModelAdvancedPanel from './DesktopModelAdvancedPanel.vue'
 import DesktopModelMainPanel from './DesktopModelMainPanel.vue'
@@ -67,6 +68,7 @@ const selectedProviderIconId = computed(() => {
     return ''
   return provider?.builtinProviderId ?? model.providerId
 })
+const { overlayTarget } = useContentWindowScope()
 const root = useTemplateRef<HTMLElement>('root')
 const popover = useTemplateRef<InstanceType<typeof NPopover>>('popover')
 const {
@@ -128,7 +130,7 @@ defineExpose({
       class="buddy-raw-popover"
       raw
       trigger="manual"
-      to=".buddy-app"
+      :to="overlayTarget ?? '.buddy-app'"
       :show="isOpen"
       :show-arrow="false"
       :animated="false"

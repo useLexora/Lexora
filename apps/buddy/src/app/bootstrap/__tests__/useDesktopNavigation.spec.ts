@@ -100,6 +100,7 @@ describe('desktop navigation intent', () => {
   it('uses the exact result path only for a native result notification', async () => {
     const f = await fixture()
     await f.navigation.openTarget({ conversationId: 'b', runId: 'b', reveal: 'result' })
+    expect(f.openTask).toHaveBeenCalledWith('b', expect.any(AbortSignal), 'branch-b')
     expect(f.navigation.resultIntent.value?.resultRunId).toBe('b')
     expect(f.navigation.notificationTarget.value).toBeNull()
     await f.navigation.openTarget({ conversationId: 'b', runId: 'b' })
@@ -152,7 +153,8 @@ describe('desktop navigation intent', () => {
     const run = deferred<{ conversationId: string, branchId: string, triggeringMessageId: string }>()
     f.getRun.mockReturnValueOnce(run.promise)
     const a = f.navigation.openTask('a', 'a')
-    await vi.waitFor(() => expect(f.activeTaskId.value).toBe('a'))
+    await vi.waitFor(() => expect(f.getRun).toHaveBeenCalledWith('a'))
+    expect(f.openTask).not.toHaveBeenCalled()
     await f.navigation.openTask('b')
     await f.navigation.openTask('a')
     run.resolve({ conversationId: 'a', branchId: 'old-branch', triggeringMessageId: 'old-message' })

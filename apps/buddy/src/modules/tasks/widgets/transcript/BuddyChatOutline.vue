@@ -65,8 +65,9 @@ watch(list, async (value) => {
 }, { flush: 'post' })
 
 function handleListScroll(event: Event) {
-  if (event.target instanceof HTMLElement)
-    scrollTop.value = event.target.scrollTop
+  const element = event.target as HTMLElement | null
+  if (element)
+    scrollTop.value = element.scrollTop
 }
 
 async function handleListKeydown(event: KeyboardEvent, index: number) {
@@ -103,7 +104,7 @@ function collapse() {
 }
 
 function handleFocusOut(event: FocusEvent) {
-  if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget))
+  if (!root.value?.contains(event.relatedTarget as Node | null))
     isExpanded.value = false
 }
 
@@ -133,7 +134,7 @@ function handleRailWheel(event: WheelEvent) {
   const multiplier = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-      ? window.innerHeight
+      ? root.value?.ownerDocument.defaultView?.innerHeight ?? 1
       : 1
   emit('scrollTranscript', delta * multiplier)
 }

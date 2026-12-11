@@ -8,9 +8,11 @@ import type { ResourceRef, WorkbenchView } from '@/workbench/common/workbench'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { Save20Regular } from '@vicons/fluent'
-import { NButton, NSwitch, NTooltip } from 'naive-ui'
+import { NButton, NSwitch } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
@@ -23,14 +25,15 @@ import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoReso
 import { useResourceQuoteReveal } from '@/shared/ui/selection/useResourceQuoteReveal'
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { desktopTypography } from '@/theme/desktopTypography'
-import { useWorkbench } from '@/workbench/browser/workbenchContext'
 
+import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import { spaceFileImageResolver } from '../model/documentImageResolver'
 import { fileOpeningHandler } from '../model/fileOpeningHandlers'
 import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, models: TextModelPool, editors: TextEditorPool, language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
+const { toolbarHost } = useContentWindowScope(() => props.toolbarTarget)
 const { copies, controller, labels, autoSave } = useWorkbench()
 const autoSaveSwitchTheme = { railWidthSmall: '26px', railHeightSmall: '14px', buttonWidthSmall: '10px', buttonHeightSmall: '10px' }
 const autoSaveRevision = shallowRef(0)
@@ -238,11 +241,11 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
 
 <template>
   <div class="file-editor flex flex-1 min-h-0 min-w-0 flex-col" :data-dirty="copy?.dirty">
-    <Teleport v-if="visible" :to="toolbarTarget ?? 'body'" :disabled="!toolbarTarget">
-      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarTarget">
+    <Teleport v-if="visible" :to="toolbarHost ?? 'body'" :disabled="!toolbarHost">
+      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarHost">
         <template #actions>
           <WorkbenchMenu target="resource.actions" :values="{ 'resource.scheme': view.resource.scheme }" :capture="captureResource" />
-          <NTooltip v-if="autoSave && mode === 'edit'" trigger="hover" :delay="350">
+          <ContentWindowTooltip v-if="autoSave && mode === 'edit'" trigger="hover" :delay="350">
             <template #trigger>
               <NSwitch
                 v-model:value="autoSaveEnabled" class="min-h-[24px]" size="small" :round="false" :rubber-band="false" :theme-overrides="autoSaveSwitchTheme"
@@ -250,11 +253,11 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
               />
             </template>
             {{ labels.autoSaveHint }}
-          </NTooltip>
+          </ContentWindowTooltip>
           <DesktopFileAction v-if="mode === 'edit'" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
             <span v-if="canSave" class="file-editor__save-dot" aria-hidden="true" />
           </DesktopFileAction>
-          <span v-if="mode === 'edit' && toolbarTarget" class="h-[16px] w-px flex-none bg-border" aria-hidden="true" />
+          <span v-if="mode === 'edit' && toolbarHost" class="h-[16px] w-px flex-none bg-border" aria-hidden="true" />
         </template>
       </DesktopDocumentToolbar>
     </Teleport>

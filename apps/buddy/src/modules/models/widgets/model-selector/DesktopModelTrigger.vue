@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { DismissCircle16Filled, Flash20Filled, Warning16Regular } from '@vicons/fluent'
-import { NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import ProviderIcon from '@/shared/ui/icon/ProviderIcon.vue'
 
@@ -19,7 +19,9 @@ const props = defineProps<{
   canClearModel: boolean
   surface: 'compact' | 'field'
 }>()
+
 const emit = defineEmits<{ toggle: [], clear: [] }>()
+
 const { t } = useBuddyI18n(() => props.language)
 const modelTriggerLabel = computed(() => {
   if (!props.selectedEffortLabel)
@@ -36,7 +38,7 @@ const modelTriggerLabel = computed(() => {
     class="desktop-model-selector__control relative min-w-0"
     :class="{ 'is-clearable': canClearModel }"
   >
-    <NTooltip :disabled="isOpen">
+    <ContentWindowTooltip :disabled="isOpen">
       <template #trigger>
         <button
           class="desktop-model-selector__trigger ui-focus-ring transition-state-colors inline-flex min-w-0 items-center gap-[0.35rem] cursor-pointer text-[0.78rem] py-0 disabled:(cursor-not-allowed opacity-50)"
@@ -68,7 +70,7 @@ const modelTriggerLabel = computed(() => {
         </button>
       </template>
       {{ modelTriggerLabel }}
-    </NTooltip>
+    </ContentWindowTooltip>
     <button
       v-if="canClearModel"
       class="desktop-model-selector__clear absolute top-[50%] right-1 z-1 grid w-6 h-6 place-items-center border-0 rounded-[0.375rem] bg-transparent text-muted cursor-pointer opacity-0 p-0 pointer-events-none -translate-y-1/2 transition-opacity duration-80 ease-[ease] hover:(bg-hover text-muted outline-0) focus-visible:(bg-hover text-muted outline-0)"

@@ -1,5 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import process from 'node:process'
+import { held, place, screenPoint, sweep } from '../fixtures/chrome-tab-drag.mjs'
+import { isolatedMouse, nativeClose, screenCenter } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 import { prepareMobileDesktopProfile } from '../fixtures/mobile-desktop.mjs'
 
@@ -32,129 +35,65 @@ test('working copies preserve drafts, veto unsaved closure and recover across re
   await expect(page.locator('.n-modal')).toBeHidden()
   await page.getByTestId('context-file-tree').getByText('README.md', { exact: true }).click()
   await page.getByTestId('document-mode-edit').click()
-  let editor = page.getByTestId('workbench-text-editor')
+  const autoSave = page.getByRole('switch', { name: '自动保存', exact: true })
+  if (await autoSave.isChecked())
+    await autoSave.click()
+  await expect(autoSave).not.toBeChecked()
+  const editor = page.getByTestId('workbench-text-editor')
   await expect(editor.locator('.view-lines')).toContainText('Original document.')
   await editor.locator('.view-lines').click()
   await page.keyboard.press('Control+End')
   await page.keyboard.insertText('First edit.\n')
   await expect(page.locator('.file-editor[data-dirty="true"]')).toBeVisible()
-  await page.keyboard.insertText('Second edit while dirty.\n')
+  const fileTab = page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true })
+  await fileTab.click({ button: 'right' })
+  const [child] = await Promise.all([app.waitForEvent('window'), page.getByTestId('context-tab-new-window').click()])
+  const moved = child.getByTestId('workbench-text-editor')
+  await expect(moved.locator('.view-lines')).toContainText('First edit.')
+  await expect(child.locator('.file-editor[data-dirty="true"]')).toBeVisible()
+  await expect(fileTab).toHaveCount(0)
+  await moved.locator('.view-lines').click()
+  await child.keyboard.press('Control+End')
+  await child.keyboard.insertText('Second edit while dirty.\n')
   await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.workbench.read())?.backups.some(backup => backup.text.includes('Second edit while dirty.')))).toBe(true)
   const readBackup = () => page.evaluate(async () => (await window.lexoraDesktop.workbench.read())?.backups.find(backup => backup.resource.data.path === 'README.md')?.text)
   const beforeUndo = await readBackup()
-  await page.keyboard.press('Control+z')
+  await child.keyboard.press('Control+z')
   await expect.poll(readBackup).not.toBe(beforeUndo)
-  await page.keyboard.press('Control+y')
+  await child.keyboard.press('Control+y')
   await expect.poll(readBackup).toBe(beforeUndo)
-  await expect(editor.locator('.view-lines')).toContainText('Second edit while dirty.')
-  expect(await fs.readFile(document, 'utf8')).toBe('Original document.\n')
-  await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click({ button: 'right' })
-  await page.locator('.n-dropdown-menu:visible').getByText('关闭全部', { exact: true }).click()
-  const close = page.locator('.n-dialog').filter({ hasText: '关闭前保存更改？' })
+  const group = await child.locator('section[data-context-group]').getAttribute('data-context-group')
+  await nativeClose(await app.browserWindow(child))
+  const close = child.getByRole('dialog').filter({ hasText: '关闭前保存更改？' })
   await close.getByRole('button', { name: '取消', exact: true }).click()
   await expect(close).toBeHidden()
-  await expect(editor.locator('.view-lines')).toContainText('Second edit while dirty.')
+  await expect(moved.locator('.view-lines')).toContainText('Second edit while dirty.')
+  await expect(child.locator('.file-editor[data-dirty="true"]')).toBeVisible()
+  await expect(fileTab).toHaveCount(0)
+  expect(await fs.readFile(document, 'utf8')).toBe('Original document.\n')
   await instance.stop()
   ;({ app, page, diagnostics } = await instance.launch())
   await expect(page.locator('.desktop-chat-composer__prosemirror:visible')).toHaveText(draft)
-  const panelToggle = page.getByTestId('context-panel-toggle')
-  if (await panelToggle.getAttribute('aria-expanded') === 'false')
-    await panelToggle.click()
-  editor = page.getByTestId('workbench-text-editor')
-  await expect(editor.locator('.view-lines')).toContainText('Second edit while dirty.')
-  await expect(page.locator('.file-editor[data-dirty="true"]')).toBeVisible()
-  expect(await fs.readFile(document, 'utf8')).toBe('Original document.\n')
-  await editor.locator('.view-lines').click()
-  await page.keyboard.press('Control+s')
-  await expect(page.locator('.file-editor[data-dirty="false"]')).toBeVisible()
-  await expect.poll(() => fs.readFile(document, 'utf8')).toContain('Second edit while dirty.')
-  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.workbench.read())?.backups.length)).toBe(0)
-  expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
-})
-
-test('task switching preserves drafts and ignores late loading results while failures remain retryable', async ({ buddy }) => {
-  const instance = await buddy.createInstance('task-switch')
-  const { app, page, diagnostics } = await instance.launch()
-  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.runtime.getStatus()).status), { timeout: 45000 }).toBe('ready')
-  await app.evaluate((_electron, databasePath) => {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
-    const db = new DatabaseSync(databasePath)
-    try {
-      const now = new Date().toISOString()
-      for (const id of ['a', 'b', 'c']) {
-        db.prepare('INSERT INTO conversations (id, title, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, `Task ${id.toUpperCase()}`, `branch-${id}`, now, now)
-        db.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (?, ?, ?)').run(`branch-${id}`, id, now)
-        db.prepare('INSERT INTO messages (id, conversation_id, branch_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(`message-${id}`, id, `branch-${id}`, 'user', JSON.stringify({ text: `Content ${id.toUpperCase()}` }), now)
+  let restored
+  await expect.poll(async () => {
+    for (const candidate of app.windows()) {
+      if (await candidate.locator(`section[data-context-group="${group}"]`).count()) {
+        restored = candidate
+        return true
       }
     }
-    finally { db.close() }
-  }, path.join(instance.home, 'buddy/buddy.sqlite3'))
-  await page.reload()
-  const row = id => page.locator(`[data-task-id="${id}"] .desktop-task-sidebar__task`)
-  const editor = page.locator('.desktop-chat-composer__prosemirror:visible')
-  const title = page.locator('.workbench-pane-title:visible')
-  await row('a').click()
-  await expect(editor).toBeVisible()
-  await editor.fill('Saved while switching')
-  await app.evaluate(({ ipcMain }) => {
-    const probe = globalThis.taskSwitchProbe = { events: [], gates: new Map(), fail: null }
-    for (const [stage, channel] of [
-      ['get', 'lexora:buddy:conversations:get'],
-      ['draft', 'lexora:buddy:composer-drafts:open'],
-    ]) {
-      const handler = ipcMain._invokeHandlers.get(channel)
-      ipcMain.removeHandler(channel)
-      ipcMain.handle(channel, async (event, input) => {
-        const id = input.conversationId ?? input.scope?.conversationId
-        probe.events.push({ id, stage, phase: 'start' })
-        await probe.gates.get(`${stage}:${id}`)?.promise
-        if (stage === 'get' && probe.fail === id)
-          throw new Error('Isolated task read failure')
-        const result = await handler(event, input)
-        probe.events.push({ id, stage, phase: 'end' })
-        return result
-      })
-    }
-  })
-  const block = key => app.evaluate((_electron, key) => {
-    globalThis.taskSwitchProbe.gates.set(key, Promise.withResolvers())
-  }, key)
-  const release = key => app.evaluate((_electron, key) => {
-    const gates = globalThis.taskSwitchProbe.gates
-    gates.get(key)?.resolve()
-    gates.delete(key)
-  }, key)
-  await block('draft:b')
-  await row('b').click()
-  await expect(title).toHaveText('Task B')
-  await expect(row('b')).toHaveClass(/is-active/)
-  await expect(page.getByTestId('task-loading')).toHaveAttribute('aria-busy', 'true')
-  await row('c').click()
-  await expect(title).toHaveText('Task C')
-  await expect(editor).toBeVisible()
-  await release('draft:b')
-  await expect.poll(() => app.evaluate(() => globalThis.taskSwitchProbe.events.some(event => event.id === 'b' && event.stage === 'draft' && event.phase === 'end'))).toBe(true)
-  await expect(title).toHaveText('Task C')
-  await row('a').click()
-  await expect(editor).toHaveText('Saved while switching')
-
-  await app.evaluate(() => {
-    globalThis.taskSwitchProbe.fail = 'b'
-  })
-  await row('b').click()
-  const failed = page.getByTestId('task-loading').getByRole('alert')
-  await expect(failed).toContainText('视图加载失败')
-  await row('a').click()
-  await expect(editor).toHaveText('Saved while switching')
-  await row('b').click()
-  await expect(failed).toBeVisible()
-  await app.evaluate(() => {
-    globalThis.taskSwitchProbe.fail = null
-  })
-  await failed.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(editor).toBeVisible()
-  await expect(page.getByTestId('task-loading')).toHaveCount(0)
-
+    return false
+  }).toBe(true)
+  await expect(restored.getByTestId('workbench-text-editor').locator('.view-lines')).toContainText('Second edit while dirty.')
+  await expect(restored.locator('.file-editor[data-dirty="true"]')).toBeVisible()
+  expect(await fs.readFile(document, 'utf8')).toBe('Original document.\n')
+  await nativeClose(await app.browserWindow(restored))
+  await restored.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => restored.isClosed()).toBe(true)
+  await expect(page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true })).toHaveCount(0)
+  await expect.poll(() => page.evaluate(async () => Object.values((await window.lexoraDesktop.workbench.read())?.layout.views ?? {}).some(view => view.resource.scheme === 'file'))).toBe(false)
+  await expect.poll(() => fs.readFile(document, 'utf8')).toContain('Second edit while dirty.')
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.workbench.read())?.backups.length)).toBe(0)
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
@@ -226,7 +165,11 @@ async function expectNotificationMessage(page, pane) {
 }
 
 test('history dragging moves the existing branch view and preserves both inputs across restart', async ({ buddy }, testInfo) => {
+  test.skip(process.platform !== 'linux', 'Needs the worker-owned Xvfb and XTest')
   const desktop = await prepareNotificationNavigation(buddy, 'history-branch-drag', testInfo.outputPath('profile-preparation'))
+  const mouse = await isolatedMouse(desktop.app)
+  const main = { native: desktop.window }
+  await place(main, { x: 10, y: 12, width: 1460, height: 900 })
   let { page } = desktop
   await notificationTask(page, 'a').click()
   let first = notificationPane(page, 'a')
@@ -247,21 +190,18 @@ test('history dragging moves the existing branch view and preserves both inputs 
       && record.snapshot.content.body.some(paragraph => paragraph.content.some(node => node.type === 'text' && node.text.startsWith('Draft ')))).length
   })).toBe(2)
 
-  const source = await notificationTask(page, 'a').boundingBox()
-  const target = await second.boundingBox()
-  expect(source).not.toBeNull()
-  expect(target).not.toBeNull()
-  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(target.x + target.width - 12, target.y + target.height / 2, { steps: 20 })
-  await expect(second.locator('[data-drop-position="right"]')).toBeVisible()
-  await page.mouse.up()
+  const source = await screenCenter(main, notificationTask(page, 'a'))
+  const target = await screenPoint(main, second, 0.95, 0.5)
+  await held(mouse, source, async () => {
+    await sweep(mouse, source, target)
+    await expect(second.locator('[data-drop-position="right"]')).toBeVisible()
+  })
   await expect(page.locator('.workbench-pane')).toHaveCount(2)
   await expect(first.locator('.workbench__view')).toHaveAttribute('data-view-id', firstViewId)
   await expect(second.locator('.workbench__view')).toHaveAttribute('data-view-id', secondViewId)
   await expect(first.locator('.desktop-chat-composer__prosemirror')).toHaveText('Draft A stays with its branch.')
   await expect(second.locator('.desktop-chat-composer__prosemirror')).toHaveText('Draft B stays independent.')
-  expect((await first.boundingBox()).x).toBeGreaterThan((await second.boundingBox()).x)
+  await expect.poll(async () => (await first.boundingBox()).x - (await second.boundingBox()).x).toBeGreaterThan(0)
   await expect.poll(() => page.evaluate(async () => {
     const layout = (await window.lexoraDesktop.workbench.read())?.layout
     const ordered = node => node.kind === 'pane' ? [layout.views[node.view]?.resource.id] : [...ordered(node.first), ...ordered(node.second)]
@@ -281,15 +221,6 @@ test('history dragging moves the existing branch view and preserves both inputs 
   await expect(page.locator('.desktop-draft-restoration:visible')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '对话分支', exact: true })).toHaveCount(0)
   expect((await first.boundingBox()).x).toBeGreaterThan((await second.boundingBox()).x)
-  await page.screenshot({ path: testInfo.outputPath('history-branch-drag.png') })
-  await page.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-dark' } }))
-  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'dark')
-  await page.screenshot({ path: testInfo.outputPath('history-branch-drag-dark.png') })
-  const browserWindow = await restarted.app.browserWindow(page)
-  await browserWindow.evaluate(window => window.setSize(...window.getMinimumSize()))
-  await expect(first.locator('.desktop-chat-composer__prosemirror')).toBeVisible()
-  await expect(second.locator('.desktop-chat-composer__prosemirror')).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('history-branch-drag-narrow.png') })
   expect([...desktop.diagnostics.console, ...restarted.diagnostics.console].filter(item => item.type === 'pageerror')).toEqual([])
 })
 

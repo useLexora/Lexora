@@ -2,6 +2,7 @@
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { ShallowRef } from 'vue'
 import type { RestoreHistoryInput } from '../../../state/composer/restoreHistoryInput'
 import type { ComposerResourceView } from '../../../state/composer/typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
@@ -14,6 +15,7 @@ import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, getChatComposerResourceIds } from '@/modules/prompt-input'
 import { replaceChatComposerDocument } from '@/modules/prompt-input/editor/chatComposerResourceEditing'
 import { CHAT_COMPOSER_CLIPBOARD_TYPE, insertChatComposerResources, insertChatComposerSessionReferences } from '@/modules/prompt-input/ui'
+import { contentWindowScopeKey } from '@/platform/desktop/useContentWindowScope'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { copyReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { writeChatUserClipboard } from '../../../model/transcript/chatUserClipboard'
@@ -53,6 +55,7 @@ async function mountComposer(options: {
   selectSource?: (source: BuddyComposerSource) => Promise<string | null>
   model?: LocalRuntimeModelOption
   commands?: WorkbenchCommandPort
+  ownerDocument?: ShallowRef<Document>
 } = {}) {
   const chineseInputTriggers = shallowRef(false)
   const canSend = shallowRef(true)
@@ -112,6 +115,8 @@ async function mountComposer(options: {
       return () => h(component)
     },
   }))
+  if (options.ownerDocument)
+    app.provide(contentWindowScopeKey, { ownerDocument: options.ownerDocument })
   app.mount(root)
   await nextTick()
   await nextTick()
@@ -132,10 +137,33 @@ async function mountComposer(options: {
     editor.view.dom.dispatchEvent(event)
     return event
   }
-  return { chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
+  return { root, chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
 
 describe('chat composer editing', () => {
+  it('reattaches the document-bound editor and submits the same draft from a second document', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const child = iframe.contentDocument!
+    const ownerDocument = shallowRef(document)
+    const flow = await mountComposer({ ownerDocument })
+    flow.editor.commands.insertContent('before')
+    ownerDocument.value = child
+    child.body.append(flow.root)
+    await nextTick()
+    expect(flow.editor.view.root).toBe(child)
+    flow.editor.commands.insertContent(' after')
+    flow.keydown('Enter')
+    expect(flow.sent).toEqual(['before after'])
+    expect(flow.draft.value).toBe('before after')
+    ownerDocument.value = document
+    document.body.append(flow.root)
+    await nextTick()
+    expect(flow.editor.view.root).toBe(document)
+    expect(flow.editor.getText()).toBe('before after')
+    iframe.remove()
+  })
+
   it.each(['unavailable', 'draft-switch'] as const)('does not lose the readable paste or attach it to a different draft: %s', async (mode) => {
     const waiting = deferred<null>()
     const flow = await mountComposer({ restoreHistoryInput: () => waiting.promise })

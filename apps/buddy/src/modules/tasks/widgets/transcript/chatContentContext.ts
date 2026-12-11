@@ -3,9 +3,11 @@ import type { Component } from 'vue'
 import type { FileLinkMenuProvider } from '@/shared/ui/markdown/fileLinkMenu'
 import type { MarkdownImageResolver } from '@/shared/ui/markdown/markdownImage'
 import { createInjectionState } from '@vueuse/core'
-import { computed } from 'vue'
+import { computed, inject, onScopeDispose } from 'vue'
+import { mountedTranscriptResourcesKey } from './taskTranscriptProjection'
 
 interface ChatContentContext {
+  presentationOnly?: boolean
   terminalRenderer?: Component
   toolImageRenderer?: Component
   openWebLink: (url: string) => void
@@ -35,7 +37,28 @@ export function useChatImageResolver(messageConversation?: () => string) {
     const view = viewScope?.()
     return view && view.conversationId === conversationId.value ? view.branchId : undefined
   })
-  return computed(() => context?.createImageResolver?.(conversationId.value, branchId.value))
+  const mounted = inject(mountedTranscriptResourcesKey, null)
+  const resolved = new Map<string, string>()
+  if (mounted) {
+    const read = () => resolved
+    mounted.images.add(read)
+    onScopeDispose(() => mounted.images.delete(read))
+  }
+  return computed<MarkdownImageResolver | undefined>(() => {
+    const scope = [conversationId.value, branchId.value] as const
+    const resolve = context?.createImageResolver?.(...scope)
+    if (!mounted || !resolve)
+      return resolve
+    return async (src) => {
+      const value = await resolve(src)
+      const key = JSON.stringify([...scope, src])
+      if (value.kind === 'local')
+        resolved.set(key, value.src)
+      else
+        resolved.delete(key)
+      return value
+    }
+  })
 }
 
 export function useChatContent(): ChatContentContext {

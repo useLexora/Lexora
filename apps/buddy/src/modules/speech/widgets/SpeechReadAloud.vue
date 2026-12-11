@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { speechEnabled, speechOutput } from '@buddy-shared/speech/speechApi'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { speechErrorKey } from '../speechError'
 import { speechText } from '../speechText'
@@ -11,6 +12,7 @@ import { useSpeechCatalog } from '../useSpeechCatalog'
 import { useSpeechReadAloud } from '../useSpeechReadAloud'
 
 const props = defineProps<{ language: BuddyLocale, text: string, owner: string }>()
+
 const { t } = useBuddyI18n(() => props.language)
 const { busy, phase, error, play, stop } = useSpeechReadAloud({ owner: () => props.owner, text: () => props.text, language: () => props.language })
 const { catalog, loaded, selected } = useSpeechCatalog()
@@ -36,7 +38,7 @@ const tooltip = computed(() => {
 </script>
 
 <template>
-  <NTooltip v-if="loaded && speechEnabled(catalog.preferences, 'speech.synthesize')" placement="bottom" :show="focused ? true : undefined">
+  <ContentWindowTooltip v-if="loaded && speechEnabled(catalog.preferences, 'speech.synthesize')" placement="bottom" :show="focused ? true : undefined">
     <template #trigger>
       <span class="speech-read-aloud inline-flex items-center" :data-speech-owner="owner" :data-speech-playing="busy" :data-speech-phase="phase" @focusin="focused = true" @focusout="focused = false">
         <NButton quaternary size="tiny" class="buddy-icon-button" :aria-label="tooltip" :data-testid="`speech-read-${owner}`" :disabled="disabled" @click="busy ? stop() : play()">
@@ -60,7 +62,7 @@ const tooltip = computed(() => {
       </span>
     </template>
     {{ tooltip }}
-  </NTooltip>
+  </ContentWindowTooltip>
 </template>
 
 <style scoped lang="scss">

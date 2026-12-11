@@ -3,9 +3,10 @@ import type { DraftRestorationChoice, DraftRestorationConflict } from '../../sta
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { buddyUserContentToText, getBuddyUserContentResourceIds } from '@buddy-shared/conversation/buddyUserContent'
 import { ChevronRight16Regular } from '@vicons/fluent'
-import { NAlert, NButton, NModal } from 'naive-ui'
+import { NAlert, NButton } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
@@ -45,7 +46,7 @@ async function choose(choice: DraftRestorationChoice): Promise<void> {
 </script>
 
 <template>
-  <NModal
+  <ContentWindowModal
     :show="true"
     preset="dialog"
     type="warning"
@@ -82,5 +83,5 @@ async function choose(choice: DraftRestorationChoice): Promise<void> {
         {{ t('desktop.chat.draftRestoration.startOver') }}
       </NButton>
     </template>
-  </NModal>
+  </ContentWindowModal>
 </template>

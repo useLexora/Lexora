@@ -70,7 +70,7 @@ describe('task input cleanup', () => {
 
   it('removes abandoned new-task input while keeping open panes, context references and submitted tasks', async () => {
     const draft = (id: string): LocalComposerDraft => ({ draftId: id, scope: { kind: 'task', draftId: id, spaceId: null }, content: createBuddyUserContent(id), revision: 0, executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, modelSelection: null, updatedAt: new Date().toISOString() })
-    const records = new Map(['open', 'context', 'orphan', 'submitted'].map(id => [id, draft(id)]))
+    const records = new Map(['open', 'detached', 'context', 'orphan', 'submitted'].map(id => [id, draft(id)]))
     records.set('submitted', { ...records.get('submitted')!, scope: { kind: 'conversation_branch', conversationId: 'task', branchId: 'branch' } })
     const api = {
       list: async () => [...records.values()],
@@ -86,14 +86,22 @@ describe('task input cleanup', () => {
     const copies = new WorkingCopyService({ read: async () => ({ text: '', etag: '' }), save: async () => {
       throw new Error('unused')
     } })
-    const persistence = new WorkbenchPersistence({ read: async () => null, write: async () => {} }, workbench, copies, () => {})
+    const writes: WorkbenchState[] = []
+    const persistence = new WorkbenchPersistence({ read: async () => null, write: async (state) => {
+      writes.push(state)
+    } }, workbench, copies, () => {})
     await persistence.restore()
     await workbench.open({ scheme: 'draft', id: 'open', data: {} }, 'Open')
+    workbench.detachToWindow('secondary', { scheme: 'draft', id: 'detached', data: {} }, 'Detached')
+    await persistence.flush()
+    const { root, views, version, activePane } = restoreWorkbenchLayout({ ...JSON.parse(JSON.stringify(writes.at(-1)!.layout)), auxiliary: {} })
+    workbench.restoreLayout({ root, views, version, activePane, auxiliary: {} })
     const cleanup = new TaskInputCleanup(workbench, persistence, api, id => id === 'context')
     await cleanup.restore(false)
     expect(records.has('orphan')).toBe(true)
     await cleanup.restore(true)
-    expect([...records.keys()]).toEqual(['open', 'context', 'submitted'])
+    expect([...records.keys()]).toEqual(['open', 'detached', 'context', 'submitted'])
+    expect(records.get('detached')?.content).toEqual(createBuddyUserContent('detached'))
     expect(cleanup.pending()).toEqual([])
     persistence.dispose()
   })

@@ -5,6 +5,7 @@ import type { ReasoningSelectorOption } from './typing'
 import { BUDDY_FAST_SERVICE_TIER } from '@buddy-shared/conversation/modelSelection'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveConcreteEffort } from '../../model/modelSelection'
 
 type EffortTransitionDirection = 'decreasing' | 'increasing'
@@ -69,8 +70,10 @@ export function useModelSelector(props: ModelSelectorInput, root: Readonly<Shall
   const isFastMode = computed(() => supportsFastMode.value
     && props.selectedServiceTier === BUDDY_FAST_SERVICE_TIER)
 
-  useEventListener(document, 'pointerdown', handleDocumentPointerDown)
-  useEventListener(document, 'keydown', handleDocumentKeydown)
+  const { ownerDocument } = useContentWindowScope()
+  watch(ownerDocument, close)
+  useEventListener(ownerDocument, 'pointerdown', handleDocumentPointerDown)
+  useEventListener(ownerDocument, 'keydown', handleDocumentKeydown)
   watch(canRemainOpen, (available) => {
     if (!available)
       close()
@@ -179,7 +182,7 @@ export function useModelSelector(props: ModelSelectorInput, root: Readonly<Shall
   }
 
   function handleDocumentPointerDown(event: PointerEvent) {
-    if (!isOpen.value || !(event.target instanceof Node) || root.value?.contains(event.target))
+    if (!isOpen.value || (root.value && event.composedPath().includes(root.value)))
       return
     close()
   }

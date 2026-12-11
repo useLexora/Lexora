@@ -6,8 +6,9 @@ export function useChatImagePreview(language: () => BuddyLocale) {
   const { t } = useBuddyI18n(language)
   const preview = shallowRef<{ src: string, name: string } | null>(null)
 
-  function transcriptImage(target: EventTarget | null) {
-    return target instanceof HTMLImageElement
+  function transcriptImage(element: EventTarget | null) {
+    const target = element as HTMLImageElement | null
+    return target?.tagName === 'IMG'
       && target.matches('.desktop-markdown-image, .buddy-markdown-html-img')
       && !target.closest('a, button, summary')
       && target.naturalWidth > 0 && target.currentSrc
@@ -26,7 +27,7 @@ export function useChatImagePreview(language: () => BuddyLocale) {
   }
 
   function openImage(event: MouseEvent | KeyboardEvent) {
-    if (event.defaultPrevented || (event instanceof KeyboardEvent && !['Enter', ' '].includes(event.key)))
+    if (event.defaultPrevented || ('key' in event && !['Enter', ' '].includes(event.key)))
       return
     const image = transcriptImage(event.target)
     if (!image)

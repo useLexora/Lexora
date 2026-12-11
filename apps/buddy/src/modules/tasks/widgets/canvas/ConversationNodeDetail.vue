@@ -4,8 +4,8 @@ import type { ConversationNodeDetailRequest } from '@buddy-shared/conversation/c
 import type { ChatTranscriptRow } from '../../model/transcript/chatTranscriptProjection'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
-import { NTooltip } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
@@ -27,7 +27,9 @@ const props = defineProps<{
   canEdit: boolean
   editing: boolean
 }>()
+
 const emit = defineEmits<{ close: [], reload: [], edit: [], openArtifact: [artifact: LocalArtifact], openChanges: [id: string] }>()
+
 const { t } = useBuddyI18n(() => props.language)
 const { writeClipboardText } = useChatContent()
 const executionTree = useExecutionTree()
@@ -39,22 +41,22 @@ const executionTree = useExecutionTree()
       <DesktopIcon :component="target.kind === 'question' ? Keyboard20Regular : Wand20Regular" />
       <span>{{ t(`desktop.canvas.${target.kind}`) }}</span>
       <div class="flex ml-auto gap-[4px]">
-        <NTooltip v-if="target.kind === 'question' && !editing" placement="bottom">
+        <ContentWindowTooltip v-if="target.kind === 'question' && !editing" placement="bottom">
           <template #trigger>
             <button type="button" :disabled="!canEdit" :aria-label="t('desktop.chat.editMessage')" data-testid="canvas-detail-edit" @click="emit('edit')">
               <DesktopIcon name="edit" />
             </button>
           </template>
           {{ t('desktop.chat.editMessage') }}
-        </NTooltip>
-        <NTooltip placement="bottom">
+        </ContentWindowTooltip>
+        <ContentWindowTooltip placement="bottom">
           <template #trigger>
             <button type="button" :aria-label="t('desktop.canvas.closeDetail')" @click="emit('close')">
               <DesktopIcon :component="Dismiss20Regular" />
             </button>
           </template>
           {{ t('desktop.canvas.closeDetail') }}
-        </NTooltip>
+        </ContentWindowTooltip>
       </div>
     </header>
     <div :key="target.kind === 'question' ? target.messageId : target.runId" class="conversation-node-detail__content flex flex-1 min-h-0 flex-col gap-[16px] pt-[20px] pr-[18px] pb-[32px] pl-[18px] overflow-auto">

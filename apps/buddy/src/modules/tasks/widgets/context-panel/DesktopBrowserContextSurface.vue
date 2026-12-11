@@ -15,6 +15,7 @@ import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelection
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
+import DesktopBrowserPresentationAnchor from './DesktopBrowserPresentationAnchor.vue'
 import DesktopBrowserToolbar from './DesktopBrowserToolbar.vue'
 import { useBrowserAddress } from './useBrowserAddress'
 import { useBrowserContextSurface } from './useBrowserContextSurface'
@@ -29,18 +30,24 @@ const props = defineProps<{
   sessionReady: (state: DesktopBrowserState, key?: string) => void
   language: BuddyLocale
   visible: boolean
+  canMoveTab?: boolean
 }>()
-const emit = defineEmits<{ presented: [tabId: string | null] }>()
+const emit = defineEmits<{ presented: [tabId: string | null], detachTab: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const browserTab = toRef(() => props.tab)
 const surfaceElement = useTemplateRef<HTMLElement>('surfaceElement')
+const presentations = computed(() => props.guestHost.presentations)
+const location = computed(() => props.state ? presentations.value?.location(props.state.sessionId) ?? 'loading' : 'main')
+const moving = computed(() => Boolean(props.state && presentations.value?.isMoving(props.state.sessionId)))
+const mainVisible = computed(() => props.visible && location.value === 'main')
+const interactive = computed(() => mainVisible.value && !moving.value)
 const browserView = useBrowserContextSurface({
   api: props.api,
   conversationId: computed(() => browserTab.value?.conversationId ?? null),
   tabId: computed(() => browserTab.value?.browserKey),
   enabled: computed(() => Boolean(browserTab.value)),
-  visible: toRef(() => props.visible),
+  visible: mainVisible,
   state: toRef(() => props.state),
   updateState: state => props.updateState(state),
   sessionReady: (state, key) => props.sessionReady(state, key),
@@ -50,22 +57,23 @@ const browserView = useBrowserContextSurface({
 const { address, openAddress, updateAddress } = useBrowserAddress(browserView.state, browserView.navigate)
 const browserState = browserView.state
 const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error')
-const displayReady = computed(() => browserView.presented.value || browserFailed.value)
-watch(() => displayReady.value ? browserTab.value?.id ?? null : null, id => emit('presented', id), { flush: 'sync' })
+const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
+const displayReady = computed(() => location.value === 'window' || location.value === 'error' || browserView.presented.value || browserFailed.value)
+watch(() => displayReady.value ? browserTab.value?.id ?? null : null, id => emit('presented', id), { immediate: true, flush: 'sync' })
 const selectionReferences = useSelectionReferences()
 const browserViewId = computed(() => `browser:${browserTab.value?.id ?? ''}`)
 const pickerOwner = computed(() => JSON.stringify([browserTab.value?.scope, browserState.value?.sessionId, browserState.value?.pageId, browserState.value?.documentVersion, browserState.value?.url]))
 const selection = useResourceSelectionQuote({
   viewId: () => browserViewId.value,
   ownerKey: () => pickerOwner.value,
-  visible: () => props.visible,
+  visible: () => interactive.value,
   language: () => props.language,
 })
 const picker = useBrowserElementReference({
   api: props.api,
   state: browserState,
   viewId: browserViewId,
-  visible: toRef(() => props.visible),
+  visible: interactive,
   feedback(result, title) {
     if (result === 'added')
       message.success(t('desktop.chat.quoteAddedToTarget', { title: title ?? '' }))
@@ -121,8 +129,24 @@ async function setZoom(factor: number | null) {
   if (!await browserView.setZoomFactor(factor))
     message.error(t('desktop.browser.zoomFailed'))
 }
+async function focusWindow() {
+  const state = browserState.value
+  if (!props.visible || !state?.pageId)
+    return
+  try {
+    await presentations.value?.move({ sessionId: state.sessionId, pageId: state.pageId, destination: 'focus' })
+  }
+  catch {
+    if (props.visible && browserState.value?.sessionId === state.sessionId)
+      message.error(t('desktop.context.browserWindowActionFailed'))
+  }
+}
 function browserMenu(action: BrowserToolbarMenuActionKey) {
-  if (action === 'capture-screenshot')
+  if (!interactive.value)
+    return
+  if (action === 'move-to-window' && canDetach.value && !busyAction.value)
+    emit('detachTab')
+  else if (action === 'capture-screenshot')
     void captureScreenshot()
   else if (action === 'enter-incognito')
     void browserView.setProfileMode('incognito')
@@ -136,10 +160,15 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
 </script>
 
 <template>
-  <WorkbenchPanelContent v-if="browserTab">
+  <DesktopBrowserPresentationAnchor
+    v-if="browserTab && location !== 'main'" :location="location" :language="language" :busy="moving || !browserState?.pageId"
+    :label="browserState?.title.trim() || browserState?.url || ''"
+    @focus-window="focusWindow" @retry="presentations?.refresh()"
+  />
+  <WorkbenchPanelContent v-else-if="browserTab">
     <template #toolbar>
-      <div v-if="displayReady" class="relative min-w-0 flex-1">
-        <DesktopBrowserToolbar :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')" :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || browserState?.controller === 'agent' || busyAction !== null" :address="address" :busy-action="busyAction" :language="language" :state="browserState" @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload" @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle" />
+      <div v-if="displayReady" class="relative min-w-0 flex-1" :inert="moving">
+        <DesktopBrowserToolbar :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')" :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || browserState?.controller === 'agent' || busyAction !== null" :address="address" :busy-action="busyAction" :language="language" :state="browserState" @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload" @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle" />
         <DesktopBrowserLoadingBar :key="browserTab.id" :loading="browserView.isLoading.value" :failed="browserFailed" :language="language" />
       </div>
     </template>

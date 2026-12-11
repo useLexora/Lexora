@@ -3,9 +3,9 @@ import type { Node } from '@antv/x6'
 import type { ConversationCanvasData } from './conversationCanvasContext'
 import { Document20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
 import { useIntervalFn } from '@vueuse/core'
-import { NTooltip } from 'naive-ui'
 import { computed, inject, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { resolveBuddyAttachmentPreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { formatChatRunDuration } from '../../model/transcript/chatRunDuration'
@@ -17,6 +17,7 @@ import BuddyChatTokenUsage from '../transcript/BuddyChatTokenUsage.vue'
 import { conversationCanvasActions, conversationCanvasRendering } from './conversationCanvasContext'
 
 const props = defineProps<{ node: Node }>()
+
 const actions = inject(conversationCanvasActions)!
 const { simplified, interacting } = inject(conversationCanvasRendering, {
   simplified: shallowRef(false),
@@ -88,31 +89,31 @@ function open(event: MouseEvent) {
           <span v-if="message.kind === 'draft'" class="conversation-node__status">{{ label }}</span>
           <span v-if="message.status && message.status !== 'completed'" class="conversation-node__status" :class="message.status">{{ waitingStatus ?? t(`desktop.canvas.${message.status}`) }}</span>
           <div v-if="!simplified && message.kind !== 'draft' && !busy" class="conversation-node__actions" role="toolbar" :aria-label="t('desktop.canvas.nodeActions')" @pointerdown.stop @mousedown.stop>
-            <NTooltip v-if="message.kind === 'question'" placement="top">
+            <ContentWindowTooltip v-if="message.kind === 'question'" placement="top">
               <template #trigger>
                 <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.chat.editMessage')" data-testid="canvas-node-edit" @click.stop="actions.edit(message.id)">
                   <DesktopIcon name="edit" />
                 </button>
               </template>
               {{ t('desktop.chat.editMessage') }}
-            </NTooltip>
+            </ContentWindowTooltip>
             <template v-else>
-              <NTooltip placement="top">
+              <ContentWindowTooltip placement="top">
                 <template #trigger>
                   <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.canvas.retry')" data-testid="canvas-node-retry" @click.stop="actions.retry(message.id)">
                     <DesktopIcon name="messageRetry" />
                   </button>
                 </template>
                 {{ t('desktop.canvas.retry') }}
-              </NTooltip>
-              <NTooltip v-if="message.status === 'completed' && message.messageId && message.canFollowup !== false" placement="top">
+              </ContentWindowTooltip>
+              <ContentWindowTooltip v-if="message.status === 'completed' && message.messageId && message.canFollowup !== false" placement="top">
                 <template #trigger>
                   <button type="button" :disabled="!actions.canBeginFollowup.value" :aria-label="t('desktop.chat.followup')" data-testid="canvas-node-followup" @click.stop="actions.followup(message.id)">
                     <DesktopIcon name="messageBranch" />
                   </button>
                 </template>
                 {{ t('desktop.chat.followup') }}
-              </NTooltip>
+              </ContentWindowTooltip>
             </template>
           </div>
         </div>

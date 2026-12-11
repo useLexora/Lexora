@@ -1,4 +1,4 @@
-import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserGuestDescriptor, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState } from './browserDesktopApi'
+import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserGuestDescriptor, DesktopBrowserMovePresentationInput, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState } from './browserDesktopApi'
 import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
@@ -140,8 +140,16 @@ const browserPresentationRectSchema = z.object({
   height: z.number().finite().nonnegative().max(100_000),
 }).strict()
 
+export const browserMovePresentationInputSchema: z.ZodType<DesktopBrowserMovePresentationInput> = z.object({
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  destination: z.enum(['window', 'main', 'focus']),
+}).strict()
+
 export const browserPresentationInputSchema = z.object({
   presentationId: z.uuid(),
+  nativeName: z.string().min(1).max(160).optional(),
+  revision: z.number().int().nonnegative().optional(),
   sessionId: browserSessionIdSchema,
   pageId: z.uuid(),
   visible: z.boolean(),

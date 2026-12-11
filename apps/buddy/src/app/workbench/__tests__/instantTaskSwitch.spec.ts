@@ -117,6 +117,21 @@ async function fixture() {
 }
 
 describe('instant task switching', () => {
+  it('cycles focus and moves to the next pane inside the invoking window, leaving the main task untouched', async () => {
+    const { controller, first } = await fixture()
+    const second = controller.detachToWindow('secondary', { scheme: 'task', id: 'b', data: {} }, 'B')!
+    const main = controller.layout.root
+    const third = (await controller.open({ scheme: 'task', id: 'c', data: {} }, 'C', { paneId: controller.owner(second)!.id, direction: 'down' }))!
+    await controller.commands.execute('view.focusNext')
+    expect(controller.context.view?.id).toBe(second)
+    expect(controller.commands.isEnabled('view.close', { viewId: first })).toBe(false)
+    await controller.commands.execute('view.moveNext')
+    expect(controller.layout.root).toBe(main)
+    expect(controller.layout.views[third]).toBeUndefined()
+    expect(controller.windowRoot('secondary')).toEqual(controller.owner(second))
+    expect(controller.commands.isEnabled('view.close', { viewId: second })).toBe(true)
+  })
+
   it('keeps two branch views independent and pins legacy task layouts to the locally opened branch', async () => {
     const f = await fixture()
     expect(f.controller.layout.views[f.first]?.resource).toEqual({ scheme: 'task', id: 'a', data: { branchId: 'a-branch' } })

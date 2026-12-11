@@ -6,13 +6,17 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { diagnoseFilePreviewError } from '@/shared/lib/filePreviewError'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 
+export interface MediaReadingPosition { time: number, rate: number, muted: boolean, volume: number }
+
 const props = withDefaults(defineProps<{
   kind: 'audio' | 'video'
   src: string
   name: string
   language: 'zh-CN' | 'en-US'
   visible?: boolean
+  position?: MediaReadingPosition
 }>(), { visible: true })
+const emit = defineEmits<{ position: [value: MediaReadingPosition] }>()
 const { t } = useBuddyI18n(() => props.language)
 const { isDark } = useDesktopUi()
 const player = useTemplateRef<HTMLMediaElement>('player')
@@ -48,6 +52,13 @@ function loaded(event: Event) {
   if (isCurrentPlayer(event)) {
     diagnosis?.abort()
     errorKey.value = null
+    const element = player.value
+    if (element && props.position) {
+      element.currentTime = props.position.time
+      element.playbackRate = props.position.rate
+      element.muted = props.position.muted
+      element.volume = props.position.volume
+    }
     ready.value = true
   }
 }
@@ -73,6 +84,9 @@ watch(() => props.visible, (visible) => {
     player.value?.pause()
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
+  const element = player.value
+  if (ready.value && element && Number.isFinite(element.currentTime))
+    emit('position', { time: element.currentTime, rate: element.playbackRate, muted: element.muted, volume: element.volume })
   disposed = true
   diagnosis?.abort()
   player.value?.pause()

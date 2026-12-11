@@ -55,6 +55,8 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
       return () => guestListener = () => {}
     },
     listGuests: async () => [...sessions.values()].map(state => ({ sessionId: state.sessionId, partition: 'test', owner: state.owner, conversationId: state.conversationId ?? undefined })),
+    listDetachedSessions: async () => [],
+    onDetachedPageClosed: () => () => {},
     ensureSession: async (conversationId, key) => {
       const state = [...sessions.values()].find(state => state.conversationId === conversationId && state.owner && browserAgentTabId(state.owner.runId) === key)
       if (!state)

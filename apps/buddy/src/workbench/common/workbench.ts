@@ -2,6 +2,7 @@ import type { ShortcutScope } from '@buddy-shared/shortcuts/keybinding'
 import type { WorkbenchCondition, WorkbenchContextValues } from '@buddy-shared/workbench/workbenchContext'
 import type { ReadonlyJsonObject, ReadonlyJsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { WorkbenchMountTarget, WorkbenchPresentation } from '@buddy-shared/workbench/workbenchUi'
+import { z } from 'zod'
 
 export interface ResourceRef { readonly scheme: string, readonly id: string, readonly data: ReadonlyJsonObject }
 export type ViewLocation = 'main' | 'context' | 'mount'
@@ -29,8 +30,14 @@ export interface WorkbenchSplit {
   readonly second: WorkbenchNode
 }
 export type WorkbenchNode = WorkbenchPane | WorkbenchSplit
+export interface WorkbenchWindowLayout {
+  root: WorkbenchNode
+  activePane: string
+  returnSlots: Record<string, PaneSlot>
+}
 export interface WorkbenchLayout {
   version: 2
+  windows?: Record<string, WorkbenchWindowLayout>
   root: WorkbenchNode
   views: Record<string, WorkbenchView>
   activePane: string
@@ -100,6 +107,10 @@ export function createLayout(): WorkbenchLayout {
 export function panes(node: WorkbenchNode): WorkbenchPane[] {
   return node.kind === 'pane' ? [node] : [...panes(node.first), ...panes(node.second)]
 }
+export function mainViews(layout: WorkbenchLayout): WorkbenchView[] {
+  const attached = new Set(panes(layout.root).flatMap(pane => pane.view ?? []))
+  return [...attached].flatMap(id => layout.views[id] ?? []).concat(Object.values(layout.views).filter(view => view.location === 'main' && !attached.has(view.id)))
+}
 export function mapNode(node: WorkbenchNode, id: string, replace: (node: WorkbenchNode) => WorkbenchNode): WorkbenchNode {
   if (node.id === id)
     return replace(node)
@@ -119,6 +130,97 @@ export function removePane(node: WorkbenchNode, id: string): WorkbenchNode | nul
   if (!first || !second)
     return first ?? second
   return first === node.first && second === node.second ? node : { ...node, first, second }
+}
+
+export const paneSlotSchema = z.object({
+  paneId: z.string(),
+  split: z.object({
+    id: z.string(),
+    axis: z.enum(['horizontal', 'vertical']),
+    ratio: z.number().min(0.15).max(0.85),
+    first: z.boolean(),
+    siblingId: z.string(),
+    siblingViews: z.array(z.string()).max(64).readonly(),
+  }).nullable(),
+})
+export type PaneSlot = z.infer<typeof paneSlotSchema>
+
+export function taskWindowRecords(layout: WorkbenchLayout): ReadonlyJsonObject {
+  const records = layout.auxiliary.taskWindows
+  return records && typeof records === 'object' && !Array.isArray(records) ? records as ReadonlyJsonObject : {}
+}
+
+export function taskWindowRecord(value: ReadonlyJsonValue | undefined): { windowId: string, slot: PaneSlot | null, vacantPaneId?: string } | null {
+  if (typeof value === 'string')
+    return { windowId: value, slot: null }
+  if (!value || typeof value !== 'object' || !('windowId' in value) || typeof value.windowId !== 'string')
+    return null
+  return { windowId: value.windowId, slot: paneSlotSchema.safeParse(value.slot).data ?? null, ...(typeof value.vacantPaneId === 'string' ? { vacantPaneId: value.vacantPaneId } : {}) }
+}
+
+export function capturePaneSlot(root: WorkbenchNode, paneId: string): PaneSlot | null {
+  if (root.kind === 'pane')
+    return root.id === paneId ? { paneId, split: null } : null
+  const first = root.first.id === paneId
+  if (first || root.second.id === paneId) {
+    const sibling = first ? root.second : root.first
+    return { paneId, split: { id: root.id, axis: root.axis, ratio: root.ratio, first, siblingId: sibling.id, siblingViews: panes(sibling).flatMap(pane => pane.view ?? []) } }
+  }
+  return capturePaneSlot(root.first, paneId) ?? capturePaneSlot(root.second, paneId)
+}
+
+function findNode(root: WorkbenchNode, id: string): WorkbenchNode | null {
+  return root.id === id ? root : root.kind === 'split' ? findNode(root.first, id) ?? findNode(root.second, id) : null
+}
+
+export type PaneReturnPlan = { targetId: string, position: 'center' }
+  | { targetId: string, position: SplitDirection, ratio: number, restored?: { paneId: string, splitId: string } }
+
+export function planPaneReturn(root: WorkbenchNode, activePane: string, slot: PaneSlot | null): PaneReturnPlan {
+  const candidates = panes(root)
+  const original = candidates.find(pane => pane.id === slot?.paneId)
+  if (slot) {
+    if (original && !original.view)
+      return { targetId: original.id, position: 'center' }
+    const split = slot.split
+    if (split && !findNode(root, slot.paneId) && !findNode(root, split.id) && slot.paneId !== split.id) {
+      const sibling = findNode(root, split.siblingId) ?? candidates.find(pane => pane.view && split.siblingViews.includes(pane.view))
+      if (sibling) {
+        const direction = split.axis === 'horizontal' ? split.first ? 'left' : 'right' : split.first ? 'up' : 'down'
+        return { targetId: sibling.id, position: direction, ratio: split.ratio, restored: { paneId: slot.paneId, splitId: split.id } }
+      }
+    }
+  }
+  const destination = candidates.find(pane => !pane.view) ?? original ?? candidates.find(pane => pane.id === activePane) ?? candidates[0]!
+  return destination.view
+    ? { targetId: destination.id, position: 'right', ratio: 0.5 }
+    : { targetId: destination.id, position: 'center' }
+}
+
+export function applyPaneReturn(root: WorkbenchNode, id: string, plan: PaneReturnPlan) {
+  const pane: WorkbenchPane = { kind: 'pane', id: plan.position === 'center' ? plan.targetId : plan.restored?.paneId ?? crypto.randomUUID(), view: id }
+  if (plan.position === 'center')
+    return { pane, root: mapNode(root, plan.targetId, () => pane) }
+  const before = plan.position === 'up' || plan.position === 'left'
+  return { pane, root: mapNode(root, plan.targetId, node => ({ kind: 'split', id: plan.restored?.splitId ?? crypto.randomUUID(), axis: plan.position === 'up' || plan.position === 'down' ? 'vertical' : 'horizontal', ratio: plan.ratio, first: before ? pane : node, second: before ? node : pane })) }
+}
+
+export function recoverableLayout(layout: WorkbenchLayout): WorkbenchLayout {
+  const { windows, ...saved } = layout
+  saved.views = Object.fromEntries(Object.entries(layout.views).filter(([, view]) => !view.interactionId))
+  const children = Object.entries(windows ?? {})
+  if (!children.length)
+    return saved
+  const roots = [layout.root, ...children.map(([, window]) => window.root)]
+  while (roots.length > 1) {
+    const first = roots.shift()!
+    const second = roots.shift()!
+    roots.push({ kind: 'split', id: crypto.randomUUID(), axis: 'horizontal', ratio: 0.5, first, second })
+  }
+  return { ...saved, root: roots[0]!, auxiliary: { ...saved.auxiliary, windowPartitions: {
+    main: layout.root.id,
+    windows: Object.fromEntries(children.map(([id, window]) => [id, { root: window.root.id, activePane: window.activePane, returnSlots: window.returnSlots }])),
+  } } }
 }
 
 export function commandLabel(command: Pick<WorkbenchCommand, 'label'>): string {

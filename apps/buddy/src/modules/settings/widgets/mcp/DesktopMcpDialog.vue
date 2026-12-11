@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { LocalConnector } from '@buddy-shared/connectors/connectorApi'
 import type { ConnectorToolSummary } from '@buddy-shared/connectors/connectorState'
-import { NAlert, NButton, NEmpty, NModal, NScrollbar, NSpin, useMessage } from 'naive-ui'
+import { NAlert, NButton, NEmpty, NScrollbar, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useSettingsContext } from '../../settingsContext'
 import { useMcpConnectionActions } from '../../state/useMcpConnectionActions'
@@ -56,12 +57,13 @@ async function openSettings(category: 'mcp' | 'runtime') {
 </script>
 
 <template>
-  <NModal
+  <ContentWindowModal
     show
     preset="card"
     class="mcp-quick-panel"
     :style="{ width: 'min(440px, calc(100vw - 48px))' }"
     :mask-closable="!busyId"
+    :close-on-esc="!busyId"
     :closable="!busyId"
     @close="emit('close')"
     @update:show="value => !value && emit('close')"
@@ -89,7 +91,7 @@ async function openSettings(category: 'mcp' | 'runtime') {
         @login="perform(() => mcp.login(connector.id))" @cancel-login="perform(() => mcp.cancelLogin(connector.id))" @runtime="openSettings('runtime')"
       />
     </NScrollbar>
-  </NModal>
+  </ContentWindowModal>
   <DesktopMcpExecutionDialog v-if="executionConfirmation" :connector="executionConfirmation.connector" :language="language" :busy="!!busyId" @close="actions.cancelExecution" @confirm="perform(actions.confirmExecution)" />
   <DesktopMcpToolsDialog v-if="toolList && toolConnector" :connector="toolConnector" :tools="toolList.tools" :language="language" @close="toolList = null" />
 </template>

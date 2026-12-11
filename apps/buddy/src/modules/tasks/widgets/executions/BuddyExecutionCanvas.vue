@@ -3,15 +3,17 @@ import type { ExecutionCanvasNode } from '../../model/executions/executionCanvas
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Add20Regular, FullScreenMaximize20Regular, Grid20Regular, Subtract20Regular } from '@vicons/fluent'
 import { useIntervalFn } from '@vueuse/core'
-import { NTooltip } from 'naive-ui'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import BuddyExecutionNode from './BuddyExecutionNode.vue'
 import { executionLabels } from './executionLabels'
 import { useExecutionCanvas } from './useExecutionCanvas'
 
 const props = defineProps<{ nodes: readonly ExecutionCanvasNode[], language: BuddyLocale, selectedRunId: string | null, stopping: ReadonlySet<string>, failed: ReadonlySet<string>, enabled: boolean }>()
+
 const emit = defineEmits<{ open: [runId: string], stop: [runId: string] }>()
+
 const container = useTemplateRef<HTMLElement>('container')
 const surface = useTemplateRef<HTMLElement>('surface')
 const nodes = computed(() => props.nodes)
@@ -48,39 +50,39 @@ defineExpose({ focus: canvas.focus })
     <footer class="flex items-center justify-between gap-2 min-w-0 px-2 py-1 border-t-1 border-t-solid border-t-border text-muted">
       <span class="truncate text-[11px]">{{ labels.canvasHint }}</span>
       <div class="flex flex-none items-center gap-1">
-        <NTooltip>
+        <ContentWindowTooltip>
           <template #trigger>
             <button type="button" class="execution-canvas__control" :aria-label="labels.arrange" @click="canvas.arrange">
               <DesktopIcon :component="Grid20Regular" />
             </button>
           </template>
           {{ labels.arrange }}
-        </NTooltip>
-        <NTooltip>
+        </ContentWindowTooltip>
+        <ContentWindowTooltip>
           <template #trigger>
             <button type="button" class="execution-canvas__control" :aria-label="labels.zoomOut" @click="canvas.zoomBy(-0.1)">
               <DesktopIcon :component="Subtract20Regular" />
             </button>
           </template>
           {{ labels.zoomOut }}
-        </NTooltip>
+        </ContentWindowTooltip>
         <span class="w-9 text-center tabular-nums text-[11px]">{{ canvas.zoom.value }}%</span>
-        <NTooltip>
+        <ContentWindowTooltip>
           <template #trigger>
             <button type="button" class="execution-canvas__control" :aria-label="labels.zoomIn" @click="canvas.zoomBy(0.1)">
               <DesktopIcon :component="Add20Regular" />
             </button>
           </template>
           {{ labels.zoomIn }}
-        </NTooltip>
-        <NTooltip>
+        </ContentWindowTooltip>
+        <ContentWindowTooltip>
           <template #trigger>
             <button type="button" class="execution-canvas__control" :aria-label="labels.fit" @click="canvas.fit">
               <DesktopIcon :component="FullScreenMaximize20Regular" />
             </button>
           </template>
           {{ labels.fit }}
-        </NTooltip>
+        </ContentWindowTooltip>
       </div>
     </footer>
   </section>

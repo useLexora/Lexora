@@ -8,7 +8,6 @@ import type { WorkingCopyProvider } from '@/workbench/services/WorkingCopyServic
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, provide, shallowRef } from 'vue'
 import { WorkingCopyAutoSave } from '@/app/workbench/WorkingCopyAutoSave'
-import DesktopFileLoading from '@/shared/ui/loading/DesktopFileLoading.vue'
 import { TextEditorPool } from '@/workbench/browser/TextEditorPool'
 import { workbenchKey } from '@/workbench/browser/workbenchContext'
 import { resourceKey } from '@/workbench/common/workbench'
@@ -19,9 +18,10 @@ import { WorkingCopyService } from '@/workbench/services/WorkingCopyService'
 import DesktopFileEditor from '../DesktopFileEditor.vue'
 import DesktopFilePreview from '../DesktopFilePreview.vue'
 
-vi.mock('naive-ui', async () => {
+vi.mock('naive-ui', async (importOriginal) => {
   const { defineComponent, h } = await import('vue')
   return {
+    ...await importOriginal<typeof import('naive-ui')>(),
     useMessage: () => ({ success: vi.fn(), info: vi.fn(), warning: vi.fn() }),
     NButton: defineComponent({ props: ['disabled', 'loading'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled || props.loading }, slots.default?.()) }),
     NTooltip: defineComponent({ setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]) }),
@@ -384,32 +384,4 @@ describe('file editor auto-save controls', () => {
     await vi.waitFor(() => expect(f.element.textContent).toContain('first'))
     expect(document.querySelector('[role="switch"]')).toBeNull()
   })
-})
-
-it('keeps quick file reads quiet and shows local feedback only while a slower read is pending', async () => {
-  vi.useFakeTimers()
-  const loading = shallowRef(true)
-  const element = document.createElement('div')
-  const app = createApp({ render: () => h(DesktopFileLoading, { loading: loading.value, label: 'Loading file' }) })
-  app.mount(element)
-  try {
-    expect(element.querySelector('[aria-busy="true"]')).not.toBeNull()
-    await vi.advanceTimersByTimeAsync(100)
-    expect(element.querySelector('[role="status"]')).toBeNull()
-    loading.value = false
-    await nextTick()
-    await vi.advanceTimersByTimeAsync(300)
-    expect(element.querySelector('[role="status"]')).toBeNull()
-    loading.value = true
-    await nextTick()
-    await vi.advanceTimersByTimeAsync(200)
-    expect(element.querySelector('[role="status"]')?.textContent).toContain('Loading file')
-    loading.value = false
-    await nextTick()
-    expect(element.querySelector('[role="status"]')).toBeNull()
-  }
-  finally {
-    app.unmount()
-    vi.useRealTimers()
-  }
 })

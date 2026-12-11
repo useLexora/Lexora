@@ -7,7 +7,7 @@ import { onScopeDispose, readonly, shallowRef } from 'vue'
 import { browserTabId, isAgentBrowserTab } from '../../model/context-panel/taskContextPanel'
 
 export function useTaskBrowserSessions(options: {
-  browser: Pick<DesktopBrowserApi, 'ensureSession' | 'close' | 'onStateChanged'>
+  browser: Pick<DesktopBrowserApi, 'ensureSession' | 'close' | 'onStateChanged' | 'onDetachedPageClosed'>
   guestCatalog: BrowserGuestCatalog
   context: Pick<ReturnType<typeof useTaskContextPanel>, 'hasTab' | 'registerAgentBrowser' | 'closeTab' | 'allTabs'>
   closingTabs: ReadonlyMap<string, Promise<boolean>>
@@ -40,10 +40,20 @@ export function useTaskBrowserSessions(options: {
     }
     updateBrowserState(state)
   })
+  const stopDetachedClose = options.browser.onDetachedPageClosed(({ sessionId, pageId }) => {
+    pendingAgentStates.delete(sessionId)
+    const entry = Object.entries(browserStates.value).find(([, state]) => state.sessionId === sessionId && state.pageId === pageId)
+    if (!entry)
+      return
+    const [id] = entry
+    taskContext.closeTab(id)
+    browserStates.value = Object.fromEntries(Object.entries(browserStates.value).filter(([key]) => key !== id))
+  })
   const stopBrowserGuests = options.guestCatalog.onChanged(scheduleGuestRefresh)
   onScopeDispose(() => {
     stopBrowserState()
     stopBrowserGuests()
+    stopDetachedClose()
     disposed = true
     pendingAgentStates.clear()
     for (const [id, state] of Object.entries(browserStates.value)) {

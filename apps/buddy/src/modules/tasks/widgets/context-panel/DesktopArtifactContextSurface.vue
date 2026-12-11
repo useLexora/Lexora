@@ -4,6 +4,7 @@ import type { LocalArtifact, LocalArtifactText } from '@buddy-shared/artifacts/a
 import type { BuddyArtifactQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ArtifactViewMode } from '@/modules/tasks/model/context-panel/taskContextPanel'
+import type { DocumentReadingPosition } from '@/shared/ui/files/DesktopDocumentContent.vue'
 import { isTextArtifactMimeType } from '@buddy-shared/artifacts/artifactApi'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { NButton, NSpin } from 'naive-ui'
@@ -24,6 +25,7 @@ import { useArtifactPreview } from './useArtifactPreview'
 const props = defineProps<{
   artifact: LocalArtifact
   providerId?: string
+  position?: DocumentReadingPosition
   tabId: string
   visible: boolean
   language: BuddyLocale
@@ -31,6 +33,10 @@ const props = defineProps<{
   resolveTaskFile?: LocalChatApi['taskFiles']['resolve']
   writeClipboardText: (text: string) => Promise<void>
 }>()
+const emit = defineEmits<{ position: [id: string, version: string, change: Partial<DocumentReadingPosition>] }>()
+function savePosition(change: Partial<DocumentReadingPosition>) {
+  emit('position', props.tabId, props.artifact.updatedAt, change)
+}
 const viewMode = defineModel<ArtifactViewMode>('viewMode', { required: true })
 const opening = useFileOpening()
 const artifactActions = useArtifactActions()
@@ -101,7 +107,7 @@ watch(textPreview, selection.close, { flush: 'sync' })
     />
 
     <div class="desktop-artifact-context-surface__viewport grid min-w-0 min-h-0 flex-1 overflow-auto bg-subtle p-4 place-items-center" :class="{ 'desktop-artifact-context-surface__viewport--document': (textPreview && (!image || viewMode === 'source')) || mediaKind }">
-      <DesktopDocumentContent v-if="mediaKind && mediaUrl" mode="preview" :name="artifact.name" :media-kind="mediaKind" :media-url="mediaUrl" :visible="visible" :language="language" :write-clipboard-text="writeClipboardText" />
+      <DesktopDocumentContent v-if="mediaKind && mediaUrl" :position="position" mode="preview" :name="artifact.name" :media-kind="mediaKind" :media-url="mediaUrl" :visible="visible" :language="language" :write-clipboard-text="writeClipboardText" @position="savePosition" />
       <button
         v-else-if="previewUrl && viewMode === 'preview'"
         class="desktop-artifact-context-surface__preview-trigger grid max-w-full max-h-full place-items-center border-0 bg-transparent p-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
@@ -122,8 +128,8 @@ watch(textPreview, selection.close, { flush: 'sync' })
       </div>
       <DesktopDocumentContent
         v-else-if="textPreview && (!image || viewMode === 'source')"
-        ref="document" :mode="markdown ? viewMode : 'source'" :name="artifact.name" :text="textPreview.text" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText"
-        :quote-source="selection.enabled ? quoteSource : undefined" :prepare-quote="selection.prepare"
+        ref="document" :position="position" :mode="markdown ? viewMode : 'source'" :name="artifact.name" :text="textPreview.text" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText" :quote-source="selection.enabled ? quoteSource : undefined"
+        :prepare-quote="selection.prepare" @position="savePosition"
       />
       <div v-else class="desktop-artifact-context-surface__fallback grid max-w-96 gap-2 text-muted text-center">
         <FolderIcon

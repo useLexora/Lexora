@@ -51,6 +51,25 @@ describe('space-linked resources', () => {
     expect(f.panel.activeTab.value).toEqual(otherSpace)
   })
 
+  it('accepts an explicit main slot across tasks in a shared space or in independent mode', () => {
+    const f = fixture()
+    f.panel.addBrowser()
+    const id = f.panel.activeTab.value!.id
+    f.panel.place([id], 'child')
+    f.activeConversationId.value = 'b'
+    f.panel.openChanges()
+    const before = f.panel.activeTab.value!.id
+    expect(f.panel.acceptsSlot(id, 'main', before)).toBe(true)
+    expect(f.panel.place([id], 'main', before)).toBe(true)
+    expect(f.panel.tabs.value.map(tab => tab.id)).toEqual([id, before])
+    f.panel.place([id], 'child')
+    f.activeConversationId.value = 'c'
+    expect(f.panel.acceptsSlot(id, 'main', null)).toBe(false)
+    f.mode.value = 'independent'
+    expect(f.panel.place([id], 'main', null)).toBe(true)
+    expect(f.panel.tabs.value.map(tab => tab.id)).toEqual([before, id])
+  })
+
   it('keeps tasks and drafts without a space isolated', () => {
     const f = fixture()
     const ids = ['unbound-a', 'unbound-b']
@@ -142,6 +161,42 @@ describe('space-linked resources', () => {
     f.panel.restoreTab(second)
     expect(f.panel.tabs.value).toEqual([first])
     expect(f.panel.activeTab.value).toEqual(first)
+  })
+
+  it('reorders only visible same-group slots and restores their order across task and space filters', () => {
+    const f = fixture('task')
+    const view = (id: string, task = 'a', pinned = false) => ({ id, viewId: id, kind: 'view', label: id, scope: `task:${task}`, pinned })
+    f.panel.restoreSnapshot({ tabs: [view('first'), view('hidden', 'c'), view('pin-1', 'a', true), view('other-task', 'b'), view('second'), view('pin-2', 'a', true), view('third')] })
+    const original = f.panel.allTabs.value.slice()
+    const ids = () => f.panel.tabs.value.map(tab => tab.id)
+    const all = () => f.panel.allTabs.value.map(tab => tab.id)
+    expect(f.panel.activeTab.value?.id).toBe('third')
+    f.panel.moveTab('first', 'other-task')
+    f.panel.moveTab('first', 'pin-2')
+    f.panel.moveTab('hidden', 'second')
+    f.panel.moveTab('third', 'third')
+    expect(f.panel.allTabs.value).toEqual(original)
+
+    f.panel.moveTab('first', 'third')
+    f.panel.moveTab('pin-2', 'pin-1')
+    expect(ids()).toEqual(['pin-2', 'pin-1', 'second', 'third', 'first'])
+    expect(all()).toEqual(['second', 'hidden', 'pin-2', 'other-task', 'third', 'pin-1', 'first'])
+    expect(f.panel.activeTab.value?.id).toBe('third')
+    f.mode.value = 'space'
+    f.panel.moveTab('first', 'other-task')
+    expect(ids()).toEqual(['pin-2', 'pin-1', 'second', 'first', 'other-task', 'third'])
+    expect(all()).toEqual(['second', 'hidden', 'pin-2', 'first', 'other-task', 'pin-1', 'third'])
+    for (const tab of original)
+      expect(f.panel.allTabs.value.find(item => item.id === tab.id)).toBe(tab)
+
+    const restored = createTaskPanel({ mode: f.mode, activeConversationId: f.activeConversationId, scopeSpaceIds: f.scopeSpaceIds })
+    restored.restoreSnapshot(JSON.parse(JSON.stringify(f.panel.snapshot())))
+    expect(restored.tabs.value).toEqual(f.panel.tabs.value)
+    expect(restored.activeTab.value?.id).toBe('third')
+    f.mode.value = 'task'
+    expect(restored.tabs.value.map(tab => tab.id)).toEqual(['pin-2', 'pin-1', 'second', 'first', 'third'])
+    f.activeConversationId.value = 'c'
+    expect(restored.tabs.value.map(tab => tab.id)).toEqual(['hidden'])
   })
 
   it('shares draft resources and preserves selection through draft submission', () => {

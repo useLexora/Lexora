@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NAlert, NButton, NModal, NSpin } from 'naive-ui'
+import { NAlert, NButton, NSpin } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
 import DesktopMonacoFile from '@/shared/ui/files/DesktopMonacoFile.vue'
 
@@ -19,7 +20,7 @@ const { t } = useBuddyI18n(() => props.language)
 </script>
 
 <template>
-  <NModal
+  <ContentWindowModal
     :show="Boolean(preview)"
     preset="card"
     class="composer-text-preview"
@@ -56,5 +57,5 @@ const { t } = useBuddyI18n(() => props.language)
         </NButton>
       </div>
     </template>
-  </NModal>
+  </ContentWindowModal>
 </template>

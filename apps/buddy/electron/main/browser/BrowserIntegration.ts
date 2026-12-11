@@ -1,9 +1,12 @@
 import type { BrowserWindow } from 'electron'
 import type { LocalEndpoint } from '../../../platform/ipc/localTransport'
-import type { DesktopBrowserPresentationInput } from '../../../shared/browser/browserDesktopApi'
+import type { DesktopBrowserMovePresentationInput, DesktopBrowserPresentationInput } from '../../../shared/browser/browserDesktopApi'
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
+import type { DetachedNavigation } from './DetachedBrowserWindow'
+import { canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
+import { resolveContextContentWindow } from '../contentWindows'
 import { BrowserAdapterServer } from './BrowserAdapterServer'
 import { BrowserAdapterTestLeasePublisher } from './BrowserAdapterTestLeasePublisher'
 import { BrowserDataService } from './BrowserDataService'
@@ -17,6 +20,7 @@ interface BrowserIntegrationOptions {
   onActivityError?: () => void
   endpoint: LocalEndpoint
   getPreferences: () => BrowserPreferences
+  getLanguage?: () => 'en-US' | 'zh-CN'
   testBrokerSocketPath?: string
   report?: ApplicationDiagnosticReporter
 }
@@ -25,7 +29,25 @@ export class BrowserIntegration {
   readonly adapter: BrowserAdapterServer
   readonly data: BrowserDataService
   readonly screenshots: BrowserScreenshotService
-  readonly #presentation = new BrowserPresentationHost((sessionId, visible) => this.#host?.setSurface({ sessionId, visible }))
+  readonly #presentation = new BrowserPresentationHost((sessionId, visible) => this.host?.setSurface({ sessionId, visible }, 'presentation'), {
+    resolveContextWindow: resolveContextContentWindow,
+    locationsChanged: () => this.#send(DESKTOP_IPC_CHANNELS.browserPresentationLocationsChanged),
+    language: () => this.#options.getLanguage?.() ?? 'zh-CN',
+    closePage: (sessionId, pageId) => {
+      const host = this.host
+      if (!host || host.getState(sessionId).pageId !== pageId)
+        return
+      const cleanup = host.close(sessionId)
+      void cleanup.catch(() => this.#options.report?.({ component: 'desktop.browser', event: 'browser.close.failed', level: 'warn' }))
+      this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, { sessionId, pageId })
+    },
+    navigate: (sessionId, pageId, action) => {
+      void this.#navigateDetached(sessionId, pageId, action).catch(() => {
+        this.#options.report?.({ component: 'desktop.browser', event: 'browser.navigation.failed', level: 'warn' })
+      })
+    },
+  })
+
   #window: BrowserWindow | null = null
   readonly #operations = new BrowserOperationGuard()
   #host: BrowserHost | null = null
@@ -61,10 +83,43 @@ export class BrowserIntegration {
     return this.#presentation.present(window, input)
   }
 
+  movePresentation(window: BrowserWindow, input: DesktopBrowserMovePresentationInput): void {
+    const state = this.host?.getState(input.sessionId)
+    if (!state || state.pageId !== input.pageId)
+      throw new Error('BROWSER_PAGE_FAILED')
+    this.#presentation.move(window, state, input.destination)
+  }
+
+  getContextWindow(sessionId: string): BrowserWindow | null {
+    return this.#presentation.getContextWindow(sessionId)
+  }
+
+  getDetachedSessions(): string[] {
+    return this.#presentation.getDetachedSessions()
+  }
+
+  async #navigateDetached(sessionId: string, pageId: string, action: DetachedNavigation): Promise<void> {
+    const host = this.host
+    if (!host || !this.#presentation.isDetached(sessionId))
+      return
+    const state = host.getState(sessionId)
+    if (state.pageId !== pageId || !canKeepBrowserPageDetached(state))
+      return
+    host.takeControl(sessionId)
+    if (action === 'back')
+      host.goBack(sessionId)
+    else if (action === 'forward')
+      host.goForward(sessionId)
+    else
+      await host.reload(sessionId)
+  }
+
   #startHost(): void {
     if (this.host)
       return
     this.#host = new BrowserHost({
+      isContextSurface: sessionId => !!this.getContextWindow(sessionId),
+      isDetachedSurface: sessionId => this.#presentation.isDetached(sessionId),
       getFreezeDelay: (visible) => {
         if (!this.#options.isTaskLinked?.())
           return null
@@ -83,13 +138,14 @@ export class BrowserIntegration {
       revokeSession: id => this.adapter.revokeSession(id),
     })
     this.#host.onDidChange((change) => {
+      if (change.kind === 'session' && change.status === 'closed')
+        this.#presentation.sessionClosed(change.state.sessionId)
       if (change.kind === 'session' || (change.kind === 'guest' && change.status === 'detached'))
         this.#send(DESKTOP_IPC_CHANNELS.browserGuestsChanged)
     })
     this.#host.onDidChange((change) => {
       if (change.kind === 'state') {
-        if (!change.state.visible)
-          this.#presentation.hide(change.state.sessionId)
+        this.#presentation.updateState(change.state)
         this.#send(DESKTOP_IPC_CHANNELS.browserStateChanged, change.state)
       }
     })
@@ -119,10 +175,10 @@ export class BrowserIntegration {
     this.#window = null
   }
 
-  #send(channel: string, value?: unknown): void {
+  #send(channel: string, ...args: unknown[]): void {
     const window = this.#window
-    if (window && !window.isDestroyed())
-      window.webContents.send(channel, value)
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && !window.webContents.isCrashed())
+      window.webContents.send(channel, ...args)
   }
 
   #stopHost(): void {

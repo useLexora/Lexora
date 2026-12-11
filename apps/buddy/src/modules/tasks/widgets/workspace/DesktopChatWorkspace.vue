@@ -27,6 +27,7 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
+import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
@@ -81,7 +82,8 @@ const selectedNode = computed(() => {
 })
 const foreignDetail = computed(() => detailVisible.value && selectedNode.value !== null && selectedNode.value.branchId !== props.workspace.session.activeBranchId.value)
 const canvasFloatingDock = computed(() => props.viewMode === 'canvas' && (!detailVisible.value || foreignDetail.value))
-const pageRef = useTemplateRef<HTMLElement>('pageRef')
+const page = useTemplateRef<InstanceType<typeof DesktopChatPageFrame>>('page')
+const pageRef = computed(() => page.value?.element ?? null)
 const composerDockRef = useTemplateRef<HTMLElement>('composerDockRef')
 const { height: composerDockHeight } = useElementSize(composerDockRef, undefined, { box: 'border-box' })
 const detailResize = useConversationDetailResize(pageRef, detailVisible)
@@ -201,7 +203,7 @@ const selectionQuote = useResourceSelectionQuote({
   },
   notifyAdded: targetId => targetId !== props.viewId,
   onAccepted: (targetId) => {
-    window.getSelection()?.removeAllRanges()
+    pageRef.value?.ownerDocument.getSelection()?.removeAllRanges()
     if (targetId === props.viewId)
       void focusComposer()
   },
@@ -210,10 +212,11 @@ useEventListener(pageRef, 'contextmenu', (event: MouseEvent) => {
   selectionQuote.close()
   if (!pageRef.value || !props.viewId || isLoading.value || !selectionReferences?.targets().length)
     return
-  const selected = readChatQuoteSelection(pageRef.value, window.getSelection())
-  if (!selected || !(event.target instanceof Node) || !selected.body.contains(event.target))
+  const selection = pageRef.value.ownerDocument.getSelection()
+  const selected = readChatQuoteSelection(pageRef.value, selection)
+  if (!selected || !selected.body.contains(event.target as Node | null))
     return
-  const rect = window.getSelection()!.getRangeAt(0).getBoundingClientRect()
+  const rect = selection!.getRangeAt(0).getBoundingClientRect()
   const show = selectionQuote.prepare(selected.quote, event.clientX || rect.left, event.clientY || rect.bottom, 'menu')
   if (show) {
     event.preventDefault()
@@ -315,8 +318,8 @@ function openDetailChanges(id: string) {
 
 <template>
   <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
-    <section ref="pageRef" class="desktop-chat-page relative grid min-w-0 min-h-0 flex-1 grid-cols-[minmax(0,_1fr)] grid-rows-[minmax(0,_1fr)_auto] bg-reading text-reading-fg" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode" data-theme-surface="layout">
-      <main class="desktop-chat-page__content [grid-area:content] flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
+    <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
+      <template #content>
         <DesktopConversationCanvas
           v-if="canvasVisited"
           v-show="viewMode === 'canvas'"
@@ -361,7 +364,7 @@ function openDetailChanges(id: string) {
           @select-outline-message="viewport.revealOutlineMessage"
           @scroll="(metrics, options) => viewport.handleScroll(metrics, options)"
         />
-      </main>
+      </template>
 
       <div
         v-if="detailVisible" class="desktop-chat-page__detail-resizer relative col-[2] row-[1_/_-1] justify-self-start w-[1px] z-4 cursor-col-resize" role="separator" tabindex="0" aria-orientation="vertical"
@@ -431,7 +434,7 @@ function openDetailChanges(id: string) {
       </footer>
       <ResourceSelectionQuoteMenu v-if="selectionQuote.enabled" :selection="selectionQuote" :language="language" />
       <div v-if="detailResize.dragging.value" class="absolute inset-0 z-3 cursor-col-resize" />
-    </section>
+    </DesktopChatPageFrame>
   </DesktopRuntimePane>
 </template>
 
@@ -442,11 +445,6 @@ function openDetailChanges(id: string) {
   text-decoration: underline;
 }
 
-.desktop-chat-page {
-  grid-template-areas: 'content' 'composer';
-  container: desktop-chat-page / inline-size;
-}
-
 .desktop-chat-page.is-loading {
   visibility: hidden;
 }
@@ -454,12 +452,12 @@ function openDetailChanges(id: string) {
 .desktop-chat-page.is-empty {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
   align-items: center;
   padding: 1.5rem 0 4.5rem;
   box-sizing: border-box;
 
-  .desktop-chat-page__content {
+  :deep(.desktop-chat-page__content) {
     flex: none;
     width: 100%;
     overflow: visible;
@@ -471,11 +469,6 @@ function openDetailChanges(id: string) {
     padding-top: 0.5rem;
     padding-bottom: 0;
   }
-}
-
-.desktop-chat-page__messages {
-  min-height: 0;
-  flex: 1;
 }
 
 .desktop-chat-page.has-node-detail {

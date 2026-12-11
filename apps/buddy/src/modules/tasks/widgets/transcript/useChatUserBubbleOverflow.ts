@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { onBeforeUnmount, onMounted, onUpdated, shallowRef } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { useChatTranscriptValue } from './chatTranscriptPresentation'
 
 const pending = new Map<HTMLElement, (overflowing: boolean) => void>()
@@ -45,10 +46,11 @@ export function useChatUserBubbleOverflow(body: Readonly<Ref<HTMLElement | null>
   }
 
   useResizeObserver(body, schedule)
-  useEventListener(() => document.fonts, 'loadingdone', schedule)
+  const { ownerDocument } = useContentWindowScope()
+  useEventListener(() => ownerDocument.value.fonts, 'loadingdone', schedule)
   onMounted(() => {
     schedule()
-    void document.fonts?.ready.then(schedule)
+    void ownerDocument.value.fonts?.ready.then(schedule)
   })
   onUpdated(schedule)
   onBeforeUnmount(() => {

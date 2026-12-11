@@ -29,5 +29,5 @@ export function readChatQuoteSelection(root: HTMLElement, selection: Selection |
 }
 
 function elementFor(node: Node): Element | null {
-  return node instanceof Element ? node : node.parentElement
+  return node.nodeType === 1 ? node as Element : node.parentElement
 }

@@ -1,3 +1,5 @@
+import type { BrowserPresentationLocations } from './useBrowserPresentationLocations'
+
 export interface BrowserGuestSurface {
   element: HTMLElement
   pageId: string
@@ -5,6 +7,7 @@ export interface BrowserGuestSurface {
 }
 
 export interface DesktopBrowserGuestSurfaceHost {
+  readonly presentations: BrowserPresentationLocations | null
   hide: (sessionId: string, surface: BrowserGuestSurface) => void
   show: (sessionId: string, surface: BrowserGuestSurface) => void
   layout?: () => void

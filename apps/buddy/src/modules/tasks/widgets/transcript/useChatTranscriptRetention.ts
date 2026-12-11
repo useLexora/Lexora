@@ -4,11 +4,14 @@ import { defaultRangeExtractor } from '@tanstack/vue-virtual'
 import { useEventListener } from '@vueuse/core'
 import { computed, nextTick, shallowRef } from 'vue'
 
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
+
 export function useChatTranscriptRetention(
   root: Readonly<Ref<HTMLElement | null>>,
   rowKeys: Readonly<Ref<readonly string[]>>,
   editingKey: Readonly<Ref<string | null>>,
 ) {
+  const { ownerDocument } = useContentWindowScope()
   const selectionKeys = shallowRef<string[]>([])
   const selectAll = shallowRef(false)
   const dragKey = shallowRef<string | null>(null)
@@ -16,13 +19,13 @@ export function useChatTranscriptRetention(
   const indexByKey = computed(() => new Map(rowKeys.value.map((key, index) => [key, index])))
 
   function rowKey(node: Node | null): string | null {
-    const element = node instanceof Element ? node : node?.parentElement
+    const element = node?.nodeType === 1 ? node as Element : node?.parentElement
     const row = element?.closest<HTMLElement>('[data-virtual-row-key]')
     return row && root.value?.contains(row) ? row.dataset.virtualRowKey ?? null : null
   }
 
-  useEventListener(document, 'selectionchange', () => {
-    const selection = document.getSelection()
+  useEventListener(ownerDocument, 'selectionchange', () => {
+    const selection = ownerDocument.value.getSelection()
     const endpoints = selection && !selection.isCollapsed
       ? [rowKey(selection.anchorNode), rowKey(selection.focusNode)]
       : []
@@ -57,7 +60,7 @@ export function useChatTranscriptRetention(
     if (event.button === 0)
       dragKey.value = rowKey(event.target as Node)
   })
-  useEventListener(window, ['pointerup', 'pointercancel', 'blur'], () => dragKey.value = null)
+  useEventListener(() => ownerDocument.value.defaultView, ['pointerup', 'pointercancel', 'blur'], () => dragKey.value = null)
   useEventListener(root, 'focusin', (event: FocusEvent) => focusKey.value = rowKey(event.target as Node))
   useEventListener(root, 'focusout', (event: FocusEvent) => focusKey.value = rowKey(event.relatedTarget as Node | null))
 

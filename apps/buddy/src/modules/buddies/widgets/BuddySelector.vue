@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import { Add16Regular, ChevronLeft16Regular, Search16Regular } from '@vicons/fluent'
-import { NBadge, NButton, NInput, NPopover } from 'naive-ui'
+import { NButton, NInput } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useBuddiesContext } from '../buddiesContext'
 import { buddyLabels } from '../buddyLabels'
 import BuddyAvatar from './BuddyAvatar.vue'
-import BuddyIcon from './BuddyIcon.vue'
+import BuddySelectorButton from './BuddySelectorButton.vue'
 import BuddyTaskMember from './BuddyTaskMember.vue'
 
 const props = defineProps<{
@@ -92,17 +93,9 @@ async function closeSearch() {
 </script>
 
 <template>
-  <NPopover v-model:show="open" trigger="click" placement="bottom-end" :animated="false" :show-arrow="false" :style="{ padding: 0 }" @update:show="show">
-    <template #trigger>
-      <NBadge class="buddy-partner-badge" :show="(activity?.count ?? 0) > 0" :value="`+${activity?.count ?? 0}`" color="var(--buddy-accent-solid)" :theme-overrides="{ fontSize: '10px' }">
-        <NButton class="buddy-icon-button" quaternary :theme-overrides="{ heightMedium: '2rem' }" :aria-label="activity?.label || labels.title" :aria-expanded="open" :disabled="!ready || disabled" data-testid="conversation-buddy-toggle" @keydown.esc.stop="open = false">
-          <template #icon>
-            <DesktopIcon :size="18" :class="{ 'text-accent-on-surface': (activity?.count ?? 0) > 0 }">
-              <BuddyIcon variant="toolbar" />
-            </DesktopIcon>
-          </template>
-        </NButton>
-      </NBadge>
+  <ContentWindowPopover v-model:show="open" trigger="click" placement="bottom-end" :animated="false" :show-arrow="false" :style="{ padding: 0 }" @update:show="show">
+    <template #trigger="triggerProps">
+      <BuddySelectorButton v-bind="triggerProps" :count="activity?.count" :label="activity?.label || labels.title" :expanded="open" :disabled="!ready || disabled" @keydown.esc.stop="open = false" />
     </template>
     <div class="w-[312px] max-w-[calc(100vw-32px)]" data-testid="conversation-buddy-picker" @keydown.esc.stop="open = false">
       <header class="box-border flex h-11 items-center gap-2 px-3 border-b-1 border-b-solid border-b-border">
@@ -165,24 +158,10 @@ async function closeSearch() {
         </p>
       </template>
     </div>
-  </NPopover>
+  </ContentWindowPopover>
 </template>
 
 <style scoped lang="scss">
-.buddy-partner-badge :deep(.n-badge-sup) {
-  top: auto;
-  right: 0;
-  bottom: 0;
-  left: auto;
-  box-sizing: border-box;
-  justify-content: center;
-  height: 14px;
-  min-width: 16px;
-  padding: 0 3px;
-  line-height: 14px;
-  transform: translate(0, -10%);
-}
-
 .buddy-selector-search.n-input {
   width: 9rem;
 }

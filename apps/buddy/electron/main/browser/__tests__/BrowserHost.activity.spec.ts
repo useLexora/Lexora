@@ -53,6 +53,47 @@ describe('browser page activity', () => {
     expect(fixture.webContentsInstances.map(page => page.lifecycleState)).toEqual(['frozen', 'frozen'])
   })
 
+  it('keeps detached pages visible when the workbench switches or releases its surface', () => {
+    const detached = new Set<string>()
+    const { host } = createFixture({ isDetachedSurface: id => detached.has(id) })
+    cleanups.push(() => host.dispose())
+    const [first, second, third] = ['first', 'second', 'third'].map(key => host.ensureSession(null, key).sessionId) as [string, string, string]
+    detached.add(first)
+    host.setSurface({ sessionId: first, visible: true }, 'presentation')
+    host.setSurface({ sessionId: second, visible: true })
+    host.setSurface({ sessionId: third, visible: true })
+    host.setSurface({ sessionId: first, visible: false })
+    expect([first, second, third].map(id => host.getState(id).visible)).toEqual([true, false, true])
+
+    host.setSurface({ sessionId: first, visible: false }, 'presentation')
+    host.setSurface({ sessionId: first, visible: true })
+    expect(host.getState(first).visible).toBe(false)
+    host.setSurface({ sessionId: first, visible: true }, 'presentation')
+    expect(host.getState(third).visible).toBe(true)
+    detached.delete(first)
+    host.setSurface({ sessionId: first, visible: false })
+    expect(host.getState(first).visible).toBe(false)
+    expect(host.getState(third).visible).toBe(true)
+  })
+
+  it('freezes only background surfaces while two context windows and the main window change independently', async () => {
+    const grouped = new Set<string>()
+    const { host, webContentsInstances } = createFixture({ isContextSurface: id => grouped.has(id), getFreezeDelay: visible => visible ? null : FREEZE_DELAY_MS })
+    cleanups.push(() => host.dispose())
+    const ids = ['first', 'second', 'main', 'next'].map(key => host.ensureSession(null, key).sessionId)
+    const [first, second, main, next] = ids as [string, string, string, string]
+    grouped.add(first)
+    grouped.add(second)
+    for (const sessionId of [first, second, main])
+      host.setSurface({ sessionId, visible: true }, 'presentation')
+    host.setSurface({ sessionId: next, visible: true }, 'presentation')
+    host.setSurface({ sessionId: first, visible: false })
+    host.setSurface({ sessionId: second, visible: false }, 'presentation')
+    await vi.advanceTimersByTimeAsync(FREEZE_DELAY_MS)
+    expect(webContentsInstances.map(page => page.lifecycleState)).toEqual(['active', 'frozen', 'frozen', 'active'])
+    expect(ids.map(id => host.getState(id).visible)).toEqual([true, false, false, true])
+  })
+
   it('keeps loading, audible and agent-controlled pages running', async () => {
     const fixture = setup()
     const state = fixture.host.ensureSession('conversation')

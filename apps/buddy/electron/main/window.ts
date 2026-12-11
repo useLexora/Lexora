@@ -1,16 +1,17 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
-import type { ThemeColors } from '../../shared/theme/themeDocument'
-import type { DesktopWindowState } from '../shared/desktopApi'
 import type { DesktopWindowControls } from '../shared/desktopWindowControls'
 import type { DesktopWindowPlacement } from './desktopWindowState'
+import type { DesktopWindowColors } from './windowAppearance'
 import { join } from 'node:path'
 import { BrowserWindow, Menu, shell } from 'electron'
-import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
+import { DESKTOP_IPC_CHANNELS, WORKBENCH_DOCUMENT_ARGUMENT } from '../shared/desktopApi'
+import { installContentWindows, updateContentWindowsAppearance } from './contentWindows'
 import { createDesktopContextMenuTemplate } from './desktopContextMenu'
 import { desktopRendererDocumentUrl, isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { microphoneAllowed } from './speech/microphonePermission'
+import { applyWindowFrameAppearance, desktopWindowFrame, electronThemeColor, readDesktopWindowState } from './windowAppearance'
 
-type DesktopWindowColors = Pick<ThemeColors, 'canvas' | 'muted'>
+export { readDesktopWindowState } from './windowAppearance'
 
 export interface CreateDesktopWindowOptions {
   appName: string
@@ -30,26 +31,8 @@ export interface DesktopWindowHandle {
   window: BrowserWindow
 }
 
-function electronThemeColor(hex: string): string {
-  if (hex.length !== 9)
-    return hex
-  const byte = (start: number) => Number.parseInt(hex.slice(start, start + 2), 16)
-  return `rgba(${byte(1)}, ${byte(3)}, ${byte(5)}, ${byte(7) / 255})`
-}
-
-function windowsTitleBarOverlay(colors: DesktopWindowColors) {
-  return { color: '#00000000', symbolColor: electronThemeColor(colors.muted), height: 31 }
-}
-
-function desktopWindowFrame(controls: DesktopWindowControls, colors: DesktopWindowColors): Pick<BrowserWindowConstructorOptions, 'frame' | 'titleBarStyle' | 'titleBarOverlay'> {
-  switch (controls) {
-    case 'windows-overlay': return { titleBarStyle: 'hidden', titleBarOverlay: windowsTitleBarOverlay(colors) }
-    case 'macos-traffic-lights': return { titleBarStyle: 'hidden', titleBarOverlay: { height: 32 } }
-    case 'custom': return { frame: false }
-  }
-}
-
 export function createDesktopWindow(options: CreateDesktopWindowOptions): DesktopWindowHandle {
+  const rendererDocument = desktopRendererDocumentUrl(options.rendererUrl)
   const windowOptions: BrowserWindowConstructorOptions = {
     width: options.placement?.width ?? 1280,
     height: options.placement?.height ?? 820,
@@ -66,6 +49,7 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     webPreferences: {
       devTools: true,
       preload: join(__dirname, '../preload/index.cjs'),
+      additionalArguments: [`${WORKBENCH_DOCUMENT_ARGUMENT}${rendererDocument}`],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -162,12 +146,7 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
       window.show()
   })
 
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url))
-      void shell.openExternal(url)
-
-    return { action: 'deny' }
-  })
+  installContentWindows(window, rendererDocument, options.isQuitting, { controls: options.controls, colors: options.colors, iconPath: options.iconPath })
 
   window.webContents.on('will-navigate', (event, url) => {
     if (isAllowedRendererNavigation(url, trustedRendererUrl))
@@ -190,20 +169,13 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
   return {
     window,
     async load() {
-      trustedRendererUrl = desktopRendererDocumentUrl(options.rendererUrl)
+      trustedRendererUrl = rendererDocument
       await window.loadURL(`${trustedRendererUrl}#/tasks`)
     },
   }
 }
 
 export function applyDesktopWindowAppearance(window: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
-  window.setBackgroundColor(electronThemeColor(colors.canvas))
-  if (controls === 'windows-overlay')
-    window.setTitleBarOverlay(windowsTitleBarOverlay(colors))
-}
-
-export function readDesktopWindowState(window: BrowserWindow): DesktopWindowState {
-  return {
-    isMaximized: window.isMaximized(),
-  }
+  applyWindowFrameAppearance(window, colors, controls)
+  updateContentWindowsAppearance(window, colors, controls)
 }

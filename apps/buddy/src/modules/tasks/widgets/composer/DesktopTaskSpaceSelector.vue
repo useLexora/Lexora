@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
-
 import type { InputInst } from 'naive-ui'
+
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskSpaceInput } from '@/modules/tasks/state/task-index/typing'
 import {
@@ -10,11 +10,12 @@ import {
   FolderAdd16Regular,
   Search16Regular,
 } from '@vicons/fluent'
-import { NButton, NInput, NPopover, NTooltip } from 'naive-ui'
+import { NButton, NInput } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSpaceIcon from '@/modules/tasks/widgets/space/DesktopSpaceIcon.vue'
 import DesktopSpaceDialog from '@/modules/tasks/widgets/task-index/DesktopSpaceDialog.vue'
+import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
@@ -72,21 +73,20 @@ function openSpaceCreator() {
 
 <template>
   <div class="desktop-task-space-selector inline-flex min-w-0 flex-none items-center">
-    <NPopover
+    <ContentWindowPopover
       class="buddy-raw-popover"
       raw
       :show="panelOpen"
       :show-arrow="false"
-      placement="top-start"
-      to=".buddy-app"
+      placement="top-start" to=".buddy-app"
       trigger="click"
       @update:show="panelOpen = $event"
     >
-      <template #trigger>
-        <NTooltip :disabled="panelOpen">
+      <template #trigger="triggerProps">
+        <ContentWindowTooltip :disabled="panelOpen">
           <template #trigger>
             <NButton
-              class="desktop-task-space-selector__trigger"
+              class="desktop-task-space-selector__trigger" v-bind="triggerProps"
               quaternary
               size="small"
               aria-haspopup="dialog"
@@ -104,7 +104,7 @@ function openSpaceCreator() {
             </NButton>
           </template>
           {{ triggerLabel }}
-        </NTooltip>
+        </ContentWindowTooltip>
       </template>
 
       <section
@@ -173,7 +173,7 @@ function openSpaceCreator() {
           </button>
         </template>
       </section>
-    </NPopover>
+    </ContentWindowPopover>
 
     <DesktopSpaceDialog
       v-model:show="spaceDialogOpen"

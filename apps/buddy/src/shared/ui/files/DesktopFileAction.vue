@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { NTooltip } from 'naive-ui'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 defineOptions({ inheritAttrs: false })
+
 withDefaults(defineProps<{ icon: Component, label: string, hint?: string, size?: number, active?: boolean }>(), { size: 16, active: undefined })
 </script>
 
 <template>
-  <NTooltip trigger="hover" :delay="350">
+  <ContentWindowTooltip trigger="hover" :delay="350">
     <template #trigger>
       <button
         v-bind="$attrs" type="button" :aria-label="label" :aria-pressed="active"
@@ -19,5 +20,5 @@ withDefaults(defineProps<{ icon: Component, label: string, hint?: string, size?:
       </button>
     </template>
     {{ hint ?? label }}
-  </NTooltip>
+  </ContentWindowTooltip>
 </template>

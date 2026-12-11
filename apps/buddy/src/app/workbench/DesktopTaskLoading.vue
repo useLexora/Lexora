@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowClockwise20Regular, ErrorCircle20Regular } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
+import { vContentWindowDrop } from '@/platform/desktop/contentWindowDrag'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
@@ -17,8 +18,8 @@ const showLoading = useDelayedLoading(() => !props.failed, 180)
     :aria-busy="!failed"
     data-testid="task-loading"
   >
-    <header class="flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header">
-      <div class="grid min-w-0 flex-1 text-[0.88rem] font-660 overflow-hidden text-ellipsis whitespace-nowrap">
+    <header v-content-window-drop="{ kind: 'task' }" data-content-tab-strip="task" class="flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header">
+      <div class="flex h-full min-w-0 flex-1 items-center text-[0.88rem] font-660 overflow-hidden text-ellipsis whitespace-nowrap">
         <slot name="title" />
       </div>
       <div class="flex min-w-0 flex-none items-center gap-[0.18rem]">
