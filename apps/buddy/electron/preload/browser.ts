@@ -1,5 +1,5 @@
 import type { BrowserClearDataInput } from '../../shared/browser/browserData'
-import type { BrowserScreenshotResult, DesktopBrowserPresentationInput } from '../../shared/browser/browserDesktopApi'
+import type { BrowserScreenshotResult, DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../shared/browser/browserDesktopApi'
 import type { BrowserLocateElementInput } from '../../shared/browser/browserSelection'
 import type { TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserSetSurfaceInput, DesktopBrowserState, LexoraDesktopApi } from '../shared/desktopApi'
@@ -11,6 +11,10 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
   return {
     browser: Object.freeze({
       acquirePresentation: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserAcquirePresentation),
+      movePresentation: (input: DesktopBrowserMovePresentationInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserMovePresentation, input),
+      listDetachedSessions: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDetachedSessions),
+      onDetachedPageClosed: (listener: (page: DesktopBrowserPageIdentity) => void) => subscribe(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, listener),
+      onPresentationLocationsChanged: (listener: () => void) => subscribe<void>(DESKTOP_IPC_CHANNELS.browserPresentationLocationsChanged, listener),
       present: (input: DesktopBrowserPresentationInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserPresent, input),
       pickElement: (sessionId: string, requestId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserPickElement, { sessionId, requestId }),
       cancelElementPick: (sessionId: string, requestId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCancelElementPick, { sessionId, requestId }),

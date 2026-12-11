@@ -8,6 +8,7 @@ import { NScrollbar } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { scrollWheelHorizontally } from '@/shared/lib/scrollWheelHorizontally'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import { tryUseChatContent } from '../transcript/chatContentContext'
 import ChatInputMaterialCard from './ChatInputMaterialCard.vue'
 
 const props = defineProps<{ materials: readonly InputMaterialView[], language: BuddyLocale, removable?: boolean, disabled?: boolean, compact?: boolean, expanded?: boolean, alignEnd?: boolean, wheelToHorizontal?: boolean, referenceImage?: (material: InputMaterialView) => Promise<boolean> }>()
@@ -25,6 +26,7 @@ const referenceImage = computed(() => props.referenceImage
     return material && props.referenceImage ? props.referenceImage(material) : false
   }
   : undefined)
+const presentationOnly = tryUseChatContent()?.presentationOnly
 const previewOpen = shallowRef(false)
 const previewIndex = shallowRef(0)
 
@@ -78,7 +80,7 @@ defineExpose({ highlightMaterial, highlightResource: (id: string) => highlightMa
         />
       </div>
     </NScrollbar>
-    <BuddyImagePreview v-if="sources.length" v-model:show="previewOpen" v-model:current="previewIndex" :language="language" :sources="sources" :names="previewNames" :reference-image="referenceImage" :referenced="removable" />
+    <BuddyImagePreview v-if="sources.length && !presentationOnly" v-model:show="previewOpen" v-model:current="previewIndex" :language="language" :sources="sources" :names="previewNames" :reference-image="referenceImage" :referenced="removable" />
   </div>
 </template>
 

@@ -10,6 +10,7 @@ import { browserClearDataInputSchema, browserClearDataResultSchema, browserDataS
 import {
   browserAttachGuestInputSchema,
   browserEnsureSessionInputSchema,
+  browserMovePresentationInputSchema,
   browserNavigateInputSchema,
   browserOpenArtifactInputSchema,
   browserOpenFileInputSchema,
@@ -26,7 +27,7 @@ import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 
 export interface RegisterBrowserDesktopIpcOptions {
-  presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present'>
+  presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present' | 'movePresentation' | 'getDetachedSessions' | 'getContextWindow'>
   data: Pick<BrowserDataService, 'clear' | 'getSummary'>
   screenshots: Pick<BrowserScreenshotService, 'capture'>
   getHost: () => BrowserHost | null
@@ -54,6 +55,16 @@ export function registerBrowserDesktopIpc(
     })
   }
 
+  function requireWorkbenchSurface(sessionId: string): void {
+    if (options.presentation?.getDetachedSessions().includes(sessionId))
+      throw new Error('BROWSER_PRESENTATION_DETACHED')
+  }
+
+  function takeHumanControl(host: BrowserHost, sessionId: string) {
+    requireWorkbenchSurface(sessionId)
+    return host.takeControl(sessionId)
+  }
+
   handle(DESKTOP_IPC_CHANNELS.browserAcquirePresentation, (_host, _input, event) => {
     const window = options.getWindow()
     if (!window || !options.presentation || event.senderFrame !== event.sender.mainFrame)
@@ -65,6 +76,13 @@ export function registerBrowserDesktopIpc(
     if (!window || !options.presentation || event.senderFrame !== event.sender.mainFrame)
       throw new Error('DESKTOP_REQUIRED')
     return options.presentation.present(window, browserPresentationInputSchema.parse(input))
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserListDetachedSessions, () => options.presentation?.getDetachedSessions() ?? [])
+  handle(DESKTOP_IPC_CHANNELS.browserMovePresentation, (_host, raw) => {
+    const window = options.getWindow()
+    if (!window || !options.presentation)
+      throw new Error('DESKTOP_REQUIRED')
+    options.presentation.movePresentation(window, browserMovePresentationInputSchema.parse(raw))
   })
   handle(DESKTOP_IPC_CHANNELS.browserPickElement, async (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
@@ -102,10 +120,18 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserCaptureScreenshot, async (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
-    const window = options.getWindow()
+    requireWorkbenchSurface(sessionId)
+    const owner = () => options.presentation?.getContextWindow(sessionId) ?? options.getWindow()
+    const window = owner()
     if (!window)
       throw new Error('Browser window is unavailable')
-    return options.screenshots.capture(window, () => host.captureScreenshot(sessionId))
+    return options.screenshots.capture(window, async () => {
+      const screenshot = await host.captureScreenshot(sessionId)
+      requireWorkbenchSurface(sessionId)
+      if (owner() !== window || window.isDestroyed())
+        throw new Error('BROWSER_PRESENTATION_EXPIRED')
+      return screenshot
+    })
   })
   handle(DESKTOP_IPC_CHANNELS.browserGetDataSummary, async () => browserDataSummarySchema.parse(await options.data.getSummary()))
   handle(DESKTOP_IPC_CHANNELS.browserClearData, async (_host, input) => (
@@ -198,11 +224,11 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserTakeControl, (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
-    return desktopBrowserStateSchema.parse(host.takeControl(sessionId))
+    return desktopBrowserStateSchema.parse(takeHumanControl(host, sessionId))
   })
   handle(DESKTOP_IPC_CHANNELS.browserClose, (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
-    host.close(sessionId)
+    return host.close(sessionId)
   })
 
   return () => {
@@ -215,8 +241,4 @@ function requireBrowserHost(host: BrowserHost | null): BrowserHost {
   if (!host)
     throw new Error('Browser host is unavailable')
   return host
-}
-
-function takeHumanControl(host: BrowserHost, sessionId: string): void {
-  host.takeControl(sessionId)
 }

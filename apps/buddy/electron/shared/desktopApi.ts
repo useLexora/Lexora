@@ -11,6 +11,7 @@ import type { SandboxEnvironmentStatus, SandboxSetupResult } from '../../shared/
 import type { BuddyCapabilities } from '../../shared/platform'
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
 import type { ThemePreference } from '../../shared/theme/themePreferences'
+import type { ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowDragSession, ContentWindowOpenOptions, ContentWindowPlacement } from './contentWindowPlacement'
 import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference } from './desktopChatWelcome'
 import type { DesktopCommandId, DesktopPlatform } from './desktopCommands'
 import type { DesktopUpdateApi, DesktopUpdateCapabilities, DesktopUpdateCheckResult } from './desktopUpdates'
@@ -23,7 +24,28 @@ export { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BRO
 export type { DesktopBrowserApi, DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserError, DesktopBrowserErrorCode, DesktopBrowserGuestDescriptor, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserProfileMode, DesktopBrowserSecurityKind, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState, DesktopBrowserStatus } from '../../shared/browser/browserDesktopApi'
 export { DESKTOP_NAVIGATION_LAYOUTS } from '../../shared/desktopNavigationLayout'
 
+export const WORKBENCH_DOCUMENT_ARGUMENT = '--lexora-workbench-document='
+export type ContentWindowKind = 'task' | 'context'
+export interface ContentWindowPlacementChange { name: string, bounds: ContentWindowPlacement }
+
 export const DESKTOP_IPC_CHANNELS = {
+  contentWindowVerifyTaskReturn: 'lexora:content-window:verify-task-return',
+  contentWindowSupportsCursorPreview: 'lexora:content-window:supports-cursor-preview',
+  contentWindowSupportsDragPlacement: 'lexora:content-window:supports-drag-placement',
+  contentWindowBeginDragPreview: 'lexora:content-window:begin-drag-preview',
+  contentWindowWaitForCursorDragPreview: 'lexora:content-window:wait-for-cursor-drag-preview',
+  contentWindowAttachDragWindow: 'lexora:content-window:attach-drag-window',
+  contentWindowUpdateDragPreview: 'lexora:content-window:update-drag-preview',
+  contentWindowEndDragPreview: 'lexora:content-window:end-drag-preview',
+  contentWindowReserve: 'lexora:content-window:reserve',
+  contentWindowFocus: 'lexora:content-window:focus',
+  contentWindowPlacement: 'lexora:content-window:placement',
+  contentWindowCloseRequested: 'lexora:content-window:close-requested',
+  contentWindowRelease: 'lexora:content-window:release',
+  contentWindowGetState: 'lexora:content-window:get-state',
+  contentWindowMinimize: 'lexora:content-window:minimize',
+  contentWindowToggleMaximize: 'lexora:content-window:toggle-maximize',
+  contentWindowStateChanged: 'lexora:content-window:state-changed',
   workbenchRead: 'lexora:workbench:read',
   workbenchWrite: 'lexora:workbench:write',
   contextPanelGetState: 'lexora:context-panel:get-state',
@@ -84,6 +106,10 @@ export const DESKTOP_IPC_CHANNELS = {
   browserSetSurface: 'lexora:browser:set-surface',
   browserAcquirePresentation: 'lexora:browser:acquire-presentation',
   browserPresent: 'lexora:browser:present',
+  browserMovePresentation: 'lexora:browser:move-presentation',
+  browserListDetachedSessions: 'lexora:browser:list-detached-sessions',
+  browserDetachedPageClosed: 'lexora:browser:detached-page-closed',
+  browserPresentationLocationsChanged: 'lexora:browser:presentation-locations-changed',
   browserShowFileInFolder: 'lexora:browser:show-file-in-folder',
   browserStateChanged: 'lexora:browser:state-changed',
   browserStop: 'lexora:browser:stop',
@@ -156,6 +182,7 @@ export interface DesktopTaskSidebarPreferences {
 }
 
 export type { DesktopNavigationLayout } from '../../shared/desktopNavigationLayout'
+export type { ContentWindowDragGeometry, ContentWindowDragHost, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowDragSession, ContentWindowOpenOptions, ContentWindowPlacement } from './contentWindowPlacement'
 export { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS, DESKTOP_CHAT_WELCOME_VARIANT_IDS } from './desktopChatWelcome'
 export type DesktopContextPanelMode = 'task' | 'space' | 'independent'
 
@@ -267,6 +294,25 @@ export interface LexoraConfigPatch {
 }
 
 export interface LexoraDesktopApi {
+  contentWindows: {
+    verifyTaskReturn: (source: string, release: ContentWindowDragPoint, target: string, enter: ContentWindowDragPoint) => Promise<boolean>
+    supportsCursorPreview: () => Promise<boolean>
+    supportsDragPlacement: () => Promise<boolean>
+    beginDragPreview: (geometry: ContentWindowDragGeometry, kind: ContentWindowDragMode) => Promise<ContentWindowDragSession | null>
+    waitForCursorDragPreview: (ticket: string) => Promise<boolean>
+    attachDragWindow: (ticket: string, name: string, point: ContentWindowDragPoint) => Promise<boolean>
+    updateDragPreview: (ticket: string, point: ContentWindowDragPoint | null, docked?: boolean, dockTargetName?: string) => Promise<void>
+    endDragPreview: (ticket: string, point?: ContentWindowDragPoint, overName?: string, commit?: boolean) => Promise<ContentWindowPlacement | null>
+    reserve: (kind: ContentWindowKind, placement?: ContentWindowPlacement, options?: ContentWindowOpenOptions) => Promise<string>
+    focus: (name: string) => Promise<void>
+    getState: (name: string) => Promise<DesktopWindowState>
+    minimize: (name: string) => Promise<void>
+    toggleMaximize: (name: string) => Promise<DesktopWindowState>
+    onStateChanged: (listener: (change: { name: string, state: DesktopWindowState }) => void) => () => void
+    onPlacement: (listener: (change: ContentWindowPlacementChange) => void) => () => void
+    onCloseRequested: (listener: (name: string) => void) => () => void
+    release: (name: string) => Promise<void>
+  }
   notifications: DesktopNotificationsApi
   notificationSounds: NotificationSoundsApi
   images: import('../../shared/images/imagePreferences').ImageApi

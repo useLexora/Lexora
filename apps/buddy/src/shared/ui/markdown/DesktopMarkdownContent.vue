@@ -7,6 +7,8 @@ import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { useEventListener } from '@vueuse/core'
 import { NDropdown } from 'naive-ui'
 import { computed, ErrorCodes, getCurrentInstance, handleError, onBeforeUnmount, provide, shallowRef, useTemplateRef, watch } from 'vue'
+import { useContentWindowPopup } from '@/platform/desktop/useContentWindowPopup'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import { desktopThemeSnapshot } from '@/theme/desktopThemeState'
 import { markdownThemeVariables } from '@/theme/markdownTheme'
@@ -50,8 +52,10 @@ interface FileLinkMenu {
 }
 
 const host = useTemplateRef('host')
+const { ownerDocument } = useContentWindowScope()
 const instance = getCurrentInstance()
 const fileMenu = shallowRef<FileLinkMenu | null>(null)
+const { overlayTarget, marker } = useContentWindowPopup(computed(() => !!fileMenu.value), closeFileMenu)
 let menuGeneration = 0
 
 function dropdownOptions(actions: readonly FileLinkMenuAction[]): DropdownOption[] {
@@ -80,12 +84,12 @@ function invalidateFileMenu() {
 watch([() => props.content, () => props.fileLinkMenu], invalidateFileMenu, { flush: 'sync' })
 onBeforeUnmount(invalidateFileMenu)
 
-useEventListener(document, 'pointerdown', () => {
+useEventListener(ownerDocument, 'pointerdown', () => {
   if (fileMenu.value && !fileMenu.value.actions.length)
     closeFileMenu()
 })
-useEventListener(document, 'contextmenu', closeFileMenu, { capture: true })
-useEventListener(document, 'keydown', (event) => {
+useEventListener(ownerDocument, 'contextmenu', closeFileMenu, { capture: true })
+useEventListener(ownerDocument, 'keydown', (event: KeyboardEvent) => {
   if (fileMenu.value && (event.key === 'Escape' || event.key === 'Tab'
     || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
     if (event.key === 'Escape')
@@ -96,9 +100,9 @@ useEventListener(document, 'keydown', (event) => {
 
 async function openFileMenu(event: MouseEvent | KeyboardEvent) {
   const provider = props.fileLinkMenu
-  if (!provider || event.defaultPrevented || !(event.target instanceof Element))
+  if (!provider || event.defaultPrevented)
     return
-  const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
+  const anchor = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href]')
   const href = anchor?.getAttribute('href')?.trim()
   if (!anchor || !host.value?.contains(anchor) || !href || localFileLinkPath(href) === null)
     return
@@ -107,7 +111,7 @@ async function openFileMenu(event: MouseEvent | KeyboardEvent) {
   event.stopPropagation()
   menuGeneration++
   const rect = anchor.getBoundingClientRect()
-  const keyboard = event instanceof KeyboardEvent
+  const keyboard = 'key' in event
   const request: FileLinkMenu = {
     x: keyboard ? rect.left : event.clientX,
     y: keyboard ? rect.bottom : event.clientY,
@@ -176,10 +180,10 @@ function selectFileAction(key: string | number) {
 }
 
 function handleLinkClick(event: MouseEvent) {
-  if (event.defaultPrevented || !(event.target instanceof Element))
+  if (event.defaultPrevented)
     return
 
-  const anchor = event.target.closest<HTMLAnchorElement>('a')
+  const anchor = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a')
   if (!anchor)
     return
 
@@ -228,7 +232,8 @@ function handleLinkClick(event: MouseEvent) {
       :x="fileMenu.x"
       :y="fileMenu.y"
       :options="menuOptions"
-      :menu-props="() => ({ role: 'menu' })"
+      :to="overlayTarget"
+      :menu-props="() => ({ ...marker, role: 'menu' })"
       :node-props="option => ({ 'role': 'menuitem', 'aria-disabled': option.disabled ? 'true' : 'false' })"
       trigger="manual"
       placement="bottom-start"

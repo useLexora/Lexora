@@ -16,7 +16,7 @@ import type {
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { useEventListener } from '@vueuse/core'
 import { NButton, NSpin } from 'naive-ui'
-import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
@@ -38,8 +38,10 @@ import BuddyChatTranscriptViewport from './BuddyChatTranscriptViewport.vue'
 import BuddyChatTurnChanges from './BuddyChatTurnChanges.vue'
 import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
 import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
+import { chatBuddyIdentitiesKey } from './chatBuddyIdentity'
 import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
+import { createMountedTranscriptResources, mountedTranscriptResourcesKey, projectedTranscriptKey, registerTaskTranscript } from './taskTranscriptProjection'
 import { useChatImagePreview } from './useChatImagePreview'
 
 const props = defineProps<{
@@ -85,17 +87,46 @@ defineSlots<{ tail?: () => unknown }>()
 const { t } = useBuddyI18n(() => props.language)
 const { preview, prepareImage, openImage } = useChatImagePreview(() => props.language)
 provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
-provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
+const projected = inject(projectedTranscriptKey, null)
+const presentation = provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key), projected?.presentation)
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
 useEventListener(historyElement, 'load', prepareImage, { capture: true })
 useWorkbenchAnchor('task.history', () => historyElement.value)
+const buddies = inject(chatBuddyIdentitiesKey, null)
+const executionTree = useExecutionTree()
+const bindingProjector = createChatTranscriptBindingProjector()
+const bindings = computed(() => projected?.bindings ?? bindingProjector.project(props.displayRows, projected?.groups ?? executionTree?.groups.value))
+if (!projected) {
+  const resources = createMountedTranscriptResources()
+  provide(mountedTranscriptResourcesKey, resources)
+  watch(historyElement, (element, _, cleanup) => {
+    const view = element?.closest<HTMLElement>('.workbench__view[data-view-id]')
+    if (view) {
+      const available = () => !element?.closest('.desktop-pane-boundary__content.is-covered')
+      const facts = () => ({
+        list: { ...props },
+        buddies: buddies?.value ?? new Map(),
+        bindings: bindings.value,
+        groups: executionTree?.groups.value,
+        selectedRunId: executionTree?.selectedRunId.value,
+      })
+      const current = () => available() ? facts() : null
+      cleanup(registerTaskTranscript(view, () => available()
+        ? {
+            ...facts(),
+            anchor: captureScrollAnchor(),
+            presentation,
+            current,
+            ...resources.capture(),
+          }
+        : null))
+    }
+  }, { flush: 'post' })
+}
 const transcriptViewport = useTemplateRef<BuddyChatTranscriptViewportHandle>('transcriptViewport')
 const OUTLINE_HIGHLIGHT_DURATION_MS = 1_200
 const activeOutlineMessageId = shallowRef<string | null>(null)
 const highlightedOutlineMessageId = shallowRef<string | null>(null)
-const executionTree = useExecutionTree()
-const bindingProjector = createChatTranscriptBindingProjector()
-const bindings = computed(() => bindingProjector.project(props.displayRows, executionTree?.groups.value))
 const executionAnchors = computed(() => bindings.value.executionAnchors)
 let outlineHighlightTimer: number | null = null
 watch([() => props.conversationId, () => props.activeBranchId], () => {
@@ -186,7 +217,7 @@ function scrollTranscript(deltaY: number) {
 }
 
 function handleReaderLayoutIntent(event: MouseEvent) {
-  if (event.target instanceof Element && event.target.closest('button[aria-expanded], [data-reader-layout-intent] [role="tab"]'))
+  if ((event.target as Element | null)?.closest?.('button[aria-expanded], [data-reader-layout-intent] [role="tab"]'))
     emit('readerLayoutIntent')
 }
 

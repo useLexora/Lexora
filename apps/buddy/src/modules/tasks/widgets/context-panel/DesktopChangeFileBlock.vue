@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { editor } from 'monaco-editor/editor/editor.api.js'
 import type { ChangeFilePresentation } from './changeContextPresentation'
 import type { ObserveChangeFile } from './useChangeFileViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
@@ -15,13 +14,17 @@ defineEmits<{ toggle: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const root = useTemplateRef<HTMLElement>('root')
 const visible = shallowRef(false)
-const contentHeight = shallowRef(160)
-const viewState = shallowRef<editor.IDiffEditorViewState | null>(null)
+const reading = computed(() => props.file.reading)
+const contentHeight = shallowRef(reading.value.height)
+watch(reading, next => contentHeight.value = next.height)
+function rememberHeight(value: number) {
+  reading.value.height = value
+  contentHeight.value = value
+}
 watch(root, (element, _previous, onCleanup) => {
   if (element)
     onCleanup(props.observe(element, value => visible.value = value))
 }, { flush: 'post' })
-watch(() => [props.file.path, props.file.beforeText, props.file.afterText], () => viewState.value = null)
 const counts = computed(() => props.file.lineCounts)
 const parentPath = computed(() => props.file.path.includes('/') ? props.file.path.slice(0, props.file.path.lastIndexOf('/') + 1) : '')
 const fileName = computed(() => props.file.path.slice(parentPath.value.length))
@@ -42,7 +45,7 @@ const fileName = computed(() => props.file.path.slice(parentPath.value.length))
       <span v-if="counts" class="flex flex-none gap-[5px] font-mono text-[11px] font-500"><span class="is-added text-success">+{{ counts.added }}</span><span class="is-deleted text-danger">-{{ counts.deleted }}</span></span>
     </button>
     <template v-if="!collapsed">
-      <DesktopMonacoDiff v-if="file.preview === 'text' && visible" :before="file.beforeText ?? ''" :after="file.afterText ?? ''" :language="file.language" :path="file.path" :wrap="wrap" :side-by-side="sideBySide" :initial-height="contentHeight" :view-state="viewState" fit-content @height="contentHeight = $event" @view-state="viewState = $event">
+      <DesktopMonacoDiff v-if="file.preview === 'text' && visible" :before="file.beforeText ?? ''" :after="file.afterText ?? ''" :language="file.language" :path="file.path" :wrap="wrap" :side-by-side="sideBySide" :initial-height="contentHeight" :view-state="reading.state" fit-content @height="rememberHeight" @view-state="reading.state = $event">
         <template #loading>
           {{ t('desktop.context.editorLoading') }}
         </template>

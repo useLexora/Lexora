@@ -18,7 +18,7 @@ export function useTaskInputLifecycle(options: {
   const { controller, persistence, api } = options
   const cleanup = new TaskInputCleanup(controller, persistence, api.localChat.composerDrafts, id => options.resources().allTabs.value.some(tab => tab.scope === `draft:${id}`))
 
-  async function prepareClose(view: WorkbenchView): Promise<ViewCloseDecision> {
+  async function prepareClose(view: WorkbenchView, windowId?: string): Promise<ViewCloseDecision> {
     const loaded = options.pool.peek(view.resource)
     if (view.resource.scheme === 'task' && !loaded)
       return true
@@ -42,7 +42,7 @@ export function useTaskInputLifecycle(options: {
       if (draft.scope.kind !== 'task')
         return false
       const resources = options.resources()
-      if (!await resources.confirmTerminalDiscard(`draft:${draft.draftId}`))
+      if (!await resources.confirmTerminalDiscard(`draft:${draft.draftId}`, windowId))
         return false
       const tabIds = new Set(resources.allTabs.value.filter(tab => tab.scope === `draft:${draft.draftId}`).map(tab => tab.id))
       const views = resources.mode.value === 'independent'

@@ -2,8 +2,8 @@
 import type {
   DesktopBrowserState,
 } from '@buddy-electron/shared/desktopApi'
-
 import type { DropdownOption, TooltipInst } from 'naive-ui'
+
 import type { Component } from 'vue'
 import type {
   BrowserToolbarBusyAction,
@@ -24,14 +24,16 @@ import {
   TabInPrivate20Regular,
   Warning16Regular,
 } from '@vicons/fluent'
-import { NDropdown, NTooltip } from 'naive-ui'
-import { computed, h, useId, useTemplateRef } from 'vue'
+import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
 import { getBrowserToolbarMenuActions } from './browserToolbarMenu'
 import DesktopBrowserZoomControls from './DesktopBrowserZoomControls.vue'
 
 const props = defineProps<{
+  canDetach: boolean
   picking?: boolean
   pickLabel?: string
   pickDisabled?: boolean
@@ -50,6 +52,8 @@ const emit = defineEmits<{
   zoom: [factor: number | null]
 }>()
 const address = defineModel<string>('address', { required: true })
+const moreButton = useTemplateRef<HTMLButtonElement>('moreButton')
+const menuOpen = shallowRef(false)
 const addressId = useId()
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
@@ -83,16 +87,18 @@ const menuIconByAction: Record<BrowserToolbarMenuActionKey, Component> = {
   'capture-screenshot': Camera20Regular,
   'enter-incognito': TabInPrivate20Regular,
   'exit-incognito': TabInPrivate20Regular,
+  'move-to-window': DetachWindowIcon,
   'open-external': Open20Regular,
   'show-file-in-folder': FolderOpen20Regular,
 }
+const actions = computed(() => getBrowserToolbarMenuActions({
+  canDetach: props.canDetach,
+  busyAction: props.busyAction,
+  controller: props.state?.controller ?? 'human',
+  profileMode: props.state?.profileMode ?? 'default',
+  url: props.state?.url ?? 'about:blank',
+}))
 const menuOptions = computed<DropdownOption[]>(() => {
-  const actions = getBrowserToolbarMenuActions({
-    busyAction: props.busyAction,
-    controller: props.state?.controller ?? 'human',
-    profileMode: props.state?.profileMode ?? 'default',
-    url: props.state?.url ?? 'about:blank',
-  })
   return [{
     key: 'browser-zoom',
     type: 'render',
@@ -102,13 +108,13 @@ const menuOptions = computed<DropdownOption[]>(() => {
       disabled: !props.state || props.busyAction !== null,
       onZoom: factor => emit('zoom', factor),
     }),
-  }, { key: 'browser-zoom-divider', type: 'divider' }, ...actions.flatMap((action, index): DropdownOption[] => [
+  }, { key: 'browser-zoom-divider', type: 'divider' }, ...actions.value.flatMap((action, index): DropdownOption[] => [
     ...(index === 1
       ? [{ key: 'browser-profile-divider', type: 'divider' as const }]
       : []),
     {
       disabled: action.disabled,
-      icon: () => h(DesktopIcon, { component: menuIconByAction[action.key] }),
+      icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': menuIconByAction[action.key] }),
       key: action.key,
       label: t(action.labelKey),
     },
@@ -116,12 +122,7 @@ const menuOptions = computed<DropdownOption[]>(() => {
 })
 
 function handleMenuAction(value: string | number): void {
-  const action = getBrowserToolbarMenuActions({
-    busyAction: props.busyAction,
-    controller: props.state?.controller ?? 'human',
-    profileMode: props.state?.profileMode ?? 'default',
-    url: props.state?.url ?? 'about:blank',
-  }).find(action => action.key === value)
+  const action = actions.value.find(action => action.key === value)
   if (action && !action.disabled)
     emit('menu', action.key)
 }
@@ -139,8 +140,7 @@ function togglePick(): void {
 }
 
 function selectAddress(event: FocusEvent): void {
-  if (event.currentTarget instanceof HTMLInputElement)
-    event.currentTarget.select()
+  ;(event.currentTarget as HTMLInputElement).select()
 }
 </script>
 
@@ -156,7 +156,7 @@ function selectAddress(event: FocusEvent): void {
       {{ t('desktop.context.browserPickHint') }}
       <kbd class="border border-solid border-accent-border rounded-[3px] px-1 text-[10px] leading-[16px] font-sans">Esc</kbd>
     </span>
-    <NTooltip v-if="!picking" placement="top">
+    <ContentWindowTooltip v-if="!picking" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -170,8 +170,8 @@ function selectAddress(event: FocusEvent): void {
         </button>
       </template>
       <span role="tooltip">{{ t('desktop.context.browserBack') }}</span>
-    </NTooltip>
-    <NTooltip v-if="!picking" placement="top">
+    </ContentWindowTooltip>
+    <ContentWindowTooltip v-if="!picking" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -185,7 +185,7 @@ function selectAddress(event: FocusEvent): void {
         </button>
       </template>
       <span role="tooltip">{{ t('desktop.context.browserForward') }}</span>
-    </NTooltip>
+    </ContentWindowTooltip>
     <label class="desktop-browser-toolbar__label absolute w-[1px] h-[1px] overflow-hidden whitespace-nowrap" :for="addressId">
       {{ t('desktop.context.browserAddressLabel') }}
     </label>
@@ -193,7 +193,7 @@ function selectAddress(event: FocusEvent): void {
       class="desktop-browser-toolbar__address-shell flex min-w-0 h-9 flex-1 items-center border-1 border-solid border-transparent rounded-[0.625rem] bg-subtle focus-within:outline-solid focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-[-2px] hover:border-border focus-within:border-transparent focus-within:bg-surface"
       :data-security-kind="state?.security.kind ?? 'blank'"
     >
-      <NTooltip placement="top">
+      <ContentWindowTooltip placement="top">
         <template #trigger>
           <span
             class="desktop-browser-toolbar__security grid w-8 h-full flex-none place-items-center text-muted"
@@ -203,7 +203,7 @@ function selectAddress(event: FocusEvent): void {
           </span>
         </template>
         <span role="tooltip">{{ securityLabel }}</span>
-      </NTooltip>
+      </ContentWindowTooltip>
       <input
         :id="addressId"
         v-model="address"
@@ -219,7 +219,7 @@ function selectAddress(event: FocusEvent): void {
         @focus="selectAddress"
       >
     </div>
-    <NTooltip v-if="isIncognito" placement="top">
+    <ContentWindowTooltip v-if="isIncognito" placement="top">
       <template #trigger>
         <span
           class="desktop-browser-toolbar__incognito flex h-8 flex-none items-center gap-[0.3rem] rounded-[0.375rem] text-fg text-[0.72rem] font-600 py-0 px-[0.375rem] whitespace-nowrap"
@@ -230,8 +230,8 @@ function selectAddress(event: FocusEvent): void {
         </span>
       </template>
       <span role="tooltip">{{ t('desktop.context.browserIncognitoHint') }}</span>
-    </NTooltip>
-    <NTooltip placement="top">
+    </ContentWindowTooltip>
+    <ContentWindowTooltip placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
@@ -250,8 +250,8 @@ function selectAddress(event: FocusEvent): void {
       <span role="tooltip">
         {{ t(isLoading ? 'desktop.context.browserStop' : 'desktop.context.browserReload') }}
       </span>
-    </NTooltip>
-    <NTooltip ref="pickTooltip" placement="top">
+    </ContentWindowTooltip>
+    <ContentWindowTooltip ref="pickTooltip" placement="top">
       <template #trigger>
         <button
           class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40" :class="{ 'desktop-browser-toolbar__action--picking': picking }"
@@ -263,15 +263,19 @@ function selectAddress(event: FocusEvent): void {
         </button>
       </template>
       <span role="tooltip">{{ picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement') }}</span>
-    </NTooltip>
-    <NDropdown
+    </ContentWindowTooltip>
+    <ContentWindowDropdown
+      v-slot="triggerProps"
+      v-model:show="menuOpen"
       trigger="click"
       placement="bottom-end"
       size="small"
       :options="menuOptions"
+      @escape.prevent.stop="moreButton?.focus({ preventScroll: true })"
       @select="handleMenuAction"
     >
       <button
+        ref="moreButton" v-bind="triggerProps"
         class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
         data-testid="browser-more"
         type="button"
@@ -280,7 +284,7 @@ function selectAddress(event: FocusEvent): void {
       >
         <DesktopIcon aria-hidden="true" :component="MoreHorizontal20Regular" />
       </button>
-    </NDropdown>
+    </ContentWindowDropdown>
   </form>
 </template>
 

@@ -2,12 +2,13 @@
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ChevronRight20Regular } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
-import { computed, defineAsyncComponent, onScopeDispose, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onScopeDispose, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { executionNeedsAttention, projectExecutionCanvas } from '../../model/executions/executionCanvas'
 import { hasIncompleteExecutionHistory } from '../../model/executions/executionGroups'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import { useChatTranscriptValue } from '../transcript/chatTranscriptPresentation'
+import { projectedTranscriptKey } from '../transcript/taskTranscriptProjection'
 import { executionLabels } from './executionLabels'
 
 const props = defineProps<{ rootRunId: string, language: BuddyLocale }>()
@@ -15,7 +16,9 @@ const BuddyExecutionCanvas = defineAsyncComponent(() => import('./BuddyExecution
 const canvas = useTemplateRef<{ focus: (id: string) => void }>('canvas')
 const canvasId = useId()
 const tree = useExecutionTree()
-const group = computed(() => tree?.groups.value.byRoot.get(props.rootRunId))
+const projection = inject(projectedTranscriptKey, null)
+const group = computed(() => (projection?.groups ?? tree?.groups.value)?.byRoot.get(props.rootRunId))
+const selectedRunId = computed(() => projection?.selectedRunId ?? tree?.selectedRunId.value ?? null)
 const nodes = computed(() => projectExecutionCanvas(group.value?.records ?? [], props.rootRunId))
 const root = computed(() => group.value?.root)
 const labels = computed(() => executionLabels(props.language))
@@ -159,7 +162,7 @@ function reveal(runId: string) {
     <BuddyExecutionCanvas
       v-if="canvasLoaded" v-show="expanded"
       :id="canvasId"
-      ref="canvas" :nodes="nodes" :language="language" :selected-run-id="tree?.selectedRunId.value ?? null"
+      ref="canvas" :nodes="nodes" :language="language" :selected-run-id="selectedRunId"
       :stopping="stopping" :failed="failed" :enabled="!!tree?.ready.value && !stoppingAll"
       @open="open" @stop="stop"
     />

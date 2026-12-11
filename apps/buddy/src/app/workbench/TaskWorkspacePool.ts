@@ -30,6 +30,7 @@ export class TaskWorkspacePool {
   readonly #options: TaskWorkspacePoolOptions
   readonly #entries = new Map<string, { task: TaskCapability, scope: EffectScope, ready: boolean, resource: TaskWorkspaceResource }>()
   readonly #leases = new Map<TaskCapability, number>()
+  readonly #preparing = new Set<{ key: string }>()
   readonly #loading = new Map<string, Promise<TaskCapability>>()
   readonly #adopt: (previous: TaskWorkspaceResource, task: TaskCapability, resource: TaskWorkspaceResource) => void
   #disposed = false
@@ -43,6 +44,30 @@ export class TaskWorkspacePool {
   peek(resource: ResourceRef): TaskCapability | undefined {
     const entry = this.#entries.get(resourceKey(resource))
     return entry?.ready ? entry.task : undefined
+  }
+
+  async prepare(resource: TaskWorkspaceResource) {
+    const reservation = { key: resourceKey(resource) }
+    this.#preparing.add(reservation)
+    const release = () => {
+      this.#preparing.delete(reservation)
+      this.#releaseUnused()
+    }
+    try {
+      const task = await this.open(resource)
+      const entry = this.#entries.get(reservation.key)
+      if (this.#disposed || !entry?.ready || entry.task !== task)
+        throw new Error('TASK_UNAVAILABLE')
+      return { resource: entry.resource, release }
+    }
+    catch (error) {
+      release()
+      throw error
+    }
+  }
+
+  #isRetained(key: string): boolean {
+    return !this.#retained || this.#retained.has(key) || [...this.#preparing].some(reservation => reservation.key === key)
   }
 
   open(resource: ResourceRef): Promise<TaskCapability> {
@@ -68,7 +93,7 @@ export class TaskWorkspacePool {
     if (resource.scheme === 'draft')
       await this.prepareLayout()
     const conversation = resource.scheme === 'task' ? await this.#options.conversations.get(resource.id) : null
-    if (!current() || (resource.scheme === 'task' && !conversation) || this.#disposed || conversation?.deletedAt || (this.#retained && !this.#retained.has(resourceKey(resource))))
+    if (!current() || (resource.scheme === 'task' && !conversation) || this.#disposed || conversation?.deletedAt || !this.#isRetained(resourceKey(resource)))
       throw new Error('TASK_UNAVAILABLE')
     const requestedBranchId = resource.scheme === 'task' ? resource.data.branchId : undefined
     const branchId = requestedBranchId ?? conversation?.activeBranchId ?? null
@@ -81,7 +106,7 @@ export class TaskWorkspacePool {
       await this.#options.index.ensureConversation(conversation.id)
       this.#options.index.applyConversation(conversation)
     }
-    if (!current() || this.#disposed || (this.#retained && !this.#retained.has(resourceKey(resource))))
+    if (!current() || this.#disposed || !this.#isRetained(resourceKey(resource)))
       throw new Error('TASK_UNAVAILABLE')
     const selectedResource = conversation && branchId
       ? taskResource(conversation.id, branchId)
@@ -157,6 +182,10 @@ export class TaskWorkspacePool {
   #adoptResource(previous: TaskWorkspaceResource, task: TaskCapability, next: TaskWorkspaceResource): void {
     if (resourceKey(previous) === resourceKey(next))
       return
+    for (const reservation of this.#preparing) {
+      if (reservation.key === resourceKey(previous))
+        reservation.key = resourceKey(next)
+    }
     if (this.#retained?.delete(resourceKey(previous)))
       this.#retained.add(resourceKey(next))
     this.#adopt(previous, task, next)
@@ -195,7 +224,7 @@ export class TaskWorkspacePool {
     const keys = new Set(resources.map(resourceKey))
     this.#retained = keys
     for (const key of this.#loading.keys()) {
-      if (!keys.has(key))
+      if (!this.#isRetained(key))
         this.#loading.delete(key)
     }
     this.#releaseUnused()
@@ -206,7 +235,7 @@ export class TaskWorkspacePool {
       return
     const failures: unknown[] = []
     for (const [key, entry] of this.#entries) {
-      if (this.#retained.has(key) || (!this.#disposed && this.#leases.has(entry.task)))
+      if (this.#isRetained(key) || (!this.#disposed && this.#leases.has(entry.task)))
         continue
       this.#entries.delete(key)
       for (const release of [() => entry.task.dispose(), () => entry.scope.stop()]) {
@@ -224,6 +253,7 @@ export class TaskWorkspacePool {
   dispose(): void {
     this.#disposed = true
     this.#leases.clear()
+    this.#preparing.clear()
     try {
       this.retain([])
     }

@@ -4,6 +4,7 @@ import type { WorkingCopyService } from '@/workbench/services/WorkingCopyService
 import { builtinFileOpeningProviders } from '@buddy-shared/files/fileOpening'
 import { parseWorkbenchUiSelection, workbenchUiSelectionKey, workbenchUiTargetCatalog } from '@buddy-shared/workbench/workbenchUi'
 import { computed } from 'vue'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import { panes } from '@/workbench/common/workbench'
 import { workbenchLabels } from '@/workbench/common/workbenchLabels'
 import DesktopExecutionContribution from './DesktopExecutionContribution.vue'
@@ -13,6 +14,15 @@ import DesktopTaskContribution from './DesktopTaskContribution.vue'
 export function registerDesktopContributions(controller: WorkbenchController, renderers: ViewRendererRegistry, copies: WorkingCopyService, language: () => string) {
   const presentation = computed(() => workbenchLabels(language()))
   const labels = () => presentation.value
+  function nextPane(paneId = controller.layout.activePane) {
+    const windowId = controller.windowOfPane(paneId)
+    const root = windowId && controller.windowRoot(windowId)
+    if (!root)
+      return null
+    const members = panes(root)
+    const index = members.findIndex(pane => pane.id === paneId)
+    return { windowId, pane: members[(index + 1) % members.length]! }
+  }
   controller.registry.register('lexora.tasks', (scope) => {
     scope.cleanup(renderers.register('tasks.execution', DesktopExecutionContribution))
     scope.view({ id: 'tasks.execution', renderer: 'tasks.execution', locations: ['context'], label: 'Subtask', supports: resource => resource.scheme === 'execution', multiple: false })
@@ -37,21 +47,19 @@ export function registerDesktopContributions(controller: WorkbenchController, re
     } })
     scope.configuration({ id: 'workbench.tabSize', defaultValue: 2, validate: value => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 8 })
     scope.configuration({ id: 'workbench.wordWrap', defaultValue: false, validate: value => typeof value === 'boolean' })
-    scope.command({ id: 'view.close', label: () => labels().closeTask, keybinding: 'Mod+W', shortcutScope: 'main', enabled: context => context.view?.location === 'main' && Number(context.values['pane.count'] ?? 1) > 1, execute: context => controller.close(context.view!.id) })
-    scope.command({ id: 'view.focusNext', label: () => labels().focusNext, keybinding: 'Mod+J', execute: () => {
-      const groups = panes(controller.layout.root)
-      const pane = groups[(groups.findIndex(pane => pane.id === controller.layout.activePane) + 1) % groups.length]
-      if (pane) {
-        controller.activate(pane.id)
-        document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`)?.focus()
-      }
+    scope.command({ id: 'view.close', label: () => labels().closeTask, keybinding: 'Mod+W', shortcutScope: 'main', enabled: context => !!context.pane && context.view?.location === 'main' && (controller.windowOfPane(context.pane.id) !== 'main' || Number(context.values['pane.count'] ?? 1) > 1), execute: context => controller.close(context.view!.id) })
+    scope.command({ id: 'view.focusNext', label: () => labels().focusNext, keybinding: 'Mod+J', execute: ({ pane }) => {
+      const next = nextPane(pane?.id)
+      if (!next)
+        return
+      controller.activate(next.pane.id)
+      const owner = next.windowId === 'main' ? document : contentWindows.windows.value.find(entry => entry.id === next.windowId)?.root.ownerDocument
+      owner?.querySelector<HTMLElement>(`[data-pane-id="${CSS.escape(next.pane.id)}"]`)?.focus()
     } })
-    scope.command({ id: 'view.moveNext', label: () => labels().moveNext, keybinding: 'Mod+Shift+J', shortcutScope: 'main', enabled: context => context.view?.location === 'main', execute: (context) => {
-      const groups = panes(controller.layout.root)
-      const index = groups.findIndex(pane => pane.id === context.pane?.id)
-      const target = groups[(index + 1) % groups.length]
-      if (target)
-        return controller.move(context.view!.id, target.id)
+    scope.command({ id: 'view.moveNext', label: () => labels().moveNext, keybinding: 'Mod+Shift+J', shortcutScope: 'main', enabled: context => !!context.pane && context.view?.location === 'main', execute: (context) => {
+      const next = nextPane(context.pane?.id)
+      if (next)
+        return controller.move(context.view!.id, next.pane.id)
     } })
   })
 }

@@ -15,7 +15,7 @@ const [useProvideDesktopUi, injectDesktopUi] = createInjectionState(
   (context: DesktopUiContext) => context,
 )
 
-export { useProvideDesktopUi }
+export { injectDesktopUi as useOptionalDesktopUi, useProvideDesktopUi }
 
 export function useDesktopUi(): DesktopUiContext {
   const context = injectDesktopUi()

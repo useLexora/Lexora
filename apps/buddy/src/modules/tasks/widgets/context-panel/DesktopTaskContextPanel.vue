@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import type { ContextPanelTab } from '../../model/context-panel/taskContextPanel'
+import type { ContentWindowPlacement } from '@buddy-electron/shared/desktopApi'
+import type { ContextPanelGroupTarget, ContextPanelTab } from '../../model/context-panel/taskContextPanel'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
 import type { WorkbenchLauncherAction } from '@/workbench/browser/useWorkbenchLaunchers'
 import { Code16Regular, Globe16Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
@@ -10,6 +12,10 @@ import WorkbenchResourcePanel from '@/workbench/browser/WorkbenchResourcePanel.v
 defineProps<{
   activeTabId: string | null
   presentationPending?: boolean
+  groupId: string
+  acceptsTab: (id: string, beforeId: string | null) => boolean
+  detachTabLive?: (tabId: string, placement: ContentWindowPlacement) => Promise<LiveDetachHandle | null>
+  windows: ContextPanelGroupTarget[]
   actions: readonly WorkbenchLauncherAction[]
   language: BuddyLocale
   tabs: readonly ContextPanelTab[]
@@ -18,6 +24,9 @@ const emit = defineEmits<{
   add: [id: string]
   closeTab: [tabId: string]
   closeTabs: [tabIds: readonly string[]]
+  moveTab: [tabId: string, targetId: string]
+  transferTab: [tabId: string, groupId: string, beforeId?: string | null, placement?: ContentWindowPlacement]
+  transferGroup: [groupId: string]
   pinTab: [tabId: string, pinned: boolean]
   selectTab: [tabId: string]
 }>()
@@ -25,7 +34,7 @@ defineSlots<{ 'default'?: () => unknown, 'header-actions'?: () => unknown, 'tool
 </script>
 
 <template>
-  <WorkbenchResourcePanel :active-tab-id="activeTabId" :presentation-pending="presentationPending" :tabs="tabs" :language="language" :actions="actions" @add="emit('add', $event)" @close-tab="emit('closeTab', $event)" @close-tabs="emit('closeTabs', $event)" @pin-tab="(id, pinned) => emit('pinTab', id, pinned)" @select-tab="emit('selectTab', $event)">
+  <WorkbenchResourcePanel :group-id="groupId" :accepts-tab="acceptsTab" :detach-tab-live="detachTabLive" :windows="windows" :active-tab-id="activeTabId" :presentation-pending="presentationPending" :tabs="tabs" :language="language" :actions="actions" @transfer-tab="(id, group, beforeId, placement) => emit('transferTab', id, group, beforeId, placement)" @transfer-group="emit('transferGroup', $event)" @add="emit('add', $event)" @close-tab="emit('closeTab', $event)" @close-tabs="emit('closeTabs', $event)" @move-tab="(id, targetId) => emit('moveTab', id, targetId)" @pin-tab="(id, pinned) => emit('pinTab', id, pinned)" @select-tab="emit('selectTab', $event)">
     <template #icon="{ tab }">
       <FileIcon v-if="tab.icon === 'file'" :name="tab.fileName ?? tab.title" />
       <FolderIcon v-else-if="tab.icon === 'folder'" class="desktop-task-context-panel__folder-icon w-4 h-4 flex-none" />

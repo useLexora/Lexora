@@ -2,11 +2,13 @@ import type { VirtualItem, Virtualizer } from '@tanstack/vue-virtual'
 import type { ComponentPublicInstance, Ref } from 'vue'
 import type { ChatTranscriptDisplayRow } from '../../model/transcript/chatMessageTime'
 import type { BuddyChatTranscriptViewportHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics } from './chatMessageViewport'
-import { elementScroll, measureElement, observeElementOffset, observeElementRect, useVirtualizer } from '@tanstack/vue-virtual'
+import { defaultRangeExtractor, elementScroll, measureElement, observeElementOffset, observeElementRect, useVirtualizer } from '@tanstack/vue-virtual'
 import { useEventListener } from '@vueuse/core'
-import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { createChatFrameTask } from './chatMessageViewport'
 import { createChatTranscriptEstimator, readChatTranscriptEstimateLayout } from './chatTranscriptEstimates'
+import { chatProjectionViewportKey, projectedTranscriptKey } from './taskTranscriptProjection'
 import { useChatTranscriptRetention } from './useChatTranscriptRetention'
 
 interface TranscriptViewportEvents {
@@ -30,6 +32,7 @@ export function useChatTranscriptViewport(
   options: TranscriptViewportOptions,
   events: TranscriptViewportEvents,
 ) {
+  const { ownerDocument } = useContentWindowScope()
   const viewport = computed(() => content.value?.closest<HTMLElement>('.buddy-chat-transcript-viewport__scrollport') ?? null)
   watch(viewport, (element) => {
     if (element) {
@@ -38,7 +41,12 @@ export function useChatTranscriptViewport(
     }
   }, { flush: 'post' })
   const estimateHeight = createChatTranscriptEstimator()
-  const estimateLayout = shallowRef({ width: 800, fontSize: 14, lineHeight: 24, codeFontSize: 12, rem: 16 })
+  const element = inject(chatProjectionViewportKey, null)
+  const transcript = inject(projectedTranscriptKey, null)
+  const projection = element && { element, anchor: transcript?.list.showReturnToLatest ? transcript.anchor : null }
+  const estimateLayout = shallowRef(projection
+    ? readChatTranscriptEstimateLayout(projection.element, projection.element.clientWidth)
+    : { width: 800, fontSize: 14, lineHeight: 24, codeFontSize: 12, rem: 16 })
   const replacementGapKey = 'turn-replacement-gap'
   const replacement = shallowRef<{ anchorKey: string, height: number, following: boolean } | null>(null)
   const rows = computed(() => {
@@ -64,7 +72,7 @@ export function useChatTranscriptViewport(
     messages: new Map(rows.value.flatMap((row, index) => row.messageId ? [[row.messageId, index] as const] : [])),
   }))
   const editingKey = computed(() => rows.value.find(row => row.messageId === options.editingMessageId())?.key ?? null)
-  const rangeExtractor = useChatTranscriptRetention(root, rowKeys, editingKey)
+  const rangeExtractor = projection ? computed(() => defaultRangeExtractor) : useChatTranscriptRetention(root, rowKeys, editingKey)
   const navigationOffset = shallowRef(0)
   const widthEstimates = new Map<string, number>()
   const contentInsets = new Map<string, number>()
@@ -102,6 +110,16 @@ export function useChatTranscriptViewport(
   }
 
   const virtualizer = useVirtualizer<HTMLElement, HTMLElement>(computed(() => ({
+    ...(projection && {
+      initialRect: { width: projection.element.clientWidth, height: projection.element.clientHeight },
+      initialOffset: () => {
+        const index = projection.anchor ? anchorIndex(projection.anchor) : undefined
+        const before = index === undefined ? rows.value : rows.value.slice(0, index)
+        const start = options.hasOlderMessages() ? 32 : 24
+        const offset = before.reduce((total, row) => total + row.estimate, start)
+        return Math.max(0, offset - (index === undefined ? projection.element.clientHeight - 16 : projection.anchor!.messageOffsetTop))
+      },
+    }),
     count: rows.value.length,
     getScrollElement: () => viewport.value,
     getItemKey: (index: number) => rows.value[index]!.key,
@@ -419,7 +437,7 @@ export function useChatTranscriptViewport(
     commitContentHeight(instance)
     const target = instance.getOffsetForIndex(index, 'start')?.[0] ?? 0
     const animate = behavior === 'smooth' && Math.abs(target - metrics.scrollTop) <= metrics.clientHeight * 2
-      && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      && !ownerDocument.value.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches
     instance.scrollToIndex(index, { align: 'start', behavior: animate ? 'smooth' : 'auto' })
     return { ...metrics, scrollTop: target }
   }
@@ -457,28 +475,36 @@ export function useChatTranscriptViewport(
 
   useEventListener(viewport, ['wheel', 'touchmove'], readerIntent, { passive: true })
   useEventListener(viewport, 'keydown', (event: KeyboardEvent) => {
-    if (event.defaultPrevented || (event.target instanceof Element
-      && (event.target.closest('input, textarea, [contenteditable="true"]')
-        || (event.key === ' ' && event.target.closest('button, a'))))) {
+    const target = event.target as Element | null
+    if (event.defaultPrevented || (target?.closest?.('input, textarea, [contenteditable="true"]')
+      || (event.key === ' ' && target?.closest?.('button, a')))) {
       return
     }
     if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key))
       readerIntent()
   })
   useEventListener(root, 'pointerdown', (event: PointerEvent) => {
-    if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button, a, input, textarea, [contenteditable="true"]')))
+    if (event.button !== 0 || (event.target as Element | null)?.closest?.('button, a, input, textarea, [contenteditable="true"]'))
       return
     pointerDragging = true
     readerIntent()
   })
-  useEventListener(window, ['pointerup', 'pointercancel', 'blur'], () => pointerDragging = false)
+  useEventListener(() => ownerDocument.value.defaultView, ['pointerup', 'pointercancel', 'blur'], () => pointerDragging = false)
 
   function measureRow(component: Element | ComponentPublicInstance | null) {
-    const element = component instanceof Element ? component as HTMLElement : component?.$el ?? null
+    const element = component && '$el' in component ? component.$el : component as HTMLElement | null
     if (element?.dataset.virtualRowKey !== replacementGapKey)
       virtualizer.value.measureElement(element)
   }
 
+  if (projection) {
+    onMounted(() => {
+      if (projection.anchor)
+        restoreScrollAnchor(projection.anchor)
+      else
+        scrollToTail()
+    })
+  }
   const handle: BuddyChatTranscriptViewportHandle = {
     prepareTurnReplacement,
     finishTurnReplacement,

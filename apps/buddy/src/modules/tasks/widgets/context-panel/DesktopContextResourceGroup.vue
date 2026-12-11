@@ -1,0 +1,129 @@
+<script setup lang="ts">
+import type { ContentWindowPlacement, DesktopBrowserApi } from '@buddy-electron/shared/desktopApi'
+import type { ContextResourceViews } from './useContextResourceViews'
+import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
+import type { ContextPanelGroupTarget, ContextPanelTab, TaskContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
+import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
+import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
+import { useMessage } from 'naive-ui'
+import { computed, defineAsyncComponent, onScopeDispose, shallowRef } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useTaskEnvironment } from '@/modules/tasks/taskContext'
+import { contentWindows } from '@/platform/desktop/contentWindows'
+import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
+import { useWorkbench } from '@/workbench/browser/workbenchContext'
+import DesktopArtifactContextSurface from './DesktopArtifactContextSurface.vue'
+import DesktopBrowserContextSurface from './DesktopBrowserContextSurface.vue'
+import DesktopChangesContextSurface from './DesktopChangesContextSurface.vue'
+import DesktopFilesContextSurface from './DesktopFilesContextSurface.vue'
+import DesktopTaskContextPanel from './DesktopTaskContextPanel.vue'
+
+const props = defineProps<{
+  panel: TaskResourcePanel
+  browserApi: DesktopBrowserApi
+  groupId: string
+  hostWindow: Window
+  windows: ContextPanelGroupTarget[]
+  tabs: ContextPanelTab[]
+  views: ContextResourceViews
+  canSelectFile: (path: string) => boolean
+  context: TaskChatWorkspace['context']
+  language: BuddyLocale
+  visible: boolean
+}>()
+
+const emit = defineEmits<{ focusTab: [tab: TaskContextTab | null] }>()
+const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./terminal/DesktopTerminalContextSurface.vue'))
+
+const { t } = useBuddyI18n(() => props.language)
+const { controller } = useWorkbench()
+const message = useMessage()
+const { actions, launch } = useWorkbenchLaunchers(controller)
+const { browserGuests, clipboard } = useTaskEnvironment()
+const main = computed(() => props.groupId === 'main')
+const detachBlocked = computed(() => {
+  if (!main.value || props.tabs.every(tab => tab.movable))
+    return undefined
+  if (props.tabs.some(tab => props.panel.browserStates.value[tab.id]?.profileMode === 'incognito'))
+    return t('desktop.context.groupPrivate')
+  if (props.tabs.some(tab => tab.icon === 'browser' && !props.panel.browserStates.value[tab.id]))
+    return t('desktop.context.groupBrowserPending')
+  return t('desktop.context.groupMoveUnsupported')
+})
+function detachGroup() {
+  if (main.value && !detachBlocked.value)
+    void props.panel.transferGroup('main', 'new')
+}
+const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
+const presentedBrowserTab = shallowRef<string | null>(null)
+const unsupported = computed(() => props.groupId !== 'main' && (activeTab.value?.kind === 'files' || activeTab.value?.kind === 'view' || activeTab.value?.kind === 'artifact') && !props.panel.canTransferTab(activeTab.value.id))
+const presentationPending = computed(() => activeTab.value?.kind === 'browser' && activeTab.value.id !== presentedBrowserTab.value)
+function selectFile(id: string, path: string) {
+  if (props.groupId !== 'main' && !props.canSelectFile(path))
+    message.info(t('desktop.context.moveUnsupported'))
+  else
+    props.panel.selectFile(id, path)
+}
+function focus() {
+  props.panel.focusGroup(props.groupId)
+  emit('focusTab', activeTab.value)
+}
+function windowFocused() {
+  props.panel.focusGroup(props.groupId)
+  if (props.groupId !== 'main' || props.hostWindow.document.activeElement?.closest('[data-workbench-context]'))
+    focus()
+}
+props.hostWindow.addEventListener('focus', windowFocused)
+onScopeDispose(() => props.hostWindow.removeEventListener('focus', windowFocused))
+async function add(id: string) {
+  try {
+    await props.panel.runInGroup(props.groupId, () => launch(id))
+  }
+  catch {
+    message.error(t('desktop.context.controlFailed'))
+  }
+}
+async function detachTabLive(tabId: string, placement: ContentWindowPlacement): Promise<LiveDetachHandle | null> {
+  const newGroupId = await props.panel.detachTabLive(tabId, placement)
+  if (!newGroupId)
+    return null
+  const entry = contentWindows.windows.value.find(item => item.id === newGroupId)
+  if (!entry) {
+    void props.panel.transferTab(tabId, 'origin')
+    return null
+  }
+  return {
+    nativeName: entry.nativeName,
+    commitFloat: () => props.panel.focusWindow(newGroupId),
+    commitToTarget: (targetId, zone) => props.panel.transferTab(tabId, targetId, zone.beforeId, zone.placement),
+    revert: () => {
+      void props.panel.transferTab(tabId, 'origin')
+    },
+  }
+}
+</script>
+
+<template>
+  <DesktopTaskContextPanel :class="{ 'flex-1 min-h-0': groupId !== 'main' }" :active-tab-id="activeTab?.id ?? null" :presentation-pending="presentationPending" :group-id="groupId" :accepts-tab="(id, before) => panel.canInsertTab(id, groupId, before)" :detach-tab-live="detachTabLive" :windows="windows" :tabs="tabs" :language="language" :actions="actions" @focusin.capture="focus" @pointerdown.capture="focus" @add="add" @close-tab="panel.closeTab" @close-tabs="panel.closeTabs($event, groupId)" @move-tab="panel.moveTab" @transfer-tab="panel.transferTab" @transfer-group="panel.transferGroup(groupId, $event)" @pin-tab="panel.setTabPinned" @select-tab="panel.selectTab">
+    <template v-if="main && $slots['header-actions']" #header-actions>
+      <slot name="header-actions" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
+    </template>
+    <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
+      {{ t('desktop.context.moveUnsupported') }}
+    </div>
+    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" @select="selectFile">
+      <template #file-toolbar="bindings">
+        <slot name="file-toolbar" v-bind="bindings" />
+      </template>
+      <template #file="bindings">
+        <slot name="file" v-bind="bindings" :visible="visible" />
+      </template>
+    </DesktopFilesContextSurface>
+    <DesktopChangesContextSurface v-if="activeTab?.kind === 'changes'" :key="activeTab.id" :tab="activeTab" :changes="views.changes(activeTab.id)" :language="language" />
+    <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :guest-host="browserGuests" :state="activeTab ? panel.browserStates.value[activeTab.id] ?? null : null" :can-move-tab="!!activeTab && panel.canTransferTab(activeTab.id)" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @detach-tab="activeTab && panel.transferTab(activeTab.id, 'new')" @presented="presentedBrowserTab = $event" />
+    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal'" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
+    <DesktopArtifactContextSurface v-if="!unsupported && activeTab?.kind === 'artifact'" :key="activeTab.id" :position="views.artifact(activeTab.id, activeTab.artifact.updatedAt)" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @position="views.saveArtifactPosition" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
+    <slot v-if="!unsupported && activeTab?.kind === 'view'" name="view" :view-id="activeTab.viewId" :visible="visible" />
+  </DesktopTaskContextPanel>
+</template>

@@ -1,3 +1,4 @@
+import type { DesktopBrowserState } from '../../../../shared/browser/browserDesktopApi'
 import { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserPresentationHost } from '../BrowserPresentationHost'
@@ -26,6 +27,7 @@ vi.mock('electron', async () => {
     }
 
     focus() {}
+    setWindowOpenHandler() {}
     getZoomFactor() { return 1.25 }
     capturePage() { return Promise.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,c2NyZWVuc2hvdA==' }) }
     close() {
@@ -34,6 +36,43 @@ vi.mock('electron', async () => {
     }
   }
   class Window extends EventEmitter {
+    static all: Window[] = []
+    static getAllWindows() { return Window.all.filter(window => !window.isDestroyed()) }
+    constructor() {
+      super()
+      Window.all.push(this)
+    }
+
+    title = ''
+    getTitle() { return this.title }
+    setTitle(title: string) { this.title = title }
+    setMenu() {}
+    minimized = false
+    visible = false
+    isMinimized() { return this.minimized }
+    isVisible() { return this.visible }
+    minimize() {
+      this.minimized = true
+      this.emit('minimize')
+    }
+
+    restore() {
+      this.minimized = false
+      this.emit('restore')
+    }
+
+    hide() {
+      this.visible = false
+      this.emit('hide')
+    }
+
+    show() {
+      this.visible = true
+      this.emit('show')
+    }
+
+    focus() { this.emit('focus') }
+    close() { this.emit('close', { preventDefault() {} }) }
     readonly contentView = new View()
     readonly webContents = new Contents()
     destroyed = false
@@ -44,7 +83,7 @@ vi.mock('electron', async () => {
       this.emit('closed')
     }
   }
-  return { BrowserWindow: Window, View, WebContentsView: class extends View {
+  return { BrowserWindow: Window, Menu: { buildFromTemplate: () => ({ popup() {} }) }, View, WebContentsView: class extends View {
     private readonly contents = new Contents()
     get webContents() { return this.contents.isDestroyed() ? undefined : this.contents }
   } }
@@ -54,7 +93,243 @@ function input(presentationId: string) {
   return { presentationId, sessionId: 'session', pageId: 'page', visible: true, bounds: { x: 10, y: 20, width: 400, height: 300 }, clip: { x: 20, y: 30, width: 300, height: 200 } }
 }
 
+function state(sessionId: string): DesktopBrowserState {
+  return { sessionId, pageId: `page-${sessionId}`, url: 'https://example.test/document?key=private', title: 'private', security: { kind: 'secure', origin: 'https://example.test' }, controller: 'human', conversationId: null, controlEpoch: 0, profileMode: 'default', canGoBack: false, canGoForward: false, zoomFactor: 1, visible: true, status: 'ready', error: null }
+}
+
+function fixture() {
+  const changed = vi.fn()
+  const surface = vi.fn()
+  const navigate = vi.fn()
+  const groups = new Map<string, BrowserWindow>()
+  const closePage = vi.fn<(sessionId: string, pageId: string) => void>()
+  const host = new BrowserPresentationHost(surface, { resolveContextWindow: (_owner, name) => groups.get(name) ?? null, language: () => 'en-US', locationsChanged: changed, navigate, closePage })
+  const main = new BrowserWindow()
+  host.bindWindow(main)
+  const token = host.acquire(main)
+  const create = (sessionId: string) => host.createPage({ sessionId, partition: 'persist:isolated-fixture' })
+  const detach = (state: DesktopBrowserState) => {
+    const before = new Set(BrowserWindow.getAllWindows())
+    host.move(main, state, 'window')
+    const created = BrowserWindow.getAllWindows().filter(window => !before.has(window))
+    expect(created).toHaveLength(1)
+    return created[0]!
+  }
+  return { changed, closePage, create, detach, groups, host, main, navigate, surface, token }
+}
+
 describe('browser presentation ownership', () => {
+  it('reparents to registered context windows only, uses their viewport, and rejects stale layouts', async () => {
+    const { create, groups, host, main, surface, token } = fixture()
+    const first = create('first')
+    const second = create('second')
+    const a = new BrowserWindow()
+    const b = new BrowserWindow()
+    a.show()
+    b.show()
+    groups.set('groupA', a)
+    groups.set('groupB', b)
+    vi.spyOn(a.webContents, 'getZoomFactor').mockReturnValue(2)
+    vi.spyOn(a, 'getContentBounds').mockReturnValue({ x: 720, y: 700, width: 250, height: 200 })
+    const inputA = { ...input(token), sessionId: 'first', revision: 1 }
+    const inputB = { ...input(token), sessionId: 'second', nativeName: 'groupB', revision: 1 }
+    await host.present(main, inputA)
+    const clip = main.contentView.children[0]!
+    expect(() => host.present(a, inputB)).toThrow('BROWSER_PRESENTATION_EXPIRED')
+    expect(() => host.present(main, { ...inputA, nativeName: 'unknown' })).toThrow('BROWSER_PRESENTATION_UNAVAILABLE')
+    await host.present(main, { ...inputA, revision: 2, nativeName: 'groupA' })
+    await host.present(main, inputB)
+    expect(main.contentView.children).toEqual([])
+    expect(a.contentView.children).toEqual([clip])
+    expect(clip.getBounds()).toEqual({ x: 40, y: 60, width: 210, height: 140 })
+    expect(clip.children[0]!.getBounds()).toEqual({ x: -20, y: -20, width: 800, height: 600 })
+    const other = b.contentView.children[0]!
+    expect(() => host.present(main, { ...inputA, visible: false, occluded: true })).toThrow('BROWSER_PRESENTATION_EXPIRED')
+    expect(() => host.move(main, state('first'), 'window')).toThrow('BROWSER_PRESENTATION_UNAVAILABLE')
+    expect(host.getDetachedSessions()).toEqual([])
+    expect(a.contentView.children).toEqual([clip])
+    const contextInput = { ...inputA, nativeName: 'groupA', revision: 3 }
+    await host.present(main, { ...contextInput, visible: false, occluded: true })
+    expect(a.contentView.children).toEqual([])
+    expect(host.getContextWindow('first')).toBe(a)
+    expect(surface).toHaveBeenLastCalledWith('first', true)
+    a.minimize()
+    expect(surface).toHaveBeenLastCalledWith('first', false)
+    host.updateState({ ...state('first'), visible: false })
+    expect(host.getContextWindow('first')).toBe(a)
+    a.restore()
+    expect(surface).toHaveBeenLastCalledWith('first', true)
+    await host.present(main, { ...inputA, revision: 4 })
+    expect(main.contentView.children).toEqual([clip])
+    expect(b.contentView.children).toEqual([other])
+    expect(() => host.present(main, contextInput)).toThrow('BROWSER_PRESENTATION_EXPIRED')
+    b.destroy()
+    expect(host.getContextWindow('second')).toBeNull()
+    expect(surface).toHaveBeenLastCalledWith('second', false)
+    expect(second.isDestroyed()).toBe(false)
+    expect(first.isDestroyed()).toBe(false)
+    host.dispose()
+  })
+
+  it('moves two existing pages independently, ignores stale main messages, and returns the same clip on explicit return', async () => {
+    const { changed, create, detach, host, main, navigate, surface, token } = fixture()
+    const first = create('first')
+    const second = create('second')
+    const a = state('first')
+    const b = state('second')
+    const firstInput = { ...input(token), sessionId: a.sessionId, pageId: a.pageId }
+    await host.present(main, firstInput)
+    const clip = main.contentView.children[0]!
+    const preview = host.present(main, { ...firstInput, previewOnly: true })
+    const winA = detach(a)
+    const winB = detach(b)
+    expect(await preview).toBeNull()
+    expect(winA.contentView.children).toEqual([clip])
+    expect(clip.getBounds()).toEqual({ x: 0, y: 0, width: 1000, height: 800 })
+    expect(clip.children[0]!.getBounds()).toEqual(clip.getBounds())
+    expect(winA.getTitle()).toBe('Lexora — https://example.test')
+    expect(winB.contentView.children).toHaveLength(1)
+    expect(main.contentView.children).toHaveLength(0)
+    const windowCount = BrowserWindow.getAllWindows().length
+    host.move(main, a, 'focus')
+    host.move(main, a, 'window')
+    expect(BrowserWindow.getAllWindows()).toHaveLength(windowCount)
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(host.getDetachedSessions()).toEqual(['first', 'second'])
+    surface.mockClear()
+    await host.present(main, { ...firstInput, visible: false, occluded: true })
+    await expect(host.present(main, { ...firstInput, previewOnly: true })).resolves.toBeNull()
+    expect(() => host.present(main, firstInput)).toThrow('BROWSER_PRESENTATION_UNAVAILABLE')
+    host.hide(a.sessionId)
+    main.webContents.emit('did-start-navigation', {}, 'lexora-app://desktop', false, true)
+    expect(() => host.present(main, firstInput)).toThrow('BROWSER_PRESENTATION_EXPIRED')
+    const next = host.acquire(main)
+    expect(surface).not.toHaveBeenCalled()
+    expect(winA.contentView.children).toEqual([clip])
+    const navigation = { preventDefault: vi.fn() }
+    winA.webContents.emit('will-frame-navigate', navigation)
+    expect(navigation.preventDefault).toHaveBeenCalledOnce()
+    winA.emit('app-command', { preventDefault() {} }, 'browser-backward')
+    expect(navigate).toHaveBeenCalledWith(a.sessionId, a.pageId, 'back')
+    host.move(main, a, 'main')
+    expect(winA.isDestroyed()).toBe(true)
+    expect(first.isDestroyed()).toBe(false)
+    expect(second.isDestroyed()).toBe(false)
+    expect(host.getDetachedSessions()).toEqual(['second'])
+    expect(main.contentView.children).toHaveLength(0)
+    await host.present(main, { ...firstInput, presentationId: next })
+    expect(main.contentView.children).toEqual([clip])
+    expect(winB.contentView.children).toHaveLength(1)
+    host.move(main, b, 'main')
+    expect(winB.isDestroyed()).toBe(true)
+    expect(changed).toHaveBeenCalledTimes(4)
+    host.dispose()
+  })
+
+  it('reports native visibility independently of ownership or focus, including overlapping hide and minimize', () => {
+    const { changed, closePage, create, detach, host, surface } = fixture()
+    create('first')
+    create('second')
+    const first = detach(state('first'))
+    const second = detach(state('second'))
+    const clip = first.contentView.children[0]!
+    const focus = vi.fn()
+    first.on('focus', focus)
+    second.on('focus', focus)
+    expect(surface.mock.calls).toEqual([['first', true], ['second', true]])
+    surface.mockClear()
+    first.minimize()
+    first.hide()
+    first.restore()
+    host.updateState({ ...state('first'), visible: false })
+    expect(surface.mock.calls).toEqual([['first', false]])
+    first.show()
+    first.hide()
+    first.minimize()
+    first.show()
+    first.restore()
+    expect(surface.mock.calls).toEqual([['first', false], ['first', true], ['first', false], ['first', true]])
+    expect(host.getDetachedSessions()).toEqual(['first', 'second'])
+    expect(first.contentView.children).toEqual([clip])
+    expect(second.contentView.children).toHaveLength(1)
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(focus).not.toHaveBeenCalled()
+    closePage.mockImplementation(session => host.sessionClosed(session))
+    first.close()
+    expect(closePage.mock.calls).toEqual([['first', 'page-first']])
+    expect(first.isDestroyed()).toBe(true)
+    expect(host.getDetachedSessions()).toEqual(['second'])
+    surface.mockClear()
+    first.emit('show')
+    first.emit('hide')
+    expect(surface).not.toHaveBeenCalled()
+    host.dispose()
+  })
+
+  it('refuses unsafe pages before opening and releases the shell synchronously on agent control or a page replacement', () => {
+    const { create, detach, host, main, surface } = fixture()
+    const a = state('page')
+    const guest = create(a.sessionId)
+    const unsafe: Partial<DesktopBrowserState>[] = [{ controller: 'agent' }, { profileMode: 'incognito' }, { url: 'file:///private' }, { status: 'error' }, { security: { kind: 'certificate-error', origin: 'https://example.test' } }]
+    const count = BrowserWindow.getAllWindows().length
+    for (const patch of [...unsafe, { status: 'loading' as const }])
+      expect(() => host.move(main, { ...a, ...patch }, 'window')).toThrow('BROWSER_PRESENTATION_UNAVAILABLE')
+    expect(BrowserWindow.getAllWindows()).toHaveLength(count)
+    for (const patch of [...unsafe, { pageId: 'replacement' }]) {
+      const window = detach(a)
+      host.updateState({ ...a, status: 'loading' })
+      expect(host.isDetached(a.sessionId)).toBe(true)
+      host.updateState({ ...a, ...patch })
+      expect(surface).toHaveBeenLastCalledWith(a.sessionId, false)
+      expect(window.isDestroyed()).toBe(true)
+      expect(host.getDetachedSessions()).toEqual([])
+      expect(guest.isDestroyed()).toBe(false)
+    }
+    host.dispose()
+  })
+
+  it('cleans up on destroyed pages, renderer exits, explicit session close, forced window destruction and shutdown', () => {
+    const { closePage, create, detach, host, main, surface } = fixture()
+    const a = state('page')
+    const guest = create(a.sessionId)
+    let window = detach(a)
+    window.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(window.isDestroyed()).toBe(true)
+    expect(guest.isDestroyed()).toBe(false)
+    window = detach(a)
+    window.destroy()
+    expect(host.getDetachedSessions()).toEqual([])
+    window = detach(a)
+    main.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(window.isDestroyed()).toBe(true)
+    expect(guest.isDestroyed()).toBe(false)
+    window = detach(a)
+    host.sessionClosed(a.sessionId)
+    expect(window.isDestroyed()).toBe(true)
+    guest.close()
+    const replacement = create(a.sessionId)
+    window = detach({ ...a, pageId: 'next' })
+    replacement.close()
+    expect(window.isDestroyed()).toBe(true)
+    expect(surface).toHaveBeenLastCalledWith(a.sessionId, false)
+    const survivor = create(a.sessionId)
+    window = detach(a)
+    main.destroy()
+    expect(window.isDestroyed()).toBe(true)
+    expect(survivor.isDestroyed()).toBe(false)
+    const next = new BrowserWindow()
+    host.bindWindow(next)
+    const existing = BrowserWindow.getAllWindows()
+    host.move(next, a, 'window')
+    const activeWindow = BrowserWindow.getAllWindows().find(window => !existing.includes(window))!
+    expect(activeWindow.isDestroyed()).toBe(false)
+    host.dispose()
+    expect(activeWindow.isDestroyed()).toBe(true)
+    expect(survivor.isDestroyed()).toBe(true)
+    expect(host.getDetachedSessions()).toEqual([])
+    expect(closePage).not.toHaveBeenCalled()
+  })
+
   it('can close a displayed tab after Electron clears the view guest and reuse the session without a stale clip', async () => {
     const host = new BrowserPresentationHost(() => {})
     const descriptor = { sessionId: 'session', partition: 'persist:isolated-fixture' }

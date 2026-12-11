@@ -1,4 +1,5 @@
 import type { LocalFileChangeDetail } from '@buddy-shared/changes/changeApi'
+import type { editor } from 'monaco-editor/editor/editor.api.js'
 
 import type { ExplorerNode } from '@/shared/ui/explorer/treeCollection'
 import type { FileIconName } from '@/shared/ui/file-icon'
@@ -15,6 +16,7 @@ export interface LineChangeCounts {
 export interface ChangeFilePresentation extends LocalFileChangeDetail {
   lineCounts: LineChangeCounts | null
   sourceOrder: number | null
+  reading: { height: number, state: editor.IDiffEditorViewState | null }
 }
 
 export function presentChangeFiles(files: readonly LocalFileChangeDetail[], previous: readonly ChangeFilePresentation[]): ChangeFilePresentation[] {
@@ -23,13 +25,14 @@ export function presentChangeFiles(files: readonly LocalFileChangeDetail[], prev
   const order = new Map(sources.map((source, index) => [source, index + 1]))
   return files.map((file) => {
     const cached = previousFiles.get(file.id)
+    const unchanged = cached?.preview === 'text' && cached.path === file.path && cached.beforeText === file.beforeText && cached.afterText === file.afterText
     const lineCounts = file.preview !== 'text'
       ? null
-      : cached?.preview === 'text' && cached.beforeText === file.beforeText && cached.afterText === file.afterText
+      : unchanged
         ? cached.lineCounts
         : countChangedLines(file.beforeText ?? '', file.afterText ?? '')
     const sourceOrder = sources.length > 1 && file.source ? order.get(`${file.source.runId}:${file.source.segmentId}`) ?? null : null
-    return { ...file, lineCounts, sourceOrder }
+    return { ...file, lineCounts, sourceOrder, reading: unchanged ? cached.reading : { height: 160, state: null } }
   })
 }
 

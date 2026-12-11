@@ -51,9 +51,11 @@ function fixture(
     throw new Error('unused')
   },
   resolveFileEntry: RegisterBrowserDesktopIpcOptions['resolveFileEntry'] = async () => { throw new Error('unused') },
+  presentation?: RegisterBrowserDesktopIpcOptions['presentation'],
 ) {
   const webContents = { mainFrame: {} }
   registerBrowserDesktopIpc({
+    presentation,
     data: { getSummary: async () => ({ cacheBytes: 0, cookieSiteCount: 0 }), clear: async () => ({ ok: true }) },
     screenshots: { capture: async () => { throw new Error('unused') } },
     getHost: () => Object.assign({ takeControl: vi.fn() }, host) as unknown as BrowserHost,
@@ -84,6 +86,31 @@ describe('registerBrowserDesktopIpc', () => {
     expect(host.close).not.toHaveBeenCalled()
     expect(host.reload).not.toHaveBeenCalled()
     expect(host.pickElement).not.toHaveBeenCalled()
+  })
+
+  it('allows only the trusted workbench frame to move an identified browser page', async () => {
+    const moves: unknown[] = []
+    const presentation = {
+      acquirePresentation: () => '',
+      present: async () => null,
+      getDetachedSessions: () => [sessionId],
+      getContextWindow: () => null,
+      movePresentation: (_window: BrowserWindow, input: unknown) => { moves.push(input) },
+    }
+    const { event, webContents } = fixture({ getState: () => state }, undefined, undefined, presentation)
+    const input = { sessionId, pageId: state.pageId, destination: 'window' }
+    const channel = DESKTOP_IPC_CHANNELS.browserMovePresentation
+    const subframe = { sender: webContents, senderFrame: {} } as unknown as IpcMainInvokeEvent
+    await expect(invoke(channel, subframe, input)).rejects.toThrow('Untrusted Desktop IPC sender')
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserListDetachedSessions, subframe, undefined)).rejects.toThrow('Untrusted Desktop IPC sender')
+    await expect(invoke(channel, event, { ...input, destination: 'arbitrary' })).rejects.toThrow()
+    await expect(invoke(channel, event, { ...input, pageId: undefined })).rejects.toThrow()
+    await expect(invoke(channel, event, { ...input, url: 'https://example.com/' })).rejects.toThrow()
+    await invoke(channel, event, input)
+    expect(moves).toEqual([input])
+    expect(await invoke(DESKTOP_IPC_CHANNELS.browserListDetachedSessions, event, undefined)).toEqual([sessionId])
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserNavigate, event, { sessionId, url: 'https://example.com/next' })).rejects.toThrow('BROWSER_PRESENTATION_DETACHED')
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserSetProfileMode, event, { sessionId, profileMode: 'incognito' })).rejects.toThrow('BROWSER_PRESENTATION_DETACHED')
   })
 
   it('propagates an asynchronous retry failure through the reload request', async () => {

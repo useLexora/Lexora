@@ -15,17 +15,21 @@ import type { ChatReadingPositions } from '@/modules/tasks/ui'
 import type { SelectionReferenceNavigate } from '@/shared/ui/selection/workbenchSelectionReferences'
 import type { CommandContext, DropPosition, ResourceRef, SplitDirection, WorkbenchView } from '@/workbench/common/workbench'
 import type { ViewCloseDecision } from '@/workbench/services/WorkbenchController'
+import { contentWindowPlacementSchema } from '@buddy-electron/shared/contentWindowPlacement'
 import { buddyUserContentToText, getBuddyUserContentResourceIds } from '@buddy-shared/conversation/buddyUserContent'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { isSkillAvailable } from '@buddy-shared/skills/skillApi'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
-import { computed, onScopeDispose, shallowReactive, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, provide, shallowReactive, shallowRef, watch } from 'vue'
+import { translateBuddy } from '@/i18n/buddyI18n'
 import { fileOpeningHandler } from '@/modules/files'
-import { useTaskCapability } from '@/modules/tasks'
+import { taskWindowActionsKey, useTaskCapability } from '@/modules/tasks'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { TextEditorPool } from '@/workbench/browser/TextEditorPool'
 import { TextModelPool } from '@/workbench/browser/TextModelPool'
 import { ViewRendererRegistry } from '@/workbench/browser/ViewRendererRegistry'
+import { workbenchWindowTargetKey } from '@/workbench/browser/workbenchWindowTarget'
 import { panes, resourceKey } from '@/workbench/common/workbench'
 import { workbenchLabels } from '@/workbench/common/workbenchLabels'
 import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
@@ -39,7 +43,8 @@ import { absolute, contains, FileOperationService } from './FileOperationService
 import { createFileClosePreparation } from './prepareFileClose'
 import { registerDesktopContributions } from './registerDesktopContributions'
 import { restoreTaskInputViews } from './restoreTaskInputViews'
-import { draftResource, isLegacyDraftResource, parseTaskResource, taskResource } from './taskResource'
+import { draftResource, isLegacyDraftResource, parseTaskResource, resolveTaskResource, taskResource } from './taskResource'
+import { TaskWindows } from './TaskWindows'
 import { TaskWorkspacePool } from './TaskWorkspacePool'
 import { useTaskInputLifecycle } from './useTaskInputLifecycle'
 import { useTaskNavigation } from './useTaskNavigation'
@@ -57,12 +62,33 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   const readingPositions: ChatReadingPositions = new Map()
   const backupError = shallowRef(false)
   const fileToolbarTargets = shallowReactive(new Map<string, HTMLElement>())
-  const openingFiles = new Map<string, Promise<string | null | undefined>>()
+  const openingFiles = new Map<string, { tabId?: string, result: Promise<string | null | undefined> }>()
   const copies = new WorkingCopyService({
     read: resource => api.localChat.spaces.readDocument(spaceFileTargetSchema.strip().parse(resource.data)),
     save: (resource, document, operationId) => api.localChat.spaces.saveDocument({ ...spaceFileTargetSchema.strip().parse(resource.data), ...document, operationId }),
   })
   const controller = new WorkbenchController(new ContributionRegistry(), beforeClose)
+  if (api.contentWindows) {
+    const placements = (): ReadonlyJsonObject => {
+      const stored = controller.layout.auxiliary.windowBounds
+      return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as ReadonlyJsonObject : {}
+    }
+    onScopeDispose(contentWindows.bindHost(api.contentWindows, {
+      read: id => contentWindowPlacementSchema.safeParse(placements()[id]).data,
+      write(id, bounds) {
+        if (!bounds && controller.windowRoot(id))
+          return
+        const next = { ...placements() }
+        if (bounds)
+          next[id] = { ...bounds }
+        else
+          delete next[id]
+        controller.setAuxiliary('windowBounds', next)
+      },
+    }, options.onError))
+  }
+  const title = (resource: ResourceRef) => options.taskIndex.index.tasks.value.find(task => task.id === resource.id)?.title ?? labels().newTask
+  const taskWindows = new TaskWindows(controller, contentWindows, resource => resolveTaskResource(controller, resource), title)
   const diagnostics = new WorkbenchDiagnostics({ controller, copies, events: options.events })
   const models = new TextModelPool(copies)
   const editors = new TextEditorPool()
@@ -86,16 +112,18 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
         const sourceKey = resourceKey(taskResource(id, target.sourceBranchId))
         const source = Object.values(controller.layout.views).find(view => resourceKey(view.resource) === sourceKey && view.location === 'main')
         const pane = source && controller.owner(source.id)
-        if (!source || !pane || router.currentRoute.value.path !== '/tasks' || controller.navigation.entries.has(pane.id))
+        const sourceWindow = source && taskWindows.windowId(source.id)
+        if (!source || !pane || target.signal?.aborted || (!sourceWindow && router.currentRoute.value.path !== '/tasks') || controller.navigation.entries.has(pane.id))
           return false
         const canvas = source.state.viewMode === 'canvas'
         await openTask(id, { branchId, paneId: pane.id, signal: target.signal, ...(canvas ? { state: { viewMode: 'canvas' } } : {}), ...(target.beside ? { direction: 'right' as const } : {}) })
         if (target.signal?.aborted)
           return false
+        if (sourceWindow && controller.context.pane && controller.windowOfPane(controller.context.pane.id) === 'main')
+          contentWindows.focus('main')
         const resource = taskResource(id, branchId)
         const task = pool.peek(resource)
-        const viewId = controller.pane(controller.layout.activePane)?.view
-        const selected = viewId ? controller.layout.views[viewId] : undefined
+        const selected = controller.context.view
         if (!task || !selected || resourceKey(selected.resource) !== resourceKey(resource))
           return false
         if (canvas && selected.state.viewMode !== 'canvas')
@@ -106,7 +134,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }, (previous, task, resource) => {
     for (const view of Object.values(controller.layout.views)) {
       if (resourceKey(view.resource) === resourceKey(previous))
-        controller.updateView(view.id, { resource, title: task.session.currentTitle.value })
+        controller.adoptMainResource(view.id, resource, task.session.currentTitle.value)
     }
     void options.taskIndex.index.refresh()
   }, () => persistence.flush())
@@ -176,16 +204,69 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       }
     }, 200))
   })
-  const navigation = useTaskNavigation({ api, controller, pool, router, center, chooseReplacement: dialogs.promptUnsentDraftAction, confirmDiscard: dialogs.promptUnsentDraftCloseAction, onError: options.onError })
+  const navigation = useTaskNavigation({ api, controller, pool, router, center, focusWindow: id => taskWindows.focus(id), chooseReplacement: dialogs.promptUnsentDraftAction, confirmDiscard: dialogs.promptUnsentDraftCloseAction, onError: options.onError })
+  provide(workbenchWindowTargetKey, id => taskWindows.entry(id))
+  provide(taskWindowActionsKey, {
+    locate: (resource) => {
+      void contentWindows.windows.value
+      void activity.viewId.value
+      const id = taskWindows.resourceView(resource)
+      return id ? { source: { viewId: id }, windowId: taskWindows.windowId(id) } : { source: { resource }, windowId: null }
+    },
+    async move(source, target, zone) {
+      try {
+        if (target === null)
+          return await ('viewId' in source ? taskWindows.detachView(source.viewId, zone) : taskWindows.detachResource(source.resource, zone))
+        const { paneId, position = 'center' } = zone
+        if (target === 'main' && paneId === undefined) {
+          const id = 'viewId' in source ? source.viewId : taskWindows.resourceView(source.resource)
+          if (id && taskWindows.entry(id)) {
+            const returned = taskWindows.returnView(id)
+            if (returned)
+              await router.push('/tasks')
+            return returned
+          }
+        }
+        const destination = paneId ?? controller.windowActivePane(target)
+        if (!destination || controller.windowOfPane(destination) !== target)
+          return false
+        const resource = 'resource' in source ? source.resource : controller.layout.views[source.viewId]?.resource
+        const opened = resource && await dropResource(resource, destination, position)
+        if (opened && target === 'main' && controller.context.view?.id === opened)
+          contentWindows.focus(target)
+        return !!opened
+      }
+      catch (error) {
+        options.onError(error)
+        return false
+      }
+    },
+  })
+  function focusMainWindow() {
+    const focused = controller.context.view
+    if (focused && taskWindows.entry(focused.id))
+      controller.activate(center())
+  }
+  window.addEventListener('focus', focusMainWindow)
   const { activateTask } = navigation
   const beforeFileClose = createFileClosePreparation({ controller, copies, persistence, confirm: dialogs.confirmFileClose, onError: options.onError })
 
   function center(): string {
     return controller.pane(controller.layout.activePane)?.id ?? panes(controller.layout.root)[0]!.id
   }
-  function openTask(id: string, destination: { signal?: AbortSignal, paneId?: string, direction?: SplitDirection, branchId?: string, state?: WorkbenchView['state'] } = {}): Promise<void> {
+  async function openTask(id: string, destination: { signal?: AbortSignal, paneId?: string, direction?: SplitDirection, branchId?: string, state?: WorkbenchView['state'] } = {}): Promise<void> {
     const { branchId, ...placement } = destination
-    return activateTask(taskResource(id, branchId), options.taskIndex.index.tasks.value.find(task => task.id === id)?.title ?? labels().tasks, placement)
+    await activateTask(taskResource(id, branchId), options.taskIndex.index.tasks.value.find(task => task.id === id)?.title ?? labels().tasks, placement)
+  }
+  function revealTask(id: string, signal: AbortSignal, branchId?: string): Promise<void> {
+    const target = taskWindows.resourceView(taskResource(id, branchId))
+    const sibling = !target && branchId
+      ? panes(controller.layout.root).find((pane) => {
+          const resource = pane.view && controller.layout.views[pane.view]?.resource
+          return resource && resource.scheme === 'task' && resource.id === id
+        })
+      : undefined
+    return openTask(id, { signal, branchId, paneId: sibling?.id })
   }
   async function openRecoveredDraft(id: string, signal: AbortSignal): Promise<boolean> {
     await activateTask(draftResource(id), labels().newTask, { direction: 'right', signal })
@@ -200,16 +281,17 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     await persistence.flush()
     return opened()
   }
-  function newTask(destination: { spaceId?: string | null, paneId?: string, direction?: SplitDirection } = {}): Promise<void> {
+  async function newTask(destination: { spaceId?: string | null, paneId?: string, direction?: SplitDirection } = {}): Promise<void> {
     const { spaceId = null, paneId = center(), direction } = destination
-    return activateTask(draftResource(crypto.randomUUID(), spaceId), labels().newTask, { paneId, direction })
+    await activateTask(draftResource(crypto.randomUUID(), spaceId), labels().newTask, { paneId, direction })
   }
   async function prepareNewTaskInput(sourceViewId: string, prepare: (viewId: string) => Promise<boolean>, signal: AbortSignal): Promise<boolean> {
     let accepted = false
     const resource = draftResource(crypto.randomUUID())
     await activateTask(resource, labels().newTask, {
       signal,
-      direction: controller.owner(sourceViewId) ? 'right' : undefined,
+      paneId: controller.owner(sourceViewId)?.id,
+      direction: 'right',
       prepareInput: async (id) => {
         accepted = await prepare(id)
         return accepted
@@ -221,8 +303,10 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     const view = controller.layout.views[id]
     if (!view || !pool.peek(view.resource))
       return
-    controller.focus(id)
-    await router.push('/tasks')
+    if (!taskWindows.focus(id)) {
+      controller.focus(id)
+      await router.push('/tasks')
+    }
   }
   async function showReferencePage(extensionId: string, navigate: SelectionReferenceNavigate): Promise<boolean> {
     const location = desktopRouteLocations.extensionPage(extensionId)
@@ -276,17 +360,26 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     const ids = new Set(tabIds)
     return Object.values(controller.layout.views).filter(view => ids.has(view.id) || (typeof view.state.contextTabId === 'string' && ids.has(view.state.contextTabId))).map(view => view.id)
   }
-  async function closeContextFiles(tabId: string) {
-    return (await controller.closeMany(contextViews([tabId]))).status === 'closed'
+  async function closeContextViews(tabIds: readonly string[], signal?: AbortSignal, windowId?: string) {
+    const opening = [...openingFiles.values()].filter(entry => entry.tabId && tabIds.includes(entry.tabId))
+    if (opening.length)
+      await Promise.all(opening.map(entry => entry.result))
+    return (await controller.closeMany(contextViews(tabIds), signal, windowId)).committed
   }
-  function openFile(target: SpaceFileTarget, tabId?: string) {
+  function openFile(target: SpaceFileTarget, tabId?: string): Promise<string | null | undefined> {
     const key = JSON.stringify([tabId, target.directoryId, target.revision, target.path])
     const pending = openingFiles.get(key)
     if (pending)
-      return pending
-    const opening = createFile(target, tabId).finally(() => openingFiles.delete(key))
-    openingFiles.set(key, opening)
-    return opening
+      return pending.result
+    if (tabId) {
+      const resources = options.resources()
+      const closing = resources.pendingTabClose(tabId)
+      if (closing)
+        return closing.then(() => resources.hasTab(tabId) ? openFile(target, tabId) : null)
+    }
+    const result = createFile(target, tabId).finally(() => openingFiles.delete(key))
+    openingFiles.set(key, { tabId, result })
+    return result
   }
   async function createFile(target: SpaceFileTarget, tabId?: string, current: () => boolean = () => true) {
     if (!current())
@@ -334,7 +427,12 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }
 
   controller.registry.register('lexora.navigation', (scope) => {
-    scope.command({ id: 'task.new', label: () => labels().newTask, keybinding: 'Mod+N', execute: () => newTask() })
+    scope.command({ id: 'task.moveToWindow', label: () => translateBuddy(language.value, 'desktop.tasks.moveToWindow'), enabled: ({ view, pane }) => !!pane && !!view && !!parseTaskResource(view.resource), execute: ({ view }) => taskWindows.detachView(view!.id) })
+    scope.command({ id: 'task.returnToMain', label: () => translateBuddy(language.value, 'desktop.tasks.returnToMain'), enabled: ({ view }) => !!view && !!taskWindows.entry(view.id), execute: async ({ view }) => {
+      if (taskWindows.returnView(view!.id))
+        await router.push('/tasks')
+    } })
+    scope.command({ id: 'task.new', label: () => labels().newTask, keybinding: 'Mod+N', execute: context => newTask({ paneId: context.pane?.id }) })
     scope.command({
       id: 'task.newInSpace',
       label: () => labels().newTaskInSpace,
@@ -352,8 +450,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     for (const direction of ['left', 'right', 'up', 'down'] as const) {
       scope.command({ id: `view.split.${direction}`, label: () => labels()[direction === 'right' ? 'split' : direction === 'down' ? 'splitDown' : direction === 'left' ? 'splitLeft' : 'splitUp'], keybinding: direction === 'right' ? 'Mod+\\' : direction === 'down' ? 'Mod+Shift+\\' : undefined, execute: context => newTask({ ...taskDestination(context), paneId: context.pane?.id ?? center(), direction }) })
     }
-    scope.command({ id: 'context.close', label: () => labels().closeContext, keybinding: 'Mod+W', shortcutScope: 'context', enabled: context => context.values['focus.area'] === 'context' && !!options.resources().activeTab.value, execute: () => {
-      const tab = options.resources().activeTab.value
+    scope.command({ id: 'context.close', label: () => labels().closeContext, keybinding: 'Mod+W', shortcutScope: 'context', enabled: context => context.values['focus.area'] === 'context' && !!options.resources().focusedTab.value, execute: () => {
+      const tab = options.resources().focusedTab.value
       if (tab)
         return options.resources().closeTab(tab.id)
     } })
@@ -393,6 +491,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     initialized.value = true
     projections.reconcile()
     await inputs.restore(restored)
+    if (restored)
+      await taskWindows.restore(options.onError)
     autoSave.start()
   }
 
@@ -418,23 +518,23 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       await controller.closeMany(remainingViews).catch(options.onError)
   }
 
-  async function beforeClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal): Promise<ViewCloseDecision> {
+  async function beforeClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string): Promise<ViewCloseDecision> {
     const files = [...closing ?? []].map(id => controller.layout.views[id]?.resource).filter(resource => resource?.scheme === 'file')
-    const prepare = () => prepareViewClose(view, closing, signal)
+    const prepare = () => prepareViewClose(view, closing, signal, windowId)
     return view.resource.scheme === 'file' || files.length ? autoSave.prepareClose(view.resource, prepare, files) : prepare()
   }
 
-  async function prepareViewClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal): Promise<ViewCloseDecision> {
+  async function prepareViewClose(view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string): Promise<ViewCloseDecision> {
     if (view.resource.scheme === 'task' && deletedTasks.has(view.resource.id))
       return true
-    if (!await navigation.prepareClose(view))
+    if (!await navigation.prepareClose(view, windowId, signal))
       return false
     try {
       const extension = view.resource.scheme === 'extension' ? await options.beforeExtensionClose?.(view.id, signal) : undefined
       if (extension === false || signal?.aborted)
         return false
       const preparedView = extension ? controller.layout.views[view.id] : undefined
-      const decision = ['task', 'draft'].includes(view.resource.scheme) ? await inputs.prepareClose(view) : await beforeFileClose(view, closing)
+      const decision = ['task', 'draft'].includes(view.resource.scheme) ? await inputs.prepareClose(view, windowId) : await beforeFileClose(view, closing, windowId, signal)
       if (!decision || (extension && !preparedView))
         return false
       const children = Object.values(controller.layout.views).filter(child => child.state.inlineOwner === view.id).map(child => child.id)
@@ -451,9 +551,6 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       options.onError(error)
       return false
     }
-    finally {
-      navigation.finishClose(view.id)
-    }
   }
 
   onScopeDispose(controller.onDidSettleClose((result) => {
@@ -462,6 +559,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }).dispose)
   let disposal: Promise<void> | undefined
   function dispose(): Promise<void> {
+    window.removeEventListener('focus', focusMainWindow)
+    taskWindows.dispose()
     autoSave.dispose()
     controller.stop()
     stopFileChanges()
@@ -505,8 +604,13 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     await inputs.flush().catch(options.onError)
     return saved
   }
-  const selectionReferences = createDesktopSelectionReferences({ controller, pool, language, openFile: (target, current) => createFile(target, undefined, current), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
-  return { selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeContextFiles, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
+  const selectionReferences = createDesktopSelectionReferences({ controller, pool, language, focusView: (id) => {
+    if (!taskWindows.focus(id)) {
+      controller.focus(id)
+      contentWindows.focus('main')
+    }
+  }, openFile: (target, current) => createFile(target, undefined, current), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
+  return { taskWindows, selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeContextViews, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, revealTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
     return initialized.value
   }, get navigationVersion() {
     return navigation.version

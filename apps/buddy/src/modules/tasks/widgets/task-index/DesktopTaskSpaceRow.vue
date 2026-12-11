@@ -37,7 +37,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   dragEnd: []
-  dragOver: [position: DesktopTaskPinnedDropPosition]
+  dragOver: [position: DesktopTaskPinnedDropPosition | null]
   dragStart: []
   drop: [position: DesktopTaskPinnedDropPosition]
   menu: [action: TaskSpaceMenuAction]

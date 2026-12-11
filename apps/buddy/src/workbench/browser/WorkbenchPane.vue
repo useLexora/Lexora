@@ -2,9 +2,9 @@
 import type { WorkbenchPane } from '../common/workbench'
 import { useDragDropMonitor, useDroppable } from '@dnd-kit/vue'
 import { computed, useTemplateRef } from 'vue'
+import { contentWindowDrag, vContentWindowDrop } from '@/platform/desktop/contentWindowDrag'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
 import { useProvideWorkbenchUiScope, useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
-import { panes } from '../common/workbench'
 import { resolveWorkbenchDrop } from '../common/workbenchDrop'
 import WorkbenchMountPoint from './mounts/WorkbenchMountPoint.vue'
 import { useWorkbench } from './workbenchContext'
@@ -13,19 +13,23 @@ import WorkbenchSurface from './WorkbenchSurface.vue'
 
 const props = defineProps<{ pane: WorkbenchPane }>()
 useProvideWorkbenchUiScope({ instanceId: () => props.pane.id })
-const { controller, layout, revision, labels, dropPosition } = useWorkbench()
+const { controller, revision, labels, dropPosition } = useWorkbench()
 const pending = computed(() => {
   void revision.value
   return controller.navigation.entries.get(props.pane.id)
 })
 const viewIds = computed(() => [props.pane.view, pending.value?.status === 'loading' ? pending.value.view.id : null].filter((id): id is string => !!id))
-const focused = computed(() => layout.value.activePane === props.pane.id && panes(layout.value.root).length > 1)
 const element = useTemplateRef<HTMLElement>('element')
+const focused = computed(() => {
+  void revision.value
+  const windowId = element.value?.closest<HTMLElement>('[data-content-window-id]')?.dataset.contentWindowId ?? 'main'
+  return controller.windowRoot(windowId)?.kind === 'split' && controller.windowActivePane(windowId) === props.pane.id
+})
 useWorkbenchAnchor('workbench.pane', () => element.value)
 useDroppable({ id: () => `pane:${props.pane.id}`, accept: 'workbench-task', element, data: () => ({ paneId: props.pane.id }) })
 useDragDropMonitor({
   onDragMove(event) {
-    if (!element.value || event.operation.source?.type !== 'workbench-task')
+    if (contentWindowDrag.session.value?.type === 'pointer' || !element.value || event.operation.source?.type !== 'workbench-task' || event.operation.source.element?.ownerDocument !== element.value.ownerDocument)
       return
     const position = resolveWorkbenchDrop(event.to ?? event.operation.position.current, element.value.getBoundingClientRect())
     if (position)
@@ -34,11 +38,11 @@ useDragDropMonitor({
       dropPosition.value = null
   },
 })
-const drop = computed(() => dropPosition.value?.paneId === props.pane.id ? dropPosition.value.position : null)
+const drop = computed(() => dropPosition.value?.paneId === props.pane.id ? dropPosition.value : null)
 </script>
 
 <template>
-  <section ref="element" class="workbench-pane relative flex flex-col min-w-0 min-h-0 h-full overflow-hidden bg-canvas" :class="{ 'is-focused': focused }" :data-pane-id="pane.id" data-theme-surface="layout" tabindex="-1" @focusin="controller.activate(pane.id)" @pointerdown="controller.activate(pane.id)">
+  <section ref="element" v-content-window-drop="{ kind: 'task', paneId: pane.id }" class="workbench-pane relative flex flex-col min-w-0 min-h-0 h-full overflow-hidden bg-canvas" :class="{ 'is-focused': focused }" :data-pane-id="pane.id" data-theme-surface="layout" tabindex="-1" @focusin="controller.activate(pane.id)" @pointerdown="controller.activate(pane.id)">
     <WorkbenchMountPoint target="workbench.pane" :instance-id="pane.id">
       <WorkbenchSurface v-for="id in viewIds" :key="id" :view-id="id" :preparing="id !== pane.view" />
       <WorkbenchSlot v-if="!pane.view" target="workbench.pane.empty" class="workbench-pane__empty-slot">
@@ -51,7 +55,7 @@ const drop = computed(() => dropPosition.value?.paneId === props.pane.id ? dropP
       </WorkbenchSlot>
     </WorkbenchMountPoint>
     <WorkbenchNavigationStatus v-if="pending" :key="pending.view.id" :entry="pending" />
-    <div v-if="drop" class="workbench-pane__drop absolute inset-0 z-10 border-2 border-solid border-accent pointer-events-none" :class="drop" :data-drop-position="drop" />
+    <div v-if="drop" class="workbench-pane__drop absolute inset-0 z-10 pointer-events-none" :class="drop.position" :data-drop-position="drop.position" :style="drop.ratio === undefined ? undefined : { '--drop-divider': `${drop.ratio * 100}%` }" />
   </section>
 </template>
 
@@ -59,9 +63,13 @@ const drop = computed(() => dropPosition.value?.paneId === props.pane.id ? dropP
 .workbench-pane.is-focused { box-shadow: inset 0 2px var(--buddy-accent-solid); }
 .workbench-pane__empty-slot { width: 100%; margin: auto; }
 .workbench-pane__empty button { background: var(--buddy-state-hover); color: var(--buddy-text-primary); border: 1px solid var(--buddy-border-subtle); border-radius: 6px; padding: 8px 14px; cursor: pointer; }
-.workbench-pane__drop { background: color-mix(in srgb, var(--buddy-accent-solid) 16%, transparent); }
-.workbench-pane__drop.left { right: 50%; }
-.workbench-pane__drop.right { left: 50%; }
-.workbench-pane__drop.up { bottom: 50%; }
-.workbench-pane__drop.down { top: 50%; }
+.workbench-pane__drop {
+  margin: 4px;
+  border-radius: var(--buddy-radius-control);
+  background: color-mix(in srgb, var(--buddy-accent-solid) 12%, transparent);
+}
+.workbench-pane__drop.left { right: calc(100% - var(--drop-divider, 50%)); }
+.workbench-pane__drop.right { left: var(--drop-divider, 50%); }
+.workbench-pane__drop.up { bottom: calc(100% - var(--drop-divider, 50%)); }
+.workbench-pane__drop.down { top: var(--drop-divider, 50%); }
 </style>

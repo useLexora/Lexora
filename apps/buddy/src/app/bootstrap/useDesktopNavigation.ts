@@ -13,7 +13,9 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 interface DesktopNavigationOptions {
   router: Router
   ready: Promise<void>
-  session: Pick<TaskSession, 'activeTaskId' | 'spaceId' | 'navigationVersion' | 'openTask' | 'startTask'>
+  session: Pick<TaskSession, 'activeTaskId' | 'spaceId' | 'navigationVersion' | 'startTask'> & {
+    openTask: (conversationId: string, signal: AbortSignal, branchId?: string) => Promise<void>
+  }
   activeViewId: Readonly<Ref<string | null>>
   activeBranchId: Readonly<Ref<string | null>>
   notifications: Pick<NotificationCenterStore, 'markSeen'>
@@ -79,18 +81,12 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
 
   async function openConversation(conversationId: string, runId: string | undefined, result: boolean): Promise<void> {
     await openWorkspace({ taskId: conversationId }, async (signal) => {
-      await session.openTask(conversationId, signal)
-      if (signal.aborted || session.activeTaskId.value !== conversationId)
+      const version = session.navigationVersion()
+      const stopLookup = runId ? watch([session.activeTaskId, options.activeBranchId, options.activeViewId], cancel, { flush: 'sync' }) : undefined
+      const run = runId ? await options.getRun(runId).finally(stopLookup) : null
+      if (signal.aborted || version !== session.navigationVersion())
         return
-      if (!runId)
-        return
-      const stopLookup = result
-        ? watch([session.activeTaskId, options.activeBranchId, options.activeViewId], () => {
-            if (!signal.aborted)
-              cancel()
-          }, { flush: 'sync' })
-        : undefined
-      const run = await options.getRun(runId).finally(() => stopLookup?.())
+      await session.openTask(conversationId, signal, run?.conversationId === conversationId ? run.branchId : undefined)
       if (signal.aborted || session.activeTaskId.value !== conversationId || run?.conversationId !== conversationId)
         return
       if (!await options.activateRunBranch(run, signal) || signal.aborted || session.activeTaskId.value !== conversationId)

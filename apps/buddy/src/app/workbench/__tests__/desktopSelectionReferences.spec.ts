@@ -58,7 +58,7 @@ async function fixture() {
   let version = 0
   const reveal = vi.fn(async () => true)
   const selectionScope = shallowRef('task:a')
-  const resources = { allTabs, tabs: visibleTabs, activeTab, browserStates, selectTab, selectionScope, isOpen: shallowRef(true), findArtifact: () => selectionArtifact, openArtifact: async () => activeTab.value = artifactTab, setArtifactViewMode: (_id: string, mode: 'preview' | 'source') => artifactTab.viewMode = mode } as unknown as TaskResourcePanel
+  const resources = { allTabs, tabs: visibleTabs, activeTab, focusedTab: activeTab, groupOf: () => 'main', groupTabs: () => visibleTabs.value, groupActiveTab: () => activeTab.value, focusGroup: () => {}, focusWindow: () => {}, browserStates, selectTab, selectionScope, isOpen: shallowRef(true), findArtifact: () => selectionArtifact, openArtifact: async () => activeTab.value = artifactTab, setArtifactViewMode: (_id: string, mode: 'preview' | 'source') => artifactTab.viewMode = mode } as unknown as TaskResourcePanel
   const locateElement = vi.fn(async () => true)
   const browser = { locateElement } as unknown as DesktopBrowserApi
   const host = scope.run(() => createDesktopSelectionReferences({ controller, pool, language: shallowRef('zh-CN'), resources: () => resources, independent: () => independent, ready: () => true, locateFile, openFile, browser, navigationVersion: () => version }))!

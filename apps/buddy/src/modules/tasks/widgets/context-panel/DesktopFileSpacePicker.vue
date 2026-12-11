@@ -10,6 +10,7 @@ import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
 const props = defineProps<{
   spaces: readonly LocalSpace[]
   language: BuddyLocale
+  overlayTarget?: HTMLElement
 }>()
 const emit = defineEmits<{ select: [spaceId: string, directoryId: string] }>()
 const show = defineModel<boolean>('show', { required: true })
@@ -26,6 +27,7 @@ function select(spaceId: string, directoryId: string) {
 <template>
   <NModal
     v-model:show="show"
+    :to="overlayTarget"
     preset="card"
     :style="{ width: 'min(28rem, calc(100vw - 2rem))' }"
     :content-style="{ padding: '0 16px 16px' }"

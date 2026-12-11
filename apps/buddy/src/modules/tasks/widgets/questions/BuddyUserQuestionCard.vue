@@ -4,10 +4,11 @@ import type { UserQuestionFormDefinition } from '../../state/runs/userQuestionIn
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { validateUserQuestionResponse } from '@buddy-shared/questions/userQuestionApi'
 import { ChatHelp20Regular, ChevronDown16Regular, ChevronLeft16Regular, ChevronRight16Regular } from '@vicons/fluent'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { BuddyAvatar, useBuddyIdentity } from '@/modules/buddies'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useChatBuddyId } from '../transcript/chatBuddyIdentity'
 import BuddyQuestionForm from './BuddyQuestionForm.vue'
@@ -24,7 +25,9 @@ const props = defineProps<{
   error: boolean
   ready: boolean
 }>()
+
 const emit = defineEmits<{ toggle: [], change: [answer: UserQuestionAnswer], selectQuestion: [questionId: string], resolve: [answer: boolean] }>()
+
 const { t } = useBuddyI18n(() => props.language)
 const id = useId()
 const buddyId = useChatBuddyId(() => props.request.runId, '')
@@ -63,12 +66,12 @@ const canSubmit = computed(() => {
 <template>
   <article class="buddy-user-question-card flex min-h-0 min-w-0 flex-col border-1 border-solid border-border rounded-control bg-raised font-sans" :data-request-id="request.id" :data-buddy-id="buddyId || undefined" data-status="pending" :aria-busy="busy">
     <header class="flex min-w-0 shrink-0 gap-2.5 px-4" :class="expanded ? 'items-start pb-2 pt-3' : 'items-center py-2'">
-      <NTooltip v-if="buddyId" placement="top-start">
+      <ContentWindowTooltip v-if="buddyId" placement="top-start">
         <template #trigger>
           <BuddyAvatar :buddy-id="buddyId" :src="buddy?.avatar" :alt="buddyName" class="size-7" />
         </template>
         {{ buddyName }}
-      </NTooltip>
+      </ContentWindowTooltip>
       <DesktopIcon v-else :component="ChatHelp20Regular" :size="24" class="shrink-0 text-muted" :aria-label="buddyName" />
       <strong v-if="expanded && (showAuthor || !buddyId)" class="max-w-24 truncate pt-1 text-[length:var(--buddy-chat-caption-font-size)] font-500 text-muted">{{ buddyName }}</strong>
       <BuddyQuestionPrompt v-if="expanded && activeField" :id="`${id}-prompt`" :key="activeField.question.id" class="question-prompt max-h-[min(calc(var(--task-pane-height,100cqh)*0.18),10rem)] min-w-0 flex-1 overflow-y-auto overscroll-contain" tabindex="0" prominent :content="activeField.question.question" :language="language" :position="activeIndex + 1" :total="fields.length" :multiple="activeField.question.kind === 'multiple'">

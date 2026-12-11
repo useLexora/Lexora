@@ -1,6 +1,5 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserContent'
-import type { ReadonlyJsonObject } from '@buddy-shared/workbench/workbenchState'
 import type { Router } from 'vue-router'
 import type { TaskWorkspaceResource } from './taskResource'
 import type { TaskWorkspacePool } from './TaskWorkspacePool'
@@ -10,7 +9,7 @@ import { buddyUserContentToText, hasBuddyUserContent } from '@buddy-shared/conve
 import { onScopeDispose } from 'vue'
 import { userContentToChatComposerDocument } from '@/modules/prompt-input'
 import { resourceKey } from '@/workbench/common/workbench'
-import { parseTaskResource } from './taskResource'
+import { parseTaskResource, resolveTaskResource } from './taskResource'
 
 export function useTaskNavigation(options: {
   api: LexoraDesktopApi
@@ -18,12 +17,13 @@ export function useTaskNavigation(options: {
   pool: TaskWorkspacePool
   router: Router
   center: () => string
-  chooseReplacement: () => Promise<'split' | 'discard' | 'cancel'>
-  confirmDiscard: () => Promise<boolean>
+  focusWindow?: (viewId: string) => boolean
+  chooseReplacement: (windowId?: string, signal?: AbortSignal) => Promise<'split' | 'discard' | 'cancel'>
+  confirmDiscard: (windowId?: string, signal?: AbortSignal) => Promise<boolean>
   onError: (error: unknown) => void
 }) {
   const { api, controller, pool, router, onError } = options
-  const confirmedDraftCloses = new Set<string>()
+  const confirmedDraftCloses = new WeakMap<AbortSignal, string>()
   let navigationVersion = 0
   let routeVersion = 0
   onScopeDispose(router.beforeEach((to) => {
@@ -48,36 +48,42 @@ export function useTaskNavigation(options: {
     }
   }
 
-  function resolveResource(resource: TaskWorkspaceResource): TaskWorkspaceResource {
-    if (resource.scheme !== 'task' || resource.data.branchId !== undefined)
-      return resource
-    const selectedViewId = controller.pane(controller.layout.activePane)?.view
-    const selected = selectedViewId ? controller.layout.views[selectedViewId]?.resource : undefined
-    const selectedResource = selected ? parseTaskResource(selected) : null
-    const previous = selectedResource?.scheme === 'task' && selectedResource.id === resource.id
-      ? selectedResource
-      : Object.values(controller.layout.views).map(view => parseTaskResource(view.resource)).find(target => target?.scheme === 'task' && target.id === resource.id)
-    if (previous)
-      return previous
-    const branches = controller.layout.auxiliary.taskBranches
-    const rememberedBranch = branches && typeof branches === 'object' && !Array.isArray(branches) ? (branches as ReadonlyJsonObject)[resource.id] : undefined
-    return typeof rememberedBranch === 'string' ? { ...resource, data: { ...resource.data, branchId: rememberedBranch } } : resource
-  }
-
-  async function activateTask(resource: TaskWorkspaceResource, title: string, destination: { paneId?: string, direction?: SplitDirection, state?: WorkbenchView['state'], move?: boolean, signal?: AbortSignal, initialContent?: BuddyUserContentV1, prepareInput?: (viewId: string) => Promise<boolean> } = {}) {
+  async function activateTask(resource: TaskWorkspaceResource, title: string, destination: { paneId?: string, direction?: SplitDirection, state?: WorkbenchView['state'], move?: boolean, signal?: AbortSignal, initialContent?: BuddyUserContentV1, prepareInput?: (viewId: string) => Promise<boolean> } = {}): Promise<string | null> {
     if (destination.signal?.aborted)
-      return
-    resource = resolveResource(resource)
+      return null
+    resource = resolveTaskResource(controller, resource)
     const targetPaneId = destination.paneId ?? options.center()
     const targetPane = controller.pane(targetPaneId)
-    const currentViewId = targetPane?.view
+    const windowId = controller.windowOfPane(targetPaneId)
+    if (!targetPane || !windowId)
+      return null
+    const currentViewId = targetPane.view
     const currentView = currentViewId ? controller.layout.views[currentViewId] : null
 
-    const isExistingTask = Object.values(controller.layout.views).some(view =>
+    const existingTask = Object.values(controller.layout.views).find(view =>
       resourceKey(view.resource) === resourceKey(resource)
       && (view.location === 'main' || view.location === undefined),
     )
 
+    const isExistingTask = !!existingTask
+    const existingPane = existingTask && controller.owner(existingTask.id)
+    const showRoute = async () => {
+      const destinationWindow = existingPane && !destination.move ? controller.windowOfPane(existingPane.id) : windowId
+      if (destinationWindow === 'main')
+        await router.push('/tasks')
+    }
+    if (existingTask && !destination.move && options.focusWindow?.(existingTask.id)) {
+      navigationVersion++
+      try {
+        await pool.open(existingTask.resource)
+        return existingTask.id
+      }
+      catch (error) {
+        onError(error)
+        return null
+      }
+    }
+    let discardConfirmed = false
     const currentResource = currentView ? parseTaskResource(currentView.resource) : null
     if (!destination.direction && !isExistingTask && currentView && currentResource?.scheme === 'draft') {
       if (resource.scheme === 'draft' && !destination.initialContent && !destination.prepareInput) {
@@ -85,53 +91,76 @@ export function useTaskNavigation(options: {
         const targetSpaceId = resource.data.spaceId
         if (currentSpaceId === targetSpaceId) {
           controller.focus(currentView.id)
-          await router.push('/tasks')
-          return
+          await showRoute()
+          return currentView.id
         }
       }
       if (await isDraftDirty(currentView)) {
         if (destination.initialContent || destination.prepareInput)
           return activateTask(resource, title, { ...destination, direction: 'right' })
-        const action = await options.chooseReplacement()
+        const action = await options.chooseReplacement(windowId, destination.signal)
+        if (destination.signal?.aborted || controller.pane(targetPaneId)?.view !== currentView.id)
+          return null
         if (action === 'cancel') {
           controller.focus(currentView.id)
-          return
+          return null
         }
         if (action === 'split') {
           return activateTask(resource, title, { ...destination, direction: 'right' })
         }
-        confirmedDraftCloses.add(currentView.id)
+        discardConfirmed = true
       }
     }
 
     navigationVersion += 1
     const version = routeVersion
     let id: string | null = null
+    let release: (() => void) | undefined
+    const preload = currentView && !destination.direction && !existingTask && resource.scheme === 'task' && (destination.move || currentResource?.scheme === 'draft')
     try {
       if (!destination.prepareInput)
-        await router.push('/tasks')
-      if (destination.signal?.aborted || version !== routeVersion)
-        return
-      id = await controller.open(resource, title, { paneId: targetPaneId, ...destination })
+        await showRoute()
+      if (destination.signal?.aborted || version !== routeVersion || controller.pane(targetPaneId)?.view !== targetPane.view
+        || (destination.move && existingTask && controller.owner(existingTask.id)?.id !== existingPane?.id)) {
+        return null
+      }
+      id = await controller.open(resource, title, { ...destination, paneId: targetPaneId }, preload || discardConfirmed
+        ? async (signal) => {
+          if (preload) {
+            const prepared = await pool.prepare(resource)
+            release = prepared.release
+            resource = prepared.resource
+          }
+          if (signal.aborted)
+            return null
+          if (discardConfirmed && currentView)
+            confirmedDraftCloses.set(signal, currentView.id)
+          return resource
+        }
+        : undefined)
     }
-    finally {
-      if (currentView)
-        confirmedDraftCloses.delete(currentView.id)
+    catch (error) {
+      if (!destination.signal?.aborted)
+        onError(error)
+      return null
     }
+    finally { release?.() }
     if (!id || (!destination.prepareInput && (destination.signal?.aborted || version !== routeVersion)))
-      return
+      return null
     let prepared = !destination.prepareInput
     try {
       const opened = controller.layout.views[id]
       if (!opened)
-        return
+        return null
+      if (controller.context.view?.id === id)
+        options.focusWindow?.(id)
       const task = await pool.open(opened.resource)
       if (!destination.signal?.aborted && controller.layout.views[id] && version === routeVersion) {
         if (destination.prepareInput) {
           prepared = await destination.prepareInput(id)
           if (!prepared)
-            return
-          await router.push('/tasks')
+            return null
+          await showRoute()
         }
         if (destination.initialContent) {
           task.workspace.composer.updateComposerContent(buddyUserContentToText(destination.initialContent), userContentToChatComposerDocument(destination.initialContent))
@@ -142,6 +171,7 @@ export function useTaskNavigation(options: {
     catch (error) {
       if (controller.layout.views[id])
         onError(error)
+      return null
     }
     finally {
       if (!prepared && !isExistingTask && controller.layout.views[id]) {
@@ -153,18 +183,16 @@ export function useTaskNavigation(options: {
         }
       }
     }
+    return id
   }
 
-  async function prepareClose(view: WorkbenchView): Promise<boolean> {
-    if (view.resource.scheme !== 'draft' || confirmedDraftCloses.has(view.id) || !await isDraftDirty(view))
+  async function prepareClose(view: WorkbenchView, windowId?: string, signal?: AbortSignal): Promise<boolean> {
+    if (view.resource.scheme !== 'draft' || (signal && confirmedDraftCloses.get(signal) === view.id) || !await isDraftDirty(view))
       return true
-    if (!await options.confirmDiscard())
-      return false
-    confirmedDraftCloses.add(view.id)
-    return true
+    return options.confirmDiscard(windowId, signal)
   }
 
-  return { activateTask, prepareClose, finishClose: (id: string) => confirmedDraftCloses.delete(id), get version() {
+  return { activateTask, prepareClose, get version() {
     return navigationVersion
   } }
 }

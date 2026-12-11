@@ -6,9 +6,10 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { WorkbenchMenuActions } from '@/shared/ui/contributions/workbenchUiContext'
 import { MoreHorizontal20Regular } from '@vicons/fluent'
 import { useResizeObserver } from '@vueuse/core'
-import { NButton, NInputNumber, NPopover } from 'naive-ui'
+import { NButton, NInputNumber } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import BuddyChatTokenUsage from './BuddyChatTokenUsage.vue'
 import BuddyChatUsageDetails from './BuddyChatUsageDetails.vue'
@@ -92,10 +93,10 @@ function runMenuItem(key: string) {
       </div>
     </div>
     <div v-if="hasMenu" class="inline-flex flex-none" :class="{ 'absolute left-0': !hasActions, 'order-first': folded && hasActions }">
-      <NPopover :show="open" trigger="click" placement="bottom-end" to=".buddy-app" :show-arrow="false" @update:show="setOpen">
-        <template #trigger>
+      <ContentWindowPopover :show="open" trigger="click" placement="bottom-end" to=".buddy-app" :show-arrow="false" @update:show="setOpen">
+        <template #trigger="triggerProps">
           <NButton
-            ref="trigger" quaternary size="tiny" class="buddy-icon-button" aria-haspopup="dialog"
+            ref="trigger" v-bind="triggerProps" quaternary size="tiny" class="buddy-icon-button" aria-haspopup="dialog"
             :aria-expanded="open" :aria-label="t('desktop.tasks.moreActions')" :data-workbench-menu="menu?.items.length ? 'message.actions' : undefined"
             @keydown.esc.stop="dismiss"
           >
@@ -129,7 +130,7 @@ function runMenuItem(key: string) {
             </NButton>
           </div>
         </section>
-      </NPopover>
+      </ContentWindowPopover>
     </div>
   </div>
 </template>

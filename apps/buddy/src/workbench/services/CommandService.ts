@@ -8,6 +8,7 @@ export interface CommandInvocation {
   source?: CommandContext['source']
   arguments?: string
   paneId?: string
+  viewId?: string
 }
 export interface CommandExecution {
   readonly operationId: string

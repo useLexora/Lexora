@@ -2,8 +2,9 @@ import type { Ref } from 'vue'
 import type { ConversationCanvasDirection, ConversationCanvasNode } from '../../model/canvas/conversationCanvasLayout'
 import type { ConversationCanvasData } from './conversationCanvasContext'
 import { Graph, Snapline } from '@antv/x6'
-import { useResizeObserver } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { desktopThemeSnapshot } from '@/theme/desktopThemeState'
 import { conversationCanvasConnection } from '../../model/canvas/conversationCanvasConnections'
 import { createCanvasInteraction, resolveCanvasSimplifiedMode } from '../../model/canvas/conversationCanvasInteraction'
@@ -87,8 +88,8 @@ export function useConversationCanvas(options: {
   }
 
   function isCanvasInput(event: Event) {
-    const target = event.target
-    return target instanceof Node && (options.container.value?.contains(target) || options.minimapContainer.value?.contains(target))
+    const target = event.target as Node | null
+    return !!target && (options.container.value?.contains(target) || options.minimapContainer.value?.contains(target))
   }
 
   function onWheel(event: WheelEvent) {
@@ -413,9 +414,6 @@ export function useConversationCanvas(options: {
     inputSurface = options.container.value!.parentElement
     inputSurface?.addEventListener('wheel', onWheel, { capture: true, passive: true })
     inputSurface?.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('pointerup', onPointerEnd, true)
-    window.addEventListener('pointercancel', onPointerEnd, true)
-    window.addEventListener('blur', finishInteraction)
     value.use(new Snapline({ enabled: true, tolerance: 8 }))
     syncMinimap()
     value.on('node:change:position', ({ node }) => {
@@ -427,6 +425,10 @@ export function useConversationCanvas(options: {
     })
     sync()
   })
+  const { ownerDocument } = useContentWindowScope()
+  const ownerWindow = () => ownerDocument.value.defaultView
+  useEventListener(ownerWindow, ['pointerup', 'pointercancel'], onPointerEnd, true)
+  useEventListener(ownerWindow, 'blur', finishInteraction)
   watch(geometry, scheduleLayout, { flush: 'post' })
   watch(() => desktopThemeSnapshot.value.active.colors['canvas-grid'], (color) => {
     graph.value?.drawGrid({ args: { color, thickness: 1 } })
@@ -471,9 +473,6 @@ export function useConversationCanvas(options: {
   onBeforeUnmount(() => {
     inputSurface?.removeEventListener('wheel', onWheel, true)
     inputSurface?.removeEventListener('pointerdown', onPointerDown, true)
-    window.removeEventListener('pointerup', onPointerEnd, true)
-    window.removeEventListener('pointercancel', onPointerEnd, true)
-    window.removeEventListener('blur', finishInteraction)
     interaction.dispose()
     interacting.value = false
     cancelAnimationFrame(frame)

@@ -9,7 +9,7 @@ interface QuoteTextSpan {
 function indexQuoteText(body: HTMLElement) {
   const spans: QuoteTextSpan[] = []
   const text: string[] = []
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) => {
       const parent = node.parentElement
       return !parent || parent.closest(quoteExcludedSelector) || getComputedStyle(parent).userSelect === 'none'
@@ -57,7 +57,7 @@ export function findQuoteTextRanges(body: HTMLElement, quote: { text: string, te
     const to = Math.min(span.offsets.length, end - span.start)
     if (from >= to)
       return []
-    const range = document.createRange()
+    const range = body.ownerDocument.createRange()
     range.setStart(span.node, span.start > start ? 0 : span.offsets[from]!)
     range.setEnd(span.node, span.start + span.offsets.length < end ? span.node.length : span.offsets[to - 1]! + 1)
     return [range]

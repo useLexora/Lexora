@@ -7,14 +7,28 @@ import { computed, h, nextTick, shallowRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { panelResizeIcon } from '@/shared/ui/icon/panelResizeIcon'
+import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
 
-const props = defineProps<{ language: BuddyLocale, maximized: boolean, onLeft: boolean, canSwap: boolean }>()
+const props = defineProps<{ language: BuddyLocale, maximized: boolean, onLeft: boolean, canSwap: boolean, detachGroup?: { disabledReason?: string, run: () => void, empty?: boolean } }>()
 const emit = defineEmits<{ swap: [], toggleMaximize: [], close: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const menuOpen = shallowRef(false)
 const menuButton = useTemplateRef<HTMLButtonElement>('menuButton')
 const position = computed(() => props.onLeft ? 'left' : 'right')
 const options = computed<DropdownOption[]>(() => [
+  ...(props.detachGroup
+    ? [{
+        key: 'detach-group',
+        label: t(props.detachGroup.empty ? 'desktop.context.detachPanel' : 'desktop.context.detachGroup'),
+        icon: () => h(DesktopIcon, {
+          'aria-hidden': true,
+          'class': props.detachGroup?.disabledReason ? undefined : 'text-accent-text',
+          'component': DetachWindowIcon,
+        }),
+        disabled: !!props.detachGroup.disabledReason,
+        props: { 'role': 'menuitem', 'data-testid': 'context-window-detach-group', 'aria-disabled': !!props.detachGroup.disabledReason, 'aria-description': props.detachGroup.disabledReason, 'title': props.detachGroup.disabledReason },
+      }]
+    : []),
   ...(props.canSwap && !props.maximized
     ? [
         {
@@ -48,6 +62,11 @@ const options = computed<DropdownOption[]>(() => [
 ])
 
 async function select(key: string | number) {
+  if (key === 'detach-group') {
+    if (props.detachGroup && !props.detachGroup.disabledReason)
+      props.detachGroup.run()
+    return
+  }
   if (key === 'close') {
     emit('close')
     return

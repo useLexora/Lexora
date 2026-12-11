@@ -1,12 +1,12 @@
 import type { EventSnapshot } from '@buddy-shared/events/eventTypes'
 import type { ReadonlyJsonValue } from '@buddy-shared/workbench/workbenchState'
-import type { CommandContext, ResourceRef, SplitDirection, ViewLocation, WorkbenchLayout, WorkbenchNode, WorkbenchPane, WorkbenchView } from '../common/workbench'
+import type { CommandContext, PaneSlot, ResourceRef, SplitDirection, ViewLocation, WorkbenchLayout, WorkbenchNode, WorkbenchPane, WorkbenchView, WorkbenchWindowLayout } from '../common/workbench'
 import type { ContributionRegistry } from './ContributionRegistry'
 import type { PendingWorkbenchView } from './WorkbenchNavigation'
 import { Emitter, filterEvent, mapEvent } from '@buddy-shared/events/Emitter'
 import { copyEventSnapshot, freezeEventSnapshot } from '@buddy-shared/events/eventSnapshot'
 import { matchesWorkbenchContext } from '@buddy-shared/workbench/workbenchContext'
-import { createLayout, createPane, mapNode, panes, removePane, resourceKey } from '../common/workbench'
+import { applyPaneReturn, capturePaneSlot, createLayout, createPane, mapNode, panes, planPaneReturn, removePane, resourceKey } from '../common/workbench'
 import { CommandService } from './CommandService'
 import { ConfigurationService } from './ConfigurationService'
 import { ContextKeyService } from './ContextKeyService'
@@ -55,6 +55,7 @@ export type WorkbenchChange = { readonly type: 'layout', readonly change: Workbe
 interface PreparedClose {
   plans: ViewClosePlan[]
   targets: Map<string, WorkbenchView>
+  owners: Map<string, string | undefined>
   auxiliary: WorkbenchLayout['auxiliary']
   layoutRevision: number
 }
@@ -67,7 +68,7 @@ export class WorkbenchController {
   readonly interactions = new WorkbenchInteractions()
   readonly navigation = new WorkbenchNavigation()
   readonly contextKeys = new ContextKeyService()
-  readonly #beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal) => Promise<ViewCloseDecision>
+  readonly #beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string) => Promise<ViewCloseDecision>
   readonly #changes = new Emitter<WorkbenchChange>(() => console.error('WORKBENCH_OBSERVER_FAILED'))
   readonly #closeResults = new Emitter<ViewCloseResult>(() => console.error('WORKBENCH_CLOSE_OBSERVER_FAILED'))
   readonly onDidChange = this.#changes.event
@@ -78,6 +79,7 @@ export class WorkbenchController {
   readonly #openRequests = new Map<string, AbortController>()
   readonly #completions = new Set<Promise<ViewCloseResult>>()
   #tail: Promise<unknown> = Promise.resolve()
+  #focusedWindow = 'main'
   #contextView: string | null = null
   #contextFocused = false
   #layoutRevision = 0
@@ -87,21 +89,21 @@ export class WorkbenchController {
   #stopping = false
   #disposal: Promise<void> | undefined
 
-  constructor(registry: ContributionRegistry, beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal) => Promise<ViewCloseDecision> = async () => true, layout = createLayout()) {
+  constructor(registry: ContributionRegistry, beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string) => Promise<ViewCloseDecision> = async () => true, layout = createLayout()) {
     this.#layout = copyEventSnapshot(layout)
     this.registry = registry
     this.configuration = new ConfigurationService(registry)
     this.commands = new CommandService(registry, (input) => {
       if (this.#stopping)
         return null
-      const context = this.context
-      if (!input.paneId)
-        return { ...context, source: input.source, arguments: input.arguments }
-      const pane = this.pane(input.paneId)
-      if (!pane)
+      if (!input.paneId && !input.viewId)
+        return { ...this.context, source: input.source, arguments: input.arguments }
+      const pane = input.paneId ? this.pane(input.paneId) : this.owner(input.viewId!)
+      const id = input.viewId ?? pane?.view
+      const view = id ? this.#layout.views[id] ?? null : null
+      if ((input.paneId && (!pane || (input.viewId && pane.view !== input.viewId))) || (input.viewId && !view))
         return null
-      const view = pane.view ? this.#layout.views[pane.view] ?? null : null
-      return { pane, view, source: input.source, arguments: input.arguments, values: { ...this.contextKeys.snapshot(), 'focus.area': 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': panes(this.#layout.root).length } }
+      return { pane, view, source: input.source, arguments: input.arguments, values: { ...this.contextKeys.snapshot(), 'focus.area': view?.location ?? 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': this.#paneCount(pane) } }
     })
     this.#beforeClose = beforeClose
     this.#subscriptions = [
@@ -127,6 +129,7 @@ export class WorkbenchController {
     const next = copyEventSnapshot(layout)
     this.#commit('restored', () => {
       this.#layout = next
+      this.#focusedWindow = 'main'
       this.#contextView = null
       this.#contextFocused = false
     })
@@ -140,17 +143,53 @@ export class WorkbenchController {
 
   get context(): CommandContext {
     const contextView = this.#contextView ? this.#layout.views[this.#contextView] : null
-    const pane = this.#contextFocused ? null : this.pane(this.#layout.activePane)
+    const active = this.windowActivePane(this.#focusedWindow)
+    const pane = !this.#contextFocused && active ? this.pane(active) : null
     const view = contextView ?? (pane?.view ? this.#layout.views[pane.view] ?? null : null)
-    return copyEventSnapshot({ pane, view, values: { ...this.contextKeys.snapshot(), 'focus.area': this.#contextFocused ? view?.location ?? 'context' : 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': panes(this.#layout.root).length } })
+    return copyEventSnapshot({ pane, view, values: { ...this.contextKeys.snapshot(), 'focus.area': this.#contextFocused ? view?.location ?? 'context' : 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': this.#paneCount(pane) } })
   }
 
-  pane(id: string): WorkbenchPane | null {
-    return panes(this.#layout.root).find(pane => pane.id === id) ?? null
+  windowRoot(id: string): WorkbenchNode | null { return this.#window(id)?.root ?? null }
+  windowActivePane(id: string): string | null { return this.#window(id)?.activePane ?? null }
+
+  #window(id: string) { return id === 'main' ? this.#layout : this.#layout.windows?.[id] }
+
+  windowOfPane(id: string): string | null {
+    if (panes(this.#layout.root).some(pane => pane.id === id))
+      return 'main'
+    return Object.entries(this.#layout.windows ?? {}).find(([, window]) => panes(window.root).some(pane => pane.id === id))?.[0] ?? null
   }
 
-  owner(id: string): WorkbenchPane | null {
-    return panes(this.#layout.root).find(pane => pane.view === id) ?? null
+  #allPanes() {
+    return [this.#layout, ...Object.values(this.#layout.windows ?? {})].flatMap(window => panes(window.root))
+  }
+
+  #paneCount(pane: WorkbenchPane | null) {
+    const window = this.#window(pane ? this.windowOfPane(pane.id)! : 'main')
+    return window ? panes(window.root).length : 0
+  }
+
+  pane(id: string): WorkbenchPane | null { return this.#allPanes().find(pane => pane.id === id) ?? null }
+  owner(id: string): WorkbenchPane | null { return this.#allPanes().find(pane => pane.view === id) ?? null }
+
+  #setWindow(id: string, change: Partial<WorkbenchWindowLayout>) {
+    if (id === 'main') {
+      if (change.root)
+        this.#layout.root = change.root
+      if (change.activePane)
+        this.#layout.activePane = change.activePane
+    }
+    else {
+      this.#layout.windows = { ...this.#layout.windows, [id]: { ...this.#layout.windows![id]!, ...change } }
+    }
+  }
+
+  #setActive(windowId: string, paneId: string) {
+    if (this.windowActivePane(windowId) !== paneId)
+      this.#setWindow(windowId, { activePane: paneId })
+    this.#focusedWindow = windowId
+    this.#contextView = null
+    this.#contextFocused = false
   }
 
   get renderedViews(): WorkbenchView[] {
@@ -207,7 +246,7 @@ export class WorkbenchController {
       await Promise.allSettled([...this.#completions])
   }
 
-  async open(resource: ResourceRef, title: string, options: OpenViewOptions = {}): Promise<string | null> {
+  async open(resource: ResourceRef, title: string, options: OpenViewOptions = {}, prepareReplacement?: (signal: AbortSignal) => Promise<ResourceRef | null>): Promise<string | null> {
     if (this.#stopping || options.signal?.aborted)
       return null
     if (this.#invokingBeforeClose)
@@ -218,7 +257,12 @@ export class WorkbenchController {
     const location = options.location ?? descriptor.locations[0]
     if (!descriptor.locations.includes(location))
       throw new Error(`View location is unavailable: ${descriptor.id}:${location}`)
-    const target = location === 'main' ? this.pane(options.paneId ?? this.#layout.activePane) ?? panes(this.#layout.root)[0]! : null
+    const target = location === 'main' ? this.pane(options.paneId ?? this.#layout.activePane) : null
+    if (location === 'main' && !target)
+      return null
+    const moving = options.move && Object.values(this.#layout.views).find(view => view.type === descriptor.id && resourceKey(view.resource) === resourceKey(resource))
+    const movingPane = moving ? this.owner(moving.id)?.id : undefined
+    const expectedTarget = options.move || prepareReplacement ? target : null
     const request = new AbortController()
     if (target) {
       this.#openRequests.get(target.id)?.abort()
@@ -235,6 +279,12 @@ export class WorkbenchController {
     }
     signal.addEventListener('abort', cancel, { once: true })
     try {
+      if (prepareReplacement && target?.view && !options.direction) {
+        const resolved = await prepareReplacement(signal)
+        if (!resolved || signal.aborted || this.pane(target.id)?.view !== target.view)
+          return null
+        resource = copyEventSnapshot(resolved)
+      }
       if (descriptor.prepareBeforeOpen && target?.view && !options.direction && !options.placement && !options.interactionId
         && !Object.values(this.#layout.views).some(view => view.type === descriptor.id && resourceKey(view.resource) === resourceKey(resource))) {
         prepared = this.navigation.begin(target.id, target.view, {
@@ -250,6 +300,8 @@ export class WorkbenchController {
       }
       const opened = await this.#enqueue(async () => {
         if (this.#stopping || options.signal?.aborted || (options.interactionId && !this.interactions.entries.has(options.interactionId)))
+          return null
+        if (expectedTarget && (this.pane(expectedTarget.id)?.view !== expectedTarget.view || (moving && (!this.#layout.views[moving.id] || this.owner(moving.id)?.id !== movingPane))))
           return null
         if (prepared && (this.pane(prepared.paneId)?.view !== prepared.previousViewId || this.navigation.find(prepared.view.id)?.status !== 'loading'))
           return null
@@ -276,35 +328,54 @@ export class WorkbenchController {
           this.#commit('opened', () => {
             this.#layout.views[view.id] = view
             if (options.focus !== false) {
+              this.#focusedWindow = 'main'
               this.#contextFocused = true
               this.#contextView = view.id
             }
           })
           return view.id
         }
-        const target = this.pane(options.paneId ?? this.#layout.activePane) ?? panes(this.#layout.root)[0]!
+        const target = this.pane(options.paneId ?? this.#layout.activePane)
+        if (!target)
+          return null
+        const windowId = this.windowOfPane(target.id)!
         const source = this.owner(view.id)
+        if (existing && !source)
+          return null
         if (source?.id === target.id) {
           this.activate(target.id)
           return view.id
         }
-        if (options.direction && panes(this.#layout.root).length >= 16 && !source)
+        if (!existing && (options.direction || !target.view) && Object.values(this.#layout.views).filter(item => item.location === 'main').length >= 16)
           return null
         const previous = !options.direction && target.view ? this.#layout.views[target.view] : null
-        const close = await this.#prepareClose(previous ? [previous.id] : [], options.signal)
+        const close = await this.#prepareClose(previous ? [previous.id] : [], options.signal, windowId)
         if (!close)
           return null
         if (this.#stopping || options.signal?.aborted || !this.#valid(close)
           || this.registry.views.get(descriptor.id) !== descriptor
+          || this.owner(view.id)?.id !== source?.id
           || this.pane(target.id)?.view !== target.view
           || (prepared && this.navigation.find(prepared.view.id)?.status !== 'loading')) {
           this.#cancel(close)
           return null
         }
+        if (!existing) {
+          const concurrent = Object.values(this.#layout.views).find(other => other.type === view.type && resourceKey(other.resource) === resourceKey(resource))
+          if (concurrent) {
+            this.#cancel(close)
+            if (options.move)
+              return null
+            if (options.focus !== false)
+              this.focus(concurrent.id)
+            return concurrent.id
+          }
+        }
         const revision = this.#commit(options.move ? 'moved' : 'opened', () => {
+          const returnSlot = source && this.#returnSlot(source)
           if (source)
             this.#collapse(source)
-          const destination = options.direction ? this.#split(target.id, options.direction) : this.pane(target.id)!
+          const destination = options.direction && target.view ? this.#split(windowId, target.id, options.direction) : this.pane(target.id)!
           for (const id of close.targets.keys()) {
             if (id !== previous?.id)
               this.#removeView(id)
@@ -312,12 +383,15 @@ export class WorkbenchController {
           if (previous)
             delete this.#layout.views[previous.id]
           this.#layout.views[view.id] = this.#layout.views[view.id] ?? view
-          this.#layout.root = mapNode(this.#layout.root, destination.id, () => ({ ...destination, view: view.id }))
-          if (!prepared || (this.#layout.activePane === target.id && !this.#contextFocused)) {
-            this.#layout.activePane = destination.id
-            this.#contextView = null
-            this.#contextFocused = false
-          }
+          const window = this.#layout.windows?.[windowId]
+          const returnSlots = { ...window?.returnSlots }
+          if (previous)
+            delete returnSlots[previous.id]
+          if (returnSlot)
+            returnSlots[view.id] = returnSlot
+          this.#setWindow(windowId, { root: mapNode(this.windowRoot(windowId)!, destination.id, () => ({ ...destination, view: view.id })), ...(window ? { returnSlots } : {}) })
+          if (!prepared || (this.windowActivePane(windowId) === target.id && !this.#contextFocused && this.#focusedWindow === windowId))
+            this.#setActive(windowId, destination.id)
           this.#applyAuxiliary(close)
         })
         completion = this.#complete(close, revision)
@@ -343,21 +417,20 @@ export class WorkbenchController {
   }
 
   activate(paneId: string): void {
-    if (!this.pane(paneId) || (this.#layout.activePane === paneId && !this.#contextFocused))
+    const windowId = this.windowOfPane(paneId)
+    if (!windowId || (this.#focusedWindow === windowId && this.windowActivePane(windowId) === paneId && !this.#contextFocused))
       return
-    this.#commit('activated', () => {
-      this.#layout.activePane = paneId
-      this.#contextView = null
-      this.#contextFocused = false
-    })
+    this.#commit('activated', () => this.#setActive(windowId, paneId))
   }
 
   focus(id: string): void {
     const pane = this.owner(id)
-    if (pane)
+    if (pane) {
       this.activate(pane.id)
-    else if (this.#layout.views[id] && this.#layout.views[id].location !== 'main')
+    }
+    else if (this.#layout.views[id]) {
       this.focusContext(id)
+    }
   }
 
   focusContext(id: string | null = null): void {
@@ -366,9 +439,56 @@ export class WorkbenchController {
     if (this.#contextFocused && this.#contextView === id)
       return
     this.#commit('activated', () => {
+      this.#focusedWindow = 'main'
       this.#contextFocused = true
       this.#contextView = id
     })
+  }
+
+  #returnSlot(pane: WorkbenchPane): PaneSlot | null {
+    const windowId = this.windowOfPane(pane.id)!
+    return windowId === 'main' ? capturePaneSlot(this.#layout.root, pane.id) : (pane.view && this.#layout.windows?.[windowId]?.returnSlots[pane.view]) || null
+  }
+
+  detachToWindow(windowId: string, resource: ResourceRef, title: string, legacy?: { slot: PaneSlot | null, vacantPaneId?: string }): string | null {
+    const descriptor = this.registry.resolve(resource)
+    if (this.#stopping || this.windowRoot(windowId) || !descriptor.locations.includes('main') || descriptor.multiple)
+      return null
+    const existing = Object.values(this.#layout.views).find(view => view.type === descriptor.id && resourceKey(view.resource) === resourceKey(resource))
+    if (!existing && Object.values(this.#layout.views).filter(view => view.location === 'main').length >= 16)
+      return null
+    const id = existing?.id ?? crypto.randomUUID()
+    const source = this.owner(id)
+    const slot = legacy ? legacy.slot : source && this.#returnSlot(source)
+    const pane = { ...createPane(), view: id }
+    if (source)
+      this.#openRequests.get(source.id)?.abort()
+    this.#commit('moved', () => {
+      if (source) {
+        if (source.id === legacy?.vacantPaneId)
+          this.#layout.root = mapNode(this.#layout.root, source.id, () => createPane(source.id))
+        else this.#collapse(source)
+      }
+      this.#layout.views[id] ??= { id, type: descriptor.id, location: 'main', resource: copyEventSnapshot(resource), title, state: {} }
+      this.#layout.windows = { ...this.#layout.windows, [windowId]: { root: pane, activePane: pane.id, returnSlots: slot ? { [id]: slot } : {} } }
+      this.#setActive(windowId, pane.id)
+    })
+    return id
+  }
+
+  restorePane(viewId: string): boolean {
+    const source = this.owner(viewId)
+    if (this.#stopping || !source || this.windowOfPane(source.id) === 'main')
+      return false
+    const plan = planPaneReturn(this.#layout.root, this.#layout.activePane, this.#returnSlot(source))
+    const { root, pane } = applyPaneReturn(this.#layout.root, viewId, plan)
+    this.#openRequests.get(pane.id)?.abort()
+    this.#commit('moved', () => {
+      this.#collapse(source)
+      this.#layout.root = root
+      this.#setActive('main', pane.id)
+    })
+    return true
   }
 
   move(viewId: string, destination: string, direction?: SplitDirection): Promise<string | null> {
@@ -396,6 +516,11 @@ export class WorkbenchController {
     }
     this.#commit('resized', () => {
       this.#layout.root = update(this.#layout.root)
+      for (const [id, window] of Object.entries(this.#layout.windows ?? {})) {
+        const root = update(window.root)
+        if (root !== window.root)
+          this.#setWindow(id, { root })
+      }
     })
   }
 
@@ -412,6 +537,23 @@ export class WorkbenchController {
       return
     this.#commit('updated', () => {
       this.#layout.views[id] = copyEventSnapshot({ ...view, ...change })
+    })
+  }
+
+  adoptMainResource(id: string, resource: ResourceRef, title: string): void {
+    const view = this.#layout.views[id]
+    if (!view || view.location !== 'main')
+      return
+    const key = resourceKey(resource)
+    const aliases = Object.values(this.#layout.views).filter(other => other.id !== id && other.type === view.type && resourceKey(other.resource) === key)
+    const inWindow = (id: string) => this.windowOfPane(this.owner(id)?.id ?? '') !== 'main'
+    const keep = view.resource.scheme === 'draft' || inWindow(id) ? view : aliases.find(other => inWindow(other.id)) ?? view
+    this.#commit('updated', () => {
+      for (const alias of [view, ...aliases]) {
+        if (alias.id !== keep.id)
+          this.#removeView(alias.id)
+      }
+      this.#layout.views[keep.id] = copyEventSnapshot({ ...keep, resource, title })
     })
   }
 
@@ -444,14 +586,14 @@ export class WorkbenchController {
     }
   }
 
-  close(id: string, signal?: AbortSignal): Promise<ViewCloseResult> { return this.closeMany([id], signal) }
+  close(id: string, signal?: AbortSignal, windowId?: string): Promise<ViewCloseResult> { return this.closeMany([id], signal, windowId) }
 
-  async closeMany(ids: readonly string[], signal?: AbortSignal): Promise<ViewCloseResult> {
+  async closeMany(ids: readonly string[], signal?: AbortSignal, windowId?: string): Promise<ViewCloseResult> {
     let completion: Promise<ViewCloseResult> | undefined
     const result = await this.#enqueue(async (): Promise<ViewCloseResult | null> => {
       if (this.#stopping || signal?.aborted)
         return { committed: false, status: 'cancelled' }
-      const prepared = await this.#prepareClose(ids, signal)
+      const prepared = await this.#prepareClose(ids, signal, windowId)
       if (!prepared)
         return { committed: false, status: 'cancelled' }
       if (this.#stopping || signal?.aborted || !this.#valid(prepared)) {
@@ -468,8 +610,8 @@ export class WorkbenchController {
     return result ?? await completion!
   }
 
-  async #prepareClose(ids: readonly string[], signal?: AbortSignal): Promise<PreparedClose | null> {
-    const prepared: PreparedClose = { plans: [], targets: new Map(), auxiliary: this.#layout.auxiliary, layoutRevision: this.#layoutRevision }
+  async #prepareClose(ids: readonly string[], signal?: AbortSignal, windowId?: string): Promise<PreparedClose | null> {
+    const prepared: PreparedClose = { plans: [], targets: new Map(), owners: new Map(), auxiliary: this.#layout.auxiliary, layoutRevision: this.#layoutRevision }
     const targets = new Set(ids)
     try {
       for (const id of targets) {
@@ -481,10 +623,12 @@ export class WorkbenchController {
         if (!view)
           continue
         prepared.targets.set(id, view)
+        prepared.owners.set(id, this.owner(id)?.id)
         let preparation: Promise<ViewCloseDecision>
         this.#invokingBeforeClose = true
         try {
-          preparation = this.#beforeClose(view, targets, signal)
+          const pane = this.owner(id)
+          preparation = this.#beforeClose(view, targets, signal, windowId ?? (pane ? this.windowOfPane(pane.id) ?? undefined : undefined))
         }
         finally { this.#invokingBeforeClose = false }
         const decision = await preparation
@@ -524,7 +668,7 @@ export class WorkbenchController {
     try {
       if (prepared.plans.some(plan => plan.validate && !plan.validate()))
         return false
-      return prepared.layoutRevision === this.#layoutRevision && [...prepared.targets].every(([id, view]) => this.#layout.views[id] === view)
+      return prepared.layoutRevision === this.#layoutRevision && [...prepared.targets].every(([id, view]) => this.#layout.views[id] === view && this.owner(id)?.id === prepared.owners.get(id))
     }
     catch {
       return false
@@ -565,12 +709,14 @@ export class WorkbenchController {
       return this.#layoutRevision
     const previous = this.#layout
     const focus = this.context
+    const focusedWindow = this.#focusedWindow
     this.#layout = { ...previous, views: { ...previous.views }, auxiliary: { ...previous.auxiliary } }
     try {
       mutate()
     }
     catch (error) {
       this.#layout = previous
+      this.#focusedWindow = focusedWindow
       this.#contextFocused = focus.values['focus.area'] !== 'main'
       this.#contextView = this.#contextFocused ? focus.view?.id ?? null : null
       throw error
@@ -580,7 +726,7 @@ export class WorkbenchController {
     const removedViewIds = Object.keys(previous.views).filter(id => !this.#layout.views[id])
     const auxiliaryChanged = [...new Set([...Object.keys(previous.auxiliary), ...Object.keys(this.#layout.auxiliary)])].some(key => previous.auxiliary[key] !== this.#layout.auxiliary[key])
     const changes: WorkbenchChange[] = []
-    if (previous.root !== this.#layout.root || previous.activePane !== this.#layout.activePane || changedViewIds.length || removedViewIds.length || auxiliaryChanged || kind === 'restored') {
+    if (previous.root !== this.#layout.root || previous.windows !== this.#layout.windows || previous.activePane !== this.#layout.activePane || changedViewIds.length || removedViewIds.length || auxiliaryChanged || kind === 'restored') {
       changes.push({ type: 'layout', change: Object.freeze({ revision: ++this.#layoutRevision, kind, changedViewIds: Object.freeze(changedViewIds), removedViewIds: Object.freeze(removedViewIds), snapshot: this.#layout }) })
       this.#revision++
     }
@@ -623,10 +769,10 @@ export class WorkbenchController {
     return next
   }
 
-  #split(paneId: string, direction: SplitDirection): WorkbenchPane {
+  #split(windowId: string, paneId: string, direction: SplitDirection): WorkbenchPane {
     const next = createPane()
     const before = direction === 'left' || direction === 'up'
-    this.#layout.root = mapNode(this.#layout.root, paneId, node => ({
+    const root = mapNode(this.windowRoot(windowId)!, paneId, node => ({
       kind: 'split',
       id: crypto.randomUUID(),
       ratio: 0.5,
@@ -634,19 +780,33 @@ export class WorkbenchController {
       first: before ? next : node,
       second: before ? node : next,
     }))
+    this.#setWindow(windowId, { root })
     return next
   }
 
   #collapse(pane: WorkbenchPane): void {
-    this.#layout.root = removePane(this.#layout.root, pane.id) ?? createPane(pane.id)
+    const windowId = this.windowOfPane(pane.id)!
+    const window = this.#window(windowId)!
+    const root = removePane(window.root, pane.id) ?? (windowId === 'main' ? createPane(pane.id) : null)
+    if (root) {
+      const returnSlots = { ...this.#layout.windows?.[windowId]?.returnSlots }
+      if (pane.view)
+        delete returnSlots[pane.view]
+      this.#setWindow(windowId, { root, activePane: window.activePane === pane.id ? panes(root)[0]!.id : window.activePane, returnSlots })
+    }
+    else {
+      const windows = { ...this.#layout.windows }
+      delete windows[windowId]
+      this.#layout.windows = windows
+      if (this.#focusedWindow === windowId)
+        this.#focusedWindow = 'main'
+    }
     if (!this.pane(pane.id)) {
       for (const view of Object.values(this.#layout.views)) {
         if (view.mountInstanceId === pane.id)
           this.#removeView(view.id)
       }
     }
-    if (this.#layout.activePane === pane.id)
-      this.#layout.activePane = panes(this.#layout.root)[0]!.id
   }
 }
 export { restoreWorkbenchLayout } from './restoreWorkbenchLayout'

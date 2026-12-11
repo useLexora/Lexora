@@ -2,84 +2,129 @@
 import type { DesktopBrowserApi } from '@buddy-electron/shared/desktopApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
-import type { ContextPanelTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
+import type { TaskContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
-import { useMessage } from 'naive-ui'
-import { computed, defineAsyncComponent, shallowRef } from 'vue'
+import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
+import { computed, onScopeDispose, shallowReactive, watchEffect } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useFileOpening } from '@/modules/files'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
-import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
+import { contentWindows } from '@/platform/desktop/contentWindows'
+import ContentWindowScope from '@/platform/desktop/ContentWindowScope.vue'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
-import DesktopArtifactContextSurface from './DesktopArtifactContextSurface.vue'
-import DesktopBrowserContextSurface from './DesktopBrowserContextSurface.vue'
-import DesktopChangesContextSurface from './DesktopChangesContextSurface.vue'
-import DesktopFilesContextSurface from './DesktopFilesContextSurface.vue'
+import { presentContextTab } from './contextTabPresentation'
+import DesktopContextResourceGroup from './DesktopContextResourceGroup.vue'
 import DesktopFileSpacePicker from './DesktopFileSpacePicker.vue'
-import DesktopTaskContextPanel from './DesktopTaskContextPanel.vue'
+import { useContextResourceViews } from './useContextResourceViews'
 
-const props = defineProps<{
-  panel: TaskResourcePanel
-  context: TaskChatWorkspace['context']
-  language: BuddyLocale
-  visible: boolean
-}>()
-
-const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./terminal/DesktopTerminalContextSurface.vue'))
-
+const props = defineProps<{ panel: TaskResourcePanel, context: TaskChatWorkspace['context'], language: BuddyLocale, visible: boolean }>()
+const emit = defineEmits<{ focusTab: [tab: TaskContextTab | null] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { controller } = useWorkbench()
-const message = useMessage()
-const { actions, launch } = useWorkbenchLaunchers(controller)
-const { browser, browserGuests, clipboard } = useTaskEnvironment()
-const browserApi: DesktopBrowserApi = { ...browser, ensureSession: (conversationId, key) => props.panel.ensureBrowserSession(conversationId, key) }
-const activeTab = computed(() => props.panel.activeTab.value)
-const presentedBrowserTab = shallowRef<string | null>(null)
-const presentationPending = computed(() => activeTab.value?.kind === 'browser' && activeTab.value.id !== presentedBrowserTab.value)
-const tabs = computed<ContextPanelTab[]>(() => props.panel.tabs.value.map((tab) => {
-  if (tab.kind === 'view')
-    return { id: tab.id, pinned: tab.pinned, title: tab.label, dirty: tab.dirty, icon: 'file' }
-  if (tab.kind === 'artifact')
-    return { id: tab.id, pinned: tab.pinned, title: tab.artifact.name, icon: tab.artifact.kind === 'directory' ? 'folder' : 'file', fileName: tab.artifact.name }
-  if (tab.kind === 'terminal')
-    return { id: tab.id, pinned: tab.pinned, title: t('desktop.context.terminal'), tooltip: tab.cwd ? t('desktop.terminal.startDirectory', { path: tab.cwd }) : undefined, icon: 'terminal' }
-  if (tab.kind === 'files')
-    return { id: tab.id, pinned: tab.pinned, title: t('desktop.context.files'), icon: 'folder' }
-  if (tab.kind === 'changes')
-    return { id: tab.id, pinned: tab.pinned, title: t('desktop.context.changes'), icon: 'changes' }
-  const state = props.panel.browserStates.value[tab.id]
-  const title = !state || state.url === 'about:blank'
-    ? t('desktop.context.browserNewTab')
-    : state.title.trim() || t('desktop.context.browser')
-  return { id: tab.id, pinned: tab.pinned, title, icon: 'browser' }
-}))
-async function add(id: string) {
-  try {
-    await launch(id)
-  }
-  catch {
-    message.error(t('desktop.context.controlFailed'))
-  }
+const { browser, browserGuests } = useTaskEnvironment()
+const switchingProfiles = shallowReactive(new Set<string>())
+const browserApi: DesktopBrowserApi = {
+  ...browser,
+  ensureSession: (conversation, key) => props.panel.ensureBrowserSession(conversation, key),
+  async setProfileMode(sessionId, mode) {
+    switchingProfiles.add(sessionId)
+    try {
+      return await browser.setProfileMode(sessionId, mode)
+    }
+    finally {
+      switchingProfiles.delete(sessionId)
+    }
+  },
 }
+const { layout } = useWorkbench()
+const opening = useFileOpening()
+const views = useContextResourceViews(props.panel, props.context)
+const mainWindow = window
+const entries = computed(() => contentWindows.windows.value.filter(entry => entry.kind === 'context'))
+function canSelectFile(path: string) {
+  return !path || !opening || (opening.loaded.value && opening.resolve(path, 'inline').provider?.renderer !== 'extension')
+}
+function canMove(tab: TaskContextTab) {
+  if (tab.kind === 'browser') {
+    const state = props.panel.browserStates.value[tab.id]
+    const presentation = browserGuests.presentations
+    return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
+      && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
+  }
+  if (tab.kind === 'artifact' && tab.artifact.kind === 'file') {
+    const providers = opening?.resolve(tab.artifact.name, 'standalone') ?? resolveBuiltinFileOpening(tab.artifact.name, 'standalone')
+    const provider = tab.providerId ? providers.candidates.find(provider => provider.id === tab.providerId) : providers.provider
+    return (!tab.providerId || !!provider) && provider?.renderer !== 'extension'
+  }
+  const workbenchViews = Object.values(layout.value.views)
+  if (tab.kind === 'files') {
+    if (!canSelectFile(tab.target.path))
+      return false
+    const owners = new Set(workbenchViews.filter(view => view.state.contextTabId === tab.id).map(view => view.id))
+    return !workbenchViews.some(view => typeof view.state.inlineOwner === 'string' && owners.has(view.state.inlineOwner))
+  }
+  if (tab.kind === 'view') {
+    const view = layout.value.views[tab.viewId]
+    return !!view && ['files.editor', 'files.preview'].includes(view.type) && canSelectFile(view.title)
+      && !workbenchViews.some(child => child.state.inlineOwner === view.id)
+  }
+  return true
+}
+onScopeDispose(props.panel.connectGroupWindows({
+  open: async (id, placement, options) => {
+    await contentWindows.open('context', t('desktop.context.windowTitle'), id, placement, options)
+  },
+  has: id => entries.value.some(entry => entry.id === id && !entry.window.closed),
+  close: id => contentWindows.close(id),
+  focus: id => contentWindows.focus(id),
+  onCloseRequest: callback => contentWindows.onCloseRequest(entry => entry.kind === 'context' ? callback(entry.id) : undefined),
+  onClosing: callback => contentWindows.onClosing((entry) => {
+    if (entry.kind === 'context')
+      callback(entry.id)
+  }),
+  canMove,
+}))
+function present(tab: TaskContextTab) {
+  const state = props.panel.browserStates.value[tab.id]
+  const detached = !!state && browserGuests.presentations?.location(state.sessionId) === 'window'
+  return { ...presentContextTab(tab, state, detached, t), movable: canMove(tab) }
+}
+const groups = computed(() => [null, ...entries.value].map((entry, index) => {
+  const id = entry?.id ?? 'main'
+  const tabs = props.panel.groupTabs(id).map(present)
+  const title = entries.value.length > 1 ? t('desktop.context.windowNumber', { number: index }) : t('desktop.context.windowTitle')
+  return { entry, id, title, tabs }
+}))
+const windows = computed(() => groups.value.filter(group => group.entry && props.panel.groupIds.value.includes(group.id)).map(({ id, title }) => ({ id, title })))
+const fileSpacePickerOverlay = computed(() => {
+  const groupId = props.panel.fileSpacePickerGroup.value
+  if (groupId === 'main')
+    return undefined
+  return entries.value.find(entry => entry.id === groupId && !entry.window.closed)?.overlay
+})
+watchEffect(() => {
+  for (const group of windows.value)
+    contentWindows.setTitle(group.id, group.title)
+})
 </script>
 
 <template>
-  <DesktopFileSpacePicker :show="panel.fileSpacePickerOpen.value" :spaces="panel.filePickerSpaces.value" :language="language" @update:show="panel.setFileSpacePickerOpen" @select="panel.openFiles" />
-  <DesktopTaskContextPanel :active-tab-id="activeTab?.id ?? null" :presentation-pending="presentationPending" :tabs="tabs" :language="language" :actions="actions" @add="add" @close-tab="panel.closeTab" @close-tabs="panel.closeTabs" @pin-tab="panel.setTabPinned" @select-tab="panel.selectTab">
-    <template v-if="$slots['header-actions']" #header-actions>
-      <slot name="header-actions" />
-    </template>
-    <DesktopFilesContextSurface :tab="activeTab?.kind === 'files' ? activeTab : null" :files="context.files" :has-tab="panel.hasTab" :language="language" @select="panel.selectFile">
-      <template #file-toolbar="bindings">
-        <slot name="file-toolbar" v-bind="bindings" />
-      </template>
-      <template #file="bindings">
-        <slot name="file" v-bind="bindings" />
-      </template>
-    </DesktopFilesContextSurface>
-    <DesktopChangesContextSurface :tab="activeTab?.kind === 'changes' ? activeTab : null" :context="context" :has-tab="panel.hasTab" :language="language" />
-    <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :guest-host="browserGuests" :state="panel.activeBrowserState.value" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @presented="presentedBrowserTab = $event" />
-    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal'" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
-    <DesktopArtifactContextSurface v-if="activeTab?.kind === 'artifact'" :key="activeTab.id" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
-    <slot v-if="activeTab?.kind === 'view'" name="view" :view-id="activeTab.viewId" />
-  </DesktopTaskContextPanel>
+  <DesktopFileSpacePicker :show="panel.fileSpacePickerOpen.value" :spaces="panel.filePickerSpaces.value" :overlay-target="fileSpacePickerOverlay" :language="language" @update:show="panel.setFileSpacePickerOpen" @select="(spaceId, directoryId) => panel.openFiles(spaceId, directoryId, panel.fileSpacePickerGroup.value)" />
+  <Teleport v-for="{ entry, id, tabs } in groups" :key="id" :to="entry?.root ?? 'body'" :disabled="!entry">
+    <ContentWindowScope :entry="entry">
+      <DesktopContextResourceGroup :data-browser-context-window="entry?.nativeName" data-workbench-context :group-id="id" :host-window="entry?.window ?? mainWindow" :tabs="tabs" :windows="windows" :browser-api="browserApi" :views="views" :can-select-file="canSelectFile" :panel="panel" :context="context" :language="language" :visible="!!entry || visible" @focus-tab="emit('focusTab', $event)">
+        <template v-if="!entry && $slots['header-actions']" #header-actions="bindings">
+          <slot name="header-actions" v-bind="bindings" />
+        </template>
+        <template #file-toolbar="bindings">
+          <slot name="file-toolbar" v-bind="bindings" />
+        </template>
+        <template #file="bindings">
+          <slot name="file" v-bind="bindings" />
+        </template>
+        <template #view="bindings">
+          <slot name="view" v-bind="bindings" />
+        </template>
+      </DesktopContextResourceGroup>
+    </ContentWindowScope>
+  </Teleport>
 </template>

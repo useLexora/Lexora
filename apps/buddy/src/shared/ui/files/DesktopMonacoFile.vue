@@ -8,7 +8,8 @@ import { loadDesktopMonaco, observeDesktopMonacoTheme } from '@/shared/ui/monaco
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
 import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoResourceQuote'
 
-const props = defineProps<{ text: string, path: string, wrap: boolean, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
+const props = defineProps<{ text: string, path: string, wrap: boolean, viewState?: Monaco.editor.ICodeEditorViewState | null, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
+const emit = defineEmits<{ viewState: [state: Monaco.editor.ICodeEditorViewState | null] }>()
 const { t } = useBuddyI18n(() => props.language)
 const activeEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor>()
 defineExpose({ ready: computed(() => !!activeEditor.value), reveal: (quote: BuddyTextQuote) => !!activeEditor.value && revealMonacoQuote(activeEditor.value, quote) })
@@ -56,6 +57,8 @@ watch(container, async (element, _previous, onCleanup) => {
   }
   onCleanup(() => {
     active = false
+    if (editor)
+      emit('viewState', editor.saveViewState())
     dispose()
   })
   if (!element)
@@ -94,6 +97,8 @@ watch(container, async (element, _previous, onCleanup) => {
       if (path !== previous?.[1])
         editor.setScrollTop(0)
     }, { immediate: true })
+    if (props.viewState)
+      editor.restoreViewState(props.viewState)
   }
   catch {
     dispose()

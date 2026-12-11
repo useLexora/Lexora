@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TaskChangesContextTab } from '../../model/context-panel/taskContextPanel'
+import type { useContextChanges } from './useContextChanges'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import { NSpin } from 'naive-ui'
 import { computed, nextTick, toRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -10,23 +10,15 @@ import DesktopContextSplit from '@/shared/ui/files/DesktopContextSplit.vue'
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
 import DesktopChangeList from './DesktopChangeList.vue'
 import DesktopChangeToolbar from './DesktopChangeToolbar.vue'
-import { useContextChanges } from './useContextChanges'
 
 const props = defineProps<{
   tab: TaskChangesContextTab | null
-  context: Pick<TaskChatWorkspace['context'], 'getChangeOverview' | 'getChangeSet'>
-  hasTab: (id: string) => boolean
+  changes: ReturnType<typeof useContextChanges>
   language: BuddyLocale
 }>()
 const { t } = useBuddyI18n(() => props.language)
 const changeTab = toRef(() => props.tab)
-const changes = useContextChanges({
-  hasTab: id => props.hasTab(id),
-  tab: changeTab,
-  getOverview: input => props.context.getChangeOverview(input),
-  getChangeSet: id => props.context.getChangeSet(id),
-})
-const changeView = changes.current
+const changeView = props.changes.current
 const allCollapsed = computed(() => {
   const view = changeView.value
   return Boolean(view?.detail?.files.length && view.detail.files.every(file => view.collapsedFiles.has(file.id)))
@@ -58,7 +50,7 @@ async function selectChangeFile(id: string) {
       <div v-else-if="!changeView.detail?.files.length" class="context-resource-state grid flex-1 min-w-0 min-h-0 p-[20px] text-[12px] text-muted">
         {{ t('desktop.context.noCapturedChanges') }}
       </div>
-      <DesktopChangeList v-else ref="changeList" :files="changeView.detail.files" :language="language" :collapsed-files="changeView.collapsedFiles" :wrap="changeView.wrap" :side-by-side="changeView.sideBySide" @toggle="changes.toggleFile" />
+      <DesktopChangeList v-else ref="changeList" v-model:scroll-top="changeView.scrollTop" :files="changeView.detail.files" :language="language" :collapsed-files="changeView.collapsedFiles" :wrap="changeView.wrap" :side-by-side="changeView.sideBySide" @toggle="changes.toggleFile" />
       <template #tree>
         <ExplorerTree v-model:expanded-keys="changeView.expandedKeys" :nodes="changes.nodes.value" :selected-key="changeView.selectedFileId" :language="language" @select="selectChangeFile" />
       </template>

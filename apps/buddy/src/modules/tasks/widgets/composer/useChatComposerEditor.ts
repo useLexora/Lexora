@@ -8,10 +8,11 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { EditorState, NodeSelection, Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { useEditor } from '@tiptap/vue-3'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
 import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { getChatImageLabels } from '../../model/attachments/chatAttachmentView'
@@ -38,7 +39,9 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   let isComposing = false
   let isHydrating = false
 
+  const { ownerDocument } = useContentWindowScope()
   const editor = useEditor({
+    element: ownerDocument.value.createElement('div'),
     content: contentJSON.value,
     extensions: [
       Extension.create({
@@ -144,6 +147,26 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         options.onUpdateContent(serializedContent.value.content, nextContent)
     },
   })
+
+  let surface: HTMLElement | null = null
+  let migration = 0
+  onScopeDispose(() => migration++)
+  watch(ownerDocument, () => {
+    const current = editor.value
+    if (!current)
+      return
+    const version = ++migration
+    if (!surface) {
+      surface = current.view.dom.parentElement
+      current.unmount()
+    }
+    void nextTick(() => {
+      if (surface && version === migration) {
+        current.mount(surface)
+        surface = null
+      }
+    })
+  }, { flush: 'sync' })
 
   watch(options.isSending, () => {
     const current = editor.value

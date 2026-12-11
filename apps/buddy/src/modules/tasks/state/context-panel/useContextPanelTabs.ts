@@ -3,6 +3,7 @@ import type { Ref } from 'vue'
 import type { ContextPanelScope, ContextPanelSelectionScope, TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import { computed, readonly, shallowReactive, shallowRef, watch } from 'vue'
 import { contextPanelSelectionScope, isAgentBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
+import { useContextTabSlots } from './useContextTabSlots'
 
 export function useContextPanelTabs(options: {
   mode: Readonly<Ref<DesktopContextPanelMode>>
@@ -12,12 +13,16 @@ export function useContextPanelTabs(options: {
 }) {
   const resources = shallowRef<readonly TaskContextTab[]>([])
   const selections = shallowReactive(new Map<ContextPanelSelectionScope, string>())
+  const windowSelections = shallowReactive(new Map<string, string>())
+  const focusedGroup = shallowRef('main')
   const discardedScopes = new Set<ContextPanelScope>()
   const taskScope = computed<ContextPanelScope>(() => options.conversationId.value
     ? taskContextPanelScope(options.conversationId.value)
     : options.draftId.value ? `draft:${options.draftId.value}` : 'workspace')
   const scope = computed<ContextPanelScope>(() => options.mode.value === 'independent' ? 'independent' : taskScope.value)
   const selectionScope = computed(() => selectionFor(taskScope.value))
+  const slots = useContextTabSlots(resources, (a, b) => selectionFor(a.scope) === selectionFor(b.scope), tab => inScope(tab, selectionScope.value))
+  const { groupOf, groupIds } = slots
   const tabs = computed(() => scopeTabs(selectionScope.value))
   const activeTab = computed(() => selectedTab(selectionScope.value))
 
@@ -49,8 +54,12 @@ export function useContextPanelTabs(options: {
     selections.delete(draftScope)
   }
 
+  function inScope(tab: TaskContextTab, scope: ContextPanelSelectionScope) {
+    return scope === 'independent' || (scope.startsWith('space:') ? selectionFor(tab.scope, 'space') === scope : tab.scope === scope)
+  }
+
   function scopeTabs(scope: ContextPanelSelectionScope) {
-    const visible = scope === 'independent' ? resources.value : resources.value.filter(tab => scope.startsWith('space:') ? selectionFor(tab.scope, 'space') === scope : tab.scope === scope)
+    const visible = resources.value.filter(tab => groupOf(tab.id) === 'main' && inScope(tab, scope))
     return visible.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
   }
 
@@ -59,19 +68,50 @@ export function useContextPanelTabs(options: {
     return tabs.find(tab => tab.id === selections.get(scope)) ?? tabs.findLast(tab => !isAgentBrowserTab(tab)) ?? null
   }
 
+  function groupTabs(groupId: string) {
+    return groupId === 'main' ? tabs.value : slots.windowTabs(groupId).toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+  }
+
+  function groupActiveTab(groupId: string) {
+    if (groupId === 'main')
+      return activeTab.value
+    const members = groupTabs(groupId)
+    return members.find(tab => tab.id === windowSelections.get(groupId)) ?? members.find(tab => !isAgentBrowserTab(tab)) ?? null
+  }
+
   function select(id: string) {
-    if (tabs.value.some(tab => tab.id === id))
+    const group = groupOf(id)
+    if (group !== 'main')
+      windowSelections.set(group, id)
+    else if (tabs.value.some(tab => tab.id === id))
       selections.set(selectionScope.value, id)
   }
 
-  function put(tab: TaskContextTab, activate = true) {
+  function put(tab: TaskContextTab, activate = true, targetGroup?: string) {
     if (discardedScopes.has(tab.scope))
       return
-    resources.value = resources.value.some(item => item.id === tab.id)
+    const exists = resources.value.some(item => item.id === tab.id)
+    if (!exists && targetGroup && targetGroup !== 'main')
+      slots.attach(tab.id, targetGroup)
+    resources.value = exists
       ? resources.value.map(item => item.id === tab.id ? { ...tab, pinned: item.pinned } : item)
       : [...resources.value, tab]
-    if (activate)
-      selections.set(selectionFor(tab.scope), tab.id)
+    if (activate) {
+      const group = groupOf(tab.id)
+      if (group !== 'main')
+        windowSelections.set(group, tab.id)
+      else
+        selections.set(selectionFor(tab.scope), tab.id)
+    }
+  }
+
+  function closeEmptyGroup(id: string) {
+    if (!slots.closeEmptyGroup(id))
+      return false
+    windowSelections.delete(id)
+    if (focusedGroup.value === id)
+      focusedGroup.value = 'main'
+    return true
   }
 
   function close(id: string) {
@@ -86,6 +126,13 @@ export function useContextPanelTabs(options: {
       else
         selections.delete(key)
     }
+    const group = groupOf(id)
+    slots.remove(id)
+    if (group !== 'main' && !groupIds.value.includes(group)) {
+      windowSelections.delete(group)
+      if (focusedGroup.value === group)
+        focusedGroup.value = 'main'
+    }
     resources.value = resources.value.filter(tab => tab.id !== id)
   }
 
@@ -94,8 +141,45 @@ export function useContextPanelTabs(options: {
   }
 
   function setPinned(id: string, pinned: boolean) {
-    if (tabs.value.some(tab => tab.id === id))
+    if (groupTabs(groupOf(id)).some(tab => tab.id === id))
       update(tab => tab.id === id ? { ...tab, pinned } : tab)
+  }
+
+  function move(id: string, targetId: string) {
+    const groupId = groupOf(id)
+    const members = groupTabs(groupId)
+    const source = members.find(tab => tab.id === id)
+    if (!source || id === targetId || !members.some(tab => tab.id === targetId && !!tab.pinned === !!source.pinned))
+      return
+    const selected = groupActiveTab(groupId)
+    if (selected)
+      select(selected.id)
+    slots.move(id, targetId)
+  }
+
+  function place(ids: readonly string[], destination: string, beforeId?: string | null, activeId: string | null | undefined = ids[0]) {
+    const previous = new Set(ids.map(groupOf))
+    if (!slots.place(ids, destination, beforeId))
+      return false
+    const active = resources.value.find(tab => tab.id === activeId && ids.includes(tab.id))
+    if (active) {
+      if (destination === 'main')
+        selections.set(selectionFor(active.scope), active.id)
+      else
+        windowSelections.set(destination, active.id)
+    }
+    for (const group of previous) {
+      if (group === 'main' || groupIds.value.includes(group))
+        continue
+      windowSelections.delete(group)
+      if (focusedGroup.value === group)
+        focusedGroup.value = destination
+    }
+    return true
+  }
+
+  function restoreGroups(value: unknown) {
+    slots.restore(value, (group, id) => windowSelections.set(group, id))
   }
 
   function retain(predicate: (tab: TaskContextTab) => boolean) {
@@ -130,7 +214,11 @@ export function useContextPanelTabs(options: {
     const tabs = resources.value.map(tab => tab.kind === 'terminal'
       ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
       : tab)
-    return { tabs, selections: [...selections] }
+    const groups = groupIds.value.flatMap((id) => {
+      const group = slots.snapshot(id)
+      return group.tabs.length ? [{ ...group, active: groupActiveTab(id)?.id }] : []
+    })
+    return { tabs, selections: [...selections], ...(groups.length && { groups }) }
   }
   function restoreSelections(values: readonly (readonly [ContextPanelSelectionScope, string])[]) {
     for (const [scope, id] of values) {
@@ -139,5 +227,5 @@ export function useContextPanelTabs(options: {
     }
   }
 
-  return { snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, update, retain, discard, discardDraft, adoptDraft }
+  return { place, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
 }

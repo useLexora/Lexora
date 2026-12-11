@@ -19,7 +19,7 @@ interface UseBrowserContextSurfaceOptions {
   tabId?: Readonly<Ref<string | undefined>>
   api: DesktopBrowserApi
   conversationId: Readonly<Ref<string | null>>
-  guestHost: DesktopBrowserGuestSurfaceHost
+  guestHost: Pick<DesktopBrowserGuestSurfaceHost, 'show' | 'hide'>
   surfaceElement: Readonly<Ref<HTMLElement | null>>
 }
 

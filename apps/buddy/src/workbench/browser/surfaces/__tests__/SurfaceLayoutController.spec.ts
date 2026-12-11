@@ -56,6 +56,33 @@ it('clips to its container while retaining the surface identity and uncut layout
   }
 })
 
+it('parks a surface when its task anchor moves to another document and restores the same element on return', async () => {
+  const layout = new SurfaceLayoutController()
+  const anchor = document.body.appendChild(document.createElement('div'))
+  const frame = document.body.appendChild(document.createElement('iframe'))
+  const child = document.implementation.createHTMLDocument()
+  anchor.getBoundingClientRect = () => new DOMRect(120, 65, 330, 28)
+  const options = { anchor, visible: true, interactive: true, layer: 'content' as const }
+  const lease = layout.attach(frame, options)
+  try {
+    layout.start()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(frame.style.visibility).toBe('visible')
+    child.body.append(anchor)
+    lease.update(options)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(frame.style.visibility).toBe('hidden')
+    expect(frame.inert).toBe(true)
+    document.body.append(anchor)
+    lease.update(options)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(frame.style.visibility).toBe('visible')
+    expect(frame.style.left).toBe('120px')
+    expect(frame.inert).toBe(false)
+  }
+  finally { layout.dispose() }
+})
+
 it('does not expose inactive anchors and ignores a released lease after another owner attaches', async () => {
   const layout = new SurfaceLayoutController()
   const anchor = document.createElement('div')

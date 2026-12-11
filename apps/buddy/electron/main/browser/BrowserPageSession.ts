@@ -144,8 +144,8 @@ export class BrowserPageSession {
     }
   }
 
-  async locateElement(input: BrowserLocateElementInput): Promise<boolean> {
-    const current = () => input.source.pageId === this.state.pageId && input.source.url === this.state.url
+  async locateElement(input: BrowserLocateElementInput, ownsSurface: () => boolean): Promise<boolean> {
+    const current = () => ownsSurface() && input.source.pageId === this.state.pageId && input.source.url === this.state.url
       && input.source.documentVersion === this.documentVersion && this.state.status === 'ready' && this.state.controller === 'human'
     if (!current())
       return false

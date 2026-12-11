@@ -11,6 +11,7 @@ export function useBrowserGuestHost(host: Readonly<ShallowRef<DesktopBrowserGues
   })
 
   return {
+    get presentations() { return host.value?.presentations ?? null },
     layout: () => host.value?.layout?.(),
     show(sessionId, surface) {
       surfaces.set(sessionId, surface)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ImagePreviewProps } from './imagePreviewChannel'
-import { NModal } from 'naive-ui'
 import { watch } from 'vue'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import BuddyImageViewer from './BuddyImageViewer.vue'
 import { useNativeImagePreview } from './useNativeImagePreview'
 
@@ -18,12 +18,12 @@ watch(() => props.sources.length, (length) => {
 </script>
 
 <template>
-  <NModal v-if="!native" v-model:show="show" :close-on-esc="true" :mask-closable="false">
+  <ContentWindowModal v-if="!native" v-model:show="show" :close-on-esc="true" :mask-closable="false">
     <BuddyImageViewer
       v-if="show && sources.length"
       v-model:current="current"
       :language="language" :sources="sources" :names="names" :reference-image="referenceImage" :referenced="referenced" :click-to-inspect="clickToInspect"
       @close="show = false"
     />
-  </NModal>
+  </ContentWindowModal>
 </template>

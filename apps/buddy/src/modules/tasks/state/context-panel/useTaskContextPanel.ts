@@ -11,7 +11,11 @@ import { readContextSelection, readContextTab } from '../../model/context-panel/
 import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextPanelTabs } from './useContextPanelTabs'
 
-export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
+export interface TaskContextPanelOptions extends UseTaskContextPanelOptions {
+  canOpenInGroup?: (tab: TaskContextTab, groupId: string) => boolean
+}
+
+export function useTaskContextPanel(options: TaskContextPanelOptions) {
   const store = useContextPanelTabs({ mode: options.mode, scopeSpaceIds: options.scopeSpaceIds, conversationId: options.activeConversationId, draftId: options.activeDraftId })
   const linked = computed(() => options.mode.value !== 'independent')
   const getSource = () => contextTabSource(store.activeTab.value)
@@ -44,17 +48,42 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
   watch(options.spaces, () => store.retain(isAvailable))
   watch([changeRevision, options.activeBranchId, options.activeConversationId, options.mode], ([revision, branchId]) => {
     store.update((tab) => {
-      if (tab.kind !== 'changes' || tab.id !== `changes:${tab.conversationId}` || tab.conversationId !== options.activeConversationId.value)
+      if (tab.kind !== 'changes' || tab.changeSet || tab.conversationId !== options.activeConversationId.value)
         return tab
       if (tab.branchId !== branchId)
-        return linked.value ? { ...tab, branchId, revision, changeSet: null, source: currentSource() } : tab
+        return linked.value && store.groupOf(tab.id) === 'main' ? { ...tab, branchId, revision, changeSet: null, source: currentSource() } : tab
       return tab.revision !== revision ? { ...tab, revision } : tab
     })
   })
 
-  function openTab(tab: TaskContextTab) {
-    store.put(tab)
-    void control.open()
+  function resolveTargetGroup(tab: TaskContextTab, targetGroup?: string) {
+    if (!targetGroup || targetGroup === 'main' || hasTab(tab.id))
+      return 'main'
+    if (!store.groupIds.value.includes(targetGroup))
+      return 'main'
+    if (options.canOpenInGroup && !options.canOpenInGroup(tab, targetGroup))
+      return 'main'
+    return targetGroup
+  }
+
+  function revealTab(id: string, targetGroup?: string) {
+    const group = store.groupOf(id)
+    if (group === 'main') {
+      void control.open()
+      if (targetGroup && targetGroup !== 'main')
+        options.focusContextGroup?.('main')
+    }
+    else {
+      store.focusGroup(group)
+      options.focusContextGroup?.(group)
+    }
+  }
+
+  function openTab(tab: TaskContextTab, targetGroup?: string) {
+    const destination = resolveTargetGroup(tab, targetGroup)
+    store.put(tab, true, destination === 'main' ? undefined : destination)
+    if (hasTab(tab.id))
+      revealTab(tab.id, targetGroup)
   }
 
   function currentSource(): ContextPanelSource | undefined {
@@ -63,7 +92,7 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     return conversationId && runId ? { conversationId, runId } : undefined
   }
 
-  function openArtifact(target: string | LocalArtifact, providerId?: string) {
+  function openArtifact(target: string | LocalArtifact, providerId?: string, targetGroup?: string) {
     const artifact = typeof target === 'string'
       ? options.runOutputs.value.flatMap(output => output.artifacts).find(item => item.artifactId === target)
       : target
@@ -71,20 +100,20 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
       return
     const id = artifactTabId(artifact.artifactId)
     const previous = store.resources.value.find(tab => tab.id === id)
-    openTab({ artifact, id, scope: taskContextPanelScope(artifact.conversationId), kind: 'artifact', label: artifact.name, providerId, viewMode: previous?.kind === 'artifact' && previous.providerId === providerId ? previous.viewMode : 'preview' })
+    openTab({ artifact, id, scope: taskContextPanelScope(artifact.conversationId), kind: 'artifact', label: artifact.name, providerId, viewMode: previous?.kind === 'artifact' && previous.providerId === providerId ? previous.viewMode : 'preview' }, targetGroup)
   }
 
   function setArtifactViewMode(tabId: string, viewMode: ArtifactViewMode) {
     store.update(tab => tab.id === tabId && tab.kind === 'artifact' ? { ...tab, viewMode } : tab)
   }
 
-  function openBrowser(source = currentSource()) {
-    const tab = spaceTaskBrowserTab(source?.conversationId ?? options.activeConversationId.value)
+  function openBrowser(source = currentSource(), browserKey?: string, targetGroup?: string) {
+    const tab = spaceTaskBrowserTab(source?.conversationId ?? options.activeConversationId.value, browserKey)
     if (tab)
-      openTab({ ...tab, source })
+      openTab({ ...tab, source }, targetGroup)
   }
 
-  function openChanges(target?: string | LocalChangeSetSummary, source?: ContextPanelSource, branchId = options.activeBranchId.value) {
+  function openChanges(target?: string | LocalChangeSetSummary, source?: ContextPanelSource, branchId = options.activeBranchId.value, targetGroup?: string) {
     const conversationId = source?.conversationId ?? options.activeConversationId.value
     if (!conversationId)
       return
@@ -93,8 +122,11 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
       : target
     if (target && (!changeSet || changeSet.conversationId !== conversationId))
       return
+    const overviewId = `changes:${conversationId}`
+    const existing = store.resources.value.find(tab => tab.kind === 'changes' && tab.conversationId === conversationId && !tab.changeSet && (store.groupOf(tab.id) === 'main' || tab.branchId === branchId))
+    const id = source && changeSet ? `change-set:${changeSet.changeSetId}` : existing?.id ?? (store.groupOf(overviewId) === 'main' ? overviewId : `${overviewId}:${crypto.randomUUID()}`)
     openTab({
-      id: source && changeSet ? `change-set:${changeSet.changeSetId}` : `changes:${conversationId}`,
+      id,
       scope: taskContextPanelScope(conversationId),
       kind: 'changes',
       conversationId,
@@ -102,15 +134,15 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
       revision: source && changeSet ? changeSet.updatedAt : changeRevision.value,
       changeSet: changeSet ?? null,
       source: source ?? currentSource(),
-    })
+    }, targetGroup)
   }
 
-  function addBrowser() {
+  function addBrowser(targetGroup?: string) {
     const browserKey = crypto.randomUUID()
-    openTab({ id: browserTabId(null, browserKey), scope: store.scope.value, kind: 'browser', conversationId: null, browserKey })
+    openTab({ id: browserTabId(null, browserKey), scope: store.scope.value, kind: 'browser', conversationId: null, browserKey }, targetGroup)
   }
 
-  function openFiles(spaceId: string, directoryId?: string) {
+  function openFiles(spaceId: string, directoryId?: string, targetGroup?: string) {
     const space = fileSpaces.value.find(space => space.id === spaceId)
     const directories = getActiveSpaceDirectories(space)
     const directory = directoryId ? directories.find(directory => directory.id === directoryId) : directories[0]
@@ -123,7 +155,7 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
       rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
       target: { spaceId: space.id, directoryId: directory.id, revision: directory.revision, path: '' },
       source: linked.value ? currentSource() : undefined,
-    })
+    }, targetGroup)
   }
 
   function locateFile(target: SpaceFileTarget, kind: 'file' | 'directory', source?: ContextPanelSource) {
@@ -171,9 +203,10 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     restoreSnapshot(value: unknown) {
       if (!value || typeof value !== 'object')
         return
-      const snapshot = value as { tabs?: unknown, selections?: unknown }
+      const snapshot = value as { tabs?: unknown, selections?: unknown, groups?: unknown }
       if (Array.isArray(snapshot.tabs))
         snapshot.tabs.slice(0, 512).forEach(restoreTab)
+      store.restoreGroups(snapshot.groups)
       if (Array.isArray(snapshot.selections)) {
         for (const selection of snapshot.selections) {
           const parsed = readContextSelection(selection)
@@ -182,9 +215,21 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
         }
       }
     },
+    place: store.place,
+    acceptsSlot: store.acceptsSlot,
+    originOf: store.originOf,
+    openEmptyGroup: store.openEmptyGroup,
+    closeEmptyGroup: store.closeEmptyGroup,
+    groupIds: store.groupIds,
+    groupOf: store.groupOf,
+    groupTabs: store.groupTabs,
+    groupActiveTab: store.groupActiveTab,
+    focusedTab: store.focusedTab,
+    focusGroup: store.focusGroup,
+    openPanel: control.open,
     snapshot: store.snapshot,
     restoreSelections: store.restoreSelections,
-    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty = false) => openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value, ...(source ? { source } : {}) }),
+    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty = false, targetGroup?: string) => openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value, ...(source ? { source } : {}) }, targetGroup),
     updateView: (viewId: string, label: string, dirty = false) => store.update(tab => tab.kind === 'view' && tab.viewId === viewId && (tab.label !== label || !!tab.dirty !== dirty) ? { ...tab, label, dirty } : tab),
     removeView: store.close,
     allTabs: store.resources,
@@ -197,12 +242,13 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     fileSpaces: readonly(fileSpaces),
     canAddChanges: readonly(canAddChanges),
     scope: store.scope,
-    registerTerminal(tab: TaskTerminalContextTab, activate: boolean) {
-      store.put(tab, activate)
+    registerTerminal(tab: TaskTerminalContextTab, activate: boolean, targetGroup?: string) {
+      const destination = resolveTargetGroup(tab, targetGroup)
+      store.put(tab, activate, destination === 'main' ? undefined : destination)
       if (!hasTab(tab.id))
         return false
       if (activate)
-        void control.open()
+        revealTab(tab.id, targetGroup)
       return true
     },
     adoptDraft: store.adoptDraft,
@@ -210,6 +256,7 @@ export function useTaskContextPanel(options: UseTaskContextPanelOptions) {
     addBrowser,
     closeTab: store.close,
     setTabPinned: store.setPinned,
+    moveTab: store.move,
     discardConversation: (id: string) => store.discard(taskContextPanelScope(id)),
     hasTab,
     openArtifact,

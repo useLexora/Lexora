@@ -4,7 +4,7 @@ import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { executionTargetSchema } from '@buddy-shared/executions/executionPresentationApi'
-import { useDialog, useMessage } from 'naive-ui'
+import { useMessage } from 'naive-ui'
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resolveBuddyLocale, translateBuddy } from '@/i18n/buddyI18n'
@@ -21,6 +21,7 @@ import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext, u
 import { useProvideSkillsContext } from '@/modules/skills'
 import { DesktopSkillReviewHost } from '@/modules/skills/ui'
 import { provideExecutionEnvironment, sessionReferenceNavigationKey, useProvideTaskEnvironment, useTaskIndex, useTaskResourcePanel } from '@/modules/tasks'
+import { registerTaskProjectionRenderer } from '@/modules/tasks/ui'
 import { useProvideDesktopUpdates } from '@/modules/updates'
 import { DesktopUpdateHost } from '@/modules/updates/ui'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
@@ -48,6 +49,7 @@ import { commandLabel } from '@/workbench/common/workbench'
 import { useDesktopPages } from '../router/useDesktopPages'
 import { useDesktopShellState } from '../shell/useDesktopShellState'
 import { resolveUserProfile } from '../shell/userProfile'
+import { closeConfirmations, confirmViewClose } from '../workbench/closeConfirmation'
 import { createWorkbenchDataPort } from '../workbench/createWorkbenchDataPort'
 import { desktopWorkbenchKey } from '../workbench/desktopWorkbenchContext'
 import { registerResourceContributions } from '../workbench/registerResourceContributions'
@@ -56,6 +58,7 @@ import { useDesktopWorkbench } from '../workbench/useDesktopWorkbench'
 import { useExtensionContributions } from '../workbench/useExtensionContributions'
 import { useExtensionReferences } from '../workbench/useExtensionReferences'
 import { useTaskResourceSpaces } from '../workbench/useTaskResourceSpaces'
+import WorkbenchCloseConfirmation from '../workbench/WorkbenchCloseConfirmation.vue'
 import { createDesktopCapabilities } from './desktopCapabilities'
 import { useDesktopAppState } from './useDesktopAppState'
 import { useDesktopLifecycle } from './useDesktopLifecycle'
@@ -71,7 +74,6 @@ const guestCatalog = new BrowserGuestCatalog(api.browser)
 onScopeDispose(() => guestCatalog.dispose())
 const router = useRouter()
 const message = useMessage()
-const dialog = useDialog()
 const showTaskError = useTaskErrorMessage()
 const appState = useDesktopAppState({ api })
 const { stores } = appState
@@ -202,21 +204,15 @@ const resources = useTaskResourcePanel({
       },
     },
     onError: error => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.terminal.error', { reason: error instanceof Error ? error.message : String(error) })),
-    confirmClose: count => new Promise((resolve) => {
+    confirmClose: (count, windowId) => {
       const language = stores.applicationSettings.language.value
-      dialog.warning({
+      return confirmViewClose({
         title: translateBuddy(language, 'desktop.terminal.closeTitle'),
         content: translateBuddy(language, 'desktop.terminal.closeDetail', { count }),
-        positiveText: translateBuddy(language, 'desktop.terminal.endSession'),
-        negativeText: translateBuddy(language, 'common.cancel'),
-        positiveButtonProps: { type: 'error' },
-        onPositiveClick: () => resolve(true),
-        onNegativeClick: () => resolve(false),
-        onClose: () => resolve(false),
-        onMaskClick: () => resolve(false),
-        onEsc: () => resolve(false),
-      })
-    }),
+        cancel: translateBuddy(language, 'common.cancel'),
+        choices: [{ label: translateBuddy(language, 'desktop.terminal.endSession'), type: 'error' }],
+      }, windowId)
+    },
   },
   files: api.localChat.taskFiles,
   openFile: async (file, source, provider, current, signal) => {
@@ -242,8 +238,7 @@ const resources = useTaskResourcePanel({
         throw new Error('FILE_OPENER_UNAVAILABLE')
     },
   },
-  closeView: async id => (await workbench.controller.close(id)).status === 'closed',
-  closeFiles: workbench.closeContextFiles,
+  closeContextViews: workbench.closeContextViews,
   changeSets: computed(() => selectedTask.value?.workspace.transcript.changeSets.value ?? []),
   runOutputs: computed(() => selectedTask.value?.workspace.transcript.runOutputs.value ?? []),
   onError: error => message.error(error ? resolveLocalChatErrorMessage(error, stores.applicationSettings.language.value) : translateBuddy(stores.applicationSettings.language.value, 'desktop.context.controlFailed')),
@@ -337,7 +332,7 @@ const navigation = useDesktopNavigation({
     activeTaskId: workbench.activeTaskId,
     spaceId: computed(() => selectedTask.value?.session.spaceId.value ?? null),
     navigationVersion: () => workbench.navigationVersion,
-    openTask: (id, signal) => workbench.openTask(id, { signal }),
+    openTask: workbench.revealTask,
     startTask: spaceId => workbench.newTask({ spaceId }),
   },
   activeBranchId: computed(() => selectedTask.value?.workspace.session.activeBranchId.value ?? null),
@@ -358,8 +353,9 @@ provide(reviewOperationKey, navigation.reviewOperation)
 const recoveryWorkspace = computed(() => router.currentRoute.value.path === '/tasks' ? workbench.focusedTask.value?.workspace ?? null : null)
 async function openRecoveryTask(id: string, branchId: string, signal: AbortSignal) {
   await ready
-  if (!signal.aborted)
-    await workbench.openTask(id, { branchId, signal })
+  if (signal.aborted)
+    return false
+  await workbench.revealTask(id, signal, branchId)
   const workspace = recoveryWorkspace.value
   const viewId = workbench.activeViewId.value
   const view = viewId && workbench.controller.layout.views[viewId]
@@ -453,13 +449,14 @@ const userProfile = computed(() => resolveUserProfile(
   shell.appInfo.value,
 ))
 
-useProvideDesktopUi({
+const desktopUi = useProvideDesktopUi({
   isDark: desktopTheme.isDark,
   chat: computed(() => stores.applicationSettings.config.value?.desktop.chat ?? DEFAULT_DESKTOP_CHAT_PREFERENCES),
   language: stores.applicationSettings.language,
   appSidebarCollapsed: shell.appSidebarCollapsed,
   userName: computed(() => userProfile.value.userName),
 })
+onScopeDispose(registerTaskProjectionRenderer(desktopUi, buddyDirectory.profiles, desktopTheme.overrides))
 useProvideTaskEnvironment({
   resources,
   browser: api.browser,
@@ -529,6 +526,7 @@ watch(() => stores.applicationSettings.config.value?.desktop.language, (language
 </script>
 
 <template>
+  <WorkbenchCloseConfirmation v-for="[key, prompt] in closeConfirmations" :key="key" :prompt="prompt" />
   <WorkbenchSurfaceHost v-slot="{ layout }">
     <DesktopBrowserGuestHost ref="browserGuestHost" :api="api.browser" :catalog="guestCatalog" :layout="layout" />
     <DesktopExtensionFrameHost :layout="layout" />

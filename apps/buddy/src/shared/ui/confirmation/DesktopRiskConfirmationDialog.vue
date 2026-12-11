@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { NButton, NCheckbox, NModal } from 'naive-ui'
+import { NButton, NCheckbox } from 'naive-ui'
 import { shallowRef, watch } from 'vue'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 
 interface RiskConfirmationText {
   acknowledgement: string
@@ -37,7 +38,7 @@ function confirm() {
 </script>
 
 <template>
-  <NModal
+  <ContentWindowModal
     v-model:show="show"
     preset="dialog"
     type="error"
@@ -64,7 +65,7 @@ function confirm() {
         </NButton>
       </div>
     </template>
-  </NModal>
+  </ContentWindowModal>
 </template>
 
 <style scoped lang="scss">

@@ -7,9 +7,10 @@ import type { WorkbenchController } from '@/workbench/services/WorkbenchControll
 import { isTextArtifactMimeType } from '@buddy-shared/artifacts/artifactApi'
 import { buddyArtifactQuoteSchema, buddyBrowserQuoteSchema, buddyFileQuoteSchema, buddyMessageQuoteSchema } from '@buddy-shared/conversation/buddyUserContent'
 import { isMarkdownFile } from '@/shared/ui/files/fileDocumentPresentation'
-import { panes } from '@/workbench/common/workbench'
+import { mainViews } from '@/workbench/common/workbench'
 
 export interface BuiltinSelectionReferenceOptions {
+  focusView?: (id: string) => void
   controller: WorkbenchController
   pool: TaskWorkspacePool
   openFile: (target: SpaceFileTarget, current: () => boolean) => Promise<string | null | undefined>
@@ -27,12 +28,12 @@ function sourceOwner(scope: string | undefined, independent: boolean): string | 
 
 function captureTabScope(options: BuiltinSelectionReferenceOptions, request: SelectionReferenceLocateRequest) {
   const resources = options.resources()
-  let activeTabId = resources.activeTab.value?.id
+  let activeTabId = resources.focusedTab.value?.id
   return {
     resources,
-    current: () => request.current() && resources.activeTab.value?.id === activeTabId,
+    current: () => request.current() && resources.focusedTab.value?.id === activeTabId,
     acceptTab(id: string): boolean {
-      const selected = resources.activeTab.value?.id
+      const selected = resources.focusedTab.value?.id
       if (!request.current() || (selected !== activeTabId && selected !== id))
         return false
       activeTabId = selected
@@ -87,7 +88,7 @@ function createArtifactProvider(options: BuiltinSelectionReferenceOptions): Sele
   const captureSource: NonNullable<SelectionReferenceProvider['captureSource']> = (viewId) => {
     const resources = options.resources()
     const tab = resources.allTabs.value.find(tab => tab.id === viewId && tab.kind === 'artifact')
-    if (!tab || tab.kind !== 'artifact' || resources.activeTab.value?.id !== tab.id
+    if (!tab || tab.kind !== 'artifact' || resources.groupActiveTab(resources.groupOf(tab.id))?.id !== tab.id
       || tab.artifact.kind !== 'file' || (!isTextArtifactMimeType(tab.artifact.mimeType) && !isMarkdownFile(tab.artifact.name))) {
       return null
     }
@@ -112,7 +113,7 @@ function createArtifactProvider(options: BuiltinSelectionReferenceOptions): Sele
         if (!artifact || artifact.conversationId !== source.conversationId || artifact.runId !== source.runId || artifact.path !== source.path)
           return false
         await resources.openArtifact(artifact)
-        const tab = resources.activeTab.value
+        const tab = resources.focusedTab.value
         if (tab?.kind !== 'artifact' || tab.artifact.artifactId !== source.artifactId || !scope.acceptTab(tab.id))
           return false
         resources.setArtifactViewMode(tab.id, source.format === 'markdown' ? 'preview' : 'source')
@@ -138,7 +139,7 @@ function createBrowserProvider(options: BuiltinSelectionReferenceOptions): Selec
       const tabId = viewId.slice('browser:'.length)
       const resources = options.resources()
       const sourceIdentity = identity(resources, tabId)
-      if (!sourceIdentity || resources.activeTab.value?.id !== tabId)
+      if (!sourceIdentity || resources.groupActiveTab(resources.groupOf(tabId))?.id !== tabId)
         return null
       const tab = resources.allTabs.value.find(tab => tab.id === tabId)
       return { identity: sourceIdentity, owner: sourceOwner(tab?.scope, options.independent()) }
@@ -151,17 +152,20 @@ function createBrowserProvider(options: BuiltinSelectionReferenceOptions): Selec
       return async (request) => {
         const scope = captureTabScope(options, request)
         const { resources } = scope
-        const tab = resources.tabs.value.find(tab => tab.kind === 'browser' && resources.browserStates.value[tab.id]?.sessionId === reference.source.sessionId)
+        const tab = resources.allTabs.value.find(tab => tab.kind === 'browser' && resources.browserStates.value[tab.id]?.sessionId === reference.source.sessionId && resources.groupTabs(resources.groupOf(tab.id)).some(visible => visible.id === tab.id))
         const sourceIdentity = tab && identity(resources, tab.id)
         if (!tab || !sourceIdentity)
           return false
         const located = await options.browser?.locateElement({ source: reference.source, element: reference.element, text: reference.text })
         if (!located || !scope.current() || identity(resources, tab.id) !== sourceIdentity)
           return false
+        const groupId = resources.groupOf(tab.id)
         resources.selectTab(tab.id)
+        resources.focusGroup(groupId)
+        resources.focusWindow(groupId)
         if (!scope.acceptTab(tab.id))
           return false
-        if (!resources.isOpen.value)
+        if (groupId === 'main' && !resources.isOpen.value)
           resources.toggle()
         return request.current()
       }
@@ -191,10 +195,9 @@ function createChatProvider(options: BuiltinSelectionReferenceOptions): Selectio
         return null
       const reference = parsed.data
       return async (request) => {
-        const candidates = panes(options.controller.layout.root).flatMap((pane) => {
-          const view = pane.view ? options.controller.layout.views[pane.view] : null
-          const task = view && options.pool.peek(view.resource)
-          if (!view || !task || task.workspace.status.isClosing.value
+        const candidates = mainViews(options.controller.layout).flatMap((view) => {
+          const task = options.pool.peek(view.resource)
+          if (!task || task.workspace.status.isClosing.value
             || task.workspace.session.activeConversationId.value !== reference.source.conversationId) {
             return []
           }
@@ -212,7 +215,9 @@ function createChatProvider(options: BuiltinSelectionReferenceOptions): Selectio
             continue
           if (await request.revealMessage(candidate.view.id, reference, stillSameTask)) {
             return await request.navigate(async () => {
-              options.controller.focus(candidate.view.id)
+              if (options.focusView)
+                options.focusView(candidate.view.id)
+              else options.controller.focus(candidate.view.id)
               return true
             }, stillSameTask)
           }

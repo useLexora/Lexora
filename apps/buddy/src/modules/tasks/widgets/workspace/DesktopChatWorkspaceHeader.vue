@@ -2,6 +2,7 @@
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Chat20Regular } from '@vicons/fluent'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { vContentWindowDrop } from '@/platform/desktop/contentWindowDragZones'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
@@ -19,14 +20,14 @@ const { t } = useBuddyI18n(() => props.language)
 </script>
 
 <template>
-  <header class="desktop-chat-workspace-header flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header" data-theme-surface="header">
-    <div class="desktop-chat-workspace-header__copy grid min-w-0 flex-1 gap-[0.05rem] select-none">
+  <header v-content-window-drop="{ kind: 'task' }" data-content-tab-strip="task" class="desktop-chat-workspace-header flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header" data-theme-surface="header">
+    <div class="desktop-chat-workspace-header__copy flex h-full min-w-0 flex-1 items-center gap-[0.05rem] select-none">
       <slot name="title">
         <strong>{{ title }}</strong>
       </slot>
     </div>
 
-    <div class="flex min-w-0 flex-none items-center gap-[0.18rem]">
+    <div class="desktop-chat-workspace-header__actions flex min-w-0 flex-none items-center gap-[0.18rem]">
       <WorkbenchMenu target="task.actions" :task-id="taskId" />
       <slot name="leadingActions" />
       <button
@@ -59,6 +60,26 @@ const { t } = useBuddyI18n(() => props.language)
   strong {
     font-size: 0.88rem;
     font-weight: 660;
+  }
+}
+
+@container task-pane (max-width: 14rem) {
+  .desktop-chat-workspace-header {
+    display: grid;
+    gap: 0;
+    height: auto;
+    padding-inline: 0.25rem;
+  }
+
+  .desktop-chat-workspace-header__copy {
+    height: 2rem;
+    padding-inline: 0.5rem;
+  }
+
+  .desktop-chat-workspace-header__actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0;
   }
 }
 

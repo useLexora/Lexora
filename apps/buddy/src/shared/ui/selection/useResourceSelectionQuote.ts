@@ -6,6 +6,7 @@ import { useEventListener } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { getDirectSelectionReferenceTarget, useSelectionReferences } from './workbenchSelectionReferences'
 
 export type PrepareResourceQuote<T extends BuddySelectionQuote = BuddyResourceQuote> = (quote: T, x: number, y: number, intent: 'menu' | 'quote') => (() => void) | null
@@ -21,6 +22,7 @@ export function useResourceSelectionQuote(options: {
   notifyAdded?: (targetId: string) => boolean
   onAccepted?: (targetId: string, result: 'added' | 'duplicate') => void
 }) {
+  const { ownerDocument, ownerWindow } = useContentWindowScope()
   const references = useSelectionReferences()
   const message = useMessage()
   const { t } = useBuddyI18n(options.language)
@@ -102,10 +104,10 @@ export function useResourceSelectionQuote(options: {
       add(request, targetId)
   }
 
-  watch([options.viewId, options.ownerKey, options.visible], close, { flush: 'sync' })
-  useEventListener(window, 'resize', close)
-  useEventListener(window, 'blur', close)
-  useEventListener(document, 'keydown', (event) => {
+  watch([options.viewId, options.ownerKey, options.visible, ownerDocument], close, { flush: 'sync' })
+  useEventListener(ownerWindow, 'resize', close)
+  useEventListener(ownerWindow, 'blur', close)
+  useEventListener(ownerDocument, 'keydown', (event: KeyboardEvent) => {
     if (event.key === 'Escape' || event.key === 'Tab')
       close()
   })

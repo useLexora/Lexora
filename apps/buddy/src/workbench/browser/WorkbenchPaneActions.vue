@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import type { DropdownOption } from 'naive-ui'
 import type { SplitDirection } from '../common/workbench'
-import { Dismiss20Regular, MoreHorizontal20Regular, SplitHorizontal20Regular } from '@vicons/fluent'
-import { NDropdown } from 'naive-ui'
-import { computed, h } from 'vue'
+import { Dismiss20Regular, SplitHorizontal20Regular } from '@vicons/fluent'
+import { computed, h, shallowRef } from 'vue'
+import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { panes } from '../common/workbench'
 import { useWorkbench } from './workbenchContext'
+import WorkbenchPaneMenuButton from './WorkbenchPaneMenuButton.vue'
 
-const props = defineProps<{ viewId: string, actions?: DropdownOption[], label?: string }>()
+const props = defineProps<{ viewId: string, actions?: DropdownOption[], label?: string, detached?: boolean }>()
 const emit = defineEmits<{ split: [direction: SplitDirection], select: [key: string | number] }>()
 const { controller, labels, layout } = useWorkbench()
-const canClose = computed(() => panes(layout.value.root).length > 1)
+const menuOpen = shallowRef(false)
+const canClose = computed(() => props.detached || panes(layout.value.root).length > 1)
 const options = computed<DropdownOption[]>(() => {
   const items: DropdownOption[] = [
     {
@@ -46,9 +48,7 @@ function select(key: string | number) {
 </script>
 
 <template>
-  <NDropdown class="workbench-pane-menu buddy-spaced-submenus" trigger="click" placement="bottom-end" :options="options" @select="select">
-    <button class="workbench-pane-actions grid place-items-center w-8 h-8 border-0 rounded-icon text-fg bg-transparent cursor-pointer hover:bg-hover ui-focus-ring" type="button" :aria-label="label ?? labels.layout" data-testid="pane-layout-menu">
-      <DesktopIcon :component="MoreHorizontal20Regular" />
-    </button>
-  </NDropdown>
+  <ContentWindowDropdown v-slot="triggerProps" v-model:show="menuOpen" class="workbench-pane-menu buddy-spaced-submenus" trigger="click" placement="bottom-end" :options="options" @select="select">
+    <WorkbenchPaneMenuButton v-bind="triggerProps" :aria-expanded="menuOpen" :aria-label="label ?? labels.layout" />
+  </ContentWindowDropdown>
 </template>

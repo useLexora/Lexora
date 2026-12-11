@@ -5,7 +5,7 @@ import { onScopeDispose } from 'vue'
 
 export interface TerminalPanelPort {
   api: DesktopTerminalApi
-  confirmClose: (count: number) => Promise<boolean>
+  confirmClose: (count: number, windowId?: string) => Promise<boolean>
   onError: (error: unknown) => void
 }
 
@@ -18,18 +18,18 @@ function targetFor(scope: ContextPanelScope, spaceId: string | null): TerminalTa
 }
 
 export function useTaskTerminalSessions(port: TerminalPanelPort, context: ReturnType<typeof useTaskContextPanel>) {
-  const pending = new Set<{ scope: ContextPanelScope }>()
+  const pending = new Set<{ scope: ContextPanelScope, groupId?: string }>()
   onScopeDispose(() => pending.clear())
 
-  async function create(spaceId: string | null, current: () => boolean) {
-    const request = { scope: context.scope.value }
+  async function create(spaceId: string | null, current: () => boolean, targetGroup?: string) {
+    const request = { scope: context.scope.value, groupId: targetGroup }
     pending.add(request)
     try {
       const session = await port.api.create(targetFor(request.scope, spaceId))
       if (!session)
         return
       const tab: TaskTerminalContextTab = { kind: 'terminal', id: `terminal:${session.id}`, sessionId: session.id, cwd: session.cwd, scope: request.scope }
-      if (!pending.has(request) || !context.registerTerminal(tab, current()))
+      if (!pending.has(request) || !context.registerTerminal(tab, current(), request.groupId))
         await port.api.close(session.id)
     }
     catch (error) {
@@ -40,13 +40,8 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
     }
   }
 
-  async function close(tab: TaskTerminalContextTab) {
+  async function release(tab: TaskTerminalContextTab) {
     try {
-      const state = await port.api.snapshot(tab.sessionId)
-      if (!state)
-        return true
-      if (state.exitCode === null && !await port.confirmClose(1))
-        return false
       await port.api.close(tab.sessionId)
       return true
     }
@@ -56,12 +51,12 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
     }
   }
 
-  async function confirmDiscard(scope: ContextPanelScope) {
-    const ids = context.allTabs.value.flatMap(tab => tab.kind === 'terminal' && tab.scope === scope ? [tab.sessionId] : [])
+  async function confirmTabs(tabs: readonly TaskContextTab[], windowId?: string) {
+    const ids = tabs.flatMap(tab => tab.kind === 'terminal' ? [tab.sessionId] : [])
     try {
       const states = await Promise.all(ids.map(id => port.api.snapshot(id)))
       const count = states.filter(state => state?.exitCode === null).length
-      return count === 0 || await port.confirmClose(count)
+      return count === 0 || await port.confirmClose(count, windowId)
     }
     catch (error) {
       port.onError(error)
@@ -85,5 +80,9 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
     }
   }
 
-  return { create, close, confirmDiscard, discard, adoptDraft }
+  function confirmDiscard(scope: ContextPanelScope, windowId?: string) {
+    return confirmTabs(context.allTabs.value.filter(tab => tab.scope === scope), windowId)
+  }
+
+  return { create, release, confirmTabs, confirmDiscard, discard, adoptDraft }
 }

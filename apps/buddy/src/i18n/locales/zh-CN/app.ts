@@ -1,4 +1,7 @@
 export default {
+  'desktop.window.newDrop': '新窗口',
+  'desktop.window.returnDrop': '主窗口',
+  'desktop.window.mergeDrop': '此窗口',
   'desktop.error.buddyDisabled': '角色已停用，请启用后再运行',
   'desktop.error.buddyNotMember': '请先在任务右上角的“伙伴”中添加这位伙伴',
   'desktop.error.buddyLeaderProtected': '请先将其他伙伴设为本任务主角，再移除当前主角',

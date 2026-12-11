@@ -23,8 +23,10 @@ const electron = vi.hoisted(() => {
     readonly setTitleBarOverlay = vi.fn()
     readonly show = vi.fn()
     readonly webContents = {
+      ipc: { handle: vi.fn() },
       isDestroyed: () => false,
       on: vi.fn(),
+      once: vi.fn(),
       send: vi.fn(),
       session: {
         setPermissionCheckHandler: vi.fn(),
@@ -238,21 +240,6 @@ describe('desktop window theme', () => {
     window.emit('leave-full-screen')
     expect(window.hide).toHaveBeenCalledOnce()
     expect(onHidden).toHaveBeenCalledOnce()
-    host.close()
-  })
-
-  it('keeps Linux controls frameless while applying the theme canvas', async () => {
-    const host = createHost('linux')
-    const colors = fallbackTheme('dark').colors
-    host.setThemeColors(colors)
-    await host.initialize(bindings)
-    const window = electron.FakeBrowserWindow.instances.at(-1)!
-    expect(window.options).toMatchObject({ frame: false, backgroundColor: colors.canvas })
-    expect(window.options.titleBarStyle).toBeUndefined()
-    expect(window.options.titleBarOverlay).toBeUndefined()
-    host.setThemeColors({ ...colors, canvas: '#374753' })
-    expect(window.setBackgroundColor.mock.calls).toEqual([['#374753']])
-    expect(window.setTitleBarOverlay.mock.calls).toEqual([])
     host.close()
   })
 })

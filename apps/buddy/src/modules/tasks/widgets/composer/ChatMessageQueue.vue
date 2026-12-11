@@ -3,9 +3,10 @@ import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { buddyUserContentToText, getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
 import { ArrowEnterUp20Regular, Dismiss20Regular, Pause20Regular, TextBulletListLtr20Regular } from '@vicons/fluent'
-import { NButton, NPopover, NTooltip } from 'naive-ui'
-import { computed } from 'vue'
+import { NButton } from 'naive-ui'
+import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { getInputMaterialViews, inputMaterialText } from '../../model/materials/inputMaterialView'
 import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
@@ -19,6 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ cancel: [id: string], steer: [id: string] }>()
 const { t } = useBuddyI18n(() => props.language)
+const openId = shallowRef<string | null>(null)
 const rows = computed(() => props.items.map((item) => {
   const attachments = new Map(item.attachments.map(attachment => [attachment.id, attachment]))
   const snapshots = new Map(item.content.resourceSnapshots.map(snapshot => [snapshot.resourceId, snapshot]))
@@ -57,9 +59,9 @@ const rows = computed(() => props.items.map((item) => {
         <DesktopIcon :component="item.state === 'paused' ? Pause20Regular : TextBulletListLtr20Regular" />
       </span>
       <ChatInputMaterialStrip v-if="item.materials.length" class="flex-none max-w-[45%]" :materials="item.materials" :language="language" compact />
-      <NPopover trigger="click" placement="top-start" :show-arrow="false">
-        <template #trigger>
-          <button type="button" class="flex-1 min-w-0 overflow-hidden border-0 bg-transparent p-0 text-left text-[0.82rem] text-muted cursor-pointer ui-focus-ring">
+      <ContentWindowPopover :show="openId === item.id" trigger="click" placement="top-start" :show-arrow="false" @update:show="visible => { openId = visible ? item.id : null }">
+        <template #trigger="triggerProps">
+          <button v-bind="triggerProps" type="button" class="flex-1 min-w-0 overflow-hidden border-0 bg-transparent p-0 text-left text-[0.82rem] text-muted cursor-pointer ui-focus-ring">
             <span v-if="item.delivery" class="block truncate text-xs leading-5">
               <span v-if="item.recipient">{{ t('desktop.chat.inputDelivery.recipient') }} {{ item.recipient }} · </span>{{ item.status }}
             </span>
@@ -72,9 +74,9 @@ const rows = computed(() => props.items.map((item) => {
         <p class="max-w-[min(24rem,_80vw)] max-h-[40vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-fg">
           {{ item.text }}
         </p>
-      </NPopover>
+      </ContentWindowPopover>
       <div class="chat-message-queue__actions">
-        <NTooltip v-if="item.canSteer">
+        <ContentWindowTooltip v-if="item.canSteer">
           <template #trigger>
             <NButton class="buddy-icon-button" quaternary size="small" :loading="pending.has(item.id)" :disabled="pending.has(item.id) || item.differentBuddy" :aria-label="t('desktop.chat.queueSteer')" @click="emit('steer', item.id)">
               <template #icon>
@@ -83,7 +85,7 @@ const rows = computed(() => props.items.map((item) => {
             </NButton>
           </template>
           {{ item.differentBuddy ? (language === 'en-US' ? 'Waiting for the selected companion’s next turn' : '等待所选伙伴在下一轮处理') : t('desktop.chat.queueSteer') }}
-        </NTooltip>
+        </ContentWindowTooltip>
         <NButton class="buddy-icon-button" quaternary size="small" :disabled="pending.has(item.id)" :aria-label="t('desktop.chat.queueCancel')" @click="emit('cancel', item.id)">
           <template #icon>
             <DesktopIcon :component="Dismiss20Regular" />
