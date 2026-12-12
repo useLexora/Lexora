@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import type { WslConnectionError } from '@buddy-shared/spaces/wslWorkspace'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
-import { computed, shallowRef, watch } from 'vue'
+import { PlugDisconnected20Regular } from '@vicons/fluent'
+import { NButton } from 'naive-ui'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useFileOpening } from '@/modules/files'
@@ -23,6 +26,7 @@ import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
+import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopTaskArchiveNotice from '../task-index/DesktopTaskArchiveNotice.vue'
 import DesktopTaskEditorFrame from './DesktopTaskEditorFrame.vue'
 import DesktopTaskPartners from './DesktopTaskPartners.vue'
@@ -52,6 +56,51 @@ const { t } = useBuddyI18n(language)
 const { workspace } = tasks
 const { spaces, ...indexActions } = tasks.index
 const { activeSpace, activeTaskId, currentTitle } = tasks.session
+const connectionError = shallowRef<WslConnectionError | null>(null)
+const checking = shallowRef(false)
+const showBinding = shallowRef(false)
+let inFlight: Promise<boolean> | undefined
+let generation = 0
+function checkWorkspace(): Promise<boolean> {
+  const space = activeSpace.value
+  if (!space?.wsl || !props.active)
+    return Promise.resolve(true)
+  if (inFlight)
+    return inFlight
+  const token = generation
+  checking.value = true
+  const api = requireDesktopApi().app.wsl
+  const path = space.primaryDirectory?.root
+  const check = api?.supported && path ? api.checkBinding({ expected: { ...space.wsl }, path }) : Promise.resolve<WslConnectionError>('distribution')
+  inFlight = check.catch((): WslConnectionError => 'distribution').then((reason) => {
+    if (generation !== token)
+      return false
+    connectionError.value = reason
+    return reason === null
+  }).finally(() => {
+    if (generation === token) {
+      checking.value = false
+      inFlight = undefined
+    }
+  })
+  return inFlight
+}
+function refreshBinding() {
+  void checkWorkspace()
+}
+watch([() => activeSpace.value?.id, () => activeSpace.value?.primaryDirectory?.revision, () => props.active], () => {
+  generation++
+  inFlight = undefined
+  checking.value = false
+  connectionError.value = null
+  showBinding.value = false
+  refreshBinding()
+}, { immediate: true, flush: 'sync' })
+window.addEventListener('focus', refreshBinding)
+onScopeDispose(() => {
+  generation++
+  window.removeEventListener('focus', refreshBinding)
+})
 const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
   task: () => ({
     taskId: activeTaskId.value,
@@ -154,6 +203,8 @@ useProvideChatContent({
       :result-intent="taskResultIntent"
       :reveal-message-id="notificationTargetMessageId"
       :workspace="workspace"
+      :workspace-unavailable="!!connectionError || checking"
+      :check-workspace="activeSpace?.wsl ? checkWorkspace : undefined"
       @ready="emit('ready')"
       @show-canvas="viewMode = 'canvas'"
       @open-settings="router.push(desktopRouteLocations.settings($event))"
@@ -162,13 +213,30 @@ useProvideChatContent({
       @open-node-changes="contextActions.openChanges"
       @open-changes="contextActions.openChanges"
     >
-      <template v-if="activeTaskId === null" #composerLeadingContext>
+      <template v-if="connectionError && activeSpace?.wsl" #connectionNotice>
+        <div class="mb-[7px] flex flex-wrap items-center gap-2 rounded-menu border border-solid border-warning-border bg-warning-surface px-[9px] py-[6px] text-[13px] text-warning" role="status">
+          <DesktopIcon :component="PlugDisconnected20Regular" :size="16" />
+          <span class="min-w-0 flex-1">{{ t(connectionError === 'identity' || connectionError === 'replaced' || connectionError === 'directory' ? `desktop.wsl.error.${connectionError}` : 'desktop.wsl.offline', { name: activeSpace.wsl.distributionName }) }}</span>
+          <NButton v-if="connectionError === 'identity' || connectionError === 'replaced'" size="tiny" text :aria-expanded="showBinding" @click="showBinding = !showBinding">
+            {{ t('desktop.wsl.binding') }}
+          </NButton>
+          <NButton class="font-600" type="warning" size="small" text :loading="checking" @click="refreshBinding">
+            {{ t('desktop.wsl.reconnect') }}
+          </NButton>
+          <div v-if="showBinding" class="basis-full text-muted">
+            {{ activeSpace.wsl.distributionName }} · {{ activeSpace.wsl.user }} (UID {{ activeSpace.wsl.uid }})<br><code>{{ activeSpace.primaryDirectory?.root }}</code>
+          </div>
+        </div>
+      </template>
+      <template v-if="activeTaskId === null || activeSpace?.wsl" #composerLeadingContext>
         <DesktopTaskSpaceSelector
           :active-space="activeSpace"
+          :bound="activeTaskId !== null"
           :language="language"
           :spaces="spaces"
           :select-directory="indexActions.selectSpaceDirectory"
           :create-space="indexActions.createSpace"
+          :update-space="indexActions.updateSpace"
           @select-space="startTask"
         />
       </template>

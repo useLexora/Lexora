@@ -19,6 +19,7 @@ import { useExplorerCommands } from './useExplorerCommands'
 const props = defineProps<{
   nodes: readonly ExplorerNode[]
   loadingKeys: ReadonlySet<string>
+  rootReady: boolean
   target: SpaceFileTarget
   language: BuddyLocale
   api: Pick<LocalChatApi['spaces'], 'revealFile' | 'copyFilePath' | 'fileHistory' | 'acknowledgeFileOperation' | 'cancelFileOperation' | 'onFilesChanged'>
@@ -30,16 +31,14 @@ const { t } = useBuddyI18n(() => props.language)
 const expandedKeys = defineModel<string[]>('expandedKeys', { required: true })
 const menu = shallowRef<{ node: ExplorerNode | null } | null>(null)
 const menuPosition = shallowRef({ x: 0, y: 0 })
+const recoveryFailed = shallowRef(false)
 const recoveryOperations = shallowRef<SpaceFileOperation[]>([])
 const platform = shallowRef<string | null>(null)
 const commands = useExplorerCommands({
   target: () => props.target,
   language: () => props.language,
   api: props.api,
-  refresh: async () => {
-    await props.refresh()
-    await refreshRecovery()
-  },
+  refresh: () => props.refresh(),
 })
 const { labels, busy, nameRequest, nameError, clipboard } = commands
 const error = shallowRef('')
@@ -67,14 +66,19 @@ async function refreshRecovery() {
   const target = { ...props.target }
   try {
     const result = await props.api.fileHistory(target)
-    if (props.target.directoryId === target.directoryId && props.target.revision === target.revision)
+    if (props.target.directoryId === target.directoryId && props.target.revision === target.revision) {
+      recoveryFailed.value = false
       recoveryOperations.value = result.filter(operation => operation.status === 'needs-recovery')
+    }
   }
-  catch { error.value = labels.value.failure }
+  catch {
+    if (props.target.directoryId === target.directoryId && props.target.revision === target.revision)
+      recoveryFailed.value = true
+  }
 }
-watch(() => `${props.target.directoryId}:${props.target.revision}`, () => {
-  recoveryOperations.value = []
-  void refreshRecovery()
+watch(() => props.rootReady, (ready) => {
+  if (ready)
+    void refreshRecovery()
 }, { immediate: true })
 let timer: ReturnType<typeof setTimeout> | undefined
 onScopeDispose(props.api.onFilesChanged((event) => {
@@ -111,8 +115,8 @@ async function acknowledge(operation: SpaceFileOperation) {
       <DesktopFileAction :icon="FolderAdd20Regular" :label="labels.newFolder" :disabled="!!busy" @click="commands.command('newFolder', null)" />
       <DesktopFileAction :icon="SubtractSquare20Regular" :label="labels.collapse" @click="expandedKeys = []" />
     </div>
-    <div v-if="error" class="explorer-notice" role="alert">
-      <span>{{ error }}</span>
+    <div v-if="error || (rootReady && recoveryFailed)" class="explorer-notice" role="alert">
+      <span>{{ error || labels.failure }}</span>
     </div>
     <div class="relative flex min-h-0 flex-1 flex-col">
       <DesktopFileLoading v-if="!nodes.length && loadingKeys.has('')" class="absolute inset-0" :loading="true" tree :label="t('desktop.loading.pane')" />

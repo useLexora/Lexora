@@ -18,6 +18,7 @@ import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import process from 'node:process'
 import { currentPlatform } from '../../platform/currentPlatform'
 import { artifactsChanged } from '../../shared/artifacts/artifactApi'
 import { automationNotifications } from '../../shared/automation/automationApi'
@@ -211,6 +212,7 @@ import { SpaceDependents } from './spaces/SpaceDependents'
 import { matchesSpaceExecutionContext } from './spaces/spaceExecutionContext'
 import { SpaceFileService } from './spaces/SpaceFileService'
 import { SpaceService } from './spaces/SpaceService'
+import { WslFileEngines } from './spaces/WslFileEngines'
 import { createApprovalRepository } from './storage/approvalRepository'
 import { createArtifactRepository } from './storage/artifactRepository'
 import { createAttachmentRepository } from './storage/attachmentRepository'
@@ -434,8 +436,9 @@ export async function startBuddyService(
     const personalDrafts = commandContext ? { findById: (id: string) => findPersonalComposerDraft(options.database, id) } : composerDrafts
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
+    const wslFiles = options.productIdentity && process.platform === 'win32' ? new WslFileEngines(options.buddyHome, options.productIdentity.profileId) : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
-      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }))
+      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), wslFiles)
       const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
       const diagnostics = service.onDidCommit(event => record({ event: `space.${event.kind.replaceAll('-', '_')}`, level: 'info', spaceId: event.spaceId, revision: event.revision, count: event.directories.length }))
       defer(async () => {
@@ -453,7 +456,7 @@ export async function startBuddyService(
     })
     const fileResources = new FileResourceCoordinator(fileEngine)
     const spaceFiles = await host.start('runtime.space_files', ({ defer }) => {
-      const service = new SpaceFileService(spacesRepository, fileEngine)
+      const service = new SpaceFileService(spacesRepository, fileEngine, wslFiles)
       const notices = service.onDidChange(event => notify(spaceFilesChanged.method, event))
       const revoked = spaceService.onDidCommit(event => service.revoke(event.revokedDirectoryIds))
       defer(() => {
@@ -1120,7 +1123,7 @@ export async function startBuddyService(
           if (currentPlatform.shell !== 'powershell')
             return
           for (const space of spaceService.list()) {
-            if (space.revokedAt || (spaceId && space.id !== spaceId))
+            if (space.wsl || space.revokedAt || (spaceId && space.id !== spaceId))
               continue
             const roots = [...(space.primaryDirectory ? [space.primaryDirectory] : []), ...space.additionalDirectories]
               .filter(directory => !directory.revokedAt)
@@ -1190,6 +1193,7 @@ export async function startBuddyService(
     const conversationMembers = createConversationMemberRepository(options.database)
     const buddyDefinitions = new BuddyDefinitionResolver({ buddies, members: conversationMembers, providers: providerService })
     const sessionBlueprints = new BuddySessionBlueprintService({
+      files: spaceFiles,
       conversationGrants: conversationDirectoryGrants,
       paths,
       spaces: spacesRepository,

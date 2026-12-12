@@ -293,6 +293,10 @@ pub fn execute(
                         crate::file_writer::WriteError::Failed => {
                             Error::NotApplied(Box::new(Error::Io(std::io::Error::other(error))))
                         }
+                        #[cfg(windows)]
+                        crate::file_writer::WriteError::Unsupported => {
+                            Error::NotApplied(Box::new(Error::Unsupported))
+                        }
                         crate::file_writer::WriteError::OutcomeUnknown => Error::Recovery,
                     })?;
                 } else {
@@ -302,7 +306,7 @@ pub fn execute(
                         .filter(|path| !path.as_os_str().is_empty())
                     {
                         may_have_changes = true;
-                        io::create_directory(&root.dir, parent, true)?;
+                        io::create_directory(&root, parent, true)?;
                         io::sync_dir(&root.dir)?;
                     }
                     io::create_text(&root, &request.path, text, &request.operation_id)?;
@@ -331,6 +335,10 @@ pub fn execute(
                         crate::file_writer::WriteError::Failed => {
                             Error::NotApplied(Box::new(Error::Io(std::io::Error::other(error))))
                         }
+                        #[cfg(windows)]
+                        crate::file_writer::WriteError::Unsupported => {
+                            Error::NotApplied(Box::new(Error::Unsupported))
+                        }
                         crate::file_writer::WriteError::OutcomeUnknown => Error::Recovery,
                     })?;
                 } else {
@@ -343,7 +351,7 @@ pub fn execute(
                 Ok(json!({}))
             }
             Action::CreateDirectory => {
-                io::create_directory(&root.dir, Path::new(&request.path), false)
+                io::create_directory(&root, Path::new(&request.path), false)
                     .map_err(io::creation_error)?;
                 may_have_changes = true;
                 let path = relative(&request.path)?;
@@ -530,9 +538,8 @@ fn is_case_alias(root: &Root, source: &str, destination: &str) -> Result<bool> {
         .and_then(|name| name.to_str())
         .ok_or(Error::Invalid)?;
     let mut matches = 0;
-    for entry in root.dir.open_dir(parent)?.entries()? {
+    for entry in io::entry_names(root, parent)? {
         if entry?
-            .file_name()
             .to_str()
             .is_some_and(|entry| same_case_name(entry, name))
         {

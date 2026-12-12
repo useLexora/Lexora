@@ -31,6 +31,7 @@ export interface ResolveBuddySessionResourcesOptions {
   }[]
   canonicalRoot: string
   cwd: string
+  loadContext?: () => Promise<BoundedContextFilesResult>
   loadDirectoryContext: boolean
   primaryDirectory: { canonicalRoot: string } | null
   spaceId: string | null
@@ -43,10 +44,10 @@ export async function resolveBuddySessionResources(
   const [skills, context] = await Promise.all([
     options.skills.loadForSpace(options.spaceId),
     options.loadDirectoryContext
-      ? loadBoundedContextFiles({
-          canonicalRoot: options.canonicalRoot,
-          cwd: options.cwd,
-        })
+      ? options.loadContext?.() ?? loadBoundedContextFiles({
+        canonicalRoot: options.canonicalRoot,
+        cwd: options.cwd,
+      })
       : Promise.resolve({ agentsFiles: [], diagnostics: [] }),
   ])
   const actor = options.contextMode === 'compaction' ? undefined : options.actor

@@ -22,6 +22,8 @@ export class ComposerDirectorySources {
 
   async list(scope: ComposerSourceScope, draftId: string, query: string, deepSearch: boolean): Promise<BuddyComposerSourceListResponse> {
     const space = scope.spaceId ? requireActiveSpace(this.options.spaces?.findById(scope.spaceId) ?? null) : null
+    if (space?.wsl)
+      return { directory: { workingDirectory: space.primaryDirectory?.root, path: space.primaryDirectory?.root ?? '', query, status: 'unavailable', hasMore: false }, files: [] }
     const ownedPath = space
       ? this.options.paths.spaceWorkspace(space.id)
       : scope.conversationId

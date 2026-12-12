@@ -36,12 +36,14 @@ export class BuddyToolScopeError extends Error {
 }
 
 export class SessionToolScope {
+  readonly #available?: ReadonlySet<string>
   readonly #tools = new Map<string, ScopedTool>()
   readonly #selected: ReadonlySet<string> | null
   readonly #registered = new Set<string>(getActivePiBuiltinToolNames(process.platform))
   readonly #fileAccessLimit: BuddySettings['limits']['fileAccess']
 
-  constructor(policies: readonly BuddyToolDisclosurePolicy[], selection: BuddySettings['tools'] = { mode: 'all' }, fileAccessLimit: BuddySettings['limits']['fileAccess'] = 'inherit') {
+  constructor(policies: readonly BuddyToolDisclosurePolicy[], selection: BuddySettings['tools'] = { mode: 'all' }, fileAccessLimit: BuddySettings['limits']['fileAccess'] = 'inherit', available?: ReadonlySet<string>) {
+    this.#available = available
     this.#selected = selection.mode === 'all' ? null : new Set(selection.mode === 'selected' ? selection.ids : [])
     this.#fileAccessLimit = fileAccessLimit
     const ids = new Set<string>()
@@ -60,6 +62,8 @@ export class SessionToolScope {
   }
 
   denial(toolName: string): string | null {
+    if (this.#available && !this.#available.has(toolName))
+      return 'TOOL_OUTSIDE_ROLE_SCOPE'
     return getRoleToolDenial(toolName, this.#tools.get(toolName), this.#selected, this.#fileAccessLimit)
   }
 

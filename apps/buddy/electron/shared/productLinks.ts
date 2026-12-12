@@ -1,9 +1,11 @@
 import buddyPackage from '../../package.json'
 
-const repositoryUrl = new URL(buddyPackage.repository.url.replace(/^git\+/, '').replace(/\.git$/, ''))
+import { RELEASES_API, REPOSITORY_URL } from '../../shared/releases/repository'
 
-export const REPOSITORY_URL = repositoryUrl.href
-export const RELEASES_API_URL = `https://api.github.com/repos${repositoryUrl.pathname}/releases?per_page=100`
+export { REPOSITORY_URL } from '../../shared/releases/repository'
+const repositoryUrl = new URL(REPOSITORY_URL)
+
+export const RELEASES_API_URL = `${RELEASES_API}?per_page=100`
 export const FEEDBACK_ISSUE_URL = `${repositoryUrl.href}/issues/new`
 export const DOCUMENTATION_URL = new URL('guide/quick-start', buddyPackage.homepage).href
 

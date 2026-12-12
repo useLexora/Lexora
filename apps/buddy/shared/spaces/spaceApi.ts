@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { idSchema, nullableTimestampSchema, timestampSchema, validationRequestSchemas, validationResponseSchemas } from '../runtime/apiValidation'
 import { spaceIconColorSchema, spaceIconSchema } from './spaceAppearance'
 
+import { wslWorkspaceSchema } from './wslWorkspace'
+
 export const spaceDirectorySchema = z.object({
   accessGrantedAt: timestampSchema,
   canonicalRoot: z.string().min(1),
@@ -21,6 +23,7 @@ export const spacePrimaryDirectorySchema = spaceDirectorySchema.safeExtend({
 }).strict()
 
 export const spaceSchema = z.object({
+  wsl: wslWorkspaceSchema.optional(),
   activeRunCount: z.number().int().nonnegative(),
   icon: spaceIconSchema,
   iconColor: spaceIconColorSchema,
@@ -85,6 +88,7 @@ export const spacesRequestSchemas = {
     deepSearch: z.boolean().optional(),
   }).strict(),
   spaceCreate: z.object({
+    wsl: wslWorkspaceSchema.optional(),
     additionalDirectoryChanges: spaceAdditionalDirectoryChangesSchema.optional(),
     icon: spaceIconSchema.optional(),
     iconColor: spaceIconColorSchema.optional(),
@@ -94,6 +98,7 @@ export const spacesRequestSchemas = {
   }).strict(),
   spaceId: z.object({ spaceId: idSchema }).strict(),
   spaceUpdate: z.object({
+    wsl: wslWorkspaceSchema.optional(),
     additionalDirectoryChanges: spaceAdditionalDirectoryChangesSchema.optional(),
     icon: spaceIconSchema.optional(),
     iconColor: spaceIconColorSchema.optional(),

@@ -90,6 +90,64 @@ pub fn rename_new(
     RenameSource::open(from, source, expected)?.rename(to, destination)
 }
 
+pub fn with_wsl_directory<T>(
+    dir: &Dir,
+    operation: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    use crate::windows_fs;
+    let handle = dir.try_clone()?.into_std_file();
+    let path = windows_fs::final_path(&handle)?;
+    if !windows_fs::is_wsl_share(&path) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let _parents = windows_fs::ParentGuard::new(&path)?;
+    let pinned = windows_fs::open_directory(&path)?;
+    if windows_fs::identity(&handle)? != windows_fs::identity(&pinned)? {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    operation(&path)
+}
+
+pub fn create_wsl_directory(dir: &Dir, path: &Path, recursive: bool) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::path::Component;
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    if path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut current = dir.try_clone()?;
+    for component in parent.iter() {
+        current = match current.open_dir(component) {
+            Err(error) if recursive && error.kind() == ErrorKind::NotFound => {
+                make_directory(&current, component, true)?;
+                current.open_dir(component)?
+            }
+            result => result?,
+        };
+    }
+    make_directory(&current, name, recursive)
+}
+
+fn make_directory(
+    parent: &Dir,
+    name: &std::ffi::OsStr,
+    allow_existing: bool,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let created = with_wsl_directory(parent, |path| std::fs::create_dir(path.join(name)));
+    match created {
+        Ok(()) => Ok(()),
+        Err(error) if allow_existing && error.kind() == ErrorKind::AlreadyExists => {
+            parent.open_dir(name).map(drop)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 #[path = "../../__tests__/file_engine_windows.rs"]
 mod tests;

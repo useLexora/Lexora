@@ -11,6 +11,8 @@ import { SessionToolScope } from '../../agent/extensions/discovery/SessionToolSc
 import { ApprovalService } from '../../approvals/ApprovalService'
 import { resolveGrantedPath } from '../../directories/resolveGrantedPath'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
+import { PathClassificationError } from '../classifyPath'
+import { PermissionEngine } from '../PermissionEngine'
 import { ToolAuthorizationService } from '../ToolAuthorizationService'
 import { ToolExecutionPermissions } from '../ToolExecutionPermissions'
 
@@ -93,6 +95,28 @@ describe('harness tool authorization', () => {
     }
     return { failNextResolution, approvals, approve, authorization, call, controller, directories, events, executionPermissions, grants, options, records, repository, run }
   }
+
+  it('rechecks a Linux file in the bound workspace after review even when the Windows host has no such path', async () => {
+    const f = fixture()
+    const root = '/home/guest/fixture'
+    const path = `${root}/中文 note.txt`
+    let accessible = true
+    const engine = new PermissionEngine({
+      classifyPath: async (request) => {
+        if (!accessible || request.path !== path)
+          throw new PathClassificationError('PATH_NOT_FOUND')
+        return { canonicalPath: path, requestedPath: path, grantRoot: root, grantId: 'fixture', isFile: true, isDirectory: false, zone: 'workspace' }
+      },
+    })
+    const authorization = new ToolAuthorizationService({ ...f.options, cwd: root, engine })
+    const read = (forceAsk = false) => authorization.authorize(f.call('read', { path }), f.run, { access: 'read', forceAsk })
+    await expect(read()).resolves.toBeNull()
+    const revoked = read(true)
+    await vi.waitFor(() => expect(f.repository.listPending()).toHaveLength(1))
+    accessible = false
+    await f.approve('approved')
+    await expect(revoked).resolves.toBe('PATH_NOT_FOUND')
+  })
 
   it.each([
     ['ask', 'policy', 'workspace_write', 'APPROVAL_UNAVAILABLE_IN_BACKGROUND'],

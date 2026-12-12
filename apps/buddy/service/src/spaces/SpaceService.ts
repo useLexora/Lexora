@@ -1,6 +1,7 @@
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { SpaceAdditionalDirectoryChanges } from '../../../shared/spaces/spaceApi'
 import type { SpaceIcon, SpaceIconColor } from '../../../shared/spaces/spaceAppearance'
+import type { WslWorkspace } from '../../../shared/spaces/wslWorkspace'
 import type { DirectoryGrantMutation } from '../directories/DirectoryGrantService'
 import type {
   PersistedSpaceAdditionalDirectoryInput,
@@ -10,12 +11,15 @@ import type {
   SpaceRecord,
   SpaceRepository,
 } from '../storage/spaceRepository'
+import type { WslFileEngines } from './WslFileEngines'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
+import { isPrivateWslPath, resolveWslDirectory } from '../../../platform/wsl/workspaceDirectories'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { parseWslNetworkPath, sameWslWorkspace } from '../../../shared/spaces/wslWorkspace'
 import { parseDirectorySearch, searchDirectoryEntries } from '../directories/searchDirectoryEntries'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { requireActiveSpace } from './requireActiveSpace'
@@ -37,6 +41,7 @@ export interface SpaceFileSearchResult {
 }
 
 export interface CreateSpaceInput {
+  wsl?: WslWorkspace
   additionalDirectoryChanges?: EventSnapshot<SpaceAdditionalDirectoryChanges>
   additionalDirectorySelectionsVerified?: boolean
   icon?: SpaceIcon
@@ -83,7 +88,9 @@ export class SpaceService {
   #disposed = false
   #quiescing = false
 
-  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED')) {
+  readonly #wslFiles?: WslFileEngines
+  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED'), wslFiles?: WslFileEngines) {
+    this.#wslFiles = wslFiles
     this.#spaces = spaces
     this.#changes = new Emitter(onListenerError)
     this.onDidCommit = this.#changes.event
@@ -99,15 +106,16 @@ export class SpaceService {
   async #create(input: CreateSpaceInput): Promise<SpaceRecord> {
     this.#requireOpen()
     const name = requireSpaceName(input.name)
-    if (input.primaryDirectory && !input.primaryDirectorySelectionVerified)
+    if ((input.wsl && !input.primaryDirectory) || (input.primaryDirectory && !input.primaryDirectorySelectionVerified))
       throw new SpaceDirectoryError()
     const createdAt = new Date().toISOString()
     const directories = await this.#resolveDirectoryConfiguration({
       additionalDirectories: this.#additionalDirectories(input, null),
       primaryDirectory: input.primaryDirectory,
-    }, null, createdAt)
+    }, null, createdAt, input.wsl)
     this.#requireOpen()
     const created = this.#spaces.create({
+      wsl: input.wsl,
       additionalDirectories: directories.additionalDirectories,
       createdAt,
       id: randomUUID(),
@@ -129,6 +137,8 @@ export class SpaceService {
   async #update(input: UpdateSpaceInput): Promise<SpaceRecord> {
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
     const name = requireSpaceName(input.name)
+    if (!sameWslWorkspace(input.wsl, space.wsl) || (space.wsl && !input.primaryDirectory))
+      throw new SpaceDirectoryError()
     if (
       input.primaryDirectory
       && input.primaryDirectory.id !== space.primaryDirectory?.id
@@ -140,7 +150,7 @@ export class SpaceService {
     const directories = await this.#resolveDirectoryConfiguration({
       additionalDirectories: this.#additionalDirectories(input, space),
       primaryDirectory: input.primaryDirectory,
-    }, space, updatedAt)
+    }, space, updatedAt, space.wsl)
     if (
       directoryConfigurationChanged(space, directories)
       && this.#spaces.hasActiveRuns(space.id)
@@ -191,7 +201,8 @@ export class SpaceService {
   }
 
   async #grantAdditionalDirectory(input: { root: string, spaceId: string }): Promise<DirectoryGrantMutation> {
-    requireActiveSpace(this.#spaces.findById(input.spaceId))
+    if (requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl)
+      throw new SpaceDirectoryError()
     const resolved = await resolveSpaceDirectory(input.root, { create: true })
     this.#requireOpen()
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
@@ -377,6 +388,20 @@ export class SpaceService {
     const primary = space.primaryDirectory
     if (!primary && !isAbsolute(query))
       return []
+    if (space.wsl) {
+      if (!primary || !this.#wslFiles || query.includes('\\') || query.includes('\0'))
+        return []
+      const path = query.includes('/') ? posix.resolve(primary.canonicalRoot, query.endsWith('/') ? query : posix.dirname(query)) : primary.canonicalRoot
+      const directory = getSpaceDirectories(space).filter(dir => !dir.revokedAt && (path === dir.canonicalRoot || path.startsWith(`${dir.canonicalRoot.replace(/\/$/, '')}/`))).sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length)[0]
+      if (!directory || isPrivateWslPath(space.wsl, path))
+        return []
+      await resolveWslDirectory(space.wsl, directory.root)
+      const entries = await this.#wslFiles.search(space.wsl, directory.canonicalRoot, path, query.endsWith('/') ? '' : posix.basename(query), deepSearch)
+      const current = requireActiveSpace(this.#spaces.findById(spaceId))
+      if (!getSpaceDirectories(current).some(binding => !binding.revokedAt && binding.id === directory.id && binding.revision === directory.revision))
+        throw new SpaceDirectoryError()
+      return entries.filter(entry => !isPrivateWslPath(space.wsl!, entry.path)).slice(0, 50).map(entry => ({ ...entry, relativePath: posix.relative(directory.canonicalRoot, entry.path), directoryId: directory.id, root: directory.root }))
+    }
     const parsed = parseDirectorySearch(query, primary?.canonicalRoot ?? query)
     const directory = getSpaceDirectories(space)
       .filter(directory => !directory.revokedAt && containsCanonicalPath(directory.canonicalRoot, parsed.path))
@@ -412,6 +437,7 @@ export class SpaceService {
     },
     currentSpace: SpaceRecord | null,
     timestamp: string,
+    wsl?: WslWorkspace,
   ): Promise<ResolvedSpaceDirectoryConfiguration> {
     if (input.additionalDirectories.length + Number(Boolean(input.primaryDirectory)) > 32)
       throw new SpaceDirectoryError()
@@ -421,10 +447,12 @@ export class SpaceService {
         : [],
     )
     const resolveIdentity = async (directory: SpaceAdditionalDirectoryInput) => {
+      if (!wsl && !directory.id && parseWslNetworkPath(directory.root))
+        throw new SpaceDirectoryError()
       const existing = directory.id ? currentById.get(directory.id) : null
       if (directory.id && !existing)
         throw new SpaceDirectoryError()
-      if (existing && resolve(directory.root) !== existing.root)
+      if (existing && (wsl ? directory.root : resolve(directory.root)) !== existing.root)
         throw new SpaceDirectoryError()
       if (existing) {
         return {
@@ -434,9 +462,9 @@ export class SpaceService {
           root: existing.root,
         }
       }
-      const resolved = await resolveSpaceDirectory(directory.root)
+      const resolved = wsl ? await resolveWslDirectory(wsl, directory.root) : await resolveSpaceDirectory(directory.root)
       const sensitive = createSensitivePathMatcher()
-      if (sensitive.matches(resolved.root) || sensitive.matches(resolved.canonicalRoot))
+      if (!wsl && (sensitive.matches(resolved.root) || sensitive.matches(resolved.canonicalRoot)))
         throw new SpaceDirectoryError()
       return {
         accessGrantedAt: timestamp,

@@ -140,7 +140,8 @@ export class SkillInspector {
       allowedRoot = (await this.#options.plugins.assertCurrent(entry, false)).root
     }
     else if (entry.managedBy === 'directory') {
-      const directory = spaceId ? this.#options.spaces.findById(spaceId)?.primaryDirectory : null
+      const space = spaceId ? this.#options.spaces.findById(spaceId) : null
+      const directory = space?.wsl ? null : space?.primaryDirectory
       if (!directory?.resourcesTrustedAt || directory.revokedAt)
         throw new SkillError('SKILL_NOT_FOUND')
       const sourceRoot = ['.agents', '.pi'].map(name => join(directory.canonicalRoot, name, 'skills')).find(root => isWithin(root, entry.filePath))

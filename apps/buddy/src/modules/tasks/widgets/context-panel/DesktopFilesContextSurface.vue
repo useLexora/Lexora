@@ -43,7 +43,7 @@ const treeTarget = computed(() => fileTab.value ? { ...fileTab.value.target, pat
             {{ t('desktop.context.retry') }}
           </button>
         </div>
-        <WorkspaceExplorer v-if="treeTarget" :key="`${fileTab.id}:${fileTab.target.directoryId}:${fileTab.target.revision}`" v-model:expanded-keys="fileView.expandedKeys" :nodes="fileView.nodes" :loading-keys="fileView.loadingKeys" :target="treeTarget" :language="language" :load="filePreview.load" :refresh="filePreview.refresh" :api="files" @select="emit('select', fileTab.id, $event)" />
+        <WorkspaceExplorer v-if="treeTarget" :key="`${fileTab.id}:${fileTab.target.directoryId}:${fileTab.target.revision}`" v-model:expanded-keys="fileView.expandedKeys" :nodes="fileView.nodes" :loading-keys="fileView.loadingKeys" :root-ready="!fileView.treeFailed && !fileView.loadingKeys.has('')" :target="treeTarget" :language="language" :load="filePreview.load" :refresh="filePreview.refresh" :api="files" @select="emit('select', fileTab.id, $event)" />
       </template>
     </DesktopContextSplit>
   </WorkbenchPanelContent>

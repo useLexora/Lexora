@@ -9,6 +9,7 @@ import type { DesktopNotificationsApi } from '../../shared/notifications/desktop
 import type { NotificationSoundPreferences, NotificationSoundsApi } from '../../shared/notifications/notificationSound'
 import type { SandboxEnvironmentStatus, SandboxSetupResult } from '../../shared/permissions/shellSandbox'
 import type { BuddyCapabilities } from '../../shared/platform'
+import type { WslDistribution, WslPreparationResult } from '../../shared/releases/workspaceRuntime'
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
 import type { ThemePreference } from '../../shared/theme/themePreferences'
 import type { ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowDragSession, ContentWindowOpenOptions, ContentWindowPlacement } from './contentWindowPlacement'
@@ -73,6 +74,11 @@ export const DESKTOP_IPC_CHANNELS = {
   appUpdatesTakeReminder: 'lexora:app:updates:take-reminder',
   appGetInfo: 'lexora:app:get-info',
   appGetSandboxStatus: 'lexora:app:get-sandbox-status',
+  wslConfirmFolders: 'lexora:app:wsl:confirm-folders',
+  wslCheckBinding: 'lexora:app:wsl:check-binding',
+  wslBrowse: 'lexora:app:wsl:browse',
+  wslListDistributions: 'lexora:app:wsl:list-distributions',
+  wslPrepare: 'lexora:app:wsl:prepare',
   appSetupSandbox: 'lexora:app:setup-sandbox',
   appOpenFeedbackIssue: 'lexora:app:open-feedback-issue',
   appOpenReleasePage: 'lexora:app:open-release-page',
@@ -336,6 +342,14 @@ export interface LexoraDesktopApi {
     updates: DesktopUpdateApi
     checkForUpdates: () => Promise<DesktopUpdateCheckResult>
     getInfo: () => Promise<DesktopAppInfo>
+    wsl: {
+      supported: boolean
+      confirmFolders: (input: { workspace: import('../../shared/spaces/wslWorkspace').WslWorkspace, roots: string[] }) => Promise<boolean>
+      checkBinding: (input: { expected: import('../../shared/spaces/wslWorkspace').WslWorkspace, path: string }) => Promise<import('../../shared/spaces/wslWorkspace').WslConnectionError | null>
+      browse: (input: { distributionId: string, path?: string, offset?: number, expected?: import('../../shared/spaces/wslWorkspace').WslWorkspace }) => Promise<import('../../shared/spaces/wslWorkspace').WslBrowseResult>
+      listDistributions: () => Promise<WslDistribution[]>
+      prepare: (distributionId: string) => Promise<WslPreparationResult>
+    }
     getSandboxStatus: () => Promise<SandboxEnvironmentStatus>
     setupSandbox: () => Promise<SandboxSetupResult>
     onBeforeQuit: (listener: (requestId: string) => Promise<boolean>) => () => void

@@ -1,6 +1,6 @@
 import type { ShellApprovalReason } from '../../../shared/permissions/approvalReviewPayload'
 import type { ShellCommandPolicy, ToolDecision } from '../approvals/toolPolicyContract'
-import type { PathClassification } from './classifyPath'
+import type { ClassifyPathOptions, PathClassification } from './classifyPath'
 import type { PermissionOutcome } from './decisionTable'
 import type {
   AccessKind,
@@ -47,17 +47,20 @@ const BUILTIN_TOOL_ACCESS: Record<string, AccessKind> = {
 }
 
 export interface PermissionEngineOptions {
+  classifyPath?: typeof classifyPath
   platform?: NodeJS.Platform
   sensitive?: SensitivePathMatcher
   shellPolicies?: Partial<Record<ShellToolName, ShellCommandPolicy>>
 }
 
 export class PermissionEngine {
+  readonly #classifyPath: typeof classifyPath
   readonly #sensitive: SensitivePathMatcher
   readonly #hostShellToolName: ShellToolName
   readonly #shellPolicies: Readonly<Record<ShellToolName, ShellCommandPolicy>>
 
   constructor(options: PermissionEngineOptions = {}) {
+    this.#classifyPath = options.classifyPath ?? classifyPath
     const platform = options.platform ?? process.platform
     this.#sensitive = options.sensitive ?? createSensitivePathMatcher()
     this.#hostShellToolName = platform === 'win32' ? 'powershell' : 'bash'
@@ -66,6 +69,10 @@ export class PermissionEngine {
       powershell: options.shellPolicies?.powershell
         ?? new ShellPolicy({ dialect: 'powershell', platform }),
     }
+  }
+
+  classify(options: Omit<ClassifyPathOptions, 'sensitive'>): Promise<PathClassification> {
+    return this.#classifyPath({ ...options, sensitive: this.#sensitive })
   }
 
   async decide(request: PermissionRequest): Promise<PermissionDecision> {
@@ -117,12 +124,11 @@ export class PermissionEngine {
     const paths = resolveRequestPaths(request, access)
     const classifications: PathClassification[] = []
     for (const path of paths) {
-      classifications.push(await classifyPath({
+      classifications.push(await this.classify({
         cwd: request.cwd,
         grants: request.grants,
         mode: path.mode,
         path: path.path,
-        sensitive: this.#sensitive,
       }))
     }
 
@@ -157,7 +163,7 @@ export class PermissionEngine {
     const input = parsed.data
     if (input.access === 'write' && request.profile === 'read_only')
       return deny('READ_ONLY_PROFILE', 'profile')
-    const path = await classifyPath({ cwd: request.cwd, grants: request.grants, mode: 'existing', path: input.path, sensitive: this.#sensitive })
+    const path = await this.classify({ cwd: request.cwd, grants: request.grants, mode: 'existing', path: input.path })
     if (path.zone === 'sensitive' && request.profile !== 'full_access')
       return deny('SENSITIVE_PATH', 'sensitive')
     if (!path.isDirectory)
@@ -207,12 +213,11 @@ export class PermissionEngine {
       const fileOnly = decision.readFiles?.includes(path) ?? false
       let classification: PathClassification
       try {
-        classification = await classifyPath({
+        classification = await this.classify({
           cwd: request.cwd,
           grants: request.grants,
           mode: 'create',
           path,
-          sensitive: this.#sensitive,
         })
       }
       catch (error) {

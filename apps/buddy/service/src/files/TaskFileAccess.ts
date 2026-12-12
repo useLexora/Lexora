@@ -60,9 +60,11 @@ export class TaskFileAccess {
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const space = conversation.spaceId ? requireActiveSpace(spaces.findById(conversation.spaceId)) : null
     const owned = space ? paths.spaceWorkspace(space.id) : paths.conversationWorkspace(conversation.id)
-    const bindings = space
-      ? [space.primaryDirectory, ...space.additionalDirectories].filter(binding => binding && !binding.revokedAt)
-      : conversationGrants.listActive(conversation.id)
+    const bindings = space?.wsl
+      ? []
+      : space
+        ? [space.primaryDirectory, ...space.additionalDirectories].filter(binding => binding && !binding.revokedAt)
+        : conversationGrants.listActive(conversation.id)
     const grants = (await Promise.all(bindings.map(async (binding) => {
       if (!binding || await realpath(binding.root).catch(() => null) !== binding.canonicalRoot)
         return null
@@ -70,7 +72,7 @@ export class TaskFileAccess {
     }))).filter(grant => grant !== null)
     const canonicalRoot = await realpath(owned).catch(() => null)
     return {
-      cwd: space?.primaryDirectory?.canonicalRoot ?? canonicalRoot ?? owned,
+      cwd: (!space?.wsl && space?.primaryDirectory?.canonicalRoot) || canonicalRoot || owned,
       grants: [...grants, ...(canonicalRoot ? [{ sourceRoot: owned, root: canonicalRoot, canonicalRoot, grantId: space?.id ?? conversation.id, kind: 'workspace' as const }] : [])],
     }
   }

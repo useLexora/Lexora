@@ -231,7 +231,7 @@ async function materializeContextItems(
     }
     if (item.kind === 'slashCommand')
       continue
-    if (!space)
+    if (!space || space.wsl)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const primaryDirectory = space.primaryDirectory
     const directories = [

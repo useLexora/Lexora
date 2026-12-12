@@ -25,6 +25,9 @@ pub enum WriteError {
     Failed,
     #[error("BOUNDED_FILE_CONFLICT")]
     Conflict,
+    #[cfg(windows)]
+    #[error("FILE_UNSUPPORTED")]
+    Unsupported,
     /// Replacement may have happened, including a failure to sync its directory.
     #[error("BOUNDED_FILE_WRITE_FAILED")]
     OutcomeUnknown,

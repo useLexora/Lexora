@@ -71,6 +71,8 @@ function readBinding({ conversations, drafts, spaces, paths }: TaskTerminalDirec
       return null
   }
   const space = requireActiveSpace(spaces.findById(spaceId))
+  if (space.wsl)
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
   const primary = space.primaryDirectory
   if (!primary)
     return { kind: 'owned' as const, root: paths.spaceWorkspace(space.id) }

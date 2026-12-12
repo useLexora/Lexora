@@ -8,6 +8,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NVirtualList } from 'naive-ui'
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { spaceLocationHints } from '../space/spaceLocationHints'
 import DesktopTaskRow from './DesktopTaskRow.vue'
 import DesktopTaskSidebarSectionHeader from './DesktopTaskSidebarSectionHeader.vue'
 import DesktopTaskSpaceRow from './DesktopTaskSpaceRow.vue'
@@ -35,6 +36,7 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const root = useTemplateRef<HTMLElement>('root')
 const list = useTemplateRef<InstanceType<typeof NVirtualList>>('list')
+const spaceHints = computed(() => spaceLocationHints(props.controller.activeSpaces.value, t('desktop.wsl.local')))
 const expanded = computed(() => props.controller.isSectionExpanded(props.section))
 const rows = computed(() => {
   let section: DesktopTaskSidebarSection | undefined
@@ -167,6 +169,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"
               :space="item.space"
+              :location-hint="spaceHints.get(item.space.id)"
               :reorderable="item.pinnedTopLevel"
               :reorder-target="item.pinnedTopLevel"
               @drag-end="controller.endPinnedDrag"

@@ -37,6 +37,7 @@ import { useChatWorkspace } from './useChatWorkspace'
 const props = withDefaults(defineProps<ChatWorkspaceProps & { paneHeight: number }>(), { active: true })
 const emit = defineEmits<ChatWorkspaceEmits>()
 defineSlots<{
+  connectionNotice?: () => unknown
   composerLeadingContext?: () => unknown
 }>()
 const paneHeightStyle = computed(() => ({ '--task-pane-height': `${props.paneHeight}px` }))
@@ -404,6 +405,7 @@ function openDetailChanges(id: string) {
             @cancel="cancelFollowup"
             @locate="locateFollowup"
           />
+          <slot name="connectionNotice" />
           <DesktopTaskInteractions
             v-if="hasInteractions" :execution="workspace.execution" :questions="workspace.questions"
             :language="language" :initially-collapsed="viewMode === 'canvas'"
@@ -411,6 +413,8 @@ function openDetailChanges(id: string) {
           <div v-show="composerVisible" class="desktop-chat-page__composer-wrapper relative w-full min-w-0">
             <DesktopTaskComposer
               ref="composerRef"
+              :workspace-unavailable="workspaceUnavailable"
+              :check-workspace="checkWorkspace"
               :composer="workspace.composer"
               :inline-materials="(isEmpty && viewMode !== 'canvas') || hasInteractions"
               :welcome-layout="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value"

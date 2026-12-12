@@ -32,6 +32,7 @@ export interface DesktopRuntimeGateway {
 }
 
 export interface RegisterLocalChatIpcOptions {
+  spaceDirectorySelections?: import('../spaceDirectorySelections').SpaceDirectorySelectionLedger
   notificationInbox?: DesktopNotificationInbox
   recordDiagnostic?: ApplicationDiagnosticReporter
   getLanguage: () => LexoraConfig['desktop']['language']

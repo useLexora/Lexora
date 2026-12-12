@@ -1,3 +1,4 @@
+use super::watch::DirectoryWatches;
 use super::{
     io,
     journal::Journal,
@@ -5,7 +6,6 @@ use super::{
     protocol::{Command, Error, MAX_FRAME, Request, Result, Status, VERSION},
     resources::{Claim, Roots, contains, identity, overlap, path_key},
 };
-use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -83,28 +83,7 @@ pub fn serve(directory: &Path) -> Result<()> {
         let _ = reader_sender.send(Input::Closed);
     });
     let changed = Arc::new(Mutex::new(Vec::new()));
-    let watcher_changes = changed.clone();
-    let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        if result
-            .as_ref()
-            .is_ok_and(|event| matches!(event.kind, notify::EventKind::Access(_)))
-        {
-            return;
-        }
-        if let Ok(mut changes) = watcher_changes.lock() {
-            if changes.len() >= 256 {
-                changes.clear();
-                changes.push(std::path::PathBuf::new());
-            } else {
-                changes.extend(
-                    result
-                        .map(|event| event.paths)
-                        .unwrap_or_else(|_| vec![std::path::PathBuf::new()]),
-                );
-            }
-        }
-    })
-    .ok();
+    let watcher = DirectoryWatches::new(changed.clone());
     let mut engine = Engine {
         roots: Roots::default(),
         journal,
@@ -170,7 +149,7 @@ struct Engine {
     journal: Journal,
     controls: Arc<Mutex<Controls>>,
     output: Output,
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: DirectoryWatches,
     subscriptions: HashSet<String>,
     watched: HashMap<PathBuf, String>,
     pending: VecDeque<Request>,
@@ -184,9 +163,6 @@ impl Engine {
         }
         let root = self.roots.get(key)?;
         let directory = root.resolve(path)?;
-        let Some(watcher) = &mut self.watcher else {
-            return Ok(());
-        };
         for directory in directory
             .ancestors()
             .take_while(|path| path.starts_with(&root.path))
@@ -204,12 +180,9 @@ impl Engine {
                 continue;
             }
             if self.watched.remove(directory).is_some() {
-                let _ = watcher.unwatch(directory);
+                self.watcher.unwatch(directory);
             }
-            if watcher
-                .watch(directory, RecursiveMode::NonRecursive)
-                .is_ok()
-            {
+            if self.watcher.watch(directory) {
                 self.watched.insert(directory.to_owned(), current);
             }
         }
@@ -224,8 +197,8 @@ impl Engine {
                     !root.revoked.load(Ordering::SeqCst) && path.starts_with(&root.path)
                 })
             });
-            if !retained && let Some(watcher) = &mut self.watcher {
-                let _ = watcher.unwatch(path);
+            if !retained {
+                self.watcher.unwatch(path);
             }
             retained
         });

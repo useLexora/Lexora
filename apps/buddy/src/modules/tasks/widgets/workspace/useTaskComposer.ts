@@ -16,7 +16,7 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
           }
         : undefined,
       canUpdatePermissionSettings: composer.canUpdatePermissionSettings.value,
-      canSend: execution.canSend.value && !execution.isMutatingBranch.value,
+      canSend: !props.workspaceUnavailable && execution.canSend.value && !execution.isMutatingBranch.value,
       composerContent: composer.composerContent.value,
       contextUsage: composer.contextUsage.value,
       draft: composer.draft.value,
@@ -50,6 +50,8 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
   })
 
   async function sendMessage(payload: ChatComposerSubmitPayload): Promise<void> {
+    if (props.checkWorkspace && !await props.checkWorkspace())
+      return
     const execution = props.execution
     await (execution.editingMessageId.value ? execution.submitEditedMessage(payload) : execution.send(payload))
   }

@@ -3,6 +3,7 @@ import { clipboard, shell } from 'electron'
 import { validationRequestSchemas } from '../../../shared/runtime/apiValidation'
 import { spacesRequestSchemas, spacesRpc } from '../../../shared/spaces/spaceApi'
 import { spaceDirectoryRequestSchema, spaceFilesRpc, spaceFileTargetSchema, spaceSaveDocumentSchema } from '../../../shared/spaces/spaceFileApi'
+import { parseWslNetworkPath } from '../../../shared/spaces/wslWorkspace'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { translateDesktopNative } from '../desktopNativeI18n'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
@@ -10,7 +11,7 @@ import { selectPaths } from './nativeSelection'
 
 export function registerSpacesIpc(context: LocalChatIpcContext): void {
   const { handle, request, options } = context
-  const spaceDirectorySelections = new SpaceDirectorySelectionLedger()
+  const spaceDirectorySelections = options.spaceDirectorySelections ?? new SpaceDirectorySelectionLedger()
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesMutate, (_event, input) => request(spaceFilesRpc.mutate, spaceFilesRpc.mutate.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesHistory, (_event, input) => request(spaceFilesRpc.history, spaceFilesRpc.history.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesQuery, (_event, input) => request(spaceFilesRpc.query, spaceFilesRpc.query.input.parse(input)))
@@ -28,10 +29,10 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesReveal, async (_event, input) => {
     const target = await request(spaceFilesRpc.locate, spaceFileTargetSchema.parse(input))
     if (target.kind === 'file') {
-      shell.showItemInFolder(target.path)
+      shell.showItemInFolder(target.shellPath ?? target.path)
       return
     }
-    const error = await shell.openPath(target.path)
+    const error = await shell.openPath(target.shellPath ?? target.path)
     if (error)
       throw new Error(error)
   })
@@ -52,7 +53,7 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
       title: translateDesktopNative(options.getLanguage(), 'selectSpaceDirectory'),
     })
     const selected = paths[0] ?? null
-    if (selected)
+    if (selected && !parseWslNetworkPath(selected))
       spaceDirectorySelections.issue(selected)
     return selected
   })
@@ -64,6 +65,7 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
 }
 
 function withSpaceDirectorySelection<SpaceInput extends {
+  wsl?: import('../../../shared/spaces/wslWorkspace').WslWorkspace
   primaryDirectory: { root: string } | null
   additionalDirectoryChanges?: { add: string[], remove: string[] }
 }>(
@@ -72,9 +74,9 @@ function withSpaceDirectorySelection<SpaceInput extends {
 ): SpaceInput & { primaryDirectorySelectionVerified: boolean, additionalDirectorySelectionsVerified: boolean } {
   return {
     ...input,
-    additionalDirectorySelectionsVerified: selections.consumeAll(input.additionalDirectoryChanges?.add ?? []),
+    additionalDirectorySelectionsVerified: selections.consumeAll(input.additionalDirectoryChanges?.add ?? [], input.wsl),
     primaryDirectorySelectionVerified: input.primaryDirectory
-      ? selections.consume(input.primaryDirectory.root)
+      ? selections.consume(input.primaryDirectory.root, input.wsl)
       : false,
   }
 }

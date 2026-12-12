@@ -109,11 +109,12 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(readdirSync(external)).toEqual(['session.jsonl'])
   })
 
-  it.each([42, 43, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
+  it.each([42, 43, 44, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
     const { databasePath, database: previous } = fixture()
     seed(previous, '/synthetic/session.jsonl')
     apply(previous, BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version >= 42 && migration.version <= version))
     previous.exec(`UPDATE conversations SET archived_at = '${now}' WHERE id = 'task'`)
+    previous.prepare('INSERT INTO spaces (id, name, memory_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('local-space', 'Existing space', 'space_only', now, now)
     const identity = version >= 43 ? previous.prepare('SELECT * FROM storage_profile').get() : undefined
     if (identity) {
       previous.exec(`INSERT INTO command_receipts
@@ -132,6 +133,7 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(candidate.prepare('PRAGMA user_version').get()?.user_version).toBe(BUDDY_MIGRATION_SCHEMA_VERSION)
     expect(candidate.prepare('SELECT lineage FROM buddy_schema_lineage').get()?.lineage).toBe(BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
     expect(candidate.prepare('SELECT archived_at, metadata_revision FROM conversations WHERE id = \'task\'').get()).toEqual({ archived_at: now, metadata_revision: 1 })
+    expect(candidate.prepare('SELECT name, wsl_workspace FROM spaces WHERE id = ?').get('local-space')).toEqual({ name: 'Existing space', wsl_workspace: null })
     expect(candidate.prepare('SELECT authority FROM storage_profile').get()?.authority).toBe('legacy_jsonl')
     if (identity)
       expect(candidate.prepare('SELECT * FROM storage_profile').get()).toEqual(identity)

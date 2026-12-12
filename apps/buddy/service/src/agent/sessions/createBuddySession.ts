@@ -17,8 +17,8 @@ import type { BuddySessionResources } from '../resources/BuddySessionResources'
 import type { BoundedContextDiagnostic } from '../resources/loadBoundedContextFiles'
 import type { BuddySessionShutdownReason } from './ReusableBuddySession'
 import { realpath } from 'node:fs/promises'
-
 import { join, resolve } from 'node:path'
+
 import process from 'node:process'
 import {
   calculateContextTokens,
@@ -39,6 +39,7 @@ import {
   isPiShellToolName,
 } from '../extensions/piBuiltinTools'
 import { createToolMediaExtension, materializeToolMedia } from '../extensions/toolMediaExtension'
+import { WSL_FILE_EXTENSION, WSL_FILE_TOOLS, WSL_SESSION_TOOLS } from '../extensions/wslFileExtension'
 import {
   createBuddyResourceLoader,
   createBuddySettingsManager,
@@ -257,7 +258,9 @@ async function createConfiguredBuddySession(
     platform: options.platform,
     settingsManager,
   })
+  const wsl = options.inProcessExtensions.some(extension => extension.name === WSL_FILE_EXTENSION)
   const result = await createAgentSession({
+    ...(wsl ? { noTools: 'builtin' as const, tools: WSL_SESSION_TOOLS } : {}),
     agentDir: runtime.agentDir,
     cwd: runtime.cwd,
     model: options.model,
@@ -273,7 +276,7 @@ async function createConfiguredBuddySession(
   result.session.agent.convertToLlm = async messages => convertMessages(await materializeToolMedia(messages, imageStore))
   result.session.setActiveToolsByName([...new Set([
     ...result.session.getActiveToolNames().filter(toolName => !isPiShellToolName(toolName)),
-    ...getActivePiBuiltinToolNames(platform),
+    ...(wsl ? WSL_FILE_TOOLS : getActivePiBuiltinToolNames(platform)),
   ])])
   try {
     await result.session.bindExtensions({ mode: 'rpc' })

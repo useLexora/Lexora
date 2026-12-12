@@ -1,4 +1,5 @@
 import type { Buffer } from 'node:buffer'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import process from 'node:process'
 import { OPERATING_SYSTEM } from '../../shared/platform/identifiers'
@@ -14,11 +15,12 @@ export async function openNativeFileStream(
   request: { root: string, path: string, fileId: string, sizeBytes: number, start: number, length: number },
   signal: AbortSignal,
   executable = process.env.LEXORA_BUDDY_FILE_READER,
+  spawnRemote?: () => ChildProcessWithoutNullStreams,
 ): Promise<NativeFileStream> {
-  if (!executable)
+  if (!executable && !spawnRemote)
     throw new Error('MEDIA_FILE_READER_UNAVAILABLE')
   signal.throwIfAborted()
-  const child = spawn(filePaths.resolveInput(executable), ['--stream'], {
+  const child = spawnRemote?.() ?? spawn(filePaths.resolveInput(executable!), ['--stream'], {
     env: process.platform === OPERATING_SYSTEM.Windows ? { SystemRoot: process.env.SystemRoot } : {},
     stdio: 'pipe',
     windowsHide: true,
@@ -63,7 +65,7 @@ export async function openNativeFileStream(
     void dispose()
   }, 10_000)
   try {
-    child.stdin.write(`${JSON.stringify({ ...request, root: filePaths.resolveInput(request.root), path: filePaths.resolveInput(request.path) })}\n`)
+    child.stdin.write(`${JSON.stringify(spawnRemote ? request : { ...request, root: filePaths.resolveInput(request.root), path: filePaths.resolveInput(request.path) })}\n`)
     const ready = await iterator.next()
     if (signal.aborted || stopped || ready.done || ready.value.length !== 1 || ready.value[0] !== 1)
       throw new Error('MEDIA_FILE_READ_FAILED')

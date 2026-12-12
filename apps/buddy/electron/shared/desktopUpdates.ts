@@ -1,8 +1,9 @@
 import type { DeepReadonly } from '../../shared/runtime/apiValidation'
 import { z } from 'zod'
+import { releaseVersionSchema as desktopVersionSchema } from '../../shared/releases/version'
 import { isLexoraReleaseUrl } from './productLinks'
 
-export const desktopVersionSchema = z.string().max(32).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-beta\.[1-9]\d*)?$/)
+export { releaseVersionSchema as desktopVersionSchema } from '../../shared/releases/version'
 export const desktopUpdateChannelSchema = z.enum(['stable', 'beta'])
 export type DesktopUpdateChannel = z.infer<typeof desktopUpdateChannelSchema>
 

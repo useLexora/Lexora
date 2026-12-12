@@ -567,7 +567,7 @@ export class SkillService {
     const sources = [
       ...(this.#options.builtinSkillsDirectories ?? []).map(root => ({ root, allowedRoot: root, kind: 'application' as const })),
       { root: legacyRoot, allowedRoot: this.#options.agentDirectory, kind: 'external' as const },
-      ...(space?.primaryDirectory?.resourcesTrustedAt
+      ...(!space?.wsl && space?.primaryDirectory?.resourcesTrustedAt
         ? ['.agents', '.pi'].map(name => ({ root: join(space.primaryDirectory!.canonicalRoot, name, 'skills'), allowedRoot: space.primaryDirectory!.canonicalRoot, kind: 'directory' as const }))
         : []),
     ]

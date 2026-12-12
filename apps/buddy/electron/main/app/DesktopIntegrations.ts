@@ -56,6 +56,7 @@ import { registerDesktopNotificationIpc } from '../notifications/registerDesktop
 import { registerNotificationSoundIpc } from '../notifications/registerNotificationSoundIpc'
 import { ProductDesktopGateway } from '../productProtocol/ProductDesktopGateway'
 import { registerDraftRecoveryIpc } from '../productProtocol/registerDraftRecoveryIpc'
+import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
 import { createProviderSpeechBackend } from '../speech/createProviderSpeechBackend'
 import { registerSpeechIpc } from '../speech/registerSpeechIpc'
 import { registerStorageIpc } from '../storage/registerStorageIpc'
@@ -72,6 +73,7 @@ import { WorkbenchStateStore } from '../workbench/WorkbenchStateStore'
 import { registerApplicationLogIpc } from './registerApplicationLogIpc'
 import { registerPerformanceIpc } from './registerPerformanceIpc'
 import { registerStartupIpc } from './registerStartupIpc'
+import { registerWslWorkspaceIpc } from './registerWslWorkspaceIpc'
 
 const browserArtifactEntrySchema = z.object({
   entryPath: z.string().min(1).max(32_768),
@@ -402,6 +404,9 @@ export class DesktopIntegrations {
     }))
     const updates = registerDesktopUpdates(this.#environment, runtime, windows, this.#requestInstall)
     this.#subscriptions.push(updates.dispose)
+    const spaceDirectorySelections = new SpaceDirectorySelectionLedger()
+    if (process.platform === 'win32')
+      this.#subscriptions.push(registerWslWorkspaceIpc(runtime, paths.lexoraHome, () => windows.window, spaceDirectorySelections))
     const backups = new StorageBackupService(this.#environment, () => windows.window, runtime)
     this.#subscriptions.push(() => backups.dispose())
     this.#subscriptions.push(await registerSyncIpc(paths.lexoraHome, runtime.network, () => windows.window, backups, this.#environment.storage.privateDirectoriesExecutable))
@@ -454,6 +459,7 @@ export class DesktopIntegrations {
       identity: async () => productGateway ? productGateway.getIdentity() : null,
     }))
     this.#subscriptions.push(registerLocalChatIpc({
+      spaceDirectorySelections,
       notificationInbox,
       recordDiagnostic: this.#environment.events.scope({ component: 'desktop.gateway' }).publish,
       readWebCredential: () => runtime.readWebCredential(),
