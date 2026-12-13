@@ -6,6 +6,7 @@ import { projectChatAgentTurnActions, projectChatMessageActions } from '../chatM
 
 import {
   projectChatMessageBranchNavigators,
+  projectMessageBranchNavigators,
 } from '../chatMessageBranches'
 import { projectPersistedChatTranscriptRows } from '../chatTranscriptProjection'
 
@@ -139,6 +140,41 @@ describe('projectChatMessageBranchNavigators', () => {
     })
     expect(projectChatAgentTurnActions(turn, false, true, true)).toEqual({ disabled: false, showCopy: status !== 'completed', showEdit: false, showFollowup: status === 'completed', showRegenerate: true, showTime: true })
     expect(projectChatAgentTurnActions(turn, false, false)).toEqual({ disabled: false, showCopy: false, showEdit: false, showFollowup: false, showRegenerate: false, showTime: false })
+  })
+
+  it('binds each input version to its own message even when the fork is hidden or outside the page', () => {
+    const versions: LocalConversationBranch[] = [
+      { ...branch('root', null, null, 1), navigation: { kind: 'input', inputId: 'first', forkBranchId: null, originalInputId: null } },
+      { ...branch('draft', 'root', 'hidden', 2), navigation: { kind: 'empty' } },
+      { ...branch('edit', 'root', 'hidden', 3), navigation: { kind: 'input', inputId: 'second', forkBranchId: 'root', originalInputId: 'original' } },
+      { ...branch('again', 'edit', 'hidden', 4), navigation: { kind: 'input', inputId: 'third', forkBranchId: 'root', originalInputId: 'original' } },
+    ]
+    const project = (id: string, inputs: string[]) => projectChatMessageBranchNavigators(
+      projectPersistedChatTranscriptRows(inputs.map(input => message(input, 'user', id)), []),
+      versions,
+      id,
+    )
+    expect(project('root', ['first', 'original']).get('original')).toMatchObject({ index: 1, branchIds: ['root', 'edit', 'again'], nextBranchId: 'edit' })
+    expect(project('edit', ['second']).get('second')).toMatchObject({ index: 2, previousBranchId: 'root', nextBranchId: 'again' })
+    expect(project('again', ['third']).get('third')).toMatchObject({ index: 3, previousBranchId: 'edit' })
+    expect(project('edit', ['later']).size).toBe(0)
+    expect(project('draft', []).size).toBe(0)
+  })
+
+  it('keeps retries and edits after the same user message on independent controls', () => {
+    const branches: LocalConversationBranch[] = [
+      { ...branch('base', null, null, 1), navigation: { kind: 'input', inputId: 'question', forkBranchId: null, originalInputId: null } },
+      { ...branch('edit', 'base', 'question', 2), navigation: { kind: 'input', inputId: 'changed', forkBranchId: 'base', originalInputId: 'followup' } },
+      { ...branch('retry', 'base', 'question', 3), navigation: { kind: 'reply', forkBranchId: 'base' } },
+    ]
+    const followup = message('followup', 'user', 'base')
+    const result = { runId: 'result', branchId: 'base', triggeringMessageId: 'question', status: 'completed' } as const
+    const visible = projectMessageBranchNavigators([followup], [result], new Set([followup.id]), branches, 'base')
+    expect(visible.get('result')?.branchIds).toEqual(['base', 'retry'])
+    expect(visible.get('followup')?.branchIds).toEqual(['base', 'edit'])
+    const later = message('later', 'user', 'retry')
+    const page = projectMessageBranchNavigators([later], [], new Set([later.id]), branches, 'retry')
+    expect(page.size).toBe(0)
   })
 
   it('attaches edited user-input siblings to the edited user message', () => {

@@ -52,6 +52,22 @@ describe('product query revision scopes', () => {
     expect(f.history('branch-main', historyPage.nextCursor).items).toMatchObject([{ id: 'message-01' }])
   })
 
+  it('expires version pages when an empty branch receives its first input but keeps legacy branch pages stable', () => {
+    const f = fixture()
+    const conversationId = 'main'
+    f.conversations.createBranch({ id: 'draft', conversationId, parentBranchId: 'branch-main', forkedFromMessageId: 'message-01', activate: false, createdAt: '2026-10-01T00:00:03.000Z' })
+    const versions = (cursor: string | null = null) => f.queries.read('conversations.listBranchVersions', { conversationId, cursor, limit: 1 }) as Page
+    const legacy = (cursor: string | null = null) => f.queries.read('conversations.listBranches', { conversationId, cursor, limit: 1 }) as Page
+    const page = versions()
+    const previous = legacy()
+    f.append('main-run')
+    expect(versions(page.nextCursor).items).toMatchObject([{ navigation: { kind: 'empty' } }])
+    f.conversations.createMessage({ id: 'input', conversationId, branchId: 'draft', runId: null, role: 'user', content: { text: 'sent' }, createdAt: '2026-10-01T00:00:04.000Z' })
+    expect(() => versions(page.nextCursor)).toThrow('CURSOR_EXPIRED')
+    expect(versions(versions().nextCursor).items).toMatchObject([{ navigation: { kind: 'input', inputId: 'input', originalInputId: null } }])
+    expect(legacy(previous.nextCursor).items).toMatchObject([{ id: 'draft' }])
+  })
+
   it('tracks only the inherited prefix when the parent branch keeps changing', () => {
     const f = fixture()
     f.conversations.createBranch({ id: 'child', conversationId: 'main', parentBranchId: 'branch-main', forkedFromMessageId: 'message-01', activate: false, createdAt: '2026-10-01T00:00:03.000Z' })

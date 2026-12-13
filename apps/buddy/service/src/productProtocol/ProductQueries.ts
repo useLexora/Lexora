@@ -16,6 +16,7 @@ import { decodeProductCursor, encodeProductCursor, encodeProductRevision } from 
 import { parseProductTopic } from '../../../shared/productProtocol/topics'
 import { productActivityStepsInputSchema, productTurnWindowInputSchema } from '../../../shared/productProtocol/turns'
 import { ConversationCommandRepository } from '../storage/ConversationCommandRepository'
+import { listBranchVersions } from '../storage/conversationHistoryRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
 import { assertCommittedRead, withTransaction } from '../storage/transaction'
@@ -245,15 +246,25 @@ export class ProductQueries {
       case 'conversations.list': return this.#pages.read(method, input, 'conversations', 'deleted_at IS NULL AND archived_at IS NULL AND (? IS NULL OR space_id = ?)', [input.spaceId as string ?? null, input.spaceId as string ?? null], { batch: ids => this.#tasks.summaries(ids) })
       case 'composerDrafts.list': return this.#pages.read(method, input, 'composer_drafts', '1', [], id => this.draft(id))
       case 'runs.list': return this.#pages.read(`${method}:${input.conversationId}:${input.branchId}`, input, 'runs', 'conversation_id = ? AND branch_id = ? AND execution_kind IN (\'root\', \'actor_child\', \'maintenance\') AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = runs.conversation_id AND c.deleted_at IS NULL)', [String(input.conversationId), String(input.branchId)], id => this.readRun(id))
-      case 'conversations.listBranches': return this.#pages.read(`${method}:${input.conversationId}`, input, 'conversation_branches', 'conversation_id = ? AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = conversation_branches.conversation_id AND c.deleted_at IS NULL)', [String(input.conversationId)], (id) => {
-        const branch = this.#database.prepare('SELECT * FROM conversation_branches WHERE id = ?').get(id)!
+      case 'conversations.listBranchVersions':
+      case 'conversations.listBranches': {
+        const conversationId = String(input.conversationId)
         const counts = this.#database.prepare(`SELECT
-          (SELECT COUNT(*) FROM user_questions q JOIN runs r ON r.id = q.run_id WHERE r.conversation_id = ? AND r.branch_id = ? AND json_extract(q.request_json, '$.status') = 'pending') AS pendingQuestionCount,
-          (SELECT COUNT(*) FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.conversation_id = ? AND r.branch_id = ? AND a.status = 'pending') AS pendingApprovalCount,
-          (SELECT COUNT(*) FROM runs WHERE conversation_id = ? AND branch_id = ? AND execution_kind IN ('root', 'actor_child') AND status IN ('queued', 'running')) AS runningCount,
-          (SELECT COUNT(*) FROM chat_queue WHERE conversation_id = ? AND branch_id = ? AND state IN ('waiting', 'paused')) AS queuedCount`).get(...Array.from({ length: 4 }, () => [String(branch.conversation_id), id]).flat())!
-        return { id: branch.id, conversationId: branch.conversation_id, parentBranchId: branch.parent_branch_id, forkedFromMessageId: branch.forked_from_message_id, createdAt: branch.created_at, ...Object.fromEntries(Object.entries(counts).map(([name, count]) => [name, Number(count)])) }
-      })
+          (SELECT COUNT(*) FROM user_questions q JOIN runs r ON r.id = q.run_id WHERE r.conversation_id = :task AND r.branch_id = :branch AND json_extract(q.request_json, '$.status') = 'pending') AS pendingQuestionCount,
+          (SELECT COUNT(*) FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.conversation_id = :task AND r.branch_id = :branch AND a.status = 'pending') AS pendingApprovalCount,
+          (SELECT COUNT(*) FROM runs WHERE conversation_id = :task AND branch_id = :branch AND execution_kind IN ('root', 'actor_child') AND status IN ('queued', 'running')) AS runningCount,
+          (SELECT COUNT(*) FROM chat_queue WHERE conversation_id = :task AND branch_id = :branch AND state IN ('waiting', 'paused')) AS queuedCount`)
+        return this.#pages.read(`${method}:${conversationId}`, input, 'conversation_branches', 'conversation_id = ? AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = conversation_branches.conversation_id AND c.deleted_at IS NULL)', [conversationId], {
+          batch: (ids) => {
+            const branches = method === 'conversations.listBranchVersions'
+              ? listBranchVersions(this.#database, conversationId, ids)
+              : this.#database.prepare(`SELECT id, conversation_id AS conversationId, parent_branch_id AS parentBranchId,
+                  forked_from_message_id AS forkedFromMessageId, created_at AS createdAt FROM conversation_branches
+                  WHERE conversation_id = ? AND id IN (SELECT value FROM json_each(?))`).all(conversationId, JSON.stringify(ids))
+            return new Map(branches.map(branch => [String(branch.id), { ...branch, ...counts.get({ task: conversationId, branch: branch.id }) }]))
+          },
+        })
+      }
     }
   }
 

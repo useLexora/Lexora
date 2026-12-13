@@ -625,6 +625,31 @@ class SharedReaderInstrumentedTest {
         compose.waitUntil(5_000) { actions.contains("message:reply") }
     }
 
+    @Test fun editedInputSkipsDraftAndNavigatesWithoutVisibleFork() {
+        fun branch(id: String, second: Int, navigation: JSONObject) = JSONObject()
+            .put("id", id).put("conversationId", "conversation").put("createdAt", "2026-11-11T05:00:0${second}Z")
+            .put("parentBranchId", if (id == "base") JSONObject.NULL else "base")
+            .put("forkedFromMessageId", if (id == "base") JSONObject.NULL else "hidden")
+            .put("navigation", navigation)
+        branches = listOf(
+            branch("base", 0, JSONObject("""{"kind":"input","inputId":"initial","originalInputId":null,"forkBranchId":null}""")),
+            branch("draft", 1, JSONObject().put("kind", "empty")),
+            branch("edited", 2, JSONObject("""{"kind":"input","inputId":"revision","originalInputId":"original","forkBranchId":"base"}""")),
+        )
+        selectedBranchId = "base"
+        messages = listOf(message("original", "原提问", "user").put("branchId", "base"))
+        show()
+        until("document.querySelector('.message-branches')?.textContent.includes('1/2') === true")
+        js("document.querySelector('[aria-label=下一个分支]').click()")
+        compose.waitUntil(5_000) { actions.contains("branch:edited") }
+        selectedBranchId = "edited"
+        messages = listOf(message("revision", "新提问", "user").put("branchId", "edited"))
+        update()
+        until("document.querySelector('.message-branches')?.textContent.includes('2/2') === true")
+        js("document.querySelector('[aria-label=上一个分支]').click()")
+        compose.waitUntil(5_000) { actions.contains("branch:base") }
+    }
+
     @Test fun compactFooterNavigatesExistingBranchesIndependentlyOfMore() {
         fun branch(id: String, parent: String?, fork: String?, time: String) = JSONObject()
             .put("id", id).put("conversationId", "conversation").put("parentBranchId", parent ?: JSONObject.NULL)
@@ -656,7 +681,7 @@ class SharedReaderInstrumentedTest {
             const bounds = label => footer.querySelector('[aria-label="' + label + '"]').getBoundingClientRect();
             const next = bounds('下一个分支'), copy = bounds('复制消息'), more = bounds('更多消息操作');
             return [next, copy, more].every(rect => rect.width === 32 && rect.height >= 44)
-                && copy.left - next.right === 4 && more.left - copy.right === 2;
+                && Math.abs(copy.left - next.right - 4) < 0.01 && Math.abs(more.left - copy.right - 2) < 0.01;
         })()"""))
         js("document.querySelector('[aria-label=下一个分支]').click(); document.querySelector('.assistant [aria-label=更多消息操作]').click()")
         compose.waitUntil(5_000) { actions.containsAll(listOf("branch:retry", "message:original")) }

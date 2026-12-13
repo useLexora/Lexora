@@ -55,8 +55,11 @@ export function productQueryRevision(database: DatabaseSync, method: string, inp
       for (const ancestor of ancestors) add(branch(input.conversationId, ancestor.id), 'conversation_branches')
       break
     }
+    case 'conversations.listBranchVersions':
     case 'conversations.listBranches':
       addVisibility(input.conversationId)
+      if (method === 'conversations.listBranchVersions')
+        add(task(input.conversationId), 'message_summaries', 'publication_summaries')
       add(task(input.conversationId), 'conversation_branches', 'user_questions', 'approvals', 'run_summaries', 'chat_queue')
       break
     case 'questions.list':

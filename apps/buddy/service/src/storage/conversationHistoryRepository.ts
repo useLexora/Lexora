@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { LocalConversationBranch } from '../../../shared/conversation/conversationApi'
 import { Buffer } from 'node:buffer'
 import { findStableConversationForkPoint } from './conversationForkPoint'
 import { withTransaction } from './database'
@@ -66,7 +67,7 @@ export interface ConversationHistoryRepository {
   findMessageIdAtOffset: (conversationId: string, branchId: string, offset: number) => string | null
   listVisibleRootIds: (conversationId: string, branchId: string, rootRunIds?: readonly string[]) => string[]
   listBranchMessages: (conversationId: string, branchId: string) => MessageRecord[]
-  listBranches: (conversationId: string) => ConversationBranchRecord[]
+  listBranches: (conversationId: string, options?: { navigation: boolean }) => LocalConversationBranch[]
   listMessagePage: (
     conversationId: string,
     branchId: string,
@@ -126,12 +127,53 @@ interface MessageRow {
 
 type MessagePositionRow = Pick<MessageRow, 'id' | 'conversation_id' | 'branch_id' | 'created_at'>
 
+const publicMessage = `(messages.run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
+
+interface BranchVersionRow extends BranchRow {
+  fork_branch_id: string | null
+  original_input_id: string | null
+  first_message_id: string | null
+  first_role: MessageRole | null
+  has_run: number
+  is_retry: number
+}
+
+export function listBranchVersions(database: DatabaseSync, conversationId: string, ids?: readonly string[]): LocalConversationBranch[] {
+  const rows = database.prepare(`
+    SELECT b.*, fork.branch_id AS fork_branch_id, first.id AS first_message_id, first.role AS first_role,
+      (SELECT CASE WHEN role = 'user' THEN id END FROM messages
+        WHERE conversation_id = b.conversation_id AND branch_id = fork.branch_id
+          AND (created_at, id) > (fork.created_at, fork.id) AND role <> 'tool' AND ${publicMessage}
+        ORDER BY created_at, id LIMIT 1) AS original_input_id,
+      EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = b.conversation_id
+        AND r.branch_id = b.id AND r.execution_kind = 'root') AS has_run,
+      EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = b.conversation_id
+        AND r.branch_id = b.id AND r.execution_kind = 'root' AND r.triggering_message_id = fork.id) AS is_retry
+    FROM conversation_branches b
+    LEFT JOIN messages fork ON fork.id = b.forked_from_message_id AND fork.conversation_id = b.conversation_id
+    LEFT JOIN messages first ON first.id = (
+      SELECT id FROM messages WHERE conversation_id = b.conversation_id AND branch_id = b.id
+        AND role <> 'tool' AND ${publicMessage} ORDER BY created_at, id LIMIT 1
+    )
+    WHERE b.conversation_id = ? ${ids ? 'AND b.id IN (SELECT value FROM json_each(?))' : ''}
+    ORDER BY b.created_at, b.id
+  `).all(conversationId, ...(ids ? [JSON.stringify(ids)] : [])) as unknown as BranchVersionRow[]
+  return rows.map((row) => {
+    const branch = toBranch(row)
+    if (!row.first_message_id && !row.has_run)
+      return { ...branch, navigation: { kind: 'empty' } }
+    const forkBranchId = row.fork_branch_id
+    if (row.first_role === 'user' && row.first_message_id && !row.is_retry)
+      return { ...branch, navigation: { kind: 'input', forkBranchId, inputId: row.first_message_id, originalInputId: row.original_input_id } }
+    return { ...branch, navigation: { kind: 'reply', forkBranchId } }
+  })
+}
+
 export function createConversationHistoryStore(database: DatabaseSync): ConversationHistoryStore {
   const findConversation = database.prepare(`
     SELECT active_branch_id, deleted_at FROM conversations WHERE id = ?
   `)
   const findBranch = database.prepare('SELECT * FROM conversation_branches WHERE id = ?')
-  const publicMessage = `(messages.run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
   const findMessage = database.prepare(`SELECT * FROM messages WHERE id = ? AND ${publicMessage}`)
   const findMessagePosition = database.prepare(`SELECT id, conversation_id, branch_id, created_at FROM messages WHERE id = ? AND ${publicMessage}`)
   const insertBranch = database.prepare(`
@@ -381,7 +423,9 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
       listBranchMessages(conversationId, branchId) {
         return collectBranchMessages(conversationId, branchId)
       },
-      listBranches(conversationId) {
+      listBranches(conversationId, options) {
+        if (options?.navigation)
+          return listBranchVersions(database, conversationId)
         return (listBranches.all(conversationId) as unknown as BranchRow[]).map(toBranch)
       },
       listMessagePage(conversationId, branchId, options) {
