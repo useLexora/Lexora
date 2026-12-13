@@ -447,6 +447,38 @@ it.each([
   await flush()
   expect(source.move.mock.calls).toEqual(valid ? [[null, { placement }]] : [])
 })
+
+it('keeps the task preview across a 200% screen between two 100% screens and commits on the far screen', async () => {
+  const { drag, api, session, pointer, send, tick, source, placement, child } = fixture()
+  const bounds = rect(200, 100, 850, 640)
+  session.hosts = [{ name: 'main', bounds, contentBounds: bounds, zoomFactor: 1 }]
+  session.pixelMapping = {
+    sourceOrigin: { x: 200, y: 100 },
+    sourceScale: 1,
+    displays: [
+      { bounds: rect(0, 0, 1920, 1080), origin: { x: 0, y: 0 }, scale: 1 },
+      { bounds: rect(1920, 0, 1920, 1080), origin: { x: 1920, y: 0 }, scale: 2 },
+      { bounds: rect(3840, 0, 1920, 1080), origin: { x: 5760, y: 0 }, scale: 1 },
+    ],
+  }
+  session.previewName = 'task-preview'
+  vi.spyOn(window, 'open').mockReturnValue(child)
+  drag.start(Object.assign(pointer('pointerdown', 220, 120), { clientX: 20, clientY: 20 }), { ...source, kind: 'task' })
+  send('pointermove', 2520, 400, { clientX: 2920, clientY: 700 })
+  tick()
+  await flush()
+  tick()
+  expect(child.document.querySelector('[data-task-drag-preview]')).not.toBeNull()
+  const client = { clientX: 6160, clientY: 300 }
+  send('pointermove', 4440, 400, client)
+  tick()
+  expect.soft(api.updateDragPreview).toHaveBeenLastCalledWith(session.ticket, { x: 4440, y: 400 }, false, undefined)
+  expect(source.move).not.toHaveBeenCalled()
+  send('pointerup', 4440, 400, client)
+  await flush()
+  expect(source.move.mock.calls).toEqual([[null, { placement }]])
+})
+
 it('gives same-window pinned insertion priority, validates the release again and never detaches a canceled row', async () => {
   const { drag, source, api, pointer, send, tick, handle } = fixture()
   const commit = vi.fn()

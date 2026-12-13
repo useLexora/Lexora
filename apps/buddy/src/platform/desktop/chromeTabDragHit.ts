@@ -35,9 +35,9 @@ function matchesCapturedPoint(session: ContentWindowDragSession, point: Point, c
     return false
   const { sourceOrigin, sourceScale } = mapping
   const display = mapping.displays.find(d => contains(d.bounds, point))
-  if (!display || display.scale === sourceScale)
+  if (!display)
     return false
-  // Compare both coordinates in physical pixels when pointer capture spans different display scales.
+  // Compare both coordinates in physical pixels when pointer capture spans a mixed-DPI desktop.
   const tolerance = (2 * zoom + 1) * Math.max(sourceScale, display.scale)
   const matches = (axis: 'x' | 'y') => {
     const fromClient = sourceOrigin[axis] + client[axis] * zoom * sourceScale
