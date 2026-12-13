@@ -14,7 +14,6 @@ import { imagePreferencesSchema, imageRpc } from '../../../shared/images/imagePr
 import { BUDDY_PERMISSION_MODES } from '../../../shared/permissions/permissionMode'
 import { credentialMutationResultSchema, credentialReadResultSchema, openExternalResultSchema } from '../../../shared/runtime/credentialProtocol'
 import { inferenceLeaseRpc } from '../../../shared/runtime/desktopHostRequests'
-import { petExecuteSequenceResultSchema } from '../../../shared/runtime/petProtocol'
 import { runtimePreferencesRpc, runtimePreferencesSchema } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenResultSchema } from '../../../shared/service/localServiceProtocol'
 import { skillReviewRequested } from '../../../shared/skills/skillApi'
@@ -158,9 +157,6 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
         throw new Error('DESKTOP_UNAVAILABLE')
     },
     presentBrowser: display ? async (source) => { contextPanelStateSchema.parse(await peer.request(contextPanelRpc.presentBrowser, source)) } : undefined,
-    executePetSequence: async input => display
-      ? petExecuteSequenceResultSchema.parse(await peer.request('host.pet.executeSequence', input, 20000))
-      : { code: 'PET_UNAVAILABLE', completedSteps: 0, status: 'failed' },
     subscribeWake: wake => peer.onNotification((method, params) => {
       if (method === automationNotifications.wake.method && automationNotifications.wake.params.safeParse(params).success)
         wake()

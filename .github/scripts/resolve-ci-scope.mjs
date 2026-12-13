@@ -15,7 +15,6 @@ const rustInputs = new Set([
   'rust-toolchain.toml',
   '.github/scripts/buddy-test-runtime.mjs',
   '.github/workflows/buddy-build.yml',
-  'apps/buddy/resources/icons/app-icon.png',
   'packaging/buddy/release/native-host.mjs',
   'packaging/buddy/release/targets.mjs',
   'apps/buddy/platform/targets.json',
@@ -27,7 +26,6 @@ const rustPrefixes = [
   'apps/buddy/native/',
   'apps/buddy/platform/native/',
   'apps/buddy/shared/platform/',
-  'packages/assets/buddy/pets/default/',
 ]
 const workspaceInputs = new Set([
   '.node-version',

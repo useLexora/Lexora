@@ -39,8 +39,6 @@ export default {
   'onboarding.modelReadyHint': 'Start with this model. You can switch models anytime in a task.',
   'onboarding.autoCheckHint': 'Check for new versions regularly and let you know.',
   'onboarding.autoDownloadHint': 'Download updates in the background. You decide when to install.',
-  'onboarding.pet': 'Show desktop buddy',
-  'onboarding.petHint': 'Keep your buddy on your desktop for company and task feedback.',
   'onboarding.greeting': 'Hi, I’m {name}.',
   'onboarding.previewIntro': 'Start with an idea, a file, or something you’d like to get done today.',
   'onboarding.previewLayout': 'Give your tasks the space you like. Change your layout whenever you need.',

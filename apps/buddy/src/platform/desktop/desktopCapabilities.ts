@@ -1,6 +1,5 @@
 import type { DesktopAppInfo, LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
-import type { BuddyCapabilities } from '@buddy-shared/platform'
-import { BUDDY_FEATURES, buddyCapabilitiesSchema, supportsBuddyFeature } from '@buddy-shared/platform'
+import { buddyCapabilitiesSchema } from '@buddy-shared/platform'
 
 const snapshots = new WeakMap<LexoraDesktopApi, Promise<DesktopAppInfo>>()
 
@@ -16,9 +15,4 @@ export function loadDesktopAppInfo(api = window.lexoraDesktop): Promise<DesktopA
   })
   snapshots.set(api, loading)
   return loading
-}
-
-export function supportsSettingsCategory(capabilities: BuddyCapabilities | null, category: string): boolean {
-  const required = Object.entries(BUDDY_FEATURES).find(([, feature]) => feature.settingsCategory === category)
-  return !required || (!!capabilities && supportsBuddyFeature(capabilities, required[0] as keyof typeof BUDDY_FEATURES))
 }

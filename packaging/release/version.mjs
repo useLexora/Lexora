@@ -15,16 +15,12 @@ const versionlessPackagePaths = [
   'apps/website/package.json',
 ]
 const buddyMetadataPath = 'apps/buddy/buddy.version.json'
-const cargoManifestPath = 'apps/buddy/native/pet/Cargo.toml'
-const cargoLockPath = 'apps/buddy/native/Cargo.lock'
 
 export const lexoraVersionStatePaths = Object.freeze([
   'package.json',
   ...Object.values(applicationPackagePaths),
   ...versionlessPackagePaths,
   buddyMetadataPath,
-  cargoManifestPath,
-  cargoLockPath,
 ])
 
 export function readLexoraVersionState(cwd = repoRoot) {
@@ -40,16 +36,12 @@ export function readLexoraVersionStateFromSources(sources) {
     versionlessPackagePaths.map(path => [path, parseJson(sources[path], path)]),
   )
   const buddyMetadata = parseJson(sources[buddyMetadataPath], buddyMetadataPath)
-  const cargoManifest = sources[cargoManifestPath]
-  const cargoLock = sources[cargoLockPath]
 
   return {
     applicationVersions: Object.fromEntries(
       Object.entries(applicationPackages).map(([name, value]) => [name, readJsonVersion(value)]),
     ),
     buddyMetadataVersion: readJsonVersion(buddyMetadata),
-    cargoLockVersion: readCargoLockVersion(cargoLock),
-    cargoVersion: readCargoVersion(cargoManifest),
     packagePrivacy: {
       'package.json': rootPackage.private,
       ...Object.fromEntries(
@@ -86,10 +78,6 @@ export function validateLexoraVersionState(state) {
     errors.push(`${buddyMetadataPath} version ${state.buddyMetadataVersion} does not match ${state.productVersion}`)
   if (!Number.isSafeInteger(state.sourceDateEpoch) || state.sourceDateEpoch <= 0)
     errors.push(`${buddyMetadataPath} has invalid sourceDateEpoch: ${state.sourceDateEpoch}`)
-  if (state.cargoVersion !== state.productVersion)
-    errors.push(`${cargoManifestPath} version ${state.cargoVersion} does not match ${state.productVersion}`)
-  if (state.cargoLockVersion !== state.productVersion)
-    errors.push(`${cargoLockPath} version ${state.cargoLockVersion} does not match ${state.productVersion}`)
 
   for (const [path, version] of Object.entries(state.versionlessPackageVersions)) {
     if (version !== undefined)
@@ -148,7 +136,7 @@ export function createLexoraVersionSources(sources, version, options = {}) {
   if (comparison < 0)
     throw new Error(`version ${version} is lower than current product version ${currentVersion}`)
 
-  validateWritableStructure(parsed, sources)
+  validateWritableStructure(parsed)
 
   const currentSourceDateEpoch = Number(parsed.buddyMetadata.sourceDateEpoch)
   const sourceDateEpoch = comparison > 0
@@ -183,8 +171,6 @@ export function createLexoraVersionSources(sources, version, options = {}) {
     value.version = version
     value.sourceDateEpoch = sourceDateEpoch
   })
-  nextSources[cargoManifestPath] = replaceCargoVersion(sources[cargoManifestPath], version)
-  nextSources[cargoLockPath] = replaceCargoLockVersion(sources[cargoLockPath], version)
 
   const changedPaths = []
   for (const [path, source] of Object.entries(nextSources)) {
@@ -201,7 +187,7 @@ export function createLexoraVersionSources(sources, version, options = {}) {
   }
 }
 
-function validateWritableStructure(parsed, sources) {
+function validateWritableStructure(parsed) {
   for (const [path, value] of Object.entries({
     'package.json': parsed.rootPackage,
     ...Object.fromEntries(
@@ -216,10 +202,6 @@ function validateWritableStructure(parsed, sources) {
   const sourceDateEpoch = Number(parsed.buddyMetadata.sourceDateEpoch)
   if (!Number.isSafeInteger(sourceDateEpoch) || sourceDateEpoch <= 0)
     throw new Error(`${buddyMetadataPath} has invalid sourceDateEpoch: ${sourceDateEpoch}`)
-  if (!readCargoVersion(sources[cargoManifestPath]))
-    throw new Error(`${cargoManifestPath} does not contain a package version`)
-  if (!readCargoLockVersion(sources[cargoLockPath]))
-    throw new Error(`${cargoLockPath} does not contain lexora-buddy-pet`)
 }
 
 function readManagedSources(cwd) {
@@ -250,39 +232,6 @@ function updateJson(source, value, update) {
     return source
   const serialized = `${JSON.stringify(next, null, 2)}\n`
   return serialized
-}
-
-function readCargoVersion(source) {
-  return source.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? ''
-}
-
-function replaceCargoVersion(source, version) {
-  return replaceExactlyOnce(
-    source,
-    /^(version\s*=\s*)"[^"]+"/m,
-    `$1"${version}"`,
-    cargoManifestPath,
-  )
-}
-
-function readCargoLockVersion(source) {
-  return source.match(/\[\[package\]\]\r?\nname = "lexora-buddy-pet"\r?\nversion = "([^"]+)"/)?.[1] ?? ''
-}
-
-function replaceCargoLockVersion(source, version) {
-  return replaceExactlyOnce(
-    source,
-    /(\[\[package\]\]\r?\nname = "lexora-buddy-pet"\r?\nversion = )"[^"]+"/,
-    `$1"${version}"`,
-    cargoLockPath,
-  )
-}
-
-function replaceExactlyOnce(source, pattern, replacement, path) {
-  const matches = source.match(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`)) ?? []
-  if (matches.length !== 1)
-    throw new Error(`${path} must contain exactly one managed version`)
-  return source.replace(pattern, replacement)
 }
 
 function isLexoraVersion(version) {

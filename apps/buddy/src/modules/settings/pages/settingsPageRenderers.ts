@@ -6,7 +6,6 @@ export const settingsPageRenderers: Record<Exclude<BuiltinSettingsCategory, 'gen
   'appearance': defineAsyncComponent(() => import('./DesktopAppearanceSettingsView.vue')),
   'notifications': defineAsyncComponent(() => import('./DesktopNotificationsSettingsView.vue')),
   'speech': defineAsyncComponent(() => import('./DesktopSpeechSettingsView.vue')),
-  'pet': defineAsyncComponent(() => import('./DesktopPetSettingsView.vue')),
   'shortcuts': defineAsyncComponent(() => import('./DesktopShortcutsSettingsView.vue')),
   'task-archive': defineAsyncComponent(() => import('./DesktopTaskArchiveSettingsView.vue')),
   'models': defineAsyncComponent(() => import('./DesktopModelsSettingsView.vue')),

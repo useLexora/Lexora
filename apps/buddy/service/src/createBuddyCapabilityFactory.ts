@@ -14,7 +14,6 @@ import type { ImageGenerationServiceOptions } from './images/ImageGenerationServ
 import type { ImageReferenceAccessOptions } from './images/ImageReferenceAccess'
 import type { ImageRequestStore } from './images/ImageRequestStore'
 import type { ImageTransformService } from './images/ImageTransformService'
-import type { PetActionService } from './pet/PetActionService'
 import type { PluginAuthoringService } from './plugins/PluginAuthoringService'
 import type { PluginAuthoringHost } from './plugins/PluginHost'
 import type { SkillAuthoringServices } from './skills/skillAuthoringCapability'
@@ -35,7 +34,6 @@ import { observeImageDiagnostics } from './images/ImageOperationLifecycle'
 import { ImageReferenceAccess } from './images/ImageReferenceAccess'
 import { createImageReferenceCapability } from './images/imageReferenceExtension'
 import { createImageTransformCapability } from './images/imageTransformExtension'
-import { createPetCapability } from './pet/petExtension'
 import { createPluginAuthoringCapability } from './plugins/pluginAuthoringCapability'
 import { createSkillAuthoringCapability } from './skills/skillAuthoringCapability'
 import { createSystemHost } from './system/createSystemHost'
@@ -72,12 +70,8 @@ export interface BuddyCapabilityServices {
 export function createBuddyCapabilityFactory(
   platform: BuddyPlatform,
   services: BuddyCapabilityServices,
-  pet: PetActionService,
 ): BuddyCapabilityFactory {
   const platformFactories: Record<BuddyFeatureId, () => (context: BuddyCapabilityContext) => BuddyCapability> = {
-    nativePet() {
-      return context => createPetCapability({ getRunId: context.getRunId, service: pet })
-    },
     systemActions() {
       const host = createSystemHost(platform.id)
       return () => createSystemCapability(host, services.record)

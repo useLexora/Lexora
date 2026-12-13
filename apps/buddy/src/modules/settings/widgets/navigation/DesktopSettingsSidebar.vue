@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import type { BuddyCapabilities } from '@buddy-shared/platform'
-
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import {
   Alert20Regular,
-  AnimalCat20Regular,
   Archive20Regular,
   DataUsage20Regular,
   DocumentTextClock20Regular,
@@ -26,7 +23,6 @@ import { computed } from 'vue'
 
 import { useRoute } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { supportsSettingsCategory } from '@/platform/desktop/desktopCapabilities'
 import DataStorageIcon from '@/shared/ui/icon/DataStorageIcon.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
@@ -41,19 +37,18 @@ import { useSettingsContext } from '../../settingsContext'
 const props = defineProps<{
   appSidebarCollapsed: boolean
   language: BuddyLocale
-  capabilities: BuddyCapabilities | null
 }>()
 const route = useRoute()
 const { registry, appInfo } = useSettingsContext()
 const { t } = useBuddyI18n(() => props.language)
-const icons = { 'general': Settings20Regular, 'appearance': PaintBrush20Regular, 'notifications': Alert20Regular, 'speech': Mic20Regular, 'pet': AnimalCat20Regular, 'shortcuts': Keyboard20Regular, 'task-archive': Archive20Regular, 'models': ModelIcon, 'runtime': RuntimeIcon, 'prompts': TextDescription20Regular, 'mcp': PlugConnected20Regular, 'skills': SkillIcon, 'usage': DataUsage20Regular, 'web': Globe20Regular, 'browser': Window20Regular, 'file-opening': Open20Regular, 'storage': DataStorageIcon, 'connections': PhoneDesktop20Regular, 'proxy': Server20Regular, 'logs': DocumentTextClock20Regular, 'about': Info20Regular }
+const icons = { 'general': Settings20Regular, 'appearance': PaintBrush20Regular, 'notifications': Alert20Regular, 'speech': Mic20Regular, 'shortcuts': Keyboard20Regular, 'task-archive': Archive20Regular, 'models': ModelIcon, 'runtime': RuntimeIcon, 'prompts': TextDescription20Regular, 'mcp': PlugConnected20Regular, 'skills': SkillIcon, 'usage': DataUsage20Regular, 'web': Globe20Regular, 'browser': Window20Regular, 'file-opening': Open20Regular, 'storage': DataStorageIcon, 'connections': PhoneDesktop20Regular, 'proxy': Server20Regular, 'logs': DocumentTextClock20Regular, 'about': Info20Regular }
 const activeModuleId = computed(() => route.meta.settingsModule ?? route.params.moduleId)
 const visibleGroups = computed(() => {
   const platform = appInfo.value?.platform
   return settingsNavigationSections.map(section => ({
     ...section,
     modules: registry.modules.value
-      .filter(module => module.section === section.id && (!module.category || supportsSettingsCategory(props.capabilities, module.category)))
+      .filter(module => module.section === section.id)
       .map(module => ({ ...module, isExperimental: Boolean(platform && module.experimental?.platforms.includes(platform)) })),
   })).filter(section => section.modules.length)
 })

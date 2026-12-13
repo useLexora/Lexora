@@ -138,11 +138,6 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     theme: themePreferenceSchema.optional(),
     typography: typographyPreferencesSchema.partial().optional(),
   }).strict().optional(),
-  pet: z.object({
-    alwaysOnTop: z.boolean().optional(),
-    enabled: z.boolean().optional(),
-    rememberPosition: z.boolean().optional(),
-  }).strict().optional(),
 }).strict()
 
 export { browserAttachGuestInputSchema, browserEnsureSessionInputSchema, browserNavigateInputSchema, browserOpenArtifactInputSchema, browserSessionInputSchema, browserSetProfileModeInputSchema, browserSetSurfaceInputSchema, browserSetZoomFactorInputSchema, desktopBrowserGuestDescriptorSchema, desktopBrowserGuestDescriptorsSchema, desktopBrowserStateSchema } from '../../shared/browser/browserDesktopSchemas'

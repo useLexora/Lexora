@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { supportsSettingsCategory } from '@/platform/desktop/desktopCapabilities'
 import DesktopSettingsPageLayout from '../layouts/DesktopSettingsPageLayout.vue'
 import { useSettingsContext } from '../settingsContext'
 import DesktopSettingsModuleContent from './DesktopSettingsModuleContent.vue'
 
 const props = defineProps<{ moduleId: string }>()
-const { registry, platformCapabilities, applicationSettings } = useSettingsContext()
-const module = computed(() => registry.modules.value.find(module => module.id === props.moduleId && (!module.category || supportsSettingsCategory(platformCapabilities.value, module.category))))
+const { registry, applicationSettings } = useSettingsContext()
+const module = computed(() => registry.modules.value.find(module => module.id === props.moduleId))
 const english = computed(() => applicationSettings.language.value === 'en-US')
 </script>
 

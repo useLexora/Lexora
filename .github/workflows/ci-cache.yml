@@ -20,8 +20,6 @@ on:
       - apps/buddy/platform/native/**
       - apps/buddy/platform/targets.json
       - apps/buddy/shared/platform/**
-      - apps/buddy/resources/icons/app-icon.png
-      - packages/assets/buddy/pets/default/**
       - packaging/buddy/release/native-host.mjs
       - packaging/buddy/release/targets.mjs
 

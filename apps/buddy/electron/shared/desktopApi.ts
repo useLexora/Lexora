@@ -279,11 +279,6 @@ export interface LexoraConfig {
     theme: ThemePreference
     typography: import('../../shared/typography/typographyPreferences').TypographyPreferences
   }
-  pet: {
-    alwaysOnTop: boolean
-    enabled: boolean
-    rememberPosition: boolean
-  }
 }
 
 export interface LexoraConfigPatch {
@@ -298,7 +293,6 @@ export interface LexoraConfigPatch {
     taskSidebar?: Partial<DesktopTaskSidebarPreferences>
     profile?: Partial<DesktopUserProfileConfig>
   }
-  pet?: Partial<LexoraConfig['pet']>
 }
 
 export interface LexoraDesktopApi {

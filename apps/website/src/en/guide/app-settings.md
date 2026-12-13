@@ -12,7 +12,6 @@ Open **Settings** to adjust everyday preferences. See [Connect a model](./settin
 - **General and appearance:** choose the interface language, theme, fonts, and navigation layout.
 - **Notifications:** configure task and subtask notifications and sounds. Send a test notification, then check system permissions and Do Not Disturb.
 - **Shortcuts:** find commands, change bindings, or restore defaults. Resolve conflicts shown by the interface.
-- **Desktop pet:** adjust visibility, always-on-top behavior, and docking. Hiding the pet is not the same as exiting the whole app.
 
 System notifications, fonts, and window behavior also depend on your operating environment.
 

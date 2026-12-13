@@ -4,7 +4,6 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import targets from '../../../apps/buddy/platform/targets.json' with { type: 'json' }
-import definitions from '../../../apps/buddy/shared/platform/definitions.json' with { type: 'json' }
 
 const packaging = {
   linux: { builderPlatform: 'linux', packageFormats: ['deb', 'rpm', 'pacman'] },
@@ -16,7 +15,7 @@ export function resolveBuildTarget(id = `${process.platform}-${process.arch}`) {
   if (!Object.hasOwn(targets, id))
     throw new Error(`Unsupported Buddy target: ${id}`)
   const target = targets[id]
-  return { ...target, ...packaging[target.platform], id, features: definitions.platforms[target.platform].features }
+  return { ...target, ...packaging[target.platform], id }
 }
 
 export function requirePackageFormat(target, format) {
@@ -35,5 +34,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   requireNativeBuildTarget(target)
   if (!values['github-output'])
     throw new Error('Usage: targets.mjs [--target <os-architecture>] --github-output <path>')
-  appendFileSync(values['github-output'], `rust-target=${target.rustTarget}\ncargo-args=${target.features.includes('nativePet') ? '' : '--exclude lexora-buddy-pet'}\nminimum-system-version=${target.minimumSystemVersion ?? ''}\n`)
+  appendFileSync(values['github-output'], `rust-target=${target.rustTarget}\nminimum-system-version=${target.minimumSystemVersion ?? ''}\n`)
 }

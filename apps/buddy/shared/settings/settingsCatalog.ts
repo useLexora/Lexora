@@ -3,7 +3,6 @@ export const builtinSettingsCatalog = {
   'appearance': { section: 'personal', requiresRuntime: false },
   'notifications': { section: 'personal', requiresRuntime: false },
   'speech': { section: 'personal', requiresRuntime: false },
-  'pet': { section: 'personal', requiresRuntime: true },
   'shortcuts': { section: 'personal', requiresRuntime: false },
   'task-archive': { section: 'personal', requiresRuntime: true },
   'models': { section: 'ai', requiresRuntime: true },

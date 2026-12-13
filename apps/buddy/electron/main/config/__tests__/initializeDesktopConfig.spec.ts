@@ -17,8 +17,8 @@ it('initializes only fresh profiles and persists language, incomplete setup and 
   expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ language: 'en-US', onboardingCompleted: false })
   await store.update({ desktop: { language: 'zh-CN' } })
   expect((await initializeDesktopConfig(new LexoraConfigStore(options), options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: false })
-  await store.update({ desktop: { onboardingCompleted: true, navigationLayout: 'immersive' }, pet: { enabled: false } })
-  expect(await initializeDesktopConfig(new LexoraConfigStore(options), options)).toMatchObject({ desktop: { language: 'zh-CN', onboardingCompleted: true, navigationLayout: 'immersive' }, pet: { enabled: false } })
+  await store.update({ desktop: { onboardingCompleted: true, navigationLayout: 'immersive' } })
+  expect(await initializeDesktopConfig(new LexoraConfigStore(options), options)).toMatchObject({ desktop: { language: 'zh-CN', onboardingCompleted: true, navigationLayout: 'immersive' } })
 })
 
 it('persists the exit default without enrolling existing profiles or dropping unknown preferences', async () => {

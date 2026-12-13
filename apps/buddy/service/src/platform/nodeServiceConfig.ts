@@ -7,7 +7,7 @@ import searchTools from '../../../platform/native/searchTools.json'
 import { resolveBuddySearchToolsDirectory } from '../../../platform/process/serviceEnvironment'
 import { resolveBuddyTarget } from '../../../platform/target'
 import { establishWindowsRuntimeGuard } from '../../../platform/windows/runtimeGuard'
-import { BUDDY_BUILTIN_SKILLS, BUDDY_FEATURES, resolveBuddyPlatform } from '../../../shared/platform'
+import { BUDDY_BUILTIN_SKILLS } from '../../../shared/platform'
 import { runtimePreferencesSchema } from '../../../shared/runtime/runtimePreferences'
 import { prepareRuntimeEnvironment } from './prepareRuntimeEnvironment'
 
@@ -29,9 +29,7 @@ export async function inspectNodeServiceResources(config: LocalNodeConfig, signa
   const target = resolveBuddyTarget(process.platform, process.arch)
   const native = createBuddyNativeEnvironment({ serviceResourcesRoot: config.resourcesRoot })
   const searchDirectory = resolveBuddySearchToolsDirectory({ serviceResourcesRoot: config.resourcesRoot })
-  const platform = resolveBuddyPlatform(process.platform)
-  const skills = [...BUDDY_BUILTIN_SKILLS, ...platform.features.flatMap(id => BUDDY_FEATURES[id].skills)]
-    .map(name => join(config.resourcesRoot, 'skills', name))
+  const skills = BUDDY_BUILTIN_SKILLS.map(name => join(config.resourcesRoot, 'skills', name))
   for (const file of [...Object.values(native), ...Object.values(searchTools.tools).map(tool => join(searchDirectory, tool.targets[target.id].binary)), ...skills.map(directory => join(directory, 'SKILL.md'))]) {
     signal?.throwIfAborted()
     try {

@@ -41,7 +41,7 @@ async function run() {
     await buildExtensionDirectory(source, destination, message => process.stdout.write(`${message}\n`))
     if (development) {
       await fs.mkdir(path.join(home, 'buddy'), { recursive: true })
-      await fs.writeFile(path.join(home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\n[pet]\nenabled=false\n')
+      await fs.writeFile(path.join(home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\n')
       process.stdout.write(`Development profile: ${home}\nPermissions: ${JSON.stringify(manifest.permissions)}\nClose the development window to stop. This profile is retained for inspection.` + '\n')
       const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env
       const executable = (await import('electron')).default

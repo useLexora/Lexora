@@ -358,7 +358,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/buddy/.output/build/native
-          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/shared/platform/windowsArchitectureEnvironment.json', 'apps/buddy/shared/platform/windowsHostShellDirectories.json', 'apps/buddy/resources/icons/app-icon.png', 'packages/assets/buddy/pets/default/**') }}
+          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/shared/platform/windowsArchitectureEnvironment.json', 'apps/buddy/shared/platform/windowsHostShellDirectories.json') }}
           restore-keys: |
             native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-
           lookup-only: ${{ github.event_name != 'pull_request' }}
@@ -401,7 +401,7 @@ jobs:
             sudo sed -i '/us-east-2\.ec2\.archive\.ubuntu\.com/s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libgtk-3-dev pkg-config
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config
 
       - name: Check Rust formatting
         if: github.event_name == 'pull_request' && matrix.target == 'linux-x64'
@@ -409,15 +409,15 @@ jobs:
 
       - name: Lint native components
         if: github.event_name == 'pull_request'
-        run: cargo clippy --locked --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }} --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/buddy/native/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Test native components
         if: github.event_name == 'pull_request'
-        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }}
+        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --workspace
 
       - name: Compile native tests for cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: cargo test --locked --no-run --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }}
+        run: cargo test --locked --no-run --manifest-path apps/buddy/native/Cargo.toml --workspace
 
       - name: Build Windows sandbox acceptance runtime
         if: runner.os == 'Windows' && (github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true')

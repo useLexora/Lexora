@@ -138,7 +138,6 @@ export class DesktopIntegrations {
   async detachDesktop(): Promise<void> {
     this.destroyTray()
     await this.#detachDesktop?.()
-    await this.#runtime.setDesktopAvailable(false)
   }
 
   async start(): Promise<void> {

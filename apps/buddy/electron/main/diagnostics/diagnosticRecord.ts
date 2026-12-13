@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer'
 import { applicationDiagnosticSchema, readDiagnosticError } from '../../../shared/diagnostics/applicationDiagnostic'
 
 export const MAX_DIAGNOSTIC_RECORD_BYTES = 16 * 1024
-export type DesktopDiagnosticScope = 'desktop' | 'local-service' | 'native-pet'
+export type DesktopDiagnosticScope = 'desktop' | 'local-service'
 export type DesktopDiagnosticLevel = 'debug' | 'info' | 'warn' | 'error'
 
 export interface DesktopDiagnosticEvent extends ApplicationDiagnostic {

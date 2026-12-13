@@ -490,7 +490,6 @@ useProvideSettingsContext({
   storageUsage: stores.storageUsage,
   storage: stores.storage,
   cloudBackup,
-  platformCapabilities: shell.platformCapabilities,
   ready,
   webSettings: capabilities.webSettings,
   mcpSettings: capabilities.mcpSettings,

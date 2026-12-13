@@ -21,7 +21,6 @@ function resolveMacDirectories(identity: BuddyRuntimeIdentity, lexoraHome: strin
   const socketId = createHash('sha256').update(`${options.userHome}\0${lexoraHome}\0${identity.namespace}`).digest('hex').slice(0, 24)
   return {
     browserAdapterSocket: join('/private/tmp', `${identity.namespace}-${options.userId}-${socketId}`, 'browser.sock'),
-    nativePetSocket: null,
     sessionData: identity.profile === 'test'
       ? join(runtimeRoot, 'cache', 'chromium')
       : join(library, 'Caches', identity.namespace, 'chromium'),
@@ -46,7 +45,6 @@ function resolveWindowsDirectories(identity: BuddyRuntimeIdentity, lexoraHome: s
     .slice(0, 24)
   return {
     browserAdapterSocket: `\\\\.\\pipe\\${identity.namespace}-browser-${pipeId}`,
-    nativePetSocket: null,
     sessionData: win32.join(runtimeRoot, 'cache', 'chromium'),
     stateRoot: win32.join(runtimeRoot, 'state'),
     userData: identity.profile === 'stable'
@@ -61,7 +59,6 @@ function resolveLinuxDirectories(identity: BuddyRuntimeIdentity, lexoraHome: str
     const socketRoot = resolveTestSocketRoot(identity, lexoraHome, options)
     return {
       browserAdapterSocket: join(socketRoot, 'browser-adapter.sock'),
-      nativePetSocket: join(socketRoot, 'native-pet.sock'),
       sessionData: join(runtimeRoot, 'cache', 'chromium'),
       stateRoot: join(runtimeRoot, 'state'),
       userData: join(runtimeRoot, 'electron'),
@@ -88,9 +85,6 @@ function resolveLinuxDirectories(identity: BuddyRuntimeIdentity, lexoraHome: str
     browserAdapterSocket: options.xdgRuntimeDirectory && isAbsolute(options.xdgRuntimeDirectory)
       ? join(runtimeDirectory, identity.namespace, 'browser-adapter.sock')
       : join(runtimeDirectory, 'browser-adapter.sock'),
-    nativePetSocket: options.xdgRuntimeDirectory && isAbsolute(options.xdgRuntimeDirectory)
-      ? join(runtimeDirectory, identity.namespace, 'native-pet.sock')
-      : join(runtimeDirectory, 'native-pet.sock'),
     sessionData: join(cacheHome, identity.namespace, 'chromium'),
     stateRoot: join(stateHome, identity.namespace),
     userData: identity.profile === 'stable'

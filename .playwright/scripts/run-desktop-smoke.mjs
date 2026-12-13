@@ -11,7 +11,6 @@ process.env.LEXORA_BUDDY_PROFILE = 'test'
 
 try {
   await runGuiSmoke({
-    desktopOnly: true,
     desktopPath: executable ? resolve(executable) : require('electron'),
     desktopArgs: application ? [resolve(application)] : executable ? [] : [appPath],
   })

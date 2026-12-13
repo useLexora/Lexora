@@ -63,8 +63,6 @@ export async function prepareDesktopEnvironment(platformHost?: DesktopEnvironmen
       app.once('will-quit', releaseStorage)
   }
   const paths = unifiedStoragePaths(legacyPaths, storage.state.activeRoot)
-  if (process.env.LEXORA_BUDDY_PET_STATE_PATH)
-    paths.nativePetState = legacyPaths.nativePetState
   if (currentPlatform.id === OPERATING_SYSTEM.Windows && !storage.state.pending && !process.argv.includes('--lexora-storage-maintenance'))
     bindWindowsChromiumSession(legacyPaths, paths, privateDirectoriesExecutable())
   if (app.commandLine.hasSwitch('user-data-dir'))

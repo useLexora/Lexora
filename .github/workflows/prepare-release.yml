@@ -127,8 +127,6 @@ jobs:
             package.json \
             apps/buddy/package.json \
             apps/buddy/buddy.version.json \
-            apps/buddy/native/pet/Cargo.toml \
-            apps/buddy/native/Cargo.lock \
             apps/mobile/android/version.properties
 
           if git diff --cached --quiet; then

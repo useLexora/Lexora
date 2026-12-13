@@ -26,16 +26,9 @@ const packageSteps = {
 
 export function createBuddyReleasePreflightSteps(stage = 'all', targetId = `${process.platform}-${process.arch}`) {
   const platform = resolveBuildTarget(targetId)
-  const platformQualitySteps = qualitySteps.map(([label, command, args]) => {
-    if (command !== 'cargo' || !args.includes('--workspace') || platform.features.includes('nativePet'))
-      return [label, command, args]
-    const separator = args.indexOf('--')
-    const position = separator < 0 ? args.length : separator
-    return [label, command, [...args.slice(0, position), '--exclude', 'lexora-buddy-pet', ...args.slice(position)]]
-  })
   const target = stage === 'all' ? platform.packageFormats[0] : stage === 'windows' ? 'nsis' : stage
   const steps = stage === 'all'
-    ? [...platformQualitySteps, packageSteps[target], ['Test workspace', 'pnpm', ['--filter', '@uselexora/lexora-buddy', 'test']]]
+    ? [...qualitySteps, packageSteps[target], ['Test workspace', 'pnpm', ['--filter', '@uselexora/lexora-buddy', 'test']]]
     : platform.packageFormats.includes(target) && packageSteps[target]
       ? [packageSteps[target]]
       : undefined
