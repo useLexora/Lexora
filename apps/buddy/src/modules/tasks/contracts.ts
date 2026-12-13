@@ -196,6 +196,7 @@ export interface TaskComposer {
   importFileSnapshot: (file: File) => Promise<string | null>
   readResourceText: (resourceId: string) => Promise<string>
   dismissInteraction: (id: string) => void
+  setDeepSearch: (value: boolean) => Promise<void>
   listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   retryResource: (resourceId: string) => Promise<void>
   selectAttachments: () => Promise<void>

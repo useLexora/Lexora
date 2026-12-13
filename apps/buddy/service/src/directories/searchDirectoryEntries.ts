@@ -1,12 +1,14 @@
+import type { DirectorySearchIndex } from './DirectorySearchIndex'
 import type { DirectoryGrant } from './resolveGrantedPath'
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
+import { DirectorySnapshot } from './DirectorySearchIndex'
 import { resolveGrantedPath } from './resolveGrantedPath'
 
-const IGNORED_SEARCH_DIRECTORIES = new Set(['.git', 'dist', 'node_modules', 'out', 'target'])
-const MAX_SEARCHED_ENTRIES = 5_000
 const MAX_SEARCH_RESULTS = 50
+const RANKED_CANDIDATES = MAX_SEARCH_RESULTS + 16
 
 export interface DirectorySearchEntry {
   kind: 'directory' | 'file'
@@ -24,67 +26,145 @@ export function parseDirectorySearch(query: string, root: string): { path: strin
   }
 }
 
-export async function searchDirectoryEntries(grant: DirectoryGrant, path: string, term: string, deepSearch: boolean): Promise<{ entries: DirectorySearchEntry[], hasMore: boolean }> {
+interface DirectorySearchOptions {
+  index: DirectorySearchIndex
+  revision?: number
+  continuation?: boolean
+  isCurrent: () => boolean
+}
+
+interface DirectorySearchResult {
+  canonicalPath: string
+  entries: DirectorySearchEntry[]
+  hasMore: boolean
+  scan?: 'scanning' | 'limited'
+}
+
+export async function searchDirectoryEntries(grant: DirectoryGrant, path: string, term: string, deepSearch: boolean, options?: DirectorySearchOptions): Promise<DirectorySearchResult> {
   if (await realpath(grant.root) !== grant.canonicalRoot)
     throw new Error('Directory identity changed')
   const start = (await resolveGrantedPath([grant], path, 'existing')).canonicalPath
   const sensitive = createSensitivePathMatcher()
   if (sensitive.matches(path) || sensitive.matches(start))
     throw new Error('Directory is not available')
-  const pending = [start]
-  const visited = new Set<string>()
-  const results: DirectorySearchEntry[] = []
-  let searched = 0
-  while (pending.length && searched < MAX_SEARCHED_ENTRIES) {
-    const current = pending.shift()!
-    if (visited.has(current))
-      continue
-    visited.add(current)
-    let entries
-    try {
-      entries = await readdir(current, { withFileTypes: true })
-    }
-    catch (error) {
-      if (current === start)
-        throw error
-      continue
-    }
-    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (++searched > MAX_SEARCHED_ENTRIES)
-        break
-      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink())
-        continue
-      const candidate = join(current, entry.name)
-      if (sensitive.matches(candidate))
-        continue
-      try {
-        const canonical = (await resolveGrantedPath([grant], candidate, 'existing')).canonicalPath
-        if (sensitive.matches(canonical))
-          continue
-        const metadata = entry.isSymbolicLink() ? await stat(canonical) : entry
-        if (!metadata.isFile() && !metadata.isDirectory())
-          continue
-        if (deepSearch && metadata.isDirectory() && !IGNORED_SEARCH_DIRECTORIES.has(entry.name))
-          pending.push(canonical)
-        const result: DirectorySearchEntry = { name: entry.name, path: canonical, kind: metadata.isDirectory() ? 'directory' : 'file', relativePath: relative(start, candidate) }
-        if (!term || score(result, term, deepSearch) > 0)
-          results.push(result)
+
+  const recursive = Boolean(deepSearch && term)
+  const key = term.toLowerCase()
+  let snapshot: DirectorySnapshot
+  let matches: Match[] | undefined
+  if (recursive && options) {
+    const metadata = await stat(start)
+    if (!options.isCurrent())
+      throw new Error('Directory is no longer available')
+    const identity = [metadata.dev, metadata.ino, metadata.mtimeMs, options.revision].join(':')
+    snapshot = options.index.get(grant, start, identity)
+    if (snapshot.state === 'complete' && !options.continuation && Date.now() - snapshot.started > 2_000) {
+      matches = rank(snapshot, key, true)
+      if (!matches.length) {
+        snapshot = options.index.get(grant, start, identity, true)
+        matches = undefined
       }
-      catch {}
     }
+    if (snapshot.state === 'scanning')
+      await Promise.race([snapshot.first, delay(40)])
   }
-  results.sort((left, right) => score(right, term, deepSearch) - score(left, term, deepSearch)
-    || left.relativePath.split(sep).length - right.relativePath.split(sep).length
-    || Number(right.kind === 'directory') - Number(left.kind === 'directory')
-    || left.name.localeCompare(right.name)
-    || left.relativePath.localeCompare(right.relativePath))
-  return { entries: results.slice(0, MAX_SEARCH_RESULTS), hasMore: searched >= MAX_SEARCHED_ENTRIES || results.length > MAX_SEARCH_RESULTS }
+  else {
+    snapshot = new DirectorySnapshot(grant, start, recursive)
+    await snapshot.done
+  }
+  if (snapshot.state === 'failed')
+    throw new Error('Directory search failed')
+  const scan = snapshot.state === 'complete' ? undefined : snapshot.state
+  matches ??= rank(snapshot, key, recursive)
+  async function validate({ relativePath, name, directory }: Match): Promise<DirectorySearchEntry | null> {
+    const candidate = join(start, relativePath)
+    if (sensitive.matches(candidate))
+      return null
+    try {
+      const canonical = (await resolveGrantedPath([grant], candidate, 'existing')).canonicalPath
+      if (sensitive.matches(canonical))
+        return null
+      const isDirectory = candidate === canonical ? directory : (await stat(canonical)).isDirectory()
+      return { name, path: canonical, kind: isDirectory ? 'directory' : 'file', relativePath }
+    }
+    catch { return null }
+  }
+  const entries: DirectorySearchEntry[] = []
+  for (let offset = 0; offset < matches.length && entries.length < MAX_SEARCH_RESULTS;) {
+    const batch = matches.slice(offset, offset + MAX_SEARCH_RESULTS - entries.length)
+    const candidates = await Promise.all(batch.map(validate))
+    entries.push(...candidates.filter(entry => entry !== null))
+    offset += batch.length
+  }
+  return { canonicalPath: start, entries, hasMore: matches.length > MAX_SEARCH_RESULTS && entries.length === MAX_SEARCH_RESULTS, scan }
 }
 
-function score(entry: DirectorySearchEntry, query: string, deepSearch: boolean): number {
-  if (!query)
+interface Match {
+  name: string
+  relativePath: string
+  directory: boolean
+  score: number
+  depth: number
+}
+
+function compare(a: Match, b: Match) {
+  return b.score - a.score || a.depth - b.depth || Number(b.directory) - Number(a.directory)
+    || a.name.localeCompare(b.name) || a.relativePath.localeCompare(b.relativePath)
+}
+
+function rank(snapshot: DirectorySnapshot, term: string, recursive: boolean) {
+  const best: Match[] = []
+  for (const folder of snapshot.folders.values()) {
+    const fuzzy = recursive && (best[RANKED_CANDIDATES - 1]?.score ?? 0) < 5
+    const pathMatch = fuzzy && folder.key.includes(term)
+    for (const entry of folder.children) {
+      const score = nameScore(entry.name, entry.key, term, fuzzy) || Number(pathMatch)
+      if (!score)
+        continue
+      const last = best[RANKED_CANDIDATES - 1]
+      if (last && (score < last.score || (score === last.score && folder.depth > last.depth)))
+        continue
+      const match = { name: entry.name, relativePath: folder.path + entry.name, directory: entry.directory, score, depth: folder.depth }
+      if (last && compare(match, last) >= 0)
+        continue
+      const position = best.findIndex(item => compare(match, item) < 0)
+      best.splice(position < 0 ? best.length : position, 0, match)
+      if (best.length > RANKED_CANDIDATES)
+        best.pop()
+    }
+  }
+  return best
+}
+
+function nameScore(name: string, key: string, term: string, fuzzy: boolean) {
+  if (!term || key === term)
+    return 7
+  if (key.startsWith(term))
+    return 6
+  if (key.includes(term))
+    return 5
+  if (!fuzzy || term.length < 2 || term.length > key.length)
     return 0
-  const term = query.toLocaleLowerCase()
-  const name = entry.name.toLocaleLowerCase()
-  return name === term ? 4 : name.startsWith(term) ? 3 : name.includes(term) ? 2 : deepSearch && entry.relativePath.toLocaleLowerCase().includes(term) ? 1 : 0
+
+  let from = 0
+  for (let i = 0; i < term.length; i++) {
+    const index = key.indexOf(term[i]!, from)
+    if (index < 0)
+      return 0
+    from = index + 1
+  }
+  if (key[0] === term[0]) {
+    let initial = 1
+    for (let i = 1; i < name.length && initial < term.length; i++) {
+      if (name[i] !== key[i] || '-_. '.includes(name[i - 1]!)) {
+        if (key[i] !== term[initial])
+          break
+        initial++
+      }
+    }
+    if (initial === term.length)
+      return 4
+    return 3
+  }
+  return 2
 }

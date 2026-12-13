@@ -119,6 +119,7 @@ export const buddyComposerSourceListSchema = z.object({
   draftId: buddyResourceIdSchema,
   query: z.string().trim().max(512),
   deepSearch: z.boolean().optional(),
+  directoryOnly: z.boolean().optional(),
   spaceId: buddyResourceIdSchema.nullable(),
 }).strict()
 
@@ -149,6 +150,7 @@ export const buddyComposerDirectorySchema = z.object({
   query: z.string().optional(),
   status: z.enum(['ready', 'missing', 'unavailable']),
   hasMore: z.boolean(),
+  scan: z.enum(['scanning', 'limited']).optional(),
 }).strict()
 
 export type BuddyComposerDirectory = z.infer<typeof buddyComposerDirectorySchema>

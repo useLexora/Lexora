@@ -2,7 +2,7 @@
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerTrigger, ChatPromptContextOption } from '@/modules/prompt-input'
 import { NButton } from 'naive-ui'
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import ChatComposerSourcePicker from './ChatComposerSourcePicker.vue'
 
@@ -26,6 +26,28 @@ const emit = defineEmits<{
 }>()
 const activeIndex = defineModel<number>('activeIndex', { required: true })
 const { t } = useBuddyI18n(() => props.language)
+const pending = computed(() => props.trigger?.kind === 'mention' && !props.sessionScope && !props.suggestionOptions.length
+  && (props.loading || props.contextOptions.directory?.scan === 'scanning'))
+const showLoading = shallowRef(false)
+watch(pending, (waiting, _, onCleanup) => {
+  showLoading.value = false
+  if (waiting) {
+    const timer = setTimeout(() => {
+      showLoading.value = true
+    }, 90)
+    onCleanup(() => clearTimeout(timer))
+  }
+}, { immediate: true })
+
+const view = computed<Pick<ChatComposerContextOptions, 'directory'> & { options: readonly ChatPromptContextOption[] } | undefined>((previous) => {
+  if (pending.value && !showLoading.value)
+    return previous?.directory ? previous : undefined
+  return {
+    directory: props.trigger?.kind === 'mention' ? props.contextOptions.directory : undefined,
+    options: props.suggestionOptions,
+  }
+})
+
 const suggestionEmptyLabel = computed(() => {
   if (props.contextLoadFailed)
     return t('desktop.chat.sourcePickerLoadFailed')
@@ -39,15 +61,17 @@ const suggestionEmptyLabel = computed(() => {
 
 <template>
   <ChatComposerSourcePicker
+    v-if="view"
     :active-index="activeIndex"
     keyboard-navigation
     :accessible-label="t('desktop.chat.sourcePickerSuggestions')"
     :empty-label="suggestionEmptyLabel"
     :language="language"
     :loading="loading"
+    :stale="pending && !showLoading"
     :loading-label="t('desktop.chat.loadingContext')"
-    :options="suggestionOptions"
-    :directory="trigger?.kind === 'mention' ? contextOptions.directory : undefined"
+    :options="view.options"
+    :directory="view.directory"
     :deep-search="deepSearch"
     :session-scope="sessionScope"
     :has-more-sessions="contextOptions.hasMoreSessions"
@@ -58,9 +82,8 @@ const suggestionEmptyLabel = computed(() => {
     @enter-directory="emit('select', $event, 'complete')"
     @select="emit('select', $event)"
   >
-    <template #extra>
+    <template v-if="trigger?.kind === 'skill' && canManageSkills" #extra>
       <NButton
-        v-if="trigger?.kind === 'skill' && canManageSkills"
         class="text-[0.6rem] text-muted hover:text-accent-text"
         quaternary
         size="tiny"

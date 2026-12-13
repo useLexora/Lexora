@@ -74,6 +74,7 @@ async function mountComposer() {
   const app = createApp(defineComponent({
     setup() {
       return () => h(DesktopChatComposer, {
+        deepSearch: false,
         ...props,
         onUpdateContent: (content: string, value: JSONContent) => {
           props.draft = content

@@ -409,8 +409,6 @@ export function useChatComposer(options: UseChatComposerOptions) {
     isLoadingContext: query.isLoadingContext,
     contextLoadFailed: query.contextLoadFailed,
     loadContextOptions: query.loadContextOptions,
-    deepSearch: query.deepSearch,
-    setDeepSearch: query.setDeepSearch,
     navigateDirectory,
     leaveSessions,
     sessionScope: query.sessionScope,
