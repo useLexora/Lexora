@@ -58,7 +58,7 @@ export interface ComposerResourceServiceOptions {
   artifacts?: Pick<ArtifactService, 'listConversationArtifacts' | 'resolveConversationArtifactLocation'>
   attachments: Pick<AttachmentService, 'cleanupDrafts' | 'getInputMetadata' | 'listForConversation' | 'registerFiles' | 'prepareUploads' | 'release' | 'releaseDraft' | 'resolvePreview' | 'readText'>
   conversationGrants?: Pick<ConversationDirectoryGrantRepository, 'listActive'>
-  conversations?: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'listBranchMessages'>
+  conversations?: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'listBranches' | 'listBranchMessages'>
   drafts?: Pick<ComposerDraftRepository, 'findById'>
   publications: Pick<ConversationTreeRepository, 'listPublications'>
   paths: Pick<BuddyDataPaths, 'conversationWorkspace' | 'draftAttachments' | 'spaceWorkspace'>
@@ -186,8 +186,8 @@ export class ComposerResourceService {
     const parsed = buddyComposerSourceListSchema.parse(input)
     const scope = this.#resolveScope(parsed)
     const [directorySources, conversationFiles] = await Promise.all([
-      this.#directories.list(scope, parsed.draftId, parsed.query, parsed.deepSearch ?? false),
-      this.#listConversationSources(scope, parsed.query),
+      this.#directories.list(scope, parsed.draftId, parsed.query, parsed.deepSearch ?? false, parsed.directoryOnly),
+      parsed.directoryOnly ? [] : this.#listConversationSources(scope, parsed.query),
     ])
     return { ...directorySources, files: [...directorySources.files.slice(0, 64), ...conversationFiles.filter(file => file.category === 'history').slice(0, 32), ...conversationFiles.filter(file => file.category === 'artifact').slice(0, 32)] }
   }
@@ -331,7 +331,8 @@ export class ComposerResourceService {
       throw new BuddyServiceError('VALIDATION_FAILED')
     if (conversation.spaceId !== input.spaceId)
       throw new BuddyServiceError('VALIDATION_FAILED')
-    this.#conversations!.listBranchMessages(conversation.id, input.branchId!)
+    if (!this.#conversations!.listBranches(conversation.id).some(branch => branch.id === input.branchId))
+      throw new BuddyServiceError('VALIDATION_FAILED')
     return { branchId: input.branchId, conversationId: conversation.id, spaceId: conversation.spaceId }
   }
 
@@ -748,6 +749,7 @@ export class ComposerResourceService {
   }
 
   async dispose(): Promise<void> {
+    this.#directories.dispose()
     this.#operations.stopAccepting()
     await this.#operations.drain()
     this.#disposed = true

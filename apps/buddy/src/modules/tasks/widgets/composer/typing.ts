@@ -16,6 +16,7 @@ export interface UseChatComposerOptions {
   restoreHistoryInput?: RestoreHistoryInput
   pasteTextAsAttachment: Readonly<Ref<boolean>>
   chineseInputTriggers: Readonly<Ref<boolean>>
+  deepSearch: Readonly<Ref<boolean>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
   draft: Readonly<Ref<string>>

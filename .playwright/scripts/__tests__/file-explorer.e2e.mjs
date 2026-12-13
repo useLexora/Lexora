@@ -13,6 +13,34 @@ async function createSpace(app, page, directory) {
   await submitLocalSpace(page, '文件树验收', directory)
 }
 
+test('deep search persists across restart and lets the composer reference a nested file by initials', async ({ buddy }) => {
+  const instance = await buddy.createInstance('composer-file-search')
+  const directory = path.join(instance.home, 'documents')
+  const name = 'useChatComposerSuggestions.ts'
+  await fs.mkdir(path.join(directory, 'src', 'composer'), { recursive: true })
+  await fs.writeFile(path.join(directory, 'src', 'composer', name), 'export {}')
+  const { app, page } = await instance.launch()
+  await createSpace(app, page, directory)
+  const editor = '.desktop-workbench-area__tasks .tiptap:visible'
+  const toggle = '.chat-composer-source-picker__deep-search .n-switch'
+  await page.locator(editor).fill('@uccs')
+  await expect(page.locator(toggle)).toHaveAttribute('aria-checked', 'false')
+  await expect(page.getByText('没有匹配的内容', { exact: true })).toBeVisible()
+  await page.locator(toggle).click()
+  await expect(page.getByRole('option').filter({ hasText: name })).toBeVisible()
+  await instance.stop()
+
+  const { page: reopened } = await instance.launch()
+  const input = reopened.locator(editor)
+  await input.fill('@')
+  await expect(reopened.locator(toggle)).toHaveAttribute('aria-checked', 'true')
+  await expect(reopened.getByRole('option').filter({ hasText: name })).toHaveCount(0)
+  await reopened.keyboard.insertText('uccs')
+  await expect(reopened.getByRole('option').filter({ hasText: name })).toBeVisible()
+  await reopened.keyboard.press('Enter')
+  await expect(input.locator('[data-type="chat-resource-reference"]')).toContainText(name)
+})
+
 test('file explorer preserves edits and undo through rename, rejects copy conflicts and watches external changes', async ({ buddy }) => {
   const instance = await buddy.createInstance('file-explorer')
   const directory = path.join(instance.home, 'documents')

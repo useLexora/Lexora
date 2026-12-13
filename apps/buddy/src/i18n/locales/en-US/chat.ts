@@ -327,7 +327,7 @@ export default {
   'desktop.chat.sourcePickerMessage': 'Message #{value}',
   'desktop.chat.sourcePickerDirectoryUnavailable': 'Cannot read this directory. Other sources remain available.',
   'desktop.chat.sourcePickerDirectoryEmpty': 'This directory is empty',
-  'desktop.chat.sourcePickerMoreResults': 'More results are available. Narrow your search.',
+  'desktop.chat.sourcePickerMoreResults': 'Search results may be incomplete.',
   'desktop.chat.sourcePickerClipboard': 'Clipboard',
   'desktop.chat.sourcePickerNoReferences': 'No content available to reference',
   'desktop.chat.sourcePickerNoSkills': 'No skills available',

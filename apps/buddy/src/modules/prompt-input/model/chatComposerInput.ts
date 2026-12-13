@@ -43,6 +43,7 @@ export interface ChatPromptContextOption extends Omit<LocalPromptContextItem, 'k
 
 export interface ChatComposerContextOptions {
   directory?: BuddyComposerDirectory
+  refreshDirectory?: () => Promise<ChatComposerContextOptions>
   files: ReadonlyArray<ChatPromptContextOption>
   skills: ReadonlyArray<ChatPromptContextOption>
   commands?: ReadonlyArray<ChatPromptContextOption>

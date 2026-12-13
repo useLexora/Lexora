@@ -31,7 +31,6 @@ import DesktopComposerSuggestions from './DesktopComposerSuggestions.vue'
 import DesktopComposerToolbar from './DesktopComposerToolbar.vue'
 
 const props = defineProps<DesktopChatComposerProps>()
-
 const emit = defineEmits<{
   attach: []
   retryResource: [resourceId: string]
@@ -44,10 +43,13 @@ const emit = defineEmits<{
   updateModel: [value: string]
   updateServiceTier: [value: BuddyServiceTier | null]
 }>()
+
 defineSlots<{
   decoration?: () => unknown
   leadingContext?: () => unknown
 }>()
+
+const deepSearch = defineModel<boolean>('deepSearch', { required: true })
 
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
@@ -73,8 +75,6 @@ const {
   isLoadingContext,
   contextLoadFailed,
   contextOptions,
-  deepSearch,
-  setDeepSearch,
   navigateDirectory,
   leaveSessions,
   sessionScope,
@@ -94,6 +94,7 @@ const {
 } = useChatComposer({
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
+  deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
   draft: toRef(props, 'draft'),
@@ -296,7 +297,7 @@ function captureDraft(): WorkbenchMenuSelection {
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
             :context-options="contextOptions" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
-            @leave-sessions="leaveSessions" @deep-search-change="setDeepSearch" @navigate="navigateDirectory"
+            @leave-sessions="leaveSessions" @deep-search-change="deepSearch = $event" @navigate="navigateDirectory"
             @select="selectSuggestion" @manage-skills="manageSkills?.()"
           />
         </template>

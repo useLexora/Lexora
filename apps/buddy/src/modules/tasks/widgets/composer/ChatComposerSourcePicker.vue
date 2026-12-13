@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
   filesOnly?: boolean
   language: BuddyLocale
   loading?: boolean
+  stale?: boolean
   loadingLabel: string
   options: ReadonlyArray<ChatPromptContextOption>
   directory?: BuddyComposerDirectory
@@ -152,8 +153,8 @@ function highlight(index: number, fromPointer = false) {
         {{ sessionScope.title }}
       </NButton>
     </div>
-    <div ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" role="listbox" :aria-label="accessibleLabel">
-      <span v-if="loading && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+    <div ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" role="listbox" :aria-label="accessibleLabel" :inert="stale" :aria-busy="loading || directory?.scan === 'scanning'">
+      <span v-if="loading && !directory && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
         {{ loadingLabel }}
       </span>
       <template v-for="group in groupedOptions" :key="group.category">
@@ -165,7 +166,10 @@ function highlight(index: number, fromPointer = false) {
         <span v-if="group.directory?.status === 'unavailable'" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
           {{ t('desktop.chat.sourcePickerDirectoryUnavailable') }}
         </span>
-        <span v-else-if="group.directory && !loading && !group.rows.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+        <span v-else-if="group.directory && (loading || group.directory.scan === 'scanning') && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+          {{ loadingLabel }}
+        </span>
+        <span v-else-if="group.directory && !group.directory.scan && !loading && !group.rows.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
           {{ t(group.directory.query ? 'desktop.chat.sourcePickerNoMatches' : 'desktop.chat.sourcePickerDirectoryEmpty') }}
         </span>
         <div
@@ -235,7 +239,7 @@ function highlight(index: number, fromPointer = false) {
             <span class="chat-composer-source-picker__confirm"><kbd>↵</kbd><span>{{ selectionLabel }}</span></span>
           </div>
         </div>
-        <span v-if="group.directory?.hasMore || (group.category === 'sessions' && hasMoreSessions)" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+        <span v-if="group.directory?.scan === 'limited' || group.directory?.hasMore || (group.category === 'sessions' && hasMoreSessions)" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
           {{ t('desktop.chat.sourcePickerMoreResults') }}
         </span>
       </template>
@@ -245,8 +249,8 @@ function highlight(index: number, fromPointer = false) {
     </div>
     <div v-if="showShortcuts || $slots.extra" class="chat-composer-source-picker__footer flex flex-none flex-wrap items-center justify-between border-t-1 border-t-solid border-t-border py-[0.35rem] px-[0.65rem] text-muted text-[0.6rem]" @mousedown.prevent>
       <div v-if="showShortcuts" class="chat-composer-source-picker__shortcuts inline-flex flex-wrap items-center">
-        <span><kbd>↑</kbd><kbd>↓</kbd>{{ t('desktop.chat.sourcePickerNavigate') }}</span>
-        <span><kbd>Enter</kbd>{{ selectionLabel }}</span>
+        <span v-if="visibleOptions.length"><kbd>↑</kbd><kbd>↓</kbd>{{ t('desktop.chat.sourcePickerNavigate') }}</span>
+        <span v-if="visibleOptions.length"><kbd>Enter</kbd>{{ selectionLabel }}</span>
         <span v-if="canEnter"><kbd>Tab</kbd>{{ t('desktop.chat.sourcePickerEnterDirectory') }}</span>
         <span v-if="canGoBack"><kbd>Alt</kbd><kbd>←</kbd>{{ t('desktop.chat.sourcePickerBack') }}</span>
         <span><kbd>Esc</kbd>{{ t('desktop.chat.sourcePickerClose') }}</span>

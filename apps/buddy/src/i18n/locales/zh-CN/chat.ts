@@ -325,7 +325,7 @@ export default {
   'desktop.chat.sourcePickerMessage': '第 {value} 条消息',
   'desktop.chat.sourcePickerDirectoryUnavailable': '无法读取此目录，其他来源仍可引用',
   'desktop.chat.sourcePickerDirectoryEmpty': '此目录为空',
-  'desktop.chat.sourcePickerMoreResults': '结果较多，请缩小搜索范围',
+  'desktop.chat.sourcePickerMoreResults': '搜索结果可能不完整',
   'desktop.chat.sourcePickerClipboard': '剪贴板',
   'desktop.chat.sourcePickerNoReferences': '暂无可引用内容',
   'desktop.chat.sourcePickerNoSkills': '暂无可用的 Skill',
