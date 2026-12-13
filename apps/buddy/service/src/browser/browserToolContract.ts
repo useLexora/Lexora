@@ -38,8 +38,17 @@ import {
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 
-export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'Open pages in the background or show them in Lexora’s context panel. Read pages, inspect their state, and interact with elements.', tools: [{ name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
+export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List this task’s browser tabs and resume controllable tabs by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
 
+export const BROWSER_TASK_TABS_TOOL_NAME = BROWSER_TOOLS.task_tabs.name
+const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Use the tabId returned by open or task_tabs.list. Required when multiple tabs are open.' })
+export const browserTabsToolParameters = Type.Union([
+  Type.Object({ action: Type.Literal('list') }, { additionalProperties: false }),
+  Type.Object({ action: Type.Union([Type.Literal('show'), Type.Literal('close')]), tabId: browserTabId }, { additionalProperties: false }),
+], { type: 'object' })
+export function isBrowserTabsToolInput(input: unknown): input is Static<typeof browserTabsToolParameters> {
+  return Check(browserTabsToolParameters, input)
+}
 export const BROWSER_ACT_TOOL_NAME = BROWSER_TOOLS.act.name
 export const BROWSER_OPEN_TOOL_NAME = BROWSER_TOOLS.open.name
 export const BROWSER_READ_TOOL_NAME = BROWSER_TOOLS.read.name
@@ -105,6 +114,7 @@ export const browserOpenToolParameters = Type.Union([
 ], { type: 'object' })
 
 export const browserSnapshotToolParameters = Type.Object({
+  tabId: Type.Optional(browserTabId),
   mode: Type.Optional(Type.Union(['semantic', 'screenshot'].map(mode => Type.Literal(mode)), { description: 'Defaults to semantic for DOM/accessibility inspection. Choose screenshot for visual reasoning or unavailable semantics; returns the current viewport image (or the region matched by selector), not an entire PDF or original image. Sensitive-value protection applies.' })),
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Match all whitespace-separated tokens in element names, descriptions, roles or safe values (semantic mode only).' })),
   selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'Limit semantic elements or clip a screenshot to the first matching CSS region in the main document.' })),
@@ -124,6 +134,7 @@ const browserRevision = Type.Integer({
   minimum: 0,
 })
 export const browserReadToolParameters = Type.Object({
+  tabId: Type.Optional(browserTabId),
   cursor: Type.Optional(Type.String({ maxLength: 128, pattern: '^[\\da-fA-F-]{36}:\\d{1,6}$', description: 'Continue the captured read using the returned cursor; omit mode, selector and target.' })),
   maxItems: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   mode: Type.Optional(Type.Union(['text', 'links', 'tables'].map(mode => Type.Literal(mode)), { description: 'Content to extract; defaults to text. Tables return caption and indexed rows.' })),
@@ -149,11 +160,13 @@ const browserViewportCoordinate = Type.Number({
 })
 
 export const browserActToolParameters = Type.Object({
+  tabId: Type.Optional(browserTabId),
   ...browserActionIdentity,
   frameId: Type.Optional(Type.String({ ...browserFrameId, description: 'Optional: defaults to the element\'s frameId from the latest snapshot. Omit for actions without a ref.' })),
   action: Type.Object({
     kind: Type.Union(BROWSER_ACTION_KINDS.map(kind => Type.Literal(kind))),
     ref: Type.Optional(browserElementRef),
+    clickCount: Type.Optional(Type.Union([Type.Literal(1), Type.Literal(2)], { description: 'Only for clickAt. Use 2 for a double click.' })),
     x: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'Required only for clickAt: viewport X coordinate in CSS pixels.' })),
     y: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'Required only for clickAt: viewport Y coordinate in CSS pixels.' })),
     text: Type.Optional(Type.String({ maxLength: BROWSER_ACTION_TEXT_MAX_LENGTH, description: 'Required for fill and type; fill replaces the field contents, including clearing with an empty string. Also required for wait with text-visible.' })),
@@ -171,7 +184,7 @@ export const browserActToolParameters = Type.Object({
 
 export type BrowserOpenToolInput = Static<typeof browserOpenToolParameters>
 export type BrowserSnapshotToolInput = Static<typeof browserSnapshotToolParameters>
-export type BrowserToolOperation = 'act' | 'open' | 'read' | 'snapshot'
+export type BrowserToolOperation = 'act' | 'open' | 'read' | 'snapshot' | 'tabs'
 export type BrowserToolFailureCode
   = BrowserErrorCode
     | GrantedPathError['code']
@@ -227,8 +240,11 @@ export function isBrowserSnapshotToolInput(input: unknown): input is BrowserSnap
     && (input.selector === undefined || input.selector.trim().length > 0)
 }
 
-export function isBrowserReadToolInput(input: unknown): input is BrowserReadOptions {
-  return browserReadOptionsSchema.safeParse(input).success
+export function isBrowserReadToolInput(input: unknown): input is BrowserReadOptions & { tabId?: string } {
+  if (!Check(browserReadToolParameters, input))
+    return false
+  const { tabId: _tabId, ...options } = input
+  return browserReadOptionsSchema.safeParse(options).success
 }
 
 export function isBrowserActToolInput(input: unknown): input is BrowserCapabilityActToolInput {
@@ -252,6 +268,11 @@ export function classifyBrowserTool(
   event: Pick<ToolCallEvent, 'input' | 'toolName'>,
   actionClassifier?: BrowserActionPolicyClassifier,
 ): BuddyToolClassificationResult | null {
+  if (event.toolName === BROWSER_TASK_TABS_TOOL_NAME) {
+    if (!isBrowserTabsToolInput(event.input))
+      return createToolClassificationFailure('VALIDATION_FAILED')
+    return event.input.action === 'close' ? { access: 'interaction' } : { access: 'read' }
+  }
   if (event.toolName === BROWSER_ACT_TOOL_NAME) {
     if (!isBrowserActToolInput(event.input))
       return createToolClassificationFailure('VALIDATION_FAILED')

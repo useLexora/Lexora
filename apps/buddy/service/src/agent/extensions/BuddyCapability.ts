@@ -36,6 +36,7 @@ export interface BuddyCapabilityContext {
   executionProfile: BuddyExecutionProfile
   cwd: string
   getRunId: () => string | undefined
+  getTurn?: () => { branchId: string, generation: number, onRelease: Set<() => Promise<void>> }
   getActorId?: () => string | undefined
   getImagePreferences?: () => ImagePreferencesSnapshot | undefined
   isCodemodeEnabled?: () => boolean

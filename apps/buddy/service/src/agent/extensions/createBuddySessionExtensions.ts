@@ -240,6 +240,15 @@ export async function createBuddySessionExtensions(
         cwd: options.canonicalRoot,
         getRunId: () => runContext.current?.runId,
         getActorId: () => runContext.current?.actorIdentity?.id,
+        getTurn: () => {
+          const run = runContext.current
+          if (!run?.branchId || run.generation === undefined || !run.onRelease)
+            throw new Error('RUN_CONTEXT_UNAVAILABLE')
+          const branchId = options.sessionMode === 'interactive' && run.actorIdentity?.kind === 'actor'
+            ? run.branchId
+            : run.runId
+          return { branchId, generation: run.generation, onRelease: run.onRelease }
+        },
         getImagePreferences: () => runContext.current?.imagePreferences,
         getExecutionGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
         get grants() { return grants.snapshot },

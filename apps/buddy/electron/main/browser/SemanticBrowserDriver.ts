@@ -10,6 +10,7 @@ import type {
   BrowserReadOptions,
   BrowserScreenshotRef,
 } from '../../../shared/browser'
+import type { BrowserCursorPoint } from './BrowserActionCursor'
 import type { BrowserObservationHeader, SemanticBrowserTarget } from './browserObservationProjection'
 import { randomUUID } from 'node:crypto'
 import {
@@ -19,6 +20,7 @@ import {
   getBrowserActionRef,
   getBrowserObservationTextByteLength,
 } from '../../../shared/browser'
+import { supportsBrowserTargetAction } from '../../../shared/browser/actions'
 import { browserTargetActionabilitySchema, cdpAxTreeSchema, cdpBoxModelSchema, cdpDocumentSchema, cdpDomSnapshotSchema, cdpIsolatedWorldSchema, cdpLayoutMetricsSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
 import { BrowserContentReader } from './BrowserContentReader'
 import { BrowserDebugger } from './BrowserDebugger'
@@ -50,6 +52,7 @@ interface SemanticBrowserPage {
 }
 
 interface SemanticBrowserDriverOptions {
+  cursor?: { visible: () => boolean, show: (point: BrowserCursorPoint) => void, clear: () => Promise<void> }
   connection?: BrowserDebugger
   createId?: () => string
   createScreenshotId?: () => string
@@ -107,7 +110,8 @@ type SemanticBrowserDriverErrorCode = Extract<
 const DEFAULT_OBSERVATION_TTL_MS = 120_000
 const BROWSER_ACTION_OBJECT_GROUP = 'lexora-browser-action'
 const BROWSER_TARGET_ACTIONABILITY_FUNCTION = `async function (checkClickability) {
-  const element = this
+  const text = this instanceof Text ? this : null
+  const element = text ? text.parentElement : this
   const emptyFieldMetadata = { ariaLabel: '', autocomplete: '', id: '', label: '', name: '', placeholder: '', type: '' }
   if (!(element instanceof Element) || !element.isConnected) {
     return { connected: false, covered: false, disabled: true, editable: false, fieldMetadata: emptyFieldMetadata, focusable: false, readOnly: true, selectable: false, stable: false, visible: false }
@@ -129,7 +133,9 @@ const BROWSER_TARGET_ACTIONABILITY_FUNCTION = `async function (checkClickability
   }
   const view = element.ownerDocument.defaultView
   const style = view?.getComputedStyle(element)
-  const before = element.getBoundingClientRect()
+  const bounds = text ? element.ownerDocument.createRange() : element
+  if (text) bounds.selectNodeContents(text)
+  const before = bounds.getBoundingClientRect()
   let after = before
   if (checkClickability && view) {
     await new Promise(resolve => {
@@ -145,12 +151,12 @@ const BROWSER_TARGET_ACTIONABILITY_FUNCTION = `async function (checkClickability
         frame = view.requestAnimationFrame(finish)
       })
     })
-    after = element.getBoundingClientRect()
+    after = bounds.getBoundingClientRect()
   }
   const centerX = after.left + after.width / 2
   const centerY = after.top + after.height / 2
   const hit = checkClickability ? element.ownerDocument.elementFromPoint(centerX, centerY) : element
-  const covered = checkClickability && (!hit || (hit !== element && !element.contains(hit)))
+  const covered = checkClickability && (!hit || (hit !== element && (!!text || !element.contains(hit))))
   const stable = !checkClickability || (
     Math.abs(before.left - after.left) <= 0.5
     && Math.abs(before.top - after.top) <= 0.5
@@ -162,7 +168,7 @@ const BROWSER_TARGET_ACTIONABILITY_FUNCTION = `async function (checkClickability
   const editable = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element.isContentEditable
   const focusable = element.tabIndex >= 0 || editable || element instanceof HTMLButtonElement || element instanceof HTMLSelectElement || (element instanceof HTMLAnchorElement && Boolean(element.href))
   return {
-    connected: true,
+    connected: element.isConnected && (!text || text.parentElement === element),
     covered,
     disabled,
     editable,
@@ -280,6 +286,7 @@ export class SemanticBrowserDriverError extends Error {
 
 export class SemanticBrowserDriver {
   readonly #createId: () => string
+  readonly #cursor: SemanticBrowserDriverOptions['cursor']
   readonly #createScreenshotId: () => string
   readonly #now: () => number
   readonly #observations: BrowserObservationStore
@@ -293,6 +300,7 @@ export class SemanticBrowserDriver {
 
   constructor(options: SemanticBrowserDriverOptions) {
     this.#createId = options.createId ?? randomUUID
+    this.#cursor = options.cursor
     this.#createScreenshotId = options.createScreenshotId ?? randomUUID
     this.#now = options.now ?? Date.now
     this.#observationTtlMs = options.observationTtlMs ?? DEFAULT_OBSERVATION_TTL_MS
@@ -540,7 +548,7 @@ export class SemanticBrowserDriver {
       this.#ensureDebugger()
       if (!target) {
         if (input.action.kind === 'clickAt') {
-          await this.#clickAt(input.action.x, input.action.y, assertControl)
+          await this.#clickAt(input.action.x, input.action.y, assertControl, input.action.clickCount)
           return
         }
         if (input.action.kind === 'press') {
@@ -548,7 +556,7 @@ export class SemanticBrowserDriver {
           return
         }
         if (input.action.kind === 'scroll') {
-          await this.#scrollPage(input.action.direction, input.action.amount)
+          await this.#scrollPage(input.action.direction, input.action.amount, assertControl)
           return
         }
         throw new SemanticBrowserDriverError()
@@ -556,6 +564,10 @@ export class SemanticBrowserDriver {
 
       await this.#withLiveTarget(target, input.action, async (objectId) => {
         assertControl()
+        if (['fill', 'type', 'press', 'select', 'scroll'].includes(input.action.kind)) {
+          await this.#showTarget(target, input.action.kind === 'scroll' ? 'scroll' : 'input')
+          assertControl()
+        }
         switch (input.action.kind) {
           case 'click':
             await this.#click(target, assertControl, 1)
@@ -635,7 +647,7 @@ export class SemanticBrowserDriver {
     ) {
       throw new SemanticBrowserDriverError('BROWSER_HUMAN_INPUT_REQUIRED')
     }
-    if (!supportsTargetAction(target, input.action))
+    if (!supportsBrowserTargetAction(target, input.action))
       throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
     return target
   }
@@ -869,6 +881,23 @@ export class SemanticBrowserDriver {
     return browserTargetActionabilitySchema.parse(response.result.value)
   }
 
+  #showCursor(point: BrowserCursorPoint) {
+    if (this.#cursor?.visible())
+      this.#cursor.show(point)
+  }
+
+  async #showTarget(target: SemanticBrowserTarget, kind: 'input' | 'scroll') {
+    if (!this.#cursor?.visible())
+      return
+    try {
+      const { model } = cdpBoxModelSchema.parse(
+        await this.#connection.sendCommand('DOM.getBoxModel', { backendNodeId: target.backendDOMNodeId }),
+      )
+      this.#showCursor({ ...quadCenter(model.content), kind })
+    }
+    catch {}
+  }
+
   async #click(target: SemanticBrowserTarget, assertControl: () => void, clickCount = 1): Promise<void> {
     const { model } = cdpBoxModelSchema.parse(
       await this.#connection.sendCommand('DOM.getBoxModel', {
@@ -876,7 +905,12 @@ export class SemanticBrowserDriver {
       }),
     )
     const { x, y } = quadCenter(model.content)
+    await this.#dispatchClick(x, y, assertControl, clickCount)
+  }
+
+  async #dispatchClick(x: number, y: number, assertControl: () => void, clickCount: number): Promise<void> {
     assertControl()
+    this.#showCursor({ x, y, kind: 'click' })
     await this.#connection.sendCommand('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
@@ -905,6 +939,7 @@ export class SemanticBrowserDriver {
     )
     const { x, y } = quadCenter(model.content)
     assertControl()
+    this.#showCursor({ x, y, kind: 'hover' })
     await this.#connection.sendCommand('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
@@ -912,7 +947,7 @@ export class SemanticBrowserDriver {
     })
   }
 
-  async #clickAt(x: number, y: number, assertControl: () => void): Promise<void> {
+  async #clickAt(x: number, y: number, assertControl: () => void, clickCount = 1): Promise<void> {
     const { cssVisualViewport } = cdpLayoutMetricsSchema.parse(
       await this.#connection.sendCommand('Page.getLayoutMetrics'),
     )
@@ -962,23 +997,7 @@ export class SemanticBrowserDriver {
         }
       }
     }
-    assertControl()
-    await this.#connection.sendCommand('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x,
-      y,
-    })
-    for (const type of ['mousePressed', 'mouseReleased'] as const) {
-      if (type === 'mousePressed')
-        assertControl()
-      await this.#connection.sendCommand('Input.dispatchMouseEvent', {
-        button: 'left',
-        clickCount: 1,
-        type,
-        x,
-        y,
-      })
-    }
+    await this.#dispatchClick(x, y, assertControl, clickCount)
   }
 
   async #focus(target: SemanticBrowserTarget, objectId: string): Promise<void> {
@@ -1060,10 +1079,13 @@ export class SemanticBrowserDriver {
   async #scrollPage(
     direction: Extract<BrowserAction, { kind: 'scroll' }>['direction'],
     amount: Extract<BrowserAction, { kind: 'scroll' }>['amount'],
+    assertControl: () => void,
   ): Promise<void> {
     const { cssVisualViewport } = cdpLayoutMetricsSchema.parse(
       await this.#connection.sendCommand('Page.getLayoutMetrics'),
     )
+    assertControl()
+    this.#showCursor({ kind: 'scroll', x: cssVisualViewport.clientWidth / 2, y: cssVisualViewport.clientHeight / 2 })
     await this.#connection.sendCommand('Input.dispatchMouseEvent', {
       deltaX: 0,
       deltaY: (direction === 'down' ? 1 : -1)
@@ -1111,6 +1133,7 @@ export class SemanticBrowserDriver {
     screenshotId: string
     width: number
   }> {
+    await this.#cursor?.clear()
     const image = clip ? await this.#page.capturePage(clip) : await this.#page.capturePage()
     const { height, width } = image.getSize()
     const bytes = Uint8Array.from(image.toPNG())
@@ -1134,30 +1157,6 @@ export class SemanticBrowserDriver {
       screenshotId: this.#createScreenshotId(),
       width,
     }
-  }
-}
-
-function supportsTargetAction(
-  target: SemanticBrowserTarget,
-  action: BrowserAction,
-): boolean {
-  switch (action.kind) {
-    case 'click':
-    case 'fill':
-    case 'type':
-    case 'select':
-      return target.actions.includes(action.kind)
-    case 'dblclick':
-      return target.actions.includes('click')
-    case 'hover':
-      return target.inputMode !== 'human'
-    case 'press':
-      return target.actions.length > 0
-    case 'scroll':
-    case 'wait':
-      return true
-    default:
-      return false
   }
 }
 

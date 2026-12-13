@@ -130,6 +130,7 @@ export class PiTurnExecutor implements RunExecutionBackend {
       timestamp: execution.timestamp,
     })
     const releaseTurn = await binding.session.activateTurn({
+      branchId: run.branchId,
       actorIdentity: input.session.actor
         ? {
             id: input.session.actor.id,
@@ -226,7 +227,7 @@ export class PiTurnExecutor implements RunExecutionBackend {
       acceptingInput = false
       releaseInputs()
       unsubscribe()
-      releaseTurn()
+      await releaseTurn()
     }
   }
 
@@ -256,6 +257,7 @@ export class PiTurnExecutor implements RunExecutionBackend {
 
     execution.onSessionActivated(binding.session)
     const releaseTurn = await binding.session.activateTurn({
+      branchId: run.branchId,
       contextWindow: run.contextWindow,
       generation: run.generation,
       flushProjectedEvents: async () => {},
@@ -301,7 +303,7 @@ export class PiTurnExecutor implements RunExecutionBackend {
     }
     finally {
       unsubscribe()
-      releaseTurn()
+      await releaseTurn()
     }
 
     if (signal.aborted)

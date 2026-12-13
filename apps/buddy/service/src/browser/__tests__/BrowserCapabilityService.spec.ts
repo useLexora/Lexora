@@ -386,6 +386,7 @@ describe('browserCapabilityService', () => {
   })
 
   it.each([
+    [{ kind: 'clickAt', x: 10, y: 20, clickCount: 2 }, { kind: 'clickAt', x: 10, y: 20 }],
     [{ kind: 'fill', ref: 'e1', text: 'private draft' }, { kind: 'fill', ref: 'e1', text: 'different draft' }],
     [{ kind: 'select', ref: 'e1', values: ['draft'] }, { kind: 'select', ref: 'e1', values: ['public'] }],
     [{ kind: 'navigate', url: 'https://example.com/a' }, { kind: 'navigate', url: 'https://example.com/b' }],
@@ -410,6 +411,8 @@ describe('browserCapabilityService', () => {
       const classification = service.classifyAction(input)
       if ('blocked' in classification || !classification.approvalReview)
         throw new Error('Expected an action-bound review')
+      if (action.kind === 'clickAt')
+        expect(classification.approvalReview.action).toBe('dblclick')
       expect(JSON.stringify(classification.approvalReview)).not.toContain('private draft')
       expect(classification.approvalReview).not.toHaveProperty('text')
       await expect(service.validateActionApproval({ ...input, action: changedAction }, classification.approvalReview))

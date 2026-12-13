@@ -82,6 +82,16 @@ export const browserSetSurfaceInputSchema: z.ZodType<DesktopBrowserSetSurfaceInp
     visible: z.boolean(),
   }).strict()
 
+export const browserManualTabTaskInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  conversationId: browserConversationIdSchema,
+}).strict()
+
+export const browserReturnControlInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  controlEpoch: z.number().int().nonnegative(),
+}).strict()
+
 export const browserSessionInputSchema: z.ZodType<DesktopBrowserSessionInput> = z.object({
   sessionId: browserSessionIdSchema,
 }).strict()
@@ -115,6 +125,7 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
   zoomFactor: browserZoomFactorSchema,
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
+  workState: z.enum(['working', 'user_controlled']).optional(),
   controller: z.enum(['agent', 'human']),
   controlEpoch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   conversationId: browserConversationIdSchema.nullable(),

@@ -227,6 +227,7 @@ export default {
   'desktop.context.browserSecuritySecure': '安全连接',
   'desktop.context.browserShowFileInFolder': '打开文件夹',
   'desktop.context.browserStop': '停止加载',
+  'desktop.context.browserReturnControl': '交还控制',
   'desktop.context.browserTakeControl': '暂停并接管',
   'desktop.context.browserTakingControl': '正在接管…',
   'desktop.context.browserToolbar': '浏览器工具栏',

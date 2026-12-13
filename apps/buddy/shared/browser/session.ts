@@ -1,16 +1,37 @@
 import { z } from 'zod'
 import { browserConversationIdSchema, browserErrorSchema, browserIdSchema, browserOriginSchema, browserRuntimeUrlSchema } from './primitives'
 
-export const browserPageOwnerSchema = z.object({
+export const browserTabIdSchema = z.string().regex(/^t[0-9a-f]{12}$/)
+export const browserTurnSchema = z.object({
+  branchId: z.string().min(1).max(128),
+  generation: z.number().int().nonnegative(),
+}).strict()
+const browserExecutionSchema = z.object({
   runId: z.string().min(1).max(128),
   buddyId: z.string().min(1).max(128),
 }).strict()
 
+export const browserPageOwnerSchema = browserExecutionSchema.extend({
+  turn: browserTurnSchema.optional(),
+  tabId: browserTabIdSchema.optional(),
+}).refine(owner => Boolean(owner.turn) === Boolean(owner.tabId))
+
 export type BrowserPageOwner = z.infer<typeof browserPageOwnerSchema>
 
-export function browserAgentTabId(runId: string): string {
-  return `agent:${runId}`
+export function browserAgentTabId(runId: string, tabId?: string): string {
+  return `agent:${tabId ?? runId}`
 }
+
+export function sameBrowserExecution(a: BrowserPageOwner | undefined, b: BrowserPageOwner | undefined) {
+  return a?.runId === b?.runId && a?.buddyId === b?.buddyId && a?.turn?.generation === b?.turn?.generation && a?.turn?.branchId === b?.turn?.branchId
+}
+
+export const browserWorkspaceParamsSchema = z.object({
+  conversationId: browserConversationIdSchema,
+  owner: browserExecutionSchema.extend({ turn: browserTurnSchema }),
+  action: z.enum(['begin', 'list', 'finish']),
+}).strict()
+export type BrowserWorkspaceParams = z.infer<typeof browserWorkspaceParamsSchema>
 
 export const browserAcquireControlParamsSchema = z.object({
   owner: browserPageOwnerSchema.optional(),
@@ -60,6 +81,7 @@ export const browserStateSnapshotSchema = z.object({
   owner: browserPageOwnerSchema.optional(),
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
+  workState: z.enum(['working', 'user_controlled']).optional(),
   controller: z.enum(['agent', 'human']),
   controlEpoch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   conversationId: browserConversationIdSchema,
