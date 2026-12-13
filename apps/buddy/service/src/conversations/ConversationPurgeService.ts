@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ConversationStorageAuthority } from '../storage/conversationPurgeRepository'
-import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
+import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import { createConversationDeletionRepository } from '../storage/conversationDeletionRepository'
@@ -33,19 +33,19 @@ export class ConversationPurgeService {
       const directories = this.repository.directories(id, manifest)
       const stagingFiles = this.repository.stagingFiles(manifest)
       for (const directory of directories)
-        this.inspect(directory)
+        await this.inspect(directory)
       for (const path of stagingFiles) {
-        this.assertPath(path)
-        const stat = this.stat(path)
+        await this.assertPath(path)
+        const stat = await this.stat(path)
         if (stat && !stat.isFile())
           throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
       }
       for (const directory of directories)
-        this.remove(directory)
+        await this.remove(directory)
       for (const path of stagingFiles) {
-        this.assertPath(path)
-        if (this.stat(path))
-          unlinkSync(path)
+        await this.assertPath(path)
+        if (await this.stat(path))
+          await unlink(path)
       }
       this.repository.finish(id, manifest)
     }
@@ -56,46 +56,46 @@ export class ConversationPurgeService {
     }
   }
 
-  private inspect(path: string): void {
-    this.assertPath(path)
-    const stat = this.stat(path)
+  private async inspect(path: string): Promise<void> {
+    await this.assertPath(path)
+    const stat = await this.stat(path)
     if (!stat)
       return
     if (!stat.isDirectory() && !stat.isFile())
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     if (stat.isDirectory()) {
-      for (const name of readdirSync(path))
-        this.inspect(join(path, name))
+      for (const name of await readdir(path))
+        await this.inspect(join(path, name))
     }
   }
 
-  private remove(path: string): void {
-    this.assertPath(path)
-    const stat = this.stat(path)
+  private async remove(path: string): Promise<void> {
+    await this.assertPath(path)
+    const stat = await this.stat(path)
     if (!stat)
       return
     if (stat.isDirectory()) {
-      for (const name of readdirSync(path))
-        this.remove(join(path, name))
-      this.assertPath(path)
-      rmdirSync(path)
+      for (const name of await readdir(path))
+        await this.remove(join(path, name))
+      await this.assertPath(path)
+      await rmdir(path)
     }
     else if (stat.isFile()) {
-      unlinkSync(path)
+      await unlink(path)
     }
     else {
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     }
   }
 
-  private assertPath(path: string): void {
+  private async assertPath(path: string): Promise<void> {
     const root = this.paths.root
-    if (!isPurgeDescendant(root, path) || realpathSync(root) !== root || lstatSync(root).isSymbolicLink())
+    if (!isPurgeDescendant(root, path) || await realpath(root) !== root || (await lstat(root)).isSymbolicLink())
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     let current = root
     for (const segment of relative(root, resolve(path)).split(sep)) {
       current = join(current, segment)
-      const stat = this.stat(current)
+      const stat = await this.stat(current)
       if (!stat)
         return
       if (stat.isSymbolicLink())
@@ -103,9 +103,9 @@ export class ConversationPurgeService {
     }
   }
 
-  private stat(path: string) {
+  private async stat(path: string) {
     try {
-      return lstatSync(path)
+      return await lstat(path)
     }
     catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')

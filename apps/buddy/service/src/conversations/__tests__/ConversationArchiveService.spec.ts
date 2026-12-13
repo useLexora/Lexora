@@ -94,4 +94,28 @@ describe.each(['legacy_jsonl', 'sqlite'] as const)('conversation archive lifecyc
     await f.service.dispose()
     await f.lifecycle.dispose()
   })
+
+  it('yields to the macrotask queue between expired archives so concurrent requests are not starved', async () => {
+    const f = fixture(storageAuthority)
+    const ids = ['expired-a', 'expired-b', 'expired-c']
+    const directories = ids.map(id => f.seed(id))
+    for (const id of ids) f.repository.archive(id, '2026-11-01T00:00:00.000Z')
+    f.service.setPolicy(7)
+    const remaining = () => ids.filter(id => f.conversations.findById(id)).length
+    const observed: number[] = []
+    const sweeping = f.service.sweep()
+    const concurrent = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        observed.push(remaining())
+        resolve()
+      }, 0)
+    })
+    await concurrent
+    expect(observed[0]).toBeGreaterThan(0)
+    await sweeping
+    expect(remaining()).toBe(0)
+    for (const directory of directories) expect(existsSync(directory)).toBe(false)
+    await f.service.dispose()
+    await f.lifecycle.dispose()
+  })
 })

@@ -8,6 +8,12 @@ import { Emitter } from '../../../shared/events/Emitter'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { withTransaction } from '../storage/database'
 
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0).unref()
+  })
+}
+
 export class ConversationArchiveConflictError extends Error {
   readonly code: 'OBJECT_DELETED' | 'SOURCE_CHANGED'
 
@@ -197,6 +203,9 @@ export class ConversationArchiveService {
       catch (error) {
         this.#options.onError(error)
       }
+      if (this.#stopping)
+        break
+      await yieldToEventLoop()
     }
   }
 
