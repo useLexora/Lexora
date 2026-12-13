@@ -68,24 +68,41 @@ export function useWslSpaceBrowser() {
   const page = shallowRef<WslDirectoryPage | null>(null)
   const busy = shallowRef(false)
   const slow = shallowRef(false)
+  const choosingPackage = shallowRef(false)
   const error = shallowRef<WslConnectionError | null>(null)
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  async function browse(distributionId: string, expected: WslWorkspace | undefined, path: string, more = false) {
+  async function browse(distributionId: string, expected: WslWorkspace | undefined, path: string, more = false, fromFile = false) {
     const token = ++generation
     const current = page.value
+    const wasBrowsing = busy.value
+    choosingPackage.value = fromFile
     if (current?.workspace.distributionId !== distributionId)
       page.value = null
     busy.value = true
     slow.value = false
-    error.value = null
+    if (!fromFile)
+      error.value = null
     clearTimeout(timer)
     timer = setTimeout(() => {
       slow.value = true
     }, 350)
     try {
-      const result = await window.lexoraDesktop!.app.wsl.browse({ distributionId, expected: toRaw(expected), path, offset: more ? current?.nextOffset ?? 0 : 0 })
+      const wsl = window.lexoraDesktop!.app.wsl
+      if (fromFile) {
+        const prepared = await wsl.installLocal(distributionId)
+        if (token !== generation)
+          return
+        if (prepared.status === 'failed') {
+          error.value = prepared.reason
+          return
+        }
+        if (prepared.status === 'canceled' && !wasBrowsing)
+          return 'canceled' as const
+        error.value = null
+      }
+      const result = await wsl.browse({ distributionId, expected: toRaw(expected), path, offset: more ? current?.nextOffset ?? 0 : 0 })
       if (token !== generation)
         return
       if (result.status === 'failed') {
@@ -105,6 +122,7 @@ export function useWslSpaceBrowser() {
     finally {
       if (token === generation) {
         clearTimeout(timer)
+        choosingPackage.value = false
         busy.value = false
         slow.value = false
       }
@@ -114,5 +132,5 @@ export function useWslSpaceBrowser() {
     generation++
     clearTimeout(timer)
   })
-  return { page, busy, slow, error, browse }
+  return { page, busy, slow, choosingPackage, error, browse }
 }

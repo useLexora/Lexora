@@ -349,6 +349,7 @@ export interface LexoraDesktopApi {
       browse: (input: { distributionId: string, path?: string, offset?: number, expected?: import('../../shared/spaces/wslWorkspace').WslWorkspace }) => Promise<import('../../shared/spaces/wslWorkspace').WslBrowseResult>
       listDistributions: () => Promise<WslDistribution[]>
       prepare: (distributionId: string) => Promise<WslPreparationResult>
+      installLocal: (distributionId: string) => Promise<WslPreparationResult | { status: 'canceled' }>
     }
     getSandboxStatus: () => Promise<SandboxEnvironmentStatus>
     setupSandbox: () => Promise<SandboxSetupResult>

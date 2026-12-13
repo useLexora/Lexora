@@ -63,15 +63,18 @@ export async function verifyReleaseAsset(path: string, update: ReleaseAsset): Pr
   }
 }
 
-interface ReleaseDownload {
+interface ReleaseAssetOutput {
   destination: string
   temporary: string
+  update: ReleaseAsset
+  signal: AbortSignal
+  progress?: (percent: number, received: number) => void
+}
+
+interface ReleaseDownload extends ReleaseAssetOutput {
   route: string
   direct: boolean
-  update: ReleaseAsset
   get: (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
-  signal: AbortSignal
-  progress: (percent: number, received: number) => void
   resumeInterrupted?: boolean
 }
 
@@ -137,22 +140,32 @@ async function* releaseBytes({ route, direct, update, get, signal, resumeInterru
   }
 }
 
-export async function downloadReleaseAssetFromRoute(options: ReleaseDownload): Promise<string> {
+export function downloadReleaseAssetFromRoute(options: ReleaseDownload): Promise<string> {
+  return writeVerifiedReleaseAsset(options, releaseBytes(options))
+}
+
+export async function writeVerifiedReleaseAsset(
+  options: ReleaseAssetOutput,
+  bytes: AsyncIterable<Uint8Array>,
+): Promise<string> {
   const { destination, temporary, update, signal, progress } = options
   const file = await open(temporary, 'wx', 0o600)
   try {
     const hash = createHash('sha256')
     let received = 0
     let previousPercent = 0
-    progress(0, 0)
-    for await (const value of releaseBytes(options)) {
+    progress?.(0, 0)
+    for await (const value of bytes) {
+      signal.throwIfAborted()
       received += value.byteLength
+      if (received > update.size)
+        throw new DownloadRouteError('integrity')
       hash.update(value)
       await file.writeFile(value)
       const percent = Math.min(99, Math.floor(received * 100 / update.size))
       if (percent !== previousPercent) {
         previousPercent = percent
-        progress(percent, received)
+        progress?.(percent, received)
       }
     }
     if (received !== update.size || hash.digest('hex') !== update.sha256)

@@ -1,3 +1,4 @@
+export const workspaceRuntimeChecksumDirectory = '.output/artifacts/workspace-runtime'
 export const workspaceRuntimeTargets = ['linux-x64', 'linux-arm64'] as const
 export type WorkspaceRuntimeTarget = typeof workspaceRuntimeTargets[number]
 
@@ -10,6 +11,8 @@ export interface WslDistribution {
   name: string
 }
 
+export type WslPreparationError = 'release' | 'download' | 'distribution' | 'timeout' | 'storage' | 'hostStorage' | 'execution' | 'localPackage' | 'verification'
+
 export type WslPreparationResult
   = | { status: 'ready', version: string, target: WorkspaceRuntimeTarget }
-    | { status: 'failed', reason: 'release' | 'download' | 'distribution' | 'timeout' | 'storage' | 'hostStorage' | 'execution' }
+    | { status: 'failed', reason: WslPreparationError }

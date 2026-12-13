@@ -4,16 +4,18 @@ import type { WslPreparationResult } from '../../../shared/releases/workspaceRun
 import type { WslBrowseResult, WslConnectionError } from '../../../shared/spaces/wslWorkspace'
 import type { DesktopRuntimeHost } from './DesktopRuntimeHost'
 import { join } from 'node:path'
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import { z } from 'zod'
 import buddyVersion from '../../../buddy.version.json'
 import { DownloadRouteError } from '../../../platform/network/downloadBytes'
 import bootstrap from '../../../platform/wsl/workspace-runtime.sh?raw'
 import { isPrivateWslPath } from '../../../platform/wsl/workspaceDirectories'
 import { inspectWslDirectory, listWslDistributions, prepareReleasedWslRuntime } from '../../../platform/wsl/workspaceRuntime'
+import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { wslChildPath, wslWorkspaceSchema } from '../../../shared/spaces/wslWorkspace'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
+import { selectPaths } from '../local-chat/nativeSelection'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
 
 const browseInput = z.object({
@@ -24,10 +26,12 @@ const browseInput = z.object({
 }).strict()
 
 function failure(error: unknown): WslConnectionError {
-  if (error instanceof DownloadRouteError)
+  if (error instanceof DownloadRouteError || (error instanceof Error && error.name === 'TimeoutError'))
     return 'download'
   const reasons: Record<string, WslConnectionError> = {
     WSL_RELEASE_ASSET_UNAVAILABLE: 'release',
+    WSL_LOCAL_PACKAGE_INVALID: 'localPackage',
+    WSL_LOCAL_VERIFICATION_UNAVAILABLE: 'verification',
     WSL_HOST_CACHE_STORAGE: 'hostStorage',
     WSL_RUNTIME_EXECUTION: 'execution',
     WSL_RUNTIME_STORAGE: 'storage',
@@ -40,43 +44,69 @@ function failure(error: unknown): WslConnectionError {
 
 export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: string, getWindow: () => BrowserWindow | null, selections: SpaceDirectorySelectionLedger): () => void {
   const shutdown = new AbortController()
-  const pending = new Map<string, Promise<PreparedWslRuntime>>()
+  const pending = new Map<string, {
+    ready: Promise<PreparedWslRuntime>
+    replaceWith: (next: Promise<PreparedWslRuntime>) => void
+  }>()
   const prepared = new Map<string, PreparedWslRuntime>()
   const visibleFolders = new SpaceDirectorySelectionLedger()
   const channels = DESKTOP_IPC_CHANNELS
-  async function prepare(id: string) {
+  async function prepare(id: string, archive?: string) {
     const existing = pending.get(id)
-    if (existing)
-      return existing
+    if (existing && !archive)
+      return existing.ready
+    const controller = new AbortController()
+    let replacement: Promise<PreparedWslRuntime> | undefined
     const result = prepareReleasedWslRuntime({
       distributionId: id,
       version: buddyVersion.version,
       bootstrap,
+      localPackage: archive ? { archive, checksumDirectory: join(app.getAppPath(), workspaceRuntimeChecksumDirectory) } : undefined,
       directory: join(home, 'cache', 'workspace-runtime'),
       get: runtime.network.get,
       settings: runtime.config?.downloads,
-      signal: shutdown.signal,
+      signal: AbortSignal.any([shutdown.signal, controller.signal]),
+    }).catch((error) => {
+      if (replacement)
+        return replacement
+      throw error
     }).then((value) => {
       prepared.set(id, value)
       return value
-    }).finally(() => pending.delete(id))
-    pending.set(id, result)
+    }).finally(() => {
+      if (pending.get(id)?.ready === result)
+        pending.delete(id)
+    })
+    pending.set(id, { ready: result, replaceWith(next) {
+      replacement = next
+      controller.abort()
+    } })
+    existing?.replaceWith(result)
     return result
   }
   ipcMain.handle(channels.wslListDistributions, (event) => {
     assertTrustedSender(event, getWindow())
     return listWslDistributions(shutdown.signal)
   })
-  ipcMain.handle(channels.wslPrepare, async (event, input: unknown): Promise<WslPreparationResult> => {
-    assertTrustedSender(event, getWindow())
+  async function preparationResult(id: string, archive?: string): Promise<WslPreparationResult> {
     try {
-      const { release } = await prepare(z.uuid().parse(input))
+      const { release } = await prepare(id, archive)
       return { status: 'ready', version: release.version, target: release.target }
     }
     catch (error) {
       const reason = failure(error)
-      return { status: 'failed', reason: ['identity', 'replaced', 'directory'].includes(reason) ? 'distribution' : reason as Extract<WslPreparationResult, { status: 'failed' }>['reason'] }
+      return { status: 'failed', reason: reason === 'identity' || reason === 'replaced' || reason === 'directory' ? 'distribution' : reason }
     }
+  }
+  ipcMain.handle(channels.wslPrepare, async (event, input: unknown, source?: unknown) => {
+    const window = getWindow()
+    assertTrustedSender(event, window)
+    const id = z.uuid().parse(input)
+    if (source === undefined)
+      return preparationResult(id)
+    z.literal('file').parse(source)
+    const [archive] = await selectPaths(window, { properties: ['openFile'], filters: [{ name: 'Lexora Workspace Runtime', extensions: ['tar.gz'] }] })
+    return archive ? preparationResult(id, archive) : { status: 'canceled' }
   })
   ipcMain.handle(channels.wslConfirmFolders, (event, input: unknown) => {
     assertTrustedSender(event, getWindow())

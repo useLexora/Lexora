@@ -12,7 +12,7 @@ const { t } = useBuddyI18n(() => props.language)
 const distributions = shallowRef<WslDistribution[]>([])
 const listing = shallowRef(false)
 const listFailed = shallowRef(false)
-const preparing = shallowRef<string | null>(null)
+const preparing = shallowRef<{ id: string, local: boolean, result: Promise<WslPreparationResult | { status: 'canceled' }> } | null>(null)
 const results = shallowRef<Record<string, WslPreparationResult>>({})
 
 async function refresh() {
@@ -31,17 +31,25 @@ async function refresh() {
   }
 }
 
-async function prepare(id: string) {
-  preparing.value = id
+async function prepare(id: string, local = false) {
+  const wsl = window.lexoraDesktop!.app.wsl
+  const previous = preparing.value
+  const current = { id, local, result: local ? wsl.installLocal(id) : wsl.prepare(id) }
+  preparing.value = current
   try {
-    const result = await window.lexoraDesktop!.app.wsl.prepare(id)
-    results.value = { ...results.value, [id]: result }
+    let result = await current.result
+    if (result.status === 'canceled' && previous)
+      result = await previous.result
+    if (preparing.value === current && result.status !== 'canceled')
+      results.value = { ...results.value, [id]: result }
   }
   catch {
-    results.value = { ...results.value, [id]: { status: 'failed', reason: 'distribution' } }
+    if (preparing.value === current)
+      results.value = { ...results.value, [id]: { status: 'failed', reason: 'distribution' } }
   }
   finally {
-    preparing.value = null
+    if (preparing.value === current)
+      preparing.value = null
   }
 }
 
@@ -74,12 +82,17 @@ onMounted(refresh)
     <DesktopSettingsGroup v-if="distributions.length">
       <DesktopSettingRow v-for="distro in distributions" :key="distro.id" :label="distro.name" :description="t('desktop.wsl.description')" toggle>
         <template #default>
-          <NButton size="small" :loading="preparing === distro.id" :disabled="listing || !!preparing" :aria-label="t('desktop.wsl.prepareNamed', { name: distro.name })" @click="prepare(distro.id)">
+          <NButton size="small" :loading="preparing?.id === distro.id" :disabled="listing || !!preparing" :aria-label="t('desktop.wsl.prepareNamed', { name: distro.name })" @click="prepare(distro.id)">
             {{ t('desktop.wsl.prepare') }}
           </NButton>
         </template>
         <template #hint>
-          <small role="status" :class="results[distro.id]?.status === 'failed' ? 'text-danger' : 'text-muted'">{{ status(distro.id) }}</small>
+          <div class="flex flex-wrap items-baseline gap-x-2">
+            <small v-if="results[distro.id]" class="text-[0.7rem]" :role="results[distro.id]?.status === 'failed' ? 'alert' : 'status'" :class="results[distro.id]?.status === 'failed' ? 'text-danger' : 'text-muted'">{{ status(distro.id) }}</small>
+            <NButton text type="primary" size="tiny" :disabled="listing || !!preparing && (preparing.local || preparing.id !== distro.id)" :aria-label="t('desktop.wsl.installLocalNamed', { name: distro.name })" @click="prepare(distro.id, true)">
+              {{ t('desktop.wsl.installLocal') }}
+            </NButton>
+          </div>
         </template>
       </DesktopSettingRow>
     </DesktopSettingsGroup>

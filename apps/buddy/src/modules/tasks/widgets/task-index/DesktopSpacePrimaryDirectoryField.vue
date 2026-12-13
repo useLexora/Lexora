@@ -7,7 +7,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{ disabled: boolean, language: BuddyLocale, path?: string, remote: boolean, showTrust: boolean }>()
-const emit = defineEmits<{ removePrimary: [], selectPrimary: [] }>()
+const emit = defineEmits<{ removePrimary: [], selectPrimary: [], selectPackage: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const fieldId = useId()
 const hintId = useId()
@@ -36,8 +36,11 @@ const hintId = useId()
       <DesktopIcon class="mt-[2px] shrink-0" :component="ShieldCheckmark16Regular" :size="14" />
       {{ t(remote ? 'desktop.wsl.trust' : 'desktop.tasks.spaceWorkingDirectoryTrust') }}
     </p>
-    <p v-else-if="remote && !path && !disabled" class="m-0 text-xs leading-relaxed text-muted">
+    <p v-else-if="remote && !path && !disabled" class="m-0 flex flex-wrap items-baseline gap-x-2 text-xs leading-relaxed text-muted">
       {{ t('desktop.wsl.firstBrowse') }}
+      <NButton text type="primary" size="tiny" @click="emit('selectPackage')">
+        {{ t('desktop.wsl.installLocal') }}
+      </NButton>
     </p>
   </div>
 </template>

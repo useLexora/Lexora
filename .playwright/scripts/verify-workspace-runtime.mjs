@@ -2,15 +2,15 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { prepareWslWorkspaceRuntime, probeWslIdentity, startWslFileService } from '../../apps/buddy/platform/wsl/workspaceRuntime.ts'
-import { resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
+import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
 import { RELEASES_API, REPOSITORY_URL } from '../../apps/buddy/shared/releases/repository.ts'
 import { workspaceRuntimeArtifactName } from '../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../packaging/shared/cli-output.mjs'
@@ -82,6 +82,33 @@ async function verifyHostDownload(directory, version, target, bytes, digest) {
   const offline = await resolveWorkspaceRuntimeDownload({ ...options, get: async () => assert.fail('Unexpected network access during offline reuse') })
   assert.deepEqual(offline.release, { version, target, sha256: digest })
   assert.equal(await offline.getArchive(), first)
+}
+
+async function verifyOfflineImport(home, archive, version, target, bytes, digest) {
+  const directory = join(home, 'offline-cache')
+  const selected = join(home, '离线安装包.tar.gz')
+  const options = { directory, archive: selected, version, target, signal: AbortSignal.timeout(30_000) }
+  const checksumDirectory = dirname(resolve(archive))
+  const name = workspaceRuntimeArtifactName(version, target)
+  await copyFile(archive, selected)
+  await writeFile(`${selected}.sha256`, `${digest}  ${name}\n`)
+  await assert.rejects(importWorkspaceRuntimeArchive({ ...options, checksumDirectory: join(home, 'missing') }), /WSL_LOCAL_VERIFICATION_UNAVAILABLE/)
+  await writeFile(selected, bytes.subarray(1))
+  await assert.rejects(importWorkspaceRuntimeArchive({ ...options, checksumDirectory }), /WSL_LOCAL_PACKAGE_INVALID/)
+  assert.deepEqual(await readdir(directory), [])
+
+  await copyFile(archive, selected)
+  const imported = await importWorkspaceRuntimeArchive({ ...options, checksumDirectory })
+  assert.deepEqual(imported.release, { version, target, sha256: digest })
+  await writeFile(selected, Buffer.alloc(bytes.length))
+  await assert.rejects(importWorkspaceRuntimeArchive({ ...options, checksumDirectory }), /WSL_LOCAL_PACKAGE_INVALID/)
+  await rm(selected)
+  const reused = await resolveWorkspaceRuntimeDownload({ ...options, get: async () => assert.fail('Offline import must survive restart without a request') })
+  assert.deepEqual(reused.release, imported.release)
+  const cached = await reused.getArchive()
+  assert.equal(cached, await imported.getArchive())
+  assert.deepEqual(await readFile(cached), bytes)
+  return cached
 }
 
 async function verifyExternalChange(open, path, change) {
@@ -248,11 +275,12 @@ async function main() {
 
   try {
     await verifyHostDownload(join(home, 'host-cache'), version, `linux-${process.arch}`, bytes, digest)
+    const imported = await verifyOfflineImport(home, archive, version, `linux-${process.arch}`, bytes, digest)
     await mkdir(workspace)
     run('check', { status: 3 })
     run('install', { input: bytes.subarray(0, bytes.length / 2), status: 1 })
     run('check', { status: 3 })
-    run('install', { input: bytes })
+    run('install', { input: await readFile(imported) })
     assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
     const base = join(home, '.local/share/lexora/workspace-runtime')
     if (uid !== '0') {
@@ -289,7 +317,7 @@ async function main() {
     run('install', { input: bytes })
     run('check')
     assert.equal(commands([register, { type: 'query', operationId }])[1].result.status, 'applied')
-    writeOutput(`Verified host download and cache, Linux install, offline reuse, repair and file recovery (${bytes.length} bytes)`)
+    writeOutput(`Verified host download, offline package import, Linux install, offline reuse, repair and file recovery (${bytes.length} bytes)`)
   }
   finally {
     await rm(home, { recursive: true, force: true })
