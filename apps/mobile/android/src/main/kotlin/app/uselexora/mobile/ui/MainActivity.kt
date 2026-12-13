@@ -35,6 +35,8 @@ import android.view.ViewGroup
 import android.widget.*
 import app.uselexora.mobile.R
 import app.uselexora.mobile.BuildConfig
+import app.uselexora.mobile.MobileApplication
+import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.preview.PreviewActivity
 import androidx.core.content.FileProvider
@@ -198,9 +200,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         MobileAppearance.load(this)
         store = LocalStore(this)
-        schemas = app.uselexora.mobile.MobileApplication.schemas(this)
+        schemas = MobileApplication.schemas(this)
         avatars = ReaderAvatars(this, schemas)
-        connection = MobileConnection(this, schemas, BuildConfig.VERSION_NAME)
+        connection = (application as MobileApplication).connection
         transfers = TransferStore(this)
         input = MobileComposerSession(store, ComposerMemory(store, transfers), disk, streamHandler, ::onUi)
         files = MobileFiles(this, transfers, store, connection)
@@ -249,6 +251,8 @@ class MainActivity : ComponentActivity() {
             })
         session = MobileConnectionSession(connection, schemas, getSystemService(ConnectivityManager::class.java), streamHandler,
             enabled = { !demo && !disconnecting }, topic = { activeTopic }, work = ::work, onUi = ::onUi,
+            metadataChanged = ::refreshDevices,
+            allowHandoff = { NotificationSettings(this).read().watchEnabled },
             released = {
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
                 taskFeed?.close(); taskFeed = null
@@ -297,7 +301,7 @@ class MainActivity : ComponentActivity() {
                 readyContext = null; ui.conversationReady = false
             })
         demo = BuildConfig.PROBE_ENABLED && intent.getBooleanExtra("fixture", false)
-        session.reconnectAllowed = state?.getBoolean("reconnectAllowed", true) ?: true
+        if (state != null) session.reconnectAllowed = state.getBoolean("reconnectAllowed", true)
         val savedIdentity = runCatching { if (demo) null else connection.description() }
         partition = if (demo) "fixture:service:profile:generation:device" else savedIdentity.getOrNull()?.let { ProductIdentity.partition(it) } ?: "unpaired-local"
         val savedState = state?.takeIf { it.getString("partition") == partition }
@@ -493,8 +497,9 @@ class MainActivity : ComponentActivity() {
     private fun startTaskFeed(current: ProductClient, owner: String) {
         taskFeed?.close(); taskFeed = null
         if (demo || owner == "unpaired-local") return
+        val generation = connectionGeneration
         taskFeed = WatchRuntime.shared(this).subscribe(current, owner) {
-            foreground && !destroyed && client === current && partition == owner && !WatchRuntime.display.watching
+            foreground && !destroyed && generation == connectionGeneration && client === current && partition == owner && !WatchRuntime.display.watching
         }
         if (taskFeed == null && unsupportedAttentionOwner != owner) showNotice(mobileText(R.string.notification_attention_unsupported))
         unsupportedAttentionOwner = owner.takeIf { taskFeed == null }

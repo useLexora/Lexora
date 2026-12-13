@@ -23,8 +23,8 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
     private val pending = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
     private val deadlines = Executors.newSingleThreadScheduledExecutor()
     private var socket: WebSocket? = null
-    private var connection = 0L
-    var identity: ProductIdentity? = null
+    @Volatile private var connection = 0L
+    @Volatile var identity: ProductIdentity? = null
         private set
     @Volatile private var socketOpen = false
     val isConnected: Boolean get() = socketOpen && identity != null
@@ -64,7 +64,8 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
             source.readByteArray()
         }
     }
-    var onDisconnected: () -> Unit = {}
+    @Volatile var onDisconnected: () -> Unit = {}
+    @Volatile internal var onMetadataChanged: () -> Unit = {}
     private val notifications = CopyOnWriteArrayList<(JSONObject) -> Unit>()
     fun onNotification(listener: (JSONObject) -> Unit): () -> Unit {
         notifications.add(listener)
@@ -88,11 +89,12 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
                 response?.close()
                 if (generation == connection) { ready.completeExceptionally(failure); fail(failure) }
             }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (generation == connection) fail(ProtocolFailure("SERVICE_UNREACHABLE")) }
         })
         ready.get(connectionTimeoutSeconds, TimeUnit.SECONDS)
         val requestStarted = SystemClock.elapsedRealtimeNanos()
-        val result = call("initialize", ProductProtocol.initialize(version))
+        val result = call("initialize", ProductProtocol.initialize(version), connectionTimeoutSeconds)
         if (!socketOpen) throw ProtocolFailure("SERVICE_UNREACHABLE")
         capabilities = result.getJSONArray("capabilities").let { values -> (0 until values.length()).map { values.getString(it) }.toSet() }
         serviceTime = ServiceTime(Instant.parse(result.getString("serverTime")), requestStarted)
@@ -103,15 +105,15 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
         return serviceTime?.now(SystemClock.elapsedRealtimeNanos()) ?: throw ProtocolFailure("REVIEW_REQUIRED")
     }
     fun validateRequest(method: String, params: JSONObject) { if (!schemas.request(method, params)) throw ProtocolFailure("INVALID_PARAMS") }
-    fun call(method: String, params: JSONObject): JSONObject = callValue(method, params) as? JSONObject ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-    fun callValue(method: String, params: JSONObject): Any {
+    fun call(method: String, params: JSONObject, timeoutSeconds: Long = 30): JSONObject = callValue(method, params, timeoutSeconds) as? JSONObject ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
+    fun callValue(method: String, params: JSONObject, timeoutSeconds: Long = 30): Any {
         validateRequest(method, params)
-        val result = exchangeValue(method, params)
+        val result = exchangeValue(method, params, timeoutSeconds)
         if (!schemas.response(method, result)) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
         return result
     }
     fun exchange(method: String, params: JSONObject): JSONObject = exchangeValue(method, params) as? JSONObject ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-    private fun exchangeValue(method: String, params: JSONObject): Any = try { exchangeAsync(method, params).get(30, TimeUnit.SECONDS) }
+    private fun exchangeValue(method: String, params: JSONObject, timeoutSeconds: Long = 30): Any = try { exchangeAsync(method, params, timeoutSeconds).get(timeoutSeconds, TimeUnit.SECONDS) }
         catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
     internal fun prepareDownload(params: JSONObject, check: () -> Unit): JSONObject {
         val method = "resources.prepare"

@@ -11,6 +11,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.uselexora.mobile.ui.MainActivity
+import app.uselexora.mobile.MobileApplication
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.notifications.MobileNotifier
@@ -37,7 +38,7 @@ class MobileWatchService : Service() {
         enterForeground(notification(WatchRuntime.display.status))
         started = true
         val connect = intent == null || intent.getBooleanExtra(EXTRA_CONNECT, true)
-        if (connect) runtime.resume() else runtime.pause()
+        if (connect && !(application as MobileApplication).inForeground) runtime.resume() else runtime.pause()
         return START_STICKY
     }
 

@@ -1,6 +1,9 @@
 package app.uselexora.mobile.network
 
 import android.content.Context
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import app.uselexora.mobile.protocol.ProductIdentity
 import app.uselexora.mobile.protocol.ProtocolFailure
 import app.uselexora.mobile.protocol.ProtocolSchemas
@@ -9,12 +12,22 @@ import app.uselexora.mobile.storage.DeviceSnapshot
 import app.uselexora.mobile.storage.SavedDevice
 import app.uselexora.mobile.storage.SecretStore
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class MobileConnection(context: Context, private val schemas: ProtocolSchemas, private val version: String, private val secrets: SecretStore = SecretStore(context)) {
     private val devices = DeviceRegistry(secrets)
     private val connectionLock = Any()
+    @Volatile internal var reconnectAllowed = true
     private var connectionGeneration = 0L
-    private var activeClient: ProductClient? = null
+    private class Active(val client: ProductClient, val network: Network?, var saved: DeviceSnapshot) {
+        var expiry: Runnable? = null
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private var active: Active? = null
+    private companion object {
+        const val HANDOFF_MS = 3000L
+        val metadata = Executors.newSingleThreadExecutor()
+    }
     fun savedDevices(): List<SavedDevice> = devices.savedDevices()
     fun activeDeviceId(): String? = devices.selection().id
     fun selectDevice(id: String): Boolean = synchronized(connectionLock) {
@@ -28,28 +41,80 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
     }
     private fun closeActive() {
         connectionGeneration++
-        val previous = activeClient
-        activeClient = null
-        previous?.close()
+        val previous = active ?: return
+        active = null
+        previous.expiry?.let(handler::removeCallbacks)
+        previous.client.close()
     }
-    fun connect(): ProductClient? {
-        val generation = synchronized(connectionLock) { closeActive(); connectionGeneration }
-        PairingClient(secrets, schemas, version).resume()
-        val saved = devices.active() ?: return null
+    internal fun release(client: ProductClient, handoff: Boolean) = synchronized(connectionLock) {
+        val current = active?.takeIf { it.client === client } ?: return@synchronized
+        client.onDisconnected = {}
+        client.onMetadataChanged = {}
+        if (!handoff || !client.isConnected) {
+            closeActive()
+            return@synchronized
+        }
+        val expiry = Runnable {
+            synchronized(connectionLock) {
+                if (active === current && current.expiry != null) closeActive()
+            }
+        }
+        current.expiry = expiry
+        handler.postDelayed(expiry, HANDOFF_MS)
+    }
+    fun connect(): ProductClient? = connect(null) { true }
+    internal fun connect(network: Network?, valid: () -> Boolean): ProductClient? {
+        val generation = synchronized(connectionLock) {
+            if (!valid()) return null
+            val current = active
+            val expiry = current?.expiry
+            if (expiry != null && current.network == network && current.client.isConnected) {
+                val saved = devices.active()
+                if (saved?.selection == current.saved.selection && saved.credential.toString() == current.saved.credential.toString()) {
+                    handler.removeCallbacks(expiry)
+                    current.expiry = null
+                    return current.client
+                }
+            }
+            closeActive()
+            connectionGeneration
+        }
+        val saved = devices.active() ?: run {
+            PairingClient(secrets, schemas, version).resume()
+            devices.active() ?: return null
+        }
         val client = connectSaved(saved.credential)
         try {
-            client.reportDeviceProfile(version)
-            val serviceName = if (client.supports("service.info")) client.call("service.info", JSONObject()).getString("name") else null
-            val platform = if (client.supports("service.host")) client.call("service.host", JSONObject()).getString("platform") else null
-            val available = runCatching { client.fetchConnectionEndpoints() }.getOrDefault(emptyList())
-                .takeIf { client.endpoint in it } ?: saved.credential.connectionEndpoints()
-            val updated = JSONObject(saved.credential.toString()).saveEndpoints(client.endpoint, available)
+            val updated = JSONObject(saved.credential.toString()).saveEndpoints(client.endpoint, saved.credential.connectionEndpoints())
+            val current = Active(client, network, saved.copy(credential = updated))
             synchronized(connectionLock) {
-                if (generation != connectionGeneration || !devices.connected(saved, serviceName, platform, updated)) throw ProtocolFailure("SOURCE_CHANGED")
-                activeClient = client
+                if (!valid() || generation != connectionGeneration || !devices.connected(saved, null, null, updated)) throw ProtocolFailure("SOURCE_CHANGED")
+                active = current
             }
+            metadata.execute { runCatching { refreshMetadata(current) } }
             return client
         } catch (failure: Throwable) { client.close(); throw failure }
+    }
+    private fun refreshMetadata(current: Active) {
+        val client = current.client
+        if (!client.isConnected) return
+        fun field(method: String, key: String) = if (client.supports(method)) runCatching {
+            client.call(method, JSONObject(), timeoutSeconds = 3).getString(key)
+        }.getOrNull() else null
+        val name = field("service.info", "name")
+        val platform = field("service.host", "platform")
+        val endpoints = runCatching { client.fetchConnectionEndpoints() }.getOrNull()?.takeIf { client.endpoint in it }
+        if (name != null || platform != null || endpoints != null) {
+            synchronized(connectionLock) {
+                if (active !== current || !client.isConnected) return
+                val saved = current.saved
+                val updated = endpoints?.let { JSONObject(saved.credential.toString()).saveEndpoints(client.endpoint, it) } ?: saved.credential
+                if (!devices.connected(saved, name, platform, updated)) return
+                current.saved = saved.copy(credential = updated)
+            }
+            client.onMetadataChanged()
+        }
+        if (client.isConnected) client.reportDeviceProfile(version)
     }
     fun description(): JSONObject? {
         val saved = devices.active()?.credential ?: return null
@@ -99,7 +164,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
         if (listOf("serviceId", "profileId", "spkiPin").any { qr.getString(it) != saved.getString(it) }) return null
         val endpoints = qr.connectionEndpoints()
         val candidate = try {
-            tryConnectionEndpoints(endpoints) { verifiedClient(saved, it, endpoints.size > 1) }
+            connectSaved(saved, endpoints)
         } catch (failure: Exception) {
             val cause = if (failure is java.util.concurrent.ExecutionException) failure.cause else failure
             if (cause is ProtocolFailure && cause.code in setOf("NOT_AUTHORIZED", "DATA_GENERATION_CHANGED")) return null
@@ -114,17 +179,18 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
             return candidate.identity!!
         } finally { candidate.close() }
     }
-    private fun connectSaved(saved: JSONObject): ProductClient {
-        val endpoints = saved.connectionEndpoints()
-        return tryConnectionEndpoints(endpoints) { verifiedClient(saved, it, endpoints.size > 1) }
-    }
-    private fun verifiedClient(saved: JSONObject, endpoint: String, hasFallback: Boolean = false): ProductClient {
-        val client = ProductClient(PinnedTransport(endpoint, saved.getString("spkiPin"), if (hasFallback) 3 else 10), saved.getString("credential"), schemas)
-        try {
+    private fun connectSaved(saved: JSONObject, endpoints: List<String> = saved.connectionEndpoints()): ProductClient {
+        val hasFallback = endpoints.size > 1
+        fun open(endpoint: String) = ProductClient(
+            PinnedTransport(endpoint, saved.getString("spkiPin"), if (hasFallback) 3 else 10),
+            saved.getString("credential"), schemas,
+        )
+        return connectVerifiedEndpoint(endpoints, ::open) { client ->
             val identity = client.connect(version, if (hasFallback) 5 else 15)
-            if (identity.serviceId != saved.getString("serviceId") || identity.profileId != saved.getString("profileId") || identity.dataGeneration != saved.getString("dataGeneration") || identity.deviceId != saved.getString("deviceId")) throw ProtocolFailure("DATA_GENERATION_CHANGED")
-            return client
-        } catch (failure: Throwable) { client.close(); throw failure }
+            if (identity.serviceId != saved.getString("serviceId") || identity.profileId != saved.getString("profileId") ||
+                identity.dataGeneration != saved.getString("dataGeneration") || identity.deviceId != saved.getString("deviceId"))
+                throw ProtocolFailure("DATA_GENERATION_CHANGED")
+        }
     }
     fun <T> http(identity: ProductIdentity, operation: (PinnedTransport, String) -> T): T {
         val saved = devices.active()?.credential ?: throw ProtocolFailure("NOT_CONNECTED")
