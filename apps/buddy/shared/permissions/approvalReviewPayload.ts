@@ -214,7 +214,7 @@ export const approvalReviewPayloadSchema = z.discriminatedUnion('card', [
     toolName: toolNameSchema,
   }).strict(),
   z.object({
-    action: z.enum(BROWSER_ACTION_KINDS),
+    action: z.enum([...BROWSER_ACTION_KINDS, 'claim']),
     actionDigest: z.string().regex(/^[a-f0-9]{64}$/),
     allowForTurn: z.boolean().default(false),
     card: z.literal('browser-action'),

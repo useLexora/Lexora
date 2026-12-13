@@ -42,7 +42,7 @@ export class ContextPanelHost {
     const open = command.action === 'open'
     const visibilityChanged = open !== this.#state.open
     const target = command.action === 'open' ? command.target ?? null : null
-    if (!visibilityChanged && JSON.stringify(target) === JSON.stringify(this.#state.target)) {
+    if (!visibilityChanged && !target && !this.#state.target) {
       return this.getState()
     }
     this.#state = {

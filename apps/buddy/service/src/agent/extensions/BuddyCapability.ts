@@ -31,12 +31,12 @@ export interface BuddyCapability {
 export interface BuddyCapabilityContext {
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
   createFileWriter?: CapturedFileWriterFactory
-  authorizeNetwork?: (input: { toolCallId: string, toolName: string, url: string, operation?: NetworkOperation, signal?: AbortSignal }) => Promise<void>
+  authorizeNetwork?: (input: { toolCallId: string, transient?: boolean, toolName: string, url: string, operation?: NetworkOperation, signal?: AbortSignal }) => Promise<void>
   conversationId: string
   executionProfile: BuddyExecutionProfile
   cwd: string
   getRunId: () => string | undefined
-  getTurn?: () => { branchId: string, generation: number, onRelease: Set<() => Promise<void>> }
+  getTurn?: () => { allowUserTabs: boolean, signal: AbortSignal, branchId: string, generation: number, onRelease: Set<() => Promise<void>> }
   getActorId?: () => string | undefined
   getImagePreferences?: () => ImagePreferencesSnapshot | undefined
   isCodemodeEnabled?: () => boolean

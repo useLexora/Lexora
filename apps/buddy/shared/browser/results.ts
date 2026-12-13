@@ -3,7 +3,7 @@ import { browserWaitOutcomeSchema } from './actions'
 import { browserObservationSchema, browserScreenshotImageSchema } from './observation'
 import { browserActionKindSchema, browserErrorSchema } from './primitives'
 import { browserReadContentSchema } from './reading'
-import { browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
+import { browserClaimTargetSchema, browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
 
 export const browserFailureResultSchema = z.object({
   error: browserErrorSchema,
@@ -16,15 +16,22 @@ const taskTab = z.object({
   workState: z.enum(['idle', 'working', 'user_controlled']),
 }).strict()
 
-const browserTabSummarySchema = z.discriminatedUnion('canControl', [
+const browserTabSummarySchema = z.union([
   taskTab.extend({
     canControl: z.literal(true),
+    userTab: z.literal(true).optional(),
     workState: z.enum(['idle', 'working']),
     ...browserStateSnapshotSchema.pick({ title: true, url: true, status: true }).shape,
   }),
   taskTab.extend({
     canControl: z.literal(false),
-    reason: z.enum(['user_tab', 'user_controlled', 'other_owner', 'unavailable', 'busy']),
+    reason: z.literal('user_tab'),
+    target: browserClaimTargetSchema,
+    ...browserStateSnapshotSchema.pick({ title: true, url: true, status: true }).shape,
+  }),
+  taskTab.extend({
+    canControl: z.literal(false),
+    reason: z.enum(['user_controlled', 'other_owner', 'unavailable', 'busy']),
   }),
 ])
 export type BrowserTabSummary = z.infer<typeof browserTabSummarySchema>

@@ -43,6 +43,7 @@ export default {
   'desktop.approval.noArguments': 'No parameters',
   'desktop.approval.authorizationBoundary': 'Authorized boundary',
   'desktop.approval.browser.action': 'Trigger',
+  'desktop.approval.browser.action.claim': 'Take control of a user-opened tab',
   'desktop.approval.browser.action.back': 'Go back',
   'desktop.approval.browser.action.forward': 'Go forward',
   'desktop.approval.browser.action.reload': 'Reload',

@@ -291,14 +291,18 @@ export class DesktopRuntimeHost {
           if (!host)
             throw new Error('BROWSER_HOST_UNAVAILABLE')
           const owner = { runId: source.runId, buddyId, ...(turn && { turn }), ...(source.tabId && { tabId: source.tabId }) }
+          let manualSessionId
           if (lookupOnly) {
-            if (!host.findAgentSession(source.conversationId, owner))
+            const state = host.findAgentSession(source.conversationId, owner)
+            if (state && !host.getGuestDescriptor(state.sessionId).owner)
+              manualSessionId = state.sessionId
+            if (!state)
               throw new Error('BROWSER_TAB_GONE')
           }
           else {
             host.ensureAgentSession(source.conversationId, owner)
           }
-          return this.contextPanel.execute({ action: 'open', target: { kind: 'browser', source } }, 'harness')
+          return this.contextPanel.execute({ action: 'open', target: { kind: 'browser', source, ...(manualSessionId && { manualSessionId }) } }, 'harness')
         }),
         registerWebHostRpc(peer, this.#webHost!),
         registerBrowserHostRpc(peer, {
