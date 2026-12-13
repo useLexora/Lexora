@@ -53,7 +53,7 @@ export async function withNetworkAuthorization<T>(
   finally { lifetime.abort() }
 }
 
-export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
+function networkRegistry(peer: Peer) {
   let registry = registries.get(peer)
   if (!registry) {
     registry = new Map()
@@ -71,6 +71,25 @@ export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
     })
     registries.set(peer, registry)
   }
+  return registry
+}
+
+export function registerTurnNetworkAuthorization(peer: Peer, authorize: NetworkAuthorizer, lifetime: AbortSignal) {
+  lifetime.throwIfAborted()
+  const registry = networkRegistry(peer)
+  const id = randomUUID()
+  registry.set(id, async (url, operation, signal, options) => {
+    const combined = signal ? AbortSignal.any([lifetime, signal]) : lifetime
+    combined.throwIfAborted()
+    await authorize(url, operation, combined, options)
+    combined.throwIfAborted()
+  })
+  lifetime.addEventListener('abort', () => registry.delete(id), { once: true })
+  return id
+}
+
+export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
+  const registry = networkRegistry(peer)
   const requestId = randomUUID()
   const authorize = authorization.getStore()
   const lifetime = new AbortController()

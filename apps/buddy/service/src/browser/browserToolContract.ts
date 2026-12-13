@@ -38,13 +38,13 @@ import {
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 
-export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List this task’s browser tabs and resume controllable tabs by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
+export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List browser tabs, claim a user tab or resume a task tab by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
 
 export const BROWSER_TASK_TABS_TOOL_NAME = BROWSER_TOOLS.task_tabs.name
 const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Use the tabId returned by open or task_tabs.list. Required when multiple tabs are open.' })
 export const browserTabsToolParameters = Type.Union([
   Type.Object({ action: Type.Literal('list') }, { additionalProperties: false }),
-  Type.Object({ action: Type.Union([Type.Literal('show'), Type.Literal('close')]), tabId: browserTabId }, { additionalProperties: false }),
+  Type.Object({ action: Type.Union([Type.Literal('claim'), Type.Literal('show'), Type.Literal('close')]), tabId: browserTabId }, { additionalProperties: false }),
 ], { type: 'object' })
 export function isBrowserTabsToolInput(input: unknown): input is Static<typeof browserTabsToolParameters> {
   return Check(browserTabsToolParameters, input)
@@ -271,7 +271,7 @@ export function classifyBrowserTool(
   if (event.toolName === BROWSER_TASK_TABS_TOOL_NAME) {
     if (!isBrowserTabsToolInput(event.input))
       return createToolClassificationFailure('VALIDATION_FAILED')
-    return event.input.action === 'close' ? { access: 'interaction' } : { access: 'read' }
+    return event.input.action === 'close' || event.input.action === 'claim' ? { access: 'interaction' } : { access: 'read' }
   }
   if (event.toolName === BROWSER_ACT_TOOL_NAME) {
     if (!isBrowserActToolInput(event.input))

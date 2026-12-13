@@ -27,6 +27,7 @@ import type {
 } from '../../../shared/browser'
 import type { BrowserTabsResult } from '../../../shared/browser/results'
 import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
+import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
 import type { BrowserActionClassification } from '../approvals/browser/classifyBrowserAction'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
@@ -67,7 +68,7 @@ export type BrowserActionApprovalValidationResult
     | null
 
 export interface BrowserCapabilityHost {
-  workspace?: (input: BrowserWorkspaceParams) => Promise<BrowserTabsResult>
+  workspace?: (input: BrowserWorkspaceParams, signal?: AbortSignal, authorize?: NetworkAuthorizer) => Promise<BrowserTabsResult>
   acquireControl: (
     input: BrowserAcquireControlParams,
   ) => Promise<BrowserAcquireControlResult>

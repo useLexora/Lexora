@@ -26,11 +26,24 @@ export function sameBrowserExecution(a: BrowserPageOwner | undefined, b: Browser
   return a?.runId === b?.runId && a?.buddyId === b?.buddyId && a?.turn?.generation === b?.turn?.generation && a?.turn?.branchId === b?.turn?.branchId
 }
 
-export const browserWorkspaceParamsSchema = z.object({
+export const browserClaimTargetSchema = z.object({
+  sessionId: browserIdSchema,
+  pageId: browserIdSchema,
+  documentVersion: z.number().int().nonnegative(),
+  locationRevision: z.number().int().nonnegative(),
+  controlEpoch: z.number().int().nonnegative(),
+}).strict()
+
+const browserWorkspace = z.object({
   conversationId: browserConversationIdSchema,
   owner: browserExecutionSchema.extend({ turn: browserTurnSchema }),
-  action: z.enum(['begin', 'list', 'finish']),
 }).strict()
+
+export const browserWorkspaceParamsSchema = z.discriminatedUnion('action', [
+  browserWorkspace.extend({ action: z.literal('begin'), allowUserTabs: z.literal(true).optional() }),
+  browserWorkspace.extend({ action: z.enum(['list', 'finish']) }),
+  browserWorkspace.extend({ action: z.literal('claim'), tabId: browserTabIdSchema, target: browserClaimTargetSchema }),
+])
 export type BrowserWorkspaceParams = z.infer<typeof browserWorkspaceParamsSchema>
 
 export const browserAcquireControlParamsSchema = z.object({

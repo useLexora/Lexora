@@ -70,10 +70,14 @@ export function registerBrowserHostRpc(
   options: RegisterBrowserHostRpcOptions,
 ): () => void {
   const disposers = [
-    peer.onRequest('host.browser.workspace', (params) => {
+    peer.onRequest('host.browser.workspace', (params, signal, requestId) => {
       const input = browserWorkspaceParamsSchema.parse(params)
       return runBrowserHostOperation(
-        () => requireBrowserHost(options.getHost()).workspace(input),
+        () => {
+          const host = requireBrowserHost(options.getHost())
+          signal?.throwIfAborted()
+          return host.workspace(input, input.action === 'begin' && requestId ? createHostNetworkAuthorizer(peer, requestId) : undefined)
+        },
         tabs => ({ ok: true, tabs }),
         browserTabsResultSchema,
         'list_tabs',
@@ -202,11 +206,7 @@ export function registerBrowserHostRpc(
     peer.onRequest('host.browser.getState', async (params) => {
       const input = browserSessionParamsSchema.parse(params)
       return runBrowserHostOperation(
-        () => {
-          const host = requireBrowserHost(options.getHost())
-          host.assertOwner(input.sessionId, input.owner)
-          return host.getState(input.sessionId)
-        },
+        () => requireBrowserHost(options.getHost()).getRuntimeState(input.sessionId, input.owner),
         state => ({ ok: true, state: projectBrowserState(state) }),
         browserStateResultSchema,
         'read_again',
@@ -234,6 +234,8 @@ export function registerBrowserHostRpc(
         () => {
           const host = requireBrowserHost(options.getHost())
           host.assertOwner(input.sessionId, input.owner)
+          if (!host.getGuestDescriptor(input.sessionId).owner)
+            throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'The user owns this tab')
           return host.close(input.sessionId)
         },
         () => ({ ok: true }),

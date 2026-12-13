@@ -1,9 +1,19 @@
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 
 export class BrowserNetworkAuthorization {
+  #turn?: { authorize: NetworkAuthorizer, controller: AbortController }
   #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal } | null = null
 
   readonly authorize: NetworkAuthorizer = async (url, operation = 'access', signal, options) => {
+    const turn = this.#turn
+    if (turn && (!this.#current || this.#current.signal.aborted)) {
+      const lifetime = turn.controller.signal
+      const request = signal ? AbortSignal.any([signal, lifetime]) : lifetime
+      request.throwIfAborted()
+      await turn.authorize(url, operation, request, options)
+      request.throwIfAborted()
+      return
+    }
     const current = this.#current
     if (!current)
       return
@@ -51,6 +61,18 @@ export class BrowserNetworkAuthorization {
     }
   }
 
+  continueDuringTurn(authorize: NetworkAuthorizer) {
+    if (this.#turn?.authorize === authorize)
+      return
+    this.endTurn()
+    this.#turn = { authorize, controller: new AbortController() }
+  }
+
+  endTurn() {
+    this.#turn?.controller.abort()
+    this.#turn = undefined
+  }
+
   requireAgentAuthorization(): void {
     if (this.#current)
       return
@@ -66,11 +88,13 @@ export class BrowserNetworkAuthorization {
   }
 
   useHumanControl(): void {
+    this.endTurn()
     this.#current?.controller.abort()
     this.#current = null
   }
 
   dispose(): void {
+    this.endTurn()
     this.#current?.controller.abort()
   }
 }

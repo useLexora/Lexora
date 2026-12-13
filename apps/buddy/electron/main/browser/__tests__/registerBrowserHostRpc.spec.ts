@@ -340,6 +340,7 @@ describe('registerBrowserHostRpc', () => {
     const host = {
       ensureAgentSession: vi.fn().mockReturnValue(BLANK_STATE),
       getState: vi.fn().mockReturnValue({ ...READY_STATE, url: privateUrl }),
+      getRuntimeState: vi.fn().mockReturnValue({ ...READY_STATE, url: privateUrl }),
       navigate: vi.fn().mockResolvedValue({ ...READY_STATE, url: privateUrl }),
       observe: vi.fn().mockResolvedValue({ ...OBSERVATION, url: privateUrl }),
     } as unknown as BrowserHost

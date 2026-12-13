@@ -222,17 +222,20 @@ export async function createBuddySessionExtensions(
           const url = new URL(input.url)
           if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol))
             throw Object.assign(new Error('NETWORK_TARGET_INVALID'), { toolCallBlockReason: 'NETWORK_TARGET_INVALID' })
-          const denial = await authorization.authorize({
-            toolCallId: input.toolCallId,
-            toolName: input.toolName,
-            input: { url: input.url },
-          }, run, { access: 'network', paths: [] }, {
-            network: { host: url.hostname, port: Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80)) },
-            networkOperation: input.operation,
-            signal: input.signal,
-          })
-          if (denial)
-            throw Object.assign(new Error(denial), { toolCallBlockReason: denial })
+          const event = { toolCallId: input.toolCallId, toolName: input.toolName, input: { url: input.url } }
+          try {
+            const denial = await authorization.authorize(event, run, { access: 'network', paths: [] }, {
+              network: { host: url.hostname, port: Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80)) },
+              networkOperation: input.operation,
+              signal: input.signal,
+            })
+            if (denial)
+              throw Object.assign(new Error(denial), { toolCallBlockReason: denial })
+          }
+          finally {
+            if (input.transient)
+              authorization.releaseExecutionPermit(event, run)
+          }
         },
         isCodemodeEnabled: () => codemodeMode !== 'off',
         conversationId: options.conversationId,
@@ -244,10 +247,9 @@ export async function createBuddySessionExtensions(
           const run = runContext.current
           if (!run?.branchId || run.generation === undefined || !run.onRelease)
             throw new Error('RUN_CONTEXT_UNAVAILABLE')
-          const branchId = options.sessionMode === 'interactive' && run.actorIdentity?.kind === 'actor'
-            ? run.branchId
-            : run.runId
-          return { branchId, generation: run.generation, onRelease: run.onRelease }
+          const allowUserTabs = options.sessionMode === 'interactive' && run.actorIdentity?.kind === 'actor'
+          const branchId = allowUserTabs ? run.branchId : run.runId
+          return { allowUserTabs, branchId, generation: run.generation, signal: run.signal, onRelease: run.onRelease }
         },
         getImagePreferences: () => runContext.current?.imagePreferences,
         getExecutionGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],

@@ -37,6 +37,7 @@ export default {
   'desktop.approval.noArguments': '无参数',
   'desktop.approval.authorizationBoundary': '授权边界',
   'desktop.approval.browser.action': '触发方式',
+  'desktop.approval.browser.action.claim': '接管用户打开的页签',
   'desktop.approval.browser.action.back': '后退',
   'desktop.approval.browser.action.forward': '前进',
   'desktop.approval.browser.action.reload': '重新加载',

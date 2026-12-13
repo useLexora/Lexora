@@ -100,6 +100,43 @@ describe('browser actual request authorization', () => {
     finally { f.host.dispose() }
   })
 
+  it('rechecks delayed requests between calls and discards pending decisions when a browser turn finishes', async () => {
+    const f = fixture()
+    const { sessionId } = f.state
+    const owner = { runId: 'run', buddyId: 'actor', turn: { branchId: 'main', generation: 1 } }
+    const scope = { conversationId: 'network-test', owner }
+    const started = Promise.withResolvers<void>()
+    const decision = Promise.withResolvers<void>()
+    try {
+      await f.host.navigate(sessionId, 'https://example.com/')
+      f.host.setSurface({ sessionId, visible: true })
+      const [tab] = f.host.workspace({ ...scope, action: 'begin', allowUserTabs: true }, async (url) => {
+        if (url.endsWith('/denied'))
+          throw new Error('denied')
+        if (url.endsWith('/pending')) {
+          started.resolve()
+          await decision.promise
+        }
+      })
+      if (!tab || !('target' in tab))
+        throw new Error('Missing user tab')
+      f.host.workspace({ ...scope, action: 'claim', tabId: tab.tabId, target: tab.target })
+      await f.run(async () => {}, async () => {})
+      const fetch = (name: string) => f.request(`https://example.com/${name}`, { resourceType: 'xhr' })
+      expect(await fetch('allowed')).toEqual({ cancel: false })
+      expect(await fetch('denied')).toEqual({ cancel: true })
+      const pending = fetch('pending')
+      await started.promise
+      f.host.workspace({ ...scope, action: 'finish' })
+      decision.resolve()
+      expect(await pending).toEqual({ cancel: true })
+      expect(await fetch('allowed')).toEqual({ cancel: true })
+      f.host.takeControl(sessionId)
+      expect(await fetch('manual')).toEqual({ cancel: false })
+    }
+    finally { f.host.dispose() }
+  })
+
   it('rejects a late grant after cancellation and never releases the pending network request', async () => {
     const f = fixture()
     const started = Promise.withResolvers<void>()

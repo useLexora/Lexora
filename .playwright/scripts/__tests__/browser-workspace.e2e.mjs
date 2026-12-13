@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
+import { selectComposerPermission } from '../fixtures/model-controls.mjs'
 
 test('browser follows explicit tabs across turns, preserves the viewport and respects handoff', async ({ buddy }) => {
   let count = 0
@@ -140,10 +141,10 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     const mixed = await call('task_tabs', { action: 'list' })
     expect(mixed.tabs).toHaveLength(2)
     const manual = mixed.tabs.find(tab => !tab.canControl)
-    expect(manual).toEqual({ tabId: expect.stringMatching(/^t[0-9a-f]{12}$/), canControl: false, reason: 'user_tab', visible: true, workState: 'idle' })
+    expect(manual).toEqual({ tabId: expect.stringMatching(/^t[0-9a-f]{12}$/), canControl: false, canClaim: true, reason: 'user_tab', visible: true, workState: 'idle', status: 'ready', title: 'Draft /personal', url: 'http://browser.example.test/personal' })
     for (const action of ['show', 'close'])
-      expect((await call('task_tabs', { action, tabId: manual.tabId })).code).toBe('BROWSER_HUMAN_INPUT_REQUIRED')
-    expect((await call('read', { tabId: manual.tabId })).code).toBe('BROWSER_HUMAN_INPUT_REQUIRED')
+      expect(await call('task_tabs', { action, tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
+    expect(await call('read', { tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
     expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(manual)
     const second = await call('open', { kind: 'url', url: 'http://browser.example.test/second' })
     expect(second.tabId).not.toBe(first.tabId)
@@ -164,9 +165,47 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     expect((await call('snapshot', { tabId: first.tabId })).pageId).toBe(first.pageId)
     expect((await call('task_tabs', { action: 'close', tabId: second.tabId })).action).toBe('close')
     expect((await call('read', { tabId: second.tabId })).code).toBe('BROWSER_TAB_GONE')
+    const claimed = await call('task_tabs', { action: 'claim', tabId: manual.tabId })
+    expect(claimed).toMatchObject({ tabId: manual.tabId, canControl: true, userTab: true, visible: false })
+    expect((await call('task_tabs', { action: 'close', tabId: manual.tabId })).code).toBe('BROWSER_CONTROL_REQUIRED')
+    expect((await call('snapshot', { tabId: manual.tabId })).elements).toContainEqual(expect.objectContaining({ name: 'Draft' }))
+    expect((await call('task_tabs', { action: 'show', tabId: manual.tabId })).tabId).toBe(manual.tabId)
+    await expect(address).toHaveValue(manual.url)
+    await page.getByTestId('browser-take-control').click()
+    expect((await call('read', { tabId: manual.tabId })).code).toBe('BROWSER_HUMAN_INPUT_REQUIRED')
+    await page.getByTestId('browser-return-control').click()
     await finish(2)
     await expect(bar).toBeHidden()
     expect(await viewport()).toEqual(original)
+
+    let turn = 2
+    for (const mode of ['人工审批', '智能审批', '本机只读']) {
+      await selectComposerPermission(page, mode)
+      await send('Use my existing draft tab.')
+      expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(manual)
+      const approve = async () => {
+        if (mode === '智能审批')
+          return
+        const card = page.locator('.desktop-approval-card:visible')
+        await expect(card).toContainText('接管用户打开的页签')
+        await expect(card).toContainText('Draft /personal')
+        if (mode === '本机只读') {
+          await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript('history.pushState(null, "", "?draft=other")'), manual.url)
+          await expect(address).toHaveValue(`${manual.url}?draft=other`)
+        }
+        await card.getByRole('button', { name: '允许一次', exact: true }).click()
+      }
+      const [result] = await Promise.all([call('task_tabs', { action: 'claim', tabId: manual.tabId }), approve()])
+      if (mode === '本机只读') {
+        expect(result).toMatchObject({ code: 'BROWSER_TARGET_STALE', recovery: 'list_tabs' })
+        await expect(bar).toBeHidden()
+      }
+      else {
+        expect(result).toMatchObject({ tabId: manual.tabId, canControl: true })
+      }
+      await finish(++turn)
+    }
+    expect(hits.filter(hit => hit === '/personal')).toHaveLength(1)
     expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
   }
   finally {

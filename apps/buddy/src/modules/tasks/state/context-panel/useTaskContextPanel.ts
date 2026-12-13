@@ -12,6 +12,7 @@ import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTa
 import { useContextPanelTabs } from './useContextPanelTabs'
 
 export interface TaskContextPanelOptions extends UseTaskContextPanelOptions {
+  findBrowserTab?: (sessionId: string) => string | undefined
   canOpenInGroup?: (tab: TaskContextTab, groupId: string) => boolean
 }
 
@@ -25,8 +26,18 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     getSource,
     onError: options.onError,
     onTarget: (target) => {
-      store.put(agentBrowserTab(target.source), options.mode.value === 'task'
-      || (options.taskVisible.value && target.source.conversationId === options.activeConversationId.value))
+      const current = options.taskVisible.value && target.source.conversationId === options.activeConversationId.value
+      if (target.manualSessionId) {
+        const id = options.findBrowserTab?.(target.manualSessionId)
+        if (id && current) {
+          store.select(id)
+          const group = store.groupOf(id)
+          if (group !== 'main')
+            options.focusContextGroup?.(group)
+        }
+        return
+      }
+      store.put(agentBrowserTab(target.source), options.mode.value === 'task' || current)
     },
   })
   const fileSpaces = computed(() => options.spaces.value.filter(space => getActiveSpaceDirectories(space).length > 0))

@@ -16,6 +16,7 @@ export type BrowserPresentationSource = z.infer<typeof browserPresentationSource
 
 export const contextPanelTargetSchema = z.object({
   kind: z.literal('browser'),
+  manualSessionId: z.uuid().optional(),
   source: contextPanelSourceSchema,
 }).strict()
 
