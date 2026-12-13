@@ -423,6 +423,30 @@ it('transfers into the projected pane of a second task window using the same fiv
   }
 })
 
+it.each([
+  { scale: 1, x: 2650, y: 634, clientX: 3155, clientY: 1159, valid: true },
+  { scale: 2, x: 1150, y: 550, clientX: -515.5, clientY: 184.5, valid: true },
+  { scale: 1, x: 2650, y: 634, clientX: 3155, clientY: 1100, valid: false },
+])('checks a mixed DPI release in physical pixels ($scale, $clientY)', async ({ scale, x, y, clientX, clientY, valid }) => {
+  const { drag, session, pointer, send, tick, source, placement } = fixture()
+  const bounds = scale === 1 ? rect(225, 110, 990, 680) : rect(2051, 90, 989, 680)
+  session.hosts = [{ name: 'main', bounds, contentBounds: bounds, zoomFactor: 1 }]
+  session.pixelMapping = {
+    sourceOrigin: scale === 1 ? { x: 225, y: 110 } : { x: 2182, y: 181 },
+    sourceScale: scale,
+    displays: [
+      { bounds: rect(0, 0, 1920, 1080), origin: { x: 0, y: 0 }, scale: 1 },
+      { bounds: rect(1920, -35, 1536, 961), origin: { x: 1920, y: -69 }, scale: 2 },
+    ],
+  }
+  drag.start(pointer('pointerdown', bounds.x + 20, bounds.y + 20), { ...source, kind: 'task' })
+  send('pointermove', x, y, { clientX, clientY })
+  tick()
+  await flush()
+  send('pointerup', x, y, { clientX, clientY })
+  await flush()
+  expect(source.move.mock.calls).toEqual(valid ? [[null, { placement }]] : [])
+})
 it('gives same-window pinned insertion priority, validates the release again and never detaches a canceled row', async () => {
   const { drag, source, api, pointer, send, tick, handle } = fixture()
   const commit = vi.fn()

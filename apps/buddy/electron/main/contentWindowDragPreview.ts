@@ -15,6 +15,27 @@ function contains(bounds: Rectangle, point: Point) {
   return point.x >= bounds.x && point.x < bounds.x + bounds.width && point.y >= bounds.y && point.y < bounds.y + bounds.height
 }
 
+function dragPixelMapping(source: BrowserWindow): ContentWindowDragSession['pixelMapping'] {
+  if (process.platform !== 'win32')
+    return undefined
+  const displays = screen.getAllDisplays()
+  if (displays.length < 2)
+    return undefined
+  const sourceScale = screen.getDisplayMatching(source.getBounds()).scaleFactor
+  if (displays.every(display => display.scaleFactor === sourceScale))
+    return undefined
+  const { x, y } = screen.dipToScreenRect(source, source.getContentBounds())
+  return {
+    sourceOrigin: { x, y },
+    sourceScale,
+    displays: displays.map(({ bounds, scaleFactor }) => ({
+      bounds,
+      origin: screen.dipToScreenPoint({ x: bounds.x, y: bounds.y }),
+      scale: scaleFactor,
+    })),
+  }
+}
+
 interface PlacementBox {
   width: number
   height: number
@@ -375,6 +396,7 @@ export function installContentWindowDragPreview(
     if (kind === 'task-window' ? !anchor || anchor.name !== sourceName || source === owner || !contains(source.getBounds(), anchor.point) : !!anchor)
       return null
     const hosts = cursor ? [] : sample()
+    const pixelMapping = dragPixelMapping(source)
     const ticket = randomUUID()
     const preview = kind === 'task' ? new TaskDragPreview(source.webContents.getZoomFactor()) : undefined
     const contents = source.webContents
@@ -401,7 +423,7 @@ export function installContentWindowDragPreview(
     }
     active = { frame, ticket, source, geometry, hosts, cursor: cursor ? { lifetime: new AbortController() } : undefined, preview, pendingPreviewName: preview?.name, expires, cleanup }
     previewOwner = owner
-    const session = { ticket, hosts, ...(preview && { previewName: preview.name }) }
+    const session = { ticket, hosts, pixelMapping, ...(preview && { previewName: preview.name }) }
     if (!active.cursor || !geometry.captureOrigin)
       return session
     const { signal } = active.cursor.lifetime
