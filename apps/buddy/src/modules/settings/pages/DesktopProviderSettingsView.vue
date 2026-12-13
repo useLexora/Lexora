@@ -73,7 +73,7 @@ const { authChallenge, language } = providerSettings
 </script>
 
 <template>
-  <DesktopSettingsPageLayout requires-runtime>
+  <DesktopSettingsPageLayout requires-runtime fill>
     <template #title>
       <span class="desktop-provider-settings-view__breadcrumb desktop-settings-page__breadcrumb flex min-w-0 items-center">
         <button type="button" @click="leaveProvider">
@@ -125,6 +125,7 @@ const { authChallenge, language } = providerSettings
 
     <DesktopProviderDetail
       v-if="provider"
+      :key="providerId"
       :provider-id="providerId"
       :provider-settings="providerSettings"
       @continue-setup="continueSetup"
