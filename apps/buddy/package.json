@@ -28,6 +28,8 @@
     "build": "pnpm build:desktop",
     "build:electron": "pnpm type-check && electron-vite build",
     "build:service": "pnpm type-check:service && node ../../packaging/buddy/release/build-service.mjs",
+    "wsl:runtime": "node ../../packaging/buddy/windows/workspace-runtime.mjs",
+    "package:workspace-runtime": "node ../../packaging/buddy/release/package-workspace-runtime.mjs",
     "type-check:service": "tsc -p tsconfig.service.json --pretty false",
     "build:desktop": "node ../../packaging/buddy/release/prepare-desktop-features.mjs --release && pnpm build:service && node ../../packaging/buddy/release/node-runtime.mjs && pnpm build:electron --mode desktop && node ../../packaging/buddy/release/product-release-set.mjs",
     "build:native-pet": "cargo build --locked --target-dir .output/build/native --manifest-path native/Cargo.toml --package lexora-buddy-pet --bin lexora-buddy-pet",

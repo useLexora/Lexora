@@ -250,6 +250,7 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
 
   return {
     ...management,
+    activeSpaces,
     beginPinnedDrag,
     draggedPinnedItemKey,
     dropPinnedItem,

@@ -34,6 +34,7 @@ export const spaceSaveResultSchema = z.object({
 export type SpaceSaveResult = z.infer<typeof spaceSaveResultSchema>
 
 export const spaceFileLocationSchema = z.object({
+  shellPath: z.string().optional(),
   path: z.string().min(1),
   kind: z.enum(['directory', 'file']),
 }).strict()

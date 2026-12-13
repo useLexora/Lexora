@@ -75,6 +75,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --filter @uselexora/lexora-buddy package:deb
 
+      - name: Resolve workspace runtime artifact
+        id: workspace
+        run: node packaging/buddy/release/artifacts.mjs --format workspace-runtime --github-output "$GITHUB_OUTPUT"
+
+      - name: Build and verify Linux workspace runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm --filter @uselexora/lexora-buddy package:workspace-runtime
+          node .playwright/scripts/verify-workspace-runtime.mjs "${{ steps.workspace.outputs.path }}"
+          docker run --rm --network none --user 65534:65534 --tmpfs /tmp:exec \
+            --volume "$PWD:/workspace:ro" --workdir /workspace \
+            node:24-alpine@sha256:7fddd9ddeae8196abf4a3ef2de34e11f7b1a722119f91f28ddf1e99dcafdf114 \
+            node .playwright/scripts/verify-workspace-runtime.mjs "$(realpath --relative-to="$PWD" "${{ steps.workspace.outputs.path }}")"
+
       - name: Install built Desktop deb
         id: install
         run: sudo apt-get install -y "${{ steps.package.outputs.path }}"
@@ -93,6 +108,17 @@ jobs:
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload verified workspace runtime
+        if: inputs.upload-artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.workspace.outputs.artifact }}
+          path: ${{ steps.workspace.outputs.path }}
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0

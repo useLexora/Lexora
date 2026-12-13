@@ -6,6 +6,7 @@ const props = defineProps<{
   options: readonly { label: string, value: T, disabled?: boolean }[]
   disabled?: boolean
 }>()
+defineSlots<{ option?: (slot: { option: (typeof props.options)[number] }) => unknown }>()
 const value = defineModel<T>({ required: true })
 const themeOverrides: GlobalThemeOverrides['Tabs'] = {
   colorSegment: 'var(--buddy-surface-subtle)',
@@ -50,7 +51,9 @@ function select(next: string | number) {
       @keydown.enter.prevent="select(option.value)"
       @keydown.space.prevent="select(option.value)"
     >
-      {{ option.label }}
+      <slot name="option" :option="option">
+        {{ option.label }}
+      </slot>
     </NTab>
   </NTabs>
 </template>

@@ -12,6 +12,7 @@ import { prepareTestTurnRequest } from '../../storage/__tests__/composerDraftTes
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { openBuddyDatabase, openBuddyMigrationCandidate, openBuddySqliteDatabase } from '../../storage/database'
 import { relocateDatabaseReferences } from '../../storage/relocateProfileReferences'
+import { BUDDY_MIGRATION_SCHEMA_VERSION } from '../../storage/schema'
 import { runStorageMigration } from '../../storage/StorageMigration'
 import { createStorageSnapshot, snapshotDirectory } from '../../storage/StorageSnapshots'
 import { ChangeCaptureService } from '../ChangeCaptureService'
@@ -418,7 +419,7 @@ describe('changeCaptureService', () => {
     const signal = new AbortController().signal
     const options = { signal, report: () => {} }
     const snapshot = await createStorageSnapshot(source, randomUUID(), signal, options.report, undefined, { scopes: ['tasks'], credentials: false })
-    expect(snapshot.databaseVersion).toBe(44)
+    expect(snapshot.databaseVersion).toBe(BUDDY_MIGRATION_SCHEMA_VERSION)
     expect(snapshot.files.some(file => file.path.endsWith('.pack'))).toBe(true)
     const temp = await mkdtemp(join(tmpdir(), 'buddy-pack-restore-'))
     directories.push(temp)

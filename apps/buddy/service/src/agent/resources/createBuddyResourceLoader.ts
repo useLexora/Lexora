@@ -23,6 +23,7 @@ import { FILE_MUTATION_EXTENSION } from '../extensions/fileMutationExtension'
 import { getPiShellToolName, PI_BUILTIN_TOOL_NAME_SET } from '../extensions/piBuiltinTools'
 import { createReadFileExtension, READ_FILE_EXTENSION } from '../extensions/readFileExtension'
 import { createSystemSectionsExtension } from '../extensions/systemSectionsExtension'
+import { WSL_FILE_EXTENSION, WSL_FILE_TOOLS } from '../extensions/wslFileExtension'
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddyExecutionPrompt, createBuddySystemPrompt } from './createBuddySystemPrompt'
 
 export interface CreateBuddyResourceLoaderOptions {
@@ -83,7 +84,7 @@ export async function createBuddyResourceLoader(
     agentsFilesOverride: () => ({ agentsFiles: [...options.boundedContextFiles] }),
     appendSystemPromptOverride: () => [],
     cwd: options.cwd,
-    extensionFactories: [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial), ...options.inProcessExtensions, createSystemSectionsExtension(options.getPendingInput, toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames), () => options.actorPrompt ?? '')],
+    extensionFactories: [...(options.inProcessExtensions.some(extension => extension.name === WSL_FILE_EXTENSION) ? [] : [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial)]), ...options.inProcessExtensions, createSystemSectionsExtension(options.getPendingInput, toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames), () => options.actorPrompt ?? '')],
     noContextFiles: true,
     noExtensions: true,
     noPromptTemplates: true,
@@ -139,6 +140,7 @@ function validateLoadedExtensions(loader: DefaultResourceLoader): void {
     [...extension.tools.keys()].some(toolName => (
       (PI_BUILTIN_TOOL_NAME_SET.has(toolName)
         && !(toolName === getPiShellToolName(process.platform) && extension.path === `<inline:${SHELL_SANDBOX_EXTENSION}>`)
+        && !(WSL_FILE_TOOLS.includes(toolName) && extension.path === `<inline:${WSL_FILE_EXTENSION}>`)
         && !(toolName === 'read' && extension.path === `<inline:${READ_FILE_EXTENSION}>`)
         && !((toolName === 'write' || toolName === 'edit') && extension.path === `<inline:${FILE_MUTATION_EXTENSION}>`))
       || (!toolName.startsWith('lexora_') && !toolName.startsWith('mcp__') && !PI_BUILTIN_TOOL_NAME_SET.has(toolName)

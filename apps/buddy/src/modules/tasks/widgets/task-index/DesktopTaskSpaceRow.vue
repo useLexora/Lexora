@@ -29,6 +29,7 @@ const props = defineProps<{
   dropPosition?: DesktopTaskPinnedDropPosition
   expanded: boolean
   language: BuddyLocale
+  locationHint?: string
   pinMode: 'pin' | 'unpin'
   space: LocalSpace
   reorderable?: boolean
@@ -166,6 +167,7 @@ useTaskHistoryDrag({
         :icon-color="space.iconColor"
       />
       <DesktopOverflowingLabel :paused="dragging" :text="space.name" />
+      <small v-if="locationHint" class="max-w-2/5 truncate text-[11px] text-muted" :title="locationHint">{{ locationHint }}</small>
     </button>
     <div class="desktop-task-space-row__actions flex flex-none items-center gap-[var(--buddy-task-sidebar-action-gap)] opacity-0 pr-[var(--buddy-task-sidebar-action-inset)] pointer-events-none">
       <NDropdown

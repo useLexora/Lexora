@@ -16,6 +16,7 @@ import { createSkillRepository } from '../../../storage/skillRepository'
 import { createSpaceRepository } from '../../../storage/spaceRepository'
 import { createEstimatedContextUsage } from '../../context/contextUsageBreakdown'
 import { createToolDiscoveryCapability } from '../../extensions/discovery/toolDiscoveryExtension'
+import { createWslFileExtension } from '../../extensions/wslFileExtension'
 import { createPermissionPrompt } from '../../resources/createBuddyResourceLoader'
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddySystemPrompt } from '../../resources/createBuddySystemPrompt'
 
@@ -95,6 +96,38 @@ describe('permission prompts', () => {
 })
 
 describe('createBuddySession', () => {
+  it('exposes the Linux reader and directory listing in a WSL session', async () => {
+    const root = await createDirectory()
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
+    const model = modelRuntime.getModels()[0]!
+    await modelRuntime.setRuntimeApiKey(model.provider, 'offline-test-only')
+    const files = createWslFileExtension({
+      list: async () => ({ entries: [], nextCursor: null }),
+      text: async path => path === 'note.txt' ? 'Linux workspace content' : Promise.reject(new Error('FILE_NOT_FOUND')),
+    })
+    const result = await createBuddySession({
+      agentDir: join(root, 'agent'),
+      branchId: 'branch-1',
+      canonicalRoot: root,
+      conversationId: 'conversation-1',
+      conversationsDirectory: join(root, 'conversations'),
+      cwd: root,
+      ...createRuntimeOptions(),
+      inProcessExtensions: [files],
+      model,
+      modelRuntime,
+      platform: 'win32',
+      resources: emptyResources(),
+    })
+    try {
+      expect(result.session.getActiveToolNames().sort()).toEqual(['ls', 'read'])
+      const reader = result.session.agent.state.tools.find(tool => tool.name === 'read')!
+      const reply = await reader.execute('wsl-read', { path: 'note.txt' })
+      expect(reply.content).toEqual([{ type: 'text', text: 'Linux workspace content' }])
+    }
+    finally { await result.shutdown('quit') }
+  })
+
   it('applies model-dependent tool availability on startup and model selection in a real session', async () => {
     const root = await createDirectory()
     const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })

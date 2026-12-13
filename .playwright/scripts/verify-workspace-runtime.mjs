@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import process from 'node:process'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { prepareWslWorkspaceRuntime, probeWslIdentity, startWslFileService } from '../../apps/buddy/platform/wsl/workspaceRuntime.ts'
+import { resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
+import { RELEASES_API, REPOSITORY_URL } from '../../apps/buddy/shared/releases/repository.ts'
+import { workspaceRuntimeArtifactName } from '../../apps/buddy/shared/releases/workspaceRuntime.ts'
+import { writeOutput } from '../../packaging/shared/cli-output.mjs'
+
+async function verifyHostDownload(directory, version, target, bytes, digest) {
+  const name = workspaceRuntimeArtifactName(version, target)
+  const tag = `v${version}`
+  const api = `${RELEASES_API}/tags/${tag}`
+  const url = `${REPOSITORY_URL}/releases/download/${tag}/${name}`
+  const metadata = { draft: false, prerelease: version.includes('-beta.'), tag_name: tag, html_url: `${REPOSITORY_URL}/releases/tag/${tag}`, assets: [
+    { name, state: 'uploaded', size: bytes.length, digest: `sha256:${digest}`, browser_download_url: url },
+  ] }
+  const requests = []
+  const options = { directory, version, target, signal: AbortSignal.timeout(20_000) }
+  let corrupt = true
+  const get = async (requested) => {
+    requests.push(requested)
+    if (requested === api)
+      return Response.json(metadata)
+    assert.equal(requested, url)
+    return new Response(corrupt ? bytes.subarray(0, 16) : bytes)
+  }
+  const download = await resolveWorkspaceRuntimeDownload({ ...options, get })
+  assert.deepEqual(requests, [api])
+  await assert.rejects(download.getArchive(), { kind: 'integrity' })
+  corrupt = false
+  const [first, second] = await Promise.all([download.getArchive(), download.getArchive()])
+  assert.equal(first, second)
+  assert.deepEqual(await readFile(first), bytes)
+  for (const behavior of ['resume', 'ignore', 'invalid-range', 'wrong-bytes']) {
+    await rm(first, { force: true })
+    let attempts = 0
+    const split = Math.floor(bytes.length / 2)
+    const interrupted = await resolveWorkspaceRuntimeDownload({ ...options, get: async (requested, init) => {
+      assert.equal(requested, url)
+      assert.equal(new Headers(init.headers).get('accept-encoding'), 'identity')
+      const range = new Headers(init.headers).get('range')
+      attempts++
+      if (attempts === 1) {
+        assert.equal(range, null)
+        let sent = false
+        return new Response(new ReadableStream({
+          pull(controller) {
+            if (sent)
+              return controller.error(new Error('Connection interrupted'))
+            sent = true
+            controller.enqueue(bytes.subarray(0, split))
+          },
+        }))
+      }
+      assert.equal(attempts, 2)
+      assert.equal(range, `bytes=${split}-`)
+      if (behavior === 'ignore')
+        return new Response(bytes)
+      const offset = behavior === 'invalid-range' ? split - 1 : split
+      const body = behavior === 'wrong-bytes' ? Buffer.alloc(bytes.length - split) : bytes.subarray(split)
+      return new Response(body, { status: 206, headers: { 'Content-Range': `bytes ${offset}-${bytes.length - 1}/${bytes.length}` } })
+    } })
+    if (behavior === 'invalid-range' || behavior === 'wrong-bytes') {
+      await assert.rejects(interrupted.getArchive(), { kind: 'integrity' })
+      await assert.rejects(readFile(first), { code: 'ENOENT' })
+    }
+    else {
+      assert.deepEqual(await readFile(await interrupted.getArchive()), bytes)
+    }
+    assert.equal(attempts, 2)
+  }
+  await download.getArchive()
+  const offline = await resolveWorkspaceRuntimeDownload({ ...options, get: async () => assert.fail('Unexpected network access during offline reuse') })
+  assert.deepEqual(offline.release, { version, target, sha256: digest })
+  assert.equal(await offline.getArchive(), first)
+}
+
+async function verifyExternalChange(open, path, change) {
+  const child = await open(AbortSignal.timeout(20_000))
+  const lines = createInterface({ input: child.stdout })
+  const closed = new Promise(resolve => child.once('close', resolve))
+  child.once('error', () => lines.close())
+  const frames = lines[Symbol.asyncIterator]()
+  async function nextMatching(matches) {
+    while (true) {
+      const { done, value } = await frames.next()
+      assert(!done, 'File service exited before sending the expected frame')
+      const frame = JSON.parse(value)
+      if (matches(frame))
+        return frame
+    }
+  }
+  try {
+    await nextMatching(frame => frame.event === 'ready')
+    child.stdin.write(`${JSON.stringify({ id: 1, command: { type: 'register', key: 'watched', path, watch: true } })}\n`)
+    assert((await nextMatching(frame => frame.id === 1)).result)
+    await change()
+    await nextMatching(frame => frame.event === 'changed' && frame.roots.includes('watched'))
+  }
+  finally {
+    lines.close()
+    child.stdin.end()
+    assert.equal(await closed, 0)
+  }
+}
+
+async function verifyWindows(archive, distributionId, script, version, digest, windowsFileReader) {
+  assert(distributionId, 'Supply the registration ID of a WSL 2 test distribution')
+  const signal = AbortSignal.timeout(180_000)
+  const bootstrap = await readFile(script, 'utf8')
+  const identity = await probeWslIdentity(distributionId, bootstrap, signal)
+  const options = { identity, bootstrap, release: { version, target: identity.target, sha256: digest }, signal }
+  const runtime = await prepareWslWorkspaceRuntime({ ...options, getArchive: async () => archive })
+  const offline = await prepareWslWorkspaceRuntime({ ...options, getArchive: async () => assert.fail('Unexpected transfer during offline reuse') })
+  assert.deepEqual(offline, runtime)
+  const wsl = join(process.env.SystemRoot, 'System32', 'wsl.exe')
+  const execute = promisify(execFile)
+  const fixture = async (...args) => (await execute(wsl, ['--distribution-id', `{${identity.distribution.id}}`, '--cd', '/', '--exec', ...args], { timeout: 30_000 })).stdout.trim()
+  const workspace = await fixture('/bin/sh', '-c', 'exec mktemp -d /tmp/lexora-wsl-XXXXXXXX')
+  assert.match(workspace, /^\/tmp\/lexora-wsl-[a-zA-Z0-9]+$/)
+  const profile = randomUUID()
+  async function commands(input, open = () => startWslFileService(runtime, profile, bootstrap, signal)) {
+    const child = await open()
+    const exit = new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    child.stdin.end(`${input.map((command, index) => JSON.stringify({ id: index + 1, command })).join('\n')}\n`)
+    const parts = []
+    const stderr = []
+    child.stderr.on('data', chunk => stderr.push(chunk))
+    for await (const chunk of child.stdout)
+      parts.push(chunk)
+    assert.equal(await exit, 0, Buffer.concat(stderr).toString('utf8'))
+    const [ready, ...results] = Buffer.concat(parts).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(ready, { event: 'ready', version: 2 })
+    return results.filter(row => row.id)
+  }
+  try {
+    const register = { type: 'register', key: 'workspace', path: workspace }
+    const operationId = randomUUID()
+    const filename = '预算 \'one two\'.txt'
+    const create = { type: 'mutate', request: { root: 'workspace', path: filename, operationId, action: { kind: 'createFile' } } }
+    assert.equal((await commands([register, create]))[1].result.status, 'applied')
+    await fixture('/bin/sh', '-c', 'printf retained > "$1"', 'fixture', `${workspace}/${filename}`)
+    const recovered = await commands([register, { type: 'query', operationId }, create, { type: 'read', root: 'workspace', path: filename }])
+    assert.equal(recovered[1].result.operationId, operationId)
+    assert.equal(recovered[2].result.status, 'applied')
+    assert.equal(recovered[3].result.text, 'retained')
+    if (windowsFileReader) {
+      const journal = await mkdtemp(join(tmpdir(), 'lexora-wsl-unc-'))
+      const unc = `\\\\wsl.localhost\\${identity.distribution.name}${workspace.replaceAll('/', '\\')}`
+      const onWindows = () => spawn(resolve(windowsFileReader), ['--serve', journal], { windowsHide: true, signal, stdio: 'pipe' })
+      const mutate = (path, action) => ({ type: 'mutate', request: { root: 'workspace', path, action, operationId: randomUUID() } })
+      try {
+        await verifyExternalChange(
+          watchSignal => spawn(resolve(windowsFileReader), ['--serve', journal], { windowsHide: true, signal: watchSignal, stdio: 'pipe' }),
+          unc,
+          () => fixture('/bin/sh', '-c', 'touch "$1/created-in-linux"', 'fixture', workspace),
+        )
+        const original = await fixture('/bin/sh', '-c', 'stat -c %a "$1"', 'fixture', `${workspace}/${filename}`)
+        const uncRegister = { ...register, path: unc, watch: true }
+        const rows = await commands([
+          uncRegister,
+          { type: 'list', root: 'workspace', path: '' },
+          mutate('source', { kind: 'createDirectory' }),
+          mutate('source/test.txt', { kind: 'write', text: 'copied' }),
+          { type: 'list', root: 'workspace', path: 'source' },
+          mutate('source', { kind: 'copy', destinationRoot: 'workspace', destination: 'copy' }),
+          mutate('source', { kind: 'rename', destination: 'renamed' }),
+          { type: 'read', root: 'workspace', path: 'copy/test.txt' },
+          mutate(filename, { kind: 'write', expected: recovered[3].result.etag, text: 'update' }),
+        ], onWindows)
+        assert(rows[1].result.entries.some(entry => entry.name === filename))
+        for (const index of [2, 3, 5, 6])
+          assert.equal(rows[index].result.status, 'applied')
+        assert.equal(rows[7].result.text, 'copied')
+        const save = rows[8].result
+        assert(['applied', 'not-applied'].includes(save.status))
+        if (save.status === 'not-applied')
+          assert.equal(save.error, 'FILE_UNSUPPORTED')
+        assert.equal(await fixture('/bin/cat', `${workspace}/${filename}`), save.status === 'applied' ? 'update' : 'retained')
+        assert.equal(await fixture('/bin/sh', '-c', 'stat -c %a "$1"', 'fixture', `${workspace}/${filename}`), original)
+      }
+      finally {
+        await rm(journal, { recursive: true, force: true })
+      }
+    }
+    const mounted = await mkdtemp(join(tmpdir(), 'lexora-wsl-drive-'))
+    try {
+      const linuxPath = await fixture('/bin/sh', '-c', 'p=$(wslpath -u "$1") && [ -d "$p" ] && printf %s "$p" || true', 'fixture', mounted)
+      if (linuxPath) {
+        await verifyExternalChange(
+          watchSignal => startWslFileService(runtime, profile, bootstrap, watchSignal),
+          linuxPath,
+          () => writeFile(join(mounted, 'created-in-windows'), 'external change'),
+        )
+      }
+    }
+    finally {
+      await rm(mounted, { recursive: true, force: true })
+    }
+    writeOutput(`Verified Windows to WSL file service, offline reuse and operation recovery (${identity.target}, UID ${identity.uid})`)
+  }
+  finally {
+    await fixture('/bin/sh', '-c', 'test "$(id -u)" = "$1" && rm -rf -- "$2" "$HOME/.local/share/lexora/workspace-runtime/state/$3"', 'fixture', String(identity.uid), workspace, profile)
+  }
+}
+
+async function main() {
+  const [archive, distributionId, windowsFileReader] = process.argv.slice(2)
+  assert(archive, 'Supply a Linux workspace runtime archive')
+  const { version } = JSON.parse(await readFile(new URL('../../apps/buddy/buddy.version.json', import.meta.url), 'utf8'))
+  const script = fileURLToPath(new URL('../../apps/buddy/platform/wsl/workspace-runtime.sh', import.meta.url))
+  const bytes = await readFile(archive)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  if (process.platform === 'win32')
+    return verifyWindows(archive, distributionId, script, version, digest, windowsFileReader)
+  assert.equal(process.platform, 'linux', 'Run the archive check on Linux or the WSL transport check on Windows')
+  const home = await mkdtemp(join(tmpdir(), 'lexora-workspace-runtime-'))
+  const workspace = join(home, '项目 \'one two\'')
+  const profileId = randomUUID()
+  const uid = String(process.getuid())
+
+  function run(action, { input, args = [], sha256 = digest, status = 0 } = {}) {
+    const result = spawnSync('/bin/sh', [script, action, version, sha256, ...(action === 'files' ? args : [uid, ...args])], { input, encoding: 'utf8', env: { HOME: home }, timeout: 15_000 })
+    assert.ifError(result.error)
+    assert.equal(result.status, status, result.stderr)
+    return result.stdout
+  }
+
+  function commands(requests) {
+    const input = requests.map((command, id) => JSON.stringify({ id: id + 1, command })).join('\n')
+    const output = run('files', { args: [uid, profileId], input: `${input}\n` })
+    const [ready, ...frames] = output.trimEnd().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(ready, { event: 'ready', version: 2 })
+    return frames.filter(frame => frame.id)
+  }
+
+  try {
+    await verifyHostDownload(join(home, 'host-cache'), version, `linux-${process.arch}`, bytes, digest)
+    await mkdir(workspace)
+    run('check', { status: 3 })
+    run('install', { input: bytes.subarray(0, bytes.length / 2), status: 1 })
+    run('check', { status: 3 })
+    run('install', { input: bytes })
+    assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
+    const base = join(home, '.local/share/lexora/workspace-runtime')
+    if (uid !== '0') {
+      const state = join(base, 'state')
+      await chmod(state, 0o500)
+      try {
+        assert.equal(run('check', { status: 5 }), 'WORKSPACE_STORAGE_UNWRITABLE\n')
+      }
+      finally {
+        await chmod(state, 0o700)
+      }
+      assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
+    }
+    assert.equal(run('files', { args: [String(Number(uid) + 1), profileId], status: 7 }), 'WORKSPACE_USER_CHANGED')
+    const register = { type: 'register', key: 'workspace', path: workspace }
+    const operationId = randomUUID()
+    const mutate = { type: 'mutate', request: { root: 'workspace', path: 'note.txt', operationId, action: { kind: 'createFile' } } }
+    const applied = commands([register, mutate])
+    assert.equal(applied[1].result.status, 'applied')
+    await writeFile(join(workspace, 'note.txt'), 'retained')
+    const reconnected = commands([register, { type: 'query', operationId }, mutate, { type: 'read', root: 'workspace', path: 'note.txt' }])
+    assert.equal(reconnected[1].result.operationId, operationId)
+    assert.equal(reconnected[2].result.status, 'applied')
+    assert.equal(reconnected[3].result.text, 'retained')
+    const escaped = commands([register, { type: 'read', root: 'workspace', path: '../outside' }])
+    assert.ok(escaped[1].error)
+    const installed = join(base, 'versions', digest)
+    await chmod(join(installed, 'search-tools/rg'), 0o600)
+    assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
+    run('install', { input: bytes })
+    run('check')
+    await writeFile(join(installed, 'files.sha256'), `${(await readFile(join(installed, 'files.sha256'), 'utf8')).split('\n')[0]}\n`)
+    run('check', { status: 4 })
+    run('install', { input: bytes })
+    run('check')
+    assert.equal(commands([register, { type: 'query', operationId }])[1].result.status, 'applied')
+    writeOutput(`Verified host download and cache, Linux install, offline reuse, repair and file recovery (${bytes.length} bytes)`)
+  }
+  finally {
+    await rm(home, { recursive: true, force: true })
+  }
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

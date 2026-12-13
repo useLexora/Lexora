@@ -210,6 +210,8 @@ export class ComposerResourceService {
   async selectSpaceFilePath(draftId: string, spaceId: string, path: string, reason: ComposerResourceChangeReason = 'selection'): Promise<BuddyComposerResource> {
     return this.#operations.track(async () => {
       const space = requireActiveSpace(this.#spaces?.findById(spaceId) ?? null)
+      if (space.wsl)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
       const bindings = [space.primaryDirectory, ...space.additionalDirectories].filter(binding => binding !== null)
       const requestedPath = isAbsolute(path) ? path : space.primaryDirectory ? join(space.primaryDirectory.canonicalRoot, path) : null
       if (!requestedPath)
@@ -559,6 +561,8 @@ export class ComposerResourceService {
     localReference: Awaited<ReturnType<typeof inspectLocalResource>>
   }> {
     const space = requireActiveSpace(this.#spaces?.findById(source.spaceId) ?? null)
+    if (space.wsl)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const binding = [space.primaryDirectory, ...space.additionalDirectories].find(directory => directory?.id === source.bindingId)
     if (!binding || binding.revokedAt || isAbsolute(source.relativePath))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')

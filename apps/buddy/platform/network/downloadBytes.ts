@@ -12,6 +12,7 @@ export async function* downloadBytes(options: {
   get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
   signal: AbortSignal
   validateUrl: (url: string) => void
+  validateResponse?: (response: Response) => void
   timeoutMs?: number
 }): AsyncGenerator<Uint8Array> {
   const controller = new AbortController()
@@ -60,6 +61,7 @@ export async function* downloadBytes(options: {
     }
     if (!response.ok || !response.body)
       throw new DownloadRouteError('response')
+    options.validateResponse?.(response)
     reader = response.body.getReader()
     while (true) {
       const { done, value } = await receive(() => reader!.read())

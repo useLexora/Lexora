@@ -1,3 +1,4 @@
+use lexora_buddy_host::file_engine::protocol::Error;
 use std::{io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -9,7 +10,25 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
-                ExitCode::FAILURE
+                let storage_error = match error {
+                    Error::Io(error) => matches!(
+                        error.kind(),
+                        io::ErrorKind::StorageFull
+                            | io::ErrorKind::QuotaExceeded
+                            | io::ErrorKind::ReadOnlyFilesystem
+                            | io::ErrorKind::PermissionDenied
+                    ),
+                    Error::Journal(error) => matches!(
+                        error.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::ReadOnly)
+                    ),
+                    _ => false,
+                };
+                if storage_error {
+                    ExitCode::from(5)
+                } else {
+                    ExitCode::FAILURE
+                }
             }
         };
     }

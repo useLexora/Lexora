@@ -5,6 +5,7 @@ pub mod protocol;
 mod resources;
 mod server;
 mod trash;
+mod watch;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '../fixtures/electron.mjs'
+import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
 async function createSpace(app, page, directory) {
   await app.evaluate(({ dialog }, directory) => {
@@ -9,11 +10,7 @@ async function createSpace(app, page, directory) {
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
-  const spaceDialog = page.locator('.desktop-space-dialog')
-  await spaceDialog.getByPlaceholder('输入空间名称').fill('文件树验收')
-  await spaceDialog.getByRole('button', { name: '选择目录', exact: true }).click()
-  await spaceDialog.getByRole('button', { name: '确定', exact: true }).click()
-  await expect(spaceDialog).toBeHidden()
+  await submitLocalSpace(page, '文件树验收', directory)
 }
 
 test('file explorer preserves edits and undo through rename, rejects copy conflicts and watches external changes', async ({ buddy }) => {

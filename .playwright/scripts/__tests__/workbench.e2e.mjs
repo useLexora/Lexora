@@ -5,6 +5,7 @@ import { held, place, screenPoint, sweep } from '../fixtures/chrome-tab-drag.mjs
 import { isolatedMouse, nativeClose, screenCenter } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 import { prepareMobileDesktopProfile } from '../fixtures/mobile-desktop.mjs'
+import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
 test('working copies preserve drafts, veto unsaved closure and recover across restart', async ({ buddy }) => {
   const instance = await buddy.createInstance('working-copy')
@@ -19,12 +20,7 @@ test('working copies preserve drafts, veto unsaved closure and recover across re
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
-  const spaceDialog = page.locator('.desktop-space-dialog')
-  await spaceDialog.getByPlaceholder('输入空间名称').fill('工作副本验收')
-  await spaceDialog.getByRole('button', { name: '选择目录', exact: true }).click()
-  await expect(spaceDialog.locator('.desktop-space-primary-directory input')).toHaveValue(directory)
-  await spaceDialog.getByRole('button', { name: '确定', exact: true }).click()
-  await expect(spaceDialog).toBeHidden()
+  await submitLocalSpace(page, '工作副本验收', directory)
   const composer = page.locator('.desktop-chat-composer__prosemirror:visible')
   const draft = 'Keep this draft while changing the layout.'
   await composer.fill(draft)

@@ -1,13 +1,20 @@
 import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
+import type { WslFileEngines } from './WslFileEngines'
 import { Buffer } from 'node:buffer'
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFile'
+import bootstrap from '../../../platform/wsl/workspace-runtime.sh?raw'
+import { isPrivateWslPath, resolveWslDirectory } from '../../../platform/wsl/workspaceDirectories'
+import { statWslPath } from '../../../platform/wsl/workspaceRuntime'
 import { Emitter } from '../../../shared/events/Emitter'
+import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../../shared/files/fileMimeTypes'
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
+import { FileReadError } from '../../../shared/files/fileReadError'
 import { spaceFileMediaUrl } from '../../../shared/files/mediaPreview'
+import { decodeText } from '../changes/changeFileContent'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { readFilePreview } from '../files/readFilePreview'
 import { resolveMediaPreview } from '../files/resolveMediaPreview'
@@ -25,14 +32,23 @@ export class SpaceFileService {
   readonly #roots = new Map<string, SpaceFileTarget>()
   readonly #operations = new Map<string, SpaceFileTarget>()
   readonly #pending = new Set<Promise<unknown>>()
-  readonly #subscription: { dispose: () => void }
+  readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
+  readonly #rootEngines = new Map<string, NativeFileEngine>()
+  readonly #wslEngines?: WslFileEngines
   #revision = 0
   #disposed = false
 
-  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine) {
+  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine, wslEngines?: WslFileEngines) {
+    this.#wslEngines = wslEngines
     this.#spaces = spaces
     this.#engine = engine
-    this.#subscription = engine.onDidChange((event) => {
+    this.subscribe(engine)
+  }
+
+  private subscribe(engine: NativeFileEngine) {
+    if (this.#subscriptions.has(engine))
+      return
+    const subscription = engine.onDidChange((event) => {
       if (event.event === 'changed') {
         for (const key of event.roots) {
           const input = this.#roots.get(key)
@@ -46,13 +62,28 @@ export class SpaceFileService {
         }
       }
     })
+    this.#subscriptions.set(engine, subscription)
+  }
+
+  private async engine(input: SpaceFileTarget) {
+    const target = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
+    if (!target)
+      return this.#engine
+    if (!this.#wslEngines)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const { engine } = await this.#wslEngines.get(target)
+    this.subscribe(engine)
+    return engine
   }
 
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {
     const root = await this.root(input)
-    const result = await this.#engine.list(root, input.path, input.cursor)
+    const result = await (await this.engine(input)).list(root, input.path, input.cursor)
     this.requireDirectory(input)
     const directory = this.requireDirectory(input)
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    if (wsl)
+      return { ...result, entries: result.entries.filter(entry => !isPrivateWslPath(wsl, posix.join(directory.canonicalRoot, entry.path))) }
     const sensitive = createSensitivePathMatcher()
     return { ...result, entries: result.entries.filter(entry => !sensitive.matches(resolve(directory.canonicalRoot, entry.path))) }
   }
@@ -61,6 +92,27 @@ export class SpaceFileService {
     const target = await this.resolve(input).catch(rethrowMissingFile)
     this.requireDirectory(input)
     const url = spaceFileMediaUrl(input)
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    if (wsl) {
+      const { size, kind } = await statWslPath(wsl, target.path, bootstrap)
+      if (kind !== 'file')
+        throw new BuddyServiceError('VALIDATION_FAILED')
+      const mime = inferFileMimeType(target.path)
+      const media = mediaKindForMimeType(mime)
+      const image = isImageMimeType(mime)
+      const maximum = image ? FILE_IMAGE_PREVIEW_MAX_BYTES : 1024 * 1024
+      const base = { sizeBytes: size, text: null, imageUrl: null }
+      if (media)
+        return { ...base, kind: media, mediaUrl: url }
+      if (size > maximum)
+        return { ...base, kind: 'oversized' }
+      if (image)
+        return { ...base, kind: 'image', imageUrl: url }
+      const bytes = await (await this.engine(input)).readBytes(target.root, target.path, maximum)
+      this.requireDirectory(input)
+      const text = decodeText(bytes)
+      return { ...base, sizeBytes: bytes.length, kind: text === null ? 'binary' : 'text', text }
+    }
     const preview = await readFilePreview(target.root, target.path, { image: url, media: url }).catch(error => rethrowMissingFile(error, target.path))
     this.requireDirectory(input)
     return preview
@@ -68,6 +120,18 @@ export class SpaceFileService {
 
   async resolveMedia(input: SpaceFileTarget) {
     const target = await this.resolve(input).catch(rethrowMissingFile)
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    if (wsl) {
+      const mimeType = inferFileMimeType(target.path)
+      const metadata = await statWslPath(wsl, target.path, bootstrap)
+      if (!this.#wslEngines || metadata.kind !== 'file' || (!isImageMimeType(mimeType) && !mediaKindForMimeType(mimeType)))
+        throw new FileReadError('FILE_UNSUPPORTED')
+      if (isImageMimeType(mimeType) && metadata.size > FILE_IMAGE_PREVIEW_MAX_BYTES)
+        throw new FileReadError('FILE_TOO_LARGE')
+      const { runtime } = await this.#wslEngines.get(wsl)
+      this.requireDirectory(input)
+      return { ...target, mimeType, identity: metadata.identity, sizeBytes: metadata.size, wsl: { distributionId: wsl.distributionId, uid: wsl.uid, version: runtime.release.version, sha256: runtime.release.sha256 } }
+    }
     const preview = await resolveMediaPreview(target.root, target.path, { imageBytesLimit: FILE_IMAGE_PREVIEW_MAX_BYTES }).catch(error => rethrowMissingFile(error, target.path))
     const current = await this.resolve(input).catch(rethrowMissingFile)
     if (current.path !== preview.path || current.root !== preview.root)
@@ -75,8 +139,14 @@ export class SpaceFileService {
     return preview
   }
 
-  async locate(input: SpaceFileTarget): Promise<{ path: string, kind: 'directory' | 'file' }> {
+  async locate(input: SpaceFileTarget): Promise<{ path: string, shellPath?: string, kind: 'directory' | 'file' }> {
     const target = await this.resolve(input)
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    if (wsl) {
+      const { kind } = await statWslPath(wsl, target.path, bootstrap)
+      this.requireDirectory(input)
+      return { path: target.path, kind, shellPath: wslExplorerPath(wsl.distributionName, target.path) }
+    }
     const metadata = await stat(target.path)
     this.requireDirectory(input)
     if (!metadata.isDirectory() && !metadata.isFile())
@@ -86,7 +156,7 @@ export class SpaceFileService {
 
   async readDocument(input: SpaceFileTarget): Promise<SpaceTextDocument> {
     const root = await this.root(input, 'existing').catch(rethrowMissingFile)
-    const result = await this.#engine.read(root, input.path)
+    const result = await (await this.engine(input)).read(root, input.path)
     this.requireDirectory(input)
     if (Buffer.byteLength(result.text) > 1024 * 1024)
       throw new BuddyServiceError('VALIDATION_FAILED')
@@ -100,7 +170,7 @@ export class SpaceFileService {
       const root = await this.root(input)
       let result: NativeFileOperation
       try {
-        result = await this.#engine.mutate({ root, path: input.path, operationId: input.operationId, action: { kind: 'write', text: input.text, expected: input.etag } })
+        result = await (await this.engine(input)).mutate({ root, path: input.path, operationId: input.operationId, action: { kind: 'write', text: input.text, expected: input.etag } })
       }
       catch (error) {
         if (!(error instanceof Error) || error.message !== 'FILE_CONFLICT')
@@ -133,6 +203,8 @@ export class SpaceFileService {
         const root = await this.root(input)
         if (input.action.kind === 'rename')
           await this.resolve({ ...input, path: input.action.destination }, 'create')
+        if ((input.action.kind === 'copy' || input.action.kind === 'move') && await this.engine(input) !== await this.engine(input.action.destination))
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
         const action: FileAction = input.action.kind === 'copy' || input.action.kind === 'move'
           ? { kind: input.action.kind, destinationRoot: await this.root(input.action.destination), destination: input.action.destination.path }
           : input.action
@@ -141,7 +213,7 @@ export class SpaceFileService {
           if (!original?.restorable || original.path !== input.path)
             throw new Error('FILE_INVALID_REQUEST')
         }
-        const record = await this.#engine.mutate({ root, path: input.path, operationId: input.operationId, action })
+        const record = await (await this.engine(input)).mutate({ root, path: input.path, operationId: input.operationId, action })
         this.requireDirectory(input)
         if (input.action.kind === 'copy' || input.action.kind === 'move')
           this.requireDirectory(input.action.destination)
@@ -153,19 +225,19 @@ export class SpaceFileService {
   }
 
   async history(input: SpaceFileTarget): Promise<SpaceFileOperation[]> {
-    const records = await this.#engine.history(await this.root(input))
+    const records = await (await this.engine(input)).history(await this.root(input))
     return records.map(record => this.present(input, record))
   }
 
   async query(input: SpaceFileTarget & { operationId: string }): Promise<SpaceFileOperation | null> {
     await this.root(input)
-    const record = await this.#engine.query(input.operationId)
+    const record = await (await this.engine(input)).query(input.operationId)
     return record ? this.present(input, record) : null
   }
 
   async acknowledge(input: SpaceFileTarget & { operationId: string }): Promise<SpaceFileOperation> {
     const root = await this.root(input)
-    const record = await this.#engine.acknowledge(root, input.operationId)
+    const record = await (await this.engine(input)).acknowledge(root, input.operationId)
     await this.root(input)
     this.publish(input, input.operationId, 'changed')
     return this.present(input, record)
@@ -175,7 +247,7 @@ export class SpaceFileService {
     this.requireDirectory(input)
     const active = this.#operations.get(input.operationId)
     if (active && active.spaceId === input.spaceId && active.directoryId === input.directoryId && active.revision === input.revision)
-      return this.#engine.cancel(input.operationId)
+      return (await this.engine(input)).cancel(input.operationId)
     await this.query(input)
     return null
   }
@@ -183,7 +255,8 @@ export class SpaceFileService {
   revoke(directoryIds: readonly string[]): void {
     for (const [key, input] of this.#roots) {
       if (directoryIds.includes(input.directoryId)) {
-        void this.#engine.revoke(key).catch(() => {})
+        void this.#rootEngines.get(key)?.revoke(key).catch(() => {})
+        this.#rootEngines.delete(key)
         this.#roots.delete(key)
       }
     }
@@ -192,7 +265,9 @@ export class SpaceFileService {
   async dispose(): Promise<void> {
     this.#disposed = true
     await Promise.allSettled(this.#pending)
-    this.#subscription.dispose()
+    for (const subscription of this.#subscriptions.values())
+      subscription.dispose()
+    await this.#wslEngines?.dispose()
     this.#changes.dispose()
   }
 
@@ -208,7 +283,9 @@ export class SpaceFileService {
     const directory = this.requireDirectory(input)
     await this.resolve(input, mode)
     const key = JSON.stringify([directory.id, directory.revision])
-    await this.#engine.register(key, directory.canonicalRoot, true)
+    const engine = await this.engine(input)
+    await engine.register(key, directory.canonicalRoot, true)
+    this.#rootEngines.set(key, engine)
     this.requireDirectory(input)
     this.#roots.set(key, { ...input })
     return key
@@ -216,9 +293,14 @@ export class SpaceFileService {
 
   private present(input: SpaceFileTarget, record: NativeFileOperation): SpaceFileOperation {
     const directory = this.requireDirectory(input)
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
     const within = (path: string | null) => {
       if (path === null)
         return null
+      if (wsl) {
+        const result = posix.relative(directory.canonicalRoot, path)
+        return posix.isAbsolute(result) || result === '..' || result.startsWith('../') ? null : result
+      }
       const result = relative(directory.canonicalRoot, path)
       return isAbsolute(result) || result === '..' || result.startsWith(`..${sep}`) ? null : result.split(sep).join('/')
     }
@@ -245,6 +327,15 @@ export class SpaceFileService {
     const directory = this.requireDirectory(input)
     if (isAbsolute(input.path) || input.path.includes('\\') || input.path.split('/').includes('..'))
       throw new BuddyServiceError('VALIDATION_FAILED')
+    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    if (wsl) {
+      const { canonicalRoot } = await resolveWslDirectory(wsl, directory.root)
+      const path = posix.join(canonicalRoot, input.path)
+      if (canonicalRoot !== directory.canonicalRoot || isPrivateWslPath(wsl, path))
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      this.requireDirectory(input)
+      return { path, root: canonicalRoot }
+    }
     if (await realpath(directory.root) !== directory.canonicalRoot)
       throw new BuddyServiceError('VALIDATION_FAILED')
     const requestedPath = resolve(directory.canonicalRoot, input.path)
@@ -269,4 +360,8 @@ function rethrowMissingFile(error: unknown, targetPath?: string): never {
   if (targetPath && failure?.path === targetPath && (failure.code === 'ENOENT' || failure.code === 'ENOTDIR'))
     throw new BuddyServiceError('FILE_NOT_FOUND')
   throw error
+}
+
+function wslExplorerPath(name: string, path: string): string {
+  return `\\\\wsl.localhost\\${name}${path.replaceAll('/', '\\')}`
 }

@@ -183,6 +183,8 @@ pub enum Error {
     NotApplied(Box<Error>),
     #[error("FILE_IO_FAILED")]
     Io(#[from] std::io::Error),
+    #[error("FILE_JOURNAL_BUSY")]
+    JournalBusy,
     #[error("FILE_JOURNAL_FAILED")]
     Journal(#[from] rusqlite::Error),
     #[error("FILE_PROTOCOL_FAILED")]

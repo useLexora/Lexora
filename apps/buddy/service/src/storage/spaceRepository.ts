@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SpaceIcon, SpaceIconColor } from '../../../shared/spaces/spaceAppearance'
+import type { WslWorkspace } from '../../../shared/spaces/wslWorkspace'
+import { wslWorkspaceSchema } from '../../../shared/spaces/wslWorkspace'
 import { withTransaction } from './database'
 
 export type SpaceMemoryScope = 'personal_and_space' | 'space_only'
@@ -23,6 +25,7 @@ export interface SpacePrimaryDirectoryBindingRecord extends SpaceDirectoryBindin
 export type SpaceAdditionalDirectoryBindingRecord = SpaceDirectoryBindingRecordBase
 
 export interface SpaceRecord {
+  wsl?: WslWorkspace
   activeRunCount: number
   icon: SpaceIcon
   iconColor: SpaceIconColor
@@ -50,6 +53,7 @@ export interface PersistedSpacePrimaryDirectoryInput extends PersistedSpaceDirec
 export type PersistedSpaceAdditionalDirectoryInput = PersistedSpaceDirectoryInputBase
 
 export interface CreateSpaceRecordInput {
+  wsl?: WslWorkspace
   icon?: SpaceIcon
   iconColor?: SpaceIconColor
   additionalDirectories: readonly PersistedSpaceAdditionalDirectoryInput[]
@@ -90,6 +94,7 @@ export interface SpaceRepository {
 }
 
 interface SpaceRow {
+  wsl_workspace: string | null
   active_run_count: number
   icon: SpaceIcon
   icon_color: SpaceIconColor
@@ -214,6 +219,8 @@ export function createSpaceRepository(database: DatabaseSync): SpaceRepository {
           input.createdAt,
           input.createdAt,
         )
+        if (input.wsl)
+          database.prepare('UPDATE spaces SET wsl_workspace = ? WHERE id = ?').run(JSON.stringify(input.wsl), input.id)
         const directories = withDirectoryRoles(input.primaryDirectory, input.additionalDirectories)
         for (const directory of directories)
           persistNewDirectory(insertDirectory, input.id, directory, input.createdAt)
@@ -370,6 +377,7 @@ function toSpace(
 ): SpaceRecord {
   const primaryDirectory = directories.find(directory => directory.is_primary === 1) ?? null
   return {
+    ...(row.wsl_workspace ? { wsl: wslWorkspaceSchema.parse(JSON.parse(row.wsl_workspace)) } : {}),
     activeRunCount: row.active_run_count,
     icon: row.icon,
     iconColor: row.icon_color,

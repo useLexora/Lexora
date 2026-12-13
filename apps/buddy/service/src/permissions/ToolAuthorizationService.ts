@@ -254,7 +254,7 @@ export class ToolAuthorizationService {
             paths: executionPaths,
             profile: settings.executionProfile,
             reviewedPaths: decision.type === 'ask' ? decision.paths : undefined,
-          })
+          }, this.#engine)
         }
         catch (error) {
           if (error instanceof PathClassificationError)

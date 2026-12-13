@@ -4,6 +4,8 @@ import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { ZodError } from 'zod'
 import { fileRange } from '../../platform/filesystem/fileRange'
 import { openNativeFileStream } from '../../platform/filesystem/nativeFileStream'
+import bootstrap from '../../platform/wsl/workspace-runtime.sh?raw'
+import { spawnWslMediaStream } from '../../platform/wsl/workspaceRuntime'
 import { artifactsRpc } from '../../shared/artifacts/artifactApi'
 import { isImageMimeType } from '../../shared/files/fileMimeTypes'
 import { FileReadError, fileReadErrorResponse } from '../../shared/files/fileReadError'
@@ -93,6 +95,7 @@ export async function createMediaResponse(request: Request, resolve: () => Promi
     preview = mediaPreviewLocationSchema.parse(await resolve())
     const range = fileRange(preview.sizeBytes, request.method === 'HEAD' ? null : request.headers.get('range'))
     const noBody = request.method === 'HEAD' || range.status === 416 || preview.sizeBytes === 0
+    const remote = preview.wsl
     stream = await openNativeFileStream({
       root: preview.root,
       path: preview.path,
@@ -101,7 +104,7 @@ export async function createMediaResponse(request: Request, resolve: () => Promi
       fileId: preview.identity.split(':').slice(0, 2).join(':'),
       start: noBody ? 0 : range.start,
       length: noBody ? 0 : range.end - range.start + 1,
-    }, request.signal, executable)
+    }, request.signal, executable, remote ? () => spawnWslMediaStream(remote, bootstrap) : undefined)
     const current = mediaPreviewLocationSchema.parse(await resolve())
     if (!sameMediaFile(preview, current))
       throw new FileReadError('FILE_CHANGED')
@@ -138,5 +141,6 @@ export async function createMediaResponse(request: Request, resolve: () => Promi
 
 function sameMediaFile(left: MediaPreviewLocation, right: MediaPreviewLocation): boolean {
   return left.root === right.root && left.path === right.path && left.identity === right.identity
+    && left.wsl?.distributionId === right.wsl?.distributionId && left.wsl?.uid === right.wsl?.uid && left.wsl?.sha256 === right.wsl?.sha256
     && left.sizeBytes === right.sizeBytes && left.mimeType === right.mimeType
 }

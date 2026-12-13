@@ -26,6 +26,7 @@ import type { ExecutionPermissionSettings } from '../../permissions/permissionCo
 import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ShellSandboxClient } from '../../sandbox/ShellSandboxClient'
 import type { ExtensionShellRegistry } from '../../sandbox/ShellSelection'
+import type { WslSessionWorkspace } from '../../spaces/WslSessionWorkspace'
 import type { BuddyInputReferenceStore } from '../context/BuddyInputReference'
 import type { CodemodeWorkerPool } from '../execution/CodemodeWorkerPool'
 import type { ExecutionDelegationService } from '../execution/ExecutionDelegationService'
@@ -38,6 +39,7 @@ import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
 import { createImageReadingCapability } from '../../images/imageReadingExtension'
 import { observeSessionPermissions } from '../../permissions/observeSessionPermissions'
+import { PermissionEngine } from '../../permissions/PermissionEngine'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { ToolExecutionPermissions } from '../../permissions/ToolExecutionPermissions'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
@@ -57,6 +59,7 @@ import { createFileMutationExtension } from './fileMutationExtension'
 import { createInputReferenceExtension } from './inputReferenceExtension'
 import { createModelSwitchExtension } from './modelSwitchExtension'
 import { createToolPolicyExtension } from './toolPolicyExtension'
+import { createWslFileExtension, WSL_SESSION_TOOLS } from './wslFileExtension'
 
 export interface BuddySessionExtensionServices {
   codemodeWorkers: CodemodeWorkerPool
@@ -83,6 +86,7 @@ export interface BuddySessionExtensionServices {
 }
 
 export interface CreateBuddySessionExtensionsOptions {
+  wslFiles?: WslSessionWorkspace
   imageStore?: ImageBlobStore
   writeImageMaterial?: ImageReadingMaterialWriter
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
@@ -178,7 +182,9 @@ export async function createBuddySessionExtensions(
   try {
     creationSignal.addEventListener('abort', cancelCreation, { once: true })
     creationSignal.throwIfAborted()
+    const wsl = options.wslFiles
     const authorization = new ToolAuthorizationService({
+      engine: wsl ? new PermissionEngine({ classifyPath: options => wsl.classify(options.path) }) : undefined,
       networkPermissions: services.networkPermissions,
       applySandboxDirectory: (run, grant) => sandboxDirectories.grant(run, grant),
       getSandboxDirectories: run => sandboxDirectories.get(run),
@@ -200,55 +206,57 @@ export async function createBuddySessionExtensions(
         ? { id: options.spaceId, kind: 'space' }
         : { id: options.conversationId, kind: 'conversation' },
     })
-    capabilities.push(codemode, ...await services.createCapabilities({
-      writeGeneratedImageMaterial: options.writeGeneratedImageMaterial,
-      createFileWriter: (event) => {
-        const run = runContext.current
-        if (!run)
-          throw new Error('RUN_CONTEXT_UNAVAILABLE')
-        return createCapturedFileWriter({ conversationId: options.conversationId, cwd: options.canonicalRoot, run, event, authorization, mutations: services.mutations, files: services.fileResources, changes: services.changeCaptureService, getGrants: () => [...grants.snapshot, ...executionPermissions.get(run, event.toolCallId)] })
-      },
-      authorizeNetwork: async (input) => {
-        const run = runContext.current
-        if (!run)
-          throw Object.assign(new Error('RUN_CONTEXT_UNAVAILABLE'), { toolCallBlockReason: 'RUN_CONTEXT_UNAVAILABLE' })
-        const url = new URL(input.url)
-        if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol))
-          throw Object.assign(new Error('NETWORK_TARGET_INVALID'), { toolCallBlockReason: 'NETWORK_TARGET_INVALID' })
-        const denial = await authorization.authorize({
-          toolCallId: input.toolCallId,
-          toolName: input.toolName,
-          input: { url: input.url },
-        }, run, { access: 'network', paths: [] }, {
-          network: { host: url.hostname, port: Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80)) },
-          networkOperation: input.operation,
-          signal: input.signal,
-        })
-        if (denial)
-          throw Object.assign(new Error(denial), { toolCallBlockReason: denial })
-      },
-      isCodemodeEnabled: () => codemodeMode !== 'off',
-      conversationId: options.conversationId,
-      get executionProfile() { return getFileExecutionProfile() },
-      cwd: options.canonicalRoot,
-      getRunId: () => runContext.current?.runId,
-      getActorId: () => runContext.current?.actorIdentity?.id,
-      getImagePreferences: () => runContext.current?.imagePreferences,
-      getExecutionGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
-      get grants() { return grants.snapshot },
-      sessionMode: options.sessionMode,
-      signal: lifetime.signal,
-    }))
-    if (services.imageReading && options.imageStore && options.writeImageMaterial) {
-      capabilities.push(createImageReadingCapability({
+    if (!wsl) {
+      capabilities.push(codemode, ...await services.createCapabilities({
+        writeGeneratedImageMaterial: options.writeGeneratedImageMaterial,
+        createFileWriter: (event) => {
+          const run = runContext.current
+          if (!run)
+            throw new Error('RUN_CONTEXT_UNAVAILABLE')
+          return createCapturedFileWriter({ conversationId: options.conversationId, cwd: options.canonicalRoot, run, event, authorization, mutations: services.mutations, files: services.fileResources, changes: services.changeCaptureService, getGrants: () => [...grants.snapshot, ...executionPermissions.get(run, event.toolCallId)] })
+        },
+        authorizeNetwork: async (input) => {
+          const run = runContext.current
+          if (!run)
+            throw Object.assign(new Error('RUN_CONTEXT_UNAVAILABLE'), { toolCallBlockReason: 'RUN_CONTEXT_UNAVAILABLE' })
+          const url = new URL(input.url)
+          if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol))
+            throw Object.assign(new Error('NETWORK_TARGET_INVALID'), { toolCallBlockReason: 'NETWORK_TARGET_INVALID' })
+          const denial = await authorization.authorize({
+            toolCallId: input.toolCallId,
+            toolName: input.toolName,
+            input: { url: input.url },
+          }, run, { access: 'network', paths: [] }, {
+            network: { host: url.hostname, port: Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80)) },
+            networkOperation: input.operation,
+            signal: input.signal,
+          })
+          if (denial)
+            throw Object.assign(new Error(denial), { toolCallBlockReason: denial })
+        },
+        isCodemodeEnabled: () => codemodeMode !== 'off',
+        conversationId: options.conversationId,
+        get executionProfile() { return getFileExecutionProfile() },
         cwd: options.canonicalRoot,
-        store: options.imageStore,
-        writeMaterial: options.writeImageMaterial,
-        readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
-        getGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+        getRunId: () => runContext.current?.runId,
+        getActorId: () => runContext.current?.actorIdentity?.id,
+        getImagePreferences: () => runContext.current?.imagePreferences,
+        getExecutionGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+        get grants() { return grants.snapshot },
+        sessionMode: options.sessionMode,
+        signal: lifetime.signal,
       }))
+      if (services.imageReading && options.imageStore && options.writeImageMaterial) {
+        capabilities.push(createImageReadingCapability({
+          cwd: options.canonicalRoot,
+          store: options.imageStore,
+          writeMaterial: options.writeImageMaterial,
+          readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
+          getGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+        }))
+      }
     }
-    const shells = await services.shells?.snapshot(lifetime.signal)
+    const shells = wsl ? undefined : await services.shells?.snapshot(lifetime.signal)
     const shellCapability = createShellCapability({
       shells,
       cwd: options.canonicalRoot,
@@ -264,10 +272,11 @@ export async function createBuddySessionExtensions(
       receiptDirectory: services.receiptDirectory,
       assertExecutionAllowed: ({ run }) => services.delegation?.assertShellExecutionAllowed(run.runId),
     })
-    capabilities.push(shellCapability)
+    if (!wsl)
+      capabilities.push(shellCapability)
     if (services.questions && options.sessionMode === 'interactive')
       capabilities.push(createAskUserCapability({ service: services.questions, runContext }))
-    if (services.delegation) {
+    if (!wsl && services.delegation) {
       capabilities.push(createDelegationCapability({
         service: services.delegation,
         runContext,
@@ -278,7 +287,7 @@ export async function createBuddySessionExtensions(
     creationSignal.throwIfAborted()
     const resourceRevisions = copyEventSnapshot(capabilities.flatMap(capability => capability.resourceRevisions ?? []))
     const disclosurePolicies = capabilities.flatMap(capability => capability.disclosure ?? [])
-    toolScope = new SessionToolScope(disclosurePolicies, options.toolScope, fileAccessLimit)
+    toolScope = new SessionToolScope(disclosurePolicies, options.toolScope, fileAccessLimit, wsl ? new Set(WSL_SESSION_TOOLS) : undefined)
     const scope = toolScope
     toolCapabilities = new SessionToolCapabilities(resourceRevisions, services.resolveToolExposure, scope)
     stopToolDiagnostics = observeSessionTools(toolCapabilities, options.conversationId, () => runContext.current?.runId, services.recordPermissions)
@@ -319,7 +328,7 @@ export async function createBuddySessionExtensions(
       ...options.sessionMode === 'interactive' && services.followUp
         ? [createChatQueueExtension({ getRunContext: () => runContext.current, followUp: services.followUp })]
         : [],
-      scope.wrap(createFileMutationExtension(options.canonicalRoot, services.fileResources, services.mutations), wrapTool),
+      wsl ? scope.wrap(createWslFileExtension(wsl)) : scope.wrap(createFileMutationExtension(options.canonicalRoot, services.fileResources, services.mutations), wrapTool),
       ...capabilities.map(capability => scope.wrap(capability.extension, wrapTool)),
       { ...discovery.extension, factory: (pi) => {
         scope.assertRegistered()
@@ -346,7 +355,7 @@ export async function createBuddySessionExtensions(
         shellCapability.refreshExecution()
       },
       setCodemodeMode: mode => codemodeMode = mode,
-      assertCodemodeReady: codemode.assertReady,
+      assertCodemodeReady: wsl ? () => {} : codemode.assertReady,
       dispose,
       resourceRevisions,
       toolCapabilities,

@@ -86,9 +86,16 @@ async function within<T>(promise: Promise<T>, milliseconds: number, code: string
   finally { clearTimeout(timer) }
 }
 
+interface NativeFileTransport {
+  spawn: () => ChildProcessWithoutNullStreams
+  readBytes: NativeFileEngine['readBytes']
+  readyTimeoutMs: number
+}
+
 export class NativeFileEngine {
   readonly #directory: string
-  readonly #executable: string
+  readonly #transport?: NativeFileTransport
+  readonly #executable: string | undefined
   readonly #roots = new Map<string, RegisteredRoot>()
   readonly #revoked = new Set<string>()
   readonly #rootQueues = new Map<string, Promise<unknown>>()
@@ -101,8 +108,9 @@ export class NativeFileEngine {
   #sequence = 0
   #stopping = false
 
-  constructor(directory: string, executable = process.env.LEXORA_BUDDY_FILE_READER) {
-    if (!executable)
+  constructor(directory: string, executable = process.env.LEXORA_BUDDY_FILE_READER, transport?: NativeFileTransport) {
+    this.#transport = transport
+    if (!executable && !transport)
       throw new FileEngineError('FILE_ENGINE_UNAVAILABLE')
     this.#directory = directory
     this.#executable = executable
@@ -123,7 +131,9 @@ export class NativeFileEngine {
     finally { await rm(directory, { recursive: true, force: true }) }
   }
 
-  readBytes(root: string, path: string, maxBytes: number, signal?: AbortSignal) {
+  readBytes(root: string, path: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+    if (this.#transport)
+      return this.#transport.readBytes(root, path, maxBytes, signal)
     return readNativeBoundedFile(root, path, maxBytes, signal, this.#executable)
   }
 
@@ -247,7 +257,7 @@ export class NativeFileEngine {
 
   #spawn(): FileEngineConnection {
     const env = Object.fromEntries(['SystemRoot', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TEMP', 'TMP'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []))
-    const child = spawn(this.#executable, ['--serve', this.#directory], { env, windowsHide: true, stdio: 'pipe' })
+    const child = this.#transport?.spawn() ?? spawn(this.#executable!, ['--serve', this.#directory], { env, windowsHide: true, stdio: 'pipe' })
     const connection: FileEngineConnection = {
       child,
       ready: Promise.withResolvers<void>(),
@@ -257,7 +267,7 @@ export class NativeFileEngine {
       failed: false,
       exited: false,
     }
-    connection.startupTimer = setTimeout(() => this.#fail(connection), startupTimeout)
+    connection.startupTimer = setTimeout(() => this.#fail(connection), this.#transport?.readyTimeoutMs ?? startupTimeout)
     child.stdout.on('data', (chunk: Buffer) => this.#receive(connection, chunk))
     child.stdout.on('error', () => this.#fail(connection))
     child.stdout.on('end', () => this.#fail(connection))

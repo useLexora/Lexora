@@ -6,6 +6,8 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 
 export interface ChatWorkspaceProps {
+  workspaceUnavailable?: boolean
+  checkWorkspace?: () => Promise<boolean>
   active?: boolean
   viewId?: string
   readingPositions?: ChatReadingPositions
@@ -27,6 +29,8 @@ export interface ChatWorkspaceEmits {
 }
 
 export interface TaskComposerHostProps {
+  workspaceUnavailable?: boolean
+  checkWorkspace?: () => Promise<boolean>
   inlineMaterials?: boolean
   welcomeLayout?: boolean
   skillScopeId?: string | null

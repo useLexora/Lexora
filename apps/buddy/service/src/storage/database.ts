@@ -232,6 +232,8 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertMigrationSchema(database)
   if (currentVersion >= 44)
     assertChangeSnapshotSchema(database)
+  if (currentVersion >= 45)
+    assertWslSpaceSchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -254,6 +256,8 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
   assertCurrentSchema(database)
   if (targetVersion >= 44)
     assertChangeSnapshotSchema(database)
+  if (targetVersion >= 45)
+    assertWslSpaceSchema(database)
   if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
@@ -261,6 +265,11 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     if (currentVersion < targetVersion || verifyExistingForeignKeys)
       assertForeignKeysIntact(database)
   }
+}
+
+function assertWslSpaceSchema(database: DatabaseSync): void {
+  if (!database.prepare('PRAGMA table_info(spaces)').all().some(row => row.name === 'wsl_workspace'))
+    throw new BuddyDatabaseVersionError('incomplete WSL space schema')
 }
 
 function assertChangeSnapshotSchema(database: DatabaseSync): void {

@@ -20,6 +20,9 @@ import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { resolveDesktopWindowControls } from '../shared/desktopWindowControls'
 import { subscribe } from './subscribe'
 
+// eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
+const platform = process.platform
+
 export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
   const quitListeners = new Set<(requestId: string) => Promise<boolean>>()
   async function prepareQuit(_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) {
@@ -135,6 +138,14 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       }),
       checkForUpdates: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appCheckForUpdates),
       getInfo: (): Promise<DesktopAppInfo> => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetInfo),
+      wsl: Object.freeze({
+        supported: platform === 'win32',
+        confirmFolders: (input: Parameters<LexoraDesktopApi['app']['wsl']['confirmFolders']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslConfirmFolders, input),
+        checkBinding: (input: Parameters<LexoraDesktopApi['app']['wsl']['checkBinding']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslCheckBinding, input),
+        browse: (input: Parameters<LexoraDesktopApi['app']['wsl']['browse']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslBrowse, input),
+        listDistributions: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslListDistributions),
+        prepare: (distributionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslPrepare, distributionId),
+      }),
       getSandboxStatus: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetSandboxStatus),
       setupSandbox: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appSetupSandbox),
       onQuitPreparationCancelled: (listener: (requestId: string) => void) => subscribe(DESKTOP_IPC_CHANNELS.appCancelQuitPreparation, (input: { requestId: string }) => listener(input.requestId)),
@@ -189,8 +200,7 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       update: (patch: LexoraConfigPatch) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.settingsUpdate, patch),
     }),
     window: Object.freeze({
-      // eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
-      controls: resolveDesktopWindowControls(process.platform),
+      controls: resolveDesktopWindowControls(platform),
       closeImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId),
       getState: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowGetState),
       minimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),

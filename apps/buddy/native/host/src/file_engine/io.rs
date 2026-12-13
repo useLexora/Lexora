@@ -5,6 +5,7 @@ use super::{
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::{
     io::{Read, Write},
     path::Path,
@@ -59,13 +60,10 @@ fn read_target_error(root: &Root, error: Error) -> Error {
 pub fn list(root: &Root, path: &str, cursor: Option<&str>) -> Result<Value> {
     root.resolve(path)?;
     root.check()?;
-    let dir = root
-        .dir
-        .open_dir(if path.is_empty() { "." } else { path })?;
+    let directory = Path::new(if path.is_empty() { "." } else { path });
     let mut entries = Vec::new();
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    for name in entry_names(root, directory)? {
+        let Ok(name) = name?.into_string() else {
             continue;
         };
         let entry_path = if path.is_empty() {
@@ -178,7 +176,31 @@ pub fn create_bytes(root: &Root, path: &str, bytes: &[u8], id: &str) -> Result<(
     .map_err(|_: Error| Error::Recovery)
 }
 
-pub fn create_directory(dir: &Dir, path: &Path, recursive: bool) -> std::io::Result<()> {
+pub fn entry_names(
+    root: &Root,
+    path: &Path,
+) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<OsString>>>> {
+    let dir = root.dir.open_dir(path)?;
+    #[cfg(windows)]
+    if crate::windows_fs::is_wsl_share(&root.path) {
+        let names = super::windows::with_wsl_directory(&dir, |directory| {
+            std::fs::read_dir(directory)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })?;
+        return Ok(Box::new(names.into_iter().map(Ok)));
+    }
+    Ok(Box::new(
+        dir.entries()?
+            .map(|entry| entry.map(|entry| entry.file_name())),
+    ))
+}
+
+pub fn create_directory(root: &Root, path: &Path, recursive: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if crate::windows_fs::is_wsl_share(&root.path) {
+        return super::windows::create_wsl_directory(&root.dir, path, recursive);
+    }
     let mut builder = DirBuilder::new();
     builder.recursive(recursive);
     #[cfg(unix)]
@@ -186,7 +208,7 @@ pub fn create_directory(dir: &Dir, path: &Path, recursive: bool) -> std::io::Res
         use cap_std::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    dir.create_dir_with(path, &builder)
+    root.dir.create_dir_with(path, &builder)
 }
 
 pub fn creation_error(error: std::io::Error) -> Error {
@@ -294,13 +316,12 @@ pub fn copy_entry(
         return Err(Error::Unsupported);
     }
     if metadata.is_dir() {
+        #[cfg(windows)]
+        create_directory(target, Path::new(destination), false)?;
+        #[cfg(not(windows))]
         target.dir.create_dir(destination)?;
-        let dir = root.dir.open_dir(source)?;
-        for entry in dir.entries()? {
-            let name = entry?
-                .file_name()
-                .into_string()
-                .map_err(|_| Error::Unsupported)?;
+        for entry in entry_names(root, Path::new(source))? {
+            let name = entry?.into_string().map_err(|_| Error::Unsupported)?;
             copy_entry(
                 root,
                 &format!("{source}/{name}"),
@@ -375,16 +396,8 @@ pub fn tree_fingerprint(root: &Root, path: &str, cancelled: &AtomicBool) -> Resu
             return Err(Error::Unsupported);
         }
         if metadata.is_dir() {
-            let mut names = root
-                .dir
-                .open_dir(path)?
-                .entries()?
-                .map(|entry| {
-                    entry?
-                        .file_name()
-                        .into_string()
-                        .map_err(|_| Error::Unsupported)
-                })
+            let mut names = entry_names(root, Path::new(path))?
+                .map(|entry| entry?.into_string().map_err(|_| Error::Unsupported))
                 .collect::<Result<Vec<_>>>()?;
             names.sort();
             for name in names {
