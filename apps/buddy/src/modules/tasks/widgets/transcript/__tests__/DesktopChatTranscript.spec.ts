@@ -1,5 +1,5 @@
-import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 // @vitest-environment jsdom
+import type { LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 import type { PropType } from 'vue'
 import type { ChatOutlineItem } from '../../../model/transcript/chatOutline'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
@@ -17,8 +17,9 @@ vi.mock('../BuddyChatMessageList.vue', async () => {
         outlineItems: { type: Array as PropType<readonly ChatOutlineItem[]>, default: () => [] },
         outlineLoading: Boolean,
       },
-      setup(props) {
-        return () => h('output', { 'data-loading': String(props.outlineLoading) }, props.outlineItems.map(item => item.text).join('|'))
+      emits: ['prepareOutline'],
+      setup(props, { emit }) {
+        return () => h('output', { 'onClick': () => emit('prepareOutline'), 'data-loading': String(props.outlineLoading) }, props.outlineItems.map(item => item.text).join('|'))
       },
     }),
   }
@@ -29,8 +30,8 @@ afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
 describe('desktopChatTranscript outline inputs', () => {
   it('updates outline refs after task props change and ignores the old task response', async () => {
-    const first = deferred<readonly LocalMessage[]>()
-    const second = deferred<readonly LocalMessage[]>()
+    const first = deferred<readonly LocalOutlineMessage[]>()
+    const second = deferred<readonly LocalOutlineMessage[]>()
     const fixture = mountTranscript(() => first.promise)
     await nextTick()
     expect(fixture.loading()).toBe(true)
@@ -47,14 +48,14 @@ describe('desktopChatTranscript outline inputs', () => {
     await nextTick()
     expect(fixture.output()).toBe('')
     expect(fixture.loading()).toBe(true)
-    second.resolve([message('new', 'current task', 'conversation-2')])
+    second.resolve([message('new', 'current task')])
 
     await vi.waitFor(() => expect(fixture.output()).toBe('current task'))
     expect(fixture.loading()).toBe(false)
   })
 })
 
-function mountTranscript(loadOutlineMessages: () => Promise<readonly LocalMessage[]>) {
+function mountTranscript(loadOutlineMessages: () => Promise<readonly LocalOutlineMessage[]>) {
   const props = shallowRef({
     activeBranchId: 'branch-1',
     actionsDisabled: false,
@@ -93,20 +94,12 @@ function mountTranscript(loadOutlineMessages: () => Promise<readonly LocalMessag
   })
   return {
     props,
+    prepare: () => root.querySelector('output')?.click(),
     loading: () => root.querySelector('output')?.getAttribute('data-loading') === 'true',
     output: () => root.querySelector('output')?.textContent,
   }
 }
 
-function message(id: string, text: string, conversationId = 'conversation-1'): LocalMessage {
-  return {
-    attachments: [],
-    branchId: conversationId === 'conversation-1' ? 'branch-1' : 'branch-2',
-    content: { text },
-    conversationId,
-    createdAt: '2026-09-08T00:00:00.000Z',
-    id,
-    role: 'user',
-    runId: null,
-  }
+function message(id: string, text: string): LocalOutlineMessage {
+  return { id, text, triggeringMessageId: null, sender: { kind: 'user', deviceId: null, source: 'unknown' } }
 }

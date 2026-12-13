@@ -53,7 +53,6 @@ async function fixture() {
     questions,
     approvals: createApprovalRepository(storage.database),
     conversations: storage.conversations,
-    runs: storage.runs,
     executions: storage.executions,
     mailbox,
     buddies: new BuddiesService(storage.buddies),
@@ -197,7 +196,11 @@ describe('execution presentation ownership', () => {
     expect(f.service.list(scope).find(record => record.runId === 'root')?.progress?.phase).toBe('model_responding')
     f.conversations.createBranch({ id: 'sibling', conversationId: 'conversation', parentBranchId: null, forkedFromMessageId: null, createdAt: executionNow, activate: false })
     await expect(f.service.detail({ ...target, branchId: 'sibling' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
-    expect(f.service.list({ ...scope, branchId: 'sibling' })).toEqual([])
+    expect(f.service.list({ ...scope, branchId: 'sibling', rootRunIds: ['root'] })).toEqual([])
+    expect(f.service.list({ ...scope, rootRunIds: [] }).map(record => record.runId)).toEqual(['root', 'child'])
+    f.runs.reconcileTerminal('root', 'completed', executionNow, null)
+    expect(f.service.list({ ...scope, rootRunIds: [] })).toEqual([])
+    expect(f.service.list({ ...scope, rootRunIds: ['root'] }).map(record => record.runId)).toEqual(['root', 'child'])
     expect(() => f.service.list({ ...scope, branchId: 'missing' })).toThrow()
   })
 

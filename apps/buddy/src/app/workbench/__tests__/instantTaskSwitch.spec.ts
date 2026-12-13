@@ -63,7 +63,6 @@ async function fixture() {
   const index = { data: {
     conversations: shallowRef(['a', 'b', 'c'].map(id => ({ id }))),
     applyConversation: () => {},
-    ensureConversation: async () => {},
   } }
   let inputs: ReturnType<typeof useTaskInputLifecycle>
   const controller = new WorkbenchController(new ContributionRegistry(), async (view) => {
@@ -187,14 +186,14 @@ describe('instant task switching', () => {
     expect(f.controller.layout.views[view]?.resource).toEqual(resource)
   })
 
-  it('rejects an unavailable initial draft instead of treating it as a recoverable conflict', async () => {
+  it('keeps the task readable with an unavailable initial draft', async () => {
     const f = await fixture()
     f.restoreAs('failed')
     const view = (await f.open('b'))!
-    expect(await f.loads.get(view)).toBeNull()
-    expect(f.pool.peek(f.controller.layout.views[view]!.resource)).toBeUndefined()
-    expect(f.disposed.has('b')).toBe(true)
-    expect(f.projection.current.value).toBeNull()
+    const task = await f.loads.get(view)
+    expect(task?.workspace.restoration.state.value).toBe('failed')
+    expect(f.pool.peek(f.controller.layout.views[view]!.resource)).toBe(task)
+    expect(f.disposed.has('b')).toBe(false)
   })
 
   it('selects the target immediately and supersedes its load without allowing the late result to replace the next task', async () => {

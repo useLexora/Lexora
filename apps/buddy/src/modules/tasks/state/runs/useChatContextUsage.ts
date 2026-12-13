@@ -13,6 +13,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { createChatContextUsage, updateChatContextUsage } from '@/modules/tasks/model/runs/chatContextUsage'
 
 interface UseChatContextUsageOptions {
+  ready?: Readonly<Ref<boolean>>
   actorId?: Readonly<Ref<string | null>>
   runId?: Readonly<Ref<string | null>>
   threadId?: Readonly<Ref<string | null>>
@@ -80,9 +81,25 @@ export function useChatContextUsage(options: UseChatContextUsageOptions) {
     options.executionProfile.value,
     options.draftId.value,
   ]))
+  let pending: ReturnType<typeof setTimeout> | undefined
+  function scheduleRefresh(clear: boolean) {
+    clearTimeout(pending)
+    requestId++
+    if (clear) {
+      hasSnapshot.value = false
+      usageState.value = null
+    }
+    if (options.ready?.value === false)
+      return
+    if (options.activeConversationId.value && options.ready)
+      pending = setTimeout(() => void refresh(false), 120)
+    else
+      void refresh(clear)
+  }
+
   const stopRefreshWatch = watch(
-    () => [scope.value, options.runId?.value] as const,
-    ([scope], previous) => void refresh(scope !== previous?.[0]),
+    () => [scope.value, options.runId?.value, options.ready?.value] as const,
+    ([scope], previous) => scheduleRefresh(scope !== previous?.[0]),
     { immediate: true, flush: 'sync' },
   )
 
@@ -99,7 +116,7 @@ export function useChatContextUsage(options: UseChatContextUsageOptions) {
 
   const stopRunRefreshWatch = watch(() => [options.runId?.value, options.runRevision?.value] as const, ([runId], [previousRunId]) => {
     if (runId === previousRunId)
-      void refresh(false)
+      scheduleRefresh(false)
   })
 
   async function refresh(clear = true) {
@@ -126,6 +143,7 @@ export function useChatContextUsage(options: UseChatContextUsageOptions) {
   }
 
   function dispose() {
+    clearTimeout(pending)
     requestId += 1
     stopRefreshWatch()
     stopRunRefreshWatch()

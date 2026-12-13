@@ -64,6 +64,7 @@ export interface ConversationHistoryRepository {
   createMessage: (input: CreateMessageInput) => MessageRecord
   findMessageById: (id: string, scope?: { conversationId: string, branchId: string }) => MessageRecord | null
   findMessageIdAtOffset: (conversationId: string, branchId: string, offset: number) => string | null
+  listVisibleRootIds: (conversationId: string, branchId: string, rootRunIds?: readonly string[]) => string[]
   listBranchMessages: (conversationId: string, branchId: string) => MessageRecord[]
   listBranches: (conversationId: string) => ConversationBranchRecord[]
   listMessagePage: (
@@ -348,6 +349,34 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
           remaining -= (count.get(...parameters) as { count: number }).count
         }
         return null
+      },
+      listVisibleRootIds(conversationId, branchId, rootRunIds) {
+        const segments = collectVisibleBranchSegments(conversationId, branchId)
+        const visible = `messages.conversation_id = r.conversation_id AND ${publicMessage}
+          AND EXISTS (
+            SELECT 1 FROM json_each(:segments) segment
+            WHERE messages.branch_id = json_extract(segment.value, '$.branchId')
+              AND (json_extract(segment.value, '$.throughMessage') IS NULL
+                OR (messages.created_at, messages.id) <= (json_extract(segment.value, '$.throughMessage.createdAt'), json_extract(segment.value, '$.throughMessage.id')))
+          )`
+        const roots = database.prepare(`
+          SELECT r.id FROM runs r
+          WHERE r.conversation_id = :conversation AND r.execution_kind = 'root'
+            AND (:filter IS NULL OR r.id IN (SELECT value FROM json_each(:filter)) OR r.status IN ('queued','running'))
+            AND (
+              (r.branch_id = :branch AND EXISTS (
+                SELECT 1 FROM messages WHERE messages.id = r.triggering_message_id AND messages.role = 'user' AND ${visible}
+              ))
+              OR EXISTS (SELECT 1 FROM messages INDEXED BY idx_messages_run WHERE messages.run_id = r.id AND ${visible})
+            )
+          ORDER BY r.started_at, r.id
+        `)
+        return roots.all({
+          conversation: conversationId,
+          branch: branchId,
+          segments: JSON.stringify(segments),
+          filter: rootRunIds ? JSON.stringify(rootRunIds) : null,
+        }).map(row => String(row.id))
       },
       listBranchMessages(conversationId, branchId) {
         return collectBranchMessages(conversationId, branchId)

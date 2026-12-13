@@ -13,6 +13,7 @@ import { createDraftValueFingerprint } from '../../model/drafts/draftValueFinger
 import { createDraftRecovery } from './createDraftRecovery'
 
 interface UseTaskWorkspacePersistenceOptions {
+  prepareNewDraft?: () => Promise<void>
   beforePersist?: () => Promise<void>
   api: { draftRecovery?: LexoraDesktopApi['localChat']['draftRecovery'], composerDrafts: Pick<LexoraDesktopApi['localChat']['composerDrafts'], 'get' | 'open' | 'save'> }
   drafts: ReturnType<typeof useChatDrafts>
@@ -85,8 +86,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
 
   async function restoreWorkspace(navigationReady: Promise<unknown>): Promise<boolean> {
     try {
-      await recovery.initialize()
-      await navigationReady
+      await Promise.all([recovery.initialize(), navigationReady, options.prepareNewDraft?.()])
       if (disposed)
         return false
 
@@ -100,6 +100,8 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
         unopened = options.drafts.listSnapshots().find(snapshot => snapshot.revision === null && !isReadOnlyTarget(snapshot.targetKey))
       }
       await recovery.flush()
+      if (disposed)
+        return false
       restorationState.value = 'ready'
       if (requestedVersion > confirmedVersion || options.drafts.listSnapshots().some(snapshot => !options.drafts.isPersisted(snapshot)))
         return persist()
@@ -171,6 +173,12 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
   }
 
   function flushPending(): Promise<boolean> {
+    if (options.prepareNewDraft && restoration)
+      return restoration.then(saved => saved && persist())
+    if (!disposed && options.session.activeConversationId.value && requestedVersion === 0 && !conflict.value
+      && restorationState.value !== 'ready') {
+      return Promise.resolve(true)
+    }
     if (restorationState.value !== 'ready' || disposed)
       return Promise.resolve(false)
     requestedVersion += 1

@@ -24,6 +24,7 @@ export const runSchema = z.object({
   startedAt: timestampSchema,
   status: runStatusSchema,
   triggeringMessageId: idSchema,
+  rootRunId: idSchema.optional(),
 }).strict()
 
 export const runOutputSchema = z.object({

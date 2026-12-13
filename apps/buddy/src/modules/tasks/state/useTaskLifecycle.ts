@@ -9,6 +9,7 @@ import type { TaskIndexData } from './task-index/useTaskIndexData'
 import { readonly, shallowRef } from 'vue'
 
 interface TaskLifecycleOptions {
+  fresh?: boolean
   api: LocalChatApi
   activeConversation: Readonly<Ref<LocalConversation | null>>
   clearError: () => void
@@ -33,11 +34,9 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
   let initialization: Promise<void> | null = null
   let runtimeRefresh: Promise<void> | null = null
 
-  function initialize(): Promise<void> {
-    if (initialization)
-      return initialization
-    initialization = loadInitialState()
-    return initialization
+  function initialize(mode: 'reading' | 'interactive' = 'interactive'): Promise<void> {
+    initialization ??= loadInitialState()
+    return mode === 'reading' ? initialization : initialization.then(() => initialLoad)
   }
 
   async function loadInitialState() {
@@ -45,28 +44,27 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     options.clearError()
     const navigation = options.session.generation()
     const modelSelection = JSON.stringify(options.taskModels.currentSelection())
-    try {
-      const navigationReady = options.taskIndex.initialize()
-      const [restored] = await Promise.all([
-        options.workspacePersistence.restore(navigationReady),
-        navigationReady.then(() => refreshConversationContent(navigation)).catch((error) => {
-          if (!isDisposed)
-            options.onError(error)
-        }),
-      ])
-      if (restored)
+    const navigationReady = options.taskIndex.initialize()
+    const restored = options.workspacePersistence.restore(navigationReady).then((success) => {
+      if (success)
         restoreConversationModel(navigation, modelSelection)
-    }
-    catch (error) {
+    }).catch((error) => {
       if (!isDisposed)
         options.onError(error)
+    })
+    const content = options.session.activeConversationId.value
+      ? refreshConversationContent(navigation)
+      : options.fresh ? Promise.resolve() : restored
+    void Promise.allSettled([content, restored]).then(() => {
+      if (!isDisposed)
+        hasCompletedInitialLoad.value = true
+      resolveInitialLoad()
+    })
+    try {
+      await content
     }
     finally {
       isLoading.value = false
-      if (!hasCompletedInitialLoad.value) {
-        hasCompletedInitialLoad.value = true
-        resolveInitialLoad()
-      }
     }
   }
 
@@ -124,7 +122,11 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
       }
     }
     if (selected) {
-      await Promise.all([verifySelection(), options.runSync.refreshActiveConversation({ waitForEvents: false })])
+      void verifySelection().catch((error) => {
+        if (!isDisposed && options.session.isCurrent(navigation, conversationId))
+          options.onError(error)
+      })
+      await options.runSync.refreshActiveConversation({ waitForEvents: false })
     }
     else {
       await verifySelection()

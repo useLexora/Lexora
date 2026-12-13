@@ -16,6 +16,7 @@ export function createConversationApi(): Pick<LocalChatApi, 'context' | 'workspa
     }),
     conversations: Object.freeze({
       onChanged: listener => subscribe(LOCAL_CHAT_IPC_CHANNELS.conversationsChanged, listener),
+      onHistoryChanged: listener => subscribe(LOCAL_CHAT_IPC_CHANNELS.conversationsHistoryChanged, listener),
       onTimelineChanged: listener => subscribe(LOCAL_CHAT_IPC_CHANNELS.conversationsTimelineChanged, listener),
       getNodeDetail: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsGetNodeDetail, input),
       getTree: (conversationId, branchId) => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsGetTree, { conversationId, ...(branchId !== undefined ? { branchId } : {}) }),
@@ -61,6 +62,7 @@ export function createConversationApi(): Pick<LocalChatApi, 'context' | 'workspa
         { conversationId, modelSelection, ...revisionCondition(target?.expectedRevision), ...(target?.expectedRunGeneration !== undefined ? { expectedRunGeneration: target.expectedRunGeneration } : {}), ...(target?.expectedRunModelSelection !== undefined ? { expectedRunModelSelection: target.expectedRunModelSelection } : {}), ...(target?.expectedActiveRun !== undefined ? { expectedActiveRun: target.expectedActiveRun } : {}), ...(target?.actorId ? { actorId: target.actorId } : {}), ...(target?.runId ? { targetRunId: target.runId } : {}) },
       ),
       readEventPage: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsReadEventPage, input),
+      listOutline: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsListOutline, input),
       listTimeline: input =>
         ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsListTimeline, input),
     }),

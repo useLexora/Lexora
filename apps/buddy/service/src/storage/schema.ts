@@ -48,6 +48,8 @@ import { BUDDY_V43_PERSISTENCE_SCHEMA_SQL } from './migrations/v43Persistence'
 import { BUDDY_V44_CHANGE_SNAPSHOT_PACKS_SQL } from './migrations/v44ChangeSnapshotPacks'
 
 import { BUDDY_V45_WSL_SPACES_SQL } from './migrations/v45WslSpaces'
+import { BUDDY_V46_TASK_HISTORY_SQL } from './migrations/v46TaskHistory'
+import { BUDDY_V47_TASK_ACTIVITY_SQL } from './migrations/v47TaskActivity'
 
 export interface BuddySchemaMigration {
   foreignKeys?: 'off'
@@ -56,7 +58,7 @@ export interface BuddySchemaMigration {
 }
 
 export const BUDDY_SCHEMA_VERSION = 42 as const
-export const BUDDY_MIGRATION_SCHEMA_VERSION = 45 as const
+export const BUDDY_MIGRATION_SCHEMA_VERSION = 47 as const
 export const BUDDY_STORAGE_WRITER_VERSION = 1 as const
 
 export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
@@ -105,4 +107,6 @@ export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
   { sql: BUDDY_V43_PERSISTENCE_SCHEMA_SQL, version: 43 },
   { sql: BUDDY_V44_CHANGE_SNAPSHOT_PACKS_SQL, version: 44 },
   { sql: BUDDY_V45_WSL_SPACES_SQL, version: 45 },
+  { sql: BUDDY_V46_TASK_HISTORY_SQL, version: 46 },
+  { sql: BUDDY_V47_TASK_ACTIVITY_SQL, version: 47 },
 ]

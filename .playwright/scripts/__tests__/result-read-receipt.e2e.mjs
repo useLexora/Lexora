@@ -84,7 +84,9 @@ async function gateNavigation(app, stage) {
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, async (event, input) => {
         const value = await original(event, input)
-        const match = step === 'lookup' ? input.runId === historical : input.conversationId === conversation && input.cursor
+        const match = step === 'lookup'
+          ? input.runId === historical
+          : input.conversationId === conversation && (input.cursor || input.anchorMessageId === `prompt-${historical}`)
         if (match && step === 'pagination')
           gate.olderPages++
         if (match && stage === step) {
@@ -107,7 +109,7 @@ function attention(page) {
   }, [conversation, historical])
 }
 
-async function openFixture(buddy, stage = 'lookup') {
+async function openFixture(buddy, stage = 'pagination') {
   const instance = await buddy.createInstance('result-receipt')
   const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
   await seedHistory({ app, page, instance })
@@ -212,11 +214,11 @@ test('reading ordinary history with the mouse clears the old notification but no
   expect(await attention(page)).toEqual({ latest, unread: true, revision: 0, notice: 'unseen' })
   await expect(result(page, historical)).toHaveCount(0)
   await viewport.hover()
-  await page.mouse.wheel(0, -50_000)
-  await expect.poll(() => app.evaluate(() => globalThis.receiptLookup.olderPages)).toBeGreaterThan(0)
-  await paintedFrames(page)
-  await page.mouse.wheel(0, -50_000)
-  await expect(result(page, historical).first()).toBeInViewport()
+  await expect(async () => {
+    await page.mouse.wheel(0, -50_000)
+    await expect(result(page, historical).first()).toBeInViewport({ timeout: 500 })
+  }).toPass({ timeout: 10_000 })
+  expect(await app.evaluate(() => globalThis.receiptLookup.olderPages)).toBeGreaterThan(0)
   await expect.poll(() => attention(page)).toEqual({ latest, unread: true, revision: 0, notice: 'seen' })
   await expect(page.locator(`[data-task-id="${conversation}"] [data-mark-id="system:unread"]`)).toBeVisible()
   expect(await app.evaluate(() => globalThis.receiptLookup.receipts.map(input => input.resultRunId))).toEqual([historical])

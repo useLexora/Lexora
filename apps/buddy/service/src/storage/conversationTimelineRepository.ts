@@ -9,6 +9,7 @@ import type {
 import type { RunStatus } from './runRecord'
 import { Buffer } from 'node:buffer'
 import { extensionActionTimelineSchema } from '../../../shared/extensions/extensionActionApi'
+import { readConversationOutline } from './readConversationOutline'
 
 export interface ConversationTimelineMessageRecord extends MessageRecord {
   kind: 'message'
@@ -44,15 +45,20 @@ export interface ConversationTimelineBoundaryRecord {
 export interface ConversationTimelinePageRecord {
   items: ConversationTimelineItemRecord[]
   nextBefore: ConversationTimelineBoundaryRecord | null
+  nextFrom?: ConversationTimelineBoundaryRecord
 }
 
 export interface ListConversationTimelinePageOptions {
   maxContentBytes?: number
+  omitToolMessages?: boolean
   before?: ConversationTimelineBoundaryRecord | null
+  anchorMessageId?: string
+  from?: ConversationTimelineBoundaryRecord
   limit: number
 }
 
 export interface ConversationTimelineRepository {
+  listOutline: (conversationId: string, branchId: string) => ReturnType<typeof readConversationOutline>
   listTimelinePage: (
     conversationId: string,
     branchId: string,
@@ -166,7 +172,7 @@ export function createConversationTimelineRepository(
       0 AS sort_rank,
       NULL AS action_json
     FROM messages
-    WHERE conversation_id = ? AND branch_id = ?
+    WHERE conversation_id = ? AND branch_id = ? AND (? = 0 OR role <> 'tool')
     UNION ALL
     SELECT
       'compaction' AS kind,
@@ -239,11 +245,55 @@ export function createConversationTimelineRepository(
     LIMIT ?
   `)
 
+  const listForward = database.prepare(`
+    WITH timeline AS (${timelineProjection})
+    SELECT * FROM timeline WHERE (occurred_at,sort_rank,id) >= (?,?,?)
+      AND (? IS NULL OR (occurred_at,sort_rank,id) <= (?,0,?))
+    ORDER BY occurred_at,sort_rank,id LIMIT ?
+  `)
+
+  function forwardPage(conversationId: string, segments: VisibleConversationBranchSegment[], start: ConversationTimelineRow, options: ListConversationTimelinePageOptions) {
+    const rows: ConversationTimelineRow[] = []
+    let bytes = 0
+    for (const segment of segments.slice(segments.findIndex(item => item.branchId === start.branch_id))) {
+      const through = segment.throughMessage
+      const begin = segment.branchId === start.branch_id ? start : null
+      const incoming = listForward.iterate(
+        conversationId,
+        segment.branchId,
+        Number(options.omitToolMessages),
+        conversationId,
+        segment.branchId,
+        conversationId,
+        segment.branchId,
+        begin?.occurred_at ?? '',
+        begin?.sort_rank ?? 0,
+        begin?.id ?? '',
+        through?.createdAt ?? null,
+        through?.createdAt ?? null,
+        through?.id ?? null,
+        MAX_TIMELINE_PAGE_ITEM_COUNT + 1 - rows.length,
+      ) as unknown as Iterable<ConversationTimelineRow>
+      for (const row of incoming) {
+        bytes += Buffer.byteLength(row.content_json ?? row.action_json ?? row.compaction_payload_json ?? '')
+        const continuingAnswer = row.role === 'assistant' && row.run_id !== null
+        if ((rows.length >= options.limit && !continuingAnswer)
+          || rows.length >= MAX_TIMELINE_PAGE_ITEM_COUNT
+          || (rows.length && options.maxContentBytes !== undefined && bytes > options.maxContentBytes)) {
+          return { descending: rows.reverse(), hasMore: true, nextFrom: toTimelineBoundary(row) }
+        }
+        rows.push(row)
+      }
+    }
+    return { descending: rows.reverse(), hasMore: true, nextFrom: undefined }
+  }
+
   const listTimelineRowsPage = (
     conversationId: string,
     segments: VisibleConversationBranchSegment[],
     boundary: ConversationTimelineRow | null,
     limit: number,
+    omitToolMessages = false,
     maxContentBytes?: number,
   ): ConversationTimelineRowsPage => {
     const segmentIndex = boundary
@@ -257,6 +307,7 @@ export function createConversationTimelineRepository(
       const common = [
         conversationId,
         segment.branchId,
+        Number(omitToolMessages),
         conversationId,
         segment.branchId,
         conversationId,
@@ -302,14 +353,18 @@ export function createConversationTimelineRepository(
   }
 
   return {
+    listOutline: (conversationId, branchId) => readConversationOutline(database, conversationId, branches.listVisibleSegments(conversationId, branchId)),
     listTimelinePage(conversationId, branchId, options) {
       if (options.limit <= 0)
         return { items: [], nextBefore: null }
       const segments = branches.listVisibleSegments(conversationId, branchId)
-      const boundary = options.before
-        ? resolveTimelineBoundary(options.before, findMessage, findCompactionRun, findAction)
-        : null
-      if (options.before) {
+      const anchor = options.anchorMessageId ? findMessage.get(options.anchorMessageId) as MessageRow | undefined : null
+      const cursor = options.from ?? options.before
+      const boundary = cursor
+        ? resolveTimelineBoundary(cursor, findMessage, findCompactionRun, findAction)
+        : anchor ? toMessageTimelineRow(anchor) : null
+      const forward = !!(options.from || options.anchorMessageId)
+      if (cursor || forward) {
         const segmentIndex = boundary
           ? segments.findIndex(segment => segment.branchId === boundary.branch_id)
           : -1
@@ -326,11 +381,13 @@ export function createConversationTimelineRepository(
           throw new ConversationTimelineRepositoryError()
         }
       }
-      const initialPage = listTimelineRowsPage(
+      const next = forward && boundary ? forwardPage(conversationId, segments, boundary, options) : null
+      const initialPage = next ?? listTimelineRowsPage(
         conversationId,
         segments,
         boundary,
         options.limit,
+        options.omitToolMessages,
         options.maxContentBytes,
       )
       let selected = initialPage.descending.reverse()
@@ -364,6 +421,7 @@ export function createConversationTimelineRepository(
           segments,
           selected[0],
           options.limit,
+          options.omitToolMessages,
         )
         const olderAscending = olderPage.descending.reverse()
         const triggerIndex = olderAscending.findIndex(row => (
@@ -382,7 +440,12 @@ export function createConversationTimelineRepository(
         selected = [...olderAscending, ...selected]
         hasMore = true
       }
+      if (next && selected[0]) {
+        const prefix = listTimelineRowsPage(conversationId, segments, selected[0], 1, options.omitToolMessages)
+        hasMore = prefix.descending.length > 0
+      }
       return {
+        ...(next?.nextFrom ? { nextFrom: next.nextFrom } : {}),
         items: selected.map((row) => {
           const item = toTimelineItem(row)
           if (item.kind === 'message' && item.role === 'user') {

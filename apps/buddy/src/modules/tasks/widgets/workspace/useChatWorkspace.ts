@@ -35,6 +35,10 @@ export function useChatWorkspace(
     isLoadingOlderMessages: computed(() => transcript.value.isLoadingOlderMessages.value),
     list: messageList,
     loadOlderMessages: () => transcript.value.loadOlderMessages(),
+    hasNewerMessages: computed(() => transcript.value.hasNewerMessages?.value ?? false),
+    loadNewerMessages: () => transcript.value.loadNewerMessages(),
+    seekMessage: (id, current) => transcript.value.seekMessage(id, current),
+    showLatest: () => transcript.value.showLatest?.(),
     timelineItems: computed(() => transcript.value.timelineItems.value),
   })
 
@@ -87,11 +91,12 @@ export function useChatWorkspace(
       isLoadingOlderMessages: currentTranscript.isLoadingOlderMessages.value,
       isRestoringPosition: viewport.isRestoringPosition.value,
       language: language.value,
-      loadOutlineMessages: currentSession.listActiveConversationMessages,
+      loadOutlineMessages: currentSession.listActiveOutline,
       runEventBuckets: currentTranscript.runEventBuckets.value,
       runOutputs: currentTranscript.runOutputs.value,
       runs: currentTranscript.runs.value,
       showReturnToLatest: viewport.showReturnToLatest.value,
+      latestItemId: currentTranscript.latestItemId?.value,
       timelineItems: currentTranscript.timelineItems.value,
       userQuestions: workspace.value.questions.records.value,
     }

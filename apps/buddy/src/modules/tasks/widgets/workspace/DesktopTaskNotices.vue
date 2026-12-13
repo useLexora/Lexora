@@ -19,6 +19,8 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const restorationConflict = computed(() => props.restoration.conflict.value)
 const restorationState = computed(() => props.restoration.state.value)
+const initializingFreshDraft = computed(() => props.restoration.freshDraft?.value
+  && (restorationState.value === 'pending' || restorationState.value === 'restoring'))
 const visibleChatBlocker = computed(() => props.status.visibleChatBlocker.value)
 const canRestartRuntime = computed(() => props.status.canRestartRuntime.value)
 const runtimeError = computed(() => props.status.runtimeError.value)
@@ -30,6 +32,7 @@ const reviewOperation = inject(reviewOperationKey, null)
 
 <template>
   <DesktopDraftRestorationNotice
+    v-if="!initializingFreshDraft"
     :conflict="restorationConflict"
     :language="language"
     :resolve-conflict="restoration.resolveConflict"

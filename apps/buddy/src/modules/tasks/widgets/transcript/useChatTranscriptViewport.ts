@@ -86,10 +86,16 @@ export function useChatTranscriptViewport(
     }
   })
   const requestedAnchor = shallowRef<ChatMessageScrollAnchor | null>(null)
+  const viewportHeight = shallowRef(0)
+  const oversizedTail = computed(() => viewportHeight.value > 0 && (rows.value.at(-1)?.estimate ?? 0) > viewportHeight.value)
   const navigationRange = computed(() => {
     const extract = rangeExtractor.value
     const index = requestedAnchor.value ? anchorIndex(requestedAnchor.value) : undefined
-    return index === undefined ? extract : (range: Parameters<typeof extract>[0]) => [...new Set([...extract(range), index])].sort((a, b) => a - b)
+    const trimTail = !projection && oversizedTail.value
+    return (range: Parameters<typeof extract>[0]) => {
+      const visible = extract(trimTail && range.endIndex === range.count - 1 ? { ...range, overscan: 1 } : range)
+      return index === undefined ? visible : [...new Set([...visible, index])].sort((a, b) => a - b)
+    }
   })
   let resultPosition: { key: string, runId: string, current: () => boolean } | null = null
   let layoutAnchor: ChatMessageScrollAnchor | null = null
@@ -110,16 +116,17 @@ export function useChatTranscriptViewport(
   }
 
   const virtualizer = useVirtualizer<HTMLElement, HTMLElement>(computed(() => ({
-    ...(projection && {
-      initialRect: { width: projection.element.clientWidth, height: projection.element.clientHeight },
-      initialOffset: () => {
-        const index = projection.anchor ? anchorIndex(projection.anchor) : undefined
-        const before = index === undefined ? rows.value : rows.value.slice(0, index)
-        const start = options.hasOlderMessages() ? 32 : 24
-        const offset = before.reduce((total, row) => total + row.estimate, start)
-        return Math.max(0, offset - (index === undefined ? projection.element.clientHeight - 16 : projection.anchor!.messageOffsetTop))
-      },
-    }),
+    ...(projection && { initialRect: { width: projection.element.clientWidth, height: projection.element.clientHeight } }),
+    initialOffset: () => {
+      if (!projection && !options.following())
+        return 0
+      const anchor = projection?.anchor
+      const index = anchor ? anchorIndex(anchor) : undefined
+      const before = index === undefined ? rows.value : rows.value.slice(0, index)
+      const offset = before.reduce((total, row) => total + row.estimate, options.hasOlderMessages() ? 32 : 24)
+      const height = projection?.element.clientHeight ?? viewport.value?.clientHeight ?? 0
+      return Math.max(0, offset - (index === undefined ? height - 16 : anchor!.messageOffsetTop))
+    },
     count: rows.value.length,
     getScrollElement: () => viewport.value,
     getItemKey: (index: number) => rows.value[index]!.key,
@@ -155,6 +162,7 @@ export function useChatTranscriptViewport(
         scheduleLayout(layout)
       }
       width = rect.width
+      viewportHeight.value = rect.height
       callback(rect)
     }),
     observeElementOffset: (instance, callback) => observeElementOffset(instance, (offset, scrolling) => {

@@ -21,7 +21,6 @@ import { runsResponseSchemas } from '../../../shared/runs/runApi'
 import { LocalChatCommandError, readLocalChatErrorCode } from '../../../shared/runtime/localChatError'
 import { isDraftSubmissionMethod } from '../../../shared/runtime/productRecovery'
 import { DesktopProductCommands } from './DesktopProductCommands'
-import { DesktopTaskSynchronization } from './DesktopTaskSynchronization'
 import { isProductOutboxOwner, productOutboxRecordId, ProductOutboxStore, productRecoveryDigest } from './ProductOutboxStore'
 import { ProductRecoveryNotifications } from './ProductRecoveryNotifications'
 import { findRecoveryReview, recoveryRecordIds, reviewProductRecoveries } from './ProductRecoveryReview'
@@ -38,8 +37,6 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
   readonly #version: string
   readonly #commands: DesktopProductCommands
   readonly #stopState: () => void
-  readonly #notifications = new Set<(notification: { method: string, params: unknown }) => void>()
-  #synchronization: DesktopTaskSynchronization | null = null
   #client: Promise<ProductRpcClient> | null = null
   #current: ProductRpcClient | null = null
   readonly #delivering = new Set<{ client: ProductRpcClient, commandId: string }>()
@@ -72,15 +69,7 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     return this.#runtime.state
   }
 
-  onNotification: DesktopRuntimeGateway['onNotification'] = (listener) => {
-    const stop = this.#runtime.onNotification(listener)
-    this.#notifications.add(listener)
-    return () => {
-      stop()
-      this.#notifications.delete(listener)
-    }
-  }
-
+  onNotification: DesktopRuntimeGateway['onNotification'] = listener => this.#runtime.onNotification(listener)
   onStateChange: DesktopRuntimeGateway['onStateChange'] = listener => this.#runtime.onStateChange(listener)
   restart: DesktopRuntimeGateway['restart'] = () => this.#runtime.restart()
 
@@ -399,8 +388,6 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     const client = this.#current
     this.#current = null
     this.#client = null
-    this.#synchronization?.close()
-    this.#synchronization = null
     this.#detach?.()
     this.#detach = null
     client?.close()
@@ -433,16 +420,6 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
         throw gatewayError('RUNTIME_UNAVAILABLE')
       }
       this.#detach = this.#commands.attach(client)
-      this.#synchronization = new DesktopTaskSynchronization(client, (notification) => {
-        if (generation !== this.#generation)
-          return
-        for (const listener of this.#notifications) {
-          try {
-            listener(notification)
-          }
-          catch {}
-        }
-      })
       return client
     })
     return this.#client

@@ -60,6 +60,7 @@ export interface UseTaskCapabilityOptions {
   buddyCatalog?: Readonly<Ref<BuddyCatalog | null>>
   index: TaskIndexController
   initialConversation?: LocalConversation | null
+  prepareNewDraft?: () => Promise<void>
   initialTarget: { draftKey?: string, conversationId: string | null, branchId: string | null, spaceId: string | null }
   api: LexoraDesktopApi
   applicationSettings: ApplicationSettings
@@ -136,7 +137,8 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   const executionTree = useChatExecutionTree({
     conversationId: activeConversationId,
     branchId: activeBranchId,
-    ready: computed(() => runtimeSupervisor.runtimeState.value.status === 'ready'),
+    ready: computed(() => runtimeSupervisor.runtimeState.value.status === 'ready' && !runSync.isLoadingConversation.value),
+    rootRunIds: computed(() => runs.value.map(run => run.id)),
     api: api.localChat.executions,
     onError: setError,
   })
@@ -202,7 +204,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     activateGlobalDraft,
     activeConversation,
     applyConversation,
-    listActiveConversationMessages,
+    listActiveOutline,
     openConversation,
     refreshBranches,
   } = useChatConversations({
@@ -255,6 +257,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     void refreshBranches().catch(setError)
   })
   const workspacePersistence = useTaskWorkspacePersistence({
+    prepareNewDraft: options.prepareNewDraft,
     beforePersist: composerResources.whenAccepted,
     onDraftRestored: draftModelBinding.restoreOpenedDraft,
     initialModelSelection: draftModelBinding.initialModelSelection,
@@ -387,6 +390,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     refresh: runSync.refreshActiveConversation,
   })
   const contextUsageTracker = useTaskContextUsage({
+    ready: computed(() => !runSync.isLoadingConversation.value && workspacePersistence.restorationState.value === 'ready'),
     actorInput,
     executionTree,
     runs,
@@ -497,7 +501,10 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     return permissionSettingsState.setPermissionMode(value)
   }
 
+  const freshDraftId = options.prepareNewDraft ? options.initialTarget.draftKey : undefined
+  const freshDraft = computed(() => !!freshDraftId && !activeConversationId.value && drafts.draftId.value === freshDraftId)
   const lifecycle = useTaskLifecycle({
+    fresh: !!freshDraftId,
     api: api.localChat,
     activeConversation,
     clearError: () => errorMessage.value = null,
@@ -601,6 +608,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   async function openSavedEdit(target: ProductRecoveryEditTarget, isFocused: () => boolean) {
     const { conversationId, branchId, userMessageId } = target
     const generation = chatSession.generation()
+    await lifecycle.initialLoad
     const canOpen = () => isFocused() && chatSession.isCurrent(generation, conversationId, branchId)
       && workspacePersistence.restorationState.value === 'ready' && !isClosing.value
       && !activeConversation.value?.archivedAt && !isSending.value && !isMutatingBranch.value
@@ -653,7 +661,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     activeConversationId: readonly(activeConversationId),
     activeSpace: readonly(activeSpace),
     currentTitle: readonly(currentTitle),
-    listActiveConversationMessages,
+    listActiveOutline,
     openConversation,
     spaceId: readonly(spaceId),
   } as const
@@ -725,7 +733,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       permissionMode: permissionSettingsState.permissionMode,
       setPermissionMode,
       updateComposerContent: (text: string, content: JSONContent | null) => {
-        if (!isClosing.value)
+        if (!isClosing.value && (workspacePersistence.restorationState.value === 'ready' || (freshDraft.value && workspacePersistence.restorationState.value === 'restoring')))
           drafts.updateComposerContent(text, content)
       },
     },
@@ -777,6 +785,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     welcomeCompanionEnabled: readonly(welcomeCompanionEnabled),
     welcomeCompanionImage: readonly(welcomeCompanionImage),
     restoration: {
+      freshDraft,
       openSavedEdit,
       state: workspacePersistence.restorationState,
       conflict: workspacePersistence.restorationConflict,
@@ -806,14 +815,20 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       refreshBranches,
       branches: readonly(branches),
       changeSets: readonly(changeSets),
+      hasNewerMessages: runSync.hasNewerMessages,
       hasOlderMessages: readonly(hasOlderMessages),
       isLoadingOlderMessages: readonly(isLoadingOlderMessages),
+      loadActivityDetail: runSync.loadActivityDetail,
+      seekMessage: runSync.seekMessage,
+      showLatest: runSync.showLatest,
+      loadNewerMessages: runSync.loadNewerMessages,
       loadOlderMessages: runSync.loadOlderMessages,
       messages: readonly(messages),
       runEventBuckets: readonly(runEventBuckets),
       runSignalEvents: readonly(runSignalEvents),
       runOutputs: readonly(runOutputs),
       runs: readonly(runs),
+      latestItemId: runSync.latestItemId,
       timelineItems: readonly(timelineItems),
     },
   } as const

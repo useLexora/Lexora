@@ -194,6 +194,7 @@ export function createConversationRepository(database: DatabaseSync): Conversati
       return row?.deleted_at !== null && row?.deleted_at !== undefined
     },
     listBranchMessages: history.repository.listBranchMessages,
+    listVisibleRootIds: history.repository.listVisibleRootIds,
     findMessageIdAtOffset: history.repository.findMessageIdAtOffset,
     listBranches: history.repository.listBranches,
     listMessagePage: history.repository.listMessagePage,
@@ -201,6 +202,7 @@ export function createConversationRepository(database: DatabaseSync): Conversati
     listRecent: index.listRecent,
     listHistory: index.listHistory,
     getHistoryEntries: index.getHistoryEntries,
+    listOutline: timeline.listOutline,
     listTimelinePage: timeline.listTimelinePage,
     markDeleted(id, deletedAt) {
       return Number(markDeleted.run(deletedAt, deletedAt, id).changes) === 1

@@ -25,7 +25,13 @@ import { approvalPresentation, normalizeProcessNarration, readToolPresentationUp
 
 export type { ChatAgentCompactionNode } from './chatRunCompaction'
 
+export interface ChatActivityDetail {
+  runId: string
+  sequence: number
+}
+
 export interface ChatAgentReasoningNode {
+  deferred?: ChatActivityDetail[]
   contentIndex: number
   id: string
   kind: 'reasoning'
@@ -44,6 +50,7 @@ export interface ChatAgentNarrationNode {
 }
 
 export interface ChatAgentToolNode {
+  deferred?: ChatActivityDetail[]
   approvalId?: string
   denialCode?: string
   errorCode?: ToolFailureCode
@@ -183,6 +190,7 @@ export function createChatAgentTurnReducer(
   }
 
   function apply(event: LocalRunEvent) {
+    const deferred = 'detailDeferred' in event && event.detailDeferred ? [{ runId: event.runId, sequence: event.sequence }] : undefined
     const payload = readPayload(event.payload)
     if (!payload)
       return
@@ -327,6 +335,7 @@ export function createChatAgentTurnReducer(
       if (event.type === 'message.block.delta') {
         reasoning.set(id, {
           ...node,
+          ...(deferred ? { deferred: [...(node.deferred ?? []), ...deferred] } : {}),
           status: 'running',
           text: node.text + readString(payload.delta),
         })
@@ -335,6 +344,7 @@ export function createChatAgentTurnReducer(
         reasoning.set(id, {
           ...node,
           status: 'completed',
+          deferred,
           text: readString(payload.content),
         })
       }
@@ -527,6 +537,10 @@ export function createChatAgentTurnReducer(
         tools.delete(toolCallId)
         current = undefined
       }
+      if (deferred && payload.presentationDelta && current) {
+        tools.set(toolCallId, { ...current, deferred: [...(current.deferred ?? []), ...deferred] })
+        return
+      }
       const presentation = readToolPresentationUpdate(payload, current?.presentation)
       if (!presentation)
         return
@@ -554,6 +568,7 @@ export function createChatAgentTurnReducer(
         rememberNode(id, event)
       pendingInputs.delete(toolCallId)
       tools.set(toolCallId, {
+        ...(deferred ? { deferred } : {}),
         ...((draft || current?.progressPlacement) && event.type !== 'tool.completed' ? { progressPlacement: 'inline' } : {}),
         ...(current?.approvalId ? { approvalId: current.approvalId } : {}),
         ...(current?.denialCode ? { denialCode: current.denialCode } : {}),
@@ -600,7 +615,7 @@ export function createChatAgentTurnReducer(
       return projection
     const effectiveStatus = run.status === 'queued' && started ? 'running' : run.status
     const terminal = effectiveStatus !== 'queued' && effectiveStatus !== 'running'
-    const reasoningNodes = [...reasoning.values()].filter(node => node.text.trim() || (!terminal && node.status === 'running'))
+    const reasoningNodes = [...reasoning.values()].filter(node => node.deferred || node.text.trim() || (!terminal && node.status === 'running'))
     const narrationNodes = [...text.values()].filter(node => node.text.trim())
     const awaitingApproval = [...tools.values()]
       .filter(node => node.status === 'awaiting_approval')

@@ -12,6 +12,8 @@ import { productWorkbenchOverviewSchema } from '../../../shared/productProtocol/
 import { timestampSchema } from '../../../shared/runtime/apiValidation'
 import { HISTORY_CANDIDATE_ACTIVITY_SQL } from '../storage/conversationActivity'
 
+import { taskHistoryReady } from '../storage/taskHistoryOrder'
+
 const filters = {
   all: '1',
   approvals: `EXISTS (SELECT 1 FROM runs r JOIN approvals a ON a.run_id = r.id
@@ -26,9 +28,10 @@ const filters = {
   marked: 'attention.mark_id IS NOT NULL',
 } satisfies Record<ProductWorkbenchFilter, string>
 
-function visibleTasks(spaceId?: string | null) {
-  const scope = spaceId === null ? 'AND c.space_id IS NULL' : typeof spaceId === 'string' ? 'AND c.space_id = (SELECT id FROM spaces WHERE id = ? AND revoked_at IS NULL)' : ''
-  return `FROM conversations c LEFT JOIN task_attention attention ON attention.conversation_id = c.id
+function visibleTasks(spaceId?: string | null, indexed = false) {
+  const space = indexed ? 'h.space_id' : 'c.space_id'
+  const scope = spaceId === null ? `AND ${space} IS NULL` : typeof spaceId === 'string' ? `AND ${space} = (SELECT id FROM spaces WHERE id = ? AND revoked_at IS NULL)` : ''
+  return `FROM ${indexed ? 'task_history_order h CROSS JOIN conversations c ON c.id = h.conversation_id' : 'conversations c'} LEFT JOIN task_attention attention ON attention.conversation_id = c.id
     WHERE c.archived_at IS NULL AND c.deleted_at IS NULL ${scope}`
 }
 
@@ -81,7 +84,13 @@ export class ProductWorkbench {
     if (cursor && typeof spaceId === 'string' && !this.#database.prepare('SELECT 1 FROM spaces WHERE id = ? AND revoked_at IS NULL').get(spaceId))
       throw new ProductProtocolError('CURSOR_EXPIRED')
     const boundary = cursor ? [cursor.activityAt, cursor.createdAt, cursor.id] : []
-    const rows = this.#database.prepare(`WITH history_candidates AS MATERIALIZED (
+    const indexed = taskHistoryReady(this.#database)
+    const rows = this.#database.prepare(indexed
+      ? `SELECT h.conversation_id AS id, h.created_at AS createdAt, h.activity_at AS activityAt
+      ${visibleTasks(spaceId, true)} AND (${filters[filter]})
+      ${cursor ? 'AND (h.activity_at, h.created_at, h.conversation_id) < (?, ?, ?)' : ''}
+      ORDER BY h.activity_at DESC, h.created_at DESC, h.conversation_id DESC LIMIT ?`
+      : `WITH history_candidates AS MATERIALIZED (
       SELECT c.id, c.created_at ${visibleTasks(spaceId)}
       AND (${filters[filter]}) ${cursor ? 'AND (c.created_at, c.created_at, c.id) < (?, ?, ?)' : ''}
     ), task_activity AS MATERIALIZED (${HISTORY_CANDIDATE_ACTIVITY_SQL}), ranked AS (
@@ -89,7 +98,7 @@ export class ProductWorkbench {
       FROM history_candidates c LEFT JOIN task_activity a ON a.conversation_id = c.id
     ) SELECT id, activityAt, createdAt FROM ranked ${cursor ? 'WHERE (activityAt, createdAt, id) < (?, ?, ?)' : ''}
       ORDER BY activityAt DESC, createdAt DESC, id DESC LIMIT ?`)
-      .all(...params, ...boundary, ...boundary, limit + 1) as unknown as PageKey[]
+      .all(...params, ...indexed ? [] : boundary, ...boundary, limit + 1) as unknown as PageKey[]
     const selected = rows.slice(0, limit)
     const summaries = this.#tasks.summaries(selected.map(row => row.id))
     const items = []

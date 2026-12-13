@@ -32,7 +32,6 @@ async function fixture() {
   const options: ExecutionPresentationOptions = {
     approvals: createApprovalRepository(storage.database),
     conversations: storage.conversations,
-    runs: storage.runs,
     executions: storage.executions,
     mailbox: createMailboxRepository(storage.database),
     buddies: new BuddiesService(storage.buddies),

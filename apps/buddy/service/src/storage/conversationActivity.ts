@@ -18,16 +18,11 @@ export const USER_ACTIVITY_MAILBOX_SQL = `
 
 function conversationActivityFactsSql(inScope: (column: string) => string) {
   return `
-    WITH queued_inputs AS MATERIALIZED (
-      SELECT conversation_id, CAST(json_extract(prepared_json, '$.userMessageId') AS TEXT) AS message_id
-      FROM chat_queue WHERE json_extract(prepared_json, '$.userMessageId') IS NOT NULL
-        AND ${inScope('conversation_id')}
-    )
     SELECT input.conversation_id, input.created_at AS activity_at FROM messages input
     WHERE input.role = 'user'
       AND (input.run_id IS NULL OR EXISTS (SELECT 1 FROM runs WHERE id = input.run_id AND execution_kind = 'root' AND purpose <> 'conversation.compaction'))
       AND json_extract(input.content_json, '$.questionReply') IS NULL
-      AND NOT EXISTS (SELECT 1 FROM queued_inputs queued WHERE queued.conversation_id = input.conversation_id AND queued.message_id = input.id)
+      AND NOT EXISTS (SELECT 1 FROM chat_queue queued WHERE queued.conversation_id = input.conversation_id AND json_extract(queued.prepared_json, '$.userMessageId') = input.id)
       AND ${inScope('input.conversation_id')}
     UNION ALL
     SELECT conversation_id, created_at FROM chat_queue WHERE ${inScope('conversation_id')}
