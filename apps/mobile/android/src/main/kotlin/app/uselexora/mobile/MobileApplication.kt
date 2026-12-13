@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import app.uselexora.mobile.i18n.MobileStrings
+import app.uselexora.mobile.network.MobileConnection
 import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.MobileAppearance
@@ -15,6 +16,8 @@ import app.uselexora.mobile.watch.WatchRuntime
 import org.json.JSONObject
 
 class MobileApplication : Application() {
+    internal val connection by lazy { MobileConnection(this, schemas(this), BuildConfig.VERSION_NAME) }
+    internal val inForeground get() = startedActivities > 0
     private val handler = Handler(Looper.getMainLooper())
     private var startedActivities = 0
     private val resumeWatch = Runnable {

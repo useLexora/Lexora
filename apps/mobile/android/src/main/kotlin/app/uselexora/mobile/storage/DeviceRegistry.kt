@@ -82,7 +82,7 @@ internal class DeviceDirectory(stored: JSONObject?) {
         val automatic = !entry.optBoolean("customName") && (oldName == endpointHost || oldName == "已配对服务" || oldName == entry.optString("automaticName"))
         if (automatic && !serviceName.isNullOrBlank()) {
             entry.put("name", serviceName.take(253)).put("automaticName", serviceName.take(253))
-        }
+        } else if (automatic && oldName == endpointHost) entry.put("name", URI(credential.getString("endpoint")).host)
         if (platform != null) entry.put("platform", platform)
         entry.put("credential", copy(credential)).put("lastConnectedAt", System.currentTimeMillis())
         return true

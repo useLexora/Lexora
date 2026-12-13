@@ -1,5 +1,6 @@
 package app.uselexora.mobile
 
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.DraftContext
 import app.uselexora.mobile.protocol.MobileContentAdapter
 import android.content.Intent
@@ -110,7 +111,7 @@ class ProcessRecoveryInstrumentedTest {
                     MobileUiTestDriver.awaitConnected()
                     MobileUiTestDriver.openUnassignedNewTask()
                     waitFor { input() == "终止后仍保留😀" && MobileUiTestDriver.contains("$token.txt") }
-                    waitFor { MobileUiTestDriver.exists("权限：本机只读") }
+                    waitFor { MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_read_only))) }
                     scenario.recreate()
                     waitFor { input() == "终止后仍保留😀" && MobileUiTestDriver.contains("$token.txt") }
                     assertEquals(commands, store.outbox(owner).size)

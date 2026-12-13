@@ -9,6 +9,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.CertificatePinner
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -29,6 +31,8 @@ internal class SyntheticProductService(
             socket.send(JSONObject().put("jsonrpc", "2.0").put("id", request.getString("id")).put("result", value).toString())
         }
 
+        fun disconnect() { socket.close(1000, null) }
+
         fun notify(method: String, params: JSONObject) {
             socket.send(JSONObject().put("jsonrpc", "2.0").put("method", method).put("params", params).toString())
         }
@@ -41,16 +45,32 @@ internal class SyntheticProductService(
     private val serviceId = UUID.randomUUID().toString()
     private val connections = AtomicInteger()
 
-    fun connect(): ProductClient {
-        val connection = connections.incrementAndGet()
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val call = Call(connection, webSocket, JSONObject(text))
-                if (call.method == "initialize") call.reply(initialization(connection)) else respond(call)
+    val connectionCount get() = connections.get()
+    @Volatile var revoked = false
+    val endpoint get() = server.url("/").toString().trimEnd('/')
+    fun credential() = JSONObject().put("stage", "active").put("endpoint", endpoint)
+        .put("serviceId", serviceId).put("profileId", "fixture-profile").put("dataGeneration", "fixture-generation")
+        .put("deviceId", "fixture-device").put("credential", "fixture-only").put("spkiPin", CertificatePinner.pin(certificate.certificate))
+
+    init {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (revoked) return MockResponse().setResponseCode(401)
+                if (request.path != "/v1/rpc") return MockResponse().setResponseCode(404)
+                val connection = connections.incrementAndGet()
+                return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val call = Call(connection, webSocket, JSONObject(text))
+                        if (call.method == "initialize") call.reply(initialization(connection)) else respond(call)
+                    }
+                })
             }
-        }))
-        val client = ProductClient(PinnedTransport(server.url("/").toString().trimEnd('/'), CertificatePinner.pin(certificate.certificate)), "fixture-only", schemas)
+        }
+    }
+
+    fun connect(): ProductClient {
+        val client = ProductClient(PinnedTransport(endpoint, CertificatePinner.pin(certificate.certificate)), "fixture-only", schemas)
         try {
             client.connect(BuildConfig.VERSION_NAME)
             return client

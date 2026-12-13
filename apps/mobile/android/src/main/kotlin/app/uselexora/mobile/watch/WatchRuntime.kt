@@ -4,9 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
-import app.uselexora.mobile.BuildConfig
 import app.uselexora.mobile.MobileApplication
-import app.uselexora.mobile.network.MobileConnection
 import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.notifications.MobileNotifier
 import app.uselexora.mobile.notifications.NotificationLedger
@@ -22,14 +20,14 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.Executors
 
-internal class WatchRuntime private constructor(private val context: Context) {
+internal class WatchRuntime private constructor(context: MobileApplication) {
     private val settings = NotificationSettings(context)
     private val ledger = NotificationLedger(context)
     private val notifier = MobileNotifier(context)
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val schemas = MobileApplication.schemas(context)
-    private val connection = MobileConnection(context, schemas, BuildConfig.VERSION_NAME)
+    private val connection = context.connection
     private var backgroundFeed: ProductSubscription? = null
     private var suppressed: ConversationTarget? = null
 
@@ -44,6 +42,8 @@ internal class WatchRuntime private constructor(private val context: Context) {
             display.reportBackground(WatchStatus.Offline())
         },
         connected = { client, identity -> onBackgroundConnected(client, identity.partition) },
+        metadataChanged = ::reportConnected,
+        allowHandoff = { settings.read().watchEnabled },
         status = { phase, _ -> display.reportBackground(WatchStatus.Offline(phase)) },
         synchronization = {}, projection = { _, _, _ -> },
     )
@@ -68,7 +68,12 @@ internal class WatchRuntime private constructor(private val context: Context) {
     fun suppress(target: ConversationTarget?) { suppressed = target }
 
     private fun onBackgroundConnected(current: ProductClient, owner: String) {
-        backgroundFeed = subscribe(current, owner) { session.client === current && display.watching }
+        val generation = session.generation
+        backgroundFeed = subscribe(current, owner) { session.generation == generation && session.client === current && display.watching }
+        reportConnected()
+    }
+
+    private fun reportConnected() {
         display.reportBackground(if (backgroundFeed == null) WatchStatus.Unsupported else
             WatchStatus.Connected(connection.savedDevices().firstOrNull { it.selected }?.name))
     }
@@ -112,7 +117,7 @@ internal class WatchRuntime private constructor(private val context: Context) {
         @Volatile private var shared: WatchRuntime? = null
 
         fun shared(context: Context): WatchRuntime = shared ?: synchronized(this) {
-            shared ?: WatchRuntime(context.applicationContext).also { shared = it }
+            shared ?: WatchRuntime(context.applicationContext as MobileApplication).also { shared = it }
         }
 
         fun existing(): WatchRuntime? = shared
