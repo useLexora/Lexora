@@ -119,6 +119,7 @@ export const PRODUCT_QUERY_METHODS = {
   'taskMarks.states': query(z.object({ conversationIds: z.array(id).max(PRODUCT_LIMITS.pageItems) }).strict(), z.array(productTaskMarkStateSchema).max(PRODUCT_LIMITS.pageItems)),
   'conversations.list': query(productPageInputSchema.extend({ spaceId: id.nullable().optional() }), productPageSchema(productTaskSummarySchema)),
   'conversations.get': query(z.object({ conversationId: id }).strict(), productTaskSchema.nullable()),
+  'conversations.listBranchVersions': query(productPageInputSchema.extend({ conversationId: id }), productPageSchema(productBranchSchema)),
   'conversations.listBranches': query(productPageInputSchema.extend({ conversationId: id }), productPageSchema(productBranchSchema)),
   'composerDrafts.get': query(z.object({ draftId: id }).strict(), productDraftSchema.nullable()),
   'composerDrafts.list': query(productPageInputSchema, productPageSchema(productDraftSchema)),

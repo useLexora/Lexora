@@ -92,11 +92,23 @@ export const conversationSummarySchema = conversationSchema.extend({
   }).strict().nullable(),
 }).strict()
 
+export const branchNavigationSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('empty') }).strict(),
+  z.object({ kind: z.literal('reply'), forkBranchId: idSchema.nullable() }).strict(),
+  z.object({
+    kind: z.literal('input'),
+    forkBranchId: idSchema.nullable(),
+    originalInputId: idSchema.nullable(),
+    inputId: idSchema,
+  }).strict(),
+])
+
 export const conversationBranchSchema = z.object({
   conversationId: idSchema,
   createdAt: timestampSchema,
   forkedFromMessageId: z.string().nullable(),
   id: idSchema,
+  navigation: branchNavigationSchema.optional(),
   parentBranchId: z.string().nullable(),
 }).strict()
 

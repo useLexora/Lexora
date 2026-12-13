@@ -1189,8 +1189,9 @@ class MainActivity : ComponentActivity() {
     private fun readBranches(current: ProductClient, taskId: String): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
         var cursor: String? = null
+        val method = if (current.supports("conversations.listBranchVersions")) "conversations.listBranchVersions" else "conversations.listBranches"
         do {
-            val page = current.call("conversations.listBranches", JSONObject().put("conversationId", taskId).put("cursor", cursor ?: JSONObject.NULL))
+            val page = current.call(method, JSONObject().put("conversationId", taskId).put("cursor", cursor ?: JSONObject.NULL))
             result.addAll(objects(page.getJSONArray("items")))
             cursor = page.optString("nextCursor").takeUnless { it.isBlank() || it == "null" }
         } while (cursor != null)

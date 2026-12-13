@@ -43,6 +43,55 @@ function rows(database: DatabaseSync) {
 }
 
 describe('independent conversation branches', () => {
+  it('projects the original input through a hidden tool turn and keeps drafts separate from retries', () => {
+    const f = fixture()
+    const conversationId = 'conversation'
+    const at = (i: number) => new Date(Date.parse(now) + i).toISOString()
+    f.turns.prepare(input('active', 'A'))
+    const add = (branchId: string, id: string, role: 'user' | 'assistant' | 'tool', i: number) => f.conversations.createMessage({
+      conversationId,
+      branchId,
+      id,
+      role,
+      runId: role === 'user' ? null : 'active',
+      content: { text: '' },
+      createdAt: at(i),
+    })
+    add('A', 'hidden', 'assistant', 1)
+    add('A', 'tool', 'tool', 2)
+    add('A', 'original', 'user', 3)
+    f.runs.reconcileTerminal('active', 'cancelled', at(4), null)
+    const fork = (id: string, parentBranchId: string, i: number) => f.conversations.createBranch({
+      conversationId,
+      id,
+      parentBranchId,
+      forkedFromMessageId: 'hidden',
+      activate: false,
+      createdAt: at(i),
+    })
+    fork('draft', 'A', 5)
+    fork('edit', 'A', 6)
+    add('edit', 'revised', 'user', 7)
+    fork('again', 'edit', 8)
+    add('again', 'revision', 'user', 9)
+    f.conversations.createBranch({ conversationId, id: 'retry', parentBranchId: 'A', forkedFromMessageId: 'input-active', activate: false, createdAt: at(10) })
+    f.runs.create({ ...f.runs.findById('active')!, branchId: 'retry', id: 'queued-reply', rootRunId: 'queued-reply', status: 'queued', completedAt: null })
+    const versions = f.conversations.listBranches(conversationId, { navigation: true })
+    expect(versions.map(branch => branch.navigation)).toEqual([
+      { kind: 'input', inputId: 'input-active', forkBranchId: null, originalInputId: null },
+      { kind: 'empty' },
+      { kind: 'empty' },
+      { kind: 'input', inputId: 'revised', forkBranchId: 'A', originalInputId: 'original' },
+      { kind: 'input', inputId: 'revision', forkBranchId: 'A', originalInputId: 'original' },
+      { kind: 'reply', forkBranchId: 'A' },
+    ])
+    const queries = new ProductQueries(f.database, 'desktop-local', 'instance')
+    const page = (method: 'conversations.listBranches' | 'conversations.listBranchVersions') =>
+      productPageSchema(productBranchSchema).parse(queries.read(method, { conversationId, limit: 100, cursor: null }))
+    expect(page('conversations.listBranchVersions').items).toMatchObject(versions)
+    expect(page('conversations.listBranches').items.every(branch => !('navigation' in branch))).toBe(true)
+  })
+
   it('admits two root branches with distinct threads while preserving the same-branch lane fence', () => {
     const f = fixture()
     f.turns.prepare({ ...input('run-A', 'A'), expectedActorModelSelection: null })

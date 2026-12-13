@@ -70,7 +70,7 @@ object MobileUiTestDriver {
 
     fun exists(value: String, prefix: Boolean = false): Boolean = find(value, prefix) != null
     fun contains(value: String): Boolean = visit { node -> visible(node) && listOf(node.text?.toString(), node.contentDescription?.toString()).filterNotNull().any { it.contains(value) } } != null
-    fun connected(): Boolean = byId("service-selector")?.contentDescription?.toString()?.endsWith(" · 已连接") == true ||
+    fun connected(): Boolean = visit { visible(it) && it.contentDescription?.toString()?.endsWith(" · 已连接") == true } != null ||
         (existsTag("conversation-settings") && exists("已连接"))
     fun enabled(value: String): Boolean = find(value)?.let { node ->
         var current: AccessibilityNodeInfo = node
@@ -246,18 +246,15 @@ object MobileUiTestDriver {
     }
 
     fun enqueueInput() {
-        openTaskSettings(); click("将当前输入加入队列")
-        returnToConversation()
+        waitUntil { exists("停止回复") && enabled("发送") }
+        click("发送")
     }
 
     fun stopRunningReply() {
-        openTaskSettings(); click("正在运行")
-        waitUntil { exists("选择要停止的运行") }
-        click("正在运行")
+        click("停止回复")
         waitUntil { exists("停止此次运行？") }
         click("停止运行")
-        waitUntil { existsTag("conversation-settings") && !exists("停止此次运行？") }
-        returnToConversation()
+        waitUntil { !exists("停止此次运行？") && !exists("停止回复") }
     }
 
     fun openApprovals() {
@@ -278,8 +275,8 @@ object MobileUiTestDriver {
         if (existsTag("conversation-settings") || existsTag("task-information")) {
             val settingsOpen = existsTag("conversation-settings")
             openExecution()
-            waitUntil { byId("permission-workspace_write-policy")?.isEnabled == true }
-            clickTag("close-permission-picker")
+            waitUntil { exists("智能审批") && visit { visible(it) && it.className?.toString() == "android.widget.RadioButton" && it.isEnabled } != null }
+            click("关闭")
             if (!settingsOpen) returnToConversation()
         } else waitUntil { connected() }
     }

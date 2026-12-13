@@ -111,7 +111,7 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
     requireActiveConversation(options, input.conversationId)
     if (options.isDeleting(input.conversationId))
       throw new BuddyServiceError('VALIDATION_FAILED')
-    return options.conversations.listBranches(input.conversationId)
+    return options.conversations.listBranches(input.conversationId, { navigation: true })
   }))
   disposers.push(registerRuntimeRequest(options.rpc, conversationsRpc.listMessages, async (input) => {
     const conversation = requireActiveConversation(options, input.conversationId)

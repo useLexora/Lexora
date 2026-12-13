@@ -22,6 +22,8 @@ type BranchTurn = Pick<ChatAgentTurn, 'runId' | 'branchId' | 'triggeringMessageI
 interface BranchGroup {
   baseBranchId: string | null
   branchIds: string[]
+  inputIds: Map<string, string>
+  isReply: boolean
   forkedFromMessageId: string | null
 }
 
@@ -191,33 +193,32 @@ function collectBranchGroups(
   const ordered = [...branches].sort((left, right) =>
     left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   )
-  const rootBranches = ordered.filter(branch =>
-    branch.parentBranchId === null && branch.forkedFromMessageId === null,
-  )
   const groups = new Map<string, BranchGroup>()
-  if (rootBranches.length) {
-    groups.set('root', {
-      baseBranchId: null,
-      branchIds: rootBranches.map(branch => branch.id),
-      forkedFromMessageId: null,
-    })
-  }
-
-  const messageBranchById = new Map(messages.map(message => [message.id, message.branchId]))
-  for (const branch of ordered) {
-    if (!branch.parentBranchId || !branch.forkedFromMessageId)
+  const messageById = new Map(messages.map(message => [message.id, message]))
+  for (const { id, parentBranchId, forkedFromMessageId, navigation } of ordered) {
+    if (navigation?.kind === 'empty')
       continue
-    const key = branch.forkedFromMessageId
-    const group = groups.get(key) ?? {
-      baseBranchId: messageBranchById.get(branch.forkedFromMessageId)
-        ?? branch.parentBranchId,
-      branchIds: [messageBranchById.get(branch.forkedFromMessageId)
-        ?? branch.parentBranchId],
-      forkedFromMessageId: branch.forkedFromMessageId,
+    const fork = forkedFromMessageId ? messageById.get(forkedFromMessageId) : undefined
+    const baseBranchId = navigation?.forkBranchId ?? fork?.branchId ?? parentBranchId
+    const kind = navigation?.kind ?? (fork?.role === 'user' ? 'reply' : 'input')
+    const key = forkedFromMessageId ? `${kind}:${forkedFromMessageId}` : 'root'
+    let group = groups.get(key)
+    if (!group) {
+      const hasOriginal = navigation?.kind !== 'input' || navigation.originalInputId !== null
+      group = {
+        baseBranchId,
+        branchIds: baseBranchId && hasOriginal ? [baseBranchId] : [],
+        forkedFromMessageId,
+        inputIds: new Map(),
+        isReply: navigation?.kind === 'reply',
+      }
+      if (baseBranchId && navigation?.kind === 'input' && navigation.originalInputId)
+        group.inputIds.set(baseBranchId, navigation.originalInputId)
+      groups.set(key, group)
     }
-    if (!group.branchIds.includes(branch.id))
-      group.branchIds.push(branch.id)
-    groups.set(key, group)
+    if (navigation?.kind === 'input')
+      group.inputIds.set(id, navigation.inputId)
+    group.branchIds.push(id)
   }
   return [...groups.values()]
 }
@@ -227,7 +228,7 @@ function resolveActiveGroupBranchId(
   activePath: ReadonlyArray<LocalConversationBranch>,
   activePathIds: ReadonlySet<string>,
 ): string | null {
-  if (![...group.branchIds].some(branchId => activePathIds.has(branchId)))
+  if (!group.branchIds.some(branchId => activePathIds.has(branchId)))
     return null
   return activePath.findLast(branch => group.branchIds.includes(branch.id))?.id ?? null
 }
@@ -239,19 +240,18 @@ function resolveNavigatorTargetId(
   actionTurns: ReadonlyArray<BranchTurn>,
   actionMessageIds: ReadonlySet<string>,
 ): string | null {
+  const inputId = group.inputIds.get(activeGroupBranchId)
+  if (inputId)
+    return actionMessageIds.has(inputId) ? inputId : null
   if (group.baseBranchId === null)
     return messages.find(message => message.branchId === activeGroupBranchId && actionMessageIds.has(message.id))?.id ?? null
-  const forkMessage = messages.find(message => message.id === group.forkedFromMessageId)
-  const terminalTurnTarget = forkMessage?.role === 'user'
-    ? resolveTerminalTurnTarget(activeGroupBranchId, forkMessage.id, actionTurns)
+  const terminalTurnTarget = group.forkedFromMessageId
+    ? resolveTerminalTurnTarget(activeGroupBranchId, group.forkedFromMessageId, actionTurns)
     : null
-  if (activeGroupBranchId !== group.baseBranchId) {
+  if (terminalTurnTarget || group.isReply)
     return terminalTurnTarget
-      ?? messages.find(message => message.branchId === activeGroupBranchId && actionMessageIds.has(message.id))?.id
-      ?? null
-  }
-  if (terminalTurnTarget)
-    return terminalTurnTarget
+  if (activeGroupBranchId !== group.baseBranchId)
+    return messages.find(message => message.branchId === activeGroupBranchId && actionMessageIds.has(message.id))?.id ?? null
   const forkIndex = messages.findIndex(message => message.id === group.forkedFromMessageId)
   return forkIndex >= 0 ? messages.slice(forkIndex + 1).find(message => message.branchId === activeGroupBranchId && actionMessageIds.has(message.id))?.id ?? null : null
 }
