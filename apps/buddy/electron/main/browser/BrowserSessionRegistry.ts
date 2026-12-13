@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-export type BrowserSessionProtection = 'operation' | 'runtime' | 'surface' | 'tab'
+export type BrowserSessionProtection = 'workspace' | 'operation' | 'runtime' | 'surface' | 'tab'
 export type BrowserSessionTeardownReason = 'closed' | 'disposed' | 'evicted'
 
 export interface BrowserSessionFactoryContext {

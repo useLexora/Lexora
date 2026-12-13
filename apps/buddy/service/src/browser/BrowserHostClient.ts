@@ -23,6 +23,7 @@ import type {
   BrowserAdapterIssueLeaseParams,
   BrowserAdapterLease,
 } from '../../../shared/browser/browserAdapterProtocol'
+import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import {
@@ -52,6 +53,8 @@ import {
   browserAdapterIssueLeaseParamsSchema,
   browserAdapterLeaseSchema,
 } from '../../../shared/browser/browserAdapterProtocol'
+import { browserTabsResultSchema } from '../../../shared/browser/results'
+import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { requestWithNetworkAuthorization } from '../network/networkAuthorizationContext'
 
@@ -75,6 +78,10 @@ export class BrowserHostClient {
 
   constructor(peer: Pick<RuntimeRpcPeerContract, 'request'> & Partial<Pick<RuntimeRpcPeerContract, 'onRequest'>>) {
     this.#peer = peer
+  }
+
+  async workspace(input: BrowserWorkspaceParams) {
+    return browserTabsResultSchema.parse(await this.#peer.request('host.browser.workspace', browserWorkspaceParamsSchema.parse(input)))
   }
 
   async cancel(conversationId: string, owner: BrowserPageOwner): Promise<BrowserCloseResult> {

@@ -432,6 +432,7 @@ export default {
   'desktop.chat.processToolBrowserElementCount': '{count} interactive elements',
   'desktop.chat.processToolBrowserOpen': 'Open web page',
   'desktop.chat.processToolBrowserRead': 'Read page content',
+  'desktop.chat.processToolBrowserTabs': 'Manage task browser tabs',
   'desktop.chat.processToolBrowserSnapshot': 'Read page snapshot',
   'desktop.chat.processToolApprovalDenied': 'Not approved',
   'desktop.chat.processToolChanges': 'Changes',

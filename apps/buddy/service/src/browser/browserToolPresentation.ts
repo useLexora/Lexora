@@ -6,6 +6,7 @@ import {
   BROWSER_ACTION_KINDS,
   BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT,
 } from '../../../shared/browser'
+import { browserActionDisplayKind } from '../../../shared/browser/actions'
 import {
   readBoolean,
   readOptionalString,
@@ -18,6 +19,7 @@ import {
   BROWSER_OPEN_TOOL_NAME,
   BROWSER_READ_TOOL_NAME,
   BROWSER_SNAPSHOT_TOOL_NAME,
+  BROWSER_TASK_TABS_TOOL_NAME,
   browserToolFailureCodes,
   isBrowserActToolInput,
 } from './browserToolContract'
@@ -44,7 +46,7 @@ export function createBrowserToolPresentation(
   const arguments_ = readRecord(input.arguments)
   const details = readToolDetails(input.result)
   const action = readAction(input.arguments, operation)
-  const actionKind = action?.kind ?? readActionKind(details, operation)
+  const actionKind = action ? browserActionDisplayKind(action) : readActionKind(details, operation)
   const inputSummary = readInputSummary(action)
   const errorCode = readErrorCode(details)
     ?? readExactErrorCode(input.result)
@@ -86,6 +88,8 @@ export function createBrowserToolPresentation(
 }
 
 function readOperation(toolName: string): BrowserToolOperation | null {
+  if (toolName === BROWSER_TASK_TABS_TOOL_NAME)
+    return 'tabs'
   if (toolName === BROWSER_ACT_TOOL_NAME)
     return 'act'
   if (toolName === BROWSER_READ_TOOL_NAME)

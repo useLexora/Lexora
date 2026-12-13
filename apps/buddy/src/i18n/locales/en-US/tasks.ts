@@ -229,6 +229,7 @@ export default {
   'desktop.context.browserSecuritySecure': 'Secure connection',
   'desktop.context.browserShowFileInFolder': 'Open containing folder',
   'desktop.context.browserStop': 'Stop loading',
+  'desktop.context.browserReturnControl': 'Return control',
   'desktop.context.browserTakeControl': 'Pause and take over',
   'desktop.context.browserTakingControl': 'Taking control…',
   'desktop.context.browserToolbar': 'Browser toolbar',

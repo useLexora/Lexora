@@ -122,8 +122,9 @@ export function createBuddyCapabilityFactory(
         getExecutionGrants: context.getExecutionGrants,
         host: services.browserHost,
         getOwner: getBrowserOwner,
+        getTurn: context.getTurn,
         onOpening: context.sessionMode === 'interactive'
-          ? () => services.presentBrowser({ conversationId: context.conversationId, ...getBrowserOwner() })
+          ? (owner, lookupOnly) => services.presentBrowser({ conversationId: context.conversationId, ...owner, lookupOnly })
           : undefined,
       }),
       createWebCapability({ authorizeNetwork: context.authorizeNetwork, service: services.webService, conversationId: context.conversationId }),

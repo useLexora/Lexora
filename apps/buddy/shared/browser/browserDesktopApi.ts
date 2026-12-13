@@ -53,6 +53,7 @@ export interface DesktopBrowserState {
   zoomFactor: number
   canGoBack: boolean
   canGoForward: boolean
+  workState?: 'working' | 'user_controlled'
   controller: 'agent' | 'human'
   controlEpoch: number
   conversationId: string | null
@@ -68,7 +69,7 @@ export interface DesktopBrowserState {
 }
 
 export function canKeepBrowserPageDetached(state: DesktopBrowserState): boolean {
-  return state.controller === 'human' && state.profileMode === 'default'
+  return state.controller === 'human' && !state.workState && state.profileMode === 'default'
     && !state.error && state.status !== 'error' && state.security.kind !== 'certificate-error'
     && (state.url.startsWith('https://') || state.url.startsWith('http://'))
 }
@@ -174,8 +175,10 @@ export interface DesktopBrowserApi {
     sessionId: string,
     profileMode: DesktopBrowserProfileMode,
   ) => Promise<DesktopBrowserState>
+  setManualTabTask: (sessionId: string, conversationId: string) => Promise<void>
   setSurface: (input: DesktopBrowserSetSurfaceInput) => Promise<void>
   showFileInFolder: (sessionId: string) => Promise<boolean>
   stop: (sessionId: string) => Promise<void>
+  returnToAgent: (sessionId: string, controlEpoch: number) => Promise<DesktopBrowserState>
   takeControl: (sessionId: string) => Promise<DesktopBrowserState>
 }

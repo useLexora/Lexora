@@ -3,11 +3,11 @@ import type { TaskBrowserContextTab } from '../../model/context-panel/taskContex
 import type { useTaskContextPanel } from './useTaskContextPanel'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
-import { onScopeDispose, readonly, shallowRef } from 'vue'
+import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { browserTabId, isAgentBrowserTab } from '../../model/context-panel/taskContextPanel'
 
 export function useTaskBrowserSessions(options: {
-  browser: Pick<DesktopBrowserApi, 'ensureSession' | 'close' | 'onStateChanged' | 'onDetachedPageClosed'>
+  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'onStateChanged' | 'onDetachedPageClosed'>
   guestCatalog: BrowserGuestCatalog
   context: Pick<ReturnType<typeof useTaskContextPanel>, 'hasTab' | 'registerAgentBrowser' | 'closeTab' | 'allTabs'>
   closingTabs: ReadonlyMap<string, Promise<boolean>>
@@ -17,6 +17,22 @@ export function useTaskBrowserSessions(options: {
   const browserStates = shallowRef<Readonly<Record<string, DesktopBrowserState>>>({})
   const pendingSessions = new Map<string, Promise<DesktopBrowserState>>()
   const pendingAgentStates = new Map<string, DesktopBrowserState>()
+  watch(() => {
+    const tasks = new Map<string, string>()
+    for (const tab of taskContext.allTabs.value) {
+      if (tab.kind !== 'browser' || tab.conversationId !== null || !tab.scope.startsWith('task:'))
+        continue
+      const session = browserStates.value[tab.id]
+      if (session)
+        tasks.set(session.sessionId, tab.scope.slice('task:'.length))
+    }
+    return tasks
+  }, (tasks, previous) => {
+    for (const [sessionId, conversationId] of tasks) {
+      if (previous?.get(sessionId) !== conversationId)
+        void options.browser.setManualTabTask(sessionId, conversationId).catch(options.onError)
+    }
+  })
   let guestRevision = 0
   let refreshingGuests = false
   let disposed = false
@@ -29,7 +45,7 @@ export function useTaskBrowserSessions(options: {
     if (disposed)
       return
     if (state.owner && state.conversationId) {
-      const id = browserTabId(state.conversationId, browserAgentTabId(state.owner.runId))
+      const id = browserTabId(state.conversationId, browserAgentTabId(state.owner.runId, state.owner.tabId))
       if (closingTabs.has(id))
         return
       if (browserStates.value[id]?.sessionId !== state.sessionId) {
@@ -84,7 +100,7 @@ export function useTaskBrowserSessions(options: {
         const recovered = await Promise.all(guests.map(async (guest) => {
           if (!guest.owner || !guest.conversationId || pendingAgentStates.has(guest.sessionId))
             return null
-          const key = browserAgentTabId(guest.owner.runId)
+          const key = browserAgentTabId(guest.owner.runId, guest.owner.tabId)
           const id = browserTabId(guest.conversationId, key)
           if (closingTabs.has(id) || browserStates.value[id]?.sessionId === guest.sessionId)
             return null
@@ -102,10 +118,10 @@ export function useTaskBrowserSessions(options: {
         for (const state of [...recovered, ...pendingAgentStates.values()]) {
           if (!state?.owner || !state.conversationId || !live.has(state.sessionId))
             continue
-          const id = browserTabId(state.conversationId, browserAgentTabId(state.owner.runId))
+          const id = browserTabId(state.conversationId, browserAgentTabId(state.owner.runId, state.owner.tabId))
           if (closingTabs.has(id))
             continue
-          taskContext.registerAgentBrowser({ conversationId: state.conversationId, runId: state.owner.runId })
+          taskContext.registerAgentBrowser({ conversationId: state.conversationId, runId: state.owner.runId, tabId: state.owner.tabId })
           if (taskContext.hasTab(id))
             browserStates.value = { ...browserStates.value, [id]: state }
         }
@@ -130,7 +146,7 @@ export function useTaskBrowserSessions(options: {
   }
 
   function retainBrowserSession(state: DesktopBrowserState, key?: string) {
-    const id = browserTabId(state.conversationId, state.owner ? browserAgentTabId(state.owner.runId) : key)
+    const id = browserTabId(state.conversationId, state.owner ? browserAgentTabId(state.owner.runId, state.owner.tabId) : key)
     if (disposed || !taskContext.hasTab(id)) {
       if (key && !state.owner && !closingTabs.has(id)) {
         void options.browser.close(state.sessionId).catch(() => {
@@ -195,7 +211,7 @@ export function useTaskBrowserSessions(options: {
       const revision = guestRevision
       try {
         const guests = await options.guestCatalog.refresh()
-        if (revision !== guestRevision || guests.some(guest => guest.conversationId === source.conversationId && guest.owner?.runId === source.runId)) {
+        if (revision !== guestRevision || guests.some(guest => guest.conversationId === source.conversationId && (source.tabId ? guest.owner?.tabId === source.tabId : guest.owner?.runId === source.runId))) {
           options.onError(error)
           return false
         }
@@ -205,7 +221,7 @@ export function useTaskBrowserSessions(options: {
         return false
       }
       for (const [sessionId, state] of pendingAgentStates) {
-        if (state.conversationId === source.conversationId && state.owner?.runId === source.runId)
+        if (state.conversationId === source.conversationId && (source.tabId ? state.owner?.tabId === source.tabId : state.owner?.runId === source.runId))
           pendingAgentStates.delete(sessionId)
       }
       browserStates.value = Object.fromEntries(Object.entries(browserStates.value).filter(([id]) => id !== tab.id))

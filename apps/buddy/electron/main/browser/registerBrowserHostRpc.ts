@@ -39,6 +39,8 @@ import {
   browserAdapterIssueLeaseParamsSchema,
   browserAdapterLeaseSchema,
 } from '../../../shared/browser/browserAdapterProtocol'
+import { browserTabsResultSchema } from '../../../shared/browser/results'
+import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { createHostNetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import { BrowserHostError } from './BrowserHostError'
 import { redactBrowserRuntimeUrl } from './browserPrivacy'
@@ -68,6 +70,15 @@ export function registerBrowserHostRpc(
   options: RegisterBrowserHostRpcOptions,
 ): () => void {
   const disposers = [
+    peer.onRequest('host.browser.workspace', (params) => {
+      const input = browserWorkspaceParamsSchema.parse(params)
+      return runBrowserHostOperation(
+        () => requireBrowserHost(options.getHost()).workspace(input),
+        tabs => ({ ok: true, tabs }),
+        browserTabsResultSchema,
+        'list_tabs',
+      )
+    }),
     peer.onRequest('host.browser.open', async (params, signal, requestId) => {
       const input = browserOpenParamsSchema.parse(params)
       return runBrowserHostOperation(
@@ -208,7 +219,8 @@ export function registerBrowserHostRpc(
           const host = requireBrowserHost(options.getHost())
           const state = host.findAgentSession(input.conversationId, input.owner)
           if (!state)
-            throw new BrowserHostError('BROWSER_SESSION_NOT_FOUND', 'Browser session is unavailable')
+            throw new BrowserHostError(input.owner.tabId ? 'BROWSER_TAB_GONE' : 'BROWSER_SESSION_NOT_FOUND', 'Browser session is unavailable')
+          host.assertOwner(state.sessionId, input.owner)
           return state
         },
         state => ({ ok: true, state: projectBrowserState(state) }),

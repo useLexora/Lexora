@@ -25,6 +25,8 @@ import type {
   BrowserValidateActionResult,
   BrowserWaitSpec,
 } from '../../../shared/browser'
+import type { BrowserTabsResult } from '../../../shared/browser/results'
+import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
 import type { BrowserActionClassification } from '../approvals/browser/classifyBrowserAction'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
@@ -33,7 +35,9 @@ import type {
   OpenBrowserUrlInput,
 } from './BrowserHostClient'
 import { createHash, randomUUID } from 'node:crypto'
-import { getBrowserActionRef } from '../../../shared/browser'
+import { getBrowserActionRef, supportsBrowserTargetAction } from '../../../shared/browser'
+import { browserActionDisplayKind } from '../../../shared/browser/actions'
+import { sameBrowserExecution } from '../../../shared/browser/session'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { classifyBrowserAction } from '../approvals/browser/classifyBrowserAction'
@@ -63,6 +67,7 @@ export type BrowserActionApprovalValidationResult
     | null
 
 export interface BrowserCapabilityHost {
+  workspace?: (input: BrowserWorkspaceParams) => Promise<BrowserTabsResult>
   acquireControl: (
     input: BrowserAcquireControlParams,
   ) => Promise<BrowserAcquireControlResult>
@@ -274,7 +279,7 @@ export class BrowserCapabilityService {
     })
     if ('blocked' in classification)
       return classification
-    if (target && !supportsObservedAction(target, resolved.action)) {
+    if (target && !supportsBrowserTargetAction(target, resolved.action)) {
       return staleClassification()
     }
     if (classification.access === 'interaction') {
@@ -434,9 +439,10 @@ export class BrowserCapabilityService {
       if (!this.#host.findSession || !this.#owner)
         return sessionNotFound()
       const recovered = await this.#host.findSession(this.#conversationId, this.#owner)
+      if (!recovered.ok)
+        return recovered
       if (
-        !recovered.ok
-        || recovered.state.conversationId !== this.#conversationId
+        recovered.state.conversationId !== this.#conversationId
         || !sameOwner(recovered.state.owner, this.#owner)
       ) {
         return sessionNotFound()
@@ -526,9 +532,10 @@ export class BrowserCapabilityService {
   close(): Promise<BrowserCloseResult> { return this.#queue(() => this.#close()) }
 
   async #close(): Promise<BrowserCloseResult> {
-    const sessionId = this.#sessionId
-    if (!sessionId)
-      return sessionNotFound()
+    const current = await this.#getState()
+    if (!current.ok)
+      return current
+    const sessionId = current.state.sessionId
     const result = await this.#host.close(sessionId, this.#owner!)
     if (result.ok || isUnavailable(result.error.code)) {
       this.#setBinding(null)
@@ -655,7 +662,7 @@ export class BrowserCapabilityService {
 }
 
 function sameOwner(left: BrowserPageOwner | null | undefined, right: BrowserPageOwner | null | undefined): boolean {
-  return !!left && !!right && left.runId === right.runId && left.buddyId === right.buddyId
+  return !!left && !!right && sameBrowserExecution(left, right) && left.tabId === right.tabId
 }
 
 function cloneGrant(grant: DirectoryGrant): DirectoryGrant {
@@ -724,7 +731,7 @@ function createBrowserApprovalReview(
   target: BrowserObservedElement | null,
 ): BrowserApprovalReviewInput {
   const review = {
-    action: input.action.kind,
+    action: browserActionDisplayKind(input.action),
     documentRevision: observation.documentRevision,
     effect: null,
     key: input.action.kind === 'press' ? input.action.key : null,
@@ -766,30 +773,6 @@ function createBrowserActionDigest(
 
 function staleApprovalValidation(): BrowserActionApprovalValidationResult {
   return { blocked: true, reason: 'BROWSER_TARGET_STALE' }
-}
-
-function supportsObservedAction(
-  target: BrowserObservedElement,
-  action: BrowserCapabilityActParams['action'],
-): boolean {
-  switch (action.kind) {
-    case 'click':
-    case 'fill':
-    case 'select':
-    case 'type':
-      return target.actions.includes(action.kind)
-    case 'dblclick':
-      return target.actions.includes('click')
-    case 'hover':
-      return target.inputMode !== 'human'
-    case 'press':
-      return target.actions.length > 0
-    case 'scroll':
-    case 'wait':
-      return true
-    default:
-      return false
-  }
 }
 
 function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

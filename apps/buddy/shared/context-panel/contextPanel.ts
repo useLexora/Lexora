@@ -1,13 +1,17 @@
 import { z } from 'zod'
+import { browserTabIdSchema, browserTurnSchema } from '../browser/session'
 
 export const contextPanelSourceSchema = z.object({
   conversationId: z.string().min(1).max(128),
+  tabId: browserTabIdSchema.optional(),
   runId: z.string().regex(/^[A-Z0-9][\w-]{0,127}$/i),
 }).strict()
 
 export const browserPresentationSourceSchema = contextPanelSourceSchema.extend({
+  turn: browserTurnSchema.optional(),
+  lookupOnly: z.boolean().optional(),
   buddyId: z.string().min(1).max(128),
-})
+}).refine(source => Boolean(source.turn) === Boolean(source.tabId) && (!source.lookupOnly || !!source.tabId))
 export type BrowserPresentationSource = z.infer<typeof browserPresentationSourceSchema>
 
 export const contextPanelTargetSchema = z.object({

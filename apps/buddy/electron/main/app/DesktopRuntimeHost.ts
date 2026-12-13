@@ -298,11 +298,18 @@ export class DesktopRuntimeHost {
           return {}
         }),
         peer.onRequest(contextPanelRpc.presentBrowser, (params) => {
-          const { buddyId, ...source } = browserPresentationSourceSchema.parse(params)
+          const { buddyId, turn, lookupOnly, ...source } = browserPresentationSourceSchema.parse(params)
           const host = this.#browser.host
           if (!host)
             throw new Error('BROWSER_HOST_UNAVAILABLE')
-          host.ensureAgentSession(source.conversationId, { runId: source.runId, buddyId })
+          const owner = { runId: source.runId, buddyId, ...(turn && { turn }), ...(source.tabId && { tabId: source.tabId }) }
+          if (lookupOnly) {
+            if (!host.findAgentSession(source.conversationId, owner))
+              throw new Error('BROWSER_TAB_GONE')
+          }
+          else {
+            host.ensureAgentSession(source.conversationId, owner)
+          }
           return this.contextPanel.execute({ action: 'open', target: { kind: 'browser', source } }, 'harness')
         }),
         registerWebHostRpc(peer, this.#webHost!),

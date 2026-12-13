@@ -16,7 +16,7 @@ function fixture() {
   const gate = deferred<DesktopBrowserState>()
   let sessionOpen = true
   let detachedClose!: Parameters<DesktopBrowserApi['onDetachedPageClosed']>[0]
-  const browser: Pick<DesktopBrowserApi, 'onStateChanged' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'navigate'> = {
+  const browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'onStateChanged' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'navigate'> = {
     navigate: async (sessionId, url) => ({ sessionId, conversationId: 'conversation', url } as DesktopBrowserState),
     onStateChanged: () => () => {},
     onDetachedPageClosed(listener) {
@@ -26,6 +26,7 @@ function fixture() {
     onGuestsChanged: () => () => {},
     listGuests: async () => [],
     listDetachedSessions: async () => [],
+    setManualTabTask: async () => {},
     ensureSession: () => gate.promise,
     close: async () => { sessionOpen = false },
     openFile: async () => { throw new Error('Unexpected file link') },

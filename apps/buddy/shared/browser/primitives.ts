@@ -16,9 +16,12 @@ export const BROWSER_ERROR_CODES = [
   'BROWSER_SESSION_LIMIT_REACHED',
   'BROWSER_SESSION_NOT_FOUND',
   'BROWSER_TARGET_STALE',
+  'BROWSER_TAB_REQUIRED',
+  'BROWSER_TAB_GONE',
 ] as const
 
 export const BROWSER_RECOVERY_ACTIONS = [
+  'list_tabs',
   'read_again',
   'open_again',
   'request_human_control',

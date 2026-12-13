@@ -26,6 +26,7 @@ function fixture(overrides: Partial<PanelOptions> = {}) {
       listGuests: async () => [],
       listDetachedSessions: async () => [],
       onDetachedPageClosed: () => () => {},
+      setManualTabTask: async () => {},
       ensureSession: async conversationId => state('session', conversationId),
       close: async () => {},
       openFile: async () => { throw new Error('Unexpected file link') },

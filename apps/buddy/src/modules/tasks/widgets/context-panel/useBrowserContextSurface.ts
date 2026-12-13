@@ -20,6 +20,7 @@ interface UseBrowserContextSurfaceOptions {
   api: DesktopBrowserApi
   conversationId: Readonly<Ref<string | null>>
   guestHost: Pick<DesktopBrowserGuestSurfaceHost, 'show' | 'hide'>
+  controlBar?: Readonly<Ref<HTMLElement | null>>
   surfaceElement: Readonly<Ref<HTMLElement | null>>
 }
 
@@ -56,6 +57,7 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
   const presented = useBrowserSurface({
     pageId: computed(() => state.value?.pageId ?? null),
     element: options.surfaceElement,
+    controlBar: options.controlBar,
     visible: options.visible,
     guestHost: options.guestHost,
     sessionId: computed(() => state.value?.sessionId ?? null),
@@ -237,12 +239,15 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
 
   async function takeControl(): Promise<boolean> {
     const sessionId = state.value?.sessionId
-    if (!sessionId || state.value?.controller !== 'agent' || isTakingControl.value)
+    const current = state.value
+    if (!sessionId || !current || (!current.workState && current.controller !== 'agent') || isTakingControl.value)
       return false
     const currentLifecycle = lifecycle
     isTakingControl.value = true
     try {
-      return await updateSessionState(sessionId, () => options.api.takeControl(sessionId))
+      return await updateSessionState(sessionId, () => current.workState === 'user_controlled'
+        ? options.api.returnToAgent(sessionId, current.controlEpoch)
+        : options.api.takeControl(sessionId))
     }
     catch {
       return false

@@ -6,8 +6,10 @@ import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shar
 import type { BrowserPageOwner } from '../../../shared/browser/session'
 import type { BrowserOperationGuard } from './BrowserOperationGuard'
 import type { BrowserSecurityPage, BrowserSecuritySession } from './BrowserSecurityPolicy'
+import { randomUUID } from 'node:crypto'
 import { DESKTOP_BROWSER_ERROR_CODES } from '../../../shared/browser/browserDesktopApi'
 import { browserZoomFactorSchema, stepBrowserZoom } from '../../../shared/browser/browserPreferences'
+import { BrowserActionCursor } from './BrowserActionCursor'
 import { BrowserDebugger } from './BrowserDebugger'
 import { BrowserElementPicker } from './BrowserElementPicker'
 import { BrowserHostError } from './BrowserHostError'
@@ -17,6 +19,7 @@ import { BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPo
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
 export interface BrowserPage extends BrowserSecurityPage {
+  executeJavaScriptInIsolatedWorld?: WebContents['executeJavaScriptInIsolatedWorld']
   debugger: BrowserSecurityPage['debugger'] & Pick<WebContents['debugger'], 'on' | 'off'>
   isCurrentlyAudible: () => boolean
   getBackgroundThrottling: () => boolean
@@ -59,6 +62,7 @@ export interface BrowserSessionState {
   zoomFactor: number
   canGoBack: boolean
   canGoForward: boolean
+  workState?: 'working' | 'user_controlled'
   controller: 'human' | 'agent'
   controlEpoch: number
   conversationId: string | null
@@ -95,6 +99,9 @@ interface BrowserPageSessionOptions {
 }
 
 export class BrowserPageSession {
+  manualTaskId?: string
+  readonly tabId: string
+  readonly pendingRequests = new Set<Promise<void>>()
   readonly networkAuthorization = new BrowserNetworkAuthorization()
   actionTail = Promise.resolve()
   activeNavigationSequence: number | null = null
@@ -118,6 +125,7 @@ export class BrowserPageSession {
   #activity: BrowserPageActivity | null = null
   pageReady = createBrowserPageDeferred()
   securityPolicy: BrowserSecurityPolicy | null = null
+  readonly cursor = new BrowserActionCursor()
   semanticDriver: SemanticBrowserDriver | null = null
   shouldClearBootstrapHistory = true
   readonly state: BrowserSessionState
@@ -127,6 +135,7 @@ export class BrowserPageSession {
   constructor(options: BrowserPageSessionOptions) {
     this.#options = options
     this.state = options.state
+    this.tabId = this.state.owner?.tabId ?? `t${randomUUID().replaceAll('-', '').slice(0, 12)}`
     this.descriptor = options.descriptor
   }
 
@@ -277,6 +286,11 @@ export class BrowserPageSession {
     page.setZoomMode('isolated')
     page.setZoomFactor(this.state.zoomFactor)
     this.semanticDriver = new SemanticBrowserDriver({
+      cursor: {
+        visible: () => this.page === page && this.state.visible && this.state.workState === 'working',
+        show: point => this.cursor.show(page, point),
+        clear: () => this.cursor.clear(),
+      },
       connection: this.#connection,
       createId: this.#options.createId,
       page,
@@ -702,6 +716,7 @@ export class BrowserPageSession {
       this.semanticDriver?.dispose()
     }
     catch {}
+    void this.cursor.clear()
     this.semanticDriver = null
     for (const removeListener of this.#listeners) {
       try {
