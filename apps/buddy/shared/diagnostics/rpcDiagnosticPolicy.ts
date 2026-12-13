@@ -1,6 +1,7 @@
 const pollingMethods = new Set([
   'chat.queue.list',
   'approvals.list',
+  'conversations.listOutline',
   'conversations.listTimeline',
   'runs.readEventPage',
   'taskMarks.states',

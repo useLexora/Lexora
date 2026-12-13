@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { storageError, syncStorageDirectory, syncStorageFile } from '../../../platform/storage/storageFiles'
 import { openBuddyDatabase, openBuddySqliteDatabase } from './database'
 import { BUDDY_MIGRATION_SCHEMA_VERSION, BUDDY_SCHEMA_VERSION } from './schema'
+import { resetTaskHistoryOrder } from './taskHistoryOrder'
 
 export function snapshotDatabaseVersion(databasePath: string): number {
   const database = new DatabaseSync(databasePath, { readOnly: true })
@@ -61,6 +62,7 @@ export async function rewriteIsolatedSnapshotDatabase<T>(databasePath: string, o
     database.exec(`PRAGMA user_version = ${BUDDY_MIGRATION_SCHEMA_VERSION}; COMMIT; PRAGMA foreign_keys = ON`)
     const result = await operation(database)
     database.exec('BEGIN IMMEDIATE')
+    resetTaskHistoryOrder(database)
     for (const definition of schema.filter(item => item.type === 'trigger' || item.type === 'view'))
       database.exec(definition.sql)
     if (database.prepare('PRAGMA foreign_key_check').all().length || database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok')

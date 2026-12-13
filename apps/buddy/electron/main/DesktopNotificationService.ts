@@ -143,7 +143,7 @@ export class DesktopNotificationService {
       )
       const [conversationResult, executionsResult] = await Promise.all([
         this.#options.request('conversations.get', { conversationId: run.conversationId }),
-        this.#options.request('executions.list', { conversationId: run.conversationId, branchId: run.branchId }),
+        this.#options.request('executions.list', { conversationId: run.conversationId, branchId: run.branchId, rootRunIds: [run.rootRunId ?? run.id] }),
       ])
       const conversation = conversationResponseSchemas.conversation.parse(conversationResult)
       const execution = executionPresentationRpc.list.response.parse(executionsResult).find(item => item.runId === run.id)

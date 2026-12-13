@@ -66,7 +66,7 @@ function mountNavigation() {
     session: {
       activeBranchId,
       activeConversationId: shallowRef('conversation'),
-      listActiveConversationMessages: async () => [],
+      listActiveOutline: async () => [],
     },
     execution: {
       canNavigateBranches: computed(() => !editing.value && !sending.value && !mutating.value),

@@ -11,6 +11,7 @@ export function useChatExecutionTree(options: {
   conversationId: Readonly<Ref<string | null>>
   branchId: Readonly<Ref<string | null>>
   ready: Readonly<Ref<boolean>>
+  rootRunIds?: Readonly<Ref<readonly string[]>>
   api: LocalChatApi['executions']
   onError: (error: unknown) => void
 }): TaskExecutionTree {
@@ -50,7 +51,8 @@ export function useChatExecutionTree(options: {
     const current = () => !disposed && options.ready.value && request === generation
       && scope.conversationId === options.conversationId.value && scope.branchId === options.branchId.value
     try {
-      const value = await options.api.list(scope)
+      const rootRunIds = options.rootRunIds?.value
+      const value = await options.api.list(rootRunIds ? { ...scope, rootRunIds: [...rootRunIds] } : scope)
       if (!current())
         return
       records.value = value
@@ -95,7 +97,7 @@ export function useChatExecutionTree(options: {
       void refresh()
     }, 60)
   })
-  watch(() => [options.conversationId.value, options.branchId.value, options.ready.value] as const, (scope, previous) => {
+  watch([options.conversationId, options.branchId, options.ready, () => JSON.stringify(options.rootRunIds?.value)], (scope, previous) => {
     generation++
     if (scope[0] !== previous?.[0] || scope[1] !== previous?.[1]) {
       records.value = []

@@ -37,7 +37,7 @@ export function chatToolPreviewPath(node: Pick<ChatAgentToolNode, 'presentation'
 export function canExpandChatTool(node: ChatAgentToolNode, canPreviewFile?: (path: string) => boolean): boolean {
   const p = node.presentation
   const previewPath = chatToolPreviewPath(node)
-  return p.card === 'terminal'
+  return !!node.deferred || p.card === 'terminal'
     || (p.card === 'directory-authorization' && Boolean(p.requestedRoot || p.selectedRoot))
     || (p.card === 'image' && Boolean(p.prompt || p.reference || p.artifactIds.length))
     || (node.status !== 'denied' && 'output' in p && Boolean(p.output))

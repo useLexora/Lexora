@@ -132,6 +132,7 @@ describe('useTaskCapability', () => {
       await chat.initialize()
       await vi.waitFor(() => expect(chat.workspace.execution.inputExecution.value?.runId).toBe(child.runId))
       await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'pending', totalTokens: null }))
+      await vi.waitUntil(() => vi.mocked(api.localChat.context.getUsageSnapshot).mock.calls.length > 0)
       expect(vi.mocked(api.localChat.context.getUsageSnapshot).mock.calls.at(-1)?.[0]).toMatchObject({
         actorId: 'default',
         runId: child.runId,
@@ -317,7 +318,7 @@ describe('useTaskCapability', () => {
     const scope = effectScope()
     const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
     let completed = false
-    const initialization = chat.initialize().then(() => {
+    const initialization = chat.initialize('reading').then(() => {
       completed = true
     })
     try {
@@ -326,7 +327,10 @@ describe('useTaskCapability', () => {
         expect(messages.map(message => message.id)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2'])
       })
       expect(chat.workspace.restoration.state.value).toBe('restoring')
-      expect(completed).toBe(false)
+      expect(completed).toBe(true)
+      expect(chat.workspace.status.isLoading.value).toBe(false)
+      chat.workspace.composer.updateComposerContent('pending', null)
+      expect(chat.workspace.composer.hasUnsentContent.value).toBe(false)
     }
     finally {
       gate.resolve()
@@ -1033,10 +1037,10 @@ function createTestTask(api: ReturnType<typeof createDesktopApi>, initialTarget?
 
   return {
     ...chat,
-    async initialize() {
+    async initialize(mode?: 'reading' | 'interactive') {
       await appState.initialize()
       await appState.refreshRuntimeDependentState(new ServiceHost())
-      await chat.initialize()
+      await chat.initialize(mode)
     },
   }
 }
@@ -1381,6 +1385,7 @@ function createDesktopApi() {
         markSeen: vi.fn(async () => ({ items: [], unseenCount: 0 })),
       },
       conversations: {
+        onHistoryChanged: vi.fn(() => () => {}),
         onTimelineChanged: vi.fn(() => () => {}),
         onChanged: vi.fn(() => () => {}),
         activateBranch: vi.fn(),

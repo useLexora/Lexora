@@ -3,6 +3,7 @@ import type { BackupScope } from '../../../shared/storage/backupScope'
 import { storageError } from '../../../platform/storage/storageFiles'
 import { backupCapabilityOwners, backupMergeColumns, backupTables, backupTableScopes, databaseRowScope, persistenceIdentityTables } from './backupDatabasePolicy'
 import { reconcileRestoredTaskState } from './restoreTaskState'
+import { resetTaskHistoryOrder } from './taskHistoryOrder'
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`
 function columns(database: DatabaseSync, table: string) {
@@ -183,6 +184,8 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
         }
       }
     }
+    if (targetTables.has('task_history_order'))
+      resetTaskHistoryOrder(target)
     for (const trigger of triggers)
       target.exec(String(trigger.sql))
     const invalidateProvider = target.prepare('DELETE FROM provider_resolution_checkpoints WHERE provider_id = ?')

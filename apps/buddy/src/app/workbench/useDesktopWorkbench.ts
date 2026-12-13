@@ -128,7 +128,11 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
           return false
         if (canvas && selected.state.viewMode !== 'canvas')
           controller.updateView(selected.id, { state: { ...selected.state, viewMode: 'canvas' } })
-        return target.editMessageId ? task.workspace.execution.editUserMessage(target.editMessageId) : true
+        if (!target.editMessageId)
+          return true
+        await task.initialize('interactive')
+        return !target.signal?.aborted && controller.context.view?.id === selected.id && pool.peek(resource) === task && task.workspace.restoration.state.value === 'ready'
+          && task.workspace.execution.editUserMessage(target.editMessageId)
       },
     }),
   }, (previous, task, resource) => {
@@ -283,7 +287,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }
   async function newTask(destination: { spaceId?: string | null, paneId?: string, direction?: SplitDirection } = {}): Promise<void> {
     const { spaceId = null, paneId = center(), direction } = destination
-    await activateTask(draftResource(crypto.randomUUID(), spaceId), labels().newTask, { paneId, direction })
+    await pool.newDraft(spaceId, resource => activateTask(resource, labels().newTask, { paneId, direction }))
   }
   async function prepareNewTaskInput(sourceViewId: string, prepare: (viewId: string) => Promise<boolean>, signal: AbortSignal): Promise<boolean> {
     let accepted = false

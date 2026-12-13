@@ -9,6 +9,7 @@ import { conversationTreePreview } from '@buddy-shared/conversation/conversation
 import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { DesktopChatComposerFrame } from '@/modules/prompt-input/ui'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
@@ -41,7 +42,7 @@ defineSlots<{
   composerLeadingContext?: () => unknown
 }>()
 const paneHeightStyle = computed(() => ({ '--task-pane-height': `${props.paneHeight}px` }))
-const executionTree = provideExecutionTree(props.workspace.executionTree)
+const executionTree = provideExecutionTree(props.workspace.executionTree, props.workspace.transcript.loadActivityDetail)
 provideChatBuddyIdentity(() => [
   ...props.workspace.transcript.runs.value,
   ...executionTree.records.value.map(execution => ({ id: execution.runId, buddyId: execution.buddyId })),
@@ -147,6 +148,12 @@ useTaskResultRead({
     || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
     || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
 })
+
+const freshDraft = computed(() => props.workspace.restoration.freshDraft?.value === true)
+watch(composerRef, (composer) => {
+  if (composer && freshDraft.value && props.active && composerVisible.value)
+    composer.focus()
+}, { flush: 'post', once: true })
 
 async function focusComposer() {
   if (!composerVisible.value)
@@ -412,6 +419,7 @@ function openDetailChanges(id: string) {
           />
           <div v-show="composerVisible" class="desktop-chat-page__composer-wrapper relative w-full min-w-0">
             <DesktopTaskComposer
+              v-if="workspace.restoration.state.value === 'ready' || (freshDraft && workspace.restoration.state.value === 'restoring')"
               ref="composerRef"
               :workspace-unavailable="workspaceUnavailable"
               :check-workspace="checkWorkspace"
@@ -433,6 +441,7 @@ function openDetailChanges(id: string) {
                 <slot name="composerLeadingContext" />
               </template>
             </DesktopTaskComposer>
+            <DesktopChatComposerFrame v-else-if="workspace.restoration.state.value === 'restoring'" single-line-toolbar class="invisible pb-6" aria-hidden="true" />
           </div>
         </div>
       </footer>

@@ -86,6 +86,7 @@ export function registerConversationIpc(context: LocalChatIpcContext): void {
 
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsSetModelSelection, (_event, input) => request(conversationsRpc.setModelSelection, conversationRequestSchemas.conversationModelSelection.parse(input)))
 
+  handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListOutline, (_event, input) => request(conversationsRpc.listOutline, conversationsRpc.listOutline.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListTimeline, (_event, input) => request(conversationsRpc.listTimeline, conversationRequestSchemas.conversationTimeline.parse(input)))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.chatStartTurn, (_event, input) => request(chatRpc.startTurn, chatRequestSchemas.startTurn.parse(input)))

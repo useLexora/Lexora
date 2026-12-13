@@ -7,6 +7,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { mergeConversationTimelinePages, timelineItemKey } from '../../model/runs/chatTimelineMerge'
 import { useChatRunProjection } from './useChatRunProjection'
 
+const INITIAL_TIMELINE_PAGE_SIZE = 32
 const TIMELINE_PAGE_SIZE = 100
 const SNAPSHOT_RECONCILIATION_EVENT_TYPES = new Set([
   'approval.requested',
@@ -26,13 +27,15 @@ interface ProjectionRequest {
 
 interface RefreshFlight {
   dirty: boolean
-  snapshot: PromiseWithResolvers<void>
+  snapshot: PromiseWithResolvers<void | { error: unknown }>
   promise: Promise<void>
   request: ProjectionRequest
 }
 
 export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
   const projection = useChatRunProjection()
+  const detailReads = new Map<string, Promise<void>>()
+  let nextDetailRead = Promise.resolve()
   const isLoadingOlderMessages = shallowRef(false)
   const settledScopeKey = shallowRef<string | null>(null)
   const scopeKey = computed(() => options.activeConversationId.value && options.activeBranchId.value
@@ -95,11 +98,11 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
     selectProjection(conversationId, branchId)
     if (refreshFlight) {
       refreshFlight.dirty = true
-      return waitForEvents ? refreshFlight.promise : refreshFlight.snapshot.promise
+      return waitForEvents ? refreshFlight.promise : waitForSnapshot(refreshFlight)
     }
     const flight: RefreshFlight = {
       dirty: false,
-      snapshot: Promise.withResolvers<void>(),
+      snapshot: Promise.withResolvers<void | { error: unknown }>(),
       promise: Promise.resolve(),
       request: { branchId, conversationId, generation },
     }
@@ -108,7 +111,13 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
         refreshFlight = null
     })
     refreshFlight = flight
-    return waitForEvents ? flight.promise : flight.snapshot.promise
+    return waitForEvents ? flight.promise : waitForSnapshot(flight)
+  }
+
+  async function waitForSnapshot(flight: RefreshFlight) {
+    const failure = await flight.snapshot.promise
+    if (failure)
+      throw failure.error
   }
 
   async function drainRefreshFlight(flight: RefreshFlight): Promise<void> {
@@ -121,13 +130,14 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
   async function loadEventWindows(page: LocalConversationTimelinePage, request: ProjectionRequest) {
     const read = options.api.conversations.readEventPage
     if (!page.eventWindows)
-      return true
-    let complete = true
+      return
     const windows = new Map(page.eventWindows.map(window => [window.runId, window]))
     for (const run of page.runs) {
       if (!isCurrent(request))
-        return false
+        return
       const window = windows.get(run.id) ?? { runId: run.id, count: 0, throughSequence: 0 }
+      if (window.summarized)
+        continue
       const prior = projection.loadedWindows.get(run.id)
       if (run.errorCode === 'EVENT_LOG_CORRUPTED') {
         projection.commitWindow(window, [], 'quarantined')
@@ -141,7 +151,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
       const afterSequence = append ? prior.throughSequence : 0
       const events = await readRunEventWindow(read, { conversationId: request.conversationId, runId: run.id, throughSequence: window.throughSequence, afterSequence }, () => isCurrent(request))
       if (!isCurrent(request))
-        return false
+        return
       if (projection.loadedWindows.get(run.id) !== prior)
         continue
       if (events.length !== window.count - (append ? prior.count : 0)) {
@@ -149,14 +159,12 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
         if (changedWindows.get(run.id) === version)
           throw Object.assign(new Error('SOURCE_CHANGED'), { code: 'SOURCE_CHANGED' })
         changedWindows.set(run.id, version)
-        complete = false
         scheduleRefresh()
         continue
       }
       changedWindows.delete(run.id)
       projection.commitWindow(window, events, append ? 'append' : 'replace')
     }
-    return complete
   }
 
   async function refreshSnapshot(flight: RefreshFlight): Promise<void> {
@@ -164,10 +172,10 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
     try {
       const [latest, approvals] = await Promise.all([
         options.api.conversations.listTimeline({
-          eventView: 'paged',
+          eventView: 'reading',
           branchId: request.branchId,
           conversationId: request.conversationId,
-          limit: TIMELINE_PAGE_SIZE,
+          limit: INITIAL_TIMELINE_PAGE_SIZE,
         }),
         options.api.approvals.list({ conversationId: request.conversationId, branchId: request.branchId, limit: 100, status: 'pending' }),
       ])
@@ -179,7 +187,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
         if (!rememberedStart || page.items.some(item => timelineItemKey(item) === rememberedStart))
           break
         const older = await options.api.conversations.listTimeline({
-          eventView: 'paged',
+          eventView: 'reading',
           branchId: request.branchId,
           conversationId: request.conversationId,
           cursor: page.nextCursor,
@@ -191,20 +199,73 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
       }
       if (isCurrent(request)) {
         projection.applySnapshot(page, approvals)
+        settledScopeKey.value = `${request.conversationId}:${request.branchId}`
         flight.snapshot.resolve()
-        if (await loadEventWindows(page, request) && isCurrent(request))
-          settledScopeKey.value = `${request.conversationId}:${request.branchId}`
+        await loadEventWindows(page, request)
       }
     }
     catch (error) {
       if (isCurrent(request)) {
-        settledScopeKey.value = `${request.conversationId}:${request.branchId}`
+        flight.snapshot.resolve({ error })
         options.onError(error)
       }
     }
     finally {
       flight.snapshot.resolve()
     }
+  }
+
+  let loadingForward = false
+  async function readForward(target: { anchorMessageId: string } | { newerCursor: string }, current: () => boolean) {
+    const request = currentRequest()
+    if (!request || !current())
+      return false
+    const valid = () => isCurrent(request) && current()
+    try {
+      const page = await options.api.conversations.listTimeline({
+        eventView: 'reading',
+        branchId: request.branchId,
+        conversationId: request.conversationId,
+        ...target,
+        limit: 'anchorMessageId' in target ? INITIAL_TIMELINE_PAGE_SIZE : TIMELINE_PAGE_SIZE,
+      })
+      if (!valid() || !page.items.length)
+        return false
+      await loadEventWindows(page, request)
+      if (!valid())
+        return false
+      projection.displayPage(page, 'newerCursor' in target)
+      return true
+    }
+    catch (error) {
+      if (valid())
+        options.onError(error)
+      return false
+    }
+  }
+
+  function showLatest() {
+    projection.reading.value = null
+  }
+
+  async function seekMessage(id: string, current: () => boolean) {
+    if (projection.latest.value.some(item => item.kind === 'message' && item.id === id)) {
+      if (current())
+        showLatest()
+      return current()
+    }
+    return readForward({ anchorMessageId: id }, current)
+  }
+
+  async function loadNewerMessages() {
+    const cursor = projection.reading.value?.newer
+    if (!cursor || loadingForward)
+      return false
+    loadingForward = true
+    try {
+      return await readForward({ newerCursor: cursor }, () => projection.reading.value?.newer === cursor)
+    }
+    finally { loadingForward = false }
   }
 
   async function loadOlderMessages(): Promise<boolean> {
@@ -215,7 +276,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
     isLoadingOlderMessages.value = true
     try {
       const page = await options.api.conversations.listTimeline({
-        eventView: 'paged',
+        eventView: 'reading',
         branchId: request.branchId,
         conversationId: request.conversationId,
         cursor,
@@ -235,6 +296,64 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
       if (isCurrent(request))
         isLoadingOlderMessages.value = false
     }
+  }
+
+  const loadActivityDetail: ChatRunSync['loadActivityDetail'] = async (details) => {
+    const request = currentRequest()
+    if (!request)
+      return
+    for (const [runId, items] of Map.groupBy(details, detail => detail.runId)) {
+      if (!isCurrent(request))
+        return
+      const window = projection.loadedWindows.get(runId)
+      if (!window?.summarized)
+        continue
+      const wanted = new Set(items.map(detail => detail.sequence))
+      const sequences = projection.state.runEventBuckets.value.get(runId)?.events.filter(event => wanted.has(event.sequence) && 'detailDeferred' in event && event.detailDeferred).map(event => event.sequence).sort((a, b) => a - b)
+      if (sequences?.length)
+        await hydrateDetails(request, runId, sequences)
+    }
+  }
+
+  function hydrateDetails(request: ProjectionRequest, runId: string, sequences: number[]) {
+    const window = projection.loadedWindows.get(runId)
+    const current = () => isCurrent(request) && projection.loadedWindows.get(runId) === window
+    const key = JSON.stringify([runId, window?.throughSequence, window?.count, sequences])
+    const pending = detailReads.get(key)
+    if (pending)
+      return pending
+    const read = nextDetailRead.then(async () => {
+      const events: LocalRunEvent[] = []
+      for (let index = 0; index < sequences.length && current(); index++) {
+        const afterSequence = sequences[index]! - 1
+        while (sequences[index + 1] === sequences[index]! + 1)
+          index++
+        events.push(...await readRunEventWindow(options.api.conversations.readEventPage, {
+          conversationId: request.conversationId,
+          runId,
+          afterSequence,
+          throughSequence: sequences[index]!,
+        }, current))
+      }
+      if (!current())
+        return
+      if (events.length !== sequences.length) {
+        scheduleRefresh()
+        throw new Error('SOURCE_CHANGED')
+      }
+      projection.appendEvents(events)
+    }).catch((error) => {
+      if (isCurrent(request)) {
+        options.onError(error)
+        throw error
+      }
+    }).finally(() => {
+      if (detailReads.get(key) === read)
+        detailReads.delete(key)
+    })
+    nextDetailRead = read.catch(() => {})
+    detailReads.set(key, read)
+    return read
   }
 
   function handleRunEvent(event: LocalRunEvent) {
@@ -331,6 +450,8 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
   }
 
   function invalidatePendingWork() {
+    detailReads.clear()
+    nextDetailRead = Promise.resolve()
     generation += 1
     changedWindows.clear()
     refreshFlight?.snapshot.resolve()
@@ -361,7 +482,11 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
     handleRunEvent,
     isLoadingOlderMessages,
     isLoadingConversation,
+    loadActivityDetail,
     loadOlderMessages,
+    loadNewerMessages,
+    seekMessage,
+    showLatest,
     refreshActiveConversation,
     upsertRuns,
   }

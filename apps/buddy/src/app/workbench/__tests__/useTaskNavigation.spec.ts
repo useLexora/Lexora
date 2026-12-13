@@ -35,7 +35,7 @@ async function fixture(initialize?: (id: string | null) => Promise<void>) {
   const draftText = shallowRef('unsent input')
   const pool = new TaskWorkspacePool({
     conversations: api.localChat.conversations,
-    index: { ensureConversation: async () => {}, applyConversation: () => {} },
+    index: { applyConversation: () => {} },
     createTask: ({ initialTarget }) => {
       const task = {
         initialize: async () => initialize?.(initialTarget.conversationId),

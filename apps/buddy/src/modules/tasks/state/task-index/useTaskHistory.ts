@@ -444,14 +444,26 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
     ])
   }
 
-  async function reconcileConversation(conversation: LocalConversation, previousSpaceId: string | null | undefined) {
-    const affected = new Set([conversation.spaceId, ...(previousSpaceId !== undefined ? [previousSpaceId] : [])])
-    await refreshEntries([conversation.id])
-    const next = entries.get(conversation.id)
-    if (next && needsAttention(next))
-      attentionIds.add(conversation.id)
-    else
-      attentionIds.delete(conversation.id)
+  async function refreshChanged(ids: readonly string[], affected = new Set<string | null>()) {
+    attentionGeneration++
+    for (const id of ids) {
+      invalidateEntry(id)
+      const previous = entries.get(id)
+      if (previous)
+        affected.add(previous.conversation.spaceId)
+    }
+    await refreshEntries(ids)
+    if (disposed)
+      return
+    for (const id of ids) {
+      const next = entries.get(id)
+      if (next)
+        affected.add(next.conversation.spaceId)
+      if (next && needsAttention(next))
+        attentionIds.add(id)
+      else
+        attentionIds.delete(id)
+    }
     publish()
     await refreshScopes(affected)
   }
@@ -470,7 +482,6 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       publish()
       return Promise.resolve()
     }
-    attentionGeneration += 1
     invalidateScope(conversation.spaceId)
     if (previous) {
       invalidateScope(previous.conversation.spaceId)
@@ -484,7 +495,7 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
       }
       publish()
     }
-    return reconcileConversation(conversation, previous?.conversation.spaceId)
+    return refreshChanged([conversation.id], new Set([conversation.spaceId, ...(previous ? [previous.conversation.spaceId] : [])]))
   }
 
   async function applyMarkState(state: LocalTaskMarkState) {
@@ -555,5 +566,5 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
     },
     recordAnchor: (section, value) => anchors.value = { ...anchors.value, [section]: value },
   }
-  return { history, onDidReceiveFirstGlobalPage: firstGlobalPageReceived.event, conversations: readonly(conversations), markStates: readonly(markStates), dispose, applyConversation, applyMarkState, ensureConversation, refreshAttention, refreshConversations, setPinnedIds, updateConversationBranch }
+  return { history, onDidReceiveFirstGlobalPage: firstGlobalPageReceived.event, conversations: readonly(conversations), markStates: readonly(markStates), dispose, applyConversation, refreshChanged, applyMarkState, ensureConversation, refreshAttention, refreshConversations, setPinnedIds, updateConversationBranch }
 }

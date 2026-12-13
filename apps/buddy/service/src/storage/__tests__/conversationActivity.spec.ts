@@ -4,13 +4,14 @@ import type { BuddyRunEvent } from '../../events/BuddyRunEvent'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Emitter } from '../../../../shared/events/Emitter'
 import { createProductSynchronization } from '../../productProtocol/createProductSynchronization'
 import { ProductQueries } from '../../productProtocol/ProductQueries'
 import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
 import { createRunRepository } from '../runRepository'
+import { resetTaskHistoryOrder, startHistoryBackfill, taskHistoryReady } from '../taskHistoryOrder'
 
 const databases: DatabaseSync[] = []
 const directories: string[] = []
@@ -51,6 +52,57 @@ function fixture(sqlite: boolean, databasePath = ':memory:') {
   const queries = sqlite ? new ProductQueries(database, 'desktop-local', 'instance') : null
   return { database, conversations, runs, run, message, mailbox, activity, queries }
 }
+
+it('attributes queued messages to the original device and retains older run-only receipts in the outline', () => {
+  const f = fixture(true)
+  f.message('input', 1)
+  f.message('mobile-input', 2)
+  f.message('legacy', 3)
+  f.database.exec(`
+    INSERT INTO storage_actors VALUES ('phone', 'device', 'active', 'now');
+    INSERT INTO remote_devices (id,owner_actor_id,data_generation,state,name,created_ms,pending_expires_ms,idle_expires_ms,absolute_expires_ms)
+      SELECT 'phone', local_actor_id, data_generation, 'active', 'Test', 0, 0, 0, 0 FROM storage_profile;
+    INSERT INTO remote_device_profiles (device_id,platform,app_version) VALUES ('phone','android','1');
+    INSERT INTO chat_queue (id,conversation_id,branch_id,request_id,request_fingerprint,prepared_json,state,created_at)
+      VALUES ('q','old','branch-old','request','fingerprint','{"userMessageId":"mobile-input"}','sent','now');
+  `)
+  const accept = f.database.prepare(`INSERT INTO command_receipts
+    SELECT data_generation, ?, ?, ?, 1, 'fingerprint', 'instance', 'accepted', ?, '{}', NULL, ? FROM storage_profile`)
+  const target = { conversationId: 'old', branchId: 'branch-old' }
+  accept.run('desktop-local', 'start', 'chat.startTurn', JSON.stringify({ ...target, runId: 'root' }), time(1))
+  accept.run('phone', 'queued', 'chat.submitInput', JSON.stringify({ ...target, queueId: 'q' }), time(2))
+  accept.run('desktop-local', 'continue', 'chat.queue.continue', JSON.stringify({ ...target, queueId: 'q' }), time(3))
+  expect(f.conversations.listOutline('old', 'branch-old').map(message => message.sender)).toEqual([
+    { kind: 'user', source: 'desktop', deviceId: 'desktop-local' },
+    { kind: 'user', source: 'mobile', deviceId: 'phone' },
+    { kind: 'user', source: 'unknown', deviceId: null },
+  ])
+})
+
+it('preserves activity order across interrupted backfill, rolled back writes and removal of the latest input', async () => {
+  const f = fixture(true)
+  const list = () => f.conversations.listHistory({ kind: 'search', query: 'task' }).items.map(entry => entry.conversation.id)
+  f.message('first', 12)
+  resetTaskHistoryOrder(f.database)
+  const errors: Error[] = []
+  startHistoryBackfill(f.database, error => errors.push(error))()
+  expect(taskHistoryReady(f.database)).toBe(false)
+  expect(list()).toEqual(['old', 'new'])
+  f.message('latest', 16)
+  const stop = startHistoryBackfill(f.database, error => errors.push(error))
+  try {
+    await vi.waitUntil(() => taskHistoryReady(f.database))
+    expect(errors).toEqual([])
+    expect(f.activity()).toBe(time(16))
+    f.database.exec('BEGIN; DELETE FROM messages WHERE id = \'latest\'')
+    expect(f.activity()).toBe(time(12))
+    f.database.exec('ROLLBACK')
+    expect(f.activity()).toBe(time(16))
+    f.database.exec('DELETE FROM messages WHERE conversation_id = \'old\'')
+    expect(list()).toEqual(['new', 'old'])
+  }
+  finally { stop() }
+})
 
 it('publishes persisted queue, human supplement and root completion activity to subscribed clients', () => {
   const directory = mkdtempSync(join(tmpdir(), 'lexora-activity-'))

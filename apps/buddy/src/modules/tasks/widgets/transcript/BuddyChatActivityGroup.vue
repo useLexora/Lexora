@@ -2,12 +2,13 @@
 import type { ChatAgentActivityGroup, ChatAgentActivitySummary } from '../../model/transcript/chatAgentActivities'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ChevronRight20Regular, ChevronUp20Regular, Thinking20Regular } from '@vicons/fluent'
-import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { presentChatActivityLayout } from '../../model/transcript/chatActivityLayout'
 import { summarizeChatActivity, summarizeChatActivityCounts } from '../../model/transcript/chatActivitySummary'
 import { canExpandChatTool, isChatToolActive, isChatToolIssue } from '../../model/transcript/chatToolDisplay'
+import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import BuddyChatActivitySpinner from './BuddyChatActivitySpinner.vue'
 import BuddyChatDisclosure from './BuddyChatDisclosure.vue'
 import BuddyChatReasoningRow from './BuddyChatReasoningRow.vue'
@@ -27,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{ toggleEntry: [id: string], openEntry: [id: string] }>()
 const { t } = useBuddyI18n(() => props.language)
 const actions = tryUseChatContent()
+const execution = useExecutionTree()
 const open = useChatTranscriptValue(() => `activity-group:${props.group.id}:open`, false)
 const highlightedIssue = shallowRef<string | null>(null)
 const content = useTemplateRef<HTMLDivElement>('content')
@@ -59,6 +61,19 @@ const showBottomCollapse = computed(() => layout.value.entries.filter(entry => e
 const issues = computed(() => nodes.value.filter(node => node.kind === 'tool' && isChatToolIssue(node)))
 const fullSummary = computed(() => summarizeChatActivityCounts(props.group, props.language, Infinity))
 const summary = computed(() => summarizeChatActivity(props.group, props.language))
+
+watch(() => visibleEntries.value.filter(entry => entry.kind !== 'tool-details' && props.openEntries?.get(entry.id)), (entries, _, onCleanup) => {
+  let current = true
+  onCleanup(() => current = false)
+  for (const entry of entries) {
+    if (entry.kind === 'tool-details' || !entry.deferred || !execution)
+      continue
+    void execution.loadActivityDetail(entry.deferred).catch(() => {
+      if (current && props.openEntries?.get(entry.id))
+        toggleEntry(entry.id)
+    })
+  }
+}, { immediate: true })
 
 function toggleEntry(id: string) {
   highlightedIssue.value = null
@@ -147,8 +162,9 @@ function collapseFromBottom() {
             @toggle="toggleEntry(entry.id)"
           />
           <BuddyChatDisclosure v-else-if="entry.kind === 'tool-details'">
+            <BuddyChatActivitySpinner v-if="entry.node.deferred && openEntries?.get(entry.node.id)" />
             <BuddyChatToolDetails
-              v-if="openEntries?.get(entry.node.id) && canExpandChatTool(entry.node, actions?.canPreviewFile)"
+              v-else-if="openEntries?.get(entry.node.id) && canExpandChatTool(entry.node, actions?.canPreviewFile)"
               :data-tool-detail-id="entry.node.toolCallId"
               :tool-call-id="entry.node.toolCallId"
               :data-action-detail-id="entry.node.invocation?.id"

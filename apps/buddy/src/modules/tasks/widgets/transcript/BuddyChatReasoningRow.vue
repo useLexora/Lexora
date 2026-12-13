@@ -20,7 +20,7 @@ const emit = defineEmits<{ toggle: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const bodyId = useId()
 const header = useTemplateRef<HTMLButtonElement>('header')
-const hasContent = computed(() => !!props.node.text.trim())
+const hasContent = computed(() => !!props.node.deferred || !!props.node.text.trim())
 const active = computed(() => props.node.status === 'running')
 const label = computed(() => t(props.node.status === 'interrupted'
   ? 'desktop.chat.processReasoningInterrupted'
@@ -45,7 +45,8 @@ function collapse() {
     </button>
     <BuddyChatDisclosure>
       <div v-if="open && hasContent" :id="bodyId" class="buddy-chat-reasoning-entry__content">
-        <BuddyChatReasoningBody :text="node.text" />
+        <BuddyChatActivitySpinner v-if="node.deferred" />
+        <BuddyChatReasoningBody v-else :text="node.text" />
         <button class="buddy-chat-reasoning-entry__collapse buddy-chat-activity-row text-[length:var(--buddy-chat-caption-font-size)]" type="button" @click="collapse">
           {{ t('desktop.chat.activityCollapse') }}
         </button>

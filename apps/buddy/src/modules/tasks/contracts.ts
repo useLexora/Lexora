@@ -7,7 +7,7 @@ import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi
 import type { BuddyComposerDraftScope } from '@buddy-shared/conversation/composerDraft'
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
-import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage, LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalConversationHistoryPage } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalConversationTree } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
@@ -162,7 +162,7 @@ export interface TaskWorkspaceSession {
   activeSpace: State<LocalSpace | null>
   currentTitle: State<string>
   spaceId: State<string | null>
-  listActiveConversationMessages: () => Promise<readonly LocalMessage[]>
+  listActiveOutline: () => Promise<readonly LocalOutlineMessage[]>
   openConversation: (conversationId: string) => Promise<void>
 }
 
@@ -246,6 +246,7 @@ export interface TaskExecution {
 export interface TaskTranscript {
   branches: State<readonly LocalConversationBranch[]>
   changeSets: State<readonly LocalChangeSetSummary[]>
+  hasNewerMessages: State<boolean>
   hasOlderMessages: State<boolean>
   isLoadingOlderMessages: State<boolean>
   messages: State<readonly LocalMessage[]>
@@ -253,9 +254,14 @@ export interface TaskTranscript {
   runSignalEvents: State<readonly LocalRunEvent[]>
   runOutputs: State<readonly LocalRunOutput[]>
   runs: State<readonly LocalRun[]>
+  latestItemId: State<string | null>
   timelineItems: State<readonly LocalConversationTimelineItem[]>
   activateBranch: (branchId: string, beside?: boolean, signal?: AbortSignal) => Promise<boolean>
   refreshBranches: () => Promise<void>
+  loadActivityDetail: (details: readonly { runId: string, sequence: number }[]) => Promise<void>
+  seekMessage: (id: string, current: () => boolean) => Promise<boolean>
+  loadNewerMessages: () => Promise<boolean>
+  showLatest: () => void
   loadOlderMessages: () => Promise<boolean>
 }
 
@@ -273,6 +279,7 @@ export interface TaskStatus {
 }
 
 export interface TaskDraftRestoration {
+  freshDraft?: State<boolean>
   openSavedEdit: (target: ProductRecoveryEditTarget, isFocused: () => boolean) => Promise<boolean>
   state: State<DraftRestorationState>
   conflict: State<DraftRestorationConflict | null>
@@ -339,7 +346,7 @@ export interface TaskCapability {
   language: State<BuddyLocale>
   session: TaskSession
   workspace: TaskChatWorkspace
-  initialize: () => Promise<void>
+  initialize: (mode?: 'reading' | 'interactive') => Promise<void>
   refreshRuntimeDependentState: (generationChanged?: boolean) => Promise<void>
   flushDrafts: () => Promise<boolean>
   dispose: () => void

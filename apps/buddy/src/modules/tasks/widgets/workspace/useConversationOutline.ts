@@ -1,68 +1,56 @@
-import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
-
+import type { LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 import type { Ref } from 'vue'
-import type { ChatTranscriptProjection } from '@/modules/tasks/model/transcript/chatTranscriptProjection'
-import { computed, readonly, shallowRef, watch } from 'vue'
-import { createChatOutlineProjector } from '@/modules/tasks/model/transcript/chatOutline'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { projectChatOutlineItems } from '../../model/transcript/chatOutline'
 
 interface UseConversationOutlineOptions {
   activeBranchId: Readonly<Ref<string | null>>
   activeConversationId: Readonly<Ref<string | null>>
-  loadMessages: () => Promise<ReadonlyArray<LocalMessage>>
-  transcriptProjection: Readonly<Ref<ChatTranscriptProjection>>
+  loadMessages: () => Promise<readonly LocalOutlineMessage[]>
+  tail: Readonly<Ref<string | null>>
+  revision: Readonly<Ref<string>>
 }
 
 export function useConversationOutline(options: UseConversationOutlineOptions) {
   const isLoading = shallowRef(false)
-  const loadedMessages = shallowRef<ReadonlyArray<LocalMessage>>([])
-  const loadedScopeKey = shallowRef<string | null>(null)
-  const outlineProjector = createChatOutlineProjector()
-  let loadGeneration = 0
-
-  const scopeKey = computed(() => {
-    const conversationId = options.activeConversationId.value
-    const branchId = options.activeBranchId.value
-    return conversationId && branchId ? `${conversationId}:${branchId}` : null
-  })
-  const items = computed(() => loadedScopeKey.value !== scopeKey.value || !scopeKey.value
-    ? []
-    : outlineProjector.project(options.transcriptProjection.value, loadedMessages.value))
-
-  watch(scopeKey, () => {
-    reset()
-    void prepare()
-  }, { immediate: true })
-
-  async function prepare() {
-    const sourceScopeKey = scopeKey.value
-    if (!sourceScopeKey || loadedScopeKey.value === sourceScopeKey || isLoading.value)
-      return
-
-    const generation = ++loadGeneration
+  const failed = shallowRef(false)
+  const messages = shallowRef<readonly LocalOutlineMessage[]>([])
+  const items = computed(() => projectChatOutlineItems(messages.value))
+  let generation = 0
+  async function refresh() {
+    const request = ++generation
+    failed.value = false
     isLoading.value = true
     try {
-      const nextMessages = await options.loadMessages()
-      if (generation === loadGeneration && sourceScopeKey === scopeKey.value) {
-        loadedMessages.value = nextMessages
-        loadedScopeKey.value = sourceScopeKey
-      }
+      const next = await options.loadMessages()
+      if (generation === request)
+        messages.value = next
+    }
+    catch {
+      if (generation === request)
+        failed.value = true
     }
     finally {
-      if (generation === loadGeneration)
+      if (generation === request)
         isLoading.value = false
     }
   }
+  watch([options.activeConversationId, options.activeBranchId, options.tail, options.revision], ([id, branch], previous) => {
+    if (previous?.[0] !== id || previous?.[1] !== branch) {
+      generation++
+      messages.value = []
+      isLoading.value = false
+      failed.value = false
+    }
+    if (id && branch)
+      void refresh()
+  }, { immediate: true })
+  onScopeDispose(() => generation++)
 
-  function reset() {
-    loadGeneration += 1
-    isLoading.value = false
-    loadedMessages.value = []
-    loadedScopeKey.value = null
+  function prepare() {
+    if (failed.value)
+      void refresh()
   }
 
-  return {
-    isLoading: readonly(isLoading),
-    items,
-    prepare,
-  }
+  return { isLoading, failed, items, prepare }
 }

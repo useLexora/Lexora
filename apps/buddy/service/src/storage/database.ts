@@ -21,6 +21,7 @@ import { BUDDY_PROVIDER_RESOLUTION_TRIGGER_NAMES } from './migrations/v39Provide
 import { BUDDY_EVENT_MAINTENANCE_TRIGGER_NAMES } from './migrations/v40EventMaintenance'
 import { BUDDY_ARCHIVE_TRIGGER_NAMES, BUDDY_SCHEMA_LINEAGE } from './migrations/v42ConversationArchive'
 import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from './migrations/v43Persistence'
+import { TASK_HISTORY_TRIGGERS } from './migrations/v46TaskHistory'
 
 import {
   BUDDY_MIGRATION_SCHEMA_VERSION,
@@ -234,6 +235,8 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertChangeSnapshotSchema(database)
   if (currentVersion >= 45)
     assertWslSpaceSchema(database)
+  if (currentVersion >= 46)
+    assertHistorySchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -258,6 +261,8 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     assertChangeSnapshotSchema(database)
   if (targetVersion >= 45)
     assertWslSpaceSchema(database)
+  if (targetVersion >= 46)
+    assertHistorySchema(database)
   if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
@@ -265,6 +270,13 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     if (currentVersion < targetVersion || verifyExistingForeignKeys)
       assertForeignKeysIntact(database)
   }
+}
+
+function assertHistorySchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(task_history_order)').all().map(row => row.name)
+  const triggers = new Set(database.prepare('SELECT name FROM sqlite_master WHERE type = \'trigger\' AND name LIKE \'task_history_%\'').all().map(row => row.name))
+  if (!['conversation_id', 'space_id', 'created_at', 'activity_at'].every(name => columns.includes(name)) || !TASK_HISTORY_TRIGGERS.every(name => triggers.has(name)))
+    throw new BuddyDatabaseVersionError('incomplete task history schema')
 }
 
 function assertWslSpaceSchema(database: DatabaseSync): void {

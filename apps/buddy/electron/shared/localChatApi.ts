@@ -19,7 +19,7 @@ import type {
   BuddyComposerSpaceFileSelect,
 } from '../../shared/conversation/composerResource'
 import type { LocalContextUsageSnapshot, LocalContextUsageSnapshotRequest } from '../../shared/conversation/contextApi'
-import type { ConversationListFilter, ConversationModelControls, ConversationModelMutationTarget, ConversationTimelineChangeNotice, LocalConversation, LocalConversationBranch, LocalConversationMember, LocalConversationSummary, LocalConversationTimelinePage, LocalMessagePage } from '../../shared/conversation/conversationApi'
+import type { ConversationListFilter, ConversationModelControls, ConversationModelMutationTarget, ConversationTimelineChangeNotice, LocalConversation, LocalConversationBranch, LocalConversationMember, LocalConversationSummary, LocalConversationTimelinePage, LocalMessagePage, LocalOutlineMessage } from '../../shared/conversation/conversationApi'
 import type { ConversationArchivePage, ConversationArchivePolicy, ConversationArchiveQuery } from '../../shared/conversation/conversationArchiveApi'
 import type { ConversationHistoryQuery, LocalConversationHistoryItem, LocalConversationHistoryPage } from '../../shared/conversation/conversationHistoryApi'
 import type { ConversationNodeDetailRequest, LocalConversationTree } from '../../shared/conversation/conversationTree'
@@ -27,7 +27,7 @@ import type { DraftRecoveryApi } from '../../shared/conversation/draftRecovery'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../shared/conversation/taskMarkApi'
 import type { LocalWorkspaceSetting, LocalWorkspaceStateValue } from '../../shared/conversation/workspaceApi'
 import type { LocalExecutionInputsPage } from '../../shared/executions/executionInputReceipt'
-import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
+import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionListRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
 import type { DirectoryPage, FilePreview } from '../../shared/files/filePreview'
 import type { TaskFile, TaskFileLink, TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { WebSettings, WebSettingsSnapshot } from '../../shared/network/webProtocol'
@@ -196,6 +196,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsListMessages: 'lexora:buddy:conversations:list-messages',
   conversationsRename: 'lexora:buddy:conversations:rename',
   conversationsChanged: 'lexora:buddy:conversations:changed',
+  conversationsHistoryChanged: 'lexora:buddy:conversations:history-changed',
   conversationsTimelineChanged: 'lexora:buddy:conversations:timeline-changed',
   conversationsSetPermissionSettings: 'lexora:buddy:conversations:set-permission-settings',
   conversationsListMembers: 'lexora:buddy:conversations:list-members',
@@ -205,6 +206,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsMoveToSpace: 'lexora:buddy:conversations:move-to-space',
   conversationsSetModelSelection: 'lexora:buddy:conversations:set-model-selection',
   conversationsReadEventPage: 'lexora:buddy:conversations:read-event-page',
+  conversationsListOutline: 'lexora:buddy:conversations:list-outline',
   conversationsListTimeline: 'lexora:buddy:conversations:list-timeline',
   notificationsChanged: 'lexora:buddy:notifications:changed',
   notificationsList: 'lexora:buddy:notifications:list',
@@ -301,7 +303,7 @@ export interface LocalChatApi {
   }
   executions: {
     activity: (input: ExecutionActivityRequest) => Promise<LocalExecutionActivity>
-    list: (input: ExecutionScope) => Promise<readonly LocalExecution[]>
+    list: (input: ExecutionListRequest) => Promise<readonly LocalExecution[]>
     detail: (input: ExecutionTarget) => Promise<LocalExecutionDetail>
     inputs: (input: ExecutionInputsRequest) => Promise<LocalExecutionInputsPage>
     events: (input: ExecutionEventsRequest) => Promise<LocalExecutionEventsPage>
@@ -527,6 +529,7 @@ export interface LocalChatApi {
   }
   conversations: {
     onChanged: (listener: (conversation: LocalConversation) => void) => () => void
+    onHistoryChanged: (listener: (event: { conversationId: string }) => void) => () => void
     onTimelineChanged: (listener: (event: ConversationTimelineChangeNotice) => void) => () => void
     getNodeDetail: (input: ConversationNodeDetailRequest) => Promise<LocalConversationTimelinePage>
     getTree: (conversationId: string, branchId?: string) => Promise<LocalConversationTree>
@@ -572,8 +575,11 @@ export interface LocalChatApi {
       target?: ConversationModelMutationTarget,
     ) => Promise<LocalConversation>
     readEventPage: ReadRunEventPage
+    listOutline: (input: { conversationId: string, branchId: string }) => Promise<readonly LocalOutlineMessage[]>
     listTimeline: (input: {
-      eventView?: 'paged'
+      anchorMessageId?: string
+      newerCursor?: string
+      eventView?: 'paged' | 'reading'
       branchId?: string
       conversationId: string
       cursor?: string
