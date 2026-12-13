@@ -7,6 +7,7 @@ import type { ImageReader } from '../../images/ImageReadingService'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
 import type { BuddyInProcessExtension } from '../extensions/BuddyInProcessExtension'
+import type { BuddySessionResources } from './BuddySessionResources'
 import type { BoundedContextFile } from './loadBoundedContextFiles'
 import { dirname } from 'node:path'
 import process from 'node:process'
@@ -27,6 +28,7 @@ import { WSL_FILE_EXTENSION, WSL_FILE_TOOLS } from '../extensions/wslFileExtensi
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddyExecutionPrompt, createBuddySystemPrompt } from './createBuddySystemPrompt'
 
 export interface CreateBuddyResourceLoaderOptions {
+  wsl?: BuddySessionResources['wsl']
   readImage?: ImageReader
   writeImageMaterial?: ImageReadingMaterialWriter
   actorPrompt?: string
@@ -84,7 +86,16 @@ export async function createBuddyResourceLoader(
     agentsFilesOverride: () => ({ agentsFiles: [...options.boundedContextFiles] }),
     appendSystemPromptOverride: () => [],
     cwd: options.cwd,
-    extensionFactories: [...(options.inProcessExtensions.some(extension => extension.name === WSL_FILE_EXTENSION) ? [] : [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial)]), ...options.inProcessExtensions, createSystemSectionsExtension(options.getPendingInput, toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames), () => options.actorPrompt ?? '')],
+    extensionFactories: [
+      ...(options.inProcessExtensions.some(extension => extension.name === WSL_FILE_EXTENSION) ? [] : [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial)]),
+      ...options.inProcessExtensions,
+      createSystemSectionsExtension(
+        options.getPendingInput,
+        toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames, options.wsl),
+        () => options.actorPrompt ?? '',
+        options.wsl?.cwd,
+      ),
+    ],
     noContextFiles: true,
     noExtensions: true,
     noPromptTemplates: true,
@@ -115,7 +126,29 @@ export async function createBuddyResourceLoader(
   return loader
 }
 
-export function createPermissionPrompt(settings: ExecutionPermissionSettings, platform?: NodeJS.Platform, activeToolNames?: readonly string[]): string {
+export function createPermissionPrompt(settings: ExecutionPermissionSettings, platform?: NodeJS.Platform, activeToolNames?: readonly string[], wsl?: BuddySessionResources['wsl']): string {
+  if (wsl) {
+    const { distributionName, user, uid, home } = wsl
+    const environment = [
+      `Execution environment: WSL 2 Linux. ${JSON.stringify({ distributionName, user, uid, home })}`,
+      'Use Linux paths relative to the workspace root. ls and read are limited to authorized directories.',
+    ]
+    if (settings.executionProfile === 'read_only' || settings.fileAccessLimit === 'read_only')
+      return [...environment, 'Read-only access. Shell commands are unavailable.'].join('\n')
+    if (!activeToolNames?.includes('lexora_host_shell'))
+      return [...environment, 'Shell execution is unavailable in the current tool scope.'].join('\n')
+    return [
+      ...environment,
+      'Use lexora_host_shell for noninteractive Bash (/bin/bash), including writing and editing files. Commands run as the selected Linux user without sandboxing or automatic elevation.',
+      'Each command starts a new shell. For a project in a subfolder set workdir to that folder on every call, e.g. {"workdir":"my app","command":"git status"}. Use "." only at the workspace root. A previous cd does not persist.',
+      'For a service test, use a single Bash script in one tool call. Start the server in the background with &, save its PID using $!, wait for readiness, send all requests, then stop it. A foreground server blocks the call. No process survives between calls.',
+      'Check /etc/os-release for the distribution and command -v for installed tools. Verify edits on disk and run tests after the change. Report failures accurately.',
+      'Preserve existing edits. Leave unrelated changes alone and continue the task. Never restore, reset, stash or discard user files unless the user explicitly requests that action.',
+      settings.executionProfile === 'full_access'
+        ? 'Full access is enabled. Commands are automatically approved within the user task.'
+        : 'WSL commands require product approval. Use the tool and let the approval card handle consent.',
+    ].join('\n')
+  }
   return [createBuddyExecutionPrompt(settings.executionProfile, platform, activeToolNames, settings.fileAccessLimit), ...settings.executionProfile !== 'full_access' && settings.approvalPolicy === 'manual' ? [BUDDY_MANUAL_APPROVAL_PROMPT] : []].join('\n\n')
 }
 

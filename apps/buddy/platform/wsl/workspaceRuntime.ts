@@ -19,7 +19,7 @@ const execute = promisify(execFile)
 
 function windowsEnvironment(): NodeJS.ProcessEnv {
   const { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, TEMP, TMP } = process.env
-  return { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, TEMP, TMP }
+  return { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, TEMP, TMP, WSL_UTF8: '1' }
 }
 const registrationSchema = z.object({ id: z.uuid(), name: z.string().min(1).max(256) })
 const targetSchema = z.enum(workspaceRuntimeTargets)
@@ -81,7 +81,7 @@ function checkRuntimeAccess(failure: { code?: unknown, stdout?: string }) {
   if (failure.code === 7)
     throw new Error('WSL_WORKSPACE_USER_CHANGED')
   if (failure.code === 8)
-    throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
+    throw new Error(marker === 'WORKSPACE_PATH_NOT_FOUND' ? 'FILE_NOT_FOUND' : 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
   if (failure.code === 5 && marker === 'WORKSPACE_STORAGE_UNWRITABLE')
     throw new Error('WSL_RUNTIME_STORAGE', { cause: failure })
   if (failure.code === 6 && marker === 'WORKSPACE_RUNTIME_NOT_EXECUTABLE')
@@ -235,6 +235,21 @@ export async function startWslFileService(runtime: PreparedWslRuntime, profileId
 
 export function spawnWslFileService(runtime: PreparedWslRuntime, profileId: string, bootstrap: string, signal?: AbortSignal) {
   return spawn(systemBinary('wsl.exe'), wslArguments(runtime.distribution, bootstrap, ['files', runtime.release.version, runtime.release.sha256, String(runtime.uid), profileId]), { env: windowsEnvironment(), stdio: 'pipe', windowsHide: true, signal })
+}
+
+export interface WslShellTarget {
+  runtime: PreparedWslRuntime
+  workspace: WslWorkspace
+  bootstrap: string
+}
+
+export function spawnWslShellSupervisor(target: WslShellTarget, cwd: string, launch: string) {
+  const { runtime, workspace, bootstrap } = target
+  const { distribution, release, uid } = runtime
+  if (workspace.distributionId !== distribution.id || workspace.uid !== uid)
+    throw new Error('WSL_WORKSPACE_USER_CHANGED')
+  const args = ['shell', release.version, release.sha256, String(uid), workspace.home, workspace.user, cwd, launch]
+  return spawn(systemBinary('wsl.exe'), wslArguments(distribution, bootstrap, args), { env: windowsEnvironment(), stdio: 'pipe', windowsHide: true })
 }
 
 export async function searchWslDirectory(runtime: PreparedWslRuntime, bootstrap: string, root: string, start: string, term: string, deep: boolean) {

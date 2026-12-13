@@ -45,6 +45,7 @@ import { ToolExecutionPermissions } from '../../permissions/ToolExecutionPermiss
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
 import { createShellCapability } from '../../sandbox/shellCapability'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
+import { createWslShellCapability } from '../../sandbox/wslShellCapability'
 import { createAskUserCapability } from './askUserCapability'
 import { createMutationToolWrapper } from './changeCaptureExtension'
 import { createChatQueueExtension } from './chatQueueExtension'
@@ -86,7 +87,7 @@ export interface BuddySessionExtensionServices {
 }
 
 export interface CreateBuddySessionExtensionsOptions {
-  wslFiles?: WslSessionWorkspace
+  wslWorkspace?: WslSessionWorkspace
   imageStore?: ImageBlobStore
   writeImageMaterial?: ImageReadingMaterialWriter
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
@@ -182,9 +183,9 @@ export async function createBuddySessionExtensions(
   try {
     creationSignal.addEventListener('abort', cancelCreation, { once: true })
     creationSignal.throwIfAborted()
-    const wsl = options.wslFiles
+    const wsl = options.wslWorkspace
     const authorization = new ToolAuthorizationService({
-      engine: wsl ? new PermissionEngine({ classifyPath: options => wsl.classify(options.path) }) : undefined,
+      engine: wsl ? new PermissionEngine({ platform: 'linux', classifyPath: options => wsl.classify(options.path) }) : undefined,
       networkPermissions: services.networkPermissions,
       applySandboxDirectory: (run, grant) => sandboxDirectories.grant(run, grant),
       getSandboxDirectories: run => sandboxDirectories.get(run),
@@ -196,7 +197,7 @@ export async function createBuddySessionExtensions(
       approvalAvailable: options.sessionMode === 'interactive',
       approvalPolicy: options.approvalPolicy,
       approvalService: services.approvalService,
-      cwd: options.canonicalRoot,
+      cwd: wsl?.cwd ?? options.canonicalRoot,
       executionPermissions,
       get executionProfile() { return permissionSettings.executionProfile },
       fileAccessLimit,
@@ -267,24 +268,35 @@ export async function createBuddySessionExtensions(
         }))
       }
     }
-    const shells = wsl ? undefined : await services.shells?.snapshot(lifetime.signal)
-    const shellCapability = createShellCapability({
-      shells,
-      cwd: options.canonicalRoot,
-      execution: resolveShellExecution(getFileExecutionProfile()),
-      getExecution: () => resolveShellExecution(getFileExecutionProfile()),
-      getGrants: () => grants.snapshot,
-      resourceReadRoots: options.skillReadRoots ?? [],
-      getRunContext: () => runContext.current,
-      authorization,
-      sandbox: services.shellSandbox,
-      directoryPermissions: sandboxDirectories,
-      mutations: services.mutations,
-      receiptDirectory: services.receiptDirectory,
-      assertExecutionAllowed: ({ run }) => services.delegation?.assertShellExecutionAllowed(run.runId),
-    })
-    if (!wsl)
-      capabilities.push(shellCapability)
+    let refreshShell: (() => void) | undefined
+    if (wsl) {
+      capabilities.push(createWslShellCapability({
+        workspace: wsl,
+        getRunContext: () => runContext.current,
+        getProfile: getFileExecutionProfile,
+        mutations: services.mutations,
+        assertExecutionAllowed: run => services.delegation?.assertShellExecutionAllowed(run.runId),
+      }))
+    }
+    else {
+      const shell = createShellCapability({
+        shells: await services.shells?.snapshot(lifetime.signal),
+        cwd: options.canonicalRoot,
+        execution: resolveShellExecution(getFileExecutionProfile()),
+        getExecution: () => resolveShellExecution(getFileExecutionProfile()),
+        getGrants: () => grants.snapshot,
+        resourceReadRoots: options.skillReadRoots ?? [],
+        getRunContext: () => runContext.current,
+        authorization,
+        sandbox: services.shellSandbox,
+        directoryPermissions: sandboxDirectories,
+        mutations: services.mutations,
+        receiptDirectory: services.receiptDirectory,
+        assertExecutionAllowed: ({ run }) => services.delegation?.assertShellExecutionAllowed(run.runId),
+      })
+      refreshShell = shell.refreshExecution
+      capabilities.push(shell)
+    }
     if (services.questions && options.sessionMode === 'interactive')
       capabilities.push(createAskUserCapability({ service: services.questions, runContext }))
     if (!wsl && services.delegation) {
@@ -363,7 +375,7 @@ export async function createBuddySessionExtensions(
           sandboxDirectories.clear(runContext.current)
         }
         authorization.updatePermissionSettings(settings)
-        shellCapability.refreshExecution()
+        refreshShell?.()
       },
       setCodemodeMode: mode => codemodeMode = mode,
       assertCodemodeReady: wsl ? () => {} : codemode.assertReady,
