@@ -2155,6 +2155,7 @@ export async function startBuddyService(
       },
       async dispose() {
         productStopping = true
+        conversationArchive.stopAccepting()
         for (const [actorId, scope] of actorProductScopes) {
           scope.sync.stopping()
           scope.sync.dispose()
@@ -2177,6 +2178,7 @@ export async function startBuddyService(
         if (isBusy())
           return false
         productStopping = true
+        conversationArchive.stopAccepting()
         for (const scope of actorCommandScopes.values()) scope.stopAccepting()
         clients.stopAccepting()
         void options.eventLog.stopMaintenance().catch(() => record({ event: 'runtime.maintenance.stop_failed', level: 'error' }))
