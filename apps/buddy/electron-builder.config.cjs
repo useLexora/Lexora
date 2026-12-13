@@ -11,6 +11,8 @@ const { PACKAGED_SERVICE_RESOURCES } = require('./platform/service/serviceResour
 const { resolveInferenceEnvironment } = require('./shared/extensions/inferencePlatform.ts')
 const { OPERATING_SYSTEM } = require('./shared/platform/identifiers.ts')
 
+const { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } = require('./shared/releases/workspaceRuntime.ts')
+
 const target = resolveBuildTarget()
 const resources = [
   ...desktopHostResources(target),
@@ -63,6 +65,9 @@ module.exports = withDesktopNativeVersion({
     '.output/build/electron/**/*',
     'package.json',
     'resources/icons/**/*.png',
+    ...(target.platform === OPERATING_SYSTEM.Windows
+      ? workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(version, id)}.sha256`)
+      : []),
     '!**/__tests__/**',
     '!node_modules/**/*.map',
     ...excludedDependencyFiles(target),

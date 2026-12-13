@@ -1,3 +1,4 @@
+import type { WslPreparationError } from '../releases/workspaceRuntime.ts'
 import { z } from 'zod'
 
 export const wslWorkspaceSchema = z.object({
@@ -17,7 +18,7 @@ export interface WslDirectoryPage {
   nextOffset: number | null
 }
 
-export type WslConnectionError = 'distribution' | 'identity' | 'replaced' | 'directory' | 'release' | 'download' | 'timeout' | 'storage' | 'hostStorage' | 'execution'
+export type WslConnectionError = WslPreparationError | 'identity' | 'replaced' | 'directory'
 
 export type WslBrowseResult = { status: 'ready', page: WslDirectoryPage } | { status: 'failed', reason: WslConnectionError }
 

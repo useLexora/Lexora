@@ -3,6 +3,7 @@ import type { WorkspaceRuntimeTarget } from '../../shared/releases/workspaceRunt
 import type { ReleaseAsset } from '../network/releaseAssets.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { downloadRoutes } from '../../shared/network/downloadMirrors.ts'
@@ -10,7 +11,7 @@ import { RELEASES_API, REPOSITORY_URL } from '../../shared/releases/repository.t
 import { releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeArtifactName } from '../../shared/releases/workspaceRuntime.ts'
 import { downloadBytes, DownloadRouteError } from '../network/downloadBytes.ts'
-import { downloadReleaseAssetFromRoute, releaseAssetSchema, selectReleaseAsset, verifyReleaseAsset } from '../network/releaseAssets.ts'
+import { downloadReleaseAssetFromRoute, releaseAssetSchema, selectReleaseAsset, verifyReleaseAsset, writeVerifiedReleaseAsset } from '../network/releaseAssets.ts'
 
 type Request = (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
 
@@ -62,24 +63,103 @@ function rethrowCacheError(error: unknown): never {
   throw error
 }
 
-async function resolveCachedAsset(directory: string, version: string, name: string, get: Request, signal: AbortSignal): Promise<ReleaseAsset> {
-  const record = join(directory, `${name}.json`)
+async function prepareCacheDirectory(directory: string) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (!(await lstat(directory)).isDirectory())
     throw new Error('WSL_RUNTIME_CACHE_INVALID')
-  let asset = await readCachedAsset(record, version, name)
-  if (!asset) {
-    asset = await fetchAsset(version, name, get, signal)
-    const temporary = join(directory, `.${randomUUID()}.json`)
-    try {
-      await writeFile(temporary, JSON.stringify(asset), { flag: 'wx', mode: 0o600 })
-      await rename(temporary, record)
-    }
-    finally {
-      await rm(temporary, { force: true })
-    }
+}
+
+async function cacheAsset(directory: string, asset: ReleaseAsset) {
+  const temporary = join(directory, `.${randomUUID()}.json`)
+  try {
+    await writeFile(temporary, JSON.stringify(asset), { flag: 'wx', mode: 0o600 })
+    await rename(temporary, join(directory, `${asset.name}.json`))
   }
+  finally {
+    await rm(temporary, { force: true })
+  }
+}
+
+async function resolveCachedAsset(directory: string, version: string, name: string, get: Request, signal: AbortSignal) {
+  await prepareCacheDirectory(directory)
+  const cached = await readCachedAsset(join(directory, `${name}.json`), version, name)
+  if (cached)
+    return cached
+  const asset = await fetchAsset(version, name, get, signal)
+  await cacheAsset(directory, asset)
   return asset
+}
+
+async function readBundledDigest(directory: string, name: string) {
+  const path = join(directory, `${name}.sha256`)
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT')
+      return null
+    throw error
+  })
+  if (!info)
+    return null
+  if (info.isFile() && info.size <= 512) {
+    const content = (await readFile(path, 'utf8')).trimEnd()
+    const digest = content.slice(0, 64)
+    if (/^[0-9a-f]{64}$/.test(digest) && content === `${digest}  ${name}`)
+      return digest
+  }
+  throw new Error('WSL_LOCAL_VERIFICATION_UNAVAILABLE')
+}
+
+async function* localArchiveBytes(archive: string, signal: AbortSignal) {
+  try {
+    yield* createReadStream(archive, { signal })
+  }
+  catch (cause) {
+    signal.throwIfAborted()
+    throw new Error('WSL_LOCAL_PACKAGE_INVALID', { cause })
+  }
+}
+
+export async function importWorkspaceRuntimeArchive(options: {
+  directory: string
+  checksumDirectory: string
+  archive: string
+  version: string
+  target: WorkspaceRuntimeTarget
+  signal: AbortSignal
+}) {
+  const { directory, archive, signal, target } = options
+  signal.throwIfAborted()
+  const version = releaseVersionSchema.parse(options.version)
+  const name = workspaceRuntimeArtifactName(version, target)
+  const sha256 = await readBundledDigest(options.checksumDirectory, name)
+    ?? (await readCachedAsset(join(directory, `${name}.json`), version, name))?.sha256
+  if (!sha256)
+    throw new Error('WSL_LOCAL_VERIFICATION_UNAVAILABLE')
+  const info = await lstat(archive).catch((cause) => {
+    throw new Error('WSL_LOCAL_PACKAGE_INVALID', { cause })
+  })
+  if (!info.isFile())
+    throw new Error('WSL_LOCAL_PACKAGE_INVALID')
+  const asset = releaseAssetSchema.safeParse({ version, name, size: info.size, sha256, url: `${REPOSITORY_URL}/releases/download/v${version}/${name}` })
+  if (!asset.success)
+    throw new Error('WSL_LOCAL_PACKAGE_INVALID')
+
+  await prepareCacheDirectory(directory).catch(rethrowCacheError)
+  const destination = join(directory, `${sha256}.tar.gz`)
+  try {
+    await writeVerifiedReleaseAsset({
+      destination,
+      temporary: join(directory, `.${randomUUID()}.import`),
+      update: asset.data,
+      signal,
+    }, localArchiveBytes(archive, signal))
+    await cacheAsset(directory, asset.data)
+  }
+  catch (error) {
+    if (error instanceof DownloadRouteError && error.kind === 'integrity')
+      throw new Error('WSL_LOCAL_PACKAGE_INVALID', { cause: error })
+    rethrowCacheError(error)
+  }
+  return { release: { version, target, sha256 }, getArchive: async () => destination }
 }
 
 export async function resolveWorkspaceRuntimeDownload(options: {
@@ -106,7 +186,7 @@ export async function resolveWorkspaceRuntimeDownload(options: {
       const direct = index === routes.length - 1
       const temporary = join(directory, `.${randomUUID()}.download`)
       try {
-        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true, progress: () => {} })
+        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true })
       }
       catch (error) {
         signal.throwIfAborted()

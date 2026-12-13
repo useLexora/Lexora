@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
 
-import { resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
+import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
 
 const execute = promisify(execFile)
 
@@ -210,6 +210,7 @@ export async function prepareReleasedWslRuntime(options: ({ distributionId: stri
   version: string
   signal: AbortSignal
   settings?: DownloadSettings
+  localPackage?: { archive: string, checksumDirectory: string }
   get?: (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
 }): Promise<PreparedWslRuntime> {
   const { workspace, bootstrap, signal } = options
@@ -218,8 +219,10 @@ export async function prepareReleasedWslRuntime(options: ({ distributionId: stri
     : await probeWslIdentity(options.distributionId, bootstrap, signal)
   if (workspace && identity.uid !== workspace.uid)
     throw new Error('WSL_WORKSPACE_USER_CHANGED')
-  const download = await resolveWorkspaceRuntimeDownload({ ...options, target: identity.target })
-  return prepareWslWorkspaceRuntime({ identity, bootstrap, signal, ...download })
+  const source = options.localPackage
+    ? await importWorkspaceRuntimeArchive({ ...options, ...options.localPackage, target: identity.target })
+    : await resolveWorkspaceRuntimeDownload({ ...options, target: identity.target })
+  return prepareWslWorkspaceRuntime({ identity, bootstrap, signal, ...source })
 }
 
 export async function startWslFileService(runtime: PreparedWslRuntime, profileId: string, bootstrap: string, signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {

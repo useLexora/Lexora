@@ -145,6 +145,7 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
         browse: (input: Parameters<LexoraDesktopApi['app']['wsl']['browse']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslBrowse, input),
         listDistributions: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslListDistributions),
         prepare: (distributionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslPrepare, distributionId),
+        installLocal: (distributionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslPrepare, distributionId, 'file'),
       }),
       getSandboxStatus: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetSandboxStatus),
       setupSandbox: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appSetupSandbox),

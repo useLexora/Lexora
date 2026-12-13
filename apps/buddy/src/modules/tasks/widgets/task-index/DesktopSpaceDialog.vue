@@ -35,11 +35,11 @@ const environments = computed(() => [{ value: 'local', label: t('desktop.wsl.loc
 const expected = shallowRef<WslWorkspace>()
 const rememberedPath = shallowRef('')
 const localDirectoryError = shallowRef('')
-const picker = shallowRef<{ purpose: 'primary' | 'additional', path: string, selection?: string }>()
+const picker = shallowRef<{ purpose: 'primary' | 'additional', path: string, selection?: string, fromFile?: boolean }>()
 const advanced = shallowRef(false)
 const appearanceOpen = shallowRef(false)
 const dialog = useTemplateRef<HTMLElement>('dialog')
-const back = useTemplateRef<HTMLButtonElement>('back')
+const back = useTemplateRef<InstanceType<typeof NButton>>('back')
 const anchorTop = shallowRef<number>()
 const advancedId = useId()
 const nameId = useId()
@@ -147,11 +147,11 @@ async function selectLocalDirectory(purpose: 'primary' | 'additional') {
   }
   return null
 }
-function openPicker(purpose: 'primary' | 'additional', path?: string) {
+function openPicker(purpose: 'primary' | 'additional', path?: string, fromFile = false) {
   returnFocus = dialog.value?.ownerDocument.activeElement as HTMLElement | null
   const root = form.primaryDirectory?.root
-  picker.value = { purpose, path: path ?? (root ? wslParentPath(root) : rememberedPath.value), selection: !path && purpose === 'primary' ? root : undefined }
-  void nextTick(() => back.value?.focus({ preventScroll: true }))
+  picker.value = { purpose, fromFile, path: path ?? (root ? wslParentPath(root) : rememberedPath.value), selection: !path && purpose === 'primary' ? root : undefined }
+  void nextTick(() => back.value?.$el.focus({ preventScroll: true }))
 }
 function selectDirectory(purpose: 'primary' | 'additional') {
   if (directoryDisabled.value)
@@ -226,15 +226,15 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
   >
     <div ref="dialog" class="desktop-space-dialog">
       <header class="flex shrink-0 items-center gap-2">
-        <button v-if="picker" ref="back" class="desktop-space-dialog__icon" type="button" :aria-label="t('desktop.wsl.backToForm')" @click="closePicker">
+        <NButton v-if="picker" ref="back" class="buddy-icon-button" quaternary size="small" :aria-label="t('desktop.wsl.backToForm')" @click="closePicker">
           <DesktopIcon :component="ArrowLeft16Regular" :size="18" />
-        </button>
+        </NButton>
         <h2 :id="titleId" class="m-0 flex-1 text-[19px] font-650 leading-[1.5] text-strong">
           {{ title }}
         </h2>
-        <button class="desktop-space-dialog__icon" type="button" :aria-label="t('common.close')" @click="close">
+        <NButton class="buddy-icon-button" quaternary size="small" :aria-label="t('common.close')" @click="close">
           <DesktopIcon :component="Dismiss16Regular" :size="18" />
-        </button>
+        </NButton>
       </header>
       <form v-show="!picker" class="flex min-h-0 flex-col" @submit.prevent="submit">
         <div class="desktop-space-dialog__body grid min-h-0 gap-4 overflow-y-auto overscroll-contain">
@@ -242,7 +242,7 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
             <span class="desktop-space-dialog__label">{{ t('desktop.tasks.spaceEnvironment') }}</span>
             <DesktopSegmentedControl :model-value="environment" :options="environments" :aria-label="t('desktop.tasks.spaceEnvironment')" class="!w-full" :disabled="saving || selectingDirectory" @update:model-value="chooseEnvironment">
               <template #option="{ option }">
-                <span class="inline-flex items-center gap-2" :class="{ 'font-600 text-accent': environment === option.value }"><DesktopIcon :component="option.value === 'local' ? Desktop16Regular : WindowConsole20Regular" :size="16" />{{ option.label }}</span>
+                <span class="inline-flex items-center gap-2"><DesktopIcon :component="option.value === 'local' ? Desktop16Regular : WindowConsole20Regular" :size="16" />{{ option.label }}</span>
               </template>
             </DesktopSegmentedControl>
           </div>
@@ -256,17 +256,19 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
               :aria-labelledby="distroLabelId" :to="dialog?.closest('dialog') ?? 'body'"
               :menu-props="{ 'id': distroMenuId, 'role': 'listbox', 'aria-labelledby': distroLabelId }" :node-props="option => ({ 'role': 'option', 'aria-selected': option.value === (space?.wsl?.distributionId ?? distribution) })" :disabled="saving || loading || !distroOptions.length" @update:value="chooseDistribution"
             />
-            <div v-if="issue" class="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
-              <span>{{ issueText }}</span>
-              <a v-if="issue === 'empty'" href="https://learn.microsoft.com/windows/wsl/install" target="_blank" rel="noreferrer">{{ t('desktop.wsl.installGuide') }}</a>
-              <NButton text @click="load(expected)">
+            <div v-if="issue" class="flex flex-wrap items-baseline gap-x-2 text-xs">
+              <span :class="issue === 'empty' ? 'text-muted' : 'text-danger'" :role="issue === 'empty' ? 'status' : 'alert'">{{ issueText }}</span>
+              <NButton v-if="issue === 'empty'" tag="a" role="link" text type="primary" size="tiny" href="https://learn.microsoft.com/windows/wsl/install" target="_blank" rel="noreferrer">
+                {{ t('desktop.wsl.installGuide') }}
+              </NButton>
+              <NButton text type="primary" size="tiny" @click="load(expected)">
                 {{ t('desktop.wsl.refresh') }}
               </NButton>
             </div>
           </div>
           <DesktopSpacePrimaryDirectoryField
             :language="language" :path="form.primaryDirectory?.root" :remote="remote" :disabled="directoryDisabled"
-            :show-trust="!!form.primaryDirectory && space?.primaryDirectory?.root !== form.primaryDirectory.root" @select-primary="selectDirectory('primary')" @remove-primary="setPrimaryDirectory(null)"
+            :show-trust="!!form.primaryDirectory && space?.primaryDirectory?.root !== form.primaryDirectory.root" @select-primary="selectDirectory('primary')" @select-package="openPicker('primary', undefined, true)" @remove-primary="setPrimaryDirectory(null)"
           />
           <div class="grid gap-[6px]">
             <label :for="nameId" class="desktop-space-dialog__label">{{ t('desktop.tasks.spaceName') }}</label>
@@ -276,9 +278,12 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
             </div>
           </div>
           <div>
-            <button type="button" class="desktop-space-dialog__advanced" :aria-controls="advancedId" :aria-expanded="advanced" @click="toggleAdvanced">
-              <DesktopIcon :component="ChevronRight16Regular" :class="{ 'rotate-90': advanced }" :size="14" /> {{ t('desktop.tasks.spaceAdvanced') }}
-            </button>
+            <NButton quaternary size="small" class="-ml-1" :aria-controls="advancedId" :aria-expanded="advanced" @click="toggleAdvanced">
+              <template #icon>
+                <DesktopIcon :component="ChevronRight16Regular" :class="{ 'rotate-90': advanced }" :size="14" />
+              </template>
+              {{ t('desktop.tasks.spaceAdvanced') }}
+            </NButton>
             <div v-if="advanced" :id="advancedId" class="pt-3">
               <DesktopSpaceAdvancedFields
                 v-model:memory="form.memoryScope" :language="language" :directories="form.additionalDirectories" :limit-reached="form.additionalDirectories.length + Number(Boolean(form.primaryDirectory)) >= 32"
@@ -306,31 +311,32 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
         </div>
       </form>
       <DesktopWslSpaceDirectoryPicker
-        v-if="picker" :language="language" :distributions="distributions" :distribution="distribution" :expected="form.wsl ?? expected" :initial-path="picker.path" :initial-selection="picker.selection"
+        v-if="picker" :language="language" :distributions="distributions" :distribution="distribution" :expected="form.wsl ?? expected" :initial-path="picker.path" :initial-selection="picker.selection" :from-file="picker.fromFile"
         :allow-target-change="!space && picker.purpose === 'primary'" :excluded="excluded" :disabled="directoryDisabled" @cancel="closePicker" @choose="useDirectory"
       />
     </div>
   </ContentWindowModal>
 </template>
 
-<style lang="scss">
-.n-card.desktop-space-frame {
+<style scoped lang="scss">
+:global(.n-card.desktop-space-frame) {
   width: min(540px, calc(100vw - 24px));
   margin-block-start: var(--space-anchor, auto);
   border-radius: 10px;
   background: transparent;
   box-shadow: none;
 
-  &.is-picking {
-    width: min(584px, calc(100vw - 24px));
-  }
 }
 
-.n-modal-container:has(.desktop-space-frame) > .n-modal-mask {
+:global(.n-card.desktop-space-frame.is-picking) {
+  width: min(584px, calc(100vw - 24px));
+}
+
+:global(.n-modal-container:has(.desktop-space-frame) > .n-modal-mask) {
   background: rgb(26 31 35 / 30%);
 }
 
-[data-buddy-theme='dark'] .n-modal-container:has(.desktop-space-frame) > .n-modal-mask {
+:global([data-buddy-theme='dark'] .n-modal-container:has(.desktop-space-frame) > .n-modal-mask) {
   background: rgb(0 0 0 / 49%);
 }
 
@@ -352,19 +358,19 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
     border-bottom: 1px solid var(--buddy-border-subtle);
   }
 
-  button:focus-visible {
+  :deep(:is(button, a):focus-visible) {
     outline: 2px solid var(--buddy-focus-ring);
     outline-offset: -2px;
   }
 
-  .n-form-item-label,
-  &__label {
+  :deep(.n-form-item-label),
+  :deep(.desktop-space-dialog__label) {
     color: var(--buddy-text-strong);
     font-size: 13px;
     font-weight: 600;
   }
 
-  &__body {
+  :deep(.desktop-space-dialog__body) {
     padding: 17px calc(var(--space-inset) - 6px) 13px var(--space-inset);
     scrollbar-gutter: stable;
 
@@ -378,37 +384,7 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
     }
   }
 
-  &__icon,
-  &__advanced {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    border: 0;
-    border-radius: var(--buddy-icon-button-radius);
-    background: transparent;
-    color: var(--buddy-text-secondary);
-    cursor: pointer;
-
-    &:hover {
-      background: var(--buddy-state-hover);
-      color: var(--buddy-text-strong);
-    }
-  }
-
-  &__icon {
-    width: 28px;
-    height: 28px;
-  }
-
-  &__advanced {
-    min-height: 28px;
-    margin-left: -4px;
-    padding: 3px 5px;
-    font-size: 13px;
-  }
-
-  &__footer {
+  :deep(.desktop-space-dialog__footer) {
     display: flex;
     flex-shrink: 0;
     align-items: center;

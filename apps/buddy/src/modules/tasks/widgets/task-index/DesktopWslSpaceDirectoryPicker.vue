@@ -18,26 +18,28 @@ const props = defineProps<{
   expected?: WslWorkspace
   initialPath: string
   initialSelection?: string
+  fromFile?: boolean
   allowTargetChange: boolean
   excluded: readonly string[]
   disabled: boolean
 }>()
 const emit = defineEmits<{ cancel: [], choose: [workspace: WslWorkspace, path: string] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { page, busy, slow, error, browse } = useWslSpaceBrowser()
+const { page, busy, slow, choosingPackage, error, browse } = useWslSpaceBrowser()
 const id = shallowRef(props.distribution)
 const expected = shallowRef(props.expected)
 const picked = shallowRef('')
 const badAddress = shallowRef(false)
+const canChoosePackage = computed(() => !page.value && ((!error.value && (slow.value || choosingPackage.value)) || error.value === 'download' || error.value === 'release' || error.value === 'localPackage'))
 const name = computed(() => props.distributions.find(item => item.id === id.value)?.name ?? expected.value?.distributionName ?? id.value)
 const selected = computed(() => picked.value || page.value?.path || '')
 let lastPath = props.initialPath
 
-async function visit(path: string, more = false) {
+async function visit(path: string, more = false, fromFile = false) {
   badAddress.value = false
   lastPath = path
-  const next = await browse(id.value, expected.value, path, more)
-  if (next) {
+  const next = await browse(id.value, expected.value, path, more, fromFile)
+  if (next && next !== 'canceled') {
     expected.value = next.workspace
     if (!more)
       picked.value = ''
@@ -70,7 +72,10 @@ function confirm() {
     emit('choose', page.value.workspace, selected.value)
 }
 onMounted(async () => {
-  if (await visit(props.initialPath))
+  const result = await visit(props.initialPath, false, props.fromFile)
+  if (result === 'canceled')
+    emit('cancel')
+  else if (result)
     picked.value = props.initialSelection ?? ''
 })
 </script>
@@ -84,21 +89,26 @@ onMounted(async () => {
         <span v-if="page">· {{ page.workspace.user }}</span>
       </div>
       <DesktopWslDirectoryBrowser v-if="page" :page="page" :selected="selected" :language="language" :busy="busy" :slow="slow" :disabled="disabled" @browse="visit($event)" @addressed="address" @select="selectPath" @more="visit(page.path, true)" />
-      <div v-else-if="!error" class="grid min-h-[148px] place-items-center rounded-menu border border-border text-muted" role="status" aria-live="polite">
-        <span v-if="slow" class="inline-flex items-center gap-2"><NSpin :size="16" /> {{ t('desktop.wsl.connecting') }}</span>
-      </div>
-      <div v-if="error || badAddress" class="grid justify-items-start gap-2 text-[13px] text-muted" role="alert">
-        <span>{{ t(error ? `desktop.wsl.error.${error}` : 'desktop.wsl.wrongDistribution') }}</span>
-        <a v-if="error === 'release'" href="https://github.com/useLexora/Lexora/releases" target="_blank" rel="noreferrer">{{ t('desktop.wsl.versions') }}</a>
-        <NButton v-else-if="error === 'directory'" size="small" @click="visit('~')">
-          {{ t('desktop.wsl.home') }}
-        </NButton>
-        <NButton v-else-if="error === 'identity' && allowTargetChange" size="small" @click="reselect">
-          {{ t('desktop.wsl.chooseAgain', { name }) }}
-        </NButton>
-        <NButton v-else-if="error" size="small" @click="visit(lastPath)">
-          {{ t('desktop.wsl.retry') }}
-        </NButton>
+      <div v-if="!page || error || badAddress" class="grid content-center gap-2 text-[13px] text-muted" :class="page ? 'justify-items-start' : 'min-h-[148px] justify-items-center rounded-menu border border-border px-4 text-center'">
+        <span v-if="error || badAddress" class="text-danger" role="alert">{{ t(error ? `desktop.wsl.error.${error}` : 'desktop.wsl.wrongDistribution') }}</span>
+        <span v-else-if="slow || choosingPackage" role="status" class="inline-flex items-center gap-2"><NSpin :size="16" /> {{ t('desktop.wsl.preparing') }}</span>
+        <div v-if="error || canChoosePackage" class="flex flex-wrap items-center justify-center gap-3">
+          <NButton v-if="canChoosePackage" text type="primary" size="small" :disabled="choosingPackage" @click="visit(lastPath, false, true)">
+            {{ t('desktop.wsl.installLocal') }}
+          </NButton>
+          <NButton v-if="error === 'release'" tag="a" role="link" text type="primary" size="small" href="https://github.com/useLexora/Lexora/releases" target="_blank" rel="noreferrer">
+            {{ t('desktop.wsl.versions') }}
+          </NButton>
+          <NButton v-else-if="error === 'directory'" text type="primary" size="small" @click="visit('~')">
+            {{ t('desktop.wsl.home') }}
+          </NButton>
+          <NButton v-else-if="error === 'identity' && allowTargetChange" text type="primary" size="small" @click="reselect">
+            {{ t('desktop.wsl.chooseAgain', { name }) }}
+          </NButton>
+          <NButton v-else-if="error" text type="primary" size="small" :disabled="choosingPackage" @click="visit(lastPath)">
+            {{ t('desktop.wsl.retry') }}
+          </NButton>
+        </div>
       </div>
     </div>
     <div class="desktop-space-dialog__footer flex-wrap">

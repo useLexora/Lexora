@@ -7,6 +7,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { PACKAGED_SERVICE_RESOURCES } from '../../../apps/buddy/platform/service/serviceResources.ts'
 import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
 import { assertNativeExecutable, verifyNativeHostFiles } from './native-host.mjs'
@@ -131,6 +132,14 @@ export function verifyDesktopDirectory(directory, targetId, cwd = repoRoot) {
   }
   const packaged = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'))
   const { version } = readBuddyReleaseMetadata(cwd)
+  if (platform.platform === OPERATING_SYSTEM.Windows) {
+    for (const target of workspaceRuntimeTargets) {
+      const entry = join(workspaceRuntimeChecksumDirectory, `${workspaceRuntimeArtifactName(version, target)}.sha256`)
+      const source = join(cwd, 'apps/buddy', entry)
+      if (existsSync(source) && !asar.extractFile(archive, entry).equals(readFileSync(source)))
+        throw new Error(`Packaged WSL checksum differs from the build for ${target}`)
+    }
+  }
   if (packaged.version !== version)
     throw new Error('Desktop version does not match Buddy metadata')
   return { executablePath, version }

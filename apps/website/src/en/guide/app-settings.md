@@ -24,6 +24,8 @@ You can also choose whether messages sent during work are queued or added to the
 
 Automatic model retries handle temporary request errors; they do not mean every failed tool or external action can safely be replayed. Cache warming runs only when supported and expected to help, and may add usage. Turn it off if you do not need it.
 
+The first time you choose a WSL working folder on Windows, Lexora prepares its file service automatically. If you already have the package, click **Choose local package…** beside the setup message and select `lexora-workspace-runtime-<version>-linux-<architecture>.tar.gz` from the matching release. Lexora verifies the file for the current version and the distribution’s architecture (`x64` or `arm64`), then opens the folder list. To install it ahead of time, use **Settings → Runtime → WSL file service**.
+
 ## Tool calling mode
 
 **Settings → Runtime → Tool calling mode** provides:

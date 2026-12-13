@@ -1,17 +1,103 @@
 import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { copyFile, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { basename, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
-import { resolveWorkspaceRuntimeDownload } from '../../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
-import { RELEASES_API, REPOSITORY_URL } from '../../../apps/buddy/shared/releases/repository.ts'
+import { importWorkspaceRuntimeArchive } from '../../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const execute = promisify(execFile)
+
+async function openWslSpaceForm(page, distro) {
+  const sections = page.locator('.desktop-task-sidebar__spaces')
+  await sections.locator('.desktop-task-sidebar__section-heading').hover()
+  await sections.locator('.desktop-task-sidebar__section-add').click()
+  const dialog = page.locator('.desktop-space-dialog')
+  await expect(dialog.getByRole('button', { name: '本机', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await dialog.getByRole('button', { name: 'WSL', exact: true }).click()
+  const chooser = dialog.locator('.desktop-space-dialog__distro')
+  await expect(dialog.getByRole('button', { name: '选择目录', exact: true })).toBeEnabled()
+  await chooser.click()
+  await page.getByRole('option', { name: distro, exact: true }).click()
+  await expect(dialog.locator('.wsl-browser')).toHaveCount(0)
+  return dialog
+}
+
+test('recovers a WSL folder picker with a local runtime and reuses it offline after restart', async ({ buddy }, testInfo) => {
+  const distro = process.env.LEXORA_TEST_WSL_DISTRIBUTION
+  const archive = process.env.LEXORA_TEST_WSL_ARCHIVE
+  test.skip(process.platform !== 'win32' || !distro || !archive || process.env.LEXORA_TEST_EXECUTABLE_PATH, 'Requires a Windows development build with a WSL distribution and matching runtime')
+  test.setTimeout(180_000)
+  const instance = await buddy.createInstance('wsl-offline')
+  const options = { storageAuthority: 'sqlite', readinessTimeout: 90_000 }
+  let { app, page } = await instance.launch(options)
+  await page.evaluate(() => window.lexoraDesktop.settings.update({ proxy: { mode: 'custom', server: 'http://127.0.0.1:1' } }))
+  const dialog = await openWslSpaceForm(page, distro)
+  const local = dialog.getByRole('button', { name: '选择本地包…', exact: true })
+  const chooseDirectory = dialog.getByRole('button', { name: '选择目录', exact: true })
+  async function chooseFile(path) {
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: !path, filePaths: path ? [path] : [] })
+    }, path)
+  }
+  await dialog.getByLabel('空间名', { exact: true }).fill('离线项目')
+  await page.screenshot({ path: testInfo.outputPath('wsl-local-entry.png') })
+  await chooseFile(null)
+  await local.click()
+  await expect(chooseDirectory).toBeVisible()
+  await expect(dialog.getByLabel('空间名', { exact: true })).toHaveValue('离线项目')
+
+  const damaged = join(instance.home, '损坏的运行包.tar.gz')
+  await writeFile(damaged, 'incomplete')
+  await chooseFile(damaged)
+  await local.click()
+  await expect(dialog.getByRole('alert')).toContainText('安装包可能已损坏')
+  await chooseFile(null)
+  await local.click()
+  await expect(local).toBeEnabled()
+  await expect(dialog.getByRole('alert')).toContainText('安装包可能已损坏')
+  const retry = dialog.getByRole('button', { name: '重试', exact: true })
+  const actionStyle = control => control.evaluate((element) => {
+    const { color, fontSize } = getComputedStyle(element)
+    return { color, fontSize, height: element.getBoundingClientRect().height }
+  })
+  await expect.poll(() => actionStyle(retry)).toEqual(await actionStyle(local))
+  await page.screenshot({ path: testInfo.outputPath('wsl-local-recovery.png') })
+
+  await app.evaluate(({ session }) => {
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://api.github.com/*'] }, (_details, done) => {
+      setTimeout(done, 8_000, { cancel: true })
+    })
+  })
+  await local.focus()
+  await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await retry.press('Enter')
+  await expect(dialog.getByRole('status')).toHaveText('正在准备 WSL 文件服务…', { timeout: 15_000 })
+  await expect(local).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('wsl-preparation.png') })
+  const selected = join(instance.home, '文件服务.tar.gz')
+  await copyFile(archive, selected)
+  await chooseFile(selected)
+  await local.click()
+  await expect(dialog.getByRole('button', { name: '使用此目录' })).toBeEnabled({ timeout: 60_000 })
+  await rm(selected)
+
+  await instance.stop()
+  ;({ app, page } = await instance.launch(options))
+  await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.desktop-settings-sidebar').getByRole('link', { name: '运行时', exact: true }).click()
+  await page.getByRole('button', { name: `在 ${distro} 中准备文件服务`, exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: '已就绪' })).toBeVisible({ timeout: 45_000 })
+  await chooseFile(archive)
+  await page.getByRole('button', { name: `为 ${distro} 选择本地包`, exact: true }).click()
+  await expect(page.getByRole('button', { name: `在 ${distro} 中准备文件服务`, exact: true })).toBeEnabled()
+  await expect(page.getByRole('status').filter({ hasText: '已就绪' })).toBeVisible()
+})
 
 test('creates a WSL space through the desktop and preserves its binding across reconnect and restart', async ({ buddy }, testInfo) => {
   const distro = process.env.LEXORA_TEST_WSL_DISTRIBUTION
@@ -21,23 +107,14 @@ test('creates a WSL space through the desktop and preserves its binding across r
   const instance = await buddy.createInstance('wsl-space')
   const launch = { storageAuthority: 'sqlite', readinessTimeout: 180_000 }
   const version = JSON.parse(await readFile(new URL('../../../apps/buddy/buddy.version.json', import.meta.url), 'utf8')).version
-  const bytes = await readFile(archive)
-  const name = basename(archive)
-  const asset = `${REPOSITORY_URL}/releases/download/v${version}/${name}`
-  const digest = createHash('sha256').update(bytes).digest('hex')
-  const download = await resolveWorkspaceRuntimeDownload({
+  await importWorkspaceRuntimeArchive({
     version,
     target: 'linux-x64',
-    signal: AbortSignal.timeout(30_000),
+    archive,
+    checksumDirectory: dirname(archive),
     directory: join(instance.home, 'cache', 'workspace-runtime'),
-    async get(url) {
-      if (url === `${RELEASES_API}/tags/v${version}`)
-        return Response.json({ draft: false, prerelease: false, tag_name: `v${version}`, html_url: `${REPOSITORY_URL}/releases/tag/v${version}`, assets: [{ name, state: 'uploaded', size: bytes.length, digest: `sha256:${digest}`, browser_download_url: asset }] })
-      expect(url).toBe(asset)
-      return new Response(bytes)
-    },
+    signal: AbortSignal.timeout(30_000),
   })
-  await download.getArchive()
   const guest = async (...args) => (await execute('wsl.exe', ['-d', distro, '--cd', '~', '--exec', ...args], { timeout: 30_000 })).stdout
   const project = `lexora-space-test-${randomUUID()}`
   const home = (await guest('pwd')).trim()
@@ -68,17 +145,7 @@ test('creates a WSL space through the desktop and preserves its binding across r
   try {
     await guest('sh', '-c', 'printf "%s" "$2" > "$1"', 'fixture', `${path}/note.txt`, '来自 Ubuntu')
     let { page } = await instance.launch(launch)
-    const sections = page.locator('.desktop-task-sidebar__spaces')
-    await sections.locator('.desktop-task-sidebar__section-heading').hover()
-    await sections.locator('.desktop-task-sidebar__section-add').click()
-    const dialog = page.locator('.desktop-space-dialog')
-    await expect(dialog.getByRole('button', { name: '本机', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await dialog.getByRole('button', { name: 'WSL', exact: true }).click()
-    const chooser = dialog.locator('.desktop-space-dialog__distro')
-    await expect(dialog.getByRole('button', { name: '选择目录', exact: true })).toBeEnabled()
-    await chooser.click()
-    await page.getByRole('option', { name: distro, exact: true }).click()
-    await expect(dialog.locator('.wsl-browser')).toHaveCount(0)
+    const dialog = await openWslSpaceForm(page, distro)
     await dialog.getByRole('button', { name: '选择目录', exact: true }).click()
     await dialog.getByRole('button', { name: `打开 ${project}`, exact: true }).click({ timeout: 90_000 })
     await dialog.getByRole('button', { name: 'atlas', exact: true }).click()
