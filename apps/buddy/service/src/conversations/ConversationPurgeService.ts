@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ConversationStorageAuthority } from '../storage/conversationPurgeRepository'
-import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
+import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import { createConversationDeletionRepository } from '../storage/conversationDeletionRepository'
@@ -11,6 +11,8 @@ export interface ConversationPurgeOptions {
   home: string
   storageAuthority: ConversationStorageAuthority
 }
+
+export class RecordedConversationPurgeError extends ConversationPurgeError {}
 
 export class ConversationPurgeService {
   private readonly paths: BuddyDataPaths
@@ -33,69 +35,69 @@ export class ConversationPurgeService {
       const directories = this.repository.directories(id, manifest)
       const stagingFiles = this.repository.stagingFiles(manifest)
       for (const directory of directories)
-        await this.inspect(directory)
+        this.inspect(directory)
       for (const path of stagingFiles) {
-        await this.assertPath(path)
-        const stat = await this.stat(path)
+        this.assertPath(path)
+        const stat = this.stat(path)
         if (stat && !stat.isFile())
           throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
       }
       for (const directory of directories)
-        await this.remove(directory)
+        this.remove(directory)
       for (const path of stagingFiles) {
-        await this.assertPath(path)
-        if (await this.stat(path))
-          await unlink(path)
+        this.assertPath(path)
+        if (this.stat(path))
+          unlinkSync(path)
       }
       this.repository.finish(id, manifest)
     }
     catch (error) {
       const code = error instanceof ConversationPurgeError ? error.code : 'CONVERSATION_PURGE_FAILED'
       this.deletion.failed(id, code, new Date().toISOString())
-      throw new ConversationPurgeError(code, { cause: error })
+      throw new RecordedConversationPurgeError(code, { cause: error })
     }
   }
 
-  private async inspect(path: string): Promise<void> {
-    await this.assertPath(path)
-    const stat = await this.stat(path)
+  private inspect(path: string): void {
+    this.assertPath(path)
+    const stat = this.stat(path)
     if (!stat)
       return
     if (!stat.isDirectory() && !stat.isFile())
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     if (stat.isDirectory()) {
-      for (const name of await readdir(path))
-        await this.inspect(join(path, name))
+      for (const name of readdirSync(path))
+        this.inspect(join(path, name))
     }
   }
 
-  private async remove(path: string): Promise<void> {
-    await this.assertPath(path)
-    const stat = await this.stat(path)
+  private remove(path: string): void {
+    this.assertPath(path)
+    const stat = this.stat(path)
     if (!stat)
       return
     if (stat.isDirectory()) {
-      for (const name of await readdir(path))
-        await this.remove(join(path, name))
-      await this.assertPath(path)
-      await rmdir(path)
+      for (const name of readdirSync(path))
+        this.remove(join(path, name))
+      this.assertPath(path)
+      rmdirSync(path)
     }
     else if (stat.isFile()) {
-      await unlink(path)
+      unlinkSync(path)
     }
     else {
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     }
   }
 
-  private async assertPath(path: string): Promise<void> {
+  private assertPath(path: string): void {
     const root = this.paths.root
-    if (!isPurgeDescendant(root, path) || await realpath(root) !== root || (await lstat(root)).isSymbolicLink())
+    if (!isPurgeDescendant(root, path) || realpathSync(root) !== root || lstatSync(root).isSymbolicLink())
       throw new ConversationPurgeError('CONVERSATION_FILE_BOUNDARY')
     let current = root
     for (const segment of relative(root, resolve(path)).split(sep)) {
       current = join(current, segment)
-      const stat = await this.stat(current)
+      const stat = this.stat(current)
       if (!stat)
         return
       if (stat.isSymbolicLink())
@@ -103,9 +105,9 @@ export class ConversationPurgeService {
     }
   }
 
-  private async stat(path: string) {
+  private stat(path: string) {
     try {
-      return await lstat(path)
+      return lstatSync(path)
     }
     catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')

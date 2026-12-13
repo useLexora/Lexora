@@ -4,15 +4,10 @@ import type { ConversationArchiveRepository } from '../storage/conversationArchi
 import type { ConversationRepository } from '../storage/conversationRepository'
 import type { ConversationLifecycleService } from './ConversationLifecycleService'
 import type { ConversationMutationGuard } from './ConversationMutationGuard'
+import { setImmediate } from 'node:timers/promises'
 import { Emitter } from '../../../shared/events/Emitter'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { withTransaction } from '../storage/database'
-
-function yieldToEventLoop(): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 0).unref()
-  })
-}
 
 export class ConversationArchiveConflictError extends Error {
   readonly code: 'OBJECT_DELETED' | 'SOURCE_CHANGED'
@@ -178,17 +173,23 @@ export class ConversationArchiveService {
     return pending
   }
 
-  async dispose(): Promise<void> {
+  stopAccepting(): void {
     this.#stopping = true
     if (this.#timer)
       clearInterval(this.#timer)
     this.#timer = null
+  }
+
+  async dispose(): Promise<void> {
+    this.stopAccepting()
     await this.#sweeping
     this.#changes.dispose()
   }
 
   async #sweep(): Promise<void> {
-    for (const conversationId of this.#options.repository.due(this.#now())) {
+    for (const [index, conversationId] of this.#options.repository.due(this.#now()).entries()) {
+      if (index > 0)
+        await setImmediate()
       if (this.#stopping)
         break
       try {
@@ -203,9 +204,6 @@ export class ConversationArchiveService {
       catch (error) {
         this.#options.onError(error)
       }
-      if (this.#stopping)
-        break
-      await yieldToEventLoop()
     }
   }
 

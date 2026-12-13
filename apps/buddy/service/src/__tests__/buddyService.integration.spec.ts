@@ -19,8 +19,9 @@ import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile }
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopNotificationInbox } from '../../../electron/main/notifications/DesktopNotificationInbox'
 import { ProductDesktopGateway } from '../../../electron/main/productProtocol/ProductDesktopGateway'
 import { DEFAULT_BUDDY_SETTINGS } from '../../../shared/buddies/buddySettings'
@@ -43,6 +44,7 @@ import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
 import { createComposerDraftRepository } from '../storage/composerDraftRepository'
+import { createConversationArchiveRepository } from '../storage/conversationArchiveRepository'
 import { createConversationDeletionRepository } from '../storage/conversationDeletionRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../storage/database'
@@ -339,6 +341,50 @@ describe('buddy runtime cross-subsystem contract', () => {
       first.close()
       reconnected.close()
       await service.dispose()
+      await eventLog.close()
+    }
+  })
+
+  it('stops the archive sweep between tasks as soon as idle shutdown is accepted', async () => {
+    const buddyHome = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-archive-shutdown-')))
+    directories.push(buddyHome)
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const eventLog = createRunEventLog({ database, conversationsDirectory: join(buddyHome, 'conversations') })
+    const conversations = createConversationRepository(database)
+    const archive = createConversationArchiveRepository(database)
+    const secondCleanup = Promise.withResolvers<void>()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const service = await startBuddyService({
+      buddyHome,
+      database,
+      eventLog,
+      rpc: createRuntimeRpcHarness().rpc,
+      builtinSkillsDirectories: [],
+      record: (event) => {
+        if (event.event === 'task.cleanup.completed' && event.conversationId === 'expired-b')
+          secondCleanup.resolve()
+      },
+    })
+    try {
+      const createdAt = '2025-03-10T00:00:00.000Z'
+      for (const id of ['expired-a', 'expired-b', 'expired-c']) {
+        conversations.create({ id, branchId: `branch-${id}`, spaceId: null, title: 'Fixture', createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write' })
+        archive.archive(id, createdAt)
+      }
+      archive.setPolicy(7)
+      vi.advanceTimersByTime(60_000)
+      expect(service.prepareIdleShutdown()).toBe(false)
+      await secondCleanup.promise
+      await setImmediate()
+      expect(service.prepareIdleShutdown()).toBe(true)
+      await setImmediate()
+      expect(conversations.findById('expired-a')).toBeNull()
+      expect(conversations.findById('expired-b')).toBeNull()
+      expect(archive.list({ kind: 'archived' }).items.map(item => item.id)).toEqual(['expired-c'])
+    }
+    finally {
+      await service.dispose()
+      vi.useRealTimers()
       await eventLog.close()
     }
   })

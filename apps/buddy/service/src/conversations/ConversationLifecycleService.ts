@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { readDiagnosticErrorCode } from '../../../shared/diagnostics/applicationDiagnostic'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { RecordedConversationPurgeError } from './ConversationPurgeService'
 
 const conversationIdentityPattern = /^[A-Z0-9][\w-]{0,127}$/i
 
@@ -172,8 +173,11 @@ export class ConversationLifecycleService {
       return committed.tombstoned
     }
     catch (error) {
-      this.#options.deletion.failed(conversationId, readDiagnosticErrorCode(error), new Date().toISOString())
-      this.#cleanup.fire(copyEventSnapshot({ conversationId, operationId, reason, status: 'failed', errorCode: readDiagnosticErrorCode(error) }))
+      const recorded = error instanceof RecordedConversationPurgeError
+      const errorCode = recorded || error instanceof ConversationCleanupError ? error.code : readDiagnosticErrorCode(error)
+      if (!recorded)
+        this.#options.deletion.failed(conversationId, errorCode, new Date().toISOString())
+      this.#cleanup.fire(copyEventSnapshot({ conversationId, operationId, reason, status: 'failed', errorCode }))
       throw error
     }
   }

@@ -52,6 +52,8 @@ describe('conversationLifecycleService', () => {
     expect(f.grants.listActive('task-1')).toEqual([])
     gate.resolve(0)
     await expect(first).rejects.toMatchObject({ code: 'CONVERSATION_CLEANUP_PENDING' })
+    expect(f.database.prepare('SELECT status, error_code FROM conversation_deletion_jobs WHERE conversation_id = ?').get('task-1'))
+      .toMatchObject({ status: 'failed', error_code: 'CONVERSATION_CLEANUP_PENDING' })
     await expect(f.service.delete('task-1')).resolves.toBe(false)
     expect(commits).toHaveLength(1)
     expect(cleanup).toEqual(['started', 'failed', 'started', 'completed'])
