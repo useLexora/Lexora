@@ -158,7 +158,6 @@ describe('lexoraConfigStore', () => {
         contextPanelGlobal: true,
         theme: { id: 'lexora.themes.classic-dark' },
       },
-      pet: { alwaysOnTop: false, enabled: false, rememberPosition: false },
     } satisfies LexoraConfigPatch
     await store.update(preferences)
     await store.update({

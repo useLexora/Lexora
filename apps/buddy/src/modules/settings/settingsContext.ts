@@ -1,6 +1,5 @@
 import type { DesktopAppInfo, DesktopBrowserApi } from '@buddy-electron/shared/desktopApi'
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
-import type { BuddyCapabilities } from '@buddy-shared/platform'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { SyncApi } from '@buddy-shared/sync/syncApi'
 import type { Ref } from 'vue'
@@ -26,7 +25,6 @@ export interface SettingsContext {
   storageUsage: StorageUsageStore
   storage: StorageStore
   cloudBackup: Pick<SyncApi, 'backupNow'>
-  platformCapabilities: Readonly<Ref<BuddyCapabilities | null>>
   prompts: LocalChatApi['prompts']
   writeClipboardText: (text: string) => Promise<void>
   ready: Promise<void>

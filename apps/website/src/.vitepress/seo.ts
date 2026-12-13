@@ -13,7 +13,6 @@ const websiteTopics = [
   'plugins',
   'local-ai',
   'sandbox',
-  'desktop-pet',
   'linux-desktop',
   'archlinux',
   'agent-loop',

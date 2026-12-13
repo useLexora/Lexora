@@ -67,7 +67,7 @@ class DesktopApplication {
       getPreferences: () => this.#runtime.config?.browser ?? DEFAULT_BROWSER_PREFERENCES,
       testBrokerSocketPath: environment.paths.profile === 'test' ? process.env.LEXORA_BUDDY_BROWSER_ADAPTER_TEST_BROKER_SOCKET : undefined,
     })
-    this.#runtime = new DesktopRuntimeHost(environment, this.#windows, this.#browser)
+    this.#runtime = new DesktopRuntimeHost(environment, this.#browser)
     this.#runtime.openDesktop = (intent, signal) => this.#openDesktopTarget(intent, signal)
     this.#quit = createDesktopQuitLifecycle({
       events: environment.events,
@@ -254,7 +254,6 @@ class DesktopApplication {
         throw new Error('CONVERSATION_NOT_FOUND')
     }
     const window = await (this.#openingDesktop ??= (async () => {
-      await this.#runtime.setDesktopAvailable(true)
       this.#integrations.attachDesktop()
       if (this.#windows.window) {
         this.#windows.show()

@@ -64,7 +64,7 @@ jobs:
       - name: Test native components
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ steps.target.outputs.minimum-system-version }}
-        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --target-dir apps/buddy/.output/build/native --workspace ${{ steps.target.outputs.cargo-args }}
+        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --target-dir apps/buddy/.output/build/native --workspace
 
       - name: Verify shell isolation
         env:

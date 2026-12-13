@@ -15,7 +15,6 @@ export interface OnboardingPreferences {
   navigationLayout: DesktopNavigationLayout
   updateNotificationsEnabled: boolean
   autoDownloadUpdates: boolean
-  petEnabled: boolean
 }
 
 export function useDesktopOnboarding(options: {
@@ -35,7 +34,7 @@ export function useDesktopOnboarding(options: {
   const busy = shallowRef(false)
   const reading = shallowRef(false)
   const error = shallowRef<BuddyI18nKey | null>(null)
-  const preferences = shallowRef<OnboardingPreferences>({ navigationLayout: 'full', updateNotificationsEnabled: true, autoDownloadUpdates: true, petEnabled: true })
+  const preferences = shallowRef<OnboardingPreferences>({ navigationLayout: 'full', updateNotificationsEnabled: true, autoDownloadUpdates: true })
   const disabled = computed(() => busy.value || reading.value)
   const canContinue = computed(() => !disabled.value && !!original.value && !!name.value.trim() && error.value !== 'onboarding.buddyConflict')
   let initializedPreferences = false
@@ -60,7 +59,7 @@ export function useDesktopOnboarding(options: {
     if (!config)
       return
     initializedPreferences = true
-    preferences.value = { navigationLayout: config.desktop.navigationLayout, updateNotificationsEnabled: config.desktop.updateNotificationsEnabled, autoDownloadUpdates: config.desktop.autoDownloadUpdates, petEnabled: config.pet.enabled }
+    preferences.value = { navigationLayout: config.desktop.navigationLayout, updateNotificationsEnabled: config.desktop.updateNotificationsEnabled, autoDownloadUpdates: config.desktop.autoDownloadUpdates }
   }
   watch(settings.config, () => {
     if (!initializedPreferences)
@@ -160,8 +159,7 @@ export function useDesktopOnboarding(options: {
     busy.value = true
     error.value = null
     try {
-      const { petEnabled, ...desktop } = preferences.value
-      if (!await settings.updateSettings({ desktop: { ...desktop, onboardingCompleted: true }, pet: { enabled: petEnabled } })) {
+      if (!await settings.updateSettings({ desktop: { ...preferences.value, onboardingCompleted: true } })) {
         error.value = 'onboarding.saveFailed'
         return
       }

@@ -2,6 +2,7 @@ import type { LocalConversationTimelineItem } from '@buddy-shared/conversation/c
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 
 import type { ChatAgentTurn } from '../chatStreamingMessage'
+import { buddyToolPresentationSchema } from '@buddy-shared/runs/runEventPresentation'
 import { describe, expect, it } from 'vitest'
 
 import { createChatAgentActivityProjector } from '../chatAgentActivities'
@@ -102,6 +103,19 @@ describe('projectStreamingAssistantMessage', () => {
       [{ ...degraded, payload: { missingAttachmentCount: 0 } }],
       [run('running')],
     )).toEqual([])
+  })
+
+  it('keeps historical desktop pet actions readable alongside the final reply', () => {
+    const presentation = buddyToolPresentationSchema.parse({ card: 'pet', description: null, macro: 'celebrate', status: 'completed' })
+    const turns = projectChatAgentTurns([
+      event(1, 'tool.completed', { toolName: 'lexora_buddy_pet', toolCallId: 'legacy-action', presentation, isError: false }),
+      event(2, 'message.completed', { content: { text: 'Done' }, messageId: 'message-final', role: 'assistant', stopReason: 'completed' }),
+      event(3, 'run.completed', {}),
+    ], [run('completed')])
+    expect(turns[0]).toMatchObject({
+      finalMessageId: 'message-final',
+      nodes: [{ kind: 'tool', status: 'completed', presentation }],
+    })
   })
 
   it('replays legacy narration and structured system results in order without duplicating the final answer', () => {

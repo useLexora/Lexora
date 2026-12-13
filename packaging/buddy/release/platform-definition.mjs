@@ -3,15 +3,12 @@ import definitions from '../../../apps/buddy/shared/platform/definitions.json' w
 import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/platform/identifiers.ts'
 
 export function desktopHostResources(target) {
-  return [
-    ...(target.platform === OPERATING_SYSTEM.Linux ? [{ from: `${shellSandbox.resource.from}/${target.id}`, to: shellSandbox.resource.to }] : []),
-    ...(target.features.includes('nativePet') ? [{ from: '.output/build/native/release/lexora-buddy-pet', to: 'native-pet/lexora-buddy-pet' }] : []),
-  ]
+  return target.platform === OPERATING_SYSTEM.Linux
+    ? [{ from: `${shellSandbox.resource.from}/${target.id}`, to: shellSandbox.resource.to }]
+    : []
 }
 
-export function platformSkills(target) {
-  return [...definitions.skills, ...target.features.flatMap(id => definitions.features[id].skills)]
-}
+export const builtinSkills = definitions.skills
 
 export function excludedDependencyFiles(target) {
   const tuiNative = 'node_modules/@earendil-works/pi-tui/native'

@@ -31,7 +31,6 @@ export const DESKTOP_ROUTE_NAMES = {
   settingsWeb: 'desktop.settings.web',
   settingsBrowser: 'desktop.settings.browser',
   settingsModels: 'desktop.settings.models',
-  settingsPet: 'desktop.settings.pet',
   settingsProvider: 'desktop.settings.models.provider',
   settingsPlugin: 'desktop.settings.plugin',
   tasks: 'desktop.tasks',

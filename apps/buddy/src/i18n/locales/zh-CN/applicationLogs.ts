@@ -15,7 +15,7 @@ export default {
   'applicationLogs.performance.scope': '采集说明',
   'applicationLogs.performance.metrics': '每 5 秒更新 · CPU 以整机 100% 计',
   'applicationLogs.performance.privacy': '分析会短暂增加开销；结果仅存本机，不自动上传。',
-  'applicationLogs.performance.coverage': '仅记录性能摘要，不含对话、文件内容或原始堆栈。指标不含 FFmpeg 等外部子进程和桌宠。',
+  'applicationLogs.performance.coverage': '仅记录性能摘要，不含对话、文件内容或原始堆栈。指标不含 FFmpeg 等外部子进程。',
   'applicationLogs.performance.process': '进程',
   'applicationLogs.performance.main': '主进程',
   'applicationLogs.performance.runtime': '任务运行时',

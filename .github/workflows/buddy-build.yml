@@ -52,9 +52,6 @@ jobs:
             libcap-dev \
             meson \
             ninja-build \
-            libgtk-3-dev \
-            libgtk-layer-shell-dev \
-            libxdo-dev \
             libarchive-tools \
             xvfb
 
@@ -94,11 +91,10 @@ jobs:
         id: install
         run: sudo apt-get install -y "${{ steps.package.outputs.path }}"
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         id: smoke
         timeout-minutes: 2
         env:
-          LEXORA_BUDDY_PET_PATH: /opt/lexora-buddy/resources/native-pet/lexora-buddy-pet
           LEXORA_DESKTOP_EXECUTABLE_PATH: /opt/lexora-buddy/lexora-buddy
         run: xvfb-run -a node packaging/buddy/ci/run-gui-smoke.mjs
 
@@ -151,7 +147,7 @@ jobs:
       image: ${{ matrix.image }}
     steps:
       - name: Install Arch build dependencies
-        run: pacman -Syu --noconfirm base-devel git gtk3 libarchive libcap meson ninja libxcrypt-compat
+        run: pacman -Syu --noconfirm base-devel git libarchive libcap meson ninja libxcrypt-compat
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -257,14 +253,13 @@ jobs:
             install -d -m 700 -o buddy -g buddy /home/buddy/runtime
           '
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         timeout-minutes: 2
         run: |
           docker exec --user buddy \
             --env HOME=/home/buddy \
             --env XDG_RUNTIME_DIR=/home/buddy/runtime \
             --env LEXORA_GUI_SMOKE_NO_SANDBOX=1 \
-            --env LEXORA_BUDDY_PET_PATH=/opt/lexora-buddy/resources/native-pet/lexora-buddy-pet \
             --env LEXORA_DESKTOP_EXECUTABLE_PATH=/opt/lexora-buddy/lexora-buddy \
             lexora-arch-install \
             xvfb-run -a dbus-run-session -- node packaging/buddy/ci/run-gui-smoke.mjs
@@ -306,7 +301,7 @@ jobs:
       image: fedora:43
     steps:
       - name: Install Fedora build dependencies
-        run: dnf install -y gcc gcc-c++ make git gtk3-devel gtk-layer-shell-devel libxdo-devel libcap-devel meson ninja-build bsdtar rpm-build libxcrypt-compat libatomic which
+        run: dnf install -y gcc gcc-c++ make git libcap-devel meson ninja-build bsdtar rpm-build libxcrypt-compat libatomic which
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -410,14 +405,13 @@ jobs:
             install -d -m 700 -o buddy -g buddy /home/buddy/runtime
           '
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         timeout-minutes: 2
         run: |
           docker exec --user buddy \
             --env HOME=/home/buddy \
             --env XDG_RUNTIME_DIR=/home/buddy/runtime \
             --env LEXORA_GUI_SMOKE_NO_SANDBOX=1 \
-            --env LEXORA_BUDDY_PET_PATH=/opt/lexora-buddy/resources/native-pet/lexora-buddy-pet \
             --env LEXORA_DESKTOP_EXECUTABLE_PATH=/opt/lexora-buddy/lexora-buddy \
             lexora-fedora-install \
             xvfb-run -a dbus-run-session -- node packaging/buddy/ci/run-gui-smoke.mjs

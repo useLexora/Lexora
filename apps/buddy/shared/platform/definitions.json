@@ -1,28 +1,9 @@
 {
   "skills": ["plugin-creator", "skill-creator"],
-  "features": {
-    "nativePet": {
-      "tools": [
-        "lexora_buddy_pet"
-      ],
-      "settingsCategory": "pet",
-      "skills": [
-        "lexora-buddy-animation"
-      ]
-    },
-    "systemActions": {
-      "tools": [
-        "lexora_system_action"
-      ],
-      "settingsCategory": null,
-      "skills": []
-    }
-  },
   "platforms": {
     "linux": {
       "hostShellSupervision": true,
       "features": [
-        "nativePet",
         "systemActions"
       ],
       "shell": "bash",

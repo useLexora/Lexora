@@ -6,7 +6,7 @@ import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { nativeHostResources, prepareNativeHost } from './native-host.mjs'
-import { excludedDependencyFiles, platformSkills } from './platform-definition.mjs'
+import { builtinSkills, excludedDependencyFiles } from './platform-definition.mjs'
 import { writeFileInventory } from './product-release-set.mjs'
 import { prepareSearchTools, resolveSearchTools } from './search-tools.mjs'
 import { checkServiceFileModes } from './service-file-modes.mjs'
@@ -139,7 +139,7 @@ async function main() {
       await resource(join(searchDirectory, path), `search-tools/${path}`)
     }
   }
-  const skills = platformSkills(target)
+  const skills = builtinSkills
   for (const name of skills)
     await cp(join(buddy, 'service/resources/skills', name), join(output, 'resources/skills', name), { recursive: true })
   await writeFile(join(output, 'package.json'), `${JSON.stringify({ name: 'lexora-service', private: true, type: 'module', engines: { node: '>=26.2.0' } }, null, 2)}\n`)

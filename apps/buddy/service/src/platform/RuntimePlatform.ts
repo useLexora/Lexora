@@ -3,7 +3,6 @@ import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '.
 import type { ExtensionSkillDescriptor } from '../../../shared/extensions/extensionSkills'
 import type { ImagePreferences } from '../../../shared/images/imagePreferences'
 import type { BuddyPermissionMode } from '../../../shared/permissions/permissionMode'
-import type { PetExecuteSequenceParams, PetExecuteSequenceResult } from '../../../shared/runtime/petProtocol'
 import type { RuntimePreferences } from '../../../shared/runtime/runtimePreferences'
 import type { DesktopOpenIntent, DesktopOpenResult } from '../../../shared/service/localServiceProtocol'
 import type { SkillInstallPreview } from '../../../shared/skills/skillApi'
@@ -68,7 +67,6 @@ export interface RuntimePlatform {
   getFollowUpBehavior?: () => Promise<'queue' | 'steer'>
   openExternal: (url: string) => Promise<void>
   presentBrowser?: (source: BrowserPresentationSource) => Promise<void>
-  executePetSequence: (input: PetExecuteSequenceParams) => Promise<PetExecuteSequenceResult>
   subscribeWake: (wake: () => void) => () => void
   bindInternal: (services: {
     attachments: Parameters<typeof registerAttachmentRpc>[0]['service']

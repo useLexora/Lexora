@@ -32,7 +32,7 @@ test('performance capture stays local, identifies processes and exports bounded 
   await header.getByRole('button', { name: '性能诊断' }).click()
   await expect(panel).toBeVisible()
   await expect(panel.getByText('界面 · 当前窗口', { exact: true })).toBeVisible()
-  const collectionDetails = page.getByText('仅记录性能摘要，不含对话、文件内容或原始堆栈。指标不含 FFmpeg 等外部子进程和桌宠。', { exact: true })
+  const collectionDetails = page.getByText('仅记录性能摘要，不含对话、文件内容或原始堆栈。指标不含 FFmpeg 等外部子进程。', { exact: true })
   await panel.getByRole('button', { name: '采集说明', exact: true }).click()
   await expect(collectionDetails).toBeVisible()
   await panel.getByRole('button', { name: '采集说明', exact: true }).click()

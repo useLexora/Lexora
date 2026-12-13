@@ -21,8 +21,6 @@ export const lexoraReleaseTransitionPaths = Object.freeze([
   'package.json',
   'apps/buddy/package.json',
   'apps/buddy/buddy.version.json',
-  'apps/buddy/native/pet/Cargo.toml',
-  'apps/buddy/native/Cargo.lock',
 ])
 
 export function validateLexoraReleaseTransition({ before, after, changedPaths }) {

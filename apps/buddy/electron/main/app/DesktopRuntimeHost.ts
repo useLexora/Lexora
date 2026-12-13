@@ -5,9 +5,7 @@ import type { SpeechProvider } from '../../../shared/speech/speechApi'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { BrowserIntegration } from '../browser/BrowserIntegration'
 import type { registerExtensionIpc } from '../extensions/registerExtensionIpc'
-import type { DesktopFeature } from '../platform/desktopFeatures'
 import type { CredentialVault } from '../secrets/CredentialVault'
-import type { DesktopWindowHost } from './DesktopWindowHost'
 import type { DesktopEnvironment } from './typing'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -18,6 +16,7 @@ import { createBuddyNativeEnvironment, resolveBuddyProcessControl, resolveBuddyS
 import shellSandbox from '../../../platform/native/shellSandbox.json'
 import { checkSandboxEnvironment } from '../../../platform/process/sandboxDependencies'
 import { setupWindowsSandbox } from '../../../platform/process/windowsSandbox'
+import { resolveServiceResource } from '../../../platform/service/serviceResources'
 import { currentTarget } from '../../../platform/target'
 import { resolveWindowsPowerShell } from '../../../platform/windows/powerShell'
 import { automationNotifications } from '../../../shared/automation/automationApi'
@@ -29,6 +28,7 @@ import { extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { imageRpc } from '../../../shared/images/imagePreferences'
 import { ocrRpc } from '../../../shared/images/ocrService'
 import { networkPermissionGrantSchema, networkPermissionsRpc } from '../../../shared/permissions/networkPermissionsRpc'
+import { BUDDY_BUILTIN_SKILLS } from '../../../shared/platform'
 import { isLinux } from '../../../shared/platform/identifiers'
 import { runtimePreferencesRpc } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
@@ -48,7 +48,6 @@ import { OcrService } from '../images/OcrService'
 import { DesktopNetwork } from '../network/DesktopNetwork'
 import { HostWebService } from '../network/HostWebService'
 import { registerWebHostRpc } from '../network/registerWebHostRpc'
-import { createDesktopFeatures } from '../platform/desktopFeatures'
 import { installRendererProtocol } from '../rendererProtocol'
 import { createBuddyServiceEnvironment, resolveBuddySearchToolsDirectory } from '../runtime/buddyServiceEnvironment'
 import { forkBuddyServiceProcess } from '../runtime/buddyServiceProcess'
@@ -73,13 +72,10 @@ export class DesktopRuntimeHost {
   readonly contextPanel: ContextPanelHost
   readonly configStore: LexoraConfigStore
   readonly #environment: DesktopEnvironment
-  readonly #windows: DesktopWindowHost
   readonly #browser: BrowserIntegration
   #credentials: CredentialVault | null = null
   #config: LexoraConfig | null = null
-  #features: DesktopFeature[] = []
   #service: Pick<BuddyServiceSupervisor, keyof BuddyServiceSupervisor> | null = null
-  #desktopAvailable = true
   #network: DesktopNetwork | null = null
   #webHost: HostWebService | null = null
   #windowsPowerShell: string | undefined
@@ -89,10 +85,8 @@ export class DesktopRuntimeHost {
   #sandboxCheck: ReturnType<typeof checkSandboxEnvironment> | null = null
   #sandboxSetup: ReturnType<typeof setupWindowsSandbox> | null = null
 
-  constructor(environment: DesktopEnvironment, windows: DesktopWindowHost, browser: BrowserIntegration) {
+  constructor(environment: DesktopEnvironment, browser: BrowserIntegration) {
     this.#environment = environment
-    this.#desktopAvailable = !environment.platformHost
-    this.#windows = windows
     this.#browser = browser
     this.performance = new DesktopPerformanceMonitor(() => ({ metrics: app.getAppMetrics(), proxy: this.network.activity }), environment.events.publish)
     this.configStore = new LexoraConfigStore({ configPath: environment.paths.configPath })
@@ -220,14 +214,7 @@ export class DesktopRuntimeHost {
     this.#windowsPowerShell = currentPlatform.shell === 'powershell'
       ? await resolveWindowsPowerShell()
       : undefined
-    const composition = createDesktopFeatures(currentPlatform, {
-      ...nativePaths,
-      diagnostics: environment.diagnostics,
-      report: event => environment.events.publish(event),
-      onOpenDesktop: () => this.#windows.show(),
-      paths: environment.paths,
-    })
-    this.#features = composition.features
+    const skillsRoot = resolveServiceResource(nativePaths, 'skills', 'service/resources/skills')
     const bindPeer = (peer: RuntimeRpcPeerContract) => {
       const sandbox = registerSandboxHostRpc(peer, {
         buddyHome: environment.paths.buddyHome,
@@ -318,7 +305,6 @@ export class DesktopRuntimeHost {
           getHost: () => this.#browser.host,
         }),
         registerCredentialHostRpc(peer, credentials),
-        ...this.#features.map(feature => feature.bindPeer(peer)),
       ]
       return () => {
         this.extensionAgent?.releaseAllRuns()
@@ -345,7 +331,7 @@ export class DesktopRuntimeHost {
           ...createBuddyNativeEnvironment(nativePaths),
           ...(this.#windowsPowerShell ? { PI_POWERSHELL_PATH: this.#windowsPowerShell } : {}),
           PI_TOOLS_DIR: resolveBuddySearchToolsDirectory(nativePaths),
-          LEXORA_BUDDY_SKILLS_DIRS: JSON.stringify(composition.builtinSkillsDirectories),
+          LEXORA_BUDDY_SKILLS_DIRS: JSON.stringify(BUDDY_BUILTIN_SKILLS.map(name => join(skillsRoot, name))),
         },
         onFatalError,
         captureStderr: output => environment.diagnostics.captureOutput('local-service', output, sourceId),
@@ -372,8 +358,6 @@ export class DesktopRuntimeHost {
     this.#config = config
     if (previous?.cacheWarming !== config.runtime.cacheWarming || previous?.codemode !== config.runtime.codemode || previous?.modelRetryLimit !== config.runtime.modelRetryLimit || previous?.codemodeWorkerLimit !== config.runtime.codemodeWorkerLimit || previous?.codemodeOverflow !== config.runtime.codemodeOverflow)
       this.#service?.notify(runtimePreferencesRpc.changed, config.runtime)
-    const featureConfig = this.#desktopAvailable && config.desktop.onboardingCompleted ? config : { ...config, pet: { ...config.pet, enabled: false } }
-    await Promise.all(this.#features.map(feature => feature.applyConfig(featureConfig)))
     if (app.isPackaged && this.#environment.paths.profile === 'stable' && previousLaunchAtLogin !== undefined && previousLaunchAtLogin !== config.desktop.launchAtLogin)
       await this.#environment.setAutostart(config.desktop.launchAtLogin)
   }
@@ -419,12 +403,6 @@ export class DesktopRuntimeHost {
     return this.#credentials.read('web', 'tavily')
   }
 
-  async setDesktopAvailable(value: boolean): Promise<void> {
-    this.#desktopAvailable = value
-    if (this.#config)
-      await this.applyConfig(this.#config)
-  }
-
   async publishHostReady(): Promise<void> {
     const host = this.#environment.platformHost
     if (!host)
@@ -448,7 +426,6 @@ export class DesktopRuntimeHost {
       () => Promise.all(this.#sandboxCleanup),
       () => this.#webHost?.dispose(),
       () => this.#network?.stop(),
-      ...this.#features.map(feature => () => feature.stop()),
       ...this.#subscriptions.splice(0),
     ]) {
       try {

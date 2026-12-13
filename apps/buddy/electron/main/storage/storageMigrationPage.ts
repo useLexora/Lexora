@@ -59,7 +59,7 @@ function presentation(kind: StorageOperation['kind'], progress: StorageProgress,
     ? { completed: progress.completedBytes, total: progress.totalBytes }
     : null)
   const percent = measured && measured.total > 0 ? Math.min(100, Math.floor(measured.completed / measured.total * 100)) : null
-  const category = progress.category === 'browser' ? '浏览器资料' : progress.category === 'preferences' ? '窗口与桌宠偏好' : '本机资料'
+  const category = progress.category === 'browser' ? '浏览器资料' : progress.category === 'preferences' ? '窗口偏好' : '本机资料'
   const phases: Record<StorageProgress['phase'], string> = {
     preparing: '正在检查需要保留的资料',
     copying: `正在复制${category}`,

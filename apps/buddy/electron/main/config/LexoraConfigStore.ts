@@ -185,16 +185,6 @@ const desktopConfigSchema = z.object({
   accent_color: 'default',
 })
 
-const petConfigSchema = z.object({
-  always_on_top: z.boolean().default(true),
-  enabled: z.boolean().default(true),
-  remember_position: z.boolean().default(true),
-}).passthrough().default({
-  always_on_top: true,
-  enabled: true,
-  remember_position: true,
-})
-
 const lexoraConfigFileSchema = z.object({
   runtime: z.object({
     cache_warming: runtimePreferencesSchema.shape.cacheWarming.default(DEFAULT_RUNTIME_PREFERENCES.cacheWarming),
@@ -215,7 +205,6 @@ const lexoraConfigFileSchema = z.object({
   proxy: proxySettingsSchema.default(DEFAULT_PROXY_SETTINGS),
   downloads: downloadSettingsSchema.prefault({}),
   desktop: desktopConfigSchema,
-  pet: petConfigSchema,
 }).passthrough()
 
 export class LexoraConfigError extends Error {
@@ -518,11 +507,6 @@ function decodeConfig(value: unknown): LexoraConfig {
         bodySize: config.desktop.typography.body_size,
       },
     },
-    pet: {
-      alwaysOnTop: config.pet.always_on_top,
-      enabled: config.pet.enabled,
-      rememberPosition: config.pet.remember_position,
-    },
   }
 }
 
@@ -602,11 +586,6 @@ function encodeConfig(config: LexoraConfig) {
         body_size: config.desktop.typography.bodySize,
       },
     },
-    pet: {
-      always_on_top: config.pet.alwaysOnTop,
-      enabled: config.pet.enabled,
-      remember_position: config.pet.rememberPosition,
-    },
   }
 }
 
@@ -665,17 +644,12 @@ function mergeConfig(current: LexoraConfig, patch: LexoraConfigPatch): LexoraCon
         ...patch.desktop?.profile,
       },
     },
-    pet: {
-      ...current.pet,
-      ...patch.pet,
-    },
   }
 }
 
 function mergeConfigFile(file: unknown, config: LexoraConfig): Record<string, unknown> {
   const root = asRecord(file)
   const desktop = asRecord(root.desktop)
-  const pet = asRecord(root.pet)
   const encoded = encodeConfig(config)
   const nextDesktop: Record<string, unknown> = {
     ...desktop,
@@ -704,10 +678,6 @@ function mergeConfigFile(file: unknown, config: LexoraConfig): Record<string, un
     proxy: encoded.proxy,
     downloads: encoded.downloads,
     desktop: nextDesktop,
-    pet: {
-      ...pet,
-      ...encoded.pet,
-    },
   }
   delete next.agent
   return next

@@ -39,8 +39,6 @@ export default {
   'onboarding.modelReadyHint': '从这个模型开始，之后可在任务中随时切换。',
   'onboarding.autoCheckHint': '定期检查新版本，有更新时提醒你。',
   'onboarding.autoDownloadHint': '后台下载更新包，安装仍由你确认。',
-  'onboarding.pet': '显示桌面伙伴',
-  'onboarding.petHint': '让伙伴出现在桌面上，陪伴你并反馈任务状态。',
   'onboarding.greeting': '你好，我是 {name}。',
   'onboarding.previewIntro': '从一个想法、一份文件，或今天想完成的小事开始。',
   'onboarding.previewLayout': '给任务留出你喜欢的空间，随时切换工作方式。',
