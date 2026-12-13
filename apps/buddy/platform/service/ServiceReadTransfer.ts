@@ -6,7 +6,16 @@ import { attachmentHostRpc } from '../../shared/runtime/attachmentHostProtocol'
 
 export const readPartMethod = 'service.readResultPart'
 export const releaseReadMethod = 'service.releaseReadResult'
+export const pagedServiceInputs = new Set(['buddies.create', 'buddies.update'])
 export const pagedServiceReads = new Set<string>([
+  ...pagedServiceInputs,
+  'buddies.list',
+  'buddies.get',
+  'buddies.setDefault',
+  'buddies.duplicate',
+  'buddies.delete',
+  'buddies.resetProfile',
+  'buddies.toolOptions',
   attachmentHostRpc.readPreview,
   'host.browser.readScreenshot',
   'context.usageSnapshot',
@@ -49,6 +58,12 @@ export class ServiceReadTransfer {
     this.#pending.set(readTransfer, { bytes, offset: 0, timeout })
     this.#bytes += byteLength
     return { readTransfer, byteLength }
+  }
+
+  discard(value: unknown): void {
+    const transfer = descriptor.safeParse(value)
+    if (transfer.success)
+      this.#release(transfer.data.readTransfer)
   }
 
   read(params: unknown): string {
@@ -100,7 +115,7 @@ export async function receiveServiceRead(
       const part = await read({ readTransfer, offset })
       const length = Math.min(partBytes, byteLength - offset)
       if (typeof part !== 'string' || part.length !== Math.ceil(length / 3) * 4 || bytes.write(part, offset, length, 'base64') !== length)
-        throw Object.assign(new Error('Invalid history transfer'), { code: 'RUNTIME_PROTOCOL_ERROR' })
+        throw Object.assign(new Error('Invalid service transfer'), { code: 'RUNTIME_PROTOCOL_ERROR' })
     }
     return JSON.parse(bytes.toString('utf8'))
   }

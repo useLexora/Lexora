@@ -1,4 +1,4 @@
-import type { BuddyCatalog, LocalBuddy } from '../../../shared/buddies/buddyApi'
+import type { LocalBuddy } from '../../../shared/buddies/buddyApi'
 import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { ConnectorToolSummary } from '../../../shared/connectors/connectorState'
 import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '../../../shared/extensions/extensionCapabilities'
@@ -10,7 +10,7 @@ import { extensionCapabilityDescriptorSchema } from '../../../shared/extensions/
 import { skillIdentity } from '../skills/skillFiles'
 
 export interface CapabilityBuddies {
-  list: () => BuddyCatalog
+  listUserNpcSettings: () => Array<{ id: string, name: string, settings: BuddySettings }>
   get: (id: string) => LocalBuddy
   installManagedNpc: (input: { id: string, name: string, description: string, settings: BuddySettings }) => LocalBuddy
   refreshManaged: (id: string) => void
@@ -88,9 +88,7 @@ export class ExtensionCapabilitySync {
     const sources = this.#options.sources.list(extensionId)
     const connectorIds = new Set(sources.filter(source => source.kind === 'mcp').map(source => source.id))
     const skillIds = new Set(sources.filter(source => source.kind === 'subagent').flatMap(source => (source.definition as ExtensionSubagentContribution).skills.map(id => skillIdentity(`plugin:${id}`))))
-    const dependents = this.#options.buddies.list().buddies.filter((buddy) => {
-      if (buddy.managed || buddy.deletedAt || buddy.kind !== 'npc')
-        return false
+    const dependents = this.#options.buddies.listUserNpcSettings().filter((buddy) => {
       const tools = buddy.settings.tools
       return (tools.mode === 'selected' && tools.ids.some((id) => {
         const [kind, connector] = JSON.parse(id) as string[]

@@ -1,5 +1,5 @@
 import type { BuddyCreate, LocalBuddy } from '@buddy-shared/buddies/buddyApi'
-import { BUDDY_AVATAR_MAX_BYTES } from '@buddy-shared/buddies/buddyApi'
+import { BUDDY_AVATAR_GALLERY_LIMIT, BUDDY_AVATAR_MAX_BYTES } from '@buddy-shared/buddies/buddyApi'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { defaultBuddyAvatar } from '../model/buddyAvatarPresets'
@@ -26,7 +26,7 @@ export function useBuddyProfileForm(options: BuddyProfileFormOptions, onSaved: (
   const avatars = shallowRef(initialAvatars(options.buddy))
   const busy = shallowRef(false)
   const reading = shallowRef(false)
-  const error = shallowRef<'conflict' | 'saveFailed' | 'invalidImage' | null>(null)
+  const error = shallowRef<'conflict' | 'saveFailed' | 'invalidImage' | 'galleryFull' | null>(null)
   const avatar = computed(() => avatars.value[kind.value].selected)
   const customAvatars = computed(() => avatars.value[kind.value].custom)
   const changed = computed(() => kind.value !== (original.value?.kind ?? options.initialKind ?? 'actor') || name.value.trim() !== (original.value?.name ?? '') || avatar.value !== (original.value?.avatar ?? null) || JSON.stringify(customAvatars.value) !== JSON.stringify(original.value?.customAvatars ?? []) || description.value.trim() !== (original.value?.description ?? ''))
@@ -60,7 +60,7 @@ export function useBuddyProfileForm(options: BuddyProfileFormOptions, onSaved: (
     if (disabled.value)
       return
     avatars.value = { ...avatars.value, [kind.value]: { ...avatars.value[kind.value], selected: source } }
-    if (error.value === 'invalidImage')
+    if (error.value === 'invalidImage' || error.value === 'galleryFull')
       error.value = null
   }
 
@@ -75,7 +75,7 @@ export function useBuddyProfileForm(options: BuddyProfileFormOptions, onSaved: (
         custom: draft.custom.filter(avatar => avatar !== source),
       },
     }
-    if (error.value === 'invalidImage')
+    if (error.value === 'invalidImage' || error.value === 'galleryFull')
       error.value = null
   }
 
@@ -84,6 +84,11 @@ export function useBuddyProfileForm(options: BuddyProfileFormOptions, onSaved: (
       return
     if (!files.length)
       return
+    if (files.length > BUDDY_AVATAR_GALLERY_LIMIT) {
+      if (error.value !== 'conflict')
+        error.value = 'galleryFull'
+      return
+    }
     if (files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > BUDDY_AVATAR_MAX_BYTES)) {
       if (error.value !== 'conflict')
         error.value = 'invalidImage'
@@ -101,8 +106,13 @@ export function useBuddyProfileForm(options: BuddyProfileFormOptions, onSaved: (
         if (current !== generation)
           return
       }
-      if (current === generation)
-        avatars.value = { ...avatars.value, [targetKind]: { selected: sources.at(-1)!, custom: [...new Set([...avatars.value[targetKind].custom, ...sources])] } }
+      const custom = [...new Set([...avatars.value[targetKind].custom, ...sources])]
+      if (custom.length > BUDDY_AVATAR_GALLERY_LIMIT) {
+        if (error.value !== 'conflict')
+          error.value = 'galleryFull'
+        return
+      }
+      avatars.value = { ...avatars.value, [targetKind]: { selected: sources.at(-1)!, custom } }
     }
     catch {
       if (current === generation && error.value !== 'conflict')

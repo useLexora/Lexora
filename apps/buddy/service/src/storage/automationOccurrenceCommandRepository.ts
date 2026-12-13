@@ -6,7 +6,7 @@ import type {
 } from './automationOccurrenceRecord'
 import { buddyConfigurationSnapshotSchema } from '../buddies/BuddyExecutionDefinition'
 import { toAutomationOccurrenceRecord } from './automationOccurrenceRecord'
-import { withTransaction } from './database'
+import { buddyExecutionColumn, withTransaction } from './database'
 
 interface AutomationOccurrenceRecordReader {
   requireById: (id: string) => AutomationOccurrenceRecord
@@ -43,6 +43,7 @@ export function createAutomationOccurrenceCommandStore(
   database: DatabaseSync,
   occurrenceRecords: AutomationOccurrenceRecordReader,
 ): AutomationOccurrenceCommandStore {
+  const executionColumn = buddyExecutionColumn(database)
   const selectLeaseCandidates = database.prepare(`
     SELECT * FROM automation_occurrences
     WHERE deleted_at IS NULL AND status = 'queued' AND run_id IS NULL
@@ -112,7 +113,7 @@ export function createAutomationOccurrenceCommandStore(
             let actorSnapshot = captured.actorSnapshot
             if (!actorSnapshot) {
               const actorId = captured.executionSnapshot.actorId ?? (database.prepare('SELECT default_buddy_id FROM buddy_catalog WHERE id = 1').get() as { default_buddy_id: string }).default_buddy_id
-              const actor = database.prepare('SELECT id,kind,name,description,revision,settings_json FROM buddies WHERE id = ? AND kind = \'actor\' AND enabled = 1 AND deleted_at IS NULL').get(actorId) as { id: string, kind: 'actor', name: string, description: string, revision: number, settings_json: string } | undefined
+              const actor = database.prepare(`SELECT id,kind,name,description,${executionColumn} AS revision,settings_json FROM buddies WHERE id = ? AND kind = 'actor' AND enabled = 1 AND deleted_at IS NULL`).get(actorId) as { id: string, kind: 'actor', name: string, description: string, revision: number, settings_json: string } | undefined
               if (!actor) {
                 if (tryFinishQueued({ id: candidate.id, finishedAt: input.now, errorCode: 'AUTOMATION_ACTOR_UNAVAILABLE', status: 'skipped' }))
                   skipped.push(occurrenceRecords.requireById(candidate.id))

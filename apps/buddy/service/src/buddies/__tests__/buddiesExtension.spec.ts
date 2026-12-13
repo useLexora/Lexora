@@ -61,7 +61,10 @@ it('edits through the registered tools, hides avatar bytes and preserves concurr
   expect(service.get('default').customAvatars).toEqual([avatar])
   const snapshot = await f.call('get', { buddyId: 'default' })
   expect(JSON.stringify(snapshot)).toContain('hasCustomAvatar')
-  for (const result of [updated, snapshot, await f.call('list', {})]) {
+  const list = await f.call('list', {})
+  expect(JSON.stringify(list)).not.toContain('base64')
+  expect(JSON.stringify(list)).not.toContain('instructions')
+  for (const result of [updated, snapshot]) {
     expect(JSON.stringify(result)).toContain('customAvatarCount')
     expect(JSON.stringify(result)).not.toContain('base64')
     expect(JSON.stringify(result)).not.toContain('customAvatars')

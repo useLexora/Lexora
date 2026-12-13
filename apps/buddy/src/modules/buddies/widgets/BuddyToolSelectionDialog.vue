@@ -268,7 +268,7 @@ function groupIcon(kind: ToolGroup['kind']) {
           {{ labels.toolsCount(draftSelection.size, groups.filter(g => g.tools.some(t => draftSelection.has(t.id))).length) }}
         </span>
         <div class="flex items-center gap-2">
-          <NButton size="small" :disabled="disabled" @click="emit('update:show', false)">
+          <NButton size="small" @click="emit('update:show', false)">
             {{ labels.cancel }}
           </NButton>
           <NButton size="small" type="primary" :disabled="disabled" @click="confirm">

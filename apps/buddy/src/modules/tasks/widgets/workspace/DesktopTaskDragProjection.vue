@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
+import type { BuddySummary } from '@buddy-shared/buddies/buddyApi'
 import type { GlobalThemeOverrides } from 'naive-ui'
 import type { Ref } from 'vue'
 import type { TaskTranscriptProjection } from '../transcript/taskTranscriptProjection'
@@ -28,7 +28,7 @@ const props = defineProps<{
   ownerDocument: Readonly<Ref<Document>>
   ui: DesktopUiContext
   themeOverrides: GlobalThemeOverrides
-  profiles: ReadonlyMap<string, LocalBuddy>
+  profiles: ReadonlyMap<string, BuddySummary>
   transcript?: TaskTranscriptProjection | null
 }>()
 useProvideDesktopUi(props.ui)

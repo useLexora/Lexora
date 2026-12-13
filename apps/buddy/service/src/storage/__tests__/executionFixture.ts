@@ -28,7 +28,7 @@ export function createExecutionStorageFixture(databasePath = ':memory:', databas
 
   function snapshot(actorId: string): BuddyExecutionDefinition {
     const buddy = buddies.get(actorId)
-    return { version: 1, id: buddy.id, revision: buddy.revision, kind: buddy.kind, settings: buddySettingsSchema.parse(buddy.settings), model: { providerId: 'fixture', modelId: 'fixture', reasoning: null, serviceTier: null }, modelSource: buddy.kind === 'npc' ? 'caller' : 'definition' }
+    return { version: 1, id: buddy.id, revision: buddy.executionRevision ?? buddy.revision, kind: buddy.kind, settings: buddySettingsSchema.parse(buddy.settings), model: { providerId: 'fixture', modelId: 'fixture', reasoning: null, serviceTier: null }, modelSource: buddy.kind === 'npc' ? 'caller' : 'definition' }
   }
   runs.create({ id: 'root', buddyId: 'default', actorSnapshot: snapshot('default'), branchId: 'branch', conversationId: 'conversation', triggeringMessageId: 'goal', provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'running', piSessionFile: null, startedAt: executionNow, approvalPolicy: 'policy', executionProfile: 'workspace_write' })
 

@@ -22,6 +22,7 @@ import { BUDDY_EVENT_MAINTENANCE_TRIGGER_NAMES } from './migrations/v40EventMain
 import { BUDDY_ARCHIVE_TRIGGER_NAMES, BUDDY_SCHEMA_LINEAGE } from './migrations/v42ConversationArchive'
 import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from './migrations/v43Persistence'
 import { TASK_HISTORY_TRIGGERS } from './migrations/v46TaskHistory'
+import { migrateBuddyAvatars } from './migrations/v48BuddyAvatarImages'
 
 import {
   BUDDY_MIGRATION_SCHEMA_VERSION,
@@ -237,6 +238,10 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertWslSpaceSchema(database)
   if (currentVersion >= 46)
     assertHistorySchema(database)
+  if (currentVersion >= 48)
+    assertAvatarSchema(database)
+  if (currentVersion >= 49)
+    assertBuddyExecutionSchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -263,6 +268,10 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     assertWslSpaceSchema(database)
   if (targetVersion >= 46)
     assertHistorySchema(database)
+  if (targetVersion >= 48)
+    assertAvatarSchema(database)
+  if (targetVersion >= 49)
+    assertBuddyExecutionSchema(database)
   if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
@@ -270,6 +279,21 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     if (currentVersion < targetVersion || verifyExistingForeignKeys)
       assertForeignKeysIntact(database)
   }
+}
+
+export function buddyExecutionColumn(database: DatabaseSync) {
+  return database.prepare('SELECT 1 FROM pragma_table_info(\'buddies\') WHERE name = \'execution_revision\'').get() ? 'execution_revision' : 'revision'
+}
+
+function assertBuddyExecutionSchema(database: DatabaseSync): void {
+  if (buddyExecutionColumn(database) !== 'execution_revision')
+    throw new BuddyDatabaseVersionError('incomplete buddy execution schema')
+}
+
+function assertAvatarSchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(buddy_avatar_images)').all().map(row => row.name)
+  if (!['id', 'mime_type', 'bytes'].every(name => columns.includes(name)))
+    throw new BuddyDatabaseVersionError('incomplete buddy avatar schema')
 }
 
 function assertHistorySchema(database: DatabaseSync): void {
@@ -419,6 +443,8 @@ function applyMigration(database: DatabaseSync, migration: BuddySchemaMigration)
   try {
     withTransaction(database, () => {
       database.exec(migration.sql)
+      if (migration.version === 48)
+        migrateBuddyAvatars(database)
       if (migration.version === 43) {
         assertSchemaLineage(database, BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
         assertCurrentSchema(database)

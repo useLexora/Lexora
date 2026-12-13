@@ -8,7 +8,7 @@ import { buddyExecutionDefinitionSchema, buddyExecutionFingerprint } from '../bu
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createAttachmentRepository } from './attachmentRepository'
 import { createComposerDraftCommitter } from './commitComposerDraft'
-import { withTransaction } from './database'
+import { buddyExecutionColumn, withTransaction } from './database'
 import { assertTurnAttachmentBindings, assertTurnInputDelivery, findTurnInputDeliveryTarget, TurnRequestAttachmentError } from './turnRequestRepository'
 
 interface QueueRow {
@@ -29,6 +29,7 @@ export interface QueuedTurnRequestInput extends PrepareTurnRequestInput {
 }
 
 export function createChatQueueRepository(database: DatabaseSync) {
+  const executionColumn = buddyExecutionColumn(database)
   const attachments = createAttachmentRepository(database)
   const commitDraft = createComposerDraftCommitter(database)
   const find = (id: string) => database.prepare('SELECT * FROM chat_queue WHERE id = ?').get(id) as QueueRow | undefined
@@ -56,7 +57,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
     if (current.buddyId !== input.buddyId || current.approvalPolicy !== input.approvalPolicy || current.executionProfile !== input.executionProfile || JSON.stringify(current.queueActorBinding) !== JSON.stringify(input.queueActorBinding))
       return false
     if (input.actorSnapshot) {
-      const buddy = database.prepare('SELECT revision, enabled, deleted_at FROM buddies WHERE id = ?').get(input.buddyId!)
+      const buddy = database.prepare(`SELECT ${executionColumn} AS revision, enabled, deleted_at FROM buddies WHERE id = ?`).get(input.buddyId!)
       if (!buddy || !buddy.enabled || buddy.deleted_at || buddy.revision !== input.actorSnapshot.revision)
         return false
     }

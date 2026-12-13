@@ -31,7 +31,7 @@ async function openFeatures(page) {
 async function readProfile(page) {
   return page.evaluate(async () => {
     const catalog = await window.lexoraDesktop.localChat.buddies.list()
-    return catalog.buddies.find(buddy => buddy.id === catalog.defaultBuddyId)
+    return window.lexoraDesktop.localChat.buddies.get(catalog.defaultBuddyId)
   })
 }
 

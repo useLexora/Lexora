@@ -1,9 +1,9 @@
-import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
+import type { BuddySummary } from '@buddy-shared/buddies/buddyApi'
 import type { InjectionKey, MaybeRefOrGetter } from 'vue'
 import { computed, inject, toValue, watch } from 'vue'
 import { useBuddiesContext } from '../buddiesContext'
 
-export const cachedBuddyProfilesKey: InjectionKey<ReadonlyMap<string, LocalBuddy>> = Symbol('cached-buddy-profiles')
+export const cachedBuddyProfilesKey: InjectionKey<ReadonlyMap<string, BuddySummary>> = Symbol('cached-buddy-profiles')
 
 export function useBuddyIdentity(id: MaybeRefOrGetter<string>) {
   const cached = inject(cachedBuddyProfilesKey, null)

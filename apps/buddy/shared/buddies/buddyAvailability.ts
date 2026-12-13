@@ -1,6 +1,6 @@
-import type { LocalBuddy } from './buddyApi'
+import type { BuddySummary } from './buddyApi'
 
-export function isBuddyNpcBindable(buddy: LocalBuddy): boolean {
+export function isBuddyNpcBindable(buddy: BuddySummary): boolean {
   return buddy.kind === 'npc' && !buddy.deletedAt
     && (buddy.managed ? buddy.managed.state !== 'removed' : buddy.enabled)
 }

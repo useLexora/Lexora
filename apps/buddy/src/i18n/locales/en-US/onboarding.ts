@@ -52,6 +52,7 @@ export default {
   'onboarding.saveFailed': 'Could not finish saving. Please try again. Your saved choices are kept.',
   'onboarding.buddyConflict': 'This buddy was changed elsewhere. Reload its profile to continue.',
   'onboarding.reloadBuddy': 'Reload profile',
+  'onboarding.galleryFull': 'Remove a custom avatar in Companions before uploading another one.',
   'onboarding.invalidImage': 'Choose a PNG, JPG or WebP image no larger than 2 MB.',
   'onboarding.buddyUnavailable': 'Preparing your buddy’s profile. Retry if this takes too long.',
   'onboarding.retry': 'Retry',

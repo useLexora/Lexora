@@ -6,6 +6,7 @@ import { NButton, NTooltip } from 'naive-ui'
 import { computed, shallowReactive } from 'vue'
 import { BuddySelector } from '@/modules/buddies'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { executionNeedsAnswer } from '../../model/executions/executionCanvas'
 import { hasIncompleteExecutionHistory, projectTaskPartners } from '../../model/executions/executionGroups'
 import { executionLabels } from '../executions/executionLabels'
 
@@ -36,7 +37,7 @@ function criticalStatus(actor: LocalExecution) {
     return labels.value.incompleteHistoryBadge
   if (actor.status === 'failed')
     return labels.value.failed
-  if (actor.questions.some(question => question.open && question.audience === 'user'))
+  if (executionNeedsAnswer(actor))
     return labels.value.waitingAnswer
   if (actor.waitingFor === 'approval')
     return labels.value.waitingApproval
