@@ -9,9 +9,26 @@
     "source.organizeImports": "never"
   },
 
+  "workbench.editor.limit.enabled": true,
+  "workbench.editor.limit.value": 40,
+  "workbench.editor.limit.excludeDirty": true,
+
   "files.watcherExclude": {
-    "**/.output/**": true
+    "**/.output/**": true,
+    "**/node_modules/**": true,
+    "**/.pnpm-store/**": true,
+    "**/dist/**": true,
+    ".playwright/runs/**": true,
+    ".playwright/_scripts/**": true,
+    ".playwright/cache/**": true,
+    "apps/buddy/native/target/**": true,
+    "apps/mobile/**/.gradle/**": true,
+    "apps/mobile/**/.kotlin/**": true,
+    "apps/mobile/**/build/**": true,
+    "output/**": true
   },
+
+  "vitest.configSearchPatternExclude": "{**/node_modules/**,**/dist/**,legacy/web-stack/**}",
 
   "files.associations": {
     "**/.SRCINFO": "properties"
