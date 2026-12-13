@@ -366,7 +366,7 @@ export function createExecutionRepository(database: DatabaseSync) {
           targetSettings.npcIds = targetSettings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
           snapshot.settings.npcIds = snapshot.settings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
         }
-        if (!target || target.revision !== snapshot.revision
+        if (!target || (target.executionRevision ?? target.revision) !== snapshot.revision
           || target.kind !== snapshot.kind || JSON.stringify(targetSettings) !== JSON.stringify(snapshot.settings) || snapshot.id !== input.run.buddyId
           || input.run.provider !== snapshot.model.providerId || input.run.model !== snapshot.model.modelId
           || input.initialInput.reasoning !== snapshot.model.reasoning || input.initialInput.serviceTier !== snapshot.model.serviceTier

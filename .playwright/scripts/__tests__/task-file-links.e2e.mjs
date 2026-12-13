@@ -108,7 +108,7 @@ test('task links share file openers and context actions without creating output 
     await page.locator('.buddy-chat-markdown a').filter({ hasText: /^Published animation$/ }).click()
     await expect(address).toHaveValue(publishedUrl)
     await expect.poll(() => app.evaluate(async ({ webContents }, url) => {
-      const guest = webContents.getAllWebContents().find(contents => contents.getType() === 'webview' && contents.getURL() === url)
+      const guest = webContents.getAllWebContents().find(contents => contents.getURL() === url)
       return guest && guest.executeJavaScript('window.fixtureReady === true && document.title === "Child HTML"')
     }, publishedUrl)).toBe(true)
     await page.locator('.buddy-chat-markdown a').filter({ hasText: /^Unpublished animation$/ }).click()

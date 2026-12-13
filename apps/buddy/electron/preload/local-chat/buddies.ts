@@ -8,6 +8,7 @@ export function createBuddiesApi(): Pick<LocalChatApi, 'buddies'> {
     buddies: Object.freeze({
       toolOptions: () => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesToolOptions),
       list: () => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesList),
+      summary: buddyId => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesSummary, { buddyId }),
       get: buddyId => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesGet, { buddyId }),
       create: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesCreate, input),
       duplicate: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.buddiesDuplicate, input),

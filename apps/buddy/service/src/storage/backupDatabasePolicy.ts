@@ -3,7 +3,7 @@ import type { BackupScope } from '../../../shared/storage/backupScope'
 import { PROVIDER_SPEECH_SETTINGS_KEY } from '../../../shared/providers/providerSpeechApi'
 
 const domains: Partial<Record<BackupScope, readonly string[]>> = {
-  buddies: ['buddies', 'buddy_catalog'],
+  buddies: ['buddies', 'buddy_catalog', 'buddy_avatar_images'],
   providers: ['provider_configs', 'builtin_provider_configs', 'provider_states', 'provider_model_states', 'default_model_setting'],
   connections: ['mcp_servers'],
   skills: ['skill_installations', 'skill_space_exclusions'],

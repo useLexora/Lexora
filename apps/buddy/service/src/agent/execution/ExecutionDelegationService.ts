@@ -301,7 +301,7 @@ export class ExecutionDelegationService {
       const shell = resolveShellExecution(readOnly ? 'read_only' : executionProfile)
       return {
         ...target,
-        revision: buddy.revision,
+        revision: buddy.executionRevision ?? buddy.revision,
         tools: tools.map(tool => tool.name),
         unavailableToolIds: [...selected ?? []].filter(id => !toolOptions.some(tool => tool.id === id)),
         executionProfile,

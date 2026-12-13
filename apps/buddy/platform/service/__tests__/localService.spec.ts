@@ -181,6 +181,8 @@ it('isolates oversized RPC failures and reassembles simultaneous history reads o
   cleanup.push(() => client.close(new Error('done')))
   const body = { text: '界🙂'.repeat(180000) }
   const serverPeer = f.peers[0]!
+  serverPeer.onRequest('buddies.create', input => ({ saved: input }))
+  serverPeer.onRequest('buddies.list', () => body)
   serverPeer.onRequest('large', () => body)
   serverPeer.onRequest('conversations.getHistoryEntries', () => body)
   serverPeer.onRequest('conversations.listTimeline', () => body)
@@ -188,6 +190,24 @@ it('isolates oversized RPC failures and reassembles simultaneous history reads o
   await expect(client.request('echo', body)).rejects.toMatchObject({ code: 'RPC_PAYLOAD_TOO_LARGE' })
   const values = await Promise.all([client.request('conversations.listTimeline', {}), client.request('echo', 17), client.request('conversations.getHistoryEntries', {})])
   expect(values).toEqual([body, 17, body])
+  await expect(Promise.all([client.request('buddies.create', body), client.request('buddies.list', {})])).resolves.toEqual([{ saved: body }, body])
+  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+  const bytes = Buffer.alloc(1_600_000, 37)
+  serverPeer.onRequest('buddies.update', (input) => {
+    const payload = input as { text: string, bytes: Uint8Array }
+    return { textLength: payload.text.length, hash: hash(payload.bytes) }
+  })
+  serverPeer.onRequest('buddies.readAvatar', () => ({ mimeType: 'image/png', bytes }))
+  const [updated, image, echo] = await Promise.all([
+    client.request('buddies.update', { ...body, bytes }),
+    client.request('buddies.readAvatar', {}) as Promise<{ mimeType: string, bytes: Uint8Array }>,
+    client.request('echo', 42),
+  ])
+  expect(updated).toEqual({ textLength: body.text.length, hash: hash(bytes) })
+  expect(image.mimeType).toBe('image/png')
+  expect(image.bytes).toBeInstanceOf(Uint8Array)
+  expect(hash(image.bytes)).toBe(hash(bytes))
+  expect(echo).toBe(42)
   expect(client.closed).toBe(false)
 })
 

@@ -1,7 +1,7 @@
 import type { LocalConversationStatus } from '@buddy-shared/runs/conversationStatusApi'
 import type { ArtifactChangeNotice, LocalArtifactText } from '../../shared/artifacts/artifactApi'
 import type { LocalAutomation, LocalAutomationCreateRequest, LocalAutomationListRequest, LocalAutomationMutationRequest, LocalAutomationOccurrenceListRequest, LocalAutomationOccurrencePage, LocalAutomationPage, LocalAutomationPreviewRequest, LocalAutomationPreviewResult, LocalAutomationRunNowResult, LocalAutomationUpdateRequest } from '../../shared/automation/automationApi'
-import type { BuddyCatalog, BuddyCreate, BuddyDefaultUpdate, BuddyMutation, BuddyToolOption, BuddyUpdate, LocalBuddy } from '../../shared/buddies/buddyApi'
+import type { BuddyCatalog, BuddyCreate, BuddyDefaultUpdate, BuddyMutation, BuddySummary, BuddyToolOption, BuddyUpdate, LocalBuddy } from '../../shared/buddies/buddyApi'
 import type { ChangeOverviewRequest, ChangeSetChangeNotice, LocalChangeOverview, LocalChangeSetDetail } from '../../shared/changes/changeApi'
 import type { ConnectorChangeNotice, LocalConnector, LocalConnectorConfig, LocalConnectorCredential, LocalConnectorCredentialMutation } from '../../shared/connectors/connectorApi'
 import type { ConnectorRuntimeState, ConnectorToolSummary } from '../../shared/connectors/connectorState'
@@ -80,6 +80,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   executionsChanged: 'lexora:local-chat:executions:changed',
   buddiesList: 'lexora:local-chat:buddies:list',
   buddiesToolOptions: 'lexora:local-chat:buddies:tool-options',
+  buddiesSummary: 'lexora:local-chat:buddies:summary',
   buddiesGet: 'lexora:local-chat:buddies:get',
   buddiesCreate: 'lexora:local-chat:buddies:create',
   buddiesDuplicate: 'lexora:local-chat:buddies:duplicate',
@@ -317,6 +318,7 @@ export interface LocalChatApi {
   buddies: {
     toolOptions: () => Promise<readonly BuddyToolOption[]>
     list: () => Promise<BuddyCatalog>
+    summary: (buddyId: string) => Promise<BuddySummary>
     get: (buddyId: string) => Promise<LocalBuddy>
     create: (input: BuddyCreate) => Promise<LocalBuddy>
     duplicate: (input: BuddyMutation) => Promise<LocalBuddy>

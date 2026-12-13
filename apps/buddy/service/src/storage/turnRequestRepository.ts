@@ -14,7 +14,7 @@ import { createComposerDraftCommitter } from './commitComposerDraft'
 import { createConversationHistoryStore } from './conversationHistoryRepository'
 import { freezeConversationMemberModel } from './conversationMemberRepository'
 import { CONVERSATION_CURRENT_MODEL_SELECTION_SQL } from './conversationRecord'
-import { withTransaction } from './database'
+import { buddyExecutionColumn, withTransaction } from './database'
 import { createExecutionRepository, ExecutionAdmissionError, executionFence } from './executionRepository'
 import { createMailboxRepository } from './mailboxRepository'
 import { actorThreadId, createThreadBindingRepository } from './threadBindingRepository'
@@ -260,6 +260,7 @@ export interface TurnRequestRepository {
 }
 
 export function createTurnRequestRepository(database: DatabaseSync): TurnRequestRepository {
+  const executionColumn = buddyExecutionColumn(database)
   const executions = createExecutionRepository(database)
   const threads = createThreadBindingRepository(database)
   const history = createConversationHistoryStore(database).repository
@@ -306,7 +307,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
   const persistActor = (input: { delivery?: BuddyInputDelivery, branchId: string, queuedMessageId?: string, expectedActorModelSelection?: ConversationModelSelection | null, conversationId: string, createdAt: string, buddyId?: string, actorSnapshot?: BuddyExecutionDefinition, modelOverride?: ConversationModelSelection | null, actorIds?: readonly string[] }, selection: ConversationModelSelection) => {
     const current = findConversation.get(input.conversationId) as unknown as ConversationBindingRow
     const actorId = input.buddyId ?? current.buddy_id
-    const buddy = database.prepare('SELECT kind, enabled, deleted_at, revision FROM buddies WHERE id = ?').get(actorId)
+    const buddy = database.prepare(`SELECT kind, enabled, deleted_at, ${executionColumn} AS revision FROM buddies WHERE id = ?`).get(actorId)
     if (!buddy)
       throw new BuddyServiceError('BUDDY_NOT_FOUND')
     if (buddy.deleted_at)

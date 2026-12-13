@@ -1,3 +1,4 @@
+export const AVATAR_PROTOCOL = 'lexora-avatar'
 export const ATTACHMENT_PROTOCOL = 'lexora-attachment'
 export const ARTIFACT_PROTOCOL = 'lexora-artifact'
 export const FILE_PROTOCOL = 'lexora-file'

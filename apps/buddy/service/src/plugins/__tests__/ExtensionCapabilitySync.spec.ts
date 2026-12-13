@@ -42,7 +42,7 @@ function fixture() {
   const sync = new ExtensionCapabilitySync({
     sources,
     buddies: {
-      list: () => buddies.list(),
+      listUserNpcSettings: () => buddies.listUserNpcSettings(),
       get: id => buddies.get(id),
       installManagedNpc(input) {
         if (failNpc) {

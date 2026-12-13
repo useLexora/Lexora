@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
 import { Add20Regular } from '@vicons/fluent'
-import { NButton, NSkeleton, NTag } from 'naive-ui'
+import { NButton, NSkeleton, NTag, useMessage } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
@@ -13,7 +13,8 @@ import { buddyLabels } from '../buddyLabels'
 import BuddyAvatar from './BuddyAvatar.vue'
 import BuddyProfileDialog from './BuddyProfileDialog.vue'
 
-defineProps<{ buddyId: string }>()
+const props = defineProps<{ buddyId: string, hasDraft: boolean }>()
+const message = useMessage()
 const { ready, buddies, catalog, failed, refresh } = useBuddiesContext()
 const { language, appSidebarCollapsed } = useDesktopUi()
 const labels = computed(() => buddyLabels(language.value))
@@ -31,7 +32,10 @@ function create(kind: LocalBuddy['kind']) {
 
 async function created(buddy: LocalBuddy) {
   await refresh()
-  await router.push(desktopRouteLocations.buddies(buddy.id))
+  if (props.hasDraft)
+    message.success(labels.value.createdWithDraft(buddy.name))
+  else
+    await router.push(desktopRouteLocations.buddies(buddy.id))
 }
 </script>
 

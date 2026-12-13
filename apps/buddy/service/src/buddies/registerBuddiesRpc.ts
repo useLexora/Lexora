@@ -12,6 +12,8 @@ export function registerBuddiesRpc(rpc: RuntimeRequestRegistrar, service: Buddie
       return toolOptions(signal)
     }),
     registerRuntimeRequest(rpc, buddiesRpc.list, () => service.list()),
+    registerRuntimeRequest(rpc, buddiesRpc.readAvatar, input => service.readAvatar(input.id)),
+    registerRuntimeRequest(rpc, buddiesRpc.summary, input => service.summary(input.buddyId)),
     registerRuntimeRequest(rpc, buddiesRpc.get, input => service.get(input.buddyId)),
     registerRuntimeRequest(rpc, buddiesRpc.create, (input, signal) => service.create(input, signal)),
     registerRuntimeRequest(rpc, buddiesRpc.duplicate, (input, signal) => service.duplicate(input, signal)),

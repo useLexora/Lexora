@@ -52,6 +52,7 @@ export default {
   'onboarding.saveFailed': '保存未完成，请重试。已保存的选择会保留。',
   'onboarding.buddyConflict': '伙伴资料已发生变化，请重新载入后再继续。',
   'onboarding.reloadBuddy': '重新载入',
+  'onboarding.galleryFull': '自定义头像已满，请先在伙伴页面删除部分头像。',
   'onboarding.invalidImage': '请选择不超过 2 MB 的 PNG、JPG 或 WebP 图片。',
   'onboarding.buddyUnavailable': '正在准备伙伴资料。若长时间没有完成，可以重试。',
   'onboarding.retry': '重试',

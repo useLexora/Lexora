@@ -1,5 +1,6 @@
 import type { BUDDY_AVATAR_PRESET_IDS, LocalBuddy } from '@buddy-shared/buddies/buddyApi'
 import { BUILTIN_BUDDY_ID } from '@buddy-shared/buddies/buddyApi'
+import { AVATAR_PROTOCOL } from '@buddy-shared/platform/desktopSchemes'
 import actorChatGpt from '../assets/avatars/actor-chatgpt.webp'
 import actorClassic from '../assets/avatars/actor-classic.webp'
 import actorClaude from '../assets/avatars/actor-claude.webp'
@@ -32,6 +33,8 @@ export function buddyPresetAvatar(id: BuddyAvatarPreset['id']) {
 }
 
 export function resolveBuddyAvatar(source: string) {
+  if (source.startsWith('image:'))
+    return `${AVATAR_PROTOCOL}://image/${source.slice(6)}`
   return BUDDY_AVATAR_PRESETS.find(preset => buddyPresetAvatar(preset.id) === source)?.src ?? source
 }
 

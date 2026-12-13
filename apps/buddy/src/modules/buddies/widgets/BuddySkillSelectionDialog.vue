@@ -86,7 +86,7 @@ function toggleRequired(id: string) {
 }
 
 function selectAll() {
-  draftSelected.value = new Set(props.skillCatalog.map(s => s.id))
+  draftSelected.value = new Set([...draftSelected.value, ...props.skillCatalog.filter(skill => skill.status === 'available').map(skill => skill.id)])
 }
 
 function deselectAll() {
@@ -215,7 +215,7 @@ function scopeLabel(source: LocalSkill['source']) {
           {{ labels.skillsCount(draftSelected.size, draftRequired.size) }}
         </span>
         <div class="flex items-center gap-2">
-          <NButton size="small" :disabled="disabled" @click="emit('update:show', false)">
+          <NButton size="small" @click="emit('update:show', false)">
             {{ labels.cancel }}
           </NButton>
           <NButton size="small" type="primary" :disabled="disabled" @click="confirm">

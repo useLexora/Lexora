@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
 import { managedBuddyFixture } from '../../buddies/__tests__/managedBuddyFixture'
+import { openBuddySqliteDatabase } from '../database'
 import { hashChildAdmissionRequest } from '../executionRepository'
 import { createTaskMarkRepository } from '../taskMarkRepository'
 import { createExecutionStorageFixture, executionNow } from './executionFixture'
@@ -16,6 +17,59 @@ function fixture() {
 function rehash<T extends Parameters<typeof hashChildAdmissionRequest>[0]>(input: T) {
   return { ...input, requestHash: hashChildAdmissionRequest(input) }
 }
+
+describe('collaboration across profile updates', () => {
+  function open() {
+    const f = createExecutionStorageFixture(':memory:', openBuddySqliteDatabase({ databasePath: ':memory:' }))
+    fixtures.push(f)
+    return f
+  }
+
+  it.each(['actor', 'npc'] as const)('accepts an in-flight %s delegation across gallery edits, then replays it exactly once', (kind) => {
+    const f = open()
+    const id = f[kind].id
+    const pending = f.child('pending', id)
+    const original = f.buddies.get(id)
+    const changed = f.buddies.update({ buddyId: id, expectedRevision: original.revision, avatar: 'data:image/png;base64,AQID' })
+    expect(changed.avatar).toMatch(/^image:/)
+    expect(f.executions.admitChild(pending)).toMatchObject({ created: true, execution: { run: { actorSnapshot: pending.run.actorSnapshot } } })
+    f.buddies.update({ buddyId: id, expectedRevision: changed.revision, avatar: null, customAvatars: [] })
+    expect(f.executions.admitChild(pending)).toMatchObject({ created: false, execution: { run: { id: 'pending' } } })
+    expect(f.snapshot(id)).toEqual(pending.run.actorSnapshot)
+    expect(f.database.prepare('SELECT count(*) AS n FROM runs WHERE parent_run_id = ?').get('root')?.n).toBe(1)
+  })
+
+  it.each(['actor', 'npc'] as const)('rejects a stale %s snapshot even if a configuration change was reverted during an avatar edit', (kind) => {
+    const f = open()
+    const id = f[kind].id
+    const pending = f.child('pending', id)
+    const original = f.buddies.get(id)
+    const edited = f.buddies.update({ buddyId: id, expectedRevision: original.revision, settings: buddySettingsSchema.parse({ ...original.settings, instructions: 'Temporary' }) })
+    const restored = f.buddies.update({ buddyId: id, expectedRevision: edited.revision, settings: buddySettingsSchema.parse(original.settings), avatar: 'preset:actor-classic' })
+    expect(restored.settings).toEqual(original.settings)
+    expect(() => f.executions.admitChild(pending)).toThrow(expect.objectContaining({ code: 'unauthorized' }))
+    expect(f.runs.findById('pending')).toBeFalsy()
+    expect(f.database.prepare('SELECT count(*) AS n FROM run_inputs WHERE run_id = ?').get('pending')?.n).toBe(0)
+    expect(f.executions.admitChild(f.child('fresh', id))).toMatchObject({ created: true, execution: { run: { actorSnapshot: { revision: restored.executionRevision } } } })
+  })
+
+  it('keeps same-name actors with a shared avatar separate when one is disabled mid-delegation', () => {
+    const f = open()
+    const first = f.buddies.get(f.actor.id)
+    const profile = { name: 'Reviewer', avatar: 'data:image/png;base64,AQID' }
+    const second = f.buddies.create(profile)
+    f.conversations.addMember({ id: 'conversation', buddyId: second.id, updatedAt: executionNow })
+    const updated = f.buddies.update({ buddyId: first.id, expectedRevision: first.revision, ...profile })
+    expect(updated.avatar).toBe(second.avatar)
+    const a = f.child('a', first.id)
+    const b = f.child('b', second.id)
+    f.buddies.update({ buddyId: first.id, expectedRevision: updated.revision, enabled: false })
+    expect(() => f.executions.admitChild(a)).toThrow(expect.objectContaining({ code: 'unauthorized' }))
+    expect(f.executions.admitChild(b)).toMatchObject({ created: true, execution: { run: { buddyId: second.id } } })
+    expect(f.conversations.findMember('conversation', first.id)?.modelSelection).toBeNull()
+    expect(f.conversations.findMember('conversation', second.id)?.modelSelectionSource).toBe('snapshot')
+  })
+})
 
 describe('execution admission and fences', () => {
   it.each(['removed', 'dependency', 'user'] as const)('rejects %s managed targets in the admission transaction and preserves accepted snapshots', (reason) => {

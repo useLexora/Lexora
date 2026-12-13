@@ -1,4 +1,4 @@
-import type { LocalBuddy } from '../../../shared/buddies/buddyApi'
+import type { BuddySummary, LocalBuddy } from '../../../shared/buddies/buddyApi'
 import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddiesService } from './BuddiesService'
@@ -78,7 +78,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               if (!Check(empty, input))
                 throw new BuddyServiceError('VALIDATION_FAILED')
               const catalog = service.list()
-              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(profile) }
+              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
         }))
@@ -154,7 +154,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               if (!Check(setDefault, input))
                 throw new BuddyServiceError('VALIDATION_FAILED')
               const catalog = service.setDefault(input, signal ? AbortSignal.any([signal, context.signal]) : context.signal)
-              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(profile) }
+              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
         }))
@@ -175,9 +175,13 @@ async function readAvatar(context: BuddyCapabilityContext, id: string, avatarPat
   return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
+function listEntry({ id, kind, name, description, enabled, revision, managed }: BuddySummary) {
+  return { id, kind, name, description, enabled, revision, managed }
+}
+
 function profile(buddy: LocalBuddy) {
-  const { avatar, customAvatars, ...value } = buddy
-  return { ...value, hasCustomAvatar: avatar?.startsWith('data:image/') ?? false, customAvatarCount: customAvatars.length }
+  const { avatar, customAvatars, executionRevision: _version, ...value } = buddy
+  return { ...value, hasCustomAvatar: !!avatar && !avatar.startsWith('preset:'), customAvatarCount: customAvatars.length }
 }
 
 async function respond(operation: () => unknown): Promise<{ content: { type: 'text', text: string }[], details: { ok: boolean, code?: string }, isError: boolean }> {

@@ -34,6 +34,7 @@ import { runtimePreferencesRpc } from '../../../shared/runtime/runtimePreference
 import { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import { HOST_SPEECH_MODELS } from '../../../shared/speech/speechApi'
 import { installAttachmentProtocol } from '../attachmentProtocol'
+import { installAvatarProtocol } from '../avatarProtocol'
 import { registerBrowserHostRpc } from '../browser/registerBrowserHostRpc'
 import { initializeDesktopConfig } from '../config/initializeDesktopConfig'
 import { LexoraConfigStore } from '../config/LexoraConfigStore'
@@ -383,7 +384,7 @@ export class DesktopRuntimeHost {
     })
     service.start()
     this.performance.start()
-    this.#subscriptions.push(installAttachmentProtocol(service))
+    this.#subscriptions.push(installAttachmentProtocol(service), installAvatarProtocol(service))
     this.#subscriptions.push(installRendererProtocol())
   }
 
