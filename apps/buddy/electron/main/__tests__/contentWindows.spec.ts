@@ -32,7 +32,7 @@ class PreviewWindow extends EventEmitter {
 vi.mock('electron', () => ({
   get BrowserWindow() { return PreviewWindow },
   app: { commandLine: { getSwitchValue: () => 'x11' } },
-  screen: { getDisplayMatching: () => ({ workArea }), getDisplayNearestPoint: () => ({ workArea }) },
+  screen: { getAllDisplays: () => [{ workArea }], getDisplayMatching: () => ({ workArea }), getDisplayNearestPoint: () => ({ workArea }) },
   shell: { openExternal: vi.fn() },
 }))
 

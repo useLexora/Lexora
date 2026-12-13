@@ -64,6 +64,12 @@ export function frontmostDragHost(candidates: ContentWindowDragHost[]) {
 export interface ContentWindowDragSession {
   ticket: string
   hosts: ContentWindowDragHost[]
+  /** Windows captured pointer events use source pixels for client coordinates and destination DIP for screen coordinates. */
+  pixelMapping?: {
+    sourceOrigin: ContentWindowDragPoint
+    sourceScale: number
+    displays: { bounds: Required<ContentWindowPlacement>, origin: ContentWindowDragPoint, scale: number }[]
+  }
   /** Single-use about:blank window name, valid only during this task drag. */
   previewName?: string
 }

@@ -12,7 +12,7 @@ const workArea = { x: -100, y: 0, width: 1100, height: 800 }
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => extraWindows },
   app: { commandLine: { getSwitchValue: () => 'x11' } },
-  screen: { getDisplayNearestPoint: () => ({ workArea }) },
+  screen: { getAllDisplays: () => [{ workArea }], getDisplayNearestPoint: () => ({ workArea }) },
 }))
 
 function fixture() {

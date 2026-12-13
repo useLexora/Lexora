@@ -29,6 +29,24 @@ export function singleWindowTaskHit(origin: ContentDragOrigin, point: Point): Co
   return distanceOutside(viewport, point) >= taskDetachMargin(origin) ? { type: 'float' } : { type: 'stay', point, host: origin.host }
 }
 
+function matchesCapturedPoint(session: ContentWindowDragSession, point: Point, client: Point, zoom: number) {
+  const mapping = session.pixelMapping
+  if (!mapping)
+    return false
+  const { sourceOrigin, sourceScale } = mapping
+  const display = mapping.displays.find(d => contains(d.bounds, point))
+  if (!display)
+    return false
+  // Compare both coordinates in physical pixels when pointer capture spans a mixed-DPI desktop.
+  const tolerance = (2 * zoom + 1) * Math.max(sourceScale, display.scale)
+  const matches = (axis: 'x' | 'y') => {
+    const fromClient = sourceOrigin[axis] + client[axis] * zoom * sourceScale
+    const fromScreen = display.origin[axis] + (point[axis] - display.bounds[axis]) * display.scale
+    return Math.abs(fromClient - fromScreen) <= tolerance
+  }
+  return matches('x') && matches('y')
+}
+
 export function screenHit(
   origin: ContentDragOrigin,
   hosts: readonly ContentDragWindow[],
@@ -46,7 +64,7 @@ export function screenHit(
   if (!allowMovedOrigin && (
     Math.abs(source.contentBounds.x + event.clientX * source.zoomFactor - point.x) > 2 * source.zoomFactor + 1
     || Math.abs(source.contentBounds.y + event.clientY * source.zoomFactor - point.y) > 2 * source.zoomFactor + 1
-  )) {
+  ) && !matchesCapturedPoint(session, point, { x: event.clientX, y: event.clientY }, source.zoomFactor)) {
     return { type: 'invalid' }
   }
   const candidates = session.hosts.filter(host => host.name !== ignoreWindowName && contains(host.bounds, point))
