@@ -1,6 +1,6 @@
 import type { EventSnapshot } from '@buddy-shared/events/eventTypes'
 import type { ReadonlyJsonValue } from '@buddy-shared/workbench/workbenchState'
-import type { CommandContext, PaneSlot, ResourceRef, SplitDirection, ViewLocation, WorkbenchLayout, WorkbenchNode, WorkbenchPane, WorkbenchView, WorkbenchWindowLayout } from '../common/workbench'
+import type { CommandContext, PaneSlot, ResourceRef, SplitDirection, ViewLocation, WorkbenchContextTarget, WorkbenchLayout, WorkbenchNode, WorkbenchPane, WorkbenchView, WorkbenchWindowLayout } from '../common/workbench'
 import type { ContributionRegistry } from './ContributionRegistry'
 import type { PendingWorkbenchView } from './WorkbenchNavigation'
 import { Emitter, filterEvent, mapEvent } from '@buddy-shared/events/Emitter'
@@ -14,6 +14,7 @@ import { WorkbenchInteractions } from './WorkbenchInteractions'
 import { WorkbenchNavigation } from './WorkbenchNavigation'
 
 export interface OpenViewOptions {
+  contextTarget?: WorkbenchContextTarget
   signal?: AbortSignal
   paneId?: string
   viewType?: string
@@ -41,6 +42,7 @@ export type ViewCloseResult = { readonly committed: false, readonly status: 'can
 export interface WorkbenchLayoutChange {
   readonly revision: number
   readonly kind: 'opened' | 'moved' | 'closed' | 'updated' | 'resized' | 'activated' | 'auxiliary' | 'restored' | 'interaction-removed'
+  readonly contextOpen?: WorkbenchContextTarget & { readonly viewId: string }
   readonly changedViewIds: readonly string[]
   readonly removedViewIds: readonly string[]
   readonly snapshot: EventSnapshot<WorkbenchLayout>
@@ -68,6 +70,7 @@ export class WorkbenchController {
   readonly interactions = new WorkbenchInteractions()
   readonly navigation = new WorkbenchNavigation()
   readonly contextKeys = new ContextKeyService()
+  readonly #resolveContextTarget: (target: WorkbenchContextTarget) => WorkbenchContextTarget | null
   readonly #beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string) => Promise<ViewCloseDecision>
   readonly #changes = new Emitter<WorkbenchChange>(() => console.error('WORKBENCH_OBSERVER_FAILED'))
   readonly #closeResults = new Emitter<ViewCloseResult>(() => console.error('WORKBENCH_CLOSE_OBSERVER_FAILED'))
@@ -89,21 +92,28 @@ export class WorkbenchController {
   #stopping = false
   #disposal: Promise<void> | undefined
 
-  constructor(registry: ContributionRegistry, beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string) => Promise<ViewCloseDecision> = async () => true, layout = createLayout()) {
+  constructor(
+    registry: ContributionRegistry,
+    beforeClose: (view: WorkbenchView, closing?: ReadonlySet<string>, signal?: AbortSignal, windowId?: string) => Promise<ViewCloseDecision> = async () => true,
+    layout = createLayout(),
+    resolveContextTarget: (target: WorkbenchContextTarget) => WorkbenchContextTarget | null = target => target.groupId === 'main' ? target : null,
+  ) {
+    this.#resolveContextTarget = resolveContextTarget
     this.#layout = copyEventSnapshot(layout)
     this.registry = registry
     this.configuration = new ConfigurationService(registry)
     this.commands = new CommandService(registry, (input) => {
-      if (this.#stopping)
+      if (this.#stopping || (input.contextTarget && !this.#resolveContextTarget(input.contextTarget)))
         return null
+      const invocation = { source: input.source, arguments: input.arguments, contextTarget: input.contextTarget }
       if (!input.paneId && !input.viewId)
-        return { ...this.context, source: input.source, arguments: input.arguments }
+        return { ...this.context, ...invocation }
       const pane = input.paneId ? this.pane(input.paneId) : this.owner(input.viewId!)
       const id = input.viewId ?? pane?.view
       const view = id ? this.#layout.views[id] ?? null : null
       if ((input.paneId && (!pane || (input.viewId && pane.view !== input.viewId))) || (input.viewId && !view))
         return null
-      return { pane, view, source: input.source, arguments: input.arguments, values: { ...this.contextKeys.snapshot(), 'focus.area': view?.location ?? 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': this.#paneCount(pane) } }
+      return { pane, view, ...invocation, values: { ...this.contextKeys.snapshot(), 'focus.area': view?.location ?? 'main', 'view.type': view?.type ?? '', 'resource.scheme': view?.resource.scheme ?? '', 'pane.count': this.#paneCount(pane) } }
     })
     this.#beforeClose = beforeClose
     this.#subscriptions = [
@@ -247,7 +257,8 @@ export class WorkbenchController {
   }
 
   async open(resource: ResourceRef, title: string, options: OpenViewOptions = {}, prepareReplacement?: (signal: AbortSignal) => Promise<ResourceRef | null>): Promise<string | null> {
-    if (this.#stopping || options.signal?.aborted)
+    const contextTarget = options.contextTarget && copyEventSnapshot(options.contextTarget)
+    if (this.#stopping || options.signal?.aborted || (contextTarget && !this.#resolveContextTarget(contextTarget)))
       return null
     if (this.#invokingBeforeClose)
       throw new Error('WORKBENCH_CLOSE_PREPARATION_IN_PROGRESS')
@@ -255,6 +266,8 @@ export class WorkbenchController {
     options = { ...options, ...(options.state ? { state: copyEventSnapshot(options.state) } : {}) }
     const descriptor = this.registry.resolve(resource, options.viewType)
     const location = options.location ?? descriptor.locations[0]
+    if (contextTarget && location !== 'context')
+      return null
     if (!descriptor.locations.includes(location))
       throw new Error(`View location is unavailable: ${descriptor.id}:${location}`)
     const target = location === 'main' ? this.pane(options.paneId ?? this.#layout.activePane) : null
@@ -305,7 +318,8 @@ export class WorkbenchController {
           return null
         if (prepared && (this.pane(prepared.paneId)?.view !== prepared.previousViewId || this.navigation.find(prepared.view.id)?.status !== 'loading'))
           return null
-        if (this.registry.views.get(descriptor.id) !== descriptor)
+        const destination = contextTarget && this.#resolveContextTarget(contextTarget)
+        if (this.registry.views.get(descriptor.id) !== descriptor || (contextTarget && !destination))
           return null
         const requestedLocation = options.location ?? descriptor.locations[0]
         if (options.placement) {
@@ -332,7 +346,7 @@ export class WorkbenchController {
               this.#contextFocused = true
               this.#contextView = view.id
             }
-          })
+          }, destination && !existing ? { ...destination, viewId: view.id } : undefined)
           return view.id
         }
         const target = this.pane(options.paneId ?? this.#layout.activePane)
@@ -704,7 +718,7 @@ export class WorkbenchController {
     return completion
   }
 
-  #commit(kind: WorkbenchLayoutChange['kind'], mutate: () => void): number {
+  #commit(kind: WorkbenchLayoutChange['kind'], mutate: () => void, contextOpen?: WorkbenchLayoutChange['contextOpen']): number {
     if (this.#disposed || (this.#stopping && kind !== 'auxiliary'))
       return this.#layoutRevision
     const previous = this.#layout
@@ -727,7 +741,14 @@ export class WorkbenchController {
     const auxiliaryChanged = [...new Set([...Object.keys(previous.auxiliary), ...Object.keys(this.#layout.auxiliary)])].some(key => previous.auxiliary[key] !== this.#layout.auxiliary[key])
     const changes: WorkbenchChange[] = []
     if (previous.root !== this.#layout.root || previous.windows !== this.#layout.windows || previous.activePane !== this.#layout.activePane || changedViewIds.length || removedViewIds.length || auxiliaryChanged || kind === 'restored') {
-      changes.push({ type: 'layout', change: Object.freeze({ revision: ++this.#layoutRevision, kind, changedViewIds: Object.freeze(changedViewIds), removedViewIds: Object.freeze(removedViewIds), snapshot: this.#layout }) })
+      changes.push({ type: 'layout', change: Object.freeze({
+        revision: ++this.#layoutRevision,
+        kind,
+        ...(contextOpen && { contextOpen: Object.freeze(contextOpen) }),
+        changedViewIds: Object.freeze(changedViewIds),
+        removedViewIds: Object.freeze(removedViewIds),
+        snapshot: this.#layout,
+      }) })
       this.#revision++
     }
     const context = this.context

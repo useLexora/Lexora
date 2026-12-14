@@ -20,6 +20,11 @@ it('serves verified package media with range semantics and invalidates disposed 
       throw new Error('EXTENSION_RESOURCE_DENIED')
     return new Response('selected content')
   })
+  expect(protocol.validViewUrl(endpoint.url)).toBe(true)
+  const host = protocol.register(store.installed['tests.reader']!.current, 'host')
+  for (const url of [host.url, new URL('/__view.html', host.url).href, `${endpoint.url}?x`, `${endpoint.url}#x`, endpoint.url.replace('://', '://other@'), endpoint.url.replace('/__view.html', ':9999/__view.html'), 'invalid'])
+    expect(protocol.validViewUrl(url)).toBe(false)
+  host.dispose()
   let respond!: (request: Request) => Promise<Response>
   protocol.install({ protocol: { handle: (_scheme: string, handler: typeof respond) => {
     respond = handler
@@ -52,6 +57,7 @@ it('serves verified package media with range semantics and invalidates disposed 
   expect((await respond(new Request(selectedUrl))).status).toBe(403)
   authorized = true
   endpoint.dispose()
+  expect(protocol.validViewUrl(endpoint.url)).toBe(false)
   expect((await respond(new Request(selectedUrl))).status).toBe(403)
   expect((await respond(new Request(url))).status).toBe(403)
 })

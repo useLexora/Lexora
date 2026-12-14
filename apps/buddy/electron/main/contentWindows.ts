@@ -8,7 +8,6 @@ import { contentWindowOpenOptionsSchema, contentWindowPlacementSchema } from '..
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { installContentWindowDragPreview, isWindowInDragPreview } from './contentWindowDragPreview'
 import { contentWindowBounds, observeContentWindowPlacement, supportsWindowPosition } from './contentWindowPlacement'
-import { allowsContentWindowFrame, registerContextWindow } from './contentWindowRegistry'
 import { holdKwinDropWindowTitle, prepareKwinTaskDrop, supportsKwinTaskDrag } from './kwinTaskDrag'
 import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { applyWindowFrameAppearance, desktopWindowFrame, electronThemeColor, readDesktopWindowState } from './windowAppearance'
@@ -30,6 +29,8 @@ export interface ContentWindowAppearance {
 interface OwnerState {
   windows: Map<string, ContentWindow>
   appearance: ContentWindowAppearance
+  rendererDocument: string
+  validViewUrl?: (url: string) => boolean
 }
 
 const stateByOwner = new WeakMap<BrowserWindow, OwnerState>()
@@ -40,7 +41,41 @@ const defaultAppearance: ContentWindowAppearance = {
 
 export function resolveContextContentWindow(owner: BrowserWindow, name: string): BrowserWindow | null {
   const entry = stateByOwner.get(owner)?.windows.get(name)
-  return entry?.kind === 'context' && !entry.window.isDestroyed() ? entry.window : null
+  return entry?.kind === 'context' && !entry.released && !entry.window.isDestroyed() ? entry.window : null
+}
+
+export function bindExtensionViewNavigation(owner: BrowserWindow, validViewUrl: (url: string) => boolean) {
+  const state = stateByOwner.get(owner)
+  if (!state)
+    throw new Error('Content windows are not installed')
+  state.validViewUrl = validViewUrl
+  return () => {
+    if (state.validViewUrl === validViewUrl)
+      delete state.validViewUrl
+  }
+}
+
+export function resolveExtensionViewFrame(owner: BrowserWindow, url: string) {
+  const state = stateByOwner.get(owner)
+  if (!state?.validViewUrl?.(url) || owner.isDestroyed() || owner.webContents.isDestroyed())
+    return null
+  const main = owner.webContents.mainFrame
+  if (main.detached || !isAllowedRendererNavigation(main.url, state.rendererDocument))
+    return null
+  let match: { window: BrowserWindow, frame: WebFrameMain } | null = null
+  const children = Array.from(state.windows.keys(), name => resolveContextContentWindow(owner, name))
+  for (const window of [owner, ...children]) {
+    if (!window || window.webContents.isDestroyed() || window.webContents.mainFrame.detached)
+      continue
+    for (const frame of window.webContents.mainFrame.frames) {
+      if (frame.detached || frame.url !== url)
+        continue
+      if (match)
+        return null
+      match = { window, frame }
+    }
+  }
+  return match
 }
 
 export function updateContentWindowsAppearance(owner: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
@@ -61,14 +96,13 @@ function focusWindow(window: BrowserWindow) {
   window.focus()
 }
 
-function createIsolatedChild(options: BrowserWindowConstructorOptions, allowExtensionViewFrames = false) {
+function createIsolatedChild(options: BrowserWindowConstructorOptions, allowFrame?: (window: BrowserWindow, url: string) => boolean) {
   const child = new BrowserWindow(options)
   child.removeMenu()
   child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   child.webContents.on('will-attach-webview', event => event.preventDefault())
-  // 仅已登记的资源子窗可加载已登记的插件视图 iframe（与主窗口 guardNavigation 同一判定）；主 frame 与其他导航一律拦截。
   child.webContents.on('will-frame-navigate', (event) => {
-    if (allowExtensionViewFrames && event.isMainFrame === false && allowsContentWindowFrame(event.url))
+    if (event.isMainFrame === false && allowFrame?.(child, event.url))
       return
     event.preventDefault()
   })
@@ -85,7 +119,7 @@ export function installContentWindows(
   const contents = owner.webContents
   const windows = new Map<string, ContentWindow>()
   const reservations = new Map<string, Reservation>()
-  const state: OwnerState = { windows, appearance: { ...initialAppearance } }
+  const state: OwnerState = { windows, rendererDocument, appearance: { ...initialAppearance } }
   stateByOwner.set(owner, state)
   const assertOwner = (event: IpcMainInvokeEvent) => {
     if (event.sender !== contents || !event.senderFrame || event.senderFrame !== contents.mainFrame || !isAllowedRendererNavigation(event.senderFrame.url, rendererDocument))
@@ -190,15 +224,11 @@ export function installContentWindows(
       createWindow(options) {
         if ('preview' in ticket)
           return ticket.preview.open(() => createIsolatedChild(options))
-        const child = createIsolatedChild(options, ticket.kind === 'context')
+        const child = createIsolatedChild(options, (window, url) => resolveContextContentWindow(owner, frameName) === window && state.validViewUrl?.(url) === true)
         if (ticket.kwinDrop)
           holdKwinDropWindowTitle(child, frameName, owner.getTitle())
         const entry = { kind: ticket.kind, window: child, released: false }
         windows.set(frameName, entry)
-        if (ticket.kind === 'context') {
-          const unregister = registerContextWindow(owner, child)
-          child.once('closed', unregister)
-        }
         const publishState = () => {
           if (!contents.isDestroyed() && windows.has(frameName) && !child.isDestroyed())
             contents.send(DESKTOP_IPC_CHANNELS.contentWindowStateChanged, { name: frameName, state: readDesktopWindowState(child) })

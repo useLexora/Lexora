@@ -38,7 +38,7 @@ const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./termi
 const { t } = useBuddyI18n(() => props.language)
 const { controller } = useWorkbench()
 const message = useMessage()
-const { actions, launch } = useWorkbenchLaunchers(controller)
+const { actions, launch } = useWorkbenchLaunchers(controller, () => ({ groupId: props.groupId, scope: props.panel.scope.value }))
 const { browserGuests, clipboard } = useTaskEnvironment()
 const main = computed(() => props.groupId === 'main')
 const detachBlocked = computed(() => {
@@ -56,7 +56,7 @@ function detachGroup() {
 }
 const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
 const presentedBrowserTab = shallowRef<string | null>(null)
-const unsupported = computed(() => props.groupId !== 'main' && (activeTab.value?.kind === 'files' || activeTab.value?.kind === 'view' || activeTab.value?.kind === 'artifact') && !props.panel.canTransferTab(activeTab.value.id))
+const unsupported = computed(() => props.groupId !== 'main' && activeTab.value && !props.panel.canPresentTab(activeTab.value))
 const presentationPending = computed(() => activeTab.value?.kind === 'browser' && activeTab.value.id !== presentedBrowserTab.value)
 function focus() {
   props.panel.focusGroup(props.groupId)
@@ -71,7 +71,7 @@ props.hostWindow.addEventListener('focus', windowFocused)
 onScopeDispose(() => props.hostWindow.removeEventListener('focus', windowFocused))
 async function add(id: string) {
   try {
-    await props.panel.runInGroup(props.groupId, () => launch(id))
+    await launch(id)
   }
   catch {
     message.error(t('desktop.context.controlFailed'))

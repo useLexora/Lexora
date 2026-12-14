@@ -7,11 +7,12 @@ import type { ExtensionFileOpeningSource } from '@buddy-shared/extensions/extens
 import type { FileOpeningProvider } from '@buddy-shared/files/fileOpening'
 import type { TaskFile, TaskFileLink } from '@buddy-shared/files/taskFileApi'
 import type { Ref } from 'vue'
-import type { TaskContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import type { PrepareContextMove } from './useContextPanelWindows'
 import type { TerminalPanelPort } from './useTaskTerminalSessions'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
+import type { WorkbenchContextTarget } from '@/workbench/common/workbench'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
@@ -50,19 +51,16 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
 }
 
 export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
-  let focusWindow: (id: string) => void = () => {}
-  let canOpenInGroup: (tab: TaskContextTab, groupId: string) => boolean = () => true
+  let groupWindows: ReturnType<typeof useContextPanelWindows>
   const taskContext = useTaskContextPanel({
     ...options,
     findBrowserTab,
-    focusContextGroup: id => focusWindow(id),
-    canOpenInGroup: (tab, groupId) => canOpenInGroup(tab, groupId),
+    focusContextGroup: id => groupWindows.focusWindow(id),
+    isGroupAvailable: groupId => groupWindows.isGroupAvailable(groupId),
+    canOpenInGroup: (tab, groupId) => groupWindows.canOpenInGroup(tab, groupId),
   })
-  const groupWindows = useContextPanelWindows(taskContext, closeGroup, options.onError, options.prepareContextMove)
-  focusWindow = groupWindows.focusWindow
-  canOpenInGroup = groupWindows.canOpenInGroup
+  groupWindows = useContextPanelWindows(taskContext, closeGroup, options.onError, options.prepareContextMove)
   const terminals = useTaskTerminalSessions(options.terminal, taskContext)
-  let activeTargetGroup = 'main'
   const groupOperations = new Map<string, number>()
   const fileSpacePickerOpen = shallowRef(false)
   const fileSpacePickerGroup = shallowRef('main')
@@ -81,26 +79,14 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       fileSpacePickerGroup.value = 'main'
     }
   })
-  function resolveTargetGroup(groupId?: string) {
-    return groupId ?? activeTargetGroup
-  }
-  function runInGroup<T>(groupId: string, action: () => T): T {
-    const previous = activeTargetGroup
-    activeTargetGroup = groupId
-    try {
-      return action()
-    }
-    finally {
-      activeTargetGroup = previous
-    }
-  }
   function setFileSpacePickerOpen(open: boolean) {
     fileSpacePickerOpen.value = open
     if (!open)
       fileSpacePickerGroup.value = 'main'
   }
-  function requestFiles(groupId?: string) {
-    const targetGroup = resolveTargetGroup(groupId)
+  function requestFiles(targetGroup = 'main') {
+    if (!groupWindows.isGroupAvailable(targetGroup))
+      return
     const entry = taskContext.fileEntry.value
     if (entry?.kind === 'space-picker' || (entry?.kind === 'directory' && getActiveSpaceDirectories(filePickerSpaces.value[0]).length > 1)) {
       fileSpacePickerGroup.value = targetGroup
@@ -172,7 +158,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       return currentOperation()
     const version = groupOperations.get(groupId) ?? 0
     const activeTabId = taskContext.groupActiveTab(groupId)?.id
-    return () => !disposed && taskContext.groupIds.value.includes(groupId)
+    return () => !disposed && groupWindows.isGroupAvailable(groupId)
       && (groupOperations.get(groupId) ?? 0) === version
       && taskContext.groupActiveTab(groupId)?.id === activeTabId
   }
@@ -444,6 +430,10 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
   return {
     ...taskContext,
     ...groupWindows,
+    resolveContextTarget({ groupId, scope }: WorkbenchContextTarget) {
+      const current = taskContext.resolveScope(scope)
+      return !disposed && current && groupWindows.isGroupAvailable(groupId) ? { groupId, scope: current } : null
+    },
     activeBrowserState,
     browserStates: readonly(browserStates),
     fileSpacePickerOpen: readonly(fileSpacePickerOpen),
@@ -451,28 +441,22 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     setFileSpacePickerOpen,
     filePickerSpaces,
     requestFiles,
-    runInGroup,
     updateBrowserState,
     retainBrowserSession,
     ensureBrowserSession,
-    addBrowser: (groupId?: string) => {
-      const target = resolveTargetGroup(groupId)
-      return actInGroup(target, () => taskContext.addBrowser(target))
-    },
+    addBrowser: (groupId = 'main') => actInGroup(groupId, () => taskContext.addBrowser(groupId)),
     terminalApi: options.terminal.api,
-    addTerminal: (groupId?: string) => {
-      const target = resolveTargetGroup(groupId)
-      return actInGroup(target, () => terminals.create(options.scopeSpaceIds.value.get(taskContext.scope.value) ?? null, currentOperationFor(target), target))
+    addTerminal: async (groupId = 'main') => {
+      if (!groupWindows.isGroupAvailable(groupId))
+        return
+      return actInGroup(groupId, () => terminals.create(options.scopeSpaceIds.value.get(taskContext.scope.value) ?? null, currentOperationFor(groupId), groupId))
     },
     confirmTerminalDiscard: terminals.confirmDiscard,
     adoptDraft(id: string, conversationId: string) {
       terminals.adoptDraft(id, conversationId)
       taskContext.adoptDraft(id, conversationId)
     },
-    openFiles: (spaceId: string, directoryId?: string, groupId?: string) => {
-      const target = resolveTargetGroup(groupId)
-      return actInGroup(target, () => taskContext.openFiles(spaceId, directoryId, target))
-    },
+    openFiles: (spaceId: string, directoryId?: string, groupId = 'main') => actInGroup(groupId, () => taskContext.openFiles(spaceId, directoryId, groupId)),
     locateFile: (...args: Parameters<typeof taskContext.locateFile>) => act(() => taskContext.locateFile(...args)),
     openWebLink,
     canPreviewFile,
@@ -498,14 +482,10 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     onFileError: options.onError,
     openArtifact,
     openBrowser: () => act(taskContext.openBrowser),
-    openChanges: (target?: string | LocalChangeSetSummary, source?: ContextPanelSource, branchId?: string | null, groupId?: string) => {
-      const destination = resolveTargetGroup(groupId)
-      return actInGroup(destination, () => taskContext.openChanges(target, source, branchId, destination))
-    },
-    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty?: boolean, groupId?: string) => {
-      const destination = resolveTargetGroup(groupId)
-      return actInGroup(destination, () => taskContext.openView(viewId, label, source, dirty, destination))
-    },
+    openChanges: (target?: string | LocalChangeSetSummary, source?: ContextPanelSource, branchId?: string | null, groupId = 'main') =>
+      actInGroup(groupId, () => taskContext.openChanges(target, source, branchId, groupId)),
+    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty?: boolean, groupId = 'main', scope?: ContextPanelScope) =>
+      actInGroup(groupId, () => taskContext.openView(viewId, label, source, dirty, groupId, scope)),
     selectTab: (id: string) => {
       const group = taskContext.groupOf(id)
       return actInGroup(group, () => taskContext.selectTab(id))

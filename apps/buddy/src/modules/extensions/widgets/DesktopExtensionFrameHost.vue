@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { ExtensionViewSession } from '@buddy-shared/extensions/extensionApi'
 import type { ExtensionViewHostMessage, ExtensionViewNotification } from '@buddy-shared/extensions/extensionEvents'
 import type { ViewEnvironment } from '@buddy-shared/extensions/extensionViewEvents'
+import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { AnchorGeometry, MountGeometry } from '@buddy-shared/workbench/workbenchUi'
 import type { ExtensionSurface } from './useExtensionViews'
 import type { SurfaceLayout, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
@@ -17,6 +19,7 @@ import { useExtensionFrameEvents } from './useExtensionFrameEvents'
 
 interface Frame {
   element: HTMLIFrameElement
+  replies?: MessagePort
   surface: ExtensionSurface
   layout: SurfaceLayoutLease
   hitRegions: SurfaceHitRegions | null
@@ -28,7 +31,7 @@ interface Frame {
   started: number
   ping: { id: string, time: number } | null
 }
-const props = defineProps<{ layout: SurfaceLayout }>()
+const props = defineProps<{ layout: SurfaceLayout, resolveDocument: (viewId: string) => Document | null }>()
 const context = useExtensionContext()
 const { state, views, endInteraction, focusView, language, isDark, themeColors, workbench } = context
 const root = useTemplateRef<HTMLElement>('root')
@@ -53,7 +56,7 @@ const referenceRequests = new ExtensionReferenceRequests((session, message) => {
 onScopeDispose(views.onReferenceReveal((session, input, signal) => referenceRequests.request(session, input, signal)))
 onScopeDispose(views.onSettingsHeaderAction((session, id) => {
   const frame = frames.get(session.token)
-  if (frame?.surface.session === session && frame.visible && document.visibilityState === 'visible')
+  if (frame?.surface.session === session && frame.visible && frame.element.ownerDocument.visibilityState === 'visible')
     notify(session.token, frame, { type: 'view:settings-header-action:activated', data: { id } })
 }))
 function isOverlay(surface: ExtensionSurface) {
@@ -61,12 +64,7 @@ function isOverlay(surface: ExtensionSurface) {
   return !!item?.manifest.permissions.windowEffects && (!!surface.anchor || item.manifest.contributes.views.some(view => view.id === surface.input.viewType && view.location === 'window-overlay'))
 }
 function send(token: string, frame: Frame, data: ExtensionViewHostMessage) {
-  const message = { channel: 'lexora-extension', token, ...data }
-  const owner = frame.element.ownerDocument as Document & { postExtensionMessage?: (element: HTMLIFrameElement, message: unknown) => void }
-  if (owner === document)
-    frame.element.contentWindow?.postMessage(message, '*')
-  else
-    owner.postExtensionMessage?.(frame.element, message)
+  frame.replies?.postMessage({ channel: 'lexora-extension', token, ...data })
 }
 function notify(_token: string, frame: Frame, event: ExtensionViewNotification) {
   frame.projection.publish(event)
@@ -95,6 +93,7 @@ function trackOwners(next: Set<Document>) {
   }
 }
 function disposeFrame(frame: Frame) {
+  frame.replies?.close()
   frame.data.dispose()
   frame.projection.dispose()
   frame.hitRegions?.dispose()
@@ -111,26 +110,28 @@ function sync() {
   for (const surface of views.surfaces.values()) {
     if (!surface.session)
       continue
-    // Inactive portals are parked in the main document even for detached tabs.
-    const previous = frames.get(surface.session.token)?.element.ownerDocument
-    const parked = !surface.visible || surface.element.closest('[hidden]')
-    const owner = parked && previous?.defaultView && !previous.defaultView.closed ? previous : surface.element.ownerDocument
-    documents.set(surface.session.token, owner)
+    const owner = props.resolveDocument(surface.input.viewId)
+    if (owner)
+      documents.set(surface.session.token, owner)
   }
   trackOwners(new Set(documents.values()))
   for (const [token, frame] of frames) {
     const target = documents.get(token)
     if (target === frame.element.ownerDocument)
       continue
-    // A document change creates a new browsing context. Never route late replies to its replacement.
     frames.delete(token)
-    if (target)
+    if (frame.surface.session?.token === token) {
       frame.surface.ready = false
+      delete frame.surface.documentInfo
+    }
     disposeFrame(frame)
   }
   for (const surface of views.surfaces.values()) {
     const session = surface.session
     if (!session)
+      continue
+    const owner = documents.get(session.token)
+    if (!owner)
       continue
     const overlay = isOverlay(surface)
     const options: SurfaceLayoutOptions = {
@@ -175,7 +176,6 @@ function sync() {
       existing.hitRegions?.update({ ...options, visible: options.visible && surface.ready, onLayout: undefined }, surface.regions)
       continue
     }
-    const owner = surface.element.ownerDocument
     const container = owner === root.value.ownerDocument ? root.value : owner.body
     const element = owner.createElement('iframe')
     element.setAttribute('sandbox', 'allow-scripts allow-forms')
@@ -214,14 +214,45 @@ function assertFocusedView(frame: Frame, errorCode: string) {
   if (!frame.visible || !frame.surface.visible || !frame.surface.eligible || !frame.surface.active || !frame.surface.ready || frame.surface.error || isOverlay(frame.surface) || document.visibilityState !== 'visible' || !document.hasFocus() || document.activeElement !== frame.element)
     throw new Error(errorCode)
 }
+async function viewRequest(surface: ExtensionSurface, session: ExtensionViewSession, method: string, params: JsonValue) {
+  const request = () => state.api.viewRequest(session.id, session.generation, session.token, method, params)
+  const begin = method === 'resources.beginSave' || method === 'documents.beginWrite'
+  const finish = ['resources.commitSave', 'resources.cancelSave', 'documents.commitWrite', 'documents.cancelWrite'].includes(method)
+  if (!begin && !finish && method !== 'view.setState' && method !== 'view.setDocumentInfo')
+    return request()
+  const writes = surface.pendingWrites ??= new Set()
+  const pending = Symbol('pending-write')
+  writes.add(pending)
+  try {
+    const result = await request()
+    if (begin && typeof result === 'string')
+      writes.add(result)
+    return result
+  }
+  finally {
+    writes.delete(pending)
+    if (finish && params && typeof params === 'object' && 'id' in params && typeof params.id === 'string')
+      writes.delete(params.id)
+  }
+}
 async function receive(event: MessageEvent) {
   const data = event.data
   if (!data || data.channel !== 'lexora-extension' || typeof data.token !== 'string')
     return
   const frame = frames.get(data.token)
   const session = frame?.surface.session
-  if (!frame || !session || (event.currentTarget as Window).document !== frame.element.ownerDocument || !event.source || event.source !== frame.element.contentWindow)
+  if (!frame || !session || !frame.element.isConnected || (event.currentTarget as Window).document !== frame.element.ownerDocument
+    || !event.source || event.source !== frame.element.contentWindow) {
     return
+  }
+  if (data.method === 'bootstrap') {
+    if (frame.replies || event.ports.length !== 1 || typeof data.id !== 'string' || !/^[\da-f-]{36}$/.test(data.id))
+      return
+    frame.replies = event.ports[0]
+  }
+  else if (!frame.replies || event.ports.length) {
+    return
+  }
   const document = frame.element.ownerDocument
   if (data.closeResult) {
     closeRequests.receive(session, data.closeResult)
@@ -269,7 +300,7 @@ async function receive(event: MessageEvent) {
       value = null
     }
     else {
-      value = await state.api.viewRequest(session.id, session.generation, session.token, data.method, data.params)
+      value = await viewRequest(frame.surface, session, data.method, data.params)
     }
     if (frames.get(data.token) !== frame || frame.surface.session !== session)
       return
@@ -337,7 +368,7 @@ function checkHealth() {
     }
   }
 }
-watch(() => [...views.surfaces.values()].map(surface => [surface.session, surface.element, surface.visible, surface.eligible, surface.anchor, surface.mount]), sync, { flush: 'post' })
+watch(() => [...views.surfaces.values()].map(surface => [surface.session, surface.element, surface.visible, surface.eligible, surface.anchor, surface.mount, props.resolveDocument(surface.input.viewId)]), sync, { flush: 'post' })
 onMounted(() => {
   views.setLayout(sync)
   heartbeat = setInterval(checkHealth, 1000)

@@ -1,43 +1,64 @@
 import type { ClosePreparation } from '@buddy-shared/lifecycle/closePreparation'
 import type { ExtensionViews } from '@/modules/extensions'
-import type { WorkbenchView } from '@/workbench/common/workbench'
+import type { WorkbenchLayout } from '@/workbench/common/workbench'
+import { contextViewTab } from '@/workbench/common/contextViewTab'
 
 export function createContextMovePreparation(
-  views: () => readonly WorkbenchView[],
+  views: () => WorkbenchLayout['views'],
   extensions: Pick<ExtensionViews, 'surfaces' | 'prepareClosePlan'>,
-  warnUnsaved: () => void,
+  warn: (tabId: string, signal: AbortSignal, reason: 'busy' | 'dirty') => Promise<void>,
   confirmReload: (tabId: string, signal: AbortSignal) => Promise<boolean>,
 ) {
-  return async (tabIds: readonly string[], signal: AbortSignal): Promise<ClosePreparation | false> => {
+  return async (tabIds: readonly string[], signal: AbortSignal, preview = false): Promise<ClosePreparation | false> => {
     const tabs = new Set(tabIds)
     function targets() {
       const all = views()
-      const owners = new Set(all.filter(view => tabs.has(view.id) || (typeof view.state.contextTabId === 'string' && tabs.has(view.state.contextTabId))).map(view => view.id))
-      return all.filter(view => view.resource.scheme === 'extension' && (owners.has(view.id) || (typeof view.state.inlineOwner === 'string' && owners.has(view.state.inlineOwner)))).map(view => view.id)
+      const result = new Map<string, string>()
+      for (const view of Object.values(all)) {
+        if (view.resource.scheme !== 'extension')
+          continue
+        const tabId = contextViewTab(view, all)
+        if (tabs.has(tabId))
+          result.set(view.id, tabId)
+      }
+      return result
     }
-    const ids = new Set(targets())
+    const owners = targets()
+    if (signal.aborted || (preview && owners.size))
+      return false
     const plans: ClosePreparation[] = []
-    for (const id of ids) {
-      const plan = await extensions.prepareClosePlan(id, signal)
-      if (!plan || signal.aborted)
-        return false
-      // A plugin may report a dirty document without registering a close handler.
-      if (extensions.surfaces.get(id)?.documentInfo?.dirty) {
-        warnUnsaved()
+    const guards = new Map<string, () => boolean>()
+    let unknown: string | undefined
+    for (const [id, tab] of owners) {
+      const surface = extensions.surfaces.get(id)
+      const session = surface?.session
+      const ready = surface?.ready
+      const busy = surface?.opening || (session && !ready) || surface?.pendingWrites?.size
+      if (busy || surface?.documentInfo?.dirty) {
+        await warn(tab, signal, busy ? 'busy' : 'dirty')
         return false
       }
+      const needsConsent = ready && !surface?.documentInfo
+      if (needsConsent)
+        unknown ??= tab
+      guards.set(id, () => extensions.surfaces.get(id) === surface && surface?.session === session && surface?.ready === ready
+        && !surface?.opening && !surface?.pendingWrites?.size && !surface?.documentInfo?.dirty && (!ready || !!surface?.documentInfo || !!needsConsent))
+    }
+    const validate = () => {
+      const current = targets()
+      return !signal.aborted && current.size === owners.size && [...current].every(([id, tab]) => owners.get(id) === tab)
+        && [...guards.values()].every(check => check()) && plans.every(plan => plan.validate())
+    }
+    if (unknown && (!await confirmReload(unknown, signal) || !validate()))
+      return false
+    for (const [id, check] of guards) {
+      if (signal.aborted || !check())
+        return false
+      const plan = await extensions.prepareClosePlan(id, signal)
+      if (!plan)
+        return false
       plans.push(plan)
     }
-    // Some editors keep all edits in memory and never publish documentInfo.
-    const unknown = [...ids].some((id) => {
-      const surface = extensions.surfaces.get(id)
-      return surface?.ready && !surface.documentInfo
-    })
-    if (unknown && !await confirmReload(tabIds[0]!, signal))
-      return false
-    return { validate: () => {
-      const current = targets()
-      return !signal.aborted && current.length === ids.size && current.every(id => ids.has(id)) && plans.every(plan => plan.validate())
-    } }
+    return validate() ? { validate } : false
   }
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
+import { add, members, panel, tab } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const { strToU8, zipSync } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('fflate/node')
@@ -252,6 +253,37 @@ test('plugin references preserve content, transfer whole files and confirm opaqu
   })
 })
 
+async function openEmptyResourceWindow(app, page) {
+  if (!await panel(page).isVisible())
+    await page.getByTestId('context-panel-toggle').click()
+  await expect.poll(() => members(page)).toEqual([])
+  await panel(page).getByTestId('context-panel-more').click()
+  const [child] = await Promise.all([app.waitForEvent('window'), page.getByRole('menuitem', { name: '在新窗口打开', exact: true }).click()])
+  await expect(panel(child)).toBeVisible()
+  await expect(page.getByTestId('context-panel-toggle')).toHaveAttribute('aria-expanded', 'false')
+  return child
+}
+
+test('resource window launches plugins from empty state and plus without reopening the main panel', async ({ buddy }, testInfo) => {
+  await withArtifactPreview(buddy, { label: 'resource-window-launch', prepare }, async ({ app, page, directory }) => {
+    await install({ app, page, directory }, [])
+    const child = await openEmptyResourceWindow(app, page)
+    const first = await add(child, 'Open fixture reader')
+    const reader = await expectReader(app, child, 'No file selected', null)
+    await reader.getByLabel('Reader note').fill('Keep me')
+    const second = await add(child, 'Open fixture reader')
+    const another = await expectReader(app, child, 'No file selected', null)
+    expect(another.url()).not.toBe(reader.url())
+    await expect(another.getByLabel('Reader note')).toHaveValue('')
+    await tab(child, first).click()
+    await expect(reader.getByLabel('Reader note')).toHaveValue('Keep me')
+    expect(await members(child)).toEqual([first, second])
+    expect(await members(page)).toEqual([])
+    await expect(page.getByTestId('context-panel-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await testInfo.attach('resource-window', { body: await child.screenshot(), contentType: 'image/png' })
+  })
+})
+
 test('references from separate no-file plugin instances return to their own view', async ({ buddy }) => {
   await withArtifactPreview(buddy, { label: 'plugin-reference-instances', prepare: directory => prepare(directory, ['.md'], false, true) }, async ({ app, page, directory }) => {
     await install({ app, page, directory }, [], { inline: false, standalone: true })
@@ -330,6 +362,10 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     const preview = await expectReader(app, page, diskText, 'report.md')
     await expect(preview.locator('[data-file-opening-fixture]')).toHaveAttribute('data-file-opening-mode', 'preview')
     await page.getByTestId('document-mode-edit').click()
+    const autoSave = page.getByRole('switch', { name: '自动保存', exact: true })
+    if (await autoSave.isChecked())
+      await autoSave.click()
+    await expect(autoSave).not.toBeChecked()
     const editor = page.getByTestId('workbench-text-editor')
     await expect(editor.locator('.view-lines')).toContainText('This paragraph is on disk.')
     await editor.locator('.view-lines').click()
@@ -367,6 +403,8 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click()
     await expect(page.locator('.file-editor:visible .desktop-document-content__markdown')).toContainText('This paragraph exists only in the working copy.')
     await card.getByRole('button', { name: 'report.md', exact: true }).click()
+    await expect(page.locator('.desktop-artifact-context-surface:visible')).toBeVisible()
+    expect(await fs.readFile(path.join(directory, 'report.md'), 'utf8')).toBe(diskText)
     await expect(page.locator('.desktop-artifact-context-surface:visible .desktop-document-content__markdown')).toContainText('This paragraph is on disk.')
     expect((await defaults(page))['.md']).toEqual(retained)
 

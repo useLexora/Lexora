@@ -55,6 +55,7 @@ function fixture(open: (id: string, placement?: ContentWindowPlacement, options?
         onClosing = undefined
       }
     },
+    canPresent: () => true,
     canMove: tab => tab.kind !== 'view' || !!hooks.movableViews,
   })
   const ids = (group = 'main') => panel.groupTabs(group).map(tab => tab.id)
@@ -330,6 +331,16 @@ it('cancels an in-flight transfer if its source scope changes; unsupported resou
   expect(await f.panel.transferGroup('main', 'new')).toBe(false)
   expect(f.panel.activeTab.value?.kind).toBe('view')
   expect(f.panel.groupIds.value).toEqual([])
+})
+
+it('admits a new view independently of whether a live view can transfer', async () => {
+  const f = fixture()
+  await f.panel.transferGroup('main', 'new')
+  const group = f.panel.groupIds.value[0]!
+  f.panel.openView('plugin', 'Editor', undefined, false, group)
+  expect(f.ids(group)).toEqual(['plugin'])
+  expect(f.panel.canTransferTab('plugin')).toBe(false)
+  expect(f.panel.isOpen.value).toBe(false)
 })
 
 it('opens an empty standalone context window from an empty main panel, collapses main, skips snapshot persistence, and closes cleanly', async () => {

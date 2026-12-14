@@ -57,7 +57,7 @@ export async function withArtifactPreview(buddy, options, verify) {
       const dialog = page.locator('.desktop-space-dialog')
       await dialog.getByPlaceholder('输入空间名称').fill('文件产物验收')
       await dialog.getByRole('button', { name: '选择目录', exact: true }).click()
-      await dialog.getByRole('button', { name: '确定', exact: true }).click()
+      await dialog.getByRole('button', { name: '创建空间', exact: true }).click()
       await expect(dialog).toBeHidden()
     }
     await page.locator('.desktop-workbench-area__tasks .tiptap:visible').fill('Present the prepared files.')

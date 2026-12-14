@@ -1,8 +1,9 @@
+import type { ExtensionViewSession } from '../../shared/extensions/extensionApi'
 import type { ExtensionDocument } from '../../shared/extensions/extensionDocuments'
 import type { ExtensionFileOpeningSource } from '../../shared/extensions/extensionFileOpening'
-import type { ExtensionResourceSelection } from '../../shared/extensions/extensionResources'
 import type { JsonValue } from '../../shared/workbench/workbenchState'
 import type { ExtensionResourceUpload } from './ExtensionResourceUpload'
+import type { ExtensionServicePorts } from './ExtensionService'
 import type { ExtensionDocumentPorts } from './ExtensionWorkingCopyStore'
 import { z } from 'zod'
 import { extensionDocumentWriteSchema } from '../../shared/extensions/extensionDocuments'
@@ -10,18 +11,14 @@ import { extensionResourceSelectionSchema } from '../../shared/extensions/extens
 import { ExtensionWorkingCopyStore } from './ExtensionWorkingCopyStore'
 
 interface DocumentView {
-  extensionId: string
+  session: ExtensionViewSession
   name: string
-  viewId: string
-  token: string
   signal: AbortSignal
   current: () => void
   source: (resourceId: string) => Promise<ExtensionFileOpeningSource>
 }
-interface DocumentPorts {
+interface DocumentPorts extends Pick<ExtensionServicePorts, 'selectResources' | 'selectSavePath'> {
   files: ExtensionDocumentPorts
-  selectResources?: (name: string, selection: ExtensionResourceSelection, signal: AbortSignal) => Promise<string[]>
-  selectSavePath?: (name: string, suggestedName: string, signal: AbortSignal) => Promise<string | null>
 }
 
 export class ExtensionDocuments {
@@ -35,13 +32,14 @@ export class ExtensionDocuments {
   }
 
   async request(view: DocumentView, method: string, params: JsonValue): Promise<JsonValue> {
-    const { extensionId, viewId, signal, current } = view
+    const { session, signal, current } = view
+    const { extensionId, id: viewId, token } = session
     let result: JsonValue = null
     if (method === 'documents.pick') {
       const selection = extensionResourceSelectionSchema.parse(params)
       if (!this.#ports.selectResources)
         throw new Error('EXTENSION_DOCUMENT_UNAVAILABLE')
-      const paths = await this.#ports.selectResources(`${view.name} · 打开并编辑文件`, { ...selection, multiple: false }, signal)
+      const paths = await this.#ports.selectResources(session, `${view.name} · 打开并编辑文件`, { ...selection, multiple: false }, signal)
       current()
       result = paths[0] ? await this.#copies.openPath(extensionId, viewId, paths[0], signal, current) : null
     }
@@ -62,7 +60,7 @@ export class ExtensionDocuments {
     else if (['documents.writeChunk', 'documents.commitWrite', 'documents.cancelWrite'].includes(method)) {
       const input = z.object({ id: z.string().uuid(), offset: z.number().int().nonnegative().optional(), base64: z.string().max(128 * 1024).regex(/^(?:[A-Z0-9+/]{4})*(?:[A-Z0-9+/]{2}==|[A-Z0-9+/]{3}=)?$/i).optional() }).strict().parse(params)
       const entry = this.#uploads.get(input.id)
-      if (!entry || entry.token !== view.token)
+      if (!entry || entry.token !== token)
         throw new Error('EXTENSION_DOCUMENT_EXPIRED')
       if (method === 'documents.writeChunk') {
         if (input.offset === undefined || input.base64 === undefined)
@@ -105,7 +103,8 @@ export class ExtensionDocuments {
 
   private async begin(view: DocumentView, params: JsonValue) {
     const input = extensionDocumentWriteSchema.parse(params)
-    const { token, signal, current } = view
+    const { session, signal, current } = view
+    const { token, extensionId, id: viewId } = session
     if ([...this.#uploads.values()].filter(entry => entry.token === token).length + (this.#pending.get(token) ?? 0) >= 2)
       throw new Error('EXTENSION_DOCUMENT_UPLOAD_LIMIT')
     this.#pending.set(token, (this.#pending.get(token) ?? 0) + 1)
@@ -114,12 +113,12 @@ export class ExtensionDocuments {
       if (input.mode === 'saveAs') {
         if (!input.name || !this.#ports.selectSavePath)
           throw new Error('EXTENSION_DOCUMENT_UNAVAILABLE')
-        path = await this.#ports.selectSavePath(view.name, input.name, signal)
+        path = await this.#ports.selectSavePath(session, view.name, input.name, signal)
         current()
         if (!path)
           return null
       }
-      const upload = await this.#copies.begin(view.extensionId, view.viewId, input, path, signal, current)
+      const upload = await this.#copies.begin(extensionId, viewId, input, path, signal, current)
       try {
         current()
       }

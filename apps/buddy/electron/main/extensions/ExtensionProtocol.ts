@@ -9,7 +9,7 @@ import { extensionResourceMimeType } from '../../../shared/extensions/extensionR
 import { EXTENSION_PROTOCOL } from '../../../shared/platform/desktopSchemes'
 
 type SelectedResourceReader = (id: string, request: Request, signal: AbortSignal) => Promise<Response>
-interface ExtensionEndpoint { token: string, kind: 'host' | 'view', package: ExtensionPackage, abort: AbortController, readSelected?: SelectedResourceReader }
+interface ExtensionEndpoint { token: string, url: string, kind: 'host' | 'view', package: ExtensionPackage, abort: AbortController, readSelected?: SelectedResourceReader }
 const codeMime: Record<string, string> = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
 
 export class ExtensionProtocol {
@@ -19,9 +19,10 @@ export class ExtensionProtocol {
 
   register(pkg: ExtensionPackage, kind: 'host' | 'view', readSelected?: SelectedResourceReader) {
     const token = randomUUID()
+    const url = `${EXTENSION_PROTOCOL}://${token}/__${kind}.html`
     const abort = new AbortController()
-    this.#endpoints.set(token, { token, kind, package: pkg, abort, readSelected })
-    return { token, url: `${EXTENSION_PROTOCOL}://${token}/__${kind}.html`, dispose: () => {
+    this.#endpoints.set(token, { token, url, kind, package: pkg, abort, readSelected })
+    return { token, url, dispose: () => {
       abort.abort()
       this.#endpoints.delete(token)
     } }
@@ -34,8 +35,8 @@ export class ExtensionProtocol {
 
   validViewUrl(raw: string): boolean {
     try {
-      const url = new URL(raw)
-      return url.protocol === `${EXTENSION_PROTOCOL}:` && this.#endpoints.get(url.hostname)?.kind === 'view' && url.pathname === '/__view.html'
+      const endpoint = this.#endpoints.get(new URL(raw).hostname)
+      return endpoint?.kind === 'view' && endpoint.url === raw
     }
     catch { return false }
   }

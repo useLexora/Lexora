@@ -27,6 +27,8 @@ import { DesktopUpdateHost } from '@/modules/updates/ui'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import DesktopBrowserGuestHost from '@/platform/browser/DesktopBrowserGuestHost.vue'
 import { useBrowserGuestHost } from '@/platform/browser/useBrowserGuestHost'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { createRendererDiagnostics, rendererDiagnosticKey } from '@/platform/runtime/RendererDiagnostics'
 import { runtimeAvailabilityKey } from '@/platform/runtime/runtimeAvailability'
@@ -35,6 +37,7 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { useProvideWorkbenchUi } from '@/shared/ui/contributions/workbenchUiContext'
 import { useProvideDesktopUi } from '@/shared/ui/desktopUiContext'
+import ReferenceTargetPicker from '@/shared/ui/selection/ReferenceTargetPicker.vue'
 import { useReferenceTargetPicker } from '@/shared/ui/selection/useReferenceTargetPicker'
 import { workbenchSelectionReferencesKey } from '@/shared/ui/selection/workbenchSelectionReferences'
 import { useTaskErrorMessage } from '@/shared/ui/useTaskErrorMessage'
@@ -45,6 +48,7 @@ import { useDesktopTheme } from '@/theme/useDesktopTheme'
 import { SemanticAnchorRegistry } from '@/workbench/browser/surfaces/SemanticAnchorRegistry'
 import { WorkbenchPaneRegistry } from '@/workbench/browser/surfaces/WorkbenchPaneRegistry'
 import WorkbenchSurfaceHost from '@/workbench/browser/surfaces/WorkbenchSurfaceHost.vue'
+import { contextViewTab } from '@/workbench/common/contextViewTab'
 import { commandLabel } from '@/workbench/common/workbench'
 import { useDesktopPages } from '../router/useDesktopPages'
 import { useDesktopShellState } from '../shell/useDesktopShellState'
@@ -151,6 +155,21 @@ onScopeDispose(() => {
 })
 useProvideWorkbenchUi({ anchors, panes: paneRegistry, controlRenderer: DesktopExtensionControl, slotRenderer: DesktopExtensionSlot, menuRenderer: DesktopExtensionMenu })
 const ui = useExtensionUiContributions(extensions.installed, workbench.controller.configuration)
+function extensionWindow(viewId: string) {
+  const { views } = workbench.controller.layout
+  const view = views[viewId]
+  if (view?.location !== 'context')
+    return null
+  const group = getResources().groupOf(contextViewTab(view, views))
+  if (group === 'main')
+    return null
+  return contentWindows.windows.value.find(entry => entry.kind === 'context' && entry.id === group && !entry.window.closed)
+}
+function extensionDocument(viewId: string) {
+  const entry = extensionWindow(viewId)
+  return entry === null ? document : entry?.root.ownerDocument ?? null
+}
+const { picker, chooseTarget } = useReferenceTargetPicker()
 const extensionReferences = useExtensionReferences({
   references: workbench.selectionReferences,
   controller: workbench.controller,
@@ -160,7 +179,7 @@ const extensionReferences = useExtensionReferences({
   views: extensionViews,
   installed: extensions.installed,
   writeClipboard: api.clipboard.writeText,
-  chooseTarget: useReferenceTargetPicker(() => stores.applicationSettings.language.value),
+  chooseTarget,
   prepareNewTaskInput: workbench.prepareNewTaskInput,
   showTarget: workbench.showTaskInput,
   showPage: workbench.showReferencePage,
@@ -241,9 +260,17 @@ const resources = useTaskResourcePanel({
   },
   closeContextViews: workbench.closeContextViews,
   prepareContextMove: createContextMovePreparation(
-    () => Object.values(workbench.controller.layout.views),
+    () => workbench.controller.layout.views,
     extensionViews,
-    () => message.warning(translateBuddy(stores.applicationSettings.language.value, 'desktop.context.saveBeforeMove')),
+    async (tabId, signal, reason) => {
+      const language = stores.applicationSettings.language.value
+      await confirmViewClose({
+        title: translateBuddy(language, 'desktop.context.reloadTitle'),
+        content: translateBuddy(language, reason === 'busy' ? 'desktop.context.waitBeforeMove' : 'desktop.context.saveBeforeMove'),
+        cancel: translateBuddy(language, 'common.close'),
+        choices: [],
+      }, getResources().groupOf(tabId), signal)
+    },
     (tabId, signal): Promise<boolean> => {
       const language = stores.applicationSettings.language.value
       return confirmViewClose({
@@ -541,9 +568,12 @@ watch(() => stores.applicationSettings.config.value?.desktop.language, (language
 
 <template>
   <WorkbenchCloseConfirmation v-for="[key, prompt] in closeConfirmations" :key="key" :prompt="prompt" />
+  <ContentWindowModal v-if="picker" :overlay="extensionWindow(picker.viewId)?.overlay" show preset="dialog" :show-icon="false" :title="translateBuddy(stores.applicationSettings.language.value, 'desktop.chat.quoteChooseTarget')" style="width: min(420px, calc(100vw - 32px))" @close="picker.finish(null)" @mask-click="picker.finish(null)" @esc="picker.finish(null)">
+    <ReferenceTargetPicker :language="stores.applicationSettings.language.value" :title="picker.title" :targets="picker.targets" :allow-clipboard="picker.allowClipboard" @choose="picker.finish" />
+  </ContentWindowModal>
   <WorkbenchSurfaceHost v-slot="{ layout }">
     <DesktopBrowserGuestHost ref="browserGuestHost" :api="api.browser" :catalog="guestCatalog" :layout="layout" />
-    <DesktopExtensionFrameHost :layout="layout" />
+    <DesktopExtensionFrameHost :layout="layout" :resolve-document="extensionDocument" />
   </WorkbenchSurfaceHost>
   <DesktopExtensionOverlays />
   <DesktopExtensionReviewHost />

@@ -35,27 +35,31 @@ const browserApi: DesktopBrowserApi = {
     }
   },
 }
-const { layout } = useWorkbench()
+const { controller, revision } = useWorkbench()
 const opening = useFileOpening()
 const views = useContextResourceViews(props.panel, props.context)
 const mainWindow = window
 const entries = computed(() => contentWindows.windows.value.filter(entry => entry.kind === 'context'))
-function canMove(tab: TaskContextTab) {
-  if (tab.kind === 'browser') {
-    const state = props.panel.browserStates.value[tab.id]
-    const presentation = browserGuests.presentations
-    return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
-      && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
+function canPresent(tab: TaskContextTab) {
+  if (tab.kind === 'view') {
+    void revision.value
+    const view = controller.layout.views[tab.viewId]
+    return !!view && (view.resource.scheme === 'extension' || ['files.editor', 'files.preview'].includes(view.type))
   }
   if (tab.kind === 'artifact' && tab.artifact.kind === 'file') {
     const providers = opening?.resolve(tab.artifact.name, 'standalone') ?? resolveBuiltinFileOpening(tab.artifact.name, 'standalone')
     const provider = tab.providerId ? providers.candidates.find(provider => provider.id === tab.providerId) : providers.provider
     return (!tab.providerId || !!provider) && provider?.renderer !== 'extension'
   }
-  // A view tab must still exist in the workbench; plugin views and views owning inline children are movable.
-  if (tab.kind === 'view')
-    return ['files.editor', 'files.preview'].includes(layout.value.views[tab.viewId]?.type ?? '') || layout.value.views[tab.viewId]?.resource.scheme === 'extension'
   return true
+}
+function canMove(tab: TaskContextTab) {
+  if (tab.kind !== 'browser')
+    return canPresent(tab)
+  const state = props.panel.browserStates.value[tab.id]
+  const presentation = browserGuests.presentations
+  return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
+    && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
 }
 onScopeDispose(props.panel.connectGroupWindows({
   open: async (id, placement, options) => {
@@ -69,6 +73,7 @@ onScopeDispose(props.panel.connectGroupWindows({
     if (entry.kind === 'context')
       callback(entry.id)
   }),
+  canPresent,
   canMove,
 }))
 function present(tab: TaskContextTab) {

@@ -274,6 +274,7 @@ export default {
   'desktop.context.reloadTitle': '移动前请确认已保存',
   'desktop.context.reloadDetail': '跨窗口移动会重新加载插件。无法确认所有更改是否已保存，未保存的内容可能丢失。',
   'desktop.context.reloadMove': '继续移动',
+  'desktop.context.waitBeforeMove': '插件正在加载或保存，请完成后再移动到其他窗口。',
   'desktop.context.saveBeforeMove': '插件文档有未保存的更改，请保存后再移动到其他窗口。',
   'desktop.context.detachGroup': '在新窗口打开整组标签',
   'desktop.context.detachPanel': '在新窗口打开',

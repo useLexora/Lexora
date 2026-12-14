@@ -276,6 +276,7 @@ export default {
   'desktop.context.reloadTitle': 'Check that your changes are saved',
   'desktop.context.reloadDetail': 'Moving between windows reloads plugins. Some plugins cannot confirm whether changes have been saved. Unsaved changes may be lost.',
   'desktop.context.reloadMove': 'Move anyway',
+  'desktop.context.waitBeforeMove': 'Wait for the plugin to finish loading or saving before moving it to another window.',
   'desktop.context.saveBeforeMove': 'Save changes to the plugin document before moving it to another window.',
   'desktop.context.detachGroup': 'Open tab group in a new window',
   'desktop.context.detachPanel': 'Open in a new window',

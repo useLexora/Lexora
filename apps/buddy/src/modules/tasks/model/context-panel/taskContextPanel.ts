@@ -4,10 +4,11 @@ import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
+import type { WorkbenchContextScope } from '@/workbench/common/workbench'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 
 export type ArtifactViewMode = 'preview' | 'source'
-export type ContextPanelScope = `task:${string}` | `draft:${string}` | 'independent' | 'workspace'
+export type ContextPanelScope = WorkbenchContextScope
 export type ContextPanelSelectionScope = ContextPanelScope | `space:${string}`
 
 export function contextPanelSelectionScope(mode: DesktopContextPanelMode, scope: ContextPanelScope, spaceIds: ReadonlyMap<string, string | null>): ContextPanelSelectionScope {

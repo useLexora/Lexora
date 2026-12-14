@@ -1,4 +1,4 @@
-import type { WorkbenchLauncherIcon } from '../common/workbench'
+import type { WorkbenchContextTarget, WorkbenchLauncherIcon } from '../common/workbench'
 import type { WorkbenchController } from '../services/WorkbenchController'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { commandLabel } from '../common/workbench'
@@ -10,7 +10,7 @@ export interface WorkbenchLauncherAction {
   readonly disabled: boolean
 }
 
-export function useWorkbenchLaunchers(controller: WorkbenchController) {
+export function useWorkbenchLaunchers(controller: WorkbenchController, target?: () => WorkbenchContextTarget) {
   const { registry, contextKeys, commands } = controller
   const revision = shallowRef(0)
   const pending = shallowRef<ReadonlySet<string>>(new Set())
@@ -19,13 +19,15 @@ export function useWorkbenchLaunchers(controller: WorkbenchController) {
   onScopeDispose(() => {
     disposed = true
   })
+  const invocation = () => ({ source: 'menu' as const, contextTarget: target?.() })
   const actions = computed<readonly WorkbenchLauncherAction[]>(() => {
     void revision.value
     const values = contextKeys.snapshot()
+    const input = invocation()
     return [...registry.launchers.values()]
       .filter(launcher => !launcher.when || launcher.when(values))
       .sort((left, right) => (left.order ?? 0) - (right.order ?? 0) || left.id.localeCompare(right.id))
-      .map(launcher => ({ id: launcher.id, label: commandLabel(launcher), icon: launcher.icon, disabled: pending.value.has(launcher.command) || !commands.isEnabled(launcher.command, { source: 'menu' }) }))
+      .map(launcher => ({ id: launcher.id, label: commandLabel(launcher), icon: launcher.icon, disabled: pending.value.has(launcher.command) || !commands.isEnabled(launcher.command, input) }))
   })
   async function launch(id: string): Promise<boolean> {
     const launcher = registry.launchers.get(id)
@@ -34,7 +36,7 @@ export function useWorkbenchLaunchers(controller: WorkbenchController) {
       return false
     pending.value = new Set([...pending.value, launcher.command])
     try {
-      return (await commands.execute(launcher.command, { source: 'menu' })).status === 'completed'
+      return (await commands.execute(launcher.command, invocation())).status === 'completed'
     }
     finally {
       pending.value = new Set([...pending.value].filter(value => value !== launcher.command))

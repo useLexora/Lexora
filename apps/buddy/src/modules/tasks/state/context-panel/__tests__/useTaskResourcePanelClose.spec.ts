@@ -5,7 +5,11 @@ import type { TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
+import { registerResourceContributions } from '@/app/workbench/registerResourceContributions'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
+import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
+import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
+import { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { useTaskResourcePanel } from '../useTaskResourcePanel'
 import { contextPanelFixture } from './contextPanelFixture'
 
@@ -190,6 +194,7 @@ describe('resource panel close', () => {
         return () => {}
       },
       onClosing: () => () => {},
+      canPresent: () => true,
       canMove: () => true,
     })
     const browser = manualBrowser(panel)
@@ -522,6 +527,7 @@ describe('standalone context window resource creation', () => {
         }
       },
       onClosing: () => () => {},
+      canPresent: canMove,
       canMove,
     })
     return {
@@ -536,7 +542,18 @@ describe('standalone context window resource creation', () => {
     }
   }
 
-  it('opens browser, changes, and files inside the initiating standalone window without opening main, and closes when its last tab closes', async () => {
+  it('adopts pending launcher targets on draft commit and invalidates discarded drafts and tasks', async () => {
+    const { panel } = fixture()
+    const context = { groupId: 'main', scope: 'draft:pending' } as const
+    panel.adoptDraft('pending', 'a')
+    expect(panel.resolveContextTarget(context)).toEqual({ groupId: 'main', scope: 'task:a' })
+    panel.discardConversation('a')
+    expect(panel.resolveContextTarget(context)).toBeNull()
+    await panel.discardDraft('other')()
+    expect(panel.resolveContextTarget({ groupId: 'main', scope: 'draft:other' })).toBeNull()
+  })
+
+  it('opens built-in resources in the initiating window without opening main and closes with the last tab', async () => {
     const space = multiDirSpace()
     const singleDirSpace: LocalSpace = { ...space, additionalDirectories: [] }
     const spaces = shallowRef<readonly LocalSpace[]>([singleDirSpace])
@@ -548,30 +565,48 @@ describe('standalone context window resource creation', () => {
     const groupId = f.panel.groupIds.value[0]!
     expect(f.host.getState().open).toBe(false)
 
-    f.panel.runInGroup(groupId, () => f.panel.addBrowser())
-    const browserTab = f.panel.groupActiveTab(groupId)!
-    expect(browserTab.kind).toBe('browser')
-    expect(f.panel.tabs.value).toEqual([])
-    expect(f.host.getState().open).toBe(false)
-
-    f.panel.runInGroup(groupId, () => f.panel.openChanges())
-    const changesTab = f.panel.groupActiveTab(groupId)!
-    expect(changesTab.kind).toBe('changes')
-    expect(f.panel.tabs.value).toEqual([])
-    expect(f.host.getState().open).toBe(false)
-
-    f.panel.runInGroup(groupId, () => f.panel.requestFiles())
-    const filesTab = f.panel.groupActiveTab(groupId)!
-    expect(filesTab.kind).toBe('files')
-    expect(f.panel.groupTabs(groupId).map(tab => tab.id)).toEqual([browserTab.id, changesTab.id, filesTab.id])
-    expect(f.host.getState().open).toBe(false)
-
-    // Closing all tabs of a window that started empty still closes the window instead of leaving an empty shell.
-    for (const tab of [browserTab, changesTab, filesTab])
+    const controller = new WorkbenchController(new ContributionRegistry(), undefined, undefined, f.panel.resolveContextTarget)
+    registerResourceContributions(controller.registry, () => f.panel, () => 'en-US')
+    const { launch } = f.scope.run(() => useWorkbenchLaunchers(controller, () => ({ groupId, scope: f.panel.scope.value })))!
+    f.options.terminal.api.create = async () => ({ id: 'pty', cwd: '/workspace/one' })
+    const kinds = ['browser', 'changes', 'files', 'terminal']
+    for (const kind of kinds) {
+      expect(await launch(kind)).toBe(true)
+      expect(f.panel.groupActiveTab(groupId)?.kind).toBe(kind)
+      expect(f.panel.tabs.value).toEqual([])
+      expect(f.host.getState().open).toBe(false)
+    }
+    const tabs = f.panel.groupTabs(groupId)
+    expect(tabs.map(tab => tab.kind)).toEqual(kinds)
+    for (const tab of tabs)
       expect(await f.panel.closeTab(tab.id)).toBe(true)
     await nextTick()
     expect(f.panel.groupIds.value).toEqual([])
     expect(host.windows.size).toBe(0)
+    expect(await launch('browser')).toBe(false)
+    expect(f.panel.allTabs.value).toEqual([])
+    await controller.dispose()
+  })
+
+  it('disposes a late terminal instead of inserting it into main after its window closed', async () => {
+    const f = fixture()
+    const host = connectHost(f.panel)
+    await f.panel.transferGroup('main', 'new')
+    const groupId = f.panel.groupIds.value[0]!
+    const gate = deferred<{ id: string, cwd: string }>()
+    const closed: string[] = []
+    f.options.terminal.api.create = () => gate.promise
+    f.options.terminal.api.close = async (id) => {
+      closed.push(id)
+    }
+    const pending = f.panel.addTerminal(groupId)
+    expect(await host.requestClose(groupId)).toBe(true)
+    gate.resolve({ id: 'late', cwd: '/workspace' })
+    await pending
+    f.panel.addBrowser(groupId)
+    expect(closed).toEqual(['late'])
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(f.host.getState().open).toBe(false)
   })
 
   it('remembers the initiating standalone window across asynchronous terminal creation and file space picker selection', async () => {
@@ -591,7 +626,7 @@ describe('standalone context window resource creation', () => {
     const secondGate = deferred<{ id: string, cwd: string }>()
     let count = 0
     f.options.terminal.api.create = () => (++count === 1 ? firstGate.promise : secondGate.promise)
-    const firstTerminal = f.panel.runInGroup(groupId, () => f.panel.addTerminal())
+    const firstTerminal = f.panel.addTerminal(groupId)
     task.value = 'task-b'
     firstGate.resolve({ id: 'pty-1', cwd: '/workspace/one' })
     await firstTerminal
@@ -599,8 +634,8 @@ describe('standalone context window resource creation', () => {
     expect(f.host.getState().open).toBe(false)
 
     // 2. Second async terminal resolves after another tab is added to the same standalone window -> lands in groupId without stealing selection.
-    const secondTerminal = f.panel.runInGroup(groupId, () => f.panel.addTerminal())
-    f.panel.runInGroup(groupId, () => f.panel.addBrowser())
+    const secondTerminal = f.panel.addTerminal(groupId)
+    f.panel.addBrowser(groupId)
     const activeBrowser = f.panel.groupActiveTab(groupId)!
     secondGate.resolve({ id: 'pty-2', cwd: '/workspace/one' })
     await secondTerminal
@@ -609,7 +644,7 @@ describe('standalone context window resource creation', () => {
     expect(f.host.getState().open).toBe(false)
 
     // 3. File space picker remembers initiating groupId and places selected directory into that window.
-    f.panel.runInGroup(groupId, () => f.panel.requestFiles())
+    f.panel.requestFiles(groupId)
     expect(f.panel.fileSpacePickerOpen.value).toBe(true)
     expect(f.panel.fileSpacePickerGroup.value).toBe(groupId)
     f.panel.openFiles(space.id, 'dir-2', f.panel.fileSpacePickerGroup.value)
@@ -618,7 +653,7 @@ describe('standalone context window resource creation', () => {
     expect(f.host.getState().open).toBe(false)
 
     // 4. Closing the standalone window while picker is open dismisses the picker and resets target group.
-    f.panel.runInGroup(groupId, () => f.panel.requestFiles())
+    f.panel.requestFiles(groupId)
     expect(f.panel.fileSpacePickerOpen.value).toBe(true)
     f.options.terminal.confirmClose = async () => true
     expect(await host.requestClose(groupId)).toBe(true)
@@ -627,14 +662,14 @@ describe('standalone context window resource creation', () => {
     expect(f.panel.fileSpacePickerGroup.value).toBe('main')
   })
 
-  it('falls back to the main panel when a standalone window launches an unmovable resource', async () => {
+  it('uses main only for resources that cannot be presented in the requested window', async () => {
     const f = fixture()
     const host = connectHost(f.panel, tab => tab.kind !== 'view')
     expect(await f.panel.transferGroup('main', 'new')).toBe(true)
     const groupId = f.panel.groupIds.value[0]!
     host.focused.length = 0
 
-    f.panel.runInGroup(groupId, () => f.panel.openView('ext-view', 'Extension View'))
+    f.panel.openView('ext-view', 'Extension View', undefined, false, groupId)
     expect(f.panel.groupTabs(groupId)).toEqual([])
     expect(f.panel.activeTab.value?.id).toBe('ext-view')
     expect(f.host.getState().open).toBe(true)

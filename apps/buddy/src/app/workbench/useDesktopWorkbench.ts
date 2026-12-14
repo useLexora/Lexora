@@ -67,7 +67,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     read: resource => api.localChat.spaces.readDocument(spaceFileTargetSchema.strip().parse(resource.data)),
     save: (resource, document, operationId) => api.localChat.spaces.saveDocument({ ...spaceFileTargetSchema.strip().parse(resource.data), ...document, operationId }),
   })
-  const controller = new WorkbenchController(new ContributionRegistry(), beforeClose)
+  const controller = new WorkbenchController(new ContributionRegistry(), beforeClose, undefined, target => options.resources().resolveContextTarget(target))
   if (api.contentWindows) {
     const placements = (): ReadonlyJsonObject => {
       const stored = controller.layout.auxiliary.windowBounds

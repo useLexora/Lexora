@@ -12,6 +12,7 @@ const token = location.hostname
 const controller = new AbortController()
 const workers = createExtensionWorkers(new URL('/__package/', location.href), controller.signal, Worker)
 const pending = new Map()
+const replies = new MessageChannel()
 const closeGuard = new ExtensionCloseGuard((id, allowed) => parent.postMessage({ channel: 'lexora-extension', token, closeResult: { id, allowed } }, '*'))
 const references = new ExtensionReferenceReveal((id, located) => parent.postMessage({ channel: 'lexora-extension', token, referenceResult: { id, located } }, '*'))
 const state = new ExtensionViewState(() => request('events.snapshot'))
@@ -38,11 +39,11 @@ function request(method, params = null) {
           reject(new Error('EXTENSION_REQUEST_TIMEOUT'))
         }, ['resources.pickFiles', 'resources.pickDirectory', 'resources.beginSave'].includes(method) ? 125000 : 15000)
     pending.set(id, { resolve, reject, timer })
-    parent.postMessage({ channel: 'lexora-extension', token, id, method, params }, '*')
+    parent.postMessage({ channel: 'lexora-extension', token, id, method, params }, '*', method === 'bootstrap' ? [replies.port2] : [])
   })
 }
-addEventListener('message', (event) => {
-  if (event.source !== parent || event.data?.channel !== 'lexora-extension' || event.data.token !== token)
+replies.port1.onmessage = (event) => {
+  if (event.data?.channel !== 'lexora-extension' || event.data.token !== token)
     return
   const data = event.data
   if (typeof data.ping === 'string') {
@@ -77,7 +78,7 @@ addEventListener('message', (event) => {
   if (data.ok)
     item.resolve(data.value)
   else item.reject(new Error(data.value))
-})
+}
 addEventListener('keydown', (event) => {
   if (interactionId && event.isTrusted && event.key === 'Escape') {
     event.preventDefault()
@@ -87,6 +88,7 @@ addEventListener('keydown', (event) => {
     parent.postMessage({ channel: 'lexora-extension', token, dismiss: true }, '*')
 })
 addEventListener('pagehide', () => {
+  replies.port1.close()
   controller.abort()
   for (const item of pending.values()) {
     clearTimeout(item.timer)

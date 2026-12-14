@@ -16,6 +16,7 @@ export function useContextPanelTabs(options: {
   const windowSelections = shallowReactive(new Map<string, string>())
   const focusedGroup = shallowRef('main')
   const discardedScopes = new Set<ContextPanelScope>()
+  const adoptedDrafts = new Map<ContextPanelScope, ContextPanelScope>()
   const taskScope = computed<ContextPanelScope>(() => options.conversationId.value
     ? taskContextPanelScope(options.conversationId.value)
     : options.draftId.value ? `draft:${options.draftId.value}` : 'workspace')
@@ -42,9 +43,14 @@ export function useContextPanelTabs(options: {
   function selectionFor(scope: ContextPanelScope, mode = options.mode.value) {
     return contextPanelSelectionScope(mode, scope, options.scopeSpaceIds.value)
   }
+  function resolveScope(scope: ContextPanelScope) {
+    const current = adoptedDrafts.get(scope) ?? scope
+    return discardedScopes.has(current) ? null : current
+  }
   function adoptDraft(draftId: string, conversationId: string) {
     const draftScope: ContextPanelScope = `draft:${draftId}`
     const destination = taskContextPanelScope(conversationId)
+    adoptedDrafts.set(draftScope, destination)
     if (discardedScopes.has(destination) || !resources.value.some(tab => tab.scope === draftScope))
       return
     resources.value = resources.value.map(tab => tab.scope === draftScope ? { ...tab, scope: destination } : tab)
@@ -227,5 +233,5 @@ export function useContextPanelTabs(options: {
     }
   }
 
-  return { place, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
+  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
 }

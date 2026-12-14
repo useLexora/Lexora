@@ -2,7 +2,7 @@ import type { ContentWindowPlacement } from '@buddy-electron/shared/contentWindo
 import type { ClosePreparation } from '@buddy-shared/lifecycle/closePreparation'
 import type { TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import type { useTaskContextPanel } from './useTaskContextPanel'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { onScopeDispose, shallowReactive, shallowRef, watch } from 'vue'
 
 export interface ContextWindowOpenOptions {
   inactive?: boolean
@@ -15,20 +15,20 @@ export interface ContextWindowHost {
   focus: (id: string) => void
   onCloseRequest: (listener: (id: string) => Promise<boolean>) => () => void
   onClosing: (close: (id: string) => void) => () => void
+  canPresent: (tab: TaskContextTab) => boolean
   canMove: (tab: TaskContextTab) => boolean
 }
 
 type Context = ReturnType<typeof useTaskContextPanel>
 
-// Confirms moving file and view tabs (and the child views they own) to another document, where an iframe reloads. False cancels the move.
-export type PrepareContextMove = (tabIds: readonly string[], signal: AbortSignal) => Promise<ClosePreparation | false>
+export type PrepareContextMove = (tabIds: readonly string[], signal: AbortSignal, preview?: boolean) => Promise<ClosePreparation | false>
 
 export function useContextPanelWindows(context: Context, closeGroup: (id: string, signal: AbortSignal) => Promise<boolean>, onError: () => void, prepareMove?: PrepareContextMove) {
   const host = shallowRef<ContextWindowHost | null>(null)
   const pending = new Map<string, Promise<void>>()
   const transferringGroups = new Set<string>()
   const preparingTabs = new Set<string>()
-  const closingGroups = new Map<string, AbortController>()
+  const closingGroups = shallowReactive(new Map<string, AbortController>())
   const collapseRevisionByTab = new Map<string, number>()
   let panelVisibilityRevision = 0
   watch(context.isOpen, () => panelVisibilityRevision++, { flush: 'sync' })
@@ -135,17 +135,15 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
       && (target === 'main' || (host.value.has(target) && canTransferTab(id)))
       && context.acceptsSlot(id, target, before)
   }
+  function isGroupAvailable(groupId: string) {
+    return groupId === 'main' || (context.groupIds.value.includes(groupId)
+      && !closingGroups.has(groupId) && (!host.value || host.value.has(groupId)))
+  }
+  function canPresentTab(tab: TaskContextTab) {
+    return host.value?.canPresent(tab) ?? true
+  }
   function canOpenInGroup(tab: TaskContextTab, groupId: string) {
-    if (groupId === 'main' || !context.groupIds.value.includes(groupId) || closingGroups.has(groupId))
-      return false
-    const owner = host.value
-    if (!owner)
-      return true
-    if (!owner.has(groupId))
-      return false
-    if (tab.kind === 'browser' && tab.conversationId === null && !context.hasTab(tab.id))
-      return true
-    return owner.canMove(tab)
+    return groupId !== 'main' && isGroupAvailable(groupId) && canPresentTab(tab)
   }
   async function transfer(from: string, target: string, tab?: { id: string, beforeId?: string | null, placement?: ContentWindowPlacement, inactive?: boolean }): Promise<string | null> {
     const owner = host.value
@@ -165,7 +163,6 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
     const id = target === 'new' ? crypto.randomUUID() : target
     if (!returning && target !== 'new' && id !== 'main' && (!context.groupIds.value.includes(id) || !owner.has(id)))
       return null
-    // Only file and view tabs reload when they cross documents; ordinary tabs never go through the confirmation.
     const preparing = prepareMove
       ? ids.filter((member) => {
           const kind = context.allTabs.value.find(item => item.id === member)?.kind
@@ -181,7 +178,7 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
     for (const member of preparing) preparingTabs.add(member)
     try {
       if (prepareMove && preparing.length) {
-        const prepared = await prepareMove(preparing, preparation.signal)
+        const prepared = await prepareMove(preparing, preparation.signal, tab?.inactive)
         if (!prepared)
           return null
         plan = prepared
@@ -195,7 +192,6 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
           && (from !== 'main' || context.selectionScope.value === scope)
       if (host.value !== owner || !current || !allowed() || (!returning && id !== 'main' && !owner.has(id)))
         return null
-      // The confirmed views must be unchanged, or the user confirmed a different move.
       if (plan && !plan.validate())
         return null
       const detachPanel = !tab && from === 'main' && target === 'new' && context.isOpen.value
@@ -248,6 +244,8 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
   onScopeDispose(() => host.value = null)
   return {
     canTransferTab,
+    isGroupAvailable,
+    canPresentTab,
     canInsertTab,
     canOpenInGroup,
     connectGroupWindows: connect,

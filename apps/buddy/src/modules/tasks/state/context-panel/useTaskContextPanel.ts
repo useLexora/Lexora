@@ -2,7 +2,7 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
-import type { ArtifactViewMode, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ArtifactViewMode, ContextPanelScope, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
@@ -13,6 +13,7 @@ import { useContextPanelTabs } from './useContextPanelTabs'
 
 export interface TaskContextPanelOptions extends UseTaskContextPanelOptions {
   findBrowserTab?: (sessionId: string) => string | undefined
+  isGroupAvailable?: (groupId: string) => boolean
   canOpenInGroup?: (tab: TaskContextTab, groupId: string) => boolean
 }
 
@@ -67,14 +68,14 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     })
   })
 
-  function resolveTargetGroup(tab: TaskContextTab, targetGroup?: string) {
-    if (!targetGroup || targetGroup === 'main' || hasTab(tab.id))
+  function resolveTargetGroup(tab: TaskContextTab, targetGroup = 'main') {
+    if (targetGroup === 'main')
       return 'main'
-    if (!store.groupIds.value.includes(targetGroup))
-      return 'main'
-    if (options.canOpenInGroup && !options.canOpenInGroup(tab, targetGroup))
-      return 'main'
-    return targetGroup
+    if (!(options.isGroupAvailable?.(targetGroup) ?? store.groupIds.value.includes(targetGroup)))
+      return null
+    if (hasTab(tab.id))
+      return store.groupOf(tab.id)
+    return options.canOpenInGroup?.(tab, targetGroup) === false ? 'main' : targetGroup
   }
 
   function revealTab(id: string, targetGroup?: string) {
@@ -90,11 +91,16 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     }
   }
 
-  function openTab(tab: TaskContextTab, targetGroup?: string) {
+  function openTab(tab: TaskContextTab, targetGroup?: string, activate = true) {
     const destination = resolveTargetGroup(tab, targetGroup)
-    store.put(tab, true, destination === 'main' ? undefined : destination)
-    if (hasTab(tab.id))
+    if (destination === null)
+      return false
+    store.put(tab, activate, destination)
+    if (!hasTab(tab.id))
+      return false
+    if (activate)
       revealTab(tab.id, targetGroup)
+    return true
   }
 
   function currentSource(): ContextPanelSource | undefined {
@@ -240,7 +246,9 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     openPanel: control.open,
     snapshot: store.snapshot,
     restoreSelections: store.restoreSelections,
-    openView: (viewId: string, label: string, source?: ContextPanelSource, dirty = false, targetGroup?: string) => openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : store.scope.value, ...(source ? { source } : {}) }, targetGroup),
+    openView(viewId: string, label: string, source?: ContextPanelSource, dirty = false, targetGroup?: string, scope: ContextPanelScope = store.scope.value) {
+      openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : scope, ...(source ? { source } : {}) }, targetGroup)
+    },
     updateView: (viewId: string, label: string, dirty = false) => store.update(tab => tab.kind === 'view' && tab.viewId === viewId && (tab.label !== label || !!tab.dirty !== dirty) ? { ...tab, label, dirty } : tab),
     removeView: store.close,
     allTabs: store.resources,
@@ -253,15 +261,8 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     fileSpaces: readonly(fileSpaces),
     canAddChanges: readonly(canAddChanges),
     scope: store.scope,
-    registerTerminal(tab: TaskTerminalContextTab, activate: boolean, targetGroup?: string) {
-      const destination = resolveTargetGroup(tab, targetGroup)
-      store.put(tab, activate, destination === 'main' ? undefined : destination)
-      if (!hasTab(tab.id))
-        return false
-      if (activate)
-        revealTab(tab.id, targetGroup)
-      return true
-    },
+    resolveScope: store.resolveScope,
+    registerTerminal: (tab: TaskTerminalContextTab, activate: boolean, targetGroup?: string) => openTab(tab, targetGroup, activate),
     adoptDraft: store.adoptDraft,
     discardDraft: store.discardDraft,
     addBrowser,
