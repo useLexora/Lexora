@@ -106,29 +106,191 @@ test('candidate Desktop persists inputs and recovers stale saves through the pro
   await page.screenshot({ path: test.info().outputPath('product-desktop.png') })
 })
 
-test('draft recovery uses the source task conflict dialog and withdraws the matching reminder from either entry point', async ({ buddy }) => {
-  const instance = await buddy.createInstance('task-draft-conflict')
+async function holdDraftReply(app, kind) {
+  await app.evaluate(({ ipcMain }, kind) => {
+    const branchLookup = kind === 'conversation_branch'
+    const channel = branchLookup ? 'lexora:buddy:composer-drafts:lookup-branch' : 'lexora:buddy:composer-drafts:open'
+    const original = ipcMain._invokeHandlers.get(channel)
+    const gate = globalThis.draftReply = { draftId: null, release: Promise.withResolvers() }
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel, async (event, input) => {
+      if (!branchLookup && input.scope.kind !== kind)
+        return original(event, input)
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, original)
+      const draft = await original(event, input)
+      gate.draftId = draft?.draftId ?? input.branchId
+      if (!await gate.release.promise)
+        throw new Error('Draft reply unavailable in this isolated test')
+      return draft
+    })
+  }, kind)
+  return {
+    held: () => app.evaluate(() => globalThis.draftReply.draftId),
+    release: (success = true) => app.evaluate((_electron, success) => globalThis.draftReply.release.resolve(success), success),
+  }
+}
+
+test('a fresh task accepts early input before its draft reply and persists it to the same target', async ({ buddy }) => {
+  const { app, page } = await launchDraftTask(buddy, 'fresh-draft-input')
+  await page.locator('[data-task-id="draft-task"] .desktop-task-sidebar__task').click()
+  await expect(page.locator('.workbench__view[data-resource-id="draft-task"] .desktop-chat-composer__prosemirror')).toBeEditable()
+  const reply = await holdDraftReply(app, 'task')
+  const text = '新任务的第一行输入不应被迟到的草稿覆盖。'
+  let id
+  try {
+    await page.locator('.desktop-task-sidebar').getByRole('button', { name: '新任务', exact: true }).click()
+    const view = page.locator('.workbench__view[data-resource-id]:not([data-resource-id="draft-task"]):visible').filter({ has: page.locator('.desktop-chat-composer__prosemirror') })
+    await expect(view).toBeVisible()
+    id = await view.getAttribute('data-resource-id')
+    await expect.poll(reply.held).toBe(id)
+    const editor = view.locator('.desktop-chat-composer__prosemirror')
+    await editor.fill(text)
+    await expect(editor).toHaveText(text)
+    await expect(view.locator('.desktop-draft-restoration')).toHaveCount(0)
+  }
+  finally { await reply.release() }
+  await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.localChat.composerDrafts.get(id)).content.body, id)).toEqual([{ type: 'paragraph', content: [{ type: 'text', text }] }])
+  await expect(page.locator(`.workbench__view[data-resource-id="${id}"] .desktop-chat-composer__prosemirror`)).toHaveText(text)
+})
+
+async function launchDraftTask(buddy, label) {
+  const instance = await buddy.createInstance(label)
   await prepareProfile(instance.home)
   const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'))
   try {
     const at = new Date().toISOString()
-    db.prepare('INSERT INTO conversations (id, title, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('draft-task', '草稿来源测试', 'draft-branch', at, at)
-    db.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (?, ?, ?)').run('draft-branch', 'draft-task', at)
+    for (const [id, branch, title, text] of [['draft-task', 'draft-branch', '草稿来源测试', '请继续整理上次的讨论。'], ['next-task', 'next-branch', '会议记录', '请核对今天的会议记录。']]) {
+      db.prepare('INSERT INTO conversations (id, title, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, title, branch, at, at)
+      db.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (?, ?, ?)').run(branch, id, at)
+      db.prepare('INSERT INTO messages (id, conversation_id, branch_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(`${id}-message`, id, branch, 'user', JSON.stringify({ text }), at)
+    }
   }
   finally { db.close() }
-  const { page } = await instance.launch({ storageAuthority: 'sqlite' })
-  await page.locator('[data-task-id="draft-task"] .desktop-task-sidebar__task').click()
-  const editor = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
-  await editor.fill('Initial input')
-  const readDraft = async () => {
-    const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'), { readOnly: true })
-    let id
-    try {
-      id = db.prepare('SELECT id FROM composer_drafts WHERE conversation_id = ? AND branch_id = ? AND scope_kind = ?').get('draft-task', 'draft-branch', 'conversation_branch')?.id
-    }
-    finally { db.close() }
-    return id ? page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), id) : null
+  return { instance, ...await instance.launch({ storageAuthority: 'sqlite' }) }
+}
+
+function draftHistory(page, id = 'draft-task') {
+  const view = page.locator(`.workbench__view[data-resource-id="${id}"]`)
+  return {
+    open: () => page.locator(`[data-task-id="${id}"] .desktop-task-sidebar__task`).click(),
+    loading: view.getByTestId('task-loading'),
+    message: view.locator(`[data-message-id="${id}-message"]`),
+    editor: view.locator('.desktop-chat-composer__prosemirror'),
+    frame: view.locator('footer .desktop-draft-restoration'),
   }
+}
+
+async function readBranchDraft(page, instance, conversationId, branchId) {
+  const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'), { readOnly: true })
+  let id
+  try {
+    id = db.prepare('SELECT id FROM composer_drafts WHERE conversation_id = ? AND branch_id = ? AND scope_kind = ?').get(conversationId, branchId, 'conversation_branch')?.id
+  }
+  finally { db.close() }
+  return id ? page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), id) : null
+}
+
+async function captureHistory(page, testInfo, name) {
+  const file = testInfo.outputPath(`${name}.png`)
+  await page.screenshot({ path: file, animations: 'disabled' })
+  await testInfo.attach(name, { path: file, contentType: 'image/png' })
+}
+
+for (const fails of [false, true]) {
+  test(`history opening ${fails ? 'keeps the transcript after a draft failure and retries silently' : 'reveals the transcript with its saved editable draft'}`, async ({ buddy }, testInfo) => {
+    const { app, page } = await launchDraftTask(buddy, 'history-draft-opening')
+    const task = draftHistory(page)
+    const text = '下次接着核对第二项。'
+    const saved = await page.evaluate(text => window.lexoraDesktop.localChat.composerDrafts.open({
+      draftId: crypto.randomUUID(),
+      scope: { kind: 'conversation_branch', conversationId: 'draft-task', branchId: 'draft-branch' },
+      initialContent: { version: 1, body: [{ type: 'paragraph', content: [{ type: 'text', text }] }], panelResourceIds: [] },
+      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'read_only' },
+      initialModelSelection: null,
+    }), text)
+    const reply = await holdDraftReply(app, 'conversation_branch')
+    let firstVisibleDraft
+    try {
+      await task.open()
+      await expect.poll(reply.held).toBe(saved.draftId)
+      await expect(task.loading.getByRole('status')).toBeVisible()
+      await expect(task.message).toBeHidden()
+      await expect(task.editor).toBeHidden()
+      await expect(task.frame).toBeHidden()
+      if (!fails) {
+        await captureHistory(page, testInfo, '01-history-loading')
+        firstVisibleDraft = page.waitForFunction(() => {
+          const view = document.querySelector('.workbench__view[data-resource-id="draft-task"]')
+          const message = view?.querySelector('[data-message-id="draft-task-message"]')
+          if (!message?.checkVisibility({ visibilityProperty: true }) || message.closest('[inert], [aria-hidden="true"]'))
+            return false
+          const editor = view.querySelector('.desktop-chat-composer__prosemirror')
+          return { editable: !!editor?.isContentEditable && editor.checkVisibility({ visibilityProperty: true }), text: editor?.textContent }
+        }, undefined, { polling: 'raf' })
+      }
+    }
+    finally { await reply.release(!fails) }
+    if (firstVisibleDraft)
+      expect(await (await firstVisibleDraft).jsonValue()).toEqual({ editable: true, text })
+    await expect(task.message).toBeInViewport()
+    await expect(task.loading).toBeHidden()
+    if (fails) {
+      await expect(task.frame.getByRole('alert')).toHaveText('草稿未载入，暂时无法保存或发送。')
+      await expect(task.editor).toBeHidden()
+      await expect(page.getByRole('dialog')).toBeHidden()
+      const duplicate = page.locator('.n-message').filter({ hasText: '本地任务操作失败' })
+      expect(await duplicate.count()).toBe(0)
+      const retry = await holdDraftReply(app, 'conversation_branch')
+      try {
+        await task.frame.getByRole('button', { name: '重试恢复', exact: true }).click()
+        await expect.poll(retry.held).toBe(saved.draftId)
+        await expect(task.frame).toHaveAttribute('aria-busy', 'true')
+        await expect(task.frame).toHaveText('')
+        await expect(task.frame.locator('button, [contenteditable="true"]')).toHaveCount(0)
+        await expect(task.loading).toBeHidden()
+        await expect(task.message).toBeInViewport()
+      }
+      finally { await retry.release() }
+      expect(await duplicate.count()).toBe(0)
+    }
+    await expect(task.editor).toBeEditable()
+    await expect(task.editor).toHaveText(text)
+    await expect(task.frame).toBeHidden()
+    expect((await page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), saved.draftId)).content).toEqual(saved.content)
+    if (!fails)
+      await captureHistory(page, testInfo, '02-history-ready')
+  })
+}
+
+test('a late draft reply cannot replace the next history task or steal its input', async ({ buddy }) => {
+  const { app, page, instance } = await launchDraftTask(buddy, 'history-draft-switch')
+  const a = draftHistory(page)
+  const b = draftHistory(page, 'next-task')
+  const reply = await holdDraftReply(app, 'conversation_branch')
+  try {
+    await a.open()
+    await expect.poll(reply.held).not.toBeNull()
+    await expect(a.loading).toBeVisible()
+    await b.open()
+    await expect(b.message).toBeInViewport()
+    await expect(b.editor).toBeEditable()
+  }
+  finally { await reply.release() }
+  const text = '这段补充只属于会议记录。'
+  await b.editor.fill(text)
+  await expect.poll(async () => (await readBranchDraft(page, instance, 'next-task', 'next-branch'))?.content.body).toEqual([{ type: 'paragraph', content: [{ type: 'text', text }] }])
+  await expect(a.message).toBeHidden()
+  await expect(b.message).toBeInViewport()
+  await expect(b.editor).toHaveText(text)
+})
+
+test('draft recovery uses the source task conflict dialog and withdraws the matching reminder from either entry point', async ({ buddy }) => {
+  const { page, instance } = await launchDraftTask(buddy, 'task-draft-conflict')
+  await page.locator('[data-task-id="draft-task"] .desktop-task-sidebar__task').click()
+  const editor = page.locator('.workbench__view[data-resource-id="draft-task"] .desktop-chat-composer__prosemirror')
+  await editor.fill('Initial input')
+  const readDraft = () => readBranchDraft(page, instance, 'draft-task', 'draft-branch')
   await expect.poll(async () => (await readDraft())?.content.body).toContainEqual({ type: 'paragraph', content: [{ type: 'text', text: 'Initial input' }] })
   const reminders = () => page.evaluate(async () => (await window.lexoraDesktop.localChat.notifications.list()).items.filter(item => item.kind === 'operation.recovery'))
   for (const entry of ['notification', 'task']) {
@@ -138,8 +300,12 @@ test('draft recovery uses the source task conflict dialog and withdraws the matc
       await window.lexoraDesktop.localChat.composerDrafts.save({ draftId: draft.draftId, expectedRevision: draft.revision, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection, participants: draft.participants, content: { version: 1, body: [{ type: 'paragraph', content: [{ type: 'text', text: remoteText }] }], panelResourceIds: [] } }, draft.scope)
     }, { draft: await readDraft(), remoteText })
     await editor.fill(localText)
-    const review = page.getByRole('button', { name: '选择输入', exact: true })
+    const conflict = page.locator('.workbench__view[data-resource-id="draft-task"] footer .desktop-draft-restoration')
+    const review = conflict.getByRole('button', { name: '查看并选择', exact: true })
     await expect(review).toBeVisible()
+    await expect(conflict.getByRole('alert')).toContainText('有两份不同的草稿')
+    await expect(editor).toHaveCount(0)
+    await expect(page.getByRole('dialog').filter({ hasText: '草稿恢复冲突' })).toHaveCount(0)
     await expect.poll(reminders).toHaveLength(1)
     if (entry === 'notification') {
       await page.locator('.desktop-app-sidebar__notification-trigger:visible').click()
@@ -148,7 +314,16 @@ test('draft recovery uses the source task conflict dialog and withdraws the matc
       await expect(source).toContainText(localText)
       await source.click()
     }
-    else { await review.click() }
+    else {
+      await review.click()
+      const dialog = page.getByRole('dialog').filter({ hasText: '草稿恢复冲突' })
+      await expect(dialog).toContainText(localText)
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+      await expect(review).toBeVisible()
+      expect((await readDraft()).content.body).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: remoteText }] }])
+      await review.click()
+    }
     const dialog = page.getByRole('dialog').filter({ hasText: '草稿恢复冲突' })
     await expect(dialog).toContainText(localText)
     await expect(dialog).toContainText(remoteText)

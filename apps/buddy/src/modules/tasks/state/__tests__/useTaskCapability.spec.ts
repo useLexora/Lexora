@@ -1258,6 +1258,7 @@ function createDesktopApi() {
       buddies: { list: vi.fn(async () => ({ revision: 1, defaultBuddyId: 'default', buddies: [] })) },
       taskMarks: { list: async () => [], states: async () => [] },
       composerDrafts: {
+        lookupBranch: async ({ conversationId, branchId }: { conversationId: string, branchId: string }) => structuredClone([...draftsById.values()].find(({ scope }) => scope.kind === 'conversation_branch' && scope.conversationId === conversationId && scope.branchId === branchId) ?? null),
         get: vi.fn(async (draftId: string) => {
           const draft = draftsById.get(draftId)
           if (!draft)

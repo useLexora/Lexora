@@ -15,7 +15,7 @@ import { createDraftRecovery } from './createDraftRecovery'
 interface UseTaskWorkspacePersistenceOptions {
   prepareNewDraft?: () => Promise<void>
   beforePersist?: () => Promise<void>
-  api: { draftRecovery?: LexoraDesktopApi['localChat']['draftRecovery'], composerDrafts: Pick<LexoraDesktopApi['localChat']['composerDrafts'], 'get' | 'open' | 'save'> }
+  api: { draftRecovery?: LexoraDesktopApi['localChat']['draftRecovery'], composerDrafts: Pick<LexoraDesktopApi['localChat']['composerDrafts'], 'lookupBranch' | 'get' | 'open' | 'save'> }
   drafts: ReturnType<typeof useChatDrafts>
   getConversation: (conversationId: string) => LocalConversation | null
   onError: (error: unknown) => void
@@ -86,15 +86,26 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
 
   async function restoreWorkspace(navigationReady: Promise<unknown>): Promise<boolean> {
     try {
-      await Promise.all([recovery.initialize(), navigationReady, options.prepareNewDraft?.()])
+      const targetKey = options.drafts.targetKey.value
+      const scope = parseDraftScopeKey(targetKey)
+      const [saved] = await Promise.all([
+        scope.kind === 'conversation_branch' && !isReadOnlyTarget(targetKey)
+          ? options.api.composerDrafts.lookupBranch({ conversationId: scope.conversationId, branchId: scope.branchId })
+          : undefined,
+        recovery.initialize(),
+        navigationReady,
+        options.prepareNewDraft?.(),
+      ])
+      if (saved && buddyComposerDraftScopeKey(saved.scope) !== targetKey)
+        throw new Error('DRAFT_SCOPE_MISMATCH')
       if (disposed)
         return false
 
-      for (const targetKey of [...recovery.recoveredTargets].filter(target => !isReadOnlyTarget(target)))
-        await reconcileRecovered(targetKey)
+      for (const recovered of [...recovery.recoveredTargets].filter(target => !isReadOnlyTarget(target)))
+        await reconcileRecovered(recovered, recovered === targetKey ? saved : undefined)
       let unopened = options.drafts.listSnapshots().find(snapshot => snapshot.revision === null && !isReadOnlyTarget(snapshot.targetKey))
       while (unopened) {
-        await ensureDraft(unopened.targetKey, true)
+        await ensureDraft(unopened.targetKey, true, unopened.targetKey === targetKey ? saved : null)
         if (disposed)
           return false
         unopened = options.drafts.listSnapshots().find(snapshot => snapshot.revision === null && !isReadOnlyTarget(snapshot.targetKey))
@@ -108,11 +119,8 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       return true
     }
     catch (error) {
-      if (!disposed) {
+      if (!disposed)
         restorationState.value = error instanceof DraftRestorationConflictError ? 'conflict' : 'failed'
-        if (!(error instanceof DraftRestorationConflictError))
-          options.onError(error)
-      }
       return false
     }
   }
@@ -125,7 +133,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       let remote = await readRecoveryDraft(current.local, current.remote.draftId)
       if (disposed || conflict.value?.targetKey !== targetKey || !options.drafts.isUnchanged(current.local))
         return false
-      if (buddyComposerDraftScopeKey(remote.scope) !== targetKey)
+      if (!remote || buddyComposerDraftScopeKey(remote.scope) !== targetKey)
         return false
       if (remote.draftId !== current.remote.draftId || remote.revision !== current.remote.revision) {
         conflict.value = { targetKey, remote }
@@ -158,9 +166,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       restorationState.value = 'pending'
       return restore()
     }
-    catch (error) {
-      if (!disposed)
-        options.onError(error)
+    catch {
       return false
     }
   }
@@ -217,8 +223,10 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     }
   }
 
-  function readRecoveryDraft(snapshot: ChatDraftSnapshot, draftId: string) {
+  async function readRecoveryDraft(snapshot: ChatDraftSnapshot, draftId: string) {
     const scope = parseDraftScopeKey(snapshot.targetKey)
+    if (scope.kind === 'conversation_branch')
+      return options.api.composerDrafts.lookupBranch({ conversationId: scope.conversationId, branchId: scope.branchId })
     if (scope.kind !== 'message_edit' && scope.kind !== 'message_followup')
       return options.api.composerDrafts.get(draftId)
     return options.api.composerDrafts.open({
@@ -230,21 +238,24 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     })
   }
 
-  async function reconcileRecovered(targetKey: string): Promise<void> {
+  async function reconcileRecovered(targetKey: string, saved?: LocalComposerDraft | null): Promise<void> {
     const snapshot = options.drafts.snapshot(targetKey)
     if (snapshot.revision === null) {
       recovery.recoveredTargets.delete(targetKey)
       return
     }
-    const remote = await readRecoveryDraft(snapshot, snapshot.draftId)
+    const remote = saved === undefined ? await readRecoveryDraft(snapshot, snapshot.draftId) : saved
     if (disposed)
       return
+    if (!remote || buddyComposerDraftScopeKey(remote.scope) !== targetKey)
+      throw new Error('DRAFT_SCOPE_MISMATCH')
     const replaced = remote.draftId !== snapshot.draftId
+    const untouched = snapshot.editVersion === 0 && options.drafts.isPersisted(snapshot)
     const canRestore = replaced
-      ? options.drafts.isPersisted(snapshot) && options.drafts.isUnchanged(snapshot)
-      : remote.revision >= snapshot.revision && (sameDraftValue(remote, snapshot) || (remote.revision === snapshot.revision && createDraftValueFingerprint(remote) === snapshot.confirmedSnapshot))
+      ? untouched && options.drafts.isUnchanged(snapshot)
+      : remote.revision >= snapshot.revision && (untouched || sameDraftValue(remote, snapshot) || (remote.revision === snapshot.revision && createDraftValueFingerprint(remote) === snapshot.confirmedSnapshot))
     if (canRestore) {
-      if (!options.drafts.confirmOpen(snapshot, remote, !replaced))
+      if (!options.drafts.confirmOpen(snapshot, remote, !untouched))
         return
       recovery.recoveredTargets.delete(targetKey)
       return
@@ -254,7 +265,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     throw new DraftRestorationConflictError()
   }
 
-  async function ensureDraft(targetKey: string, restoring = false): Promise<ChatDraftSnapshot> {
+  async function ensureDraft(targetKey: string, restoring = false, saved: LocalComposerDraft | null = null): Promise<ChatDraftSnapshot> {
     let snapshot = options.drafts.snapshot(targetKey)
     if (snapshot.revision !== null)
       return snapshot
@@ -263,7 +274,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     const scope = targetKey.startsWith('draft:')
       ? { kind: 'task' as const, draftId: snapshot.draftId, spaceId: options.session.spaceId.value }
       : parsedScope
-    const remote = await options.api.composerDrafts.open({
+    const remote = saved ?? await options.api.composerDrafts.open({
       draftId: snapshot.draftId,
       initialContent: snapshot.content,
       initialParticipants: snapshot.participants,
@@ -274,6 +285,8 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       initialModelSelection: snapshot.modelSelection ?? options.initialModelSelection?.(targetKey) ?? null,
       scope,
     })
+    if (buddyComposerDraftScopeKey(remote.scope) !== targetKey)
+      throw new Error('DRAFT_SCOPE_MISMATCH')
     if (remote.scope.kind === 'task') {
       savedSpaces.set(targetKey, remote.scope.spaceId)
       if (restoring && !disposed && options.session.isCurrent(navigation) && options.drafts.targetKey.value === targetKey)

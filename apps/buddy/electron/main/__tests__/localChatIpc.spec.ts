@@ -45,6 +45,27 @@ describe('registerLocalChatIpc', () => {
     await expect(reveal(event, undefined)).rejects.toThrow('VALIDATION_FAILED')
   })
 
+  it('distinguishes a missing branch draft from an unavailable Core lookup or a projected response', async () => {
+    const webContents = { mainFrame: {} }
+    const event = { sender: webContents, senderFrame: webContents.mainFrame } as unknown as IpcMainInvokeEvent
+    const request = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: -32601 })).mockResolvedValueOnce({ draft: null, slotRevision: '0' })
+    registerLocalChatIpc({
+      getLanguage: () => 'zh-CN',
+      getWindow: () => ({ webContents } as unknown as BrowserWindow),
+      openModelSnapshotDirectory: async () => {},
+      readWebCredential: async () => null,
+      runtime: { state: {}, onNotification: () => () => {}, onStateChange: () => () => {}, restart: async () => {}, request },
+    })
+    const lookup = electron.handlers.get(LOCAL_CHAT_IPC_CHANNELS.composerDraftsLookupBranch)!
+    const input = { conversationId: 'task-1', branchId: 'branch-1' }
+    await expect(lookup({ ...event, senderFrame: {} } as IpcMainInvokeEvent, input)).rejects.toThrow()
+    await expect(lookup(event, { ...input, ownerActorId: 'other' })).rejects.toThrow('VALIDATION_FAILED')
+    await expect(lookup(event, input)).resolves.toBeNull()
+    await expect(lookup(event, input)).rejects.toThrow()
+    await expect(lookup(event, input)).rejects.toThrow('RUNTIME_PROTOCOL_ERROR')
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual(Array.from({ length: 3 }, () => ['composerDrafts.lookupBranch', input]))
+  })
+
   it('opens only the fixed model snapshot directory from the trusted main frame', async () => {
     const webContents = { mainFrame: {} }
     const openModelSnapshotDirectory = vi.fn().mockResolvedValue(undefined)

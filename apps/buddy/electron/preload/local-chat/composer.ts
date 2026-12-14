@@ -28,6 +28,7 @@ export function createComposerApi(): Pick<LocalChatApi, 'composerResources' | 'c
       ),
     }),
     composerDrafts: Object.freeze({
+      lookupBranch: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.composerDraftsLookupBranch, input),
       find: draftId => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.composerDraftsFind, { draftId }),
       discard: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.composerDraftsDiscard, input),
       list: () => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.composerDraftsList),
