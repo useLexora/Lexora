@@ -5,7 +5,7 @@ import { inspectWslDirectory } from './workspaceRuntime'
 
 export async function resolveWslDirectory(target: WslWorkspace, path: string) {
   const { workspace, path: canonicalRoot } = await inspectWslDirectory({ id: target.distributionId, name: target.distributionName }, target.uid, path, null, bootstrap)
-  if (canonicalRoot !== path || workspace.home !== target.home || isPrivateWslPath(workspace, canonicalRoot))
+  if (canonicalRoot !== path || workspace.home !== target.home || workspace.user !== target.user || isPrivateWslPath(workspace, canonicalRoot))
     throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
   return { canonicalRoot, root: canonicalRoot }
 }

@@ -83,9 +83,9 @@ function createPiToolPresentation(
       card: 'terminal',
       ...(shellDialect ? { shellDialect } : {}),
       command: redactShellCommand(readString(arguments_, 'command')),
-      cwd: input.canonicalRoot
+      cwd: readOptionalString(arguments_, 'workdir') ?? (input.canonicalRoot
         ? '.'
-        : displayOptionalPath(readOptionalString(arguments_, 'cwd'), input.canonicalRoot),
+        : displayOptionalPath(readOptionalString(arguments_, 'cwd'), input.canonicalRoot)),
       description,
       exitCode: readExitCode(input.result, input.isError),
       signal: readSignal(input.result, input.isError),

@@ -34,7 +34,7 @@ export interface BuddySessionSpaceSnapshot {
 }
 
 export interface BuddySessionBlueprint {
-  wslFiles?: WslSessionWorkspace
+  wslWorkspace?: WslSessionWorkspace
   threadId?: string
   actor?: BuddyExecutionDefinition
   approvalPolicy: BuddyApprovalPolicy

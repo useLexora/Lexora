@@ -123,9 +123,9 @@ export class BuddySessionBlueprintService {
     const scratchRoot = await resolveOwnedRoot(input.ownedRoot)
     if (space?.wsl && !this.#options.files)
       throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
-    const wslFiles = space?.wsl ? new WslSessionWorkspace(space, this.#options.files!) : undefined
-    const canonicalRoot = wslFiles ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
-    const workingGrants = wslFiles
+    const wslWorkspace = space?.wsl ? new WslSessionWorkspace(space, this.#options.files!) : undefined
+    const canonicalRoot = wslWorkspace ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
+    const workingGrants = wslWorkspace
       ? [toOwnedDirectoryGrant(scratchRoot, space!.id)]
       : primaryDirectory
         ? [
@@ -148,8 +148,9 @@ export class BuddySessionBlueprintService {
       additionalDirectories: directories.additionalDirectories,
       executionKind: input.executionKind,
       canonicalRoot,
-      cwd: wslFiles?.cwd ?? canonicalRoot,
-      loadContext: wslFiles ? () => wslFiles.context() : undefined,
+      cwd: wslWorkspace?.cwd ?? canonicalRoot,
+      wsl: wslWorkspace?.environment,
+      loadContext: wslWorkspace ? () => wslWorkspace.context() : undefined,
       loadDirectoryContext: Boolean(primaryDirectory),
       primaryDirectory,
       skills: this.#options.skills,
@@ -161,7 +162,7 @@ export class BuddySessionBlueprintService {
     ])
 
     return {
-      wslFiles,
+      wslWorkspace,
       threadId: input.threadId,
       actor: input.actor,
       approvalPolicy: input.approvalPolicy,

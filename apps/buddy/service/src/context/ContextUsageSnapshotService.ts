@@ -184,7 +184,7 @@ export class ContextUsageSnapshotService implements ContextUsageSnapshotReader {
         })
     const runtimePreferences = await this.#options.getRuntimePreferences?.()
     const extensions = await createBuddySessionExtensions({
-      wslFiles: blueprint.wslFiles,
+      wslWorkspace: blueprint.wslWorkspace,
       approvalPolicy: blueprint.approvalPolicy,
       canonicalRoot: blueprint.canonicalRoot,
       conversationId: blueprint.conversationId,

@@ -10,14 +10,26 @@ import { BuddyServiceError } from '../rpc/runtimeRequest'
 export class WslSessionWorkspace {
   readonly #space: SpaceRecord
   readonly #files: SpaceFileService
-  readonly cwd: string
+  readonly environment: NonNullable<SpaceRecord['wsl']> & { cwd: string }
 
   constructor(space: SpaceRecord, files: SpaceFileService) {
     if (!space.wsl || !space.primaryDirectory)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     this.#space = space
     this.#files = files
-    this.cwd = space.primaryDirectory.canonicalRoot
+    this.environment = { ...space.wsl, cwd: space.primaryDirectory.canonicalRoot }
+  }
+
+  get cwd() {
+    return this.environment.cwd
+  }
+
+  async shellTarget() {
+    const target = await this.#files.wslShellTarget(this.target('.').target)
+    const { workspace } = target
+    if (workspace.distributionId !== this.environment.distributionId || workspace.uid !== this.environment.uid || workspace.home !== this.environment.home || workspace.user !== this.environment.user)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    return target
   }
 
   private target(input: string) {
@@ -35,7 +47,11 @@ export class WslSessionWorkspace {
 
   async classify(input: string): Promise<PathClassification> {
     const { target, directory } = this.target(input)
-    const { path, kind } = await this.#files.locate(target)
+    const { path, kind } = await this.#files.locate(target).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'FILE_NOT_FOUND')
+        throw new PathClassificationError('PATH_NOT_FOUND', { cause: error })
+      throw error
+    })
     return { canonicalPath: path, requestedPath: path, grantRoot: directory.canonicalRoot, grantId: directory.id, zone: directory.id === this.#space.primaryDirectory!.id ? 'workspace' : 'granted', isDirectory: kind === 'directory', isFile: kind === 'file' }
   }
 

@@ -1,6 +1,7 @@
 import type { LocalSkill, SkillReference } from '../../../../shared/skills/skillApi'
 import type { BuddyExecutionDefinition } from '../../buddies/BuddyExecutionDefinition'
 import type { SkillService } from '../../skills/SkillService'
+import type { WslSessionWorkspace } from '../../spaces/WslSessionWorkspace'
 import type { ExecutionKind } from '../../storage/runRecord'
 import type { BoundedContextFilesResult } from './loadBoundedContextFiles'
 import { createHash } from 'node:crypto'
@@ -11,6 +12,7 @@ import { formatBuddySkillPrompt } from '../../skills/SkillService'
 import { loadBoundedContextFiles } from './loadBoundedContextFiles'
 
 export interface BuddySessionResources {
+  wsl?: WslSessionWorkspace['environment']
   actorPrompt?: string
   availableSkillReferences?: readonly SkillReference[]
   approvedSkills: readonly LocalSkill[]
@@ -23,6 +25,7 @@ export interface BuddySessionResources {
 }
 
 export interface ResolveBuddySessionResourcesOptions {
+  wsl?: WslSessionWorkspace['environment']
   contextMode?: 'execution' | 'compaction'
   actor?: BuddyExecutionDefinition
   executionKind?: ExecutionKind
@@ -68,11 +71,9 @@ export async function resolveBuddySessionResources(
   hash.update(options.contextMode ?? 'execution')
   hash.update(JSON.stringify(skillReferences))
   hash.update(actorPrompt)
-  const directoryContext = createDirectoryContext(
-    options.cwd,
-    options.primaryDirectory,
-    options.additionalDirectories,
-  )
+  const directoryContext = createDirectoryContext(options)
+  if (options.wsl)
+    hash.update(JSON.stringify(options.wsl))
   hash.update(skills.revision)
   hash.update('\0')
   hash.update(directoryContext)
@@ -84,6 +85,7 @@ export async function resolveBuddySessionResources(
     hash.update('\0')
   }
   return {
+    wsl: options.wsl,
     actorPrompt,
     approvedSkills,
     skillReadRoots: [...new Set(approvedSkills.map(skill => dirname(skill.filePath)))],
@@ -117,22 +119,24 @@ function createActorPrompt(actor: BuddyExecutionDefinition | undefined, executio
   ].join('\n')
 }
 
-function createDirectoryContext(
-  workingDirectory: string,
-  primaryDirectory: ResolveBuddySessionResourcesOptions['primaryDirectory'],
-  additionalDirectories: ResolveBuddySessionResourcesOptions['additionalDirectories'],
-): string {
-  return [
-    `Working directory: ${workingDirectory}`,
-    primaryDirectory
-      ? `Primary Space directory: ${primaryDirectory.canonicalRoot}`
-      : 'Primary Space directory: managed workspace.',
-    ...(additionalDirectories.length > 0
-      ? [
-          'Additional authorized directories (access only; not preloaded as context):',
-          ...additionalDirectories.map(directory => `- ${directory.canonicalRoot}`),
-          'Inspect an additional directory only when the task requires files from it.',
-        ]
-      : ['Additional authorized directories: none.']),
-  ].join('\n')
+function createDirectoryContext({ cwd, primaryDirectory, additionalDirectories, wsl }: ResolveBuddySessionResourcesOptions): string {
+  const directories = wsl
+    ? []
+    : [
+        `Working directory: ${cwd}`,
+        primaryDirectory
+          ? `Primary Space directory: ${primaryDirectory.canonicalRoot}`
+          : 'Primary Space directory: managed workspace.',
+      ]
+  if (additionalDirectories.length > 0) {
+    directories.push(
+      'Additional authorized directories (access only; not preloaded as context):',
+      ...additionalDirectories.map(directory => `- ${directory.canonicalRoot}`),
+      'Inspect an additional directory only when the task requires files from it.',
+    )
+  }
+  else if (!wsl) {
+    directories.push('Additional authorized directories: none.')
+  }
+  return directories.join('\n')
 }

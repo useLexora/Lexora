@@ -76,6 +76,15 @@ export class SpaceFileService {
     return engine
   }
 
+  async wslShellTarget(input: SpaceFileTarget) {
+    const workspace = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
+    if (!workspace || !this.#wslEngines)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const { runtime } = await this.#wslEngines.get(workspace)
+    this.requireDirectory(input)
+    return { runtime, workspace, bootstrap }
+  }
+
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {
     const root = await this.root(input)
     const result = await (await this.engine(input)).list(root, input.path, input.cursor)

@@ -108,7 +108,7 @@ export class BuddySessionFactory {
       if (run.purpose !== 'conversation.compaction')
         await this.#options.services.prepareForRun?.(input.signal)
       return createBuddySessionExtensions({
-        wslFiles: blueprint.wslFiles,
+        wslWorkspace: blueprint.wslWorkspace,
         imageStore,
         writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => generatedMaterials.write(image, grants, writeFiles, signal),
         writeImageMaterial: (text, signal) => imageMaterials.write(text, signal),

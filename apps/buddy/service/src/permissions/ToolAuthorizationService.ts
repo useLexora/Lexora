@@ -160,6 +160,7 @@ export class ToolAuthorizationService {
       if (resource.network && networkPermit?.settings === networkRevision && !networkPermit.lifetime.aborted)
         return null
       await run.flushProjectedEvents()
+      const cwd = declared.shellCwd ?? options.cwd
       const decision = await this.#engine.decide({
         access: declared.access,
         networkPermission,
@@ -167,7 +168,7 @@ export class ToolAuthorizationService {
         approvalPolicy: declared.networkManaged && declared.access === 'network' ? 'policy' : settings.approvalPolicy,
         approval: declared.approval,
         arguments: event.input,
-        cwd: options.cwd,
+        cwd,
         forceAsk: declared.forceAsk,
         requireApproval: declared.requireApproval,
         shellBoundary: declared.shellBoundary,
@@ -206,7 +207,7 @@ export class ToolAuthorizationService {
           arguments: event.input,
           automation: declared.approval?.automation,
           browser: declared.approval?.browser,
-          cwd: options.cwd,
+          cwd,
           kind: decision.kind,
           network: resource.network,
           networkPermission: networkHost && resource.network

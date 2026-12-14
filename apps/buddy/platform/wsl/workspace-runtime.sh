@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+inherited_umask=$(umask)
 umask 077
 export PATH=/usr/bin:/bin LC_ALL=C
 
@@ -50,7 +51,7 @@ fi
 
 if [ "$action" = metadata ]; then
   [ "$uid" = "$2" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
-  if [ ! -e "$3" ]; then exit 8; fi
+  if [ ! -e "$3" ]; then printf WORKSPACE_PATH_NOT_FOUND; exit 8; fi
   actual=$(readlink -f -- "$3" && printf .)
   [ "$actual" = "$3$(printf '\n.')" ] || exit 8
   if [ -d "$3" ]; then kind=directory; elif [ -f "$3" ]; then kind=file; else exit 8; fi
@@ -65,19 +66,25 @@ case "$version" in ''|*[!0-9A-Za-z.-]*) fail WORKSPACE_VERSION_INVALID ;; esac
 case "$digest" in *[!0-9a-f]*) fail WORKSPACE_DIGEST_INVALID ;; esac
 [ "${#digest}" = 64 ] || fail WORKSPACE_DIGEST_INVALID
 release="$base/versions/$digest"
-[ "$uid" = "$4" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
+if [ "$uid" != "$4" ]; then
+  [ "$action" != shell ] || fail WSL_WORKSPACE_USER_CHANGED
+  printf 'WORKSPACE_USER_CHANGED'
+  exit 7
+fi
 
 verify_release() (
   cd "$1" &&
   [ "$(cat target)" = "$target" ] &&
   [ "$(cat version)" = "$version" ] &&
-  missing_exec=$(find lexora-buddy-file-reader search-tools/rg search-tools/fd ! -perm -100 -print) &&
+  missing_exec=$(find lexora-buddy-file-reader lexora-buddy-process-control search-tools/rg search-tools/fd ! -perm -100 -print) &&
   [ -z "$missing_exec" ] &&
   [ "$(cat .manifest.sha256)" = "$(sha256sum files.sha256)" ] &&
+  grep -Eq '^[a-f0-9]{64}  lexora-buddy-process-control$' files.sha256 &&
   sha256sum -c files.sha256 >/dev/null
 )
 
 probe_release() {
+  "$1/lexora-buddy-process-control" --process-recovery-checkpoint </dev/null >/dev/null || program_failed "$?"
   "$1/search-tools/rg" --version >/dev/null || program_failed "$?"
   "$1/search-tools/fd" --version >/dev/null || program_failed "$?"
   "$1/lexora-buddy-file-reader" --serve "$2/probe" >"$2/reply" <<'PROBE' || program_failed "$?"
@@ -128,6 +135,17 @@ case "$action" in
       fi
       mv -T -- "$stage/runtime" "$release"
     ) 9>"$base/versions/.install.lock"
+    ;;
+  shell)
+    [ "$HOME" = "$5" ] && [ "$(id -un)" = "$6" ] || fail WSL_WORKSPACE_USER_CHANGED
+    cd -P -- "$7" 2>/dev/null && [ "$PWD" = "$7" ] || fail WSL_WORKSPACE_DIRECTORY_UNAVAILABLE
+    [ -x /bin/bash ] || fail WSL_BASH_UNAVAILABLE
+    verify_release "$release" 2>/dev/null || fail WSL_RUNTIME_DAMAGED
+    bypass=${no_proxy:-${NO_PROXY:-}}
+    bypass="${bypass:+$bypass,}localhost,127.0.0.1,::1"
+    export NO_PROXY="$bypass" no_proxy="$bypass"
+    umask "$inherited_umask"
+    exec "$release/lexora-buddy-process-control" --supervise-shell "$8"
     ;;
   search)
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID

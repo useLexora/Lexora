@@ -3,13 +3,13 @@ import { Buffer } from 'node:buffer'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { prepareWslWorkspaceRuntime, probeWslIdentity, startWslFileService } from '../../apps/buddy/platform/wsl/workspaceRuntime.ts'
+import { inspectWslDirectory, prepareWslWorkspaceRuntime, probeWslIdentity, spawnWslShellSupervisor, startWslFileService, statWslPath } from '../../apps/buddy/platform/wsl/workspaceRuntime.ts'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
 import { RELEASES_API, REPOSITORY_URL } from '../../apps/buddy/shared/releases/repository.ts'
 import { workspaceRuntimeArtifactName } from '../../apps/buddy/shared/releases/workspaceRuntime.ts'
@@ -140,6 +140,53 @@ async function verifyExternalChange(open, path, change) {
   }
 }
 
+async function verifyShell(open, cwd, home, uid) {
+  const launch = { executionId: randomUUID(), dispatchId: randomUUID() }
+  const child = open(JSON.stringify(launch))
+  const closed = new Promise((resolve, reject) => {
+    child.once('close', resolve)
+    child.once('error', reject)
+  })
+  const output = []
+  child.stdout.on('data', part => output.push(part))
+  const lines = createInterface({ input: child.stderr })
+  try {
+    const diagnostics = lines[Symbol.asyncIterator]()
+    let ready
+    do {
+      ready = (await diagnostics.next()).value
+    } while (ready?.startsWith('wsl:'))
+    const { type, protocol, identity } = JSON.parse(ready)
+    assert.equal(type, 'ready')
+    assert.equal(protocol, 2)
+    assert.equal(identity.executionId, launch.executionId)
+    assert.equal(identity.dispatchId, launch.dispatchId)
+    assert.ok(identity.bootId)
+    const request = {
+      ...launch,
+      cwd,
+      wslEnvironment: true,
+      shell: '/bin/bash',
+      args: ['-c'],
+      commandTransport: 'argv',
+      command: 'set -eu\npwd -P\nid -u\necho "$HOME"\ntest ! -v UNRELATED_HOST_VALUE || exit 19\necho "子进程" >&2\nsleep 60 &\nexit 17',
+      environment: { HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
+    }
+    if (process.platform === 'linux')
+      request.command = `test "$HTTPS_PROXY" = http://localhost:8080 && test "$NO_PROXY" = "example.test,localhost,127.0.0.1,::1" && test "$no_proxy" = "$NO_PROXY" || exit 18\n${request.command}`
+    child.stdin.write(`${JSON.stringify(request)}\n`)
+    assert.deepEqual(JSON.parse((await diagnostics.next()).value), { type: 'children_reaped', protocol: 1 })
+    assert.deepEqual(JSON.parse((await diagnostics.next()).value), { type: 'released', protocol: 1 })
+    assert.equal(await closed, 17)
+    assert.equal(Buffer.concat(output).toString('utf8'), `${cwd}\n${uid}\n${home}\n子进程\n`)
+  }
+  finally {
+    lines.close()
+    child.stdin.end()
+    await closed
+  }
+}
+
 async function verifyWindows(archive, distributionId, script, version, digest, windowsFileReader) {
   assert(distributionId, 'Supply the registration ID of a WSL 2 test distribution')
   const signal = AbortSignal.timeout(180_000)
@@ -173,6 +220,9 @@ async function verifyWindows(archive, distributionId, script, version, digest, w
     return results.filter(row => row.id)
   }
   try {
+    const { workspace: binding } = await inspectWslDirectory(identity.distribution, identity.uid, workspace, null, bootstrap, signal)
+    await assert.rejects(statWslPath(binding, `${workspace}/missing.txt`, bootstrap), { message: 'FILE_NOT_FOUND' })
+    await verifyShell(launch => spawnWslShellSupervisor({ runtime, workspace: binding, bootstrap }, workspace, launch), workspace, binding.home, identity.uid)
     const register = { type: 'register', key: 'workspace', path: workspace }
     const operationId = randomUUID()
     const filename = '预算 \'one two\'.txt'
@@ -236,7 +286,7 @@ async function verifyWindows(archive, distributionId, script, version, digest, w
     finally {
       await rm(mounted, { recursive: true, force: true })
     }
-    writeOutput(`Verified Windows to WSL file service, offline reuse and operation recovery (${identity.target}, UID ${identity.uid})`)
+    writeOutput(`Verified Windows to WSL shell, file service, offline reuse and operation recovery (${identity.target}, UID ${identity.uid})`)
   }
   finally {
     await fixture('/bin/sh', '-c', 'test "$(id -u)" = "$1" && rm -rf -- "$2" "$HOME/.local/share/lexora/workspace-runtime/state/$3"', 'fixture', String(identity.uid), workspace, profile)
@@ -259,7 +309,8 @@ async function main() {
   const uid = String(process.getuid())
 
   function run(action, { input, args = [], sha256 = digest, status = 0 } = {}) {
-    const result = spawnSync('/bin/sh', [script, action, version, sha256, ...(action === 'files' ? args : [uid, ...args])], { input, encoding: 'utf8', env: { HOME: home }, timeout: 15_000 })
+    const parameters = action === 'metadata' ? [uid, ...args] : [version, sha256, ...(action === 'files' ? args : [uid, ...args])]
+    const result = spawnSync('/bin/sh', [script, action, ...parameters], { input, encoding: 'utf8', env: { HOME: home }, timeout: 15_000 })
     assert.ifError(result.error)
     assert.equal(result.status, status, result.stderr)
     return result.stdout
@@ -282,6 +333,13 @@ async function main() {
     run('check', { status: 3 })
     run('install', { input: await readFile(imported) })
     assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
+    assert.equal(run('metadata', { args: [join(workspace, 'missing.txt')], status: 8 }), 'WORKSPACE_PATH_NOT_FOUND')
+    const shellArgs = [home, userInfo().username, workspace]
+    await verifyShell(launch => spawn('/bin/sh', [script, 'shell', version, digest, uid, ...shellArgs, launch], {
+      env: { HOME: home, HTTPS_PROXY: 'http://localhost:8080', NO_PROXY: 'example.test', UNRELATED_HOST_VALUE: 'private' },
+      timeout: 15_000,
+    }), workspace, home, uid)
+    run('shell', { args: [home, 'wrong-user', workspace, '{}'], status: 1 })
     const base = join(home, '.local/share/lexora/workspace-runtime')
     if (uid !== '0') {
       const state = join(base, 'state')
@@ -308,6 +366,9 @@ async function main() {
     const escaped = commands([register, { type: 'read', root: 'workspace', path: '../outside' }])
     assert.ok(escaped[1].error)
     const installed = join(base, 'versions', digest)
+    await chmod(join(installed, 'lexora-buddy-process-control'), 0o600)
+    assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
+    run('install', { input: bytes })
     await chmod(join(installed, 'search-tools/rg'), 0o600)
     assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
     run('install', { input: bytes })
@@ -317,7 +378,7 @@ async function main() {
     run('install', { input: bytes })
     run('check')
     assert.equal(commands([register, { type: 'query', operationId }])[1].result.status, 'applied')
-    writeOutput(`Verified host download, offline package import, Linux install, offline reuse, repair and file recovery (${bytes.length} bytes)`)
+    writeOutput(`Verified host download, offline package import, Linux install, supervised shell, offline reuse, repair and file recovery (${bytes.length} bytes)`)
   }
   finally {
     await rm(home, { recursive: true, force: true })

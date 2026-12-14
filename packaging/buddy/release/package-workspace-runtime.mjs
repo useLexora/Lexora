@@ -17,10 +17,10 @@ async function main() {
   assert.equal(target.platform, 'linux', 'Build the workspace runtime on its target Linux platform')
   const { buddyRoot, build } = resolveBuddyOutputPaths()
   const { version } = readBuddyProductMetadata()
-  const fileEngine = nativeHostResources(target).find(component => component.name === 'fileReader')
-  assert(fileEngine)
+  const components = nativeHostResources(target).filter(component => ['fileReader', 'processControl'].includes(component.name))
+  assert.equal(components.length, 2)
   const targetDirectory = join(build.native, 'workspace-runtime')
-  prepareNativeHost(target, [fileEngine], { targetDirectory, staticRuntime: true })
+  prepareNativeHost(target, components, { targetDirectory, staticRuntime: true })
   const search = await prepareSearchTools()
   const { path, name } = workspaceRuntimeArtifact(target.id)
   const directory = dirname(path)
@@ -29,10 +29,12 @@ async function main() {
   try {
     const root = join(staging, 'runtime')
     await mkdir(root)
-    const binary = join(targetDirectory, target.rustTarget, 'release', fileEngine.binary)
-    assertNativeExecutable(await readFile(binary), target, fileEngine.binary)
-    assert.doesNotMatch(execFileSync('readelf', ['-lW', binary], { encoding: 'utf8' }), /^\s*INTERP\s/m, 'Workspace file service requires a system dynamic loader')
-    await cp(binary, join(root, fileEngine.binary))
+    for (const { binary } of components) {
+      const source = join(targetDirectory, target.rustTarget, 'release', binary)
+      assertNativeExecutable(await readFile(source), target, binary)
+      assert.doesNotMatch(execFileSync('readelf', ['-lW', source], { encoding: 'utf8' }), /^\s*INTERP\s/m, `${binary} requires a system dynamic loader`)
+      await cp(source, join(root, binary))
+    }
     const searchFiles = resolveSearchTools(target.platform, target.architecture).flatMap(tool => [
       tool.binary,
       ...tool.licenses.map(license => `licenses/${tool.name}/${license}`),
@@ -45,7 +47,7 @@ async function main() {
     await cp(new URL('../../../LICENSE', import.meta.url), join(root, 'LICENSE'))
     await writeFile(join(root, 'target'), `${target.id}\n`)
     await writeFile(join(root, 'version'), `${version}\n`)
-    const files = [fileEngine.binary, 'LICENSE', 'target', 'version', ...searchFiles.map(file => `search-tools/${file}`)].sort()
+    const files = [...components.map(component => component.binary), 'LICENSE', 'target', 'version', ...searchFiles.map(file => `search-tools/${file}`)].sort()
     const checksums = await Promise.all(files.map(async path => `${await hashReleaseFile(join(root, path))}  ${path}`))
     await writeFile(join(root, 'files.sha256'), `${checksums.join('\n')}\n`)
     const { sourceDateEpoch } = JSON.parse(await readFile(join(buddyRoot, 'buddy.version.json'), 'utf8'))
