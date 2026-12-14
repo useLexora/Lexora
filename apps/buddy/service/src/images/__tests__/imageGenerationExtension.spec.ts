@@ -137,11 +137,24 @@ describe('imageGenerationExtension', () => {
     { prompt: ' \t\n' },
     { outputPath: '  ' },
     { referenceIds: ['ref-1', '  '] },
+    { referencePaths: ['   '] },
+    { referencePaths: 'a.png' },
   ])('blocks invalid text before write authorization: %j', (fields) => {
     expect(classifyImageGenerationTool({
       input: { prompt: 'Edit the image', outputPath: 'my outputs/result.png', ...fields },
       toolName: IMAGE_GENERATION_TOOL_NAME,
     })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
+  })
+
+  it('includes local references in the permission check alongside the destination', () => {
+    const referencePaths = ['D:\\资产库\\人物.png', 'poses/one.png']
+    expect(classifyImageGenerationTool({
+      input: { prompt: 'Edit', outputPath: 'result.png', referencePaths },
+      toolName: IMAGE_GENERATION_TOOL_NAME,
+    })).toEqual({
+      access: 'write',
+      paths: [{ mode: 'create', path: 'result.png' }, ...referencePaths.map(path => ({ mode: 'existing', path }))],
+    })
   })
 
   it('declares image generation as a first-party artifact write', () => {

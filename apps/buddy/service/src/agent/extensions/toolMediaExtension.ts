@@ -22,7 +22,7 @@ export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessE
           content.push({ ...block, data: '' })
         }
         if (images.length) {
-          content.push({ type: 'text' as const, text: `Inspection-only image handles (in order): ${images.map(image => `image:${image.sha256}`).join(', ')}. These handles work only with lexora_image_read, not with lexora_image_generate.referenceIds. For generation, keep the original attachmentId/artifactId values or use lexora_image_list; reading an image does not create a generation reference ID.` })
+          content.push({ type: 'text' as const, text: `Inspection-only image handles (in order): ${images.map(image => `image:${image.sha256}`).join(', ')}. These handles work only with lexora_image_read, not with lexora_image_generate.referenceIds. For generation, use referencePaths for local files or referenceIds for conversation attachmentId/artifactId values from the conversation or lexora_image_list. Reading an image does not create a generation reference ID.` })
           return { message: { ...message, content, buddyToolMedia: { version: 1, images } } satisfies ToolMediaReferenceMessage }
         }
       })

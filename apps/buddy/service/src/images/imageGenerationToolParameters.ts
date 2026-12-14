@@ -47,39 +47,48 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
   }
   const maxReferences = Math.min(4, Math.max(0, ...editSupports.map(support => support.maxReferenceImages)))
   if (maxReferences > 0) {
-    const referenceIds = Type.Array(Type.String({ maxLength: 256, minLength: 1 }), {
-      description: 'Required when the task uses reference images or edits an existing image, including references from earlier turns. List ALL intended images in order: a character image plus a pose image requires BOTH IDs. Copy attachmentId or artifactId from attachments, outputs or lexora_image_list; not composer resourceIds, paths or image: hashes. Omit only for a new image that uses no references.',
-      maxItems: maxReferences,
-      minItems: 1,
-      uniqueItems: true,
-    })
-    properties.referenceIds = description?.generate.length === 0 ? referenceIds : Type.Optional(referenceIds)
+    const limits = { maxItems: maxReferences, minItems: 1, uniqueItems: true }
+    properties.referenceIds = Type.Optional(Type.Array(Type.String({ maxLength: 256, minLength: 1 }), {
+      ...limits,
+      description: 'Ordered conversation attachmentId or artifactId values from attachments, outputs or lexora_image_list. Use referencePaths for local files.',
+    }))
+    properties.referencePaths = Type.Optional(Type.Array(Type.String({ maxLength: 4096, minLength: 1 }), {
+      ...limits,
+      description: `Local images to send to the image provider, using absolute or workspace-relative paths. Images follow referenceIds in order. Combined limit: ${maxReferences}.`,
+    }))
   }
-  return Type.Object(properties, { additionalProperties: false })
+  return Type.Object(properties, {
+    additionalProperties: false,
+    ...(maxReferences > 0 && description?.generate.length === 0 ? { anyOf: [{ required: ['referenceIds'] }, { required: ['referencePaths'] }] } : {}),
+  })
 }
 
 function isNonBlankString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-export function hasValidImageGenerationText(input: unknown): input is Pick<GenerateConversationImageInput, 'outputPath' | 'prompt' | 'referenceIds'> {
+export function hasValidImageGenerationText(input: unknown): input is Pick<GenerateConversationImageInput, 'outputPath' | 'prompt' | 'referenceIds' | 'referencePaths'> {
   const fields = readRecord(input)
   if (!fields || !isNonBlankString(fields.prompt) || !isNonBlankString(fields.outputPath))
     return false
   const path = fields.outputPath.trim()
   return path !== '.' && path !== '..'
-    && (fields.referenceIds === undefined || (Array.isArray(fields.referenceIds) && fields.referenceIds.every(isNonBlankString)))
+    && [fields.referenceIds, fields.referencePaths].every(values => values === undefined || (Array.isArray(values) && values.length > 0 && values.length <= 4 && values.every(isNonBlankString)))
 }
 
 export function isImageGenerationToolInput(
-  schema: TSchema,
+  schema: ReturnType<typeof createImageGenerationParameters>,
   input: unknown,
 ): input is GenerateConversationImageInput {
-  return Check(schema, input) && hasValidImageGenerationText(input)
+  if (!Check(schema, input) || !hasValidImageGenerationText(input))
+    return false
+  const count = (input.referenceIds?.length ?? 0) + (input.referencePaths?.length ?? 0)
+  const limit = readRecord(schema.properties.referenceIds)?.maxItems
+  return count === 0 || (typeof limit === 'number' && count <= limit)
 }
 
 export function describeImageGeneration(description?: ImageGenerationDescription): string {
-  const base = 'Generate or edit images. The image backend receives only this prompt and the images explicitly listed in referenceIds: it cannot see chat attachments, conversation history or lexora_image_read results. For reference-based tasks, pass every intended reference image, not a text description in its place. Without referenceIds this is text-to-image generation, not an edit of the user\'s images. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties. A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.'
+  const base = 'Generate or edit images. Pass all intended images explicitly via referenceIds (conversation images) and/or referencePaths (local files). Images are numbered IDs first, then paths. Without either field the backend receives only the prompt. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties. A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.'
   if (!description)
     return `${base} Backend capabilities have not been declared; accepted adapter parameters do not guarantee backend support for generation, editing or transparency.`
   const routes = (operation: 'generate' | 'edit') => description[operation].length

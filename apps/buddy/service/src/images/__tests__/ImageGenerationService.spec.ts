@@ -20,6 +20,7 @@ import { ImageGenerationService } from '../ImageGenerationService'
 import { observeImageDiagnostics } from '../ImageOperationLifecycle'
 import { ImageRequestStore } from '../ImageRequestStore'
 import { RoutedImageGateway } from '../RoutedImageGateway'
+import * as nativeImage from '../runNativeImage'
 import { createImagePublicationFixture } from './imagePublicationFixture'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
@@ -555,6 +556,164 @@ describe('conversation image generation', () => {
     else
       await expect(pending).rejects.toMatchObject({ outcome: 'partial', retainedOutputs: [expect.objectContaining({ mimeType: 'image/png' })] })
     expect(saved).toBe(false)
+  })
+})
+
+describe('conversation image generation with local reference paths', () => {
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+  const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+  function createPathFixture(options: { authorize?: (ids: readonly string[]) => void } = {}) {
+    const authorized: string[][] = []
+    const submitted: Array<{ data: string, mimeType: string }> = []
+    const begun: Array<{ identity: unknown, references: unknown }> = []
+    const validate = vi.spyOn(nativeImage, 'runNativeImage')
+    let saved: Parameters<ImageGenerationServiceOptions['artifactService']['registerGeneratedImages']>[0] | undefined
+    let submissions = 0
+    const source = { materializeConversationImages: async (_conversationId: string, ids?: readonly string[]) => ({ images: [{ ...image, data: ids![0]! }], records: [{ id: ids![0]! }] }) }
+    const request = { conversationId: 'conversation-1', runId: randomUUID(), requestId: randomUUID() }
+    const service = createService({
+      conversationId: 'conversation-1',
+      cwd: workspace,
+      grants,
+      referenceAccess: { authorize: (ids) => {
+        authorized.push([...ids])
+        options.authorize?.(ids)
+      } },
+      attachmentService: source,
+      artifactService: { ...source, async registerGeneratedImages(input) {
+        saved = input
+        return [{ id: 'generated-1', currentPath: join(workspace, 'result.png'), mimeType: 'image/png' }]
+      } },
+      requests: {
+        completed: async () => null,
+        begin: async (_conversationId, _runId, _toolCallId, identity, references) => {
+          begun.push({ identity, references })
+          return { kind: 'started', receipt: { request, submitted: false, attempt: async () => {}, submitting: async () => {}, retain: async () => {}, complete: async () => {}, fail: async () => {} } }
+        },
+      },
+      imageGenerationGateway: { supports: () => true, generate: async (input) => {
+        submissions++
+        submitted.push(...input.inputImages.map(item => ({ data: item.data, mimeType: item.mimeType })))
+        return { images: [{ bytes: new Uint8Array(png), mimeType: 'image/png' }], responseId: 'response-1' }
+      } },
+    })
+    return {
+      service,
+      authorized,
+      submitted,
+      begun,
+      validate,
+      get saved() { return saved },
+      get submissions() { return submissions },
+    }
+  }
+
+  const invocation = () => ({ runId: randomUUID(), toolCallId: 'fixture' })
+
+  it('appends relative and absolute local files after referenceIds without leaking paths or changing lineage', async () => {
+    await mkdir(join(workspace, 'refs'))
+    await writeFile(join(workspace, 'refs', 'relative-secret.png'), png)
+    await writeFile(join(workspace, 'absolute-secret.gif'), gif)
+    const fixture = createPathFixture()
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', referencePaths: ['refs/relative-secret.png', join(workspace, 'absolute-secret.gif')], referenceIds: ['artifact-1'] }, model, new AbortController().signal, grants, publication.writeFiles, invocation())).resolves.toMatchObject({ artifactIds: ['generated-1'] })
+    expect(fixture.authorized).toEqual([['artifact-1']])
+    expect(fixture.submitted).toEqual([
+      { data: 'artifact-1', mimeType: 'image/png' },
+      { data: png.toString('base64'), mimeType: 'image/png' },
+      { data: gif.toString('base64'), mimeType: 'image/gif' },
+    ])
+    expect(fixture.validate).toHaveBeenNthCalledWith(2, gif, { operation: 'validate', options: { mimeType: 'image/gif' } }, expect.any(AbortSignal))
+    expect(fixture.saved?.sourceArtifactId).toBe('artifact-1')
+    const receipt = fixture.begun[0]!
+    expect((receipt.references as Array<{ referenceId: string }>).map(reference => reference.referenceId)).toEqual(['artifact-1', `local-path:${sha(png)}`, `local-path:${sha(gif)}`])
+    const recorded = JSON.stringify(fixture.begun)
+    expect(recorded).not.toContain('secret')
+    expect(recorded).not.toContain(workspace)
+    await fixture.service.dispose()
+  })
+
+  it('reads an external asset only with the grant for this execution', async () => {
+    const asset = join(publicationRoot, '角色 1.png')
+    await writeFile(asset, png)
+    const fixture = createPathFixture()
+    const input = { outputPath: 'result.png', prompt: 'Edit', referencePaths: [asset] }
+    const signal = new AbortController().signal
+    await expect(generate(fixture.service, input, model, signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE' })
+    const external: DirectoryGrant = { canonicalRoot: publicationRoot, root: publicationRoot, kind: 'granted', grantId: 'external' }
+    await expect(generate(fixture.service, input, model, signal, [...grants, external])).resolves.toMatchObject({ artifactIds: ['generated-1'] })
+    await expect(generate(fixture.service, input, model, signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE' })
+    expect(fixture.submissions).toBe(1)
+    await fixture.service.dispose()
+  })
+
+  it('accepts local files alone without consulting attachment authorization or recording artifact lineage', async () => {
+    await writeFile(join(workspace, 'only.png'), png)
+    const fixture = createPathFixture()
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', referencePaths: ['only.png'] }, model, new AbortController().signal)).resolves.toMatchObject({ artifactIds: ['generated-1'] })
+    expect(fixture.authorized).toEqual([])
+    expect(fixture.submitted).toEqual([{ data: png.toString('base64'), mimeType: 'image/png' }])
+    expect(fixture.saved?.sourceArtifactId).toBeNull()
+    await fixture.service.dispose()
+  })
+
+  it.each([
+    ['an unreadable path', () => ({ referencePaths: ['missing.png'] })],
+    ['a path outside the execution grants', () => ({ referencePaths: [join(publicationRoot, 'outside.png')] })],
+    ['a non-image file', () => ({ referencePaths: ['note.png'] })],
+    ['an unsupported image format', () => ({ referencePaths: ['bitmap.bmp'] })],
+    ['a duplicate resolved path', () => ({ referencePaths: ['a.png', join(workspace, 'a.png')] })],
+    ['more references than the limit', () => ({ referenceIds: ['artifact-1', 'artifact-2'], referencePaths: ['a.png', 'b.png', 'c.png'] })],
+    ['an empty path list', () => ({ referencePaths: [] })],
+    ['an empty path', () => ({ referencePaths: [' '] })],
+    ['a path containing NUL', () => ({ referencePaths: ['bad\0.png'] })],
+  ] as const)('rejects %s before submission', async (_name, references) => {
+    await writeFile(join(publicationRoot, 'outside.png'), png)
+    await writeFile(join(workspace, 'a.png'), png)
+    await writeFile(join(workspace, 'b.png'), png)
+    await writeFile(join(workspace, 'c.png'), png)
+    await writeFile(join(workspace, 'note.png'), 'not an image')
+    await writeFile(join(workspace, 'bitmap.bmp'), Buffer.concat([Buffer.from('BM'), Buffer.alloc(40)]))
+    const fixture = createPathFixture()
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', ...references() }, model, new AbortController().signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE', outcome: 'failed' })
+    expect(fixture.submissions).toBe(0)
+    expect(fixture.validate).not.toHaveBeenCalled()
+    await fixture.service.dispose()
+  })
+
+  it('does not read local files when a referenceId is not authorized', async () => {
+    await writeFile(join(workspace, 'a.png'), png)
+    const fixture = createPathFixture({ authorize: () => {
+      throw new Error('IMAGE_REFERENCE_NOT_VISIBLE')
+    } })
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', referenceIds: ['artifact-1'], referencePaths: ['a.png'] }, model, new AbortController().signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE' })
+    expect(fixture.validate).not.toHaveBeenCalled()
+    expect(fixture.submissions).toBe(0)
+    await fixture.service.dispose()
+  })
+
+  it('reports an undecodable local image as an unavailable reference before submission', async () => {
+    await writeFile(join(workspace, 'a.png'), png.subarray(0, 12))
+    const fixture = createPathFixture()
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', referencePaths: ['a.png'] }, model, new AbortController().signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE', outcome: 'failed' })
+    expect(fixture.submissions).toBe(0)
+    await fixture.service.dispose()
+  })
+
+  it('propagates cancellation while preparing local references without submitting', async () => {
+    await writeFile(join(workspace, 'a.png'), png)
+    const controller = new AbortController()
+    const fixture = createPathFixture()
+    fixture.validate.mockImplementationOnce(async () => {
+      controller.abort(new Error('cancelled during local reference'))
+      return Buffer.alloc(0)
+    })
+    await expect(generate(fixture.service, { outputPath: 'result.png', prompt: 'Edit', referencePaths: ['a.png'] }, model, controller.signal)).rejects.toThrow('cancelled during local reference')
+    expect(fixture.submissions).toBe(0)
+    await fixture.service.dispose()
   })
 })
 

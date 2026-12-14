@@ -2,7 +2,7 @@ import type { Api, ImageContent, Model } from '@earendil-works/pi-ai'
 import type { ImageGenerationRetainedOutput } from '../../../shared/images/imageGeneration'
 import type { ImageOutputOptions, ImagePreferencesSnapshot } from '../../../shared/images/imagePreferences'
 import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
-import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { DirectoryGrant, GrantedPathResolution } from '../directories/resolveGrantedPath'
 import type { ImageGenerationGateway } from './ImageGenerationGateway'
 import type { ImageGenerationMaterialWriter } from './ImageGenerationMaterialStore'
 import type { ImageReferenceAccess } from './ImageReferenceAccess'
@@ -10,21 +10,33 @@ import type { ImageRequestStore } from './ImageRequestStore'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { extname, resolve } from 'node:path'
+import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
+import { filePaths } from '../../../platform/filesystem/filePaths'
 import { diagnosticTransportCode } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { readImageFileErrorCode } from '../../../shared/images/imageGeneration'
 import { imageOutputOptionsSchema } from '../../../shared/images/imagePreferences'
-import { ArtifactPublicationError, preflightGeneratedImageOutput } from '../artifacts/ArtifactService'
+import { ArtifactPublicationError, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT, preflightGeneratedImageOutput } from '../artifacts/ArtifactService'
+import { resolveGrantedPath } from '../directories/resolveGrantedPath'
+import { detectReadingImageMime } from './detectReadingImageMime'
 import { ImageGenerationError, readImageGenerationError } from './ImageGenerationGateway'
 import { ImageGenerationMaterialError } from './ImageGenerationMaterialStore'
 import { ImageOperationLifecycle } from './ImageOperationLifecycle'
 import { validateGeneratedImages } from './imageResponseBody'
+import { runNativeImage } from './runNativeImage'
+
+// Matches the edit-reference ceiling advertised by the image tool schema.
+const MAX_REFERENCE_IMAGES = 4
+const MAX_REFERENCE_PATH_LENGTH = 4096
+const LOCAL_PATH_REFERENCES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 export interface GenerateConversationImageInput {
   output?: Partial<ImageOutputOptions>
   outputPath: string
   prompt: string
   referenceIds?: readonly string[]
+  /** Local image files, read through the execution's directory grants. Appended after referenceIds. */
+  referencePaths?: readonly string[]
 }
 
 interface ConversationImageSource {
@@ -98,11 +110,17 @@ export class ImageGenerationService {
         throw new ImageGenerationError('IMAGE_GENERATION_UNSUPPORTED', { outcome: 'failed' })
       let references: { artifactIds: string[], images: ImageContent[] } = { artifactIds: [], images: [] }
       try {
-        if (request.referenceIds) {
-          if (!request.referenceIds.length || new Set(request.referenceIds).size !== request.referenceIds.length)
+        if (request.referenceIds || request.referencePaths) {
+          const ids = request.referenceIds ?? []
+          const paths = request.referencePaths ?? []
+          if ((request.referenceIds && !ids.length) || (request.referencePaths && !paths.length) || new Set(ids).size !== ids.length || new Set(paths).size !== paths.length || ids.length + paths.length > MAX_REFERENCE_IMAGES)
             throw new Error('INVALID_IMAGE_REFERENCES')
-          await this.#options.referenceAccess.authorize(request.referenceIds, signal)
-          references = await this.#materializeReferences(request.referenceIds, directories, signal)
+          if (ids.length)
+            await this.#options.referenceAccess.authorize(ids, signal)
+          const fromIds = await this.#materializeReferences(ids, directories, signal)
+          const fromPaths = await this.#materializePathReferences(paths, directories, signal)
+          // Local paths never become artifact lineage: only referenceIds resolved as artifacts do.
+          references = { artifactIds: fromIds.artifactIds, images: [...fromIds.images, ...fromPaths] }
         }
       }
       catch (cause) {
@@ -117,11 +135,10 @@ export class ImageGenerationService {
         ? await this.#options.requests.begin(this.#options.conversationId, invocation.runId, invocation.toolCallId, {
             fingerprint: hash(JSON.stringify({ prompt: request.prompt.trim(), output, references: references.images.map(image => ({ mimeType: image.mimeType, digest: hash(image.data) })) })),
             destination: hash(extname(destination) ? destination : `${destination}.png`),
-          }, references.images.map((image, index) => ({
-            referenceId: request.referenceIds![index]!,
-            mimeType: image.mimeType,
-            sha256: createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex'),
-          })))
+          }, references.images.map((image, index) => {
+            const sha256 = createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex')
+            return { referenceId: request.referenceIds?.[index] ?? `local-path:${sha256}`, mimeType: image.mimeType, sha256 }
+          }))
         : undefined
       if (begun?.kind === 'completed')
         return { value: { ...begun.result, request: begun.request }, artifactIds: begun.result.artifactIds }
@@ -238,5 +255,34 @@ export class ImageGenerationService {
       images.push(materialized.images[0]!)
     }
     return { artifactIds, images }
+  }
+
+  async #materializePathReferences(
+    referencePaths: readonly string[],
+    grants: readonly DirectoryGrant[],
+    signal: AbortSignal,
+  ): Promise<ImageContent[]> {
+    const images: ImageContent[] = []
+    const locations: GrantedPathResolution[] = []
+    for (const reference of referencePaths) {
+      signal.throwIfAborted()
+      if (!reference.trim() || reference.length > MAX_REFERENCE_PATH_LENGTH || reference.includes('\0'))
+        throw new Error('INVALID_IMAGE_REFERENCES')
+      const location = await resolveGrantedPath(grants, filePaths.resolveInput(reference, this.#options.cwd), 'existing')
+      if (locations.some(existing => existing.canonicalPath === location.canonicalPath))
+        throw new Error('INVALID_IMAGE_REFERENCES')
+      locations.push(location)
+    }
+    for (const location of locations) {
+      signal.throwIfAborted()
+      const bytes = await readBoundedFile(location.root, location.canonicalPath, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT, signal)
+      const mimeType = detectReadingImageMime(bytes)
+      if (!mimeType || !LOCAL_PATH_REFERENCES.has(mimeType))
+        throw new Error('IMAGE_REFERENCE_UNSUPPORTED')
+      await runNativeImage(bytes, { operation: 'validate', options: { mimeType } }, signal)
+      signal.throwIfAborted()
+      images.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+    }
+    return images
   }
 }

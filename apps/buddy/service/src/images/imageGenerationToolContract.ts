@@ -38,7 +38,10 @@ export function classifyImageGenerationTool(
     return createToolClassificationFailure('VALIDATION_FAILED')
   return {
     access: 'write',
-    paths: [{ mode: 'create', path: event.input.outputPath }],
+    paths: [
+      { mode: 'create', path: event.input.outputPath },
+      ...(event.input.referencePaths ?? []).map(path => ({ mode: 'existing' as const, path })),
+    ],
   }
 }
 

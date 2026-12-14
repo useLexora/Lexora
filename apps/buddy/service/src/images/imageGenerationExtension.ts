@@ -82,7 +82,7 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
     execute: async (toolCallId, parameters, signal, _onUpdate, context) => {
       if (!isImageGenerationToolInput(parametersSchema, parameters) || !options.getRunId())
         return imageToolFailure('VALIDATION_FAILED')
-      if (description && !(parameters.referenceIds ? description.edit : description.generate).length)
+      if (description && !(parameters.referenceIds || parameters.referencePaths ? description.edit : description.generate).length)
         return imageToolFailure('IMAGE_GENERATION_UNSUPPORTED')
       const outputPath = parameters.outputPath.trim()
       const model = context.model
@@ -115,9 +115,9 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
     parameters: parametersSchema,
     promptGuidelines: [
       'When the user asks to create or generatively edit an image, use lexora_image_generate instead of shell scripts or drawing libraries.',
-      'The image generation backend cannot see chat attachments, conversation history or images inspected with lexora_image_read. For reference-based generation or editing, pass ALL user-designated images in referenceIds, using exact attachmentId or artifactId values in order. A character reference plus a pose or style reference needs both images, not only the character. Assign their roles in prompt; descriptions cannot replace the actual images. Omit referenceIds only for a new image that uses no references.',
+      'The image generation backend cannot see chat attachments, conversation history or images inspected with lexora_image_read. Pass ALL user-designated images using referenceIds for exact attachmentId or artifactId values and referencePaths for local files (absolute or workspace-relative). Both lists send image content to the configured provider. Number images in prompt in list order, referenceIds first and referencePaths second. A character reference plus a pose or style reference needs both images. Omit both lists only for text-to-image generation.',
       'For edits with references, keep prompt focused on the requested transformation and numbered image roles: preserve image 1 and apply only the requested pose or style from image 2. Do not reconstruct unchanged appearance as a text inventory or guess anatomy, colors, logos or lettering. Such guesses can override the supplied image and change the subject; the actual reference, not your paraphrase, is the source of unchanged details.',
-      'A follow-up or confirmation continues the original image task and its relevant references. If IDs are missing, use lexora_image_list and explicitly select the intended images; do not switch to text-only generation. A recent result is only a candidate, not an instruction to use it. Do not guess IDs, pass paths or image: hashes, automatically include unrelated images, or use the removed reference/mode parameters.',
+      'A follow-up or confirmation continues the original image task and its relevant references. Use lexora_image_list to recover missing conversation IDs. Local files go directly in referencePaths without registration. Do not switch to text-only generation, guess IDs, pass image: hashes, include unrelated images or use legacy reference/mode parameters.',
       'For workspace output, use a relative outputPath such as output/edited.png. A leading / means the filesystem root: do not invent /workspace or /output paths. An absolute path must be the actual intended, writable destination. The tool appends the image extension when omitted and numeric suffixes when multiple images are returned.',
       'A successful image receipt proves file creation, not visual correctness. Compare the actual output with the relevant original references before claiming character, pose or style preservation. A partial outcome with retainedOutputs means images were generated and saved, but the requested destination was not fully published: copy the retained files to an authorized destination and present them using existing file tools, keeping the originals. Do not inspect the input images to fix a local save failure. For unknown or partial outcomes, do not call image generation again or change prompt, path or references to evade the pending request.',
     ],
@@ -147,15 +147,15 @@ function imageToolFailure(
     message = 'The provider result is unknown; do not automatically repeat this image request. Report the unresolved result rather than guessing that generation failed.'
   }
   else if (code === 'IMAGE_GENERATION_OUTPUT_UNAVAILABLE') {
-    message = 'No image request was submitted: outputPath is invalid, outside the current write authorization or not writable. For workspace output use a relative path such as output/edited.png, not an invented root path such as /output/edited.png. Correct only the destination or obtain the required authorization; preserve the intended referenceIds and image requirements.'
+    message = 'No image request was submitted: outputPath is invalid, outside the current write authorization or not writable. For workspace output use a relative path such as output/edited.png, not an invented root path such as /output/edited.png. Correct only the destination or obtain the required authorization; preserve the intended referenceIds, referencePaths and image requirements.'
   }
   else if (diagnostic?.fileErrorCode === 'IMAGE_MATERIAL_UNAVAILABLE') {
     message = 'No image request was submitted: the host cannot retain generated image results. This is a local host storage or capability configuration failure, not an image prompt or reference problem. Report it instead of changing referenceIds or retrying generation.'
   }
   else if (code === 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE') {
     message = options.inspectionReferences
-      ? 'No image request was submitted. image:<sha256> values are inspection-only handles for lexora_image_read, not generation referenceIds. Use the original attachmentId/artifactId values or lexora_image_list. Re-reading images does not create generation IDs; do not drop the intended references.'
-      : 'A reference is missing, not visible on this execution branch, invalid or unreadable under the current directory permissions. No image request was submitted. Use lexora_image_list to locate exact visible attachmentId/artifactId values; do not silently drop references.'
+      ? 'No image request was submitted. image:<sha256> values are inspection-only handles for lexora_image_read, not generation referenceIds. Use referencePaths for original local files or recover attachmentId/artifactId values via lexora_image_list. Re-reading images does not create generation IDs; do not drop the intended references.'
+      : 'A reference is missing, not visible on this execution branch, invalid or unreadable under the current directory permissions. No image request was submitted. Verify local referencePaths and read access, or use lexora_image_list for visible conversation IDs. Keep all intended references.'
   }
   else if (code === 'IMAGE_GENERATION_UNSUPPORTED') {
     message = 'No supported image route is available under the current policy. No image request was submitted.'
@@ -164,7 +164,7 @@ function imageToolFailure(
     message = 'The image backend is busy or lacks resources.'
   }
   else if (code === 'VALIDATION_FAILED') {
-    message = 'Invalid image generation parameters. Use the current schema and explicit ordered referenceIds; legacy reference/mode parameters are not accepted. No image request was submitted.'
+    message = 'Invalid image generation parameters. Use the current schema and explicit ordered referenceIds or referencePaths. Legacy reference/mode parameters are not accepted. No image request was submitted.'
   }
   else {
     message = 'Image generation failed. Use the reported stage and error classification to distinguish generation from local file publication.'

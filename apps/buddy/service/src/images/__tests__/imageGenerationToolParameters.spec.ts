@@ -26,6 +26,10 @@ describe('image generation parameter contracts', () => {
   })
 
   it.each([
+    { referencePaths: [] },
+    { referencePaths: [' '] },
+    { referencePaths: ['a.png', 'a.png'] },
+    { referencePaths: ['a.png', 'b.png'], referenceIds: ['one'] },
     { referenceIds: [] },
     { referenceIds: ['one', 'one'] },
     { referenceIds: ['one', 'two', 'three'] },
@@ -45,6 +49,7 @@ describe('image generation parameter contracts', () => {
       prompt: 'Keep image 1 unchanged and apply style',
       output: {},
       referenceIds: ['artifact-id-1'],
+      referencePaths: ['D:\\资产库\\角色 1.png'],
     }
     expect(Check(schema, rich)).toBe(true)
     expect(isImageGenerationToolInput(schema, rich)).toBe(true)
@@ -57,9 +62,11 @@ describe('image generation parameter contracts', () => {
   it('requires references for edit-only routes and excludes them for generation-only routes', () => {
     const editOnly = createImageGenerationParameters({ generate: [], edit: [editor] })
     expect(Check(editOnly, input)).toBe(false)
+    expect(isImageGenerationToolInput(editOnly, { ...input, referencePaths: ['assets/style.png'] })).toBe(true)
     expect(Check(editOnly, { ...input, referenceIds: ['reference-1'] })).toBe(true)
     const generateOnly = createImageGenerationParameters({ generate: [generator], edit: [] })
     expect(generateOnly.properties).not.toHaveProperty('referenceIds')
+    expect(generateOnly.properties).not.toHaveProperty('referencePaths')
     expect(Check(generateOnly, { ...input, output: { size: '1024x1024', quality: 'high', background: 'opaque' }, referenceIds: ['reference-1'] })).toBe(false)
   })
 })
