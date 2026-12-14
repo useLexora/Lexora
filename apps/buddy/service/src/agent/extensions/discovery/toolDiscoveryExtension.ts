@@ -1,15 +1,18 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { CodemodeMode } from '../../../../../shared/runtime/runtimePreferences'
 import type { BuddyCapability } from '../BuddyCapability'
 import type { ActiveToolReason } from './SessionToolCapabilities'
 import type { BuddyToolDirectory } from './ToolDisclosure'
 import type { BuddyToolDisclosurePolicy, ToolSearchInput } from './toolDiscoveryContract'
+import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
 import { buildSessionContext, convertToLlm, defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
+import { resolveCodemodeCatalog } from '../codemodeExtension'
 import { SessionToolCapabilities } from './SessionToolCapabilities'
 import { TOOL_SEARCH_NAME, toolSearchParameters } from './toolDiscoveryContract'
 import { readToolDiscoveryState, TOOL_DISCOVERY_STATE } from './toolDiscoveryState'
 
-export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclosurePolicy[], ownedState?: SessionToolCapabilities): BuddyCapability {
+export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclosurePolicy[], ownedState?: SessionToolCapabilities, getCodemodeMode?: () => CodemodeMode): BuddyCapability {
   return {
     classify: event => event.toolName === TOOL_SEARCH_NAME ? { access: 'read', paths: [] } : null,
     extension: {
@@ -81,10 +84,13 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
         pi.on('turn_end', (_event, context) => sync(context, 'request'))
         pi.on('context_with_system', (event, context) => {
           sync(context, 'context')
-          const active = new Set(pi.getActiveTools())
-          return { messages: event.messages.map(message => message.role === 'system' && message.toolsAdded
-            ? { ...message, toolsAdded: message.toolsAdded.filter(tool => active.has(tool.name)) }
-            : message) }
+          const { declared, section } = resolveCodemodeCatalog(pi, new Set(pi.getActiveTools()), getCodemodeMode?.() ?? 'off')
+          const messages = event.messages.map(message => message.role === 'system' && message.toolsAdded
+            ? { ...message, toolsAdded: message.toolsAdded.filter(tool => declared.has(tool.name)) }
+            : message)
+          if ((getCurrentSystemMessage(messages)?.sections?.codemode ?? null) !== section)
+            messages.push({ role: 'system', content: '', sections: { codemode: section }, timestamp: messages.at(-1)?.timestamp ?? 0 })
+          return { messages }
         })
         pi.on('model_select', (_event, context) => sync(context, 'model'))
         pi.on('session_tree', (_event, context) => restore(context, 'tree'))

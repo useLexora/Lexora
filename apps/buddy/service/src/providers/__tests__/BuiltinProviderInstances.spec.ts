@@ -22,6 +22,12 @@ const databases: DatabaseSync[] = []
 afterEach(() => databases.splice(0).forEach(database => database.close()))
 
 describe('built-in provider instances', () => {
+  it('keeps Google providers without registering the Pi-only Ultra OAuth client', async () => {
+    const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, modelsStore: new InMemoryModelsStore(), refreshOnCreate: false })
+    expect(runtime.getProviders().map(provider => provider.id)).toEqual(expect.arrayContaining(['google', 'google-vertex']))
+    expect(runtime.getProvider('google-ai-ultra')).toBeUndefined()
+  })
+
   it('restores credential-only Azure accounts and runs both Responses and Foundry chat models through their original identity', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     databases.push(database)

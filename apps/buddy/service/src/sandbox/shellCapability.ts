@@ -12,7 +12,7 @@ import type { ShellSandboxClient } from './ShellSandboxClient'
 import type { SelectedShell, ShellSelection } from './ShellSelection'
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
-import { createBashToolDefinition, createPowerShellToolDefinition, defineTool, getPowerShellConfig, getShellConfig } from '@earendil-works/pi-coding-agent'
+import { createBashToolDefinition, createPowerShellToolDefinition, defineTool, getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
@@ -138,14 +138,16 @@ export function createShellCapability(options: {
                     const invocation = options.mutations?.getCurrentInvocation()
                     if (options.mutations && !invocation)
                       throw new Error('SHELL_INVOCATION_REQUIRED')
-                    const shell = buildHostShellInvocation({
+                    const { environmentCommand, ...shell } = buildHostShellInvocation({
                       selected: selected?.program,
                       defaultDialect: shellName,
                       command,
-                      resolveDefault: () => (shellName === 'powershell' ? getPowerShellConfig() : getShellConfig()),
+                      resolveShell: bashPath => !bashPath && shellName === 'powershell' ? getPowerShellConfig() : getShellConfig(bashPath),
                     })
                     const source = hostShellEnvironment(execOptions.env ?? process.env)
                     const environment = selected ? createShellProgramEnvironment(selected.program, source) : source
+                    if (environmentCommand !== undefined)
+                      environment[SHELL_COMMAND_ENV_VAR] = environmentCommand
                     const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
                     try {
                       return await runSupervisedShellProcess({ ...shell, cwd, environment }, {

@@ -1,4 +1,4 @@
-import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai'
+import { InMemoryCredentialStore, InMemoryModelsStore, PI_ATTRIBUTION } from '@earendil-works/pi-ai'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
@@ -55,7 +55,7 @@ describe('provider request headers', () => {
       registration.registerNativeProvider(createBuiltinProviderInstance({ id: 'instance', name: 'Instance', source, getCatalogModels: () => source.getModels() }))
       registration.registerProvider('custom', {
         api: 'openai-completions',
-        baseUrl: 'https://fixture.example.test/v1',
+        baseUrl: 'https://openrouter.ai/api/v1',
         name: 'Custom',
         models: [{ id: 'model', name: 'Model', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 4096, maxTokens: 1024 }],
       })
@@ -73,7 +73,10 @@ describe('provider request headers', () => {
         const model = runtime.getModels(providerId)[0]!
         for (const simple of [true, false]) {
           const context = { messages: [{ role: 'user' as const, content: 'hello', timestamp: 1 }] }
-          const result = await (simple ? runtime.completeSimple(model, context, { fetch: request }) : runtime.complete(model, context, { fetch: request }))
+          const options = { fetch: request, identity: { attribution: PI_ATTRIBUTION } }
+          const result = await (simple ? runtime.completeSimple(model, context, options) : runtime.complete(model, context, options))
+          expect(captured.at(-1)!.get('http-referer')).toBeNull()
+          expect(captured.at(-1)!.get('x-openrouter-title')).toBeNull()
           expect(result.stopReason, result.errorMessage).not.toBe('error')
           expect(captured.at(-1)!.get('authorization')).toBeNull()
           expect(captured.at(-1)!.get('api-key')).toBe(`fixture-${providerId}`)

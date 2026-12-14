@@ -22,10 +22,10 @@ index 283bcd1..429b241 100644
      private readonly running;
      private closed;
 diff --git a/dist/runtime/execution.js b/dist/runtime/execution.js
-index 2702b14..41ed036 100644
+index 5203f0f..dac66ea 100644
 --- a/dist/runtime/execution.js
 +++ b/dist/runtime/execution.js
-@@ -130,6 +130,11 @@ class Execution {
+@@ -131,6 +131,11 @@ class Execution {
      output = [];
      calls = [];
      pending = new Map();
@@ -37,8 +37,8 @@ index 2702b14..41ed036 100644
      /** Whether the execution has its outcome. */
      finished = false;
      constructor(options) {
-@@ -139,6 +144,9 @@ class Execution {
-         this.executors = options.executors;
+@@ -141,6 +146,9 @@ class Execution {
+         this.pendingNamespaces = options.pendingNamespaces;
          this.control = options.control;
          this.signal = options.signal;
 +        this.maxPendingToolCalls = options.maxPendingToolCalls;
@@ -47,7 +47,7 @@ index 2702b14..41ed036 100644
          if (Number.isFinite(options.timeoutMs)) {
              this.timer = setTimeout(() => {
                  this.finish({ kind: "timeout", message: `Execution timed out after ${options.timeoutMs} ms` });
-@@ -152,8 +160,10 @@ class Execution {
+@@ -154,8 +162,10 @@ class Execution {
                  options.signal.addEventListener("abort", this.onAbort, { once: true });
              }
          }
@@ -59,9 +59,9 @@ index 2702b14..41ed036 100644
          const data = {
              code: options.code,
              tools: options.tools.map((tool) => ({
-@@ -163,16 +173,18 @@ class Execution {
-             })),
+@@ -166,16 +176,18 @@ class Execution {
              globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
+             pendingNamespaces: [...options.pendingNamespaces],
              memoryLimitBytes: options.memoryLimitBytes,
 +            computeTimeoutMs: options.computeTimeoutMs,
              store: options.store,
@@ -80,7 +80,7 @@ index 2702b14..41ed036 100644
                  return;
              }
              this.channel = channel;
-@@ -180,7 +192,7 @@ class Execution {
+@@ -183,7 +195,7 @@ class Execution {
                  channel.post(message);
          }, (error) => {
              this.finish({ kind: "sandbox", message: errorMessage(error) });
@@ -89,7 +89,7 @@ index 2702b14..41ed036 100644
      }
      /** `CodemodeRun.deliver()`. */
      deliver(seq, now, id, outcome) {
-@@ -222,6 +234,7 @@ class Execution {
+@@ -225,6 +237,7 @@ class Execution {
              now,
              ...(properties === undefined ? {} : { properties }),
          });
@@ -97,7 +97,7 @@ index 2702b14..41ed036 100644
      }
      abort(message) {
          this.finish({ kind: "aborted", message });
-@@ -261,12 +274,17 @@ class Execution {
+@@ -264,12 +277,17 @@ class Execution {
                  this.output.push(message.item);
                  break;
              case "call":
@@ -120,7 +120,7 @@ index 2702b14..41ed036 100644
                  break;
              case "started":
                  this.control?.onStarted?.(message.fingerprint);
-@@ -277,11 +295,26 @@ class Execution {
+@@ -280,11 +298,26 @@ class Execution {
              case "done":
                  this.handleDone(message);
                  break;
@@ -147,7 +147,7 @@ index 2702b14..41ed036 100644
      handleDone(message) {
          // Decode everything before finish(), which must not throw once it starts.
          if (!message.ok) {
-@@ -307,7 +340,8 @@ class Execution {
+@@ -310,7 +343,8 @@ class Execution {
          const record = isTool ? { name, status: "cancelled", durationMs: 0 } : undefined;
          if (record)
              this.calls.push(record);
@@ -157,7 +157,7 @@ index 2702b14..41ed036 100644
          this.pending.set(id, pending);
          let status;
          let reply;
-@@ -324,6 +358,9 @@ class Execution {
+@@ -336,6 +370,9 @@ class Execution {
              reply = { type: "result", id, ok: false, payload: errorMessage(error) };
              status = "error";
          }
@@ -167,7 +167,7 @@ index 2702b14..41ed036 100644
          // Already cancelled by finish(): the record keeps "cancelled" and the
          // VM is gone or going.
          if (!this.pending.delete(id))
-@@ -333,6 +370,7 @@ class Execution {
+@@ -345,6 +382,7 @@ class Execution {
              record.durationMs = performance.now() - pending.startedAt;
          }
          this.post(reply);
@@ -175,7 +175,7 @@ index 2702b14..41ed036 100644
      }
      finish(error, value, writes, during) {
          if (this.finished)
-@@ -340,6 +378,9 @@ class Execution {
+@@ -352,6 +390,9 @@ class Execution {
          this.finished = true;
          clearTimeout(this.timer);
          this.signal?.removeEventListener("abort", this.onAbort);
@@ -185,7 +185,7 @@ index 2702b14..41ed036 100644
          const now = performance.now();
          for (const pending of this.pending.values()) {
              if (pending.record)
-@@ -347,7 +388,9 @@ class Execution {
+@@ -359,7 +400,9 @@ class Execution {
              pending.controller.abort();
          }
          this.pending.clear();
@@ -195,7 +195,7 @@ index 2702b14..41ed036 100644
          const ended = during === undefined ? {} : { during: { seq: during.seq, issued: during.issued } };
          const result = error
              ? { ok: false, error, output: this.output, calls: this.calls, ...ended }
-@@ -383,12 +426,23 @@ export class CodemodeSandboxBase {
+@@ -395,12 +438,23 @@ export class CodemodeSandboxBase {
      globalsByName = new Map();
      timeoutMs;
      memoryLimitBytes;
@@ -219,7 +219,7 @@ index 2702b14..41ed036 100644
          this.launch = launch;
          for (const tool of options.tools ?? [])
              this.registerTool(tool);
-@@ -428,6 +482,10 @@ export class CodemodeSandboxBase {
+@@ -441,6 +495,10 @@ export class CodemodeSandboxBase {
              timeoutMs: options.timeoutMs ?? this.timeoutMs,
              signal: options.signal,
              memoryLimitBytes: this.memoryLimitBytes,
@@ -230,7 +230,7 @@ index 2702b14..41ed036 100644
              store: serializeStore(options.store),
              launch: this.launch,
          });
-@@ -470,6 +528,10 @@ export class CodemodeSandboxBase {
+@@ -484,6 +542,10 @@ export class CodemodeSandboxBase {
              timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
              signal: options.signal,
              memoryLimitBytes: this.memoryLimitBytes,
@@ -268,18 +268,18 @@ index abc6834..d009e7f 100644
                  if (terminal && settled)
                      return;
 diff --git a/dist/runtime/protocol.d.ts b/dist/runtime/protocol.d.ts
-index beb194e..3b729e1 100644
+index 62750dc..2c42023 100644
 --- a/dist/runtime/protocol.d.ts
 +++ b/dist/runtime/protocol.d.ts
-@@ -22,6 +22,7 @@ export interface VmStartData {
-         spread: boolean;
-     }[];
+@@ -24,6 +24,7 @@ export interface VmStartData {
+     /** Namespaces whose tools may arrive while the script runs: their undeclared members call by name. */
+     pendingNamespaces: string[];
      memoryLimitBytes: number | undefined;
 +    computeTimeoutMs?: number;
      /** Snapshot for `load()`: key to JSON text. */
      store: Record<string, string>;
      /**
-@@ -75,6 +76,9 @@ export type WorkerToHostMessage = {
+@@ -77,6 +78,9 @@ export type WorkerToHostMessage = {
   | {
      type: "crash";
      message: string;
@@ -315,7 +315,7 @@ index f243d2c..5514293 100644
              }
          });
 diff --git a/dist/runtime/vm.js b/dist/runtime/vm.js
-index 929527b..28e3d66 100644
+index d188a26..208e4bf 100644
 --- a/dist/runtime/vm.js
 +++ b/dist/runtime/vm.js
 @@ -120,7 +120,33 @@ function crashMessage(error) {
@@ -418,7 +418,7 @@ index 929527b..28e3d66 100644
  //# sourceMappingURL=vm.js.map
 \ No newline at end of file
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 76b5c58..fe98c66 100644
+index ce3493c..892edb1 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
 @@ -105,6 +105,12 @@ export type CodemodeResult = {

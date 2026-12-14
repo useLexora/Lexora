@@ -4,8 +4,10 @@ import type { InputModel } from '../../../providers/modelCapabilities'
 import { normalizeContext } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/api/google-generative-ai'
 import { streamSimple as streamProvider } from '@earendil-works/pi-ai/compat'
+import { amazonBedrockProvider } from '@earendil-works/pi-ai/providers/amazon-bedrock'
 import { convertToLlm } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
+import { withProviderStream } from '../../../providers/withProviderStream'
 import { createReusableBuddySession } from '../../sessions/createReusableBuddySession'
 import { createBuddyInputReference, createBuddyInputReferenceMessage, readBuddyInputReference } from '../BuddyInputReference'
 import { prepareBuddyInputHistory } from '../prepareBuddyInputHistory'
@@ -143,16 +145,17 @@ describe('oversized input recovery', () => {
     { api: 'openai-responses', imageKey: '"type":"input_image"', counts: [10, 10] },
   ])('budgets tool images after $api message merging across continuations and follow-ups', async ({ api, imageKey, counts }) => {
     const model: InputModel = { api, baseUrl: 'https://example.test', provider: 'fixture', id: 'fixture', name: 'Fixture', contextWindow: 128000, maxTokens: 1024, input: ['text', 'image'], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+    const stream = api === 'bedrock-converse-stream' ? withProviderStream(amazonBedrockProvider()).streamSimple : streamProvider
     const payloads: Array<{ messages?: unknown[], input?: unknown[] }> = []
     const session = {
       model,
       subscribe: () => () => {},
       agent: {
         convertToLlm: async (messages: AgentSession['messages']) => convertToLlm(messages),
-        streamFunction: ((target, context, options) => streamProvider(target, context, {
+        streamFunction: ((target, context, options) => stream(target, context, {
           ...options,
           apiKey: 'offline-fixture',
-          fetch: async () => { throw new Error('Unexpected network request') },
+          fetch: api === 'bedrock-converse-stream' ? undefined : async () => { throw new Error('Unexpected network request') },
           onPayload: async (payload, target) => {
             const checked = await options?.onPayload?.(payload, target) ?? payload
             payloads.push(checked as typeof payloads[number])

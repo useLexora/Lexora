@@ -39,6 +39,18 @@ describe('createContextUsageBreakdown', () => {
     expect(Object.values(usage).reduce((total, value) => total + value, 0)).toBe(1_000)
   })
 
+  it('counts only the current CodeMode catalog as tools without charging it to system instructions', () => {
+    const context: Context = { messages: [{ role: 'system', content: 'System', timestamp: 0 }] }
+    const baseline = createEstimatedContextUsage(context)
+    context.messages.push(
+      { role: 'system', content: '', sections: { codemode: 'obsolete tool declarations' }, timestamp: 1 },
+      { role: 'system', content: '', sections: { codemode: 'read' }, timestamp: 2 },
+    )
+    expect(createEstimatedContextUsage(context)).toEqual({ ...baseline, toolTokens: baseline.toolTokens + 1, totalTokens: baseline.totalTokens + 1 })
+    context.messages.push({ role: 'system', content: '', sections: { codemode: null }, timestamp: 3 })
+    expect(createEstimatedContextUsage(context)).toEqual(baseline)
+  })
+
   it('scales attributed sources without exceeding a small provider total', async () => {
     const usage = createContextUsageBreakdown({
       messages: [],

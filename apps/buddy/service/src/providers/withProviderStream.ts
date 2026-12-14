@@ -140,7 +140,7 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     }
     let iterator: AsyncIterator<AssistantMessageEvent> | undefined
     try {
-      const source = start({ ...options, fetch, signal, onProviderStreamEvent: async (event, responseModel) => {
+      const source = start({ ...options, fetch: model.api === 'bedrock-converse-stream' ? options?.fetch : fetch, signal, onProviderStreamEvent: async (event, responseModel) => {
         if (model.api === 'openai-completions')
           reportedUsage = readOpenAiUsage(event) ?? reportedUsage
         if (hasProviderProgress(event))

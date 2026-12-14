@@ -36,14 +36,23 @@ export function buildHostShellInvocation(input: {
   selected?: ShellProgram
   defaultDialect: ShellProgram['dialect']
   command: string
-  resolveDefault: () => { shell: string, args: string[], commandTransport?: 'argv' | 'stdin' }
+  resolveShell: (bashPath?: string) => { shell: string, args: string[], commandTransport?: 'argv' | 'stdin' | 'env' }
   platform?: NodeJS.Platform
-}): { shell: string, args: string[], command: string, commandTransport?: 'argv' | 'stdin' } {
+}): { shell: string, args: string[], command: string, commandTransport?: 'argv' | 'stdin', environmentCommand?: string } {
   const dialect = input.selected?.dialect ?? input.defaultDialect
   const launchCommand = prepareHostShellCommand(dialect, input.command, input.platform)
-  return input.selected
-    ? buildShellInvocation(input.selected, launchCommand)
-    : { ...input.resolveDefault(), command: launchCommand }
+  if (input.selected && (dialect !== 'bash' || (input.platform ?? process.platform) !== 'win32'))
+    return buildShellInvocation(input.selected, launchCommand)
+
+  const config = input.resolveShell(input.selected?.executable)
+  const args = input.selected ? ['--noprofile', '--norc', ...config.args] : config.args
+  if (config.commandTransport === 'env') {
+    const runner = args.at(-1)
+    if (!runner || args.at(-2) !== '-c')
+      throw new Error('Invalid shell environment runner')
+    return { shell: config.shell, args: args.slice(0, -1), command: runner, environmentCommand: launchCommand }
+  }
+  return { shell: config.shell, args, command: launchCommand, commandTransport: config.commandTransport }
 }
 
 export function buildShellInvocation(program: ShellProgram, command: string): { shell: string, args: string[], command: string } {

@@ -34,6 +34,10 @@ for (const [dimensions, daemon] of [[[2, 1], false], [[2400, 1200], false], [[80
     await once(server, 'listening')
     const instance = await buddy.createInstance('image-input')
     try {
+      if (daemon) {
+        await instance.launch({ storageAuthority: 'sqlite' })
+        await instance.stop()
+      }
       let application = await instance.launch(launchOptions)
       await useSyntheticCredentialStorage(application)
       await application.page.evaluate(async (baseUrl) => {
