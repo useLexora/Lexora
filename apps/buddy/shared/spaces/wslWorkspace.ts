@@ -1,5 +1,14 @@
 import type { WslPreparationError } from '../releases/workspaceRuntime.ts'
 import { z } from 'zod'
+import { releaseVersionSchema } from '../releases/version.ts'
+import { workspaceRuntimeTargets } from '../releases/workspaceRuntime.ts'
+
+export const workspaceRuntimeReleaseSchema = z.object({
+  target: z.enum(workspaceRuntimeTargets),
+  version: releaseVersionSchema,
+  sha256: z.string().regex(/^[a-f0-9]{64}$/i).toLowerCase(),
+}).strict()
+export type WorkspaceRuntimeRelease = z.infer<typeof workspaceRuntimeReleaseSchema>
 
 export const wslWorkspaceSchema = z.object({
   distributionId: z.uuid(),

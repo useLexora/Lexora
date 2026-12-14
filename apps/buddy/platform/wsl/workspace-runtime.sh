@@ -1,10 +1,22 @@
 #!/bin/sh
 set -eu
+action=$1
 inherited_umask=$(umask)
+inherited_path=${PATH-}
+inherited_lc_all=${LC_ALL-}
+inherited_lc_all_set=${LC_ALL+x}
 umask 077
 export PATH=/usr/bin:/bin LC_ALL=C
 
-fail() { echo "$1" >&2; exit 1; }
+fail() {
+  case "$action:$1" in
+    terminal:WORKSPACE_HOME_INVALID) set -- WSL_WORKSPACE_USER_CHANGED ;;
+    terminal:WORKSPACE_VERSION_INVALID|terminal:WORKSPACE_DIGEST_INVALID) set -- WSL_RUNTIME_DAMAGED ;;
+    terminal:WORKSPACE_TARGET_UNSUPPORTED) set -- WSL_TERMINAL_UNAVAILABLE ;;
+  esac
+  echo "$1" >&2
+  exit 1
+}
 storage_failed() { echo WORKSPACE_STORAGE_UNWRITABLE; exit 5; }
 
 program_failed() {
@@ -20,9 +32,11 @@ case "$(uname -m)" in
   aarch64) target=linux-arm64 ;;
   *) fail WORKSPACE_TARGET_UNSUPPORTED ;;
 esac
-case "$HOME" in /*) ;; *) fail WORKSPACE_HOME_INVALID ;; esac
+case "${HOME-}" in /*) ;; *) fail WORKSPACE_HOME_INVALID ;; esac
 base="$HOME/.local/share/lexora/workspace-runtime"
-action=$1
+if [ "$action" = terminal ]; then
+  [ "$#" = 7 ] || fail WSL_TERMINAL_UNAVAILABLE
+fi
 uid=$(id -u)
 if [ "$action" = identity ]; then
   printf '%s %s\n' "$target" "$uid"
@@ -67,7 +81,7 @@ case "$digest" in *[!0-9a-f]*) fail WORKSPACE_DIGEST_INVALID ;; esac
 [ "${#digest}" = 64 ] || fail WORKSPACE_DIGEST_INVALID
 release="$base/versions/$digest"
 if [ "$uid" != "$4" ]; then
-  [ "$action" != shell ] || fail WSL_WORKSPACE_USER_CHANGED
+  case "$action" in shell|terminal) fail WSL_WORKSPACE_USER_CHANGED ;; esac
   printf 'WORKSPACE_USER_CHANGED'
   exit 7
 fi
@@ -76,10 +90,11 @@ verify_release() (
   cd "$1" &&
   [ "$(cat target)" = "$target" ] &&
   [ "$(cat version)" = "$version" ] &&
-  missing_exec=$(find lexora-buddy-file-reader lexora-buddy-process-control search-tools/rg search-tools/fd ! -perm -100 -print) &&
+  missing_exec=$(find lexora-buddy-file-reader lexora-buddy-process-control lexora-buddy-terminal search-tools/rg search-tools/fd ! -perm -100 -print) &&
   [ -z "$missing_exec" ] &&
   [ "$(cat .manifest.sha256)" = "$(sha256sum files.sha256)" ] &&
   grep -Eq '^[a-f0-9]{64}  lexora-buddy-process-control$' files.sha256 &&
+  grep -Eq '^[a-f0-9]{64}  lexora-buddy-terminal$' files.sha256 &&
   sha256sum -c files.sha256 >/dev/null
 )
 
@@ -136,15 +151,26 @@ case "$action" in
       mv -T -- "$stage/runtime" "$release"
     ) 9>"$base/versions/.install.lock"
     ;;
-  shell)
-    [ "$HOME" = "$5" ] && [ "$(id -un)" = "$6" ] || fail WSL_WORKSPACE_USER_CHANGED
-    cd -P -- "$7" 2>/dev/null && [ "$PWD" = "$7" ] || fail WSL_WORKSPACE_DIRECTORY_UNAVAILABLE
-    [ -x /bin/bash ] || fail WSL_BASH_UNAVAILABLE
+  shell|terminal)
+    [ "$HOME" = "$5" ] && user=$(id -un 2>/dev/null) && [ "$user" = "$6" ] || fail WSL_WORKSPACE_USER_CHANGED
+    cd -P -- "$7" >/dev/null 2>&1 && [ "$PWD" = "$7" ] || fail WSL_WORKSPACE_DIRECTORY_UNAVAILABLE
+    [ "$action" = terminal ] || [ -x /bin/bash ] || fail WSL_BASH_UNAVAILABLE
     verify_release "$release" 2>/dev/null || fail WSL_RUNTIME_DAMAGED
+    umask "$inherited_umask"
+    if [ "$action" = terminal ]; then
+      [ -x "$release/lexora-buddy-terminal" ] || fail WSL_TERMINAL_UNAVAILABLE
+      case "${SHELL-}" in
+        '') ;;
+        /*) [ -f "$SHELL" ] && [ -x "$SHELL" ] || fail WSL_TERMINAL_UNAVAILABLE ;;
+        *) fail WSL_TERMINAL_UNAVAILABLE ;;
+      esac
+      PATH=$inherited_path
+      if [ "$inherited_lc_all_set" ]; then LC_ALL=$inherited_lc_all; else unset LC_ALL; fi
+      exec "$release/lexora-buddy-terminal"
+    fi
     bypass=${no_proxy:-${NO_PROXY:-}}
     bypass="${bypass:+$bypass,}localhost,127.0.0.1,::1"
     export NO_PROXY="$bypass" no_proxy="$bypass"
-    umask "$inherited_umask"
     exec "$release/lexora-buddy-process-control" --supervise-shell "$8"
     ;;
   search)

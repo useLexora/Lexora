@@ -28,6 +28,8 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
       const session = await port.api.create(targetFor(request.scope, spaceId))
       if (!session)
         return
+      if ('error' in session)
+        return port.onError(session.error)
       const tab: TaskTerminalContextTab = { kind: 'terminal', id: `terminal:${session.id}`, sessionId: session.id, cwd: session.cwd, scope: request.scope }
       if (!pending.has(request) || !context.registerTerminal(tab, current(), request.groupId))
         await port.api.close(session.id)

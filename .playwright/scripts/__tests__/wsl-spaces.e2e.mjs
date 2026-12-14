@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { importWorkspaceRuntimeArchive } from '../../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
+import { add, panel as contextPanel, row, rows } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const execute = promisify(execFile)
@@ -98,6 +99,71 @@ test('recovers a WSL folder picker with a local runtime and reuses it offline af
   await expect(page.getByRole('button', { name: `在 ${distro} 中准备文件服务`, exact: true })).toBeEnabled()
   await expect(page.getByRole('status').filter({ hasText: '已就绪' })).toBeVisible()
 })
+
+async function closeTerminal(page, id) {
+  const terminal = row(page, id)
+  await terminal.getByRole('button', { name: '关闭终端', exact: true }).click()
+  const dialog = page.getByRole('dialog').filter({ hasText: '结束终端会话？' })
+  await dialog.getByRole('button', { name: '结束会话', exact: true }).click()
+  await expect(terminal).toHaveCount(0, { timeout: 20_000 })
+}
+
+async function verifyWslTerminal(page, testInfo, guest, space, user) {
+  const toggle = page.getByTestId('context-panel-toggle')
+  if (await toggle.getAttribute('aria-expanded') === 'false')
+    await toggle.click()
+  const id = await add(page, '终端')
+  expect(id).toMatch(/^terminal:/)
+  const session = id.slice('terminal:'.length)
+  const snapshot = () => page.evaluate(id => window.lexoraDesktop.terminal.snapshot(id), session)
+  const screen = async () => (await snapshot())?.data
+  const surface = page.getByTestId('terminal-surface')
+  async function enter(command) {
+    await expect(surface).toHaveAttribute('data-state', 'ready')
+    await surface.locator('textarea').focus()
+    await page.keyboard.insertText(command)
+    await page.keyboard.press('Enter')
+  }
+  async function readPid(label) {
+    const pattern = new RegExp(`${label}=(\\d+);`)
+    await expect.poll(screen).toMatch(pattern)
+    return (await screen()).match(pattern)[1]
+  }
+  async function startJob(label) {
+    await enter(`sh -c 'printf "%s=%d;\\n" ${label} "$$"; exec sleep 120'${label === 'background' ? ' &' : ''}`)
+    const pid = await readPid(label)
+    await expect.poll(async () => (await guest('cat', `/proc/${pid}/comm`)).trim()).toBe('sleep')
+    return pid
+  }
+  const expectGone = (...pids) => expect.poll(() => guest('sh', '-c', 'for pid do if [ -d "/proc/$pid" ]; then echo "$pid"; fi; done', 'fixture', ...pids), { timeout: 15_000 }).toBe('')
+
+  await enter(`sh -c 'test -t 0 && test -t 1 && test -t 2 && printf "%s:%s:%s\\n" "$(uname -s)" "$(id -u)" "$(id -un)" && tty && printf "shell=%d;\\n" "$PPID"'`)
+  await expect.poll(screen).toContain(`Linux:${space.wsl.uid}:${user}`)
+  await expect.poll(screen).toMatch(/\/dev\/pts\/\d+/)
+  const shell = await readPid('shell')
+  const path = space.primaryDirectory.root
+  expect((await guest('readlink', `/proc/${shell}/cwd`)).trim()).toBe(path)
+  await enter('cat note.txt > terminal.txt && cat terminal.txt')
+  await expect.poll(screen).toContain('桌面已保存')
+  expect(await guest('cat', `${path}/terminal.txt`)).toBe('桌面已保存')
+  if ((await guest('sh', '-c', 'if command -v git >/dev/null && command -v node >/dev/null; then echo ready; fi')).trim() === 'ready') {
+    await enter('git init -q && git add terminal.txt && node -e \'console.log(require("fs").readFileSync("terminal.txt", "utf8").length)\' > count.txt && git ls-files')
+    await expect.poll(() => guest('sh', '-c', 'cd "$1" && test -f count.txt && cat count.txt || :', 'fixture', path)).toBe(`${'桌面已保存'.length}\n`)
+    expect(await guest('git', '-C', path, 'ls-files')).toBe('terminal.txt\n')
+  }
+  await page.screenshot({ path: testInfo.outputPath('wsl-terminal.png') })
+
+  const background = await startJob('background')
+  const interrupted = await startJob('interrupt')
+  await page.keyboard.press('Control+c')
+  await expectGone(interrupted)
+  const foreground = await startJob('foreground')
+  expect((await guest('cat', `/proc/${background}/comm`)).trim()).toBe('sleep')
+  await page.screenshot({ path: testInfo.outputPath('wsl-terminal-jobs.png') })
+  await closeTerminal(page, id)
+  await expect.poll(snapshot).toBeNull()
+  await expectGone(shell, foreground, background)
+}
 
 test('creates a WSL space through the desktop and preserves its binding across reconnect and restart', async ({ buddy }, testInfo) => {
   const distro = process.env.LEXORA_TEST_WSL_DISTRIBUTION
@@ -214,17 +280,30 @@ test('creates a WSL space through the desktop and preserves its binding across r
     await page.locator('.desktop-task-space-selector__space').filter({ hasText: 'atlas' }).click()
     await expect(selector).toContainText('WSL')
     const editor = page.locator('.desktop-chat-composer__prosemirror:visible').last()
+    await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { contextPanelMode: 'task' } }))
     await editor.fill('保留这份草稿')
-    await guest('chmod', '000', path)
+    await guest('mv', '--', path, `${path}-moved`)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(page.getByRole('button', { name: '重新连接', exact: true })).toBeVisible({ timeout: 30_000 })
     await expect(editor).toContainText('保留这份草稿')
     await page.screenshot({ path: testInfo.outputPath('wsl-disconnected.png') })
-    await guest('chmod', '700', path)
+    if (await panel.getAttribute('aria-expanded') === 'false')
+      await panel.click()
+    await contextPanel(page).getByRole('button', { name: '终端', exact: true }).click()
+    await expect(page.getByText(/WSL 工作目录已变化或无法访问/)).toBeVisible({ timeout: 30_000 })
+    await expect(rows(page)).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('wsl-terminal-directory.png') })
+    await guest('mv', '--', `${path}-moved`, path)
     await page.getByRole('button', { name: '重新连接', exact: true }).click()
     await expect(page.getByRole('button', { name: '重新连接', exact: true })).toBeHidden()
     await expect(editor).toContainText('保留这份草稿')
     expect(await page.evaluate(({ space, path }) => window.lexoraDesktop.app.wsl.checkBinding({ expected: { ...space.wsl, uid: space.wsl.uid + 1 }, path }), { space, path })).toBe('identity')
+    const draftTab = await add(page, '终端')
+    const draftTerminal = draftTab.slice('terminal:'.length)
+    await page.evaluate(id => window.lexoraDesktop.terminal.write(id, 'pwd -P\r'), draftTerminal)
+    await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.terminal.snapshot(id))?.data, draftTerminal)).toContain(path)
+    await closeTerminal(page, draftTab)
+    await expect(editor).toContainText('保留这份草稿')
     await page.evaluate(async (baseUrl) => {
       const api = window.lexoraDesktop.localChat.providers
       await api.upsertCustom({ id: 'wsl-fixture', displayName: 'WSL fixture', api: 'openai-completions', authentication: 'none', baseUrl, enabled: true, models: [{ id: 'wsl-fixture', name: 'WSL fixture', input: ['text'], reasoning: false, contextWindow: 32000, maxTokens: 1024 }] })
@@ -241,6 +320,7 @@ test('creates a WSL space through the desktop and preserves its binding across r
     expect(system).toContain(`<cwd>\n${path}\n</cwd>`)
     expect(system).toContain(distro)
     await expect(page.getByText('WSL read complete.', { exact: true }).first()).toBeVisible()
+    await test.step('Run commands, interrupt and close the WSL task terminal', () => verifyWslTerminal(page, testInfo, guest, space, user))
     await instance.stop()
     ;({ page } = await instance.launch(launch))
     const restored = await page.evaluate(async (target) => {
@@ -254,7 +334,6 @@ test('creates a WSL space through the desktop and preserves its binding across r
   finally {
     server.closeAllConnections()
     server.close()
-    await guest('chmod', '700', path).catch(() => {})
     await expect.soft(guest('rm', '-rf', '--', folder), 'Temporary WSL directory cleanup').resolves.toBe('')
   }
 })

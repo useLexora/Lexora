@@ -1,14 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { TerminalEvent, TerminalSnapshot } from '../../../shared/terminal/desktopTerminal'
 import { Buffer } from 'node:buffer'
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import process from 'node:process'
 import { StringDecoder } from 'node:string_decoder'
 import { SerializeAddon } from '@xterm/addon-serialize/lib/addon-serialize.mjs'
 import headless from '@xterm/headless'
-import { createChildProcessEnvironment } from '../../../platform/process/childProcessEnvironment'
-import { createToolchainEnvironment } from '../../../platform/process/toolchainEnvironment'
 import { TerminalPalette } from '../../../shared/terminal/terminalPalette'
 
 export class DesktopTerminalSession {
@@ -26,24 +22,10 @@ export class DesktopTerminalSession {
   #exitCode: number | null = null
   #closing?: Promise<void>
 
-  constructor(executable: string, cwd: string, onEvent: (event: TerminalEvent) => void) {
+  constructor(child: ChildProcessWithoutNullStreams, onEvent: (event: TerminalEvent) => void, startTimeoutMs: number) {
     this.#onEvent = onEvent
     this.#screen.loadAddon(this.#serializer)
-    const source = process.env
-    const env = createChildProcessEnvironment({ source, additions: {
-      ...createToolchainEnvironment(source),
-      SHELL: source.SHELL,
-      ZDOTDIR: source.ZDOTDIR,
-      STARSHIP_CONFIG: source.STARSHIP_CONFIG,
-      NO_COLOR: source.NO_COLOR,
-      DISPLAY: source.DISPLAY,
-      WAYLAND_DISPLAY: source.WAYLAND_DISPLAY,
-      SSH_AUTH_SOCK: source.SSH_AUTH_SOCK,
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-    } })
-    this.#child = spawn(executable, [], { cwd, env, stdio: 'pipe', windowsHide: true })
-    this.#child.stderr.resume()
+    this.#child = child
     this.#child.stdin.on('error', () => {})
     const closed = Promise.withResolvers<void>()
     this.#child.once('error', error => this.#ready.reject(error))
@@ -52,7 +34,7 @@ export class DesktopTerminalSession {
       if (response.startsWith('\x1B[') && /^(?:0n|\??\d+;\d+R)$/u.test(response.slice(2)) && !this.#closing)
         void this.write(response).catch(() => {})
     })
-    const timer = setTimeout(() => this.#ready.reject(new Error('TERMINAL_START_TIMEOUT')), 15000)
+    const timer = setTimeout(() => this.#ready.reject(new Error('TERMINAL_START_TIMEOUT')), startTimeoutMs)
     this.#finished = Promise.all([this.#readOutput().catch(() => {
       this.#child.stdin.end()
       return null

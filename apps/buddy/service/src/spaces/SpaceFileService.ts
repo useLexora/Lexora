@@ -1,7 +1,7 @@
 import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
-import type { WslFileEngines } from './WslFileEngines'
+import type { WslWorkspaceRuntime } from './WslWorkspaceRuntime'
 import { Buffer } from 'node:buffer'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
@@ -34,12 +34,12 @@ export class SpaceFileService {
   readonly #pending = new Set<Promise<unknown>>()
   readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
   readonly #rootEngines = new Map<string, NativeFileEngine>()
-  readonly #wslEngines?: WslFileEngines
+  readonly #wslRuntime?: WslWorkspaceRuntime
   #revision = 0
   #disposed = false
 
-  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine, wslEngines?: WslFileEngines) {
-    this.#wslEngines = wslEngines
+  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine, wslRuntime?: WslWorkspaceRuntime) {
+    this.#wslRuntime = wslRuntime
     this.#spaces = spaces
     this.#engine = engine
     this.subscribe(engine)
@@ -69,18 +69,18 @@ export class SpaceFileService {
     const target = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
     if (!target)
       return this.#engine
-    if (!this.#wslEngines)
+    if (!this.#wslRuntime)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const { engine } = await this.#wslEngines.get(target)
+    const engine = await this.#wslRuntime.files(target)
     this.subscribe(engine)
     return engine
   }
 
   async wslShellTarget(input: SpaceFileTarget) {
     const workspace = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
-    if (!workspace || !this.#wslEngines)
+    if (!workspace || !this.#wslRuntime)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const { runtime } = await this.#wslEngines.get(workspace)
+    const runtime = await this.#wslRuntime.prepare(workspace)
     this.requireDirectory(input)
     return { runtime, workspace, bootstrap }
   }
@@ -133,11 +133,11 @@ export class SpaceFileService {
     if (wsl) {
       const mimeType = inferFileMimeType(target.path)
       const metadata = await statWslPath(wsl, target.path, bootstrap)
-      if (!this.#wslEngines || metadata.kind !== 'file' || (!isImageMimeType(mimeType) && !mediaKindForMimeType(mimeType)))
+      if (!this.#wslRuntime || metadata.kind !== 'file' || (!isImageMimeType(mimeType) && !mediaKindForMimeType(mimeType)))
         throw new FileReadError('FILE_UNSUPPORTED')
       if (isImageMimeType(mimeType) && metadata.size > FILE_IMAGE_PREVIEW_MAX_BYTES)
         throw new FileReadError('FILE_TOO_LARGE')
-      const { runtime } = await this.#wslEngines.get(wsl)
+      const runtime = await this.#wslRuntime.prepare(wsl)
       this.requireDirectory(input)
       return { ...target, mimeType, identity: metadata.identity, sizeBytes: metadata.size, wsl: { distributionId: wsl.distributionId, uid: wsl.uid, version: runtime.release.version, sha256: runtime.release.sha256 } }
     }
@@ -276,7 +276,7 @@ export class SpaceFileService {
     await Promise.allSettled(this.#pending)
     for (const subscription of this.#subscriptions.values())
       subscription.dispose()
-    await this.#wslEngines?.dispose()
+    await this.#wslRuntime?.dispose()
     this.#changes.dispose()
   }
 

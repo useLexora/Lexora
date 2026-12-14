@@ -11,7 +11,7 @@ import type {
   SpaceRecord,
   SpaceRepository,
 } from '../storage/spaceRepository'
-import type { WslFileEngines } from './WslFileEngines'
+import type { WslWorkspaceRuntime } from './WslWorkspaceRuntime'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
@@ -88,9 +88,9 @@ export class SpaceService {
   #disposed = false
   #quiescing = false
 
-  readonly #wslFiles?: WslFileEngines
-  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED'), wslFiles?: WslFileEngines) {
-    this.#wslFiles = wslFiles
+  readonly #wslRuntime?: WslWorkspaceRuntime
+  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED'), wslRuntime?: WslWorkspaceRuntime) {
+    this.#wslRuntime = wslRuntime
     this.#spaces = spaces
     this.#changes = new Emitter(onListenerError)
     this.onDidCommit = this.#changes.event
@@ -389,14 +389,14 @@ export class SpaceService {
     if (!primary && !isAbsolute(query))
       return []
     if (space.wsl) {
-      if (!primary || !this.#wslFiles || query.includes('\\') || query.includes('\0'))
+      if (!primary || !this.#wslRuntime || query.includes('\\') || query.includes('\0'))
         return []
       const path = query.includes('/') ? posix.resolve(primary.canonicalRoot, query.endsWith('/') ? query : posix.dirname(query)) : primary.canonicalRoot
       const directory = getSpaceDirectories(space).filter(dir => !dir.revokedAt && (path === dir.canonicalRoot || path.startsWith(`${dir.canonicalRoot.replace(/\/$/, '')}/`))).sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length)[0]
       if (!directory || isPrivateWslPath(space.wsl, path))
         return []
       await resolveWslDirectory(space.wsl, directory.root)
-      const entries = await this.#wslFiles.search(space.wsl, directory.canonicalRoot, path, query.endsWith('/') ? '' : posix.basename(query), deepSearch)
+      const entries = await this.#wslRuntime.search(space.wsl, directory.canonicalRoot, path, query.endsWith('/') ? '' : posix.basename(query), deepSearch)
       const current = requireActiveSpace(this.#spaces.findById(spaceId))
       if (!getSpaceDirectories(current).some(binding => !binding.revokedAt && binding.id === directory.id && binding.revision === directory.revision))
         throw new SpaceDirectoryError()

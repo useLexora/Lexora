@@ -11,7 +11,7 @@ import { createBuddyUserContent } from '../../../../shared/conversation/buddyUse
 import { composerDraftsRpc } from '../../../../shared/conversation/composerApi'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../shared/permissions/networkPermissions'
 import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesRpc } from '../../../../shared/runtime/runtimePreferences'
-import { terminalDirectoryRpc } from '../../../../shared/terminal/terminalDirectory'
+import { terminalLaunchRpc } from '../../../../shared/terminal/terminalLaunch'
 import { startBuddyService } from '../../BuddyService'
 import { createRunEventLog } from '../../events/createRunEventLog'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
@@ -164,18 +164,18 @@ describe('product service transport ownership', () => {
     }
   })
 
-  it('keeps the terminal working directory query on the local management connection', async () => {
+  it('keeps the terminal launch query on the local management connection', async () => {
     const f = await fixture()
     try {
       const target = { kind: 'directory' }
       f.service.connectClient('product', f.peer.server)
-      await expect(f.peer.client.request(terminalDirectoryRpc.method, target)).rejects.toMatchObject({ code: -32601 })
+      await expect(f.peer.client.request(terminalLaunchRpc.method, target)).rejects.toMatchObject({ code: -32601 })
       const mobile = await f.connect('remote-owner')
-      await mobile.send(terminalDirectoryRpc.method, target)
+      await mobile.send(terminalLaunchRpc.method, target)
       expect(mobile.error()).toMatchObject({ code: 'METHOD_NOT_AVAILABLE' })
       f.service.connectClient('management', f.peer.server)
-      expect(await f.peer.client.request(terminalDirectoryRpc.method, target)).toBeNull()
-      await expect(f.peer.client.request(terminalDirectoryRpc.method, { ...target, cwd: '/untrusted' })).rejects.toMatchObject({ data: { code: 'VALIDATION_FAILED' } })
+      expect(await f.peer.client.request(terminalLaunchRpc.method, target)).toBeNull()
+      await expect(f.peer.client.request(terminalLaunchRpc.method, { ...target, cwd: '/untrusted' })).rejects.toMatchObject({ data: { code: 'VALIDATION_FAILED' } })
     }
     finally {
       await f.close()

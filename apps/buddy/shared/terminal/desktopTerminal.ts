@@ -30,8 +30,11 @@ export interface TerminalSnapshot {
   exitCode: number | null
 }
 
+export const terminalLaunchFailureSchema = z.enum(['directory', 'limit', 'timeout', 'wslIdentity', 'wslDirectory', 'wslRuntime', 'wslShell', 'failed'])
+export type TerminalLaunchFailure = z.infer<typeof terminalLaunchFailureSchema>
+
 export interface DesktopTerminalApi {
-  create: (target: TerminalTarget) => Promise<{ id: string, cwd: string } | null>
+  create: (target: TerminalTarget) => Promise<{ id: string, cwd: string } | { error: TerminalLaunchFailure } | null>
   snapshot: (id: string) => Promise<TerminalSnapshot | null>
   write: (id: string, data: string) => Promise<void>
   resize: (id: string, cols: number, rows: number) => Promise<void>
