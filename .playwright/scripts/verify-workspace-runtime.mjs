@@ -308,11 +308,13 @@ async function main() {
   const profileId = randomUUID()
   const uid = String(process.getuid())
 
-  function run(action, { input, args = [], sha256 = digest, status = 0 } = {}) {
+  function run(action, { input, args = [], sha256 = digest, status = 0, stderr } = {}) {
     const parameters = action === 'metadata' ? [uid, ...args] : [version, sha256, ...(action === 'files' ? args : [uid, ...args])]
     const result = spawnSync('/bin/sh', [script, action, ...parameters], { input, encoding: 'utf8', env: { HOME: home }, timeout: 15_000 })
     assert.ifError(result.error)
     assert.equal(result.status, status, result.stderr)
+    if (stderr !== undefined)
+      assert.equal(result.stderr, `${stderr}\n`)
     return result.stdout
   }
 
@@ -335,11 +337,17 @@ async function main() {
     assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
     assert.equal(run('metadata', { args: [join(workspace, 'missing.txt')], status: 8 }), 'WORKSPACE_PATH_NOT_FOUND')
     const shellArgs = [home, userInfo().username, workspace]
-    await verifyShell(launch => spawn('/bin/sh', [script, 'shell', version, digest, uid, ...shellArgs, launch], {
-      env: { HOME: home, HTTPS_PROXY: 'http://localhost:8080', NO_PROXY: 'example.test', UNRELATED_HOST_VALUE: 'private' },
-      timeout: 15_000,
-    }), workspace, home, uid)
-    run('shell', { args: [home, 'wrong-user', workspace, '{}'], status: 1 })
+    const expectMissingBash = process.env.LEXORA_VERIFY_NO_BASH === '1'
+    if (expectMissingBash) {
+      assert.equal(run('shell', { args: [...shellArgs, '{}'], status: 1, stderr: 'WSL_BASH_UNAVAILABLE' }), '')
+    }
+    else {
+      await verifyShell(launch => spawn('/bin/sh', [script, 'shell', version, digest, uid, ...shellArgs, launch], {
+        env: { HOME: home, HTTPS_PROXY: 'http://localhost:8080', NO_PROXY: 'example.test', UNRELATED_HOST_VALUE: 'private' },
+        timeout: 15_000,
+      }), workspace, home, uid)
+    }
+    run('shell', { args: [home, 'wrong-user', workspace, '{}'], status: 1, stderr: 'WSL_WORKSPACE_USER_CHANGED' })
     const base = join(home, '.local/share/lexora/workspace-runtime')
     if (uid !== '0') {
       const state = join(base, 'state')
@@ -378,7 +386,7 @@ async function main() {
     run('install', { input: bytes })
     run('check')
     assert.equal(commands([register, { type: 'query', operationId }])[1].result.status, 'applied')
-    writeOutput(`Verified host download, offline package import, Linux install, supervised shell, offline reuse, repair and file recovery (${bytes.length} bytes)`)
+    writeOutput(`Verified host download, offline package import, Linux install, ${expectMissingBash ? 'missing Bash rejection' : 'supervised shell'}, offline reuse, repair and file recovery (${bytes.length} bytes)`)
   }
   finally {
     await rm(home, { recursive: true, force: true })
