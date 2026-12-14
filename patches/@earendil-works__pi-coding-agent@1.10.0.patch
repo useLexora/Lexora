@@ -1,8 +1,8 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index fc41fb4..6085328 100644
+index 38d0081..2cca084 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -378,11 +378,11 @@ export class AgentSession {
+@@ -391,11 +391,11 @@ export class AgentSession {
       * happens here instead of in wrappers.
       */
      _installAgentToolHooks() {
@@ -16,7 +16,7 @@ index fc41fb4..6085328 100644
          const runner = this._extensionRunner;
          if (!runner.hasHandlers("tool_call")) {
              return undefined;
-@@ -393,6 +393,7 @@ export class AgentSession {
+@@ -406,6 +406,7 @@ export class AgentSession {
                  toolName: toolCall.name,
                  toolCallId: toolCall.id,
                  ...(parentToolCallId ? { parentToolCallId } : {}),
@@ -24,7 +24,7 @@ index fc41fb4..6085328 100644
                  input: args,
              });
          }
-@@ -460,7 +461,7 @@ export class AgentSession {
+@@ -473,7 +474,7 @@ export class AgentSession {
                      tools: this._getCallableTools(),
                      assistantMessage,
                      context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
@@ -33,7 +33,7 @@ index fc41fb4..6085328 100644
                      afterToolCall: (context) => this._afterToolCall(context, parentId),
                      signal,
                      onUpdate,
-@@ -3147,6 +3148,8 @@ export class AgentSession {
+@@ -3202,6 +3203,8 @@ export class AgentSession {
       * Context overflow errors are NOT retryable (handled by compaction instead).
       */
      _isRetryableError(message) {
@@ -43,10 +43,10 @@ index fc41fb4..6085328 100644
          if (isContextOverflow(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0))
              return false;
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
-index 9b1a409..384f72b 100644
+index 495f1ad..f8e8949 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
-@@ -458,6 +458,9 @@ export function getSummarizationFailure(response, label) {
+@@ -461,6 +461,9 @@ export function getSummarizationFailure(response, label) {
      if (response.stopReason === "length") {
          return `${label} failed: generation hit the token cap and the summary is incomplete`;
      }
@@ -56,7 +56,7 @@ index 9b1a409..384f72b 100644
      return undefined;
  }
  function createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId) {
-@@ -482,10 +485,37 @@ export async function completeSummarization(model, context, options, streamFn, r
+@@ -485,10 +488,37 @@ export async function completeSummarization(model, context, options, streamFn, r
          cacheRetention: "none",
          sessionId: options.sessionId ?? uuidv7(),
      };
@@ -99,10 +99,10 @@ index 9b1a409..384f72b 100644
  /**
   * Generate a summary of the conversation using the LLM.
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
-index 7ef5e92..bd1f04d 100644
+index 0bc0d23..eb80ada 100644
 --- a/dist/core/extensions/types.d.ts
 +++ b/dist/core/extensions/types.d.ts
-@@ -958,6 +958,7 @@ export type InputEventResult = {
+@@ -973,6 +973,7 @@ export type InputEventResult = {
  };
  interface ToolCallEventBase {
      type: "tool_call";
@@ -110,6 +110,26 @@ index 7ef5e92..bd1f04d 100644
      /**
       * The call's id. For calls another tool made (with `parentToolCallId` set), pi assigns
       * `<parent id>/<n>`; such ids never appear as tool calls or tool results in the transcript, only
+diff --git a/dist/core/model-runtime.js b/dist/core/model-runtime.js
+index e10d046..0b2654e 100644
+--- a/dist/core/model-runtime.js
++++ b/dist/core/model-runtime.js
+@@ -6,7 +6,6 @@ import { assertChatModel, assertClassifierInputSupported, assertClassifierModel,
+ import { getAgentDir } from "../config.js";
+ import { operationSignal, raceWithAbortSignal } from "../utils/abort.js";
+ import { AuthStorage as DefaultAuthStorage } from "./auth-storage.js";
+-import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.js";
+ import { ModelConfig } from "./model-config.js";
+ import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.js";
+ import { composeModelProvider, configuredRequestAuthStatus, resolveCompatibilityRequestConfig, resolveConfiguredModelHeaders, validateExtensionProvider, } from "./provider-composer.js";
+@@ -88,7 +87,6 @@ export class ModelRuntime {
+         const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
+         const providers = [
+             ...builtinProviderCatalog.builtinProviders(),
+-            builtinProviderCatalog.googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT),
+         ].map((provider) => {
+             if (provider.id === "radius")
+                 return provider;
 diff --git a/dist/core/tools/find.js b/dist/core/tools/find.js
 index d398498..350b5e8 100644
 --- a/dist/core/tools/find.js
@@ -424,10 +444,10 @@ index 0000000..3264a92
 +    return Math.min(Math.max(minimum, value), maximum);
 +}
 diff --git a/dist/extensions/codemode/execute.js b/dist/extensions/codemode/execute.js
-index 6f1f86f..feff13f 100644
+index 35dea87..145e284 100644
 --- a/dist/extensions/codemode/execute.js
 +++ b/dist/extensions/codemode/execute.js
-@@ -431,6 +431,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -460,6 +460,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
      const startedAt = performance.now();
      const { code, options: sourceOptions } = parseCodemodeSource(input.code);
      const calls = [];
@@ -441,7 +461,7 @@ index 6f1f86f..feff13f 100644
      // Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
      let modelUsage;
      // Images returned by `models.generateImages()`, to notice a script that never shows them.
-@@ -442,7 +449,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -471,7 +478,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
          modelUsage = modelUsage ? combineUsage(modelUsage, usage) : usage;
      };
      const snapshot = () => ({ calls: calls.map((call) => ({ ...call })) });
@@ -450,13 +470,13 @@ index 6f1f86f..feff13f 100644
      // Show the script as running before its first nested call, so the row's timer starts.
      publish();
      const callable = ctx ? getCodemodeCallableTools(ctx.tools) : [];
-@@ -465,39 +472,66 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
-             // Only tools from ctx.tools are callable, so ctx is set here.
+@@ -490,18 +497,29 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
              if (!ctx)
                  throw new Error("Tool calls need a session");
+             record.name = tool.name;
 -            const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
 -            record.id = outcome.toolCall.id;
--            record.durationMs = performance.now() - callStartedAt;
+-            record.durationMs = performance.now() - rowStartedAt;
 -            if (outcome.isError) {
 +            try {
 +                callSignal.throwIfAborted();
@@ -481,13 +501,18 @@ index 6f1f86f..feff13f 100644
 -            else {
 -                record.status = "ok";
 +            finally {
-+                record.durationMs = performance.now() - callStartedAt;
++                record.durationMs = performance.now() - rowStartedAt;
 +                publish();
              }
 -            publish();
 -            return toScriptValue(tool, outcome);
          },
+         fail: ({ record, startedAt: rowStartedAt }, error, callSignal) => {
+             record.durationMs = performance.now() - rowStartedAt;
+@@ -516,25 +534,41 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+         execute: (args, { signal: callSignal }) => rows.run(rows.start(tool.name, args), tool, args, callSignal),
      }));
+     const pending = createPendingCalls(ctx, options, rows);
 -    // The wait for a worker counts toward the script's deadline.
      const deadline = sourceOptions.timeoutMs ?? Number.POSITIVE_INFINITY;
      const waitStartedAt = performance.now();
@@ -532,7 +557,7 @@ index 6f1f86f..feff13f 100644
              isError: true,
          };
      }
-@@ -509,6 +543,17 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -546,6 +580,17 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
      try {
          sandbox = new CodemodeSandbox({
              tools: sandboxTools,
@@ -548,9 +573,9 @@ index 6f1f86f..feff13f 100644
 +                workerExit = exited.then(() => { cleanupState.worker = "exited"; });
 +            },
              globals: [
-                 ...createDiscoveryGlobals(callable, samples, options),
+                 ...createDiscoveryGlobals(callable, pending, options),
                  ...(options.models && ctx
-@@ -524,7 +569,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -561,7 +606,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
                      throw new Error("The script already settled");
                  // From here the sandbox releases the slot when the worker actually exits.
                  reserved = false;
@@ -559,7 +584,7 @@ index 6f1f86f..feff13f 100644
              },
          });
          const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
-@@ -534,9 +579,28 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -576,9 +621,28 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
          await sandbox?.close();
          if (reserved) {
              reserved = false;
@@ -589,7 +614,7 @@ index 6f1f86f..feff13f 100644
      // Calls still marked running were cut off by the script ending, a timeout, or an abort.
      for (const call of calls) {
          if (call.status === "running")
-@@ -553,8 +617,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -595,8 +659,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
              scriptOutput.push({ type: "text", text: valueText(result.value) });
      }
      const items = formatOutput(scriptOutput);
@@ -604,7 +629,7 @@ index 6f1f86f..feff13f 100644
      if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
          items.push({
              type: "text",
-@@ -567,7 +636,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -609,7 +678,7 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
      const output = joinAdjacentText(await saveImages(truncated.items));
      const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
      const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
@@ -614,10 +639,10 @@ index 6f1f86f..feff13f 100644
          details.fullOutputPath = truncated.fullOutputPath;
      return {
 diff --git a/dist/extensions/codemode/index.d.ts b/dist/extensions/codemode/index.d.ts
-index 7de9c24..2dc7d99 100644
+index 71b2634..0de5453 100644
 --- a/dist/extensions/codemode/index.d.ts
 +++ b/dist/extensions/codemode/index.d.ts
-@@ -8,6 +8,7 @@
+@@ -11,6 +11,7 @@
  import type { ExtensionFactory } from "../../core/extensions/types.ts";
  import type { CodemodeMode } from "../../core/settings-manager.ts";
  export interface CodemodeExtensionOptions {
@@ -626,22 +651,22 @@ index 7de9c24..2dc7d99 100644
      mode?: CodemodeMode;
      /** Overrides the `codemode.inlineBudget` setting. */
 diff --git a/dist/extensions/codemode/index.js b/dist/extensions/codemode/index.js
-index 5c7cf3c..392b918 100644
+index ae01304..2fe1d67 100644
 --- a/dist/extensions/codemode/index.js
 +++ b/dist/extensions/codemode/index.js
-@@ -20,6 +20,7 @@ export function createCodemodeExtension(options = {}) {
-             ...createCodemodeToolDefinition({
+@@ -29,6 +29,7 @@ export function createCodemodeExtension(options = {}) {
                  appendEntry: (customType, data) => pi.appendEntry(customType, data),
                  models: options.models ?? true,
+                 getPendingNamespaces: () => pi.getPendingNamespaces(),
 +                runtime: options.runtime,
                  getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
                  getToolGuidelines: () => new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []])),
-                 getMode: () => options.mode ?? readMode(pi),
+                 getMode,
 diff --git a/dist/extensions/codemode/tool.d.ts b/dist/extensions/codemode/tool.d.ts
-index 961a48e..721513c 100644
+index 212e920..d93243a 100644
 --- a/dist/extensions/codemode/tool.d.ts
 +++ b/dist/extensions/codemode/tool.d.ts
-@@ -36,7 +36,19 @@ export interface CodemodeStoreEntryData {
+@@ -37,7 +37,19 @@ export interface CodemodeStoreEntryData {
  }
  /** The part of the model registry that scripts reach through `models`. */
  export type CodemodeModelRuntime = Pick<ModelRegistry, "getModelsOfType" | "getAvailableOfType" | "getModelOfType" | "classify" | "generateImages">;
@@ -658,10 +683,10 @@ index 961a48e..721513c 100644
 +}
  export interface CodemodeToolOptions {
 +    runtime?: CodemodeRuntimeOptions;
-     /** Namespace of a tool, for `searchTools()` ranking and its `namespace` filter. */
+     /** Namespace of a tool, for `api()` and `searchTools()`. */
      getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
-     /** Prompt guidelines of every tool, by tool name, shown with declarations by `describeTool()` and `ALL_TOOLS`. */
-@@ -76,6 +88,7 @@ export interface CodemodeNestedCall {
+     /**
+@@ -86,6 +98,7 @@ export interface CodemodeNestedCall {
  }
  export interface CodemodeToolDetails {
      calls: CodemodeNestedCall[];
@@ -670,7 +695,7 @@ index 961a48e..721513c 100644
      fullOutputPath?: string;
  }
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index bb8acdb..063a17f 100644
+index d597472..d910458 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -3,7 +3,7 @@ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageD
@@ -680,10 +705,18 @@ index bb8acdb..063a17f 100644
 -export { type BranchPreparation, type BranchSummaryResult, type CollectEntriesResult, type CompactionResult, type CutPointResult, calculateContextTokens, collectEntriesForBranchSummary, compact, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type FileOperations, findCutPoint, findTurnStartIndex, type GenerateBranchSummaryOptions, generateBranchSummary, generateSummary, generateSummaryWithUsage, getLastAssistantUsage, prepareBranchEntries, serializeConversation, shouldCompact, } from "./core/compaction/index.ts";
 +export { type BranchPreparation, type BranchSummaryResult, type CollectEntriesResult, type CompactionResult, type CutPointResult, calculateContextTokens, collectEntriesForBranchSummary, compact, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type FileOperations, findCutPoint, findTurnStartIndex, type GenerateBranchSummaryOptions, generateBranchSummary, generateSummary, generateSummaryWithUsage, getLastAssistantUsage, prepareBranchEntries, prepareCompaction, serializeConversation, shouldCompact, } from "./core/compaction/index.ts";
  export { createEventBus, type EventBus, type EventBusController } from "./core/event-bus.ts";
- export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, EditToolCallEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, GrepToolCallEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, RegisteredCommand, RegisteredTool, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SlashCommandInfo, SlashCommandSource, SourceInfo, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, } from "./core/extensions/index.ts";
+ export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, EditToolCallEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, GrepToolCallEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PendingNamespace, PowerShellToolCallEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, RegisteredCommand, RegisteredTool, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SlashCommandInfo, SlashCommandSource, SourceInfo, SystemPromptModel, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UsageRecord, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, } from "./core/extensions/index.ts";
  export { createExtensionRuntime, defineTool, discoverAndLoadExtensions, ExtensionRunner, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, wrapRegisteredTool, wrapRegisteredTools, } from "./core/extensions/index.ts";
+@@ -28,6 +28,7 @@ export { formatReadLineRange } from "./core/tools/render-utils.ts";
+ export { hasTrustRequiringProjectResources, type ProjectTrustDecision, ProjectTrustStore, type ProjectTrustStoreEntry, type ProjectTrustUpdate, } from "./core/trust-manager.ts";
+ export { type ModelRoute, type ModelRouteReason, type ModelRouteRequest, VIRTUAL_MODEL_STATE_ENTRY, type VirtualModelDefinition, type VirtualModelStateData, } from "./core/virtual-models.ts";
+ export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extensions/codemode/index.ts";
++export { createCodemodeSection } from "./extensions/codemode/tool.ts";
+ export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
+ export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
+ export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
 diff --git a/dist/index.js b/dist/index.js
-index ab5cfcc..fcbf18f 100644
+index 592c645..4e51f8a 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -5,7 +5,7 @@ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageD
@@ -695,8 +728,16 @@ index ab5cfcc..fcbf18f 100644
  export { createEventBus } from "./core/event-bus.js";
  export { createExtensionRuntime, defineTool, discoverAndLoadExtensions, ExtensionRunner, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, wrapRegisteredTool, wrapRegisteredTools, } from "./core/extensions/index.js";
  export { convertToLlm } from "./core/messages.js";
+@@ -33,6 +33,7 @@ export { hasTrustRequiringProjectResources, ProjectTrustStore, } from "./core/tr
+ export { VIRTUAL_MODEL_STATE_ENTRY, } from "./core/virtual-models.js";
+ // Built-in extensions. The CLI loads them; SDK sessions add them to their extension factories.
+ export { createCodemodeExtension } from "./extensions/codemode/index.js";
++export { createCodemodeSection } from "./extensions/codemode/tool.js";
+ export { createMcpExtension } from "./extensions/mcp/index.js";
+ export { createToolSearchExtension } from "./extensions/tool-search/index.js";
+ // Main entry point
 diff --git a/dist/utils/shell.js b/dist/utils/shell.js
-index 896cdd3..4b96f18 100644
+index a24d8d2..f783d7c 100644
 --- a/dist/utils/shell.js
 +++ b/dist/utils/shell.js
 @@ -1,5 +1,5 @@
@@ -705,8 +746,8 @@ index 896cdd3..4b96f18 100644
 +import { delimiter, isAbsolute, join, win32 } from "node:path";
  import { spawn, spawnSync } from "child_process";
  import { getBinDir } from "../config.js";
- // Keep in sync with packages/durable/src/env/node.ts.
-@@ -154,6 +154,12 @@ export function getPowerShellConfig() {
+ /** Environment variable that carries the command when `commandTransport` is `"env"`. */
+@@ -178,6 +178,12 @@ export function getPowerShellConfig() {
      if (process.platform !== "win32") {
          throw new Error("The powershell tool is only available on Windows.");
      }
@@ -720,7 +761,7 @@ index 896cdd3..4b96f18 100644
      // Installation directories may be on any drive and need not be on PATH.
      const programFiles = process.env.ProgramFiles;
 diff --git a/dist/utils/tools-manager.js b/dist/utils/tools-manager.js
-index 32b7d63..078c5d9 100644
+index cb4deb5..4748bc6 100644
 --- a/dist/utils/tools-manager.js
 +++ b/dist/utils/tools-manager.js
 @@ -1,7 +1,7 @@
@@ -747,5 +788,5 @@ index 32b7d63..078c5d9 100644
 +    }
 +
      // Check our tools directory first
-     const localPath = join(TOOLS_DIR, config.binaryName + (platform() === "win32" ? ".exe" : ""));
+     const localPath = join(getBinDir(), config.binaryName + (platform() === "win32" ? ".exe" : ""));
      if (existsSync(localPath)) {

@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
 import { shellCandidateIdSchema, shellCandidateSchema, shellProgramSchema } from '../../../shared/shell/shellProgram'
 import { buildHostShellInvocation, buildShellInvocation, createShellProgramEnvironment, detectShellPrograms, prepareHostShellCommand, WINDOWS_POWERSHELL_UTF8_PREFIX } from '../shellPrograms'
@@ -20,6 +21,19 @@ describe('shell program protocol', () => {
     expect(shellProgramSchema.safeParse({ dialect: 'cmd', executable: 'C:\\Windows\\System32\\cmd.exe' }).success).toBe(true)
   })
 
+  it('passes long multiline Git Bash input separately from the fixed supervisor command', () => {
+    const command = `printf "%s" "${'你好'.repeat(5000)}"\nprintf done`
+    const selected = { dialect: 'bash' as const, executable: 'C:\\Program Files\\Git\\bin\\bash.exe' }
+    const invocation = buildHostShellInvocation({
+      selected,
+      defaultDialect: 'powershell',
+      platform: 'win32',
+      command,
+      resolveShell: shell => ({ shell: shell!, args: ['-c', 'fixed runner'], commandTransport: 'env' }),
+    })
+    expect(invocation).toEqual({ shell: selected.executable, args: ['--noprofile', '--norc', '-c'], command: 'fixed runner', environmentCommand: command })
+  })
+
   it('encodes PowerShell losslessly and rejects CMD multiline instead of truncating', () => {
     const command = 'Write-Output "你好";\nexit 7'
     const invocation = buildShellInvocation({ dialect: 'powershell', executable: '/usr/bin/pwsh' }, command)
@@ -34,7 +48,7 @@ describe('shell program protocol', () => {
       defaultDialect: 'powershell',
       command,
       platform: 'win32',
-      resolveDefault: () => ({ shell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoProfile', '-NonInteractive', '-Command'] }),
+      resolveShell: () => ({ shell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoProfile', '-NonInteractive', '-Command'] }),
     })
     expect(defaultInvocation.args).toEqual(['-NoProfile', '-NonInteractive', '-Command'])
     expect(defaultInvocation.command).toBe(`${WINDOWS_POWERSHELL_UTF8_PREFIX}${command}`)
@@ -44,7 +58,7 @@ describe('shell program protocol', () => {
       defaultDialect: 'powershell',
       command,
       platform: 'win32',
-      resolveDefault: () => { throw new Error('Unexpected default lookup') },
+      resolveShell: () => { throw new Error('Unexpected default lookup') },
     })
     expect(selectedInvocation.args).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
     expect(Buffer.from(selectedInvocation.command, 'base64').toString('utf16le')).toBe(`${WINDOWS_POWERSHELL_UTF8_PREFIX}${command}`)
@@ -61,7 +75,7 @@ describe('shell program protocol', () => {
       defaultDialect: 'powershell',
       command: 'echo one\necho two',
       platform: 'win32',
-      resolveDefault: () => { throw new Error('Unexpected default lookup') },
+      resolveShell: () => { throw new Error('Unexpected default lookup') },
     })).toThrow('CMD_MULTILINE_UNSUPPORTED')
   })
 
@@ -118,7 +132,27 @@ describe.skipIf(process.platform !== 'linux')('installed shells under native sup
   })
 })
 
-describe.skipIf(process.platform !== 'win32')('installed Windows PowerShell under native supervision', () => {
+describe.skipIf(process.platform !== 'win32')('installed Windows shells under native supervision', () => {
+  it('delivers complete multiline input to Git Bash without exposing it to child processes', async ({ skip }) => {
+    const selected = (await detectShellPrograms()).find(candidate => candidate.id === 'git-bash' && candidate.available)
+    if (!selected)
+      return skip()
+    const value = '中文'.repeat(5000)
+    const command = `printf '%s' '${value}'\nprintenv ${SHELL_COMMAND_ENV_VAR} && exit 1\nprintf 'done'\nexit 7`
+    const { environmentCommand, ...invocation } = buildHostShellInvocation({ selected, defaultDialect: 'powershell', command, resolveShell: getShellConfig })
+    const chunks: Buffer[] = []
+    const result = await runSupervisedShellProcess({
+      ...invocation,
+      cwd: process.cwd(),
+      environment: { ...createShellProgramEnvironment(selected, process.env), [SHELL_COMMAND_ENV_VAR]: environmentCommand },
+    }, {
+      onData: data => chunks.push(data),
+      onSettlement() {},
+    })
+    expect(result.exitCode).toBe(7)
+    expect(Buffer.concat(chunks).toString()).toBe(`${value}done`)
+  })
+
   it('preserves UTF-8 stdout, stderr, quotes, multiline and explicit exit codes for both default and selected paths', async () => {
     const candidates = await detectShellPrograms()
     const powershells = candidates.filter(candidate => candidate.available && candidate.dialect === 'powershell')
@@ -136,14 +170,14 @@ describe.skipIf(process.platform !== 'win32')('installed Windows PowerShell unde
         defaultDialect: 'powershell',
         command,
         platform: 'win32',
-        resolveDefault: () => ({ shell: defaultShell.executable, args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'] }),
+        resolveShell: () => ({ shell: defaultShell.executable, args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'] }),
       }),
       ...powershells.map(candidate => buildHostShellInvocation({
         selected: { dialect: candidate.dialect, executable: candidate.executable },
         defaultDialect: 'powershell',
         command,
         platform: 'win32',
-        resolveDefault: () => { throw new Error('Unexpected default lookup') },
+        resolveShell: () => { throw new Error('Unexpected default lookup') },
       })),
     ]
     for (const invocation of invocations) {

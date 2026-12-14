@@ -314,7 +314,7 @@ export async function createBuddySessionExtensions(
     const scope = toolScope
     toolCapabilities = new SessionToolCapabilities(resourceRevisions, services.resolveToolExposure, scope)
     stopToolDiagnostics = observeSessionTools(toolCapabilities, options.conversationId, () => runContext.current?.runId, services.recordPermissions)
-    const discovery = createToolDiscoveryCapability(disclosurePolicies, toolCapabilities)
+    const discovery = createToolDiscoveryCapability(disclosurePolicies, toolCapabilities, () => codemodeMode)
     const sessionCapabilities = [...capabilities, discovery]
     const classifyTool = async (event: ToolCallEvent, run: BuddyExtensionRunContext): Promise<BuddyToolClassificationResult> => {
       for (const capability of sessionCapabilities) {

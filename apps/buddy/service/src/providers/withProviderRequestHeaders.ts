@@ -3,7 +3,7 @@ import type { ProviderRequestHeaders } from './ProviderRequestHeaders'
 import { lazyStream } from '@earendil-works/pi-ai'
 
 export function withProviderRequestHeaders(provider: Provider, headers: ProviderRequestHeaders, authentication?: 'api_key' | 'none'): Provider {
-  async function prepare<T extends Pick<ProviderRequestOptions, 'headers' | 'apiKey'>>(options?: T): Promise<T> {
+  async function prepare<T extends Pick<ProviderRequestOptions, 'headers' | 'apiKey' | 'identity'>>(options?: T): Promise<T> {
     const unauthenticated = authentication === 'none'
     const apiKey = unauthenticated ? undefined : options?.apiKey
     const defaults = unauthenticated ? { authorization: null, ...options?.headers } : options?.headers
@@ -12,6 +12,7 @@ export function withProviderRequestHeaders(provider: Provider, headers: Provider
       ...options,
       apiKey: unauthenticated ? 'unused' : apiKey,
       headers: resolvedHeaders,
+      identity: { ...options?.identity, attribution: null },
     } as T
   }
   return {

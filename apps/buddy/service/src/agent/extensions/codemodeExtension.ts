@@ -1,9 +1,22 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
 import type { BuddyCapability } from './BuddyCapability'
-import { createCodemodeExtension } from '@earendil-works/pi-coding-agent'
+import { createCodemodeExtension, createCodemodeSection } from '@earendil-works/pi-coding-agent'
 
 export const CODEMODE_EXTENSION = 'lexora-codemode'
 export const CODEMODE_TOOL_NAME = 'codemode'
+
+export function resolveCodemodeCatalog(pi: ExtensionAPI, active: ReadonlySet<string>, mode: CodemodeMode) {
+  if (mode === 'off' || !active.has(CODEMODE_TOOL_NAME))
+    return { declared: active, section: null }
+
+  const tools = pi.getAllTools()
+  const catalog = createCodemodeSection(tools, pi.getPendingNamespaces(), active, mode, pi.getSettings().codemode?.inlineBudget ?? 0)
+  const declared = mode === 'only'
+    ? new Set(tools.filter(tool => tool.exposure === 'model-only' && active.has(tool.name)).map(tool => tool.name))
+    : active
+  return { declared, section: catalog ? `<codemode>\n${catalog}\n</codemode>` : null }
+}
 
 export class CodemodeCleanupIncompleteError extends Error {
   constructor() {

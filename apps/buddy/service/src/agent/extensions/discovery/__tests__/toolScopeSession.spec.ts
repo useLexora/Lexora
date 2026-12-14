@@ -159,6 +159,21 @@ describe('role tool scope in real Pi sessions', () => {
     expect(await readFile(f.document, 'utf8')).toBe('original document')
   })
 
+  it('keeps newly discovered tools script-only and limits the API catalog to the selected scope', async () => {
+    const f = await fixture({ codemode: 'only', tools: { mode: 'selected', ids: [stableId('mcp', 'scope-connector', 'remote-read')] } })
+    await f.turn(scriptCall('lexora_tool_search', { toolNames: [allowedMcp] }))
+    expect(f.lastResult()).toContain(allowedMcp)
+    expect(f.requests.at(-1)!.prompt).toContain('mcp_scope')
+    await f.turn({ name: 'codemode', arguments: { code: `text(await api("mcp_scope")); text(await tools.${allowedMcp}({}));` } })
+    expect(f.lastResult()).toContain('Read scope data')
+    expect(f.lastResult()).toContain('remote read completed')
+    expect(f.lastResult()).not.toContain(marker)
+    for (const request of f.requests) {
+      expect(request.names).toEqual(['codemode'])
+      expect(request.prompt).not.toContain(marker)
+    }
+  })
+
   it('uses stable IDs to allow one deferred tool without leaking its siblings or enabling writes', async () => {
     const f = await fixture({ tools: { mode: 'selected', ids: [stableId('builtin', 'core', 'read'), stableId('mcp', 'scope-connector', 'remote-read')] } })
     await f.turn({ name: 'codemode', arguments: { code: `text(await searchTools("scope")); text(await tools.${allowedMcp}({})); text(await tools.read({ path: "document.txt" })); text({ external: ${JSON.stringify(deniedMcp)} in tools, write: "write" in tools });` } })

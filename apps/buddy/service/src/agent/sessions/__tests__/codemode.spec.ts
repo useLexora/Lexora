@@ -57,7 +57,7 @@ describe('codemode runtime preference', () => {
     await fixture.turn({ name: 'lexora_tool_search', arguments: { toolNames: ['codemode'] } })
     expect(fixture.requests.at(-1)?.names).not.toContain('codemode')
     expect(fixture.lastResult()).toContain('"notFound":["codemode"]')
-    expect(fixture.requests.at(-1)?.prompt).not.toMatch(/\b(?:searchTools|describeNamespace)\b/)
+    expect(fixture.requests.at(-1)?.prompt).not.toMatch(/\bawait api\(/)
 
     fixture.apply('on')
     await fixture.turn({ name: 'codemode', arguments: { code: 'text({ node: typeof process, network: typeof fetch, models: typeof models });' } })
@@ -66,7 +66,7 @@ describe('codemode runtime preference', () => {
     expect(fixture.lastResult()).toContain('"models":"undefined"')
     expect(fixture.requests.at(-1)?.names).toContain('codemode')
     expect(fixture.requests.at(-1)?.names).toContain('read')
-    expect(fixture.requests.at(-1)?.prompt).toContain('describeNamespace')
+    expect(fixture.requests.at(-1)?.prompt).toContain('await api("namespace")')
 
     for (const mode of ['only', 'off', 'on'] as const) {
       fixture.apply(mode)
@@ -74,7 +74,7 @@ describe('codemode runtime preference', () => {
       expect(fixture.requests.at(-1)?.names.includes('codemode')).toBe(mode !== 'off')
       expect(fixture.requests.at(-1)?.names.includes('read')).toBe(mode !== 'only')
       expect(fixture.requests.at(-1)?.names.includes('write')).toBe(mode !== 'only')
-      expect(/\b(?:searchTools|describeNamespace)\b/.test(fixture.requests.at(-1)!.prompt)).toBe(mode !== 'off')
+      expect(/\bawait api\(/.test(fixture.requests.at(-1)!.prompt)).toBe(mode !== 'off')
       expect((await fixture.preview())?.toolTokens).toBe(fixture.requests.at(-1)?.toolTokens)
     }
   })
@@ -94,7 +94,7 @@ describe('codemode runtime preference', () => {
 
   it('retains rules not fully covered by the current inline catalog', () => {
     const section = 'Active tool guidelines:\n- Inline rule.\n- Inline rule. Keep the safety constraint.\n- Unlisted tool rule.'
-    const messages = [{ role: 'system' as const, content: '', sections: { buddy_tool_guidelines: section }, toolsAdded: [{ name: 'codemode', description: 'Nested tools:\n- Inline rule.', parameters: Type.Object({}) }], timestamp: 0 }]
+    const messages = [{ role: 'system' as const, content: '', sections: { buddy_tool_guidelines: section, codemode: '<codemode>\n- Inline rule.\n</codemode>' }, toolsAdded: [{ name: 'codemode', description: 'Run a script.', parameters: Type.Object({}) }], timestamp: 0 }]
     expect(compactToolGuidelines(messages)[0]).toMatchObject({ sections: { buddy_tool_guidelines: 'Active tool guidelines:\n- Inline rule. Keep the safety constraint.\n- Unlisted tool rule.' } })
     expect(messages[0]!.sections.buddy_tool_guidelines).toBe(section)
     expect(compactToolGuidelines([...messages, { role: 'system', content: '', toolsRemoved: [{ name: 'codemode' }], timestamp: 1 }])[0]).toBe(messages[0])
@@ -108,8 +108,9 @@ describe('codemode runtime preference', () => {
     const description = request.tools.find(tool => tool.name === 'codemode')!.description
     const journal = JSON.stringify(fixture.session.sessionManager.getEntries())
     const rule = '- Use write only for new files or complete rewrites.'
-    expect(description).toContain(rule)
-    expect(request.prompt).not.toContain(rule)
+    expect(description).not.toContain(rule)
+    expect(request.prompt).toContain('<codemode>')
+    expect(request.prompt.split(rule)).toHaveLength(2)
     expect(journal).toContain(rule)
     expect(request.prompt).toContain('Use codemode to batch independent tool calls')
     expect(request.prompt).toContain('Keep dependent calls and mutations sequential')
