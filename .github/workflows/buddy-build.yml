@@ -83,6 +83,7 @@ jobs:
           pnpm --filter @uselexora/lexora-buddy package:workspace-runtime
           node .playwright/scripts/verify-workspace-runtime.mjs "${{ steps.workspace.outputs.path }}"
           docker run --rm --network none --user 65534:65534 --tmpfs /tmp:exec \
+            --env LEXORA_VERIFY_NO_BASH=1 \
             --volume "$PWD:/workspace:ro" --workdir /workspace \
             node:24-alpine@sha256:7fddd9ddeae8196abf4a3ef2de34e11f7b1a722119f91f28ddf1e99dcafdf114 \
             node .playwright/scripts/verify-workspace-runtime.mjs "$(realpath --relative-to="$PWD" "${{ steps.workspace.outputs.path }}")"
