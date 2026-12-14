@@ -8,19 +8,13 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { reviewOperationKey } from '@/shared/navigation/reviewOperation'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopChatStatus from './DesktopChatStatus.vue'
-import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 
 const props = defineProps<TaskNoticesProps>()
 const emit = defineEmits<{
-  focusComposer: []
   openSettings: [category: DesktopSettingsCategory]
   selectModel: []
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const restorationConflict = computed(() => props.restoration.conflict.value)
-const restorationState = computed(() => props.restoration.state.value)
-const initializingFreshDraft = computed(() => props.restoration.freshDraft?.value
-  && (restorationState.value === 'pending' || restorationState.value === 'restoring'))
 const visibleChatBlocker = computed(() => props.status.visibleChatBlocker.value)
 const canRestartRuntime = computed(() => props.status.canRestartRuntime.value)
 const runtimeError = computed(() => props.status.runtimeError.value)
@@ -31,15 +25,6 @@ const reviewOperation = inject(reviewOperationKey, null)
 </script>
 
 <template>
-  <DesktopDraftRestorationNotice
-    v-if="!initializingFreshDraft"
-    :conflict="restorationConflict"
-    :language="language"
-    :resolve-conflict="restoration.resolveConflict"
-    :restore="restoration.restore"
-    :state="restorationState"
-    @resolved="emit('focusComposer')"
-  />
   <DesktopChatStatus
     :blocker="visibleChatBlocker"
     :can-restart-runtime="canRestartRuntime"

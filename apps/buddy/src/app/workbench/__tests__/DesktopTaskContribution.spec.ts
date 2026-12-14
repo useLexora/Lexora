@@ -80,9 +80,11 @@ function deferred<T>() {
 function createTask(id: string, loading: boolean) {
   const isLoading = shallowRef(loading)
   const activeTaskId = shallowRef<string | null>(id)
+  const restorationState = shallowRef<TaskCapability['workspace']['restoration']['state']['value']>('ready')
   const task = {
     workspace: {
       session: { activeBranchId: shallowRef('branch') },
+      restoration: { state: restorationState },
       status: {
         isLoading,
         errorMessage: shallowRef<string | null>(null),
@@ -96,7 +98,7 @@ function createTask(id: string, loading: boolean) {
       startTask: vi.fn(),
     },
   } as unknown as TaskCapability
-  return { task, activeTaskId, isLoading }
+  return { task, activeTaskId, isLoading, restorationState }
 }
 
 function createHarness(
@@ -196,15 +198,21 @@ describe('desktop task contribution loading handoff', () => {
       expect(f.element.querySelector('[data-testid="task-editor"]')).toBeNull()
 
       const final = createTask('final', true)
+      final.restorationState.value = 'restoring'
       finalOpen.resolve(final.task)
       await settle()
       expect(f.element.querySelector('[role="status"]')).not.toBeNull()
       final.isLoading.value = false
       await nextTick()
+      expect(f.element.querySelector('[data-testid="task-loading"]')).not.toBeNull()
+      expect(f.element.querySelector('[data-testid="task-editor"]')).toBeNull()
+      final.restorationState.value = 'failed'
+      await nextTick()
       expect(f.element.querySelector('[data-testid="task-editor"]')).not.toBeNull()
       expect(f.element.querySelector('[role="status"]')).toBeNull()
       f.element.querySelector<HTMLButtonElement>('[data-testid="editor-ready"]')!.click()
 
+      final.restorationState.value = 'restoring'
       final.isLoading.value = true
       await nextTick()
       expect(f.element.querySelector('[data-testid="task-editor"]')).not.toBeNull()

@@ -57,7 +57,6 @@ function mountRecovery(initial: ProductRecoveryItem) {
   const notices = {
     language: 'zh-CN',
     execution: { editingMessageId: shallowRef('message'), editRecovery: shallowRef({ recoveryId: initial.id, message: '测试编辑提示' }), cancelEditUserMessage: () => false },
-    restoration: { conflict: shallowRef(null), state: shallowRef('ready'), restore: async () => {}, resolveConflict: async () => false },
     status: { visibleChatBlocker: shallowRef(null), canRestartRuntime: shallowRef(false), runtimeError: shallowRef(null), runtimeState: shallowRef({ status: 'ready' }) },
   } as unknown as TaskNoticesProps
   const root = document.createElement('div')

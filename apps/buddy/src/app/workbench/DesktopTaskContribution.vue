@@ -79,8 +79,16 @@ async function selectAction(key: string | number, fallback?: (key: string | numb
     message.error(translateBuddy(workbench.language.value, 'desktop.command.failed'))
   }
 }
-watch(() => task.value?.workspace.status.isLoading.value, (loading) => {
-  if (loading === false)
+watch(() => {
+  const current = task.value
+  if (!current || current.workspace.status.isLoading.value)
+    return false
+  if (!current.session.activeTaskId.value)
+    return true
+  const state = current.workspace.restoration.state.value
+  return state === 'ready' || state === 'failed' || state === 'conflict'
+}, (ready) => {
+  if (ready)
     editorReady.value = true
 }, { flush: 'sync' })
 watch(() => task.value?.workspace.status.errorMessage.value, (error) => {

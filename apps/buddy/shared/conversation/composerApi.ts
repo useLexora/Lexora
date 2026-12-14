@@ -13,12 +13,14 @@ export const composerResourceIdsSchema = z.array(sessionIdentitySchema)
 
 export type LocalComposerDraft = DeepReadonly<z.infer<typeof buddyComposerDraftSchema>>
 
+export type LocalComposerDraftLookupBranch = z.input<typeof composerRequestSchemas.composerDraftBranch>
 export type LocalComposerDraftOpen = z.input<typeof buddyComposerDraftOpenSchema>
 
 export type LocalComposerDraftSave = z.input<typeof buddyComposerDraftSaveSchema>
 export type LocalComposerDraftDiscard = z.input<typeof buddyComposerDraftDiscardSchema>
 
 export const composerRequestSchemas = {
+  composerDraftBranch: z.object({ conversationId: sessionIdentitySchema, branchId: sessionIdentitySchema }).strict(),
   composerDraftOpen: buddyComposerDraftOpenSchema,
   composerDraftSave: buddyComposerDraftSaveSchema,
   composerDraftTarget: buddyComposerDraftTargetSchema,
@@ -60,6 +62,7 @@ export const composerResourcesRpc = {
 } as const satisfies Record<string, RuntimeRequestContract>
 
 export const composerDraftsRpc = {
+  lookupBranch: { method: 'composerDrafts.lookupBranch', input: composerRequestSchemas.composerDraftBranch, response: composerResponseSchemas.composerDraft.nullable() },
   find: { method: 'composerDrafts.find', input: composerRequestSchemas.composerDraftTarget, response: composerResponseSchemas.composerDraft.nullable() },
   discard: { method: 'composerDrafts.discard', input: buddyComposerDraftDiscardSchema, response: z.boolean() },
   list: { method: 'composerDrafts.list', input: z.object({}).strict(), response: z.array(buddyComposerDraftSchema) },

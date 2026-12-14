@@ -7,7 +7,7 @@ import type { ConnectorChangeNotice, LocalConnector, LocalConnectorConfig, Local
 import type { ConnectorRuntimeState, ConnectorToolSummary } from '../../shared/connectors/connectorState'
 import type { LocalChatCommandRequest, LocalStartTurnRequest, LocalTurnStart } from '../../shared/conversation/chatApi'
 import type { LocalChatQueueItem, LocalChatQueueReceipt, LocalChatQueueScope, LocalChatQueueSteerResult, LocalChatQueueSteerTarget, LocalChatQueueTarget } from '../../shared/conversation/chatQueueApi'
-import type { ComposerResourcesChanged, LocalComposerDraft, LocalComposerDraftDiscard, LocalComposerDraftOpen, LocalComposerDraftSave } from '../../shared/conversation/composerApi'
+import type { ComposerResourcesChanged, LocalComposerDraft, LocalComposerDraftDiscard, LocalComposerDraftLookupBranch, LocalComposerDraftOpen, LocalComposerDraftSave } from '../../shared/conversation/composerApi'
 import type {
   BuddyComposerResource,
   BuddyComposerResourceAccept,
@@ -149,6 +149,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   composerResourcesSelectSource: 'lexora:buddy:composer-resources:select-source',
   composerResourcesSelectSpaceFile: 'lexora:buddy:composer-resources:select-space-file',
   composerDraftsList: 'lexora:buddy:composer-drafts:list',
+  composerDraftsLookupBranch: 'lexora:buddy:composer-drafts:lookup-branch',
   composerDraftsFind: 'lexora:buddy:composer-drafts:find',
   composerDraftsDiscard: 'lexora:buddy:composer-drafts:discard',
   composerDraftsGet: 'lexora:buddy:composer-drafts:get',
@@ -340,6 +341,7 @@ export interface LocalChatApi {
     clear: (input: TaskMarkClearInput) => Promise<LocalTaskMarkState>
   }
   composerDrafts: {
+    lookupBranch: (input: LocalComposerDraftLookupBranch) => Promise<LocalComposerDraft | null>
     find: (draftId: string) => Promise<LocalComposerDraft | null>
     discard: (input: LocalComposerDraftDiscard) => Promise<boolean>
     list: () => Promise<LocalComposerDraft[]>

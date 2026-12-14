@@ -5,18 +5,25 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { artifactQuote } from '../../../../shared/artifacts/__tests__/artifactSelectionFixture'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { composerDraftsRpc } from '../../../../shared/conversation/composerApi'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../shared/permissions/networkPermissions'
 import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesRpc } from '../../../../shared/runtime/runtimePreferences'
 import { terminalDirectoryRpc } from '../../../../shared/terminal/terminalDirectory'
 import { startBuddyService } from '../../BuddyService'
+import { createRunEventLog } from '../../events/createRunEventLog'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { seedAutomationResult } from '../../notifications/__tests__/automationResultFixture'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
 import { createServiceConnection } from '../../rpc/__tests__/serviceConnectionHarness'
 import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
 import { createBuddyRepository } from '../../storage/buddyRepository'
-import { openBuddyMigrationCandidate } from '../../storage/database'
+import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
+import { createConversationRepository } from '../../storage/conversationRepository'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/database'
+import { createDraftOwnershipRepository } from '../../storage/draftOwnershipRepository'
 
 describe('product service transport ownership', () => {
   it('keeps legacy reads while requiring product admission for SQLite writes', async () => {
@@ -94,6 +101,63 @@ describe('product service transport ownership', () => {
       expect(reconnected.result()).toMatchObject([{ resultRunId: 'latest', unread: true, readRevision: '2' }])
       await reconnected.send('attention.list', { conversationId })
       expect(reconnected.result()).toMatchObject({ items: [] })
+    }
+    finally {
+      await f.close()
+    }
+  })
+
+  it.each(['sqlite', 'legacy_jsonl'] as const)('looks up only the current editable branch draft on trusted Desktop (%s)', async (authority) => {
+    const f = await fixture(undefined, authority)
+    const { method, response } = composerDraftsRpc.lookupBranch
+    const target = { conversationId: 'task-1', branchId: 'branch-1' }
+    const scope = { kind: 'conversation_branch' as const, ...target }
+    const now = '2026-11-07T00:00:00.000Z'
+    const initial = {
+      draftId: 'local-draft',
+      scope,
+      now,
+      initialContent: createBuddyUserContent('Initial'),
+      initialModelSelection: null,
+      initialExecutionConfig: { approvalPolicy: 'manual' as const, executionProfile: 'read_only' as const },
+    }
+    try {
+      createConversationRepository(f.database).create({ id: target.conversationId, branchId: target.branchId, title: 'Branch lookup', spaceId: null, createdAt: now, ...initial.initialExecutionConfig })
+      f.service.connectClient('product', f.peer.server)
+      await expect(f.peer.client.request(method, target)).rejects.toMatchObject({ code: -32601 })
+      if (authority === 'sqlite') {
+        f.database.prepare('INSERT INTO storage_actors VALUES (?, ?, ?, ?)').run('phone', 'device', 'active', now)
+        createComposerDraftRepository(f.database, 'phone').open({ ...initial, draftId: 'phone-draft' })
+        const mobile = await f.connect('phone')
+        await mobile.send(method, target)
+        expect(mobile.error()).toMatchObject({ code: 'METHOD_NOT_AVAILABLE' })
+      }
+      f.service.connectClient('management', f.peer.server)
+      const lookup = async (params = target) => response.parse(await f.peer.client.request(method, params))
+      const writes = () => f.database.prepare('SELECT total_changes() AS changes').get()!.changes
+      const beforeMiss = writes()
+      expect(await lookup()).toBeNull()
+      await expect(f.peer.client.request(method, { ...target, ownerActorId: 'phone' })).rejects.toMatchObject({ data: { code: 'VALIDATION_FAILED' } })
+      expect(writes()).toBe(beforeMiss)
+
+      const local = createComposerDraftRepository(f.database)
+      const opened = local.open(initial)
+      const saved = local.save({ ...opened, expectedRevision: opened.revision, now, participants: { leaderId: 'default', actorIds: ['default'] }, content: { ...createBuddyUserContent('Updated'), resourceQuotes: [artifactQuote] } })
+      const beforeRead = writes()
+      expect(await lookup()).toEqual(saved)
+      expect(saved.revision).toBe(1)
+      expect(saved.slotRevision).toBe(authority === 'sqlite' ? 1 : undefined)
+      expect(await lookup({ ...target, branchId: 'other' })).toBeNull()
+      expect(await lookup({ ...target, conversationId: 'other' })).toBeNull()
+      expect(writes()).toBe(beforeRead)
+      if (authority === 'sqlite') {
+        const owner = String(f.database.prepare('SELECT local_actor_id FROM storage_profile').get()!.local_actor_id)
+        const slots = createDraftOwnershipRepository(f.database, owner)
+        const detached = slots.select(scope, null, saved.slotRevision!)
+        expect(await lookup()).toBeNull()
+        slots.select(scope, saved.draftId, detached.slotRevision)
+        expect(await lookup()).toEqual({ ...saved, revision: 1, slotRevision: 3 })
+      }
     }
     finally {
       await f.close()
@@ -256,12 +320,14 @@ describe('product service transport ownership', () => {
   })
 })
 
-async function fixture(platform?: Partial<RuntimePlatform>) {
+async function fixture(platform?: Partial<RuntimePlatform>, authority: 'sqlite' | 'legacy_jsonl' = 'sqlite') {
   const root = await mkdtemp(join(tmpdir(), 'lexora-product-peers-'))
   const buddyHome = join(root, 'buddy')
-  const database = openBuddyMigrationCandidate({ databasePath: join(buddyHome, 'buddy.sqlite3') })
-  database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
-  const events = new SqliteRunEventLog({ database })
+  const open = authority === 'sqlite' ? openBuddyMigrationCandidate : openBuddyDatabase
+  const database = open({ databasePath: join(buddyHome, 'buddy.sqlite3') })
+  if (authority === 'sqlite')
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+  const events = authority === 'sqlite' ? new SqliteRunEventLog({ database }) : createRunEventLog({ database, conversationsDirectory: join(buddyHome, 'conversations') })
   const peer = createServiceConnection()
   for (const method of ['extensions.agent.list', 'extensions.skills.list', 'host.extensions.shells.list'])
     peer.client.onRequest(method, () => [])

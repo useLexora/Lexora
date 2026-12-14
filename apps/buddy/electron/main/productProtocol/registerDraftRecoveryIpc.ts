@@ -2,7 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { DraftRecoveryOwner } from '../../../shared/conversation/draftRecovery'
 import type { ProductIdentity } from '../../../shared/productProtocol/identity'
 import { ipcMain } from 'electron'
-import { draftRecoveryOwnerSchema, draftRecoveryRecordSchema, draftRecoveryRemovalSchema, sameDraftRecoveryOwner } from '../../../shared/conversation/draftRecovery'
+import { draftRecoveryLoadTargetSchema, draftRecoveryOwnerSchema, draftRecoveryRecordSchema, draftRecoveryRemovalSchema, sameDraftRecoveryOwner } from '../../../shared/conversation/draftRecovery'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { assertTrustedSender } from '../ipc'
 import { RendererDraftStore } from './RendererDraftStore'
@@ -16,10 +16,11 @@ export function registerDraftRecoveryIpc(options: { directory: string, getWindow
     activeOwner = identity ? draftRecoveryOwnerSchema.parse({ serviceId: identity.serviceId, profileId: identity.profileId, dataGeneration: identity.dataGeneration, deviceId: identity.deviceId }) : null
     return activeOwner
   }
-  ipcMain.handle(channels[0]!, async (event) => {
+  ipcMain.handle(channels[0]!, async (event, input: unknown) => {
     assertTrustedSender(event, options.getWindow())
+    const targetKey = draftRecoveryLoadTargetSchema.parse(input)
     const current = await owner()
-    return { owner: current, records: current ? await store.load() : [] }
+    return { owner: current, records: current ? await store.load(targetKey) : [] }
   })
   ipcMain.handle(channels[1]!, async (event, input: unknown) => {
     assertTrustedSender(event, options.getWindow())

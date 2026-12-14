@@ -27,7 +27,7 @@ import { changesChanged } from '../../shared/changes/changeApi'
 import { connectorNotifications } from '../../shared/connectors/connectorApi'
 import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../shared/conversation/buddyUserContent'
 
-import { composerResourcesChanged } from '../../shared/conversation/composerApi'
+import { composerDraftsRpc, composerResourcesChanged } from '../../shared/conversation/composerApi'
 import { CONVERSATION_CHANGED, conversationHistoryChanged, conversationTimelineChanged } from '../../shared/conversation/conversationApi'
 import { Emitter } from '../../shared/events/Emitter'
 
@@ -1847,6 +1847,7 @@ export async function startBuddyService(
         const conditionalRpc = commandContext && role === 'product' ? candidateLegacyRegistrar(connection) : connection
         if (role === 'management') {
           privateNetwork?.register(rpc)
+          registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
           registerRuntimeRequest(rpc, terminalDirectoryRpc, target => resolveTaskTerminalDirectory({ conversations, drafts: composerDrafts, spaces: spacesRepository, paths }, target))
           {
             const cleanup = new ConversationCleanupService({

@@ -9,7 +9,6 @@ import { conversationTreePreview } from '@buddy-shared/conversation/conversation
 import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { DesktopChatComposerFrame } from '@/modules/prompt-input/ui'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
@@ -29,6 +28,7 @@ import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
 import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
+import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
@@ -398,9 +398,7 @@ function openDetailChanges(id: string) {
             v-if="composerVisible"
             :execution="workspace.execution"
             :language="language"
-            :restoration="workspace.restoration"
             :status="workspace.status"
-            @focus-composer="focusComposer"
             @open-settings="emit('openSettings', $event)"
             @select-model="openModelSelector"
           />
@@ -441,7 +439,7 @@ function openDetailChanges(id: string) {
                 <slot name="composerLeadingContext" />
               </template>
             </DesktopTaskComposer>
-            <DesktopChatComposerFrame v-else-if="workspace.restoration.state.value === 'restoring'" single-line-toolbar class="invisible pb-6" aria-hidden="true" />
+            <DesktopDraftRestorationNotice v-if="composerVisible" :language="language" :restoration="workspace.restoration" @resolved="focusComposer" />
           </div>
         </div>
       </footer>

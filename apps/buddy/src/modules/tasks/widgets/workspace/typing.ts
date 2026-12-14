@@ -1,6 +1,6 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { TaskChatWorkspace, TaskComposer, TaskDraftRestoration, TaskExecution, TaskResultIntent, TaskStatus } from '../../contracts'
+import type { TaskChatWorkspace, TaskComposer, TaskExecution, TaskResultIntent, TaskStatus } from '../../contracts'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
@@ -43,6 +43,5 @@ export interface TaskComposerHostProps {
 export interface TaskNoticesProps {
   execution: Pick<TaskExecution, 'editingMessageId' | 'editRecovery' | 'cancelEditUserMessage'>
   language: BuddyLocale
-  restoration: TaskDraftRestoration
   status: TaskStatus
 }
