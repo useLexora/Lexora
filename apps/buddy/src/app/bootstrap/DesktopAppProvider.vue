@@ -4,6 +4,7 @@ import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { executionTargetSchema } from '@buddy-shared/executions/executionPresentationApi'
+import { terminalLaunchFailureSchema } from '@buddy-shared/terminal/desktopTerminal'
 import { useMessage } from 'naive-ui'
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -203,7 +204,12 @@ const resources = useTaskResourcePanel({
         return api.terminal.create(target)
       },
     },
-    onError: error => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.terminal.error', { reason: error instanceof Error ? error.message : String(error) })),
+    onError(error) {
+      const language = stores.applicationSettings.language.value
+      const failure = terminalLaunchFailureSchema.safeParse(error)
+      const reason = failure.success ? translateBuddy(language, `desktop.terminal.launch.${failure.data}`) : error instanceof Error ? error.message : String(error)
+      message.error(translateBuddy(language, 'desktop.terminal.error', { reason }))
+    },
     confirmClose: (count, windowId) => {
       const language = stores.applicationSettings.language.value
       return confirmViewClose({

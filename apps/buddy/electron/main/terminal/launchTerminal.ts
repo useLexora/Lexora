@@ -1,0 +1,73 @@
+import type { TerminalLaunchFailure } from '../../../shared/terminal/desktopTerminal'
+import type { TerminalLaunchTarget } from '../../../shared/terminal/terminalLaunch'
+import { spawn } from 'node:child_process'
+import process from 'node:process'
+import { RuntimeRemoteError, RuntimeRequestTimeoutError } from '../../../platform/ipc/runtimeRpcPeer'
+import { createChildProcessEnvironment } from '../../../platform/process/childProcessEnvironment'
+import { createToolchainEnvironment } from '../../../platform/process/toolchainEnvironment'
+import bootstrap from '../../../platform/wsl/workspace-runtime.sh?raw'
+import { spawnWslTerminal } from '../../../platform/wsl/workspaceRuntime'
+
+function spawnLocalTerminal(executable: string, cwd: string) {
+  const source = process.env
+  const env = createChildProcessEnvironment({ source, additions: {
+    ...createToolchainEnvironment(source),
+    SHELL: source.SHELL,
+    ZDOTDIR: source.ZDOTDIR,
+    STARSHIP_CONFIG: source.STARSHIP_CONFIG,
+    NO_COLOR: source.NO_COLOR,
+    DISPLAY: source.DISPLAY,
+    WAYLAND_DISPLAY: source.WAYLAND_DISPLAY,
+    SSH_AUTH_SOCK: source.SSH_AUTH_SOCK,
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+  } })
+  return spawn(executable, [], { cwd, env, stdio: 'pipe', windowsHide: true })
+}
+
+export function launchTerminal(target: TerminalLaunchTarget, executable: () => string) {
+  if (target.kind === 'local') {
+    const child = spawnLocalTerminal(executable(), target.cwd)
+    child.stderr.resume()
+    return { child, startTimeoutMs: 15_000, failure: terminalLaunchFailure }
+  }
+
+  const child = spawnWslTerminal(target.workspace, target.release, target.cwd, bootstrap)
+  let diagnostic = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (data: string) => {
+    diagnostic = (diagnostic + data).slice(-256)
+  })
+  return {
+    child,
+    startTimeoutMs: 120_000,
+    failure(error: unknown): TerminalLaunchFailure {
+      if (error instanceof Error && error.message === 'TERMINAL_START_TIMEOUT')
+        return 'timeout'
+      switch (diagnostic.trim().split('\n').at(-1)) {
+        case 'WSL_WORKSPACE_USER_CHANGED': return 'wslIdentity'
+        case 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE': return 'wslDirectory'
+        case 'WSL_RUNTIME_DAMAGED': return 'wslRuntime'
+        default: return 'wslShell'
+      }
+    },
+  }
+}
+
+export function terminalLaunchFailure(error: unknown): TerminalLaunchFailure {
+  if (error instanceof RuntimeRequestTimeoutError)
+    return 'timeout'
+  const code = error instanceof RuntimeRemoteError && error.data && typeof error.data === 'object' && 'code' in error.data
+    ? error.data.code
+    : error instanceof Error ? error.message : null
+  switch (code) {
+    case 'WSL_WORKSPACE_USER_CHANGED': return 'wslIdentity'
+    case 'WSL_RUNTIME_UNAVAILABLE': return 'wslRuntime'
+    case 'TERMINAL_START_TIMEOUT': return 'timeout'
+    case 'DIRECTORY_NOT_AUTHORIZED':
+    case 'DRAFT_CONFLICT':
+    case 'SPACE_UNAVAILABLE':
+    case 'PATH_NOT_FOUND': return 'directory'
+    default: return 'failed'
+  }
+}

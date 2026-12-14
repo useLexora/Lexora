@@ -52,7 +52,7 @@ import { runNotifications } from '../../shared/runs/runApi'
 import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
 import { spaceChanged } from '../../shared/spaces/spaceApi'
 import { spaceFilesChanged } from '../../shared/spaces/spaceFileApi'
-import { terminalDirectoryRpc } from '../../shared/terminal/terminalDirectory'
+import { terminalLaunchRpc } from '../../shared/terminal/terminalLaunch'
 import { PiEventBridge } from './agent/events/PiEventBridge'
 import { BuddyAgentRunner } from './agent/execution/BuddyAgentRunner'
 import { BuddyRunExecutionPlanner } from './agent/execution/BuddyRunExecutionPlanner'
@@ -210,7 +210,7 @@ import { SpaceDependents } from './spaces/SpaceDependents'
 import { matchesSpaceExecutionContext } from './spaces/spaceExecutionContext'
 import { SpaceFileService } from './spaces/SpaceFileService'
 import { SpaceService } from './spaces/SpaceService'
-import { WslFileEngines } from './spaces/WslFileEngines'
+import { WslWorkspaceRuntime } from './spaces/WslWorkspaceRuntime'
 import { createApprovalRepository } from './storage/approvalRepository'
 import { createArtifactRepository } from './storage/artifactRepository'
 import { createAttachmentRepository } from './storage/attachmentRepository'
@@ -254,7 +254,7 @@ import { afterTransactionCommit, withTransaction } from './storage/transaction'
 import { createUsageAnalyticsRepository } from './storage/usageAnalyticsRepository'
 import { createUsageRepository } from './storage/usageRepository'
 import { createWorkspaceRepository } from './storage/workspaceRepository'
-import { resolveTaskTerminalDirectory } from './terminal/resolveTaskTerminalDirectory'
+import { resolveTaskTerminalLaunch } from './terminal/resolveTaskTerminalLaunch'
 import { registerUsageRpc } from './usage/registerUsageRpc'
 import { UsageService } from './usage/UsageService'
 import { observeWebDiagnostics, observeWebHostDiagnostics } from './web/observeWebDiagnostics'
@@ -435,9 +435,9 @@ export async function startBuddyService(
     const personalDrafts = commandContext ? { findById: (id: string) => findPersonalComposerDraft(options.database, id) } : composerDrafts
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
-    const wslFiles = options.productIdentity && process.platform === 'win32' ? new WslFileEngines(options.buddyHome, options.productIdentity.profileId) : undefined
+    const wslRuntime = options.productIdentity && process.platform === 'win32' ? new WslWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId) : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
-      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), wslFiles)
+      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), wslRuntime)
       const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
       const diagnostics = service.onDidCommit(event => record({ event: `space.${event.kind.replaceAll('-', '_')}`, level: 'info', spaceId: event.spaceId, revision: event.revision, count: event.directories.length }))
       defer(async () => {
@@ -455,7 +455,7 @@ export async function startBuddyService(
     })
     const fileResources = new FileResourceCoordinator(fileEngine)
     const spaceFiles = await host.start('runtime.space_files', ({ defer }) => {
-      const service = new SpaceFileService(spacesRepository, fileEngine, wslFiles)
+      const service = new SpaceFileService(spacesRepository, fileEngine, wslRuntime)
       const notices = service.onDidChange(event => notify(spaceFilesChanged.method, event))
       const revoked = spaceService.onDidCommit(event => service.revoke(event.revokedDirectoryIds))
       defer(() => {
@@ -1848,7 +1848,7 @@ export async function startBuddyService(
         if (role === 'management') {
           privateNetwork?.register(rpc)
           registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
-          registerRuntimeRequest(rpc, terminalDirectoryRpc, target => resolveTaskTerminalDirectory({ conversations, drafts: composerDrafts, spaces: spacesRepository, paths }, target))
+          registerRuntimeRequest(rpc, terminalLaunchRpc, target => resolveTaskTerminalLaunch({ conversations, drafts: personalDrafts, spaces: spacesRepository, paths, wslRuntime }, target))
           {
             const cleanup = new ConversationCleanupService({
               database: options.database,

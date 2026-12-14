@@ -1,55 +1,102 @@
 import type { BuddyComposerDraftScope } from '../../../../shared/conversation/composerDraft'
+import type { WslWorkspace } from '../../../../shared/spaces/wslWorkspace'
 import type { TerminalTarget } from '../../../../shared/terminal/desktopTerminal'
+import type { WslWorkspaceRuntime } from '../../spaces/WslWorkspaceRuntime'
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { resolveTerminalDirectory } from '../../../../electron/main/terminal/resolveTerminalDirectory'
+import { resolveTerminalLaunch } from '../../../../electron/main/terminal/resolveTerminalLaunch'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
-import { terminalDirectoryRpc } from '../../../../shared/terminal/terminalDirectory'
+import { terminalLaunchRpc } from '../../../../shared/terminal/terminalLaunch'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
-import { openBuddyDatabase } from '../../storage/database'
+import { openBuddySqliteDatabase } from '../../storage/database'
 import { createSpaceRepository } from '../../storage/spaceRepository'
-import { resolveTaskTerminalDirectory } from '../resolveTaskTerminalDirectory'
+import { resolveTaskTerminalLaunch } from '../resolveTaskTerminalLaunch'
 
 const now = '2026-09-01T00:00:00.000Z'
 const conversation = { kind: 'conversation', id: 'task' } as const
 const execution = { executionProfile: 'workspace_write', approvalPolicy: 'policy' } as const
 
-async function fixture() {
+async function fixture(wslRuntime?: Pick<WslWorkspaceRuntime, 'prepare'>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-terminal-')))
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  const database = openBuddySqliteDatabase({ databasePath: ':memory:' })
   onTestFinished(async () => {
     database.close()
     await rm(root, { force: true, recursive: true })
   })
-  const options = { paths: new BuddyDataPaths(root), conversations: createConversationRepository(database), drafts: createComposerDraftRepository(database), spaces: createSpaceRepository(database) }
+  const options = { wslRuntime, paths: new BuddyDataPaths(root), conversations: createConversationRepository(database), drafts: createComposerDraftRepository(database), spaces: createSpaceRepository(database) }
   options.conversations.create({ ...execution, branchId: 'branch', id: conversation.id, spaceId: null, title: 'Task', createdAt: now })
   const request = (method: string, target: unknown) => {
-    if (method !== terminalDirectoryRpc.method)
+    if (method !== terminalLaunchRpc.method)
       throw new Error('Unexpected method')
-    return resolveTaskTerminalDirectory(options, terminalDirectoryRpc.input.parse(target))
+    return resolveTaskTerminalLaunch(options, terminalLaunchRpc.input.parse(target))
   }
   const unexpectedPicker = async (): Promise<string | null> => {
     throw new Error('Unexpected picker')
   }
-  const resolve = (target: TerminalTarget | null | undefined, pickDirectory = unexpectedPicker) => resolveTerminalDirectory(target, { request, pickDirectory })
-  const space = (primary?: { root: string, canonicalRoot: string }) => options.spaces.create({ id: 'space', name: 'Space', createdAt: now, memoryScope: 'space_only', primaryDirectory: primary ? { ...primary, id: 'binding', accessGrantedAt: now, resourcesTrustedAt: now } : null, additionalDirectories: [] })
+  const resolve = (target: TerminalTarget | null | undefined, pickDirectory = unexpectedPicker) => resolveTerminalLaunch(target, { request, pickDirectory })
+  const space = (primary?: { root: string, canonicalRoot: string }, wsl?: WslWorkspace) => options.spaces.create({ wsl, id: 'space', name: 'Space', createdAt: now, memoryScope: 'space_only', primaryDirectory: primary ? { ...primary, id: 'binding', accessGrantedAt: now, resourcesTrustedAt: now } : null, additionalDirectories: [] })
   const draft = (draftId: string, scope: BuddyComposerDraftScope) => options.drafts.open({ draftId, scope, initialContent: createBuddyUserContent(), initialModelSelection: null, initialExecutionConfig: execution, now })
   return { ...options, resolve, space, draft, root, database }
 }
 
-describe('desktop terminal directory', () => {
+describe('desktop terminal launch', () => {
+  const wsl = { distributionId: '33aec8fe-ef67-43e2-851e-0082765d55af', distributionName: 'Ubuntu', uid: 1000, user: 'user', home: '/home/user' }
+  const cwd = '/home/user/项目 \' $demo'
+  const runtime = { distribution: { id: wsl.distributionId, name: wsl.distributionName }, uid: wsl.uid, release: { target: 'linux-x64' as const, version: '1.0.0', sha256: 'a'.repeat(64) } }
+
+  it('resolves a WSL task and draft without touching a host directory or opening a picker', async () => {
+    const f = await fixture({ prepare: async () => runtime })
+    f.space({ root: cwd, canonicalRoot: cwd }, wsl)
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    f.draft('draft', { kind: 'space', spaceId: 'space' })
+    const launch = { kind: 'wsl', workspace: wsl, cwd, release: runtime.release }
+    expect(await f.resolve(conversation)).toEqual(launch)
+    expect(await f.resolve({ kind: 'draft', id: 'draft', spaceId: 'space' })).toEqual(launch)
+    await expect(stat(f.paths.spaceWorkspace('space'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('rejects a changed binding after WSL preparation instead of launching in either workspace', async () => {
+    const gate = Promise.withResolvers<void>()
+    const f = await fixture({ prepare: async () => {
+      await gate.promise
+      return runtime
+    } })
+    f.space({ root: cwd, canonicalRoot: cwd }, wsl)
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    const pending = f.resolve(conversation)
+    const moved = '/home/user/moved'
+    f.spaces.update({
+      id: 'space',
+      name: 'Space',
+      memoryScope: 'space_only',
+      updatedAt: now,
+      additionalDirectories: [],
+      primaryDirectory: { id: 'replacement', root: moved, canonicalRoot: moved, accessGrantedAt: now, resourcesTrustedAt: now },
+      event: { id: 'event', eventType: 'space.config.updated', spaceId: 'space', createdAt: now, payload: {} },
+    })
+    gate.resolve()
+    await expect(pending).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+  })
+
+  it('does not substitute a private or unavailable WSL directory with a local directory', async () => {
+    const f = await fixture({ prepare: async () => runtime })
+    f.space({ root: '/home/user/.ssh', canonicalRoot: '/home/user/.ssh' }, wsl)
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+  })
+
   it('materializes only the current task or Space owned workspace', async () => {
     const f = await fixture()
-    expect(await f.resolve(conversation)).toBe(f.paths.conversationWorkspace('task'))
+    expect(await f.resolve(conversation)).toEqual({ kind: 'local', cwd: f.paths.conversationWorkspace('task') })
     f.space()
     f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
-    expect(await f.resolve(conversation)).toBe(f.paths.spaceWorkspace('space'))
+    expect(await f.resolve(conversation)).toEqual({ kind: 'local', cwd: f.paths.spaceWorkspace('space') })
     f.draft('draft', { kind: 'task', draftId: 'draft', spaceId: 'space' })
-    expect(await f.resolve({ kind: 'draft', id: 'draft', spaceId: 'space' })).toBe(f.paths.spaceWorkspace('space'))
+    expect(await f.resolve({ kind: 'draft', id: 'draft', spaceId: 'space' })).toEqual({ kind: 'local', cwd: f.paths.spaceWorkspace('space') })
     expect((await stat(f.paths.spaceWorkspace('space'))).isDirectory()).toBe(true)
   })
 
@@ -61,7 +108,7 @@ describe('desktop terminal directory', () => {
     await symlink(project, alias, 'junction')
     f.space({ root: alias, canonicalRoot: project })
     f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
-    expect(await f.resolve(conversation)).toBe(project)
+    expect(await f.resolve(conversation)).toEqual({ kind: 'local', cwd: project })
     await rm(alias)
     await symlink(f.root, alias, 'junction')
     await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
@@ -98,7 +145,7 @@ describe('desktop terminal directory', () => {
     const unbound = { kind: 'draft', id: 'draft', spaceId: null } as const
     for (const target of [null, undefined, { kind: 'directory' } as const, unbound]) {
       expect(await f.resolve(target, async () => null)).toBeNull()
-      expect(await f.resolve(target, async () => f.root)).toBe(f.root)
+      expect(await f.resolve(target, async () => f.root)).toEqual({ kind: 'local', cwd: f.root })
     }
     await writeFile(join(f.root, 'notes'), 'example')
     await expect(f.resolve(unbound, async () => join(f.root, 'notes'))).rejects.toThrow('DIRECTORY_NOT_AUTHORIZED')

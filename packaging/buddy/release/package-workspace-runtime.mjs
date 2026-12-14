@@ -17,8 +17,9 @@ async function main() {
   assert.equal(target.platform, 'linux', 'Build the workspace runtime on its target Linux platform')
   const { buddyRoot, build } = resolveBuddyOutputPaths()
   const { version } = readBuddyProductMetadata()
-  const components = nativeHostResources(target).filter(component => ['fileReader', 'processControl'].includes(component.name))
-  assert.equal(components.length, 2)
+  const required = ['fileReader', 'processControl', 'terminal']
+  const components = nativeHostResources(target).filter(component => required.includes(component.name))
+  assert.equal(components.length, required.length)
   const targetDirectory = join(build.native, 'workspace-runtime')
   prepareNativeHost(target, components, { targetDirectory, staticRuntime: true })
   const search = await prepareSearchTools()

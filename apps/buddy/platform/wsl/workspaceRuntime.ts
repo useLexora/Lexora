@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { DownloadSettings } from '../../shared/network/downloadSettings.ts'
-import type { WslDirectoryPage, WslWorkspace } from '../../shared/spaces/wslWorkspace.ts'
+import type { WorkspaceRuntimeRelease, WslDirectoryPage, WslWorkspace } from '../../shared/spaces/wslWorkspace.ts'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -10,8 +10,8 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
+import { workspaceRuntimeReleaseSchema } from '../../shared/spaces/wslWorkspace.ts'
 
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
 
@@ -23,13 +23,7 @@ function windowsEnvironment(): NodeJS.ProcessEnv {
 }
 const registrationSchema = z.object({ id: z.uuid(), name: z.string().min(1).max(256) })
 const targetSchema = z.enum(workspaceRuntimeTargets)
-const releaseSchema = z.object({
-  target: targetSchema,
-  version: releaseVersionSchema,
-  sha256: z.string().regex(/^[a-f0-9]{64}$/i).toLowerCase(),
-})
 type Distribution = z.infer<typeof registrationSchema>
-export type WorkspaceRuntimeRelease = z.infer<typeof releaseSchema>
 export interface PreparedWslRuntime {
   distribution: Distribution
   uid: number
@@ -147,7 +141,7 @@ export async function prepareWslWorkspaceRuntime(options: {
   getArchive: () => Promise<string>
   signal?: AbortSignal
 }): Promise<PreparedWslRuntime> {
-  const release = releaseSchema.parse(options.release)
+  const release = workspaceRuntimeReleaseSchema.parse(options.release)
   const { bootstrap, signal } = options
   const { distribution, uid, target } = options.identity
   if (target !== release.target)
@@ -227,7 +221,7 @@ export async function prepareReleasedWslRuntime(options: ({ distributionId: stri
 
 export async function startWslFileService(runtime: PreparedWslRuntime, profileId: string, bootstrap: string, signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {
   const owner = z.uuid().parse(profileId).toLowerCase()
-  const release = releaseSchema.parse(runtime.release)
+  const release = workspaceRuntimeReleaseSchema.parse(runtime.release)
   const uid = z.number().int().min(0).max(0xFFFF_FFFF).parse(runtime.uid)
   const distribution = await resolveDistribution(runtime.distribution.id, signal)
   return spawnWslFileService({ distribution, release, uid }, owner, bootstrap, signal)
@@ -241,6 +235,12 @@ export interface WslShellTarget {
   runtime: PreparedWslRuntime
   workspace: WslWorkspace
   bootstrap: string
+}
+
+export function spawnWslTerminal(workspace: WslWorkspace, release: WorkspaceRuntimeRelease, cwd: string, bootstrap: string) {
+  const distribution = { id: workspace.distributionId, name: workspace.distributionName }
+  const args = ['terminal', release.version, release.sha256, String(workspace.uid), workspace.home, workspace.user, cwd]
+  return spawn(systemBinary('wsl.exe'), wslArguments(distribution, bootstrap, args), { env: windowsEnvironment(), stdio: 'pipe', windowsHide: true })
 }
 
 export function spawnWslShellSupervisor(target: WslShellTarget, cwd: string, launch: string) {

@@ -63,7 +63,7 @@ import { registerStorageIpc } from '../storage/registerStorageIpc'
 import { StorageBackupService } from '../storage/StorageBackupService'
 import { registerSyncIpc } from '../sync/registerSyncIpc'
 import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
-import { resolveTerminalDirectory } from '../terminal/resolveTerminalDirectory'
+import { resolveTerminalLaunch } from '../terminal/resolveTerminalLaunch'
 import { registerFileIconIpc } from '../themes/registerFileIconIpc'
 import { registerThemeIpc } from '../themes/registerThemeIpc'
 import { createDesktopTray } from '../tray'
@@ -319,8 +319,8 @@ export class DesktopIntegrations {
     this.#subscriptions.push(registerTerminalIpc({
       getWindow: () => windows.window,
       executable: () => resolveBuddyTerminal({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
-      resolveDirectory: (target, window) => resolveTerminalDirectory(target, {
-        request: (method, input) => service.request(method, input),
+      resolveLaunch: (target, window, signal) => resolveTerminalLaunch(target, {
+        request: (method, input) => service.request(method, input, { signal, timeoutMs: 180_000 }),
         pickDirectory: async () => {
           const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
           return result.canceled ? null : result.filePaths[0] ?? null

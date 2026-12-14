@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -187,6 +187,49 @@ async function verifyShell(open, cwd, home, uid) {
   }
 }
 
+async function verifyTerminal(bootstrap, version, digest, uid, home, user, cwd) {
+  const path = `${home}/user bin:/usr/bin:/bin`
+  for (const locale of [undefined, 'C.UTF-8']) {
+    const child = spawn('/bin/sh', ['-c', `umask 027\n${bootstrap}`, 'lexora-workspace-runtime', 'terminal', version, digest, uid, home, user, cwd], {
+      cwd: '/',
+      env: { HOME: home, SHELL: '/bin/sh', HISTFILE: '/dev/null', PATH: path, LC_ALL: locale },
+      timeout: 15_000,
+    })
+    const closed = new Promise((resolve, reject) => {
+      child.once('close', resolve)
+      child.once('error', reject)
+    })
+    const stderr = []
+    child.stderr.on('data', part => stderr.push(part))
+    const lines = createInterface({ input: child.stdout })
+    const frames = []
+    try {
+      for await (const line of lines) {
+        const frame = JSON.parse(line)
+        if (!frames.length) {
+          assert.deepEqual(frame, { type: 'ready' })
+          const data = `test -t 0 && test -t 1 || exit 12; printf '\\n'; printf '%s\\n' "$(pwd -P)" "$(id -u)" "$HOME" "$SHELL" "$PATH" "\${LC_ALL-unset}" "$(umask)" "$(stty size)" "$TERM"; exit 23\r`
+          child.stdin.write(`${JSON.stringify({ type: 'resize', cols: 93, rows: 31 })}\n${JSON.stringify({ type: 'input', data })}\n`)
+        }
+        frames.push(frame)
+      }
+      assert.equal(await closed, 0, Buffer.concat(stderr).toString('utf8'))
+      assert.equal(stderr.length, 0)
+      assert.deepEqual(frames.pop(), { type: 'exit', code: 23 })
+      const output = Buffer.concat(frames.slice(1).map((frame) => {
+        assert.equal(frame.type, 'data')
+        return Buffer.from(frame.data, 'base64')
+      })).toString('utf8').replaceAll('\r\n', '\n')
+      assert(output.includes(['', cwd, uid, home, '/bin/sh', path, locale ?? 'unset', '0027', '31 93', 'xterm-256color', ''].join('\n')), output)
+    }
+    finally {
+      lines.close()
+      child.stdin.end()
+      await closed
+    }
+  }
+}
+
 async function verifyWindows(archive, distributionId, script, version, digest, windowsFileReader) {
   assert(distributionId, 'Supply the registration ID of a WSL 2 test distribution')
   const signal = AbortSignal.timeout(180_000)
@@ -308,9 +351,9 @@ async function main() {
   const profileId = randomUUID()
   const uid = String(process.getuid())
 
-  function run(action, { input, args = [], sha256 = digest, status = 0, stderr } = {}) {
-    const parameters = action === 'metadata' ? [uid, ...args] : [version, sha256, ...(action === 'files' ? args : [uid, ...args])]
-    const result = spawnSync('/bin/sh', [script, action, ...parameters], { input, encoding: 'utf8', env: { HOME: home }, timeout: 15_000 })
+  function run(action, { input, args = [], sha256 = digest, expectedUid = uid, status = 0, stderr, env } = {}) {
+    const parameters = action === 'metadata' ? [expectedUid, ...args] : [version, sha256, expectedUid, ...args]
+    const result = spawnSync('/bin/sh', [script, action, ...parameters], { input, encoding: 'utf8', env: { HOME: home, ...env }, timeout: 15_000 })
     assert.ifError(result.error)
     assert.equal(result.status, status, result.stderr)
     if (stderr !== undefined)
@@ -320,7 +363,7 @@ async function main() {
 
   function commands(requests) {
     const input = requests.map((command, id) => JSON.stringify({ id: id + 1, command })).join('\n')
-    const output = run('files', { args: [uid, profileId], input: `${input}\n` })
+    const output = run('files', { args: [profileId], input: `${input}\n` })
     const [ready, ...frames] = output.trimEnd().split('\n').map(line => JSON.parse(line))
     assert.deepEqual(ready, { event: 'ready', version: 2 })
     return frames.filter(frame => frame.id)
@@ -337,6 +380,18 @@ async function main() {
     assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
     assert.equal(run('metadata', { args: [join(workspace, 'missing.txt')], status: 8 }), 'WORKSPACE_PATH_NOT_FOUND')
     const shellArgs = [home, userInfo().username, workspace]
+    const wrongUid = String(Number(uid) + 1)
+    const alias = join(home, 'alias')
+    await symlink(workspace, alias)
+    function rejectTerminal(stderr, options) {
+      assert.equal(run('terminal', { args: shellArgs, status: 1, stderr, ...options }), '')
+    }
+    rejectTerminal('WSL_WORKSPACE_USER_CHANGED', { expectedUid: wrongUid })
+    rejectTerminal('WSL_WORKSPACE_USER_CHANGED', { env: { HOME: `${home}/other` } })
+    rejectTerminal('WSL_WORKSPACE_USER_CHANGED', { args: [home, 'wrong-user', workspace] })
+    rejectTerminal('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE', { args: [home, shellArgs[1], alias] })
+    rejectTerminal('WSL_TERMINAL_UNAVAILABLE', { env: { SHELL: `${home}/missing` } })
+    await verifyTerminal(await readFile(script, 'utf8'), version, digest, uid, ...shellArgs)
     const expectMissingBash = process.env.LEXORA_VERIFY_NO_BASH === '1'
     if (expectMissingBash) {
       assert.equal(run('shell', { args: [...shellArgs, '{}'], status: 1, stderr: 'WSL_BASH_UNAVAILABLE' }), '')
@@ -360,7 +415,7 @@ async function main() {
       }
       assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
     }
-    assert.equal(run('files', { args: [String(Number(uid) + 1), profileId], status: 7 }), 'WORKSPACE_USER_CHANGED')
+    assert.equal(run('files', { expectedUid: wrongUid, args: [profileId], status: 7 }), 'WORKSPACE_USER_CHANGED')
     const register = { type: 'register', key: 'workspace', path: workspace }
     const operationId = randomUUID()
     const mutate = { type: 'mutate', request: { root: 'workspace', path: 'note.txt', operationId, action: { kind: 'createFile' } } }
@@ -374,10 +429,17 @@ async function main() {
     const escaped = commands([register, { type: 'read', root: 'workspace', path: '../outside' }])
     assert.ok(escaped[1].error)
     const installed = join(base, 'versions', digest)
-    await chmod(join(installed, 'lexora-buddy-process-control'), 0o600)
-    assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
-    run('install', { input: bytes })
-    await chmod(join(installed, 'search-tools/rg'), 0o600)
+    for (const binary of ['lexora-buddy-process-control', 'lexora-buddy-terminal', 'search-tools/rg']) {
+      await chmod(join(installed, binary), 0o600)
+      assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
+      rejectTerminal('WSL_RUNTIME_DAMAGED')
+      run('install', { input: bytes })
+    }
+    const manifest = join(installed, 'files.sha256')
+    const incomplete = (await readFile(manifest, 'utf8')).split('\n').filter(line => !line.endsWith('  lexora-buddy-terminal')).join('\n')
+    await writeFile(manifest, incomplete)
+    await writeFile(join(installed, '.manifest.sha256'), `${createHash('sha256').update(incomplete).digest('hex')}  files.sha256\n`)
+    rejectTerminal('WSL_RUNTIME_DAMAGED')
     assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
     run('install', { input: bytes })
     run('check')
@@ -386,7 +448,7 @@ async function main() {
     run('install', { input: bytes })
     run('check')
     assert.equal(commands([register, { type: 'query', operationId }])[1].result.status, 'applied')
-    writeOutput(`Verified host download, offline package import, Linux install, ${expectMissingBash ? 'missing Bash rejection' : 'supervised shell'}, offline reuse, repair and file recovery (${bytes.length} bytes)`)
+    writeOutput(`Verified host download, offline package import, Linux install, interactive terminal, ${expectMissingBash ? 'missing Bash rejection' : 'supervised shell'}, offline reuse, repair and file recovery (${bytes.length} bytes)`)
   }
   finally {
     await rm(home, { recursive: true, force: true })

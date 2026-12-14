@@ -1,23 +1,75 @@
 import type { BrowserWindow, WebContents } from 'electron'
-import type { TerminalTarget } from '../../../shared/terminal/desktopTerminal'
+import type { DesktopTerminalApi, TerminalTarget } from '../../../shared/terminal/desktopTerminal'
+import type { TerminalLaunchTarget } from '../../../shared/terminal/terminalLaunch'
 import type { DesktopTerminalSession } from './DesktopTerminalSession'
 import { ipcMain } from 'electron'
 import { TERMINAL_CHANNEL, TERMINAL_EVENT, terminalRequestSchema } from '../../../shared/terminal/desktopTerminal'
 import { assertTrustedSender } from '../ipc'
+import { launchTerminal, terminalLaunchFailure } from './launchTerminal'
+
+interface TerminalOwner {
+  sessions: Map<string, DesktopTerminalSession>
+  controller: AbortController
+  pending: number
+}
 
 export function registerTerminalIpc(options: {
   getWindow: () => BrowserWindow | null
   executable: () => string
-  resolveDirectory: (target: TerminalTarget, window: BrowserWindow) => Promise<string | null>
+  resolveLaunch: (target: TerminalTarget, window: BrowserWindow, signal: AbortSignal) => Promise<TerminalLaunchTarget | null>
 }) {
-  const owners = new Map<WebContents, Map<string, DesktopTerminalSession>>()
-  let stopped = false
+  const owners = new Map<WebContents, TerminalOwner>()
 
   async function release(owner: WebContents) {
-    const sessions = owners.get(owner)
+    const entry = owners.get(owner)
+    if (!entry)
+      return
     owners.delete(owner)
-    if (sessions)
-      await Promise.all([...sessions.values()].map(session => session.close()))
+    entry.controller.abort()
+    await Promise.all([...entry.sessions.values()].map(session => session.close()))
+  }
+
+  function ownerFor(owner: WebContents): TerminalOwner {
+    let entry = owners.get(owner)
+    if (!entry) {
+      entry = { sessions: new Map(), controller: new AbortController(), pending: 0 }
+      owners.set(owner, entry)
+      owner.once('destroyed', () => void release(owner))
+    }
+    return entry
+  }
+
+  async function create(window: BrowserWindow, owner: WebContents, target: TerminalTarget): ReturnType<DesktopTerminalApi['create']> {
+    const frame = owner.mainFrame
+    const entry = ownerFor(owner)
+    const { sessions, controller: { signal } } = entry
+    if (sessions.size + entry.pending >= 16)
+      return { error: 'limit' }
+    const current = () => !signal.aborted && !owner.isDestroyed() && owner.mainFrame === frame && options.getWindow()?.webContents === owner
+    entry.pending++
+    const [launch, { DesktopTerminalSession }] = await Promise.all([
+      options.resolveLaunch(target, window, signal),
+      import('./DesktopTerminalSession'),
+    ]).finally(() => { entry.pending-- })
+    if (!launch || !current())
+      return null
+    const terminal = launchTerminal(launch, options.executable)
+    const session = new DesktopTerminalSession(terminal.child, (message) => {
+      if (current() && sessions.has(message.id))
+        owner.send(TERMINAL_EVENT, message)
+    }, terminal.startTimeoutMs)
+    sessions.set(session.id, session)
+    try {
+      await session.ready
+      if (!current())
+        throw new Error('TERMINAL_WINDOW_CLOSED')
+      return { id: session.id, cwd: launch.cwd }
+    }
+    catch (error) {
+      sessions.delete(session.id)
+      await session.close()
+      return current() ? { error: terminal.failure(error) } : null
+    }
   }
 
   ipcMain.handle(TERMINAL_CHANNEL, async (event, raw: unknown) => {
@@ -26,38 +78,14 @@ export function registerTerminalIpc(options: {
     const input = terminalRequestSchema.parse(raw)
     const owner = event.sender
     if (input.action === 'create') {
-      const frame = event.senderFrame
-      const [cwd, { DesktopTerminalSession }] = await Promise.all([options.resolveDirectory(input.target, window!), import('./DesktopTerminalSession')])
-      if (!cwd)
-        return null
-      if (stopped || owner.isDestroyed() || !frame || owner.mainFrame !== frame || options.getWindow()?.webContents !== owner)
-        throw new Error('TERMINAL_WINDOW_CLOSED')
-      let sessions = owners.get(owner)
-      if (!sessions) {
-        sessions = new Map()
-        owners.set(owner, sessions)
-        owner.once('destroyed', () => void release(owner))
-      }
-      if (sessions.size >= 16)
-        throw new Error('TERMINAL_SESSION_LIMIT')
-      const session = new DesktopTerminalSession(options.executable(), cwd, (message) => {
-        if (!owner.isDestroyed() && owners.get(owner)?.has(message.id))
-          owner.send(TERMINAL_EVENT, message)
-      })
-      sessions.set(session.id, session)
       try {
-        await session.ready
-        if (stopped || !owners.has(owner) || owner.isDestroyed() || owner.mainFrame !== frame)
-          throw new Error('TERMINAL_WINDOW_CLOSED')
-        return { id: session.id, cwd }
+        return await create(window!, owner, input.target)
       }
       catch (error) {
-        await session.close()
-        sessions.delete(session.id)
-        throw error
+        return { error: terminalLaunchFailure(error) }
       }
     }
-    const sessions = owners.get(owner)
+    const sessions = owners.get(owner)?.sessions
     const session = sessions?.get(input.id)
     switch (input.action) {
       case 'snapshot': return session?.snapshot() ?? null
@@ -74,7 +102,6 @@ export function registerTerminalIpc(options: {
   })
 
   return async () => {
-    stopped = true
     ipcMain.removeHandler(TERMINAL_CHANNEL)
     await Promise.all([...owners.keys()].map(release))
   }
