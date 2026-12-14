@@ -21,7 +21,7 @@ export function useExtensionFrameEvents(options: {
   const refresh = (frame: ExtensionEventFrame) => {
     frame.projection.publish({ type: 'view:environment:changed', data: { environment: environment() } })
     frame.projection.publish({ type: 'workbench:context:changed', data: { context: context.workbench.value } })
-    frame.projection.publish({ type: 'view:visibility:changed', data: { visible: frame.visible && document.visibilityState === 'visible' } })
+    frame.projection.publish({ type: 'view:visibility:changed', data: { visible: frame.visible && frame.surface.element.ownerDocument.visibilityState === 'visible' } })
     const control = frame.surface.control?.snapshot()
     if (control)
       frame.projection.publish({ type: 'control:changed', data: { control } })

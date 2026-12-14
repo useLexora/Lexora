@@ -52,6 +52,7 @@ import { resolveUserProfile } from '../shell/userProfile'
 import { closeConfirmations, confirmViewClose } from '../workbench/closeConfirmation'
 import { createWorkbenchDataPort } from '../workbench/createWorkbenchDataPort'
 import { desktopWorkbenchKey } from '../workbench/desktopWorkbenchContext'
+import { createContextMovePreparation } from '../workbench/prepareContextMove'
 import { registerResourceContributions } from '../workbench/registerResourceContributions'
 import { useDesktopKeybindings } from '../workbench/useDesktopKeybindings'
 import { useDesktopWorkbench } from '../workbench/useDesktopWorkbench'
@@ -239,6 +240,20 @@ const resources = useTaskResourcePanel({
     },
   },
   closeContextViews: workbench.closeContextViews,
+  prepareContextMove: createContextMovePreparation(
+    () => Object.values(workbench.controller.layout.views),
+    extensionViews,
+    () => message.warning(translateBuddy(stores.applicationSettings.language.value, 'desktop.context.saveBeforeMove')),
+    (tabId, signal): Promise<boolean> => {
+      const language = stores.applicationSettings.language.value
+      return confirmViewClose({
+        title: translateBuddy(language, 'desktop.context.reloadTitle'),
+        content: translateBuddy(language, 'desktop.context.reloadDetail'),
+        cancel: translateBuddy(language, 'common.cancel'),
+        choices: [{ label: translateBuddy(language, 'desktop.context.reloadMove'), type: 'primary' }],
+      }, getResources().groupOf(tabId), signal)
+    },
+  ),
   changeSets: computed(() => selectedTask.value?.workspace.transcript.changeSets.value ?? []),
   runOutputs: computed(() => selectedTask.value?.workspace.transcript.runOutputs.value ?? []),
   onError: error => message.error(error ? resolveLocalChatErrorMessage(error, stores.applicationSettings.language.value) : translateBuddy(stores.applicationSettings.language.value, 'desktop.context.controlFailed')),

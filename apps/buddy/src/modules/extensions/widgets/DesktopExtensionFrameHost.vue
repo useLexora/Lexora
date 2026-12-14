@@ -61,7 +61,12 @@ function isOverlay(surface: ExtensionSurface) {
   return !!item?.manifest.permissions.windowEffects && (!!surface.anchor || item.manifest.contributes.views.some(view => view.id === surface.input.viewType && view.location === 'window-overlay'))
 }
 function send(token: string, frame: Frame, data: ExtensionViewHostMessage) {
-  frame.element.contentWindow?.postMessage({ channel: 'lexora-extension', token, ...data }, '*')
+  const message = { channel: 'lexora-extension', token, ...data }
+  const owner = frame.element.ownerDocument as Document & { postExtensionMessage?: (element: HTMLIFrameElement, message: unknown) => void }
+  if (owner === document)
+    frame.element.contentWindow?.postMessage(message, '*')
+  else
+    owner.postExtensionMessage?.(frame.element, message)
 }
 function notify(_token: string, frame: Frame, event: ExtensionViewNotification) {
   frame.projection.publish(event)
@@ -70,22 +75,58 @@ function environment(): ViewEnvironment {
   return { language: language.value, colorScheme: isDark.value ? 'dark' : 'light', colors: themeColors.value, themeRevision: context.themeRevision?.value ?? 0 }
 }
 const projections = useExtensionFrameEvents({ context, frames, environment, isOverlay })
+const owners = new Set<Document>()
+function trackOwners(next: Set<Document>) {
+  for (const doc of owners) {
+    if (next.has(doc))
+      continue
+    doc.defaultView?.removeEventListener('message', receive)
+    doc.defaultView?.removeEventListener('blur', focused)
+    doc.removeEventListener('visibilitychange', visibilityChanged)
+    owners.delete(doc)
+  }
+  for (const doc of next) {
+    if (owners.has(doc))
+      continue
+    doc.defaultView?.addEventListener('message', receive)
+    doc.defaultView?.addEventListener('blur', focused)
+    doc.addEventListener('visibilitychange', visibilityChanged)
+    owners.add(doc)
+  }
+}
+function disposeFrame(frame: Frame) {
+  frame.data.dispose()
+  frame.projection.dispose()
+  frame.hitRegions?.dispose()
+  frame.layout.dispose()
+  frame.element.remove()
+}
 function visibilityChanged() {
-  for (const [token, frame] of frames) notify(token, frame, { type: 'view:visibility:changed', data: { visible: frame.visible && document.visibilityState === 'visible' } })
+  for (const [token, frame] of frames) notify(token, frame, { type: 'view:visibility:changed', data: { visible: frame.visible && frame.element.ownerDocument.visibilityState === 'visible' } })
 }
 function sync() {
   if (!root.value)
     return
-  const retained = new Set([...views.surfaces.values()].map(surface => surface.session?.token).filter(Boolean))
+  const documents = new Map<string, Document>()
+  for (const surface of views.surfaces.values()) {
+    if (!surface.session)
+      continue
+    // Inactive portals are parked in the main document even for detached tabs.
+    const previous = frames.get(surface.session.token)?.element.ownerDocument
+    const parked = !surface.visible || surface.element.closest('[hidden]')
+    const owner = parked && previous?.defaultView && !previous.defaultView.closed ? previous : surface.element.ownerDocument
+    documents.set(surface.session.token, owner)
+  }
+  trackOwners(new Set(documents.values()))
   for (const [token, frame] of frames) {
-    if (!retained.has(token)) {
-      frame.data.dispose()
-      frame.projection.dispose()
-      frame.hitRegions?.dispose()
-      frame.layout.dispose()
-      frame.element.remove()
-      frames.delete(token)
-    }
+    const target = documents.get(token)
+    if (target === frame.element.ownerDocument)
+      continue
+    // A document change creates a new browsing context. Never route late replies to its replacement.
+    frames.delete(token)
+    if (target)
+      frame.surface.ready = false
+    disposeFrame(frame)
   }
   for (const surface of views.surfaces.values()) {
     const session = surface.session
@@ -103,7 +144,7 @@ function sync() {
           return
         if (frame.visible !== visible) {
           frame.visible = visible
-          notify(session.token, frame, { type: 'view:visibility:changed', data: { visible: frame.visible && document.visibilityState === 'visible' } })
+          notify(session.token, frame, { type: 'view:visibility:changed', data: { visible: frame.visible && frame.element.ownerDocument.visibilityState === 'visible' } })
         }
         if (surface.mount) {
           const bounds = surface.mount.element.getBoundingClientRect()
@@ -134,7 +175,9 @@ function sync() {
       existing.hitRegions?.update({ ...options, visible: options.visible && surface.ready, onLayout: undefined }, surface.regions)
       continue
     }
-    const element = document.createElement('iframe')
+    const owner = surface.element.ownerDocument
+    const container = owner === root.value.ownerDocument ? root.value : owner.body
+    const element = owner.createElement('iframe')
     element.setAttribute('sandbox', 'allow-scripts allow-forms')
     element.setAttribute('referrerpolicy', 'no-referrer')
     element.setAttribute('allow', 'camera \'none\'; microphone \'none\'; geolocation \'none\'; clipboard-read \'none\'; clipboard-write \'none\'; fullscreen \'none\'')
@@ -156,9 +199,9 @@ function sync() {
     projection.onDidChange(event => send(session.token, frame, event))
     frames.set(session.token, frame)
     element.src = session.url
-    root.value.append(element)
+    container.append(element)
     if (hitRegions) {
-      root.value.append(hitRegions.element)
+      container.append(hitRegions.element)
       hitRegions.update({ ...options, visible: options.visible && surface.ready }, surface.regions)
     }
   }
@@ -167,6 +210,7 @@ function sync() {
   props.layout.invalidate()
 }
 function assertFocusedView(frame: Frame, errorCode: string) {
+  const document = frame.element.ownerDocument
   if (!frame.visible || !frame.surface.visible || !frame.surface.eligible || !frame.surface.active || !frame.surface.ready || frame.surface.error || isOverlay(frame.surface) || document.visibilityState !== 'visible' || !document.hasFocus() || document.activeElement !== frame.element)
     throw new Error(errorCode)
 }
@@ -176,8 +220,9 @@ async function receive(event: MessageEvent) {
     return
   const frame = frames.get(data.token)
   const session = frame?.surface.session
-  if (!frame || !session || event.source !== frame.element.contentWindow)
+  if (!frame || !session || (event.currentTarget as Window).document !== frame.element.ownerDocument || !event.source || event.source !== frame.element.contentWindow)
     return
+  const document = frame.element.ownerDocument
   if (data.closeResult) {
     closeRequests.receive(session, data.closeResult)
     return
@@ -251,10 +296,11 @@ async function receive(event: MessageEvent) {
   if (frames.get(data.token) === frame && frame.surface.session === session)
     send(session.token, frame, { id: data.id, ok, value })
 }
-function focused() {
+function focused(event: Event) {
+  const owner = (event.currentTarget as Window).document
   queueMicrotask(() => {
     for (const { element, surface } of frames.values()) {
-      if (document.activeElement === element)
+      if (element.ownerDocument === owner && owner.activeElement === element)
         focusView(surface.input.viewId)
     }
   })
@@ -263,10 +309,10 @@ let heartbeat: ReturnType<typeof setInterval> | undefined
 let lastCheck = performance.now()
 function checkHealth() {
   const now = performance.now()
-  const suspended = document.visibilityState !== 'visible' || now - lastCheck > 3000
+  const suspended = now - lastCheck > 3000
   lastCheck = now
   for (const [token, frame] of frames) {
-    if (suspended) {
+    if (suspended || frame.element.ownerDocument.visibilityState !== 'visible') {
       frame.started = now
       frame.ping = null
       continue
@@ -294,9 +340,6 @@ function checkHealth() {
 watch(() => [...views.surfaces.values()].map(surface => [surface.session, surface.element, surface.visible, surface.eligible, surface.anchor, surface.mount]), sync, { flush: 'post' })
 onMounted(() => {
   views.setLayout(sync)
-  window.addEventListener('message', receive)
-  window.addEventListener('blur', focused)
-  document.addEventListener('visibilitychange', visibilityChanged)
   heartbeat = setInterval(checkHealth, 1000)
   sync()
 })
@@ -305,16 +348,8 @@ onScopeDispose(() => {
   closeRequests.dispose()
   clearInterval(heartbeat)
   views.setLayout(() => {})
-  window.removeEventListener('message', receive)
-  window.removeEventListener('blur', focused)
-  document.removeEventListener('visibilitychange', visibilityChanged)
-  for (const frame of frames.values()) {
-    frame.data.dispose()
-    frame.projection.dispose()
-    frame.hitRegions?.dispose()
-    frame.layout.dispose()
-    frame.element.remove()
-  }
+  trackOwners(new Set())
+  for (const frame of frames.values()) disposeFrame(frame)
   frames.clear()
 })
 </script>

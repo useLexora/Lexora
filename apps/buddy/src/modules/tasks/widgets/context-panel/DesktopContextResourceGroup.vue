@@ -27,7 +27,6 @@ const props = defineProps<{
   windows: ContextPanelGroupTarget[]
   tabs: ContextPanelTab[]
   views: ContextResourceViews
-  canSelectFile: (path: string) => boolean
   context: TaskChatWorkspace['context']
   language: BuddyLocale
   visible: boolean
@@ -59,12 +58,6 @@ const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
 const presentedBrowserTab = shallowRef<string | null>(null)
 const unsupported = computed(() => props.groupId !== 'main' && (activeTab.value?.kind === 'files' || activeTab.value?.kind === 'view' || activeTab.value?.kind === 'artifact') && !props.panel.canTransferTab(activeTab.value.id))
 const presentationPending = computed(() => activeTab.value?.kind === 'browser' && activeTab.value.id !== presentedBrowserTab.value)
-function selectFile(id: string, path: string) {
-  if (props.groupId !== 'main' && !props.canSelectFile(path))
-    message.info(t('desktop.context.moveUnsupported'))
-  else
-    props.panel.selectFile(id, path)
-}
 function focus() {
   props.panel.focusGroup(props.groupId)
   emit('focusTab', activeTab.value)
@@ -112,7 +105,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
     </div>
-    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" @select="selectFile">
+    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" @select="panel.selectFile">
       <template #file-toolbar="bindings">
         <slot name="file-toolbar" v-bind="bindings" />
       </template>

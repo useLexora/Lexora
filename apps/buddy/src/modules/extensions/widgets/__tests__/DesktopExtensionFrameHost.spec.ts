@@ -167,3 +167,126 @@ it('allows clipboard writes only from a focused visible ready frame and preserve
   })
   expect(await request()).toMatchObject({ ok: true, value: null })
 })
+
+it('moves the frame between documents when the surface element changes windows and keeps message handling bound to the owning window', async () => {
+  const installed = shallowRef<ExtensionStatus[]>([{ manifest: extensionManifestSchema.parse({ schemaVersion: 1, id: 'tests.windows', name: 'Windows', version: '1.0.0', apiVersion: 4, engines: { lexora: '*' }, contributes: {} }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] }])
+  const viewRequest = vi.fn<ExtensionApi['viewRequest']>().mockResolvedValue(null)
+  const api: Partial<ExtensionApi> = {
+    openView: async input => ({ id: input.viewId, extensionId: input.extensionId, generation: installed.value[0]!.generation!, token: crypto.randomUUID(), url: 'about:blank' }),
+    closeView: async () => {},
+    viewRequest,
+  }
+  const disposedLayouts = vi.fn()
+  const layout: SurfaceLayout = { attach: () => ({ update: () => {}, dispose: disposedLayouts }), invalidate: () => {} }
+  const controller = new WorkbenchController(new ContributionRegistry())
+  let views!: ExtensionViews
+  const mainElement = document.createElement('div')
+  document.body.append(mainElement)
+  const childHost = document.createElement('iframe')
+  document.body.append(childHost)
+  const childWindow = childHost.contentWindow!
+  const childDocument = childHost.contentDocument!
+  const childElement = childDocument.createElement('div')
+  childDocument.body.append(childElement)
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp({ setup() {
+    views = useExtensionViews(api as ExtensionApi, installed, shallowRef({}))
+    useProvideExtensionContext({ settingsLocation: () => null, state: { installed, api } as ExtensionContext['state'], views, ui: useExtensionUiContributions(installed, controller.configuration), anchors: new SemanticAnchorRegistry(), workbench: shallowRef({ values: {}, pages: [] }), language: shallowRef('en-US'), themeColors: shallowRef({}), isDark: shallowRef(false), endInteraction: () => {}, focusView: () => {}, authoring: { author: shallowRef(''), save: async () => true }, startCreation: async () => {} })
+    return () => h(NMessageProvider, null, { default: () => h(DesktopExtensionFrameHost, { layout }) })
+  } })
+  app.mount(root)
+  let mounted = true
+  disposables.push(() => {
+    if (mounted)
+      app.unmount()
+    root.remove()
+    mainElement.remove()
+    childHost.remove()
+  })
+  const selector = 'iframe[data-extension-view]'
+  const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  const post = (target: Window, source: Window | null, token: string) => {
+    target.dispatchEvent(new MessageEvent('message', { source, data: { channel: 'lexora-extension', token, id: crypto.randomUUID(), method: 'test.method', params: {} } }))
+    return settle()
+  }
+  const input = { extensionId: 'tests.windows', viewId: crypto.randomUUID(), viewType: 'tests.windows.page', resource: null, state: {}, stateVersion: 1 }
+
+  views.show(input, mainElement, true)
+  await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+  const first = document.body.querySelector<HTMLIFrameElement>(selector)!
+  const surface = views.surfaces.get(input.viewId)!
+  const token = surface.session!.token
+  const firstWindow = first.contentWindow!
+  expect(first.ownerDocument).toBe(document)
+  expect(root.contains(first)).toBe(true)
+  surface.ready = true
+
+  // main -> child window
+  views.show(input, childElement, true)
+  await vi.waitFor(() => expect(childDocument.body.querySelector(selector)).not.toBeNull())
+  const second = childDocument.body.querySelector<HTMLIFrameElement>(selector)!
+  expect(second).not.toBe(first)
+  expect(second.ownerDocument).toBe(childDocument)
+  expect(second.parentElement).toBe(childDocument.body)
+  expect(second.dataset.extensionView).toBe(input.viewId)
+  expect(first.isConnected).toBe(false)
+  expect(document.querySelectorAll(selector)).toHaveLength(0)
+  expect(childDocument.querySelectorAll(selector)).toHaveLength(1)
+  expect(surface.ready).toBe(false)
+  expect(surface.session!.token).toBe(token)
+  expect(disposedLayouts).toHaveBeenCalledOnce()
+
+  const relay = vi.fn()
+  Object.defineProperty(childDocument, 'postExtensionMessage', { value: relay })
+  const secondWindow = second.contentWindow!
+  await post(window, secondWindow, token)
+  expect(viewRequest).not.toHaveBeenCalled()
+  await post(childWindow, window, token)
+  await post(childWindow, firstWindow, token)
+  expect(viewRequest).not.toHaveBeenCalled()
+  await post(childWindow, secondWindow, token)
+  expect(viewRequest).toHaveBeenCalledTimes(1)
+  expect(viewRequest).toHaveBeenLastCalledWith(input.viewId, surface.session!.generation, token, 'test.method', {})
+  expect(relay).toHaveBeenCalledWith(second, expect.objectContaining({ channel: 'lexora-extension', token, ok: true }))
+
+  // child window -> main
+  surface.ready = true
+  disposedLayouts.mockClear()
+  views.show(input, mainElement, false)
+  expect(second.isConnected).toBe(true)
+  expect(surface.ready).toBe(true)
+  views.show(input, mainElement, true)
+  await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+  const third = document.body.querySelector<HTMLIFrameElement>(selector)!
+  expect(third).not.toBe(second)
+  expect(third.ownerDocument).toBe(document)
+  expect(root.contains(third)).toBe(true)
+  expect(second.isConnected).toBe(false)
+  expect(childDocument.querySelectorAll(selector)).toHaveLength(0)
+  expect(document.querySelectorAll(selector)).toHaveLength(1)
+  expect(surface.ready).toBe(false)
+  expect(disposedLayouts).toHaveBeenCalledOnce()
+
+  const thirdWindow = third.contentWindow!
+  viewRequest.mockClear()
+  await post(childWindow, thirdWindow, token)
+  await post(window, secondWindow, token)
+  await post(window, window, token)
+  expect(viewRequest).not.toHaveBeenCalled()
+  await post(window, thirdWindow, token)
+  expect(viewRequest).toHaveBeenCalledTimes(1)
+
+  // unmount cleans up frames, layouts and listeners in both documents
+  disposedLayouts.mockClear()
+  app.unmount()
+  mounted = false
+  expect(document.querySelectorAll(selector)).toHaveLength(0)
+  expect(childDocument.querySelectorAll(selector)).toHaveLength(0)
+  expect(third.isConnected).toBe(false)
+  expect(disposedLayouts).toHaveBeenCalledTimes(1)
+  viewRequest.mockClear()
+  await post(window, thirdWindow, token)
+  await post(childWindow, thirdWindow, token)
+  expect(viewRequest).not.toHaveBeenCalled()
+})

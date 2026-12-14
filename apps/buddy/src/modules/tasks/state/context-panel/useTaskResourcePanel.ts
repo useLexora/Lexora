@@ -9,6 +9,7 @@ import type { TaskFile, TaskFileLink } from '@buddy-shared/files/taskFileApi'
 import type { Ref } from 'vue'
 import type { TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
+import type { PrepareContextMove } from './useContextPanelWindows'
 import type { TerminalPanelPort } from './useTaskTerminalSessions'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
@@ -44,6 +45,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   autoCollapse: Readonly<Ref<boolean>>
   linkOpening: Readonly<Ref<BrowserPreferences['linkOpening']>>
   closeContextViews?: (tabIds: readonly string[], signal?: AbortSignal, windowId?: string) => Promise<boolean>
+  prepareContextMove?: PrepareContextMove
   browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'onStateChanged' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
 }
 
@@ -56,7 +58,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     focusContextGroup: id => focusWindow(id),
     canOpenInGroup: (tab, groupId) => canOpenInGroup(tab, groupId),
   })
-  const groupWindows = useContextPanelWindows(taskContext, closeGroup, options.onError)
+  const groupWindows = useContextPanelWindows(taskContext, closeGroup, options.onError, options.prepareContextMove)
   focusWindow = groupWindows.focusWindow
   canOpenInGroup = groupWindows.canOpenInGroup
   const terminals = useTaskTerminalSessions(options.terminal, taskContext)

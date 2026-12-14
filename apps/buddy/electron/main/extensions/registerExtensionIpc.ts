@@ -35,6 +35,7 @@ import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationD
 import { EXTENSION_IPC, extensionError, extensionManagementSchema } from '../../../shared/extensions/extensionApi'
 import { ExtensionCompatibilityError } from '../../../shared/extensions/extensionCompatibility'
 import { extensionReferenceCaptureSchema } from '../../../shared/extensions/extensionReferences'
+import { contextWindowsOf, setContentWindowFrameNavigationPolicy } from '../contentWindowRegistry'
 import { assertTrustedSender } from '../ipc'
 import { createCredentialVault } from '../secrets/CredentialVault'
 import { compileExtension } from './compileExtension'
@@ -90,6 +91,7 @@ export function registerExtensionIpc(options: {
   }
   const protocol = new ExtensionProtocol(store)
   const stopProtocol = protocol.install(session.defaultSession, 'view')
+  const stopContentWindowFramePolicy = setContentWindowFrameNavigationPolicy(url => protocol.validViewUrl(url))
   const hosts = new Set<SandboxedExtensionHost>()
   const replies = new Map<string, { kind: ExtensionWorkbenchEvent['kind'], finish: (result: ExtensionWorkbenchResult) => void }>()
   const bound = new Map<BrowserWindow, { hide: () => void, reset: () => void, navigate: (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => void }>()
@@ -110,7 +112,7 @@ export function registerExtensionIpc(options: {
   const service = new ExtensionService(store, {
     desktopAvailable: () => false,
     documents: options.documents,
-    clipboard: createExtensionClipboard(options.getWindow),
+    clipboard: createExtensionClipboard(options.getWindow, contextWindowsOf),
     taskCleanup: options.conversationCleanup ? createExtensionTaskCleanup(options.conversationCleanup) : undefined,
     shellsChanged: options.shellsChanged,
     skillsChanged: options.skillsChanged,
@@ -432,6 +434,7 @@ export function registerExtensionIpc(options: {
         current.webContents.off('did-start-navigation', binding.navigate)
         current.webContents.off('render-process-gone', binding.reset)
       }
+      stopContentWindowFramePolicy()
       stopProtocol()
       ipcMain.removeHandler(EXTENSION_IPC.request)
       ipcMain.removeHandler(EXTENSION_IPC.hostRequest)

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { prepareContentWindow } from '../contentWindowDocument'
 
@@ -8,16 +10,34 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function openChild() {
+function openChild(kind: 'context' | 'task' = 'task') {
   const frame = document.body.appendChild(document.createElement('iframe'))
   const child = frame.contentWindow!
-  const prepared = prepareContentWindow(child, 'task', 'item', 'Title')
+  const prepared = prepareContentWindow(child, kind, 'item', 'Title')
   cleanup.push(() => {
     prepared.dispose()
     frame.remove()
   })
   return { doc: child.document, ...prepared }
 }
+
+it('permits only extension frames in resource windows and no frames in task windows', () => {
+  for (const kind of ['context', 'task'] as const) {
+    const { doc } = openChild(kind)
+    const policy = doc.head.querySelector('meta')!.content
+    if (kind === 'context') {
+      const source = doc.querySelector('script')!.textContent!
+      const hash = `'sha256-${createHash('sha256').update(source).digest('base64')}'`
+      expect(policy).toContain(`script-src ${hash};`)
+      expect(readFileSync('index.html', 'utf8')).toContain(`script-src 'self' ${hash};`)
+    }
+    else {
+      expect(policy).toContain('script-src \'none\'')
+      expect(doc.querySelector('script')).toBeNull()
+    }
+    expect(policy).toContain(kind === 'context' ? 'frame-src lexora-extension:;' : 'frame-src \'none\';')
+  }
+})
 
 it('propagates a style edit to each window without rereading unrelated sheets', async () => {
   const changed = document.head.appendChild(document.createElement('style'))

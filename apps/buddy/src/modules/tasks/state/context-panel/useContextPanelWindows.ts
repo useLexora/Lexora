@@ -1,4 +1,5 @@
 import type { ContentWindowPlacement } from '@buddy-electron/shared/contentWindowPlacement'
+import type { ClosePreparation } from '@buddy-shared/lifecycle/closePreparation'
 import type { TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import type { useTaskContextPanel } from './useTaskContextPanel'
 import { onScopeDispose, shallowRef, watch } from 'vue'
@@ -19,10 +20,14 @@ export interface ContextWindowHost {
 
 type Context = ReturnType<typeof useTaskContextPanel>
 
-export function useContextPanelWindows(context: Context, closeGroup: (id: string, signal: AbortSignal) => Promise<boolean>, onError: () => void) {
+// Confirms moving file and view tabs (and the child views they own) to another document, where an iframe reloads. False cancels the move.
+export type PrepareContextMove = (tabIds: readonly string[], signal: AbortSignal) => Promise<ClosePreparation | false>
+
+export function useContextPanelWindows(context: Context, closeGroup: (id: string, signal: AbortSignal) => Promise<boolean>, onError: () => void, prepareMove?: PrepareContextMove) {
   const host = shallowRef<ContextWindowHost | null>(null)
   const pending = new Map<string, Promise<void>>()
   const transferringGroups = new Set<string>()
+  const preparingTabs = new Set<string>()
   const closingGroups = new Map<string, AbortController>()
   const collapseRevisionByTab = new Map<string, number>()
   let panelVisibilityRevision = 0
@@ -160,9 +165,27 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
     const id = target === 'new' ? crypto.randomUUID() : target
     if (!returning && target !== 'new' && id !== 'main' && (!context.groupIds.value.includes(id) || !owner.has(id)))
       return null
+    // Only file and view tabs reload when they cross documents; ordinary tabs never go through the confirmation.
+    const preparing = prepareMove
+      ? ids.filter((member) => {
+          const kind = context.allTabs.value.find(item => item.id === member)?.kind
+          return kind === 'files' || kind === 'view'
+        })
+      : []
+    if (preparing.some(member => preparingTabs.has(member)))
+      return null
     if (!tab)
       transferringGroups.add(from)
+    const preparation = new AbortController()
+    let plan: ClosePreparation | null = null
+    for (const member of preparing) preparingTabs.add(member)
     try {
+      if (prepareMove && preparing.length) {
+        const prepared = await prepareMove(preparing, preparation.signal)
+        if (!prepared)
+          return null
+        plan = prepared
+      }
       if (target === 'new')
         await ensure(id, owner, tab?.placement, tab?.inactive ? { inactive: true } : undefined)
       const members = context.groupTabs(from)
@@ -171,6 +194,9 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
         : members.length === ids.length && members.every((member, index) => member.id === ids[index])
           && (from !== 'main' || context.selectionScope.value === scope)
       if (host.value !== owner || !current || !allowed() || (!returning && id !== 'main' && !owner.has(id)))
+        return null
+      // The confirmed views must be unchanged, or the user confirmed a different move.
+      if (plan && !plan.validate())
         return null
       const detachPanel = !tab && from === 'main' && target === 'new' && context.isOpen.value
       const source = detachPanel ? context.getSource() : null
@@ -211,6 +237,8 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
       return null
     }
     finally {
+      preparation.abort()
+      for (const member of preparing) preparingTabs.delete(member)
       if (!tab)
         transferringGroups.delete(from)
       if (target === 'new' && owner.has(id) && !context.groupIds.value.includes(id))

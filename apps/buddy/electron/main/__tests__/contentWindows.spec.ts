@@ -2,6 +2,7 @@ import type { BrowserWindow, HandlerDetails, WindowOpenHandlerResponse } from 'e
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
+import { contextWindowsOf, setContentWindowFrameNavigationPolicy } from '../contentWindowRegistry'
 import { installContentWindows } from '../contentWindows'
 
 const workArea = { x: 0, y: 0, width: 1920, height: 1080 }
@@ -218,6 +219,34 @@ describe('workbench content window admission', () => {
       expect(f.open(previewName).action).toBe('deny')
       expect(f.end(ticket)).toBeNull()
     }
+  })
+
+  it('lets only registered context windows load registered extension view frames', () => {
+    const f = fixture()
+    const view = 'lexora-extension://token/__view.html'
+    onTestFinished(setContentWindowFrameNavigationPolicy(url => url === view))
+    f.open(f.reserve(f.event, 'context') as string).createWindow!({})
+    const context = PreviewWindow.created.at(-1)!
+    f.open(f.reserve(f.event, 'task') as string).createWindow!({})
+    const task = PreviewWindow.created.at(-1)!
+    const navigate = (win: PreviewWindow, params: { isMainFrame: boolean, url: string }) => {
+      const preventDefault = vi.fn()
+      win.webContents.emit('will-frame-navigate', { preventDefault, ...params })
+      return preventDefault
+    }
+    expect(navigate(context, { isMainFrame: false, url: view })).not.toHaveBeenCalled()
+    for (const params of [{ isMainFrame: true, url: view }, { isMainFrame: false, url: 'lexora-extension://other/__view.html' }, { isMainFrame: false, url: 'https://example.invalid/' }])
+      expect(navigate(context, params)).toHaveBeenCalledOnce()
+    expect(navigate(task, { isMainFrame: false, url: view })).toHaveBeenCalledOnce()
+    for (const name of ['will-redirect', 'will-attach-webview']) {
+      const preventDefault = vi.fn()
+      context.webContents.emit(name, { preventDefault })
+      expect(preventDefault).toHaveBeenCalledOnce()
+    }
+    expect(context.webContents.setWindowOpenHandler.mock.calls[0]![0]()).toEqual({ action: 'deny' })
+    expect(contextWindowsOf(f.owner as unknown as BrowserWindow)).toEqual([context])
+    context.destroy()
+    expect(contextWindowsOf(f.owner as unknown as BrowserWindow)).toEqual([])
   })
 
   it('rejects malformed placement and falls back to visible bounds after display changes', () => {

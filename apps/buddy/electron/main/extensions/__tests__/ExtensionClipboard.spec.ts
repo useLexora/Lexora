@@ -33,6 +33,23 @@ it.each(['visible', 'minimized', 'focused', 'destroyed', 'frame'] as const)('den
   expect(native.read).not.toHaveBeenCalled()
   expect(native.write).not.toHaveBeenCalled()
 })
+it('authorizes only a really focused plugin iframe inside a registered context window', async () => {
+  const state = { child: true, visible: true, url: session.url }
+  const main = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => false, webContents: { isDestroyed: () => false, focusedFrame: null } }
+  const child = { isDestroyed: () => false, isVisible: () => state.visible, isMinimized: () => false, isFocused: () => state.child, webContents: { isDestroyed: () => false, get focusedFrame() {
+    return { url: state.url }
+  } } }
+  const api = createExtensionClipboard(() => main as unknown as BrowserWindow, owner => owner === (main as unknown as BrowserWindow) ? [child as unknown as BrowserWindow] : [])
+  await api.write(session, { text: 'ok' }, valid)
+  expect(native.write).toHaveBeenCalledOnce()
+  for (const change of [{ child: false }, { child: true, visible: false }, { visible: true, url: 'lexora-extension://other/__view.html' }]) {
+    Object.assign(state, change)
+    await expect(api.write(session, { text: 'private' }, valid)).rejects.toThrow('EXTENSION_CLIPBOARD_UNAVAILABLE')
+  }
+  state.url = session.url
+  await expect(createExtensionClipboard(() => main as unknown as BrowserWindow).write(session, { text: 'private' }, valid)).rejects.toThrow('EXTENSION_CLIPBOARD_UNAVAILABLE')
+  expect(native.write).toHaveBeenCalledOnce()
+})
 it('reads only bounded text/HTML from one clipboard snapshot and atomically writes both formats', async () => {
   const { api } = fixture()
   const html = '<table data-copy-id="table-1"><tr><td>中文</td></tr></table>'

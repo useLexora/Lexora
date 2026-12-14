@@ -8,6 +8,7 @@ import { contentWindowOpenOptionsSchema, contentWindowPlacementSchema } from '..
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { installContentWindowDragPreview, isWindowInDragPreview } from './contentWindowDragPreview'
 import { contentWindowBounds, observeContentWindowPlacement, supportsWindowPosition } from './contentWindowPlacement'
+import { allowsContentWindowFrame, registerContextWindow } from './contentWindowRegistry'
 import { holdKwinDropWindowTitle, prepareKwinTaskDrop, supportsKwinTaskDrag } from './kwinTaskDrag'
 import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { applyWindowFrameAppearance, desktopWindowFrame, electronThemeColor, readDesktopWindowState } from './windowAppearance'
@@ -60,12 +61,17 @@ function focusWindow(window: BrowserWindow) {
   window.focus()
 }
 
-function createIsolatedChild(options: BrowserWindowConstructorOptions) {
+function createIsolatedChild(options: BrowserWindowConstructorOptions, allowExtensionViewFrames = false) {
   const child = new BrowserWindow(options)
   child.removeMenu()
   child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   child.webContents.on('will-attach-webview', event => event.preventDefault())
-  child.webContents.on('will-frame-navigate', event => event.preventDefault())
+  // 仅已登记的资源子窗可加载已登记的插件视图 iframe（与主窗口 guardNavigation 同一判定）；主 frame 与其他导航一律拦截。
+  child.webContents.on('will-frame-navigate', (event) => {
+    if (allowExtensionViewFrames && event.isMainFrame === false && allowsContentWindowFrame(event.url))
+      return
+    event.preventDefault()
+  })
   child.webContents.on('will-redirect', event => event.preventDefault())
   return child
 }
@@ -184,11 +190,15 @@ export function installContentWindows(
       createWindow(options) {
         if ('preview' in ticket)
           return ticket.preview.open(() => createIsolatedChild(options))
-        const child = createIsolatedChild(options)
+        const child = createIsolatedChild(options, ticket.kind === 'context')
         if (ticket.kwinDrop)
           holdKwinDropWindowTitle(child, frameName, owner.getTitle())
         const entry = { kind: ticket.kind, window: child, released: false }
         windows.set(frameName, entry)
+        if (ticket.kind === 'context') {
+          const unregister = registerContextWindow(owner, child)
+          child.once('closed', unregister)
+        }
         const publishState = () => {
           if (!contents.isDestroyed() && windows.has(frameName) && !child.isDestroyed())
             contents.send(DESKTOP_IPC_CHANNELS.contentWindowStateChanged, { name: frameName, state: readDesktopWindowState(child) })

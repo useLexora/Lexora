@@ -4,11 +4,18 @@ import type { ExtensionClipboardData } from '../../../shared/extensions/extensio
 import { clipboard, ClipboardItem } from 'electron'
 import { EXTENSION_CLIPBOARD_BYTES_LIMIT, extensionClipboardSchema } from '../../../shared/extensions/extensionClipboard'
 
-export function createExtensionClipboard(getWindow: () => BrowserWindow | null): NonNullable<ExtensionServicePorts['clipboard']> {
+export function createExtensionClipboard(
+  getWindow: () => BrowserWindow | null,
+  getContextWindows: (owner: BrowserWindow) => BrowserWindow[] = () => [],
+): NonNullable<ExtensionServicePorts['clipboard']> {
   function authorize(url: string, assertCurrent: () => void) {
     assertCurrent()
     const owner = getWindow()
-    if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || !owner.isFocused() || owner.webContents.isDestroyed() || owner.webContents.focusedFrame?.url !== url)
+    if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed())
+      throw new Error('EXTENSION_CLIPBOARD_UNAVAILABLE')
+    // 主窗口或该主窗口已登记的资源子窗，任一处于前台且真实聚焦的 frame 即为该插件视图时才授权。
+    const focused = [owner, ...getContextWindows(owner)].some(window => !window.isDestroyed() && !window.webContents.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused() && window.webContents.focusedFrame?.url === url)
+    if (!focused)
       throw new Error('EXTENSION_CLIPBOARD_UNAVAILABLE')
   }
   return {
