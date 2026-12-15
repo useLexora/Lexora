@@ -77,6 +77,10 @@ export function requireRunRecord(value: unknown, id: string): RunRecord {
   return toRunRecord(row)
 }
 
+export function readRunExecutionContext(value: string | null): SpaceExecutionContext | null {
+  return value ? spaceExecutionContextSchema.parse(JSON.parse(value)) : null
+}
+
 export function toRunRecord(row: RunRow): RunRecord {
   return {
     schedulingLane: row.scheduling_lane,
@@ -101,9 +105,7 @@ export function toRunRecord(row: RunRow): RunRecord {
     status: row.status,
     piSessionFile: row.pi_session_file,
     errorCode: row.error_code,
-    executionContext: row.execution_context_json
-      ? spaceExecutionContextSchema.parse(JSON.parse(row.execution_context_json))
-      : null,
+    executionContext: readRunExecutionContext(row.execution_context_json),
     executionProfile: row.execution_profile,
     startedAt: row.started_at,
     completedAt: row.completed_at,

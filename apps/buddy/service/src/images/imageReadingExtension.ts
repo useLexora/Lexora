@@ -3,6 +3,7 @@ import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { ImageBlobStore } from '../attachments/ImageBlobStore'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'
 import type { ImageReadingMaterialWriter } from './ImageReadingMaterialStore'
 import type { ImageReader, ImageReadingImage } from './ImageReadingService'
 import { Buffer } from 'node:buffer'
@@ -34,12 +35,32 @@ export const IMAGE_READING_DISCLOSURE: BuddyToolDisclosurePolicy = {
   tools: [IMAGE_TOOLS.read],
 }
 
-export interface ImageReadingExtensionOptions {
+interface ImageReadingOptions {
   cwd: string
   store: ImageBlobStore
   readImage: ImageReader
+}
+
+export type ImageReadingExtensionOptions = ImageReadingOptions & ({
+  linux?: never
   writeMaterial: ImageReadingMaterialWriter
   getGrants: (toolCallId: string) => readonly DirectoryGrant[]
+} | {
+  linux: Pick<LinuxSessionWorkspace, 'bytes'> & {
+    signal: AbortSignal
+    assertCurrent: (toolCallId: string, input: unknown) => void
+    readSnapshot: (reference: string, maxBytes: number, signal: AbortSignal) => Promise<Buffer>
+  }
+  writeMaterial?: never
+})
+
+function isLinuxSnapshot(reference: string): boolean {
+  return /^(?:attachment|artifact):[\w.-]{1,256}$/.test(reference)
+}
+
+function invalidReference(value: string, linux: boolean): boolean {
+  return (value.startsWith('image:') && !isImageReference(value))
+    || (linux && /^(?:attachment|artifact):/.test(value) && !isLinuxSnapshot(value))
 }
 
 export function createImageReadingCapability(options: ImageReadingExtensionOptions): BuddyCapability {
@@ -47,9 +68,10 @@ export function createImageReadingCapability(options: ImageReadingExtensionOptio
     classify(event) {
       if (event.toolName !== IMAGE_READING_TOOL_NAME)
         return null
-      if (!Check(imageReadingParameters, event.input) || event.input.images.some(value => value.startsWith('image:') && !isImageReference(value)))
+      if (!Check(imageReadingParameters, event.input) || event.input.images.some(value => invalidReference(value, !!options.linux)))
         return createToolClassificationFailure('VALIDATION_FAILED')
-      return { access: 'read', paths: event.input.images.filter(value => !isImageReference(value)).map(path => ({ mode: 'existing', path })) }
+      const paths = event.input.images.filter(value => !isImageReference(value) && !(options.linux && isLinuxSnapshot(value)))
+      return { access: 'read', paths: paths.map(path => ({ mode: 'existing', path })) }
     },
     disclosure: [IMAGE_READING_DISCLOSURE],
     extension: {
@@ -65,25 +87,37 @@ export function createImageReadingTool(options: ImageReadingExtensionOptions) {
   return defineTool({
     ...IMAGE_TOOLS.read,
     label: 'Inspect images',
-    description: 'Answer visual questions about one or more images using the configured image reader. Accepts local paths and saved tool-image references. Returns images for native vision or sourced observations from the independent vision model; a text-only chat model can use this tool. This inspects images, it does not generate or deliver them.',
+    description: [
+      'Answer visual questions about one or more images using the configured image reader.',
+      options.linux
+        ? 'Use authorized Linux paths, attachment:<attachmentId> or artifact:<artifactId> for visible task snapshots, or image:<sha256> from tools on this branch. Snapshot handles are not filesystem paths.'
+        : 'Accepts local paths and saved tool-image references.',
+      'Returns images for native vision or sourced observations from the independent vision model; a text-only chat model can use this tool. This inspects images, it does not generate or deliver them.',
+    ].join(' '),
     parameters: imageReadingParameters,
     promptGuidelines: [
       'Use images already supplied natively directly. For images supplied only as paths or references, use lexora_image_read with a focused question. Send all relevant images together for comparisons; preserve their order and explain each role in the question. A prior description is limited evidence; inspect again for new details or uncertainty.',
       'Use understand for visual states, colors, positions, charts and image comparisons. extract transcribes text and cannot establish selected controls or switch states. To verify a generated or edited image, inspect its returned output path against the user requirements; successful generation alone does not establish visual correctness.',
     ],
     async execute(toolCallId, input, signal, _onUpdate, context) {
-      if (!Check(imageReadingParameters, input) || !context.model)
+      if (!Check(imageReadingParameters, input) || input.images.some(value => invalidReference(value, !!options.linux)) || !context.model)
         throw new Error('VALIDATION_FAILED')
-      const executionSignal = signal ?? context.signal ?? new AbortController().signal
+      const toolSignal = signal ?? context.signal ?? new AbortController().signal
+      const executionSignal = options.linux ? AbortSignal.any([options.linux.signal, toolSignal]) : toolSignal
       executionSignal.throwIfAborted()
+      options.linux?.assertCurrent(toolCallId, input)
       const images: ImageReadingImage[] = []
       let remainingBytes: number = imageReadingLimits.inputBytes
       for (const reference of input.images) {
         executionSignal.throwIfAborted()
+        if (remainingBytes <= 0)
+          throw new Error('IMAGE_READING_UNSUPPORTED')
         const image = await readSource(reference, toolCallId, context, options, executionSignal, remainingBytes)
         remainingBytes -= Buffer.byteLength(image.image.data, 'base64')
         images.push(image)
       }
+      executionSignal.throwIfAborted()
+      options.linux?.assertCurrent(toolCallId, input)
       const result = await options.readImage({
         images,
         request: imageReadingRequest(context),
@@ -111,13 +145,19 @@ async function readSource(reference: string, toolCallId: string, context: Extens
     }
     throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
   }
-  if (reference.startsWith('image:'))
-    throw new Error('VALIDATION_FAILED')
-  const path = filePaths.resolveInput(reference, context.cwd || options.cwd)
-  const resolved = await resolveGrantedPath(options.getGrants(toolCallId), path, 'existing')
-  const bytes = await readBoundedFile(resolved.root, resolved.canonicalPath, remainingBytes, signal)
+  let bytes: Buffer
+  if (options.linux) {
+    bytes = isLinuxSnapshot(reference)
+      ? await options.linux.readSnapshot(reference, remainingBytes, signal)
+      : await options.linux.bytes(reference, remainingBytes, signal)
+  }
+  else {
+    const path = filePaths.resolveInput(reference, context.cwd || options.cwd)
+    const resolved = await resolveGrantedPath(options.getGrants(toolCallId), path, 'existing')
+    bytes = await readBoundedFile(resolved.root, resolved.canonicalPath, remainingBytes, signal)
+  }
   const mimeType = detectReadingImageMime(bytes)
-  if (!mimeType)
+  if (!mimeType || bytes.byteLength > remainingBytes)
     throw new Error('IMAGE_READING_UNSUPPORTED')
   signal.throwIfAborted()
   return { reference, image: { type: 'image', mimeType, data: bytes.toString('base64') } }

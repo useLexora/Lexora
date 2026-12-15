@@ -13,6 +13,7 @@ import type {
 } from './turnTypes'
 import { BuddyAgentRunError } from '../../runs/runError'
 import { SkillError } from '../../skills/skillFiles'
+import { formatBuddySkillPrompt } from '../../skills/SkillService'
 import { createBuddyInputReference } from '../context/BuddyInputReference'
 import { recoverRunActorSnapshot } from '../sessions/recovery/recoverRunActorSnapshot'
 
@@ -101,13 +102,17 @@ export class BuddyRunExecutionPlanner {
     if (!input?.prompt.trim())
       throw new BuddyAgentRunError('RUN_INPUT_NOT_FOUND')
     const selections = input.contextItems.flatMap(item => item.kind === 'skill' ? [item.skill ?? item.value] : [])
+    const available = session.resources.availableSkillReferences ?? session.resources.skillReferences
     for (const selection of selections) {
-      if (typeof selection !== 'string' && !(session.resources.availableSkillReferences ?? session.resources.skillReferences).some(skill => skill.id === selection.id && skill.name === selection.name))
+      if (typeof selection !== 'string' && !available.some(skill => skill.id === selection.id && skill.name === selection.name))
         throw new SkillError('SKILL_CHANGED')
     }
-    const selectedSkills = await this.#options.skills.materializeForSpace(conversation.spaceId, selections)
-    for (const { reference: selected } of selectedSkills) {
-      if (!(session.resources.availableSkillReferences ?? session.resources.skillReferences).some(skill => skill.id === selected.id && skill.name === selected.name && skill.revision === selected.revision))
+    const selectedSkills = await this.#options.skills.materializeForSpace(conversation.spaceId, selections, session.linuxWorkspace?.environment ?? null)
+    for (const skill of selectedSkills) {
+      const selected = skill.reference
+      if (session.linuxWorkspace && !input.prompt.includes(formatBuddySkillPrompt(skill)))
+        throw new SkillError('SKILL_CHANGED')
+      if (!available.some(item => item.id === selected.id && item.name === selected.name && item.revision === selected.revision))
         throw new SkillError('SKILL_CHANGED')
     }
     const { images, documents, resourceLabels } = await this.#options.attachments.resolveInputReferences(

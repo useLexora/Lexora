@@ -30,7 +30,7 @@ export interface TerminalSnapshot {
   exitCode: number | null
 }
 
-export const terminalLaunchFailureSchema = z.enum(['directory', 'limit', 'timeout', 'wslIdentity', 'wslDirectory', 'wslRuntime', 'wslShell', 'failed'])
+export const terminalLaunchFailureSchema = z.enum(['directory', 'limit', 'timeout', 'wslIdentity', 'wslDirectory', 'wslRuntime', 'wslShell', 'sshDisabled', 'sshIdentity', 'sshRuntime', 'failed'])
 export type TerminalLaunchFailure = z.infer<typeof terminalLaunchFailureSchema>
 
 export interface DesktopTerminalApi {

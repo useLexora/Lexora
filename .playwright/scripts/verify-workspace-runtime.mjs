@@ -9,8 +9,10 @@ import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { inspectWslDirectory, prepareWslWorkspaceRuntime, probeWslIdentity, spawnWslShellSupervisor, startWslFileService, statWslPath } from '../../apps/buddy/platform/wsl/workspaceRuntime.ts'
-import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
+import { inspectLinuxDirectory, inspectWslDirectory, prepareReleasedLinuxRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, readLinuxFileBytes, searchLinuxFiles, spawnLinuxFileService, spawnLinuxShellSupervisor, startWslFileService, statLinuxPath } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
+import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntimeDownload.ts'
+import { SshHostStore } from '../../apps/buddy/platform/ssh/sshHosts.ts'
+import { probeSshWorkspace, sshCommand } from '../../apps/buddy/platform/ssh/sshTransport.ts'
 import { RELEASES_API, REPOSITORY_URL } from '../../apps/buddy/shared/releases/repository.ts'
 import { workspaceRuntimeArtifactName } from '../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../packaging/shared/cli-output.mjs'
@@ -140,7 +142,7 @@ async function verifyExternalChange(open, path, change) {
   }
 }
 
-async function verifyShell(open, cwd, home, uid) {
+async function verifyShell(open, cwd, home, uid, checkProxy = process.platform === 'linux') {
   const launch = { executionId: randomUUID(), dispatchId: randomUUID() }
   const child = open(JSON.stringify(launch))
   const closed = new Promise((resolve, reject) => {
@@ -172,7 +174,7 @@ async function verifyShell(open, cwd, home, uid) {
       command: 'set -eu\npwd -P\nid -u\necho "$HOME"\ntest ! -v UNRELATED_HOST_VALUE || exit 19\necho "子进程" >&2\nsleep 60 &\nexit 17',
       environment: { HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
     }
-    if (process.platform === 'linux')
+    if (checkProxy)
       request.command = `test "$HTTPS_PROXY" = http://localhost:8080 && test "$NO_PROXY" = "example.test,localhost,127.0.0.1,::1" && test "$no_proxy" = "$NO_PROXY" || exit 18\n${request.command}`
     child.stdin.write(`${JSON.stringify(request)}\n`)
     assert.deepEqual(JSON.parse((await diagnostics.next()).value), { type: 'children_reaped', protocol: 1 })
@@ -230,6 +232,84 @@ async function verifyTerminal(bootstrap, version, digest, uid, home, user, cwd) 
   }
 }
 
+async function fileCommands(input, open) {
+  const child = await open()
+  const exit = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', resolve)
+  })
+  child.stdin.end(`${input.map((command, index) => JSON.stringify({ id: index + 1, command })).join('\n')}\n`)
+  const parts = []
+  const stderr = []
+  child.stderr.on('data', chunk => stderr.push(chunk))
+  for await (const chunk of child.stdout)
+    parts.push(chunk)
+  assert.equal(await exit, 0, Buffer.concat(stderr).toString('utf8'))
+  const [ready, ...results] = Buffer.concat(parts).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(ready, { event: 'ready', version: 2 })
+  return results.filter(row => row.id)
+}
+
+async function verifySsh(archive, alias, bootstrap, version) {
+  const directory = await mkdtemp(join(tmpdir(), 'lexora-ssh-check-'))
+  const hosts = new SshHostStore(directory)
+  const signal = AbortSignal.timeout(150_000)
+  const profile = randomUUID()
+  try {
+    await hosts.requireConfigured(alias)
+    const workspace = await probeSshWorkspace(alias, signal)
+    const fixture = async (script, ...args) => {
+      const call = sshCommand(workspace, script, args)
+      return (await promisify(execFile)(call.binary, call.args, { env: call.env, timeout: 15_000 })).stdout.trim()
+    }
+    const target = await fixture('case "$(uname -m)" in x86_64) echo linux-x64 ;; aarch64) echo linux-arm64 ;; *) exit 9 ;; esac')
+    const options = { workspace, directory, version, target, signal, bootstrap }
+    await importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory: dirname(archive) })
+    const runtime = await prepareReleasedLinuxRuntime(options)
+    await hosts.update({ action: 'import', workspace })
+    await hosts.authorize(workspace)
+    const root = await fixture('mktemp -d /tmp/lexora-ssh-XXXXXXXX')
+    assert.match(root, /^\/tmp\/lexora-ssh-[A-Za-z0-9]+$/)
+    try {
+      const filename = '预算 \'one two\' $.txt'
+      const fullPath = `${root}/${filename}`
+      assert.equal((await inspectLinuxDirectory(workspace, root, 0, bootstrap, signal)).path, root)
+      await assert.rejects(statLinuxPath({ ...workspace, identity: '0'.repeat(64) }, root, bootstrap), { message: 'SSH_IDENTITY_CHANGED' })
+      await assert.rejects(statLinuxPath({ ...workspace, uid: workspace.uid + 1 }, root, bootstrap), { message: 'SSH_IDENTITY_CHANGED' })
+      await assert.rejects(statLinuxPath(workspace, fullPath, bootstrap), { message: 'FILE_NOT_FOUND' })
+      const open = () => spawnLinuxFileService(runtime, profile, bootstrap, signal)
+      const register = { type: 'register', key: 'workspace', path: root }
+      const operationId = randomUUID()
+      const request = { root: 'workspace', path: filename, operationId, action: { kind: 'createFile' } }
+      const mutation = { type: 'mutate', request }
+      assert.equal((await fileCommands([register, mutation], open))[1].result.status, 'applied')
+      await fixture('printf retained > "$1"; ln -s /etc/hostname "$2/escape"; mkdir "$2/.ssh"; printf retained > "$2/.ssh/ignored.txt"', fullPath, root)
+      const recovered = await fileCommands([register, { type: 'query', operationId }, mutation, { type: 'read', root: 'workspace', path: filename }], open)
+      assert.equal(recovered[1].result.operationId, operationId)
+      assert.equal(recovered[2].result.status, 'applied')
+      assert.equal(recovered[3].result.text, 'retained')
+      const metadata = await statLinuxPath(workspace, fullPath, bootstrap)
+      assert.equal((await readLinuxFileBytes(runtime, bootstrap, root, fullPath, 128, signal, metadata)).toString(), 'retained')
+      await assert.rejects(readLinuxFileBytes(runtime, bootstrap, root, `${root}/escape`, 128, signal, metadata))
+      await assert.rejects(readLinuxFileBytes(runtime, bootstrap, root, fullPath, 128, signal, { ...metadata, identity: 'changed' }))
+      const find = await searchLinuxFiles(runtime, bootstrap, root, root, { kind: 'find', pattern: '*.txt', limit: 10 }, signal)
+      assert.deepEqual(find.entries, [filename])
+      const grep = await searchLinuxFiles(runtime, bootstrap, root, root, { kind: 'grep', pattern: 'retained', glob: '*.txt', limit: 10 }, signal)
+      assert.deepEqual(grep.entries, [`${filename}:1:retained`])
+      await verifyShell(launch => spawnLinuxShellSupervisor({ runtime, workspace, bootstrap }, root, launch), root, workspace.home, workspace.uid, false)
+      await hosts.update({ alias, action: 'disable' })
+      await assert.rejects(hosts.authorize(workspace), { message: 'SSH_HOST_DISABLED' })
+      writeOutput(`Verified OpenSSH discovery, enable/disable, identity, file transfer, symlink denial, search, offline operation recovery and supervised shell (${target})`)
+    }
+    finally {
+      await fixture('rm -rf -- "$1" "$HOME/.local/share/lexora/workspace-runtime/state/$2"', root, profile)
+    }
+  }
+  finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
 async function verifyWindows(archive, distributionId, script, version, digest, windowsFileReader) {
   assert(distributionId, 'Supply the registration ID of a WSL 2 test distribution')
   const signal = AbortSignal.timeout(180_000)
@@ -245,27 +325,11 @@ async function verifyWindows(archive, distributionId, script, version, digest, w
   const workspace = await fixture('/bin/sh', '-c', 'exec mktemp -d /tmp/lexora-wsl-XXXXXXXX')
   assert.match(workspace, /^\/tmp\/lexora-wsl-[a-zA-Z0-9]+$/)
   const profile = randomUUID()
-  async function commands(input, open = () => startWslFileService(runtime, profile, bootstrap, signal)) {
-    const child = await open()
-    const exit = new Promise((resolve, reject) => {
-      child.once('error', reject)
-      child.once('close', resolve)
-    })
-    child.stdin.end(`${input.map((command, index) => JSON.stringify({ id: index + 1, command })).join('\n')}\n`)
-    const parts = []
-    const stderr = []
-    child.stderr.on('data', chunk => stderr.push(chunk))
-    for await (const chunk of child.stdout)
-      parts.push(chunk)
-    assert.equal(await exit, 0, Buffer.concat(stderr).toString('utf8'))
-    const [ready, ...results] = Buffer.concat(parts).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
-    assert.deepEqual(ready, { event: 'ready', version: 2 })
-    return results.filter(row => row.id)
-  }
+  const commands = (input, open = () => startWslFileService(runtime, profile, bootstrap, signal)) => fileCommands(input, open)
   try {
     const { workspace: binding } = await inspectWslDirectory(identity.distribution, identity.uid, workspace, null, bootstrap, signal)
-    await assert.rejects(statWslPath(binding, `${workspace}/missing.txt`, bootstrap), { message: 'FILE_NOT_FOUND' })
-    await verifyShell(launch => spawnWslShellSupervisor({ runtime, workspace: binding, bootstrap }, workspace, launch), workspace, binding.home, identity.uid)
+    await assert.rejects(statLinuxPath(binding, `${workspace}/missing.txt`, bootstrap), { message: 'FILE_NOT_FOUND' })
+    await verifyShell(launch => spawnLinuxShellSupervisor({ runtime, workspace: binding, bootstrap }, workspace, launch), workspace, binding.home, identity.uid)
     const register = { type: 'register', key: 'workspace', path: workspace }
     const operationId = randomUUID()
     const filename = '预算 \'one two\'.txt'
@@ -340,7 +404,9 @@ async function main() {
   const [archive, distributionId, windowsFileReader] = process.argv.slice(2)
   assert(archive, 'Supply a Linux workspace runtime archive')
   const { version } = JSON.parse(await readFile(new URL('../../apps/buddy/buddy.version.json', import.meta.url), 'utf8'))
-  const script = fileURLToPath(new URL('../../apps/buddy/platform/wsl/workspace-runtime.sh', import.meta.url))
+  const script = fileURLToPath(new URL('../../apps/buddy/platform/linuxWorkspace/workspace-runtime.sh', import.meta.url))
+  if (distributionId === '--ssh')
+    return verifySsh(archive, windowsFileReader, await readFile(script, 'utf8'), version)
   const bytes = await readFile(archive)
   const digest = createHash('sha256').update(bytes).digest('hex')
   if (process.platform === 'win32')
@@ -421,6 +487,11 @@ async function main() {
     const mutate = { type: 'mutate', request: { root: 'workspace', path: 'note.txt', operationId, action: { kind: 'createFile' } } }
     const applied = commands([register, mutate])
     assert.equal(applied[1].result.status, 'applied')
+    const nested = join(workspace, 'src/dev/sys/proc')
+    await mkdir(nested, { recursive: true })
+    await writeFile(join(nested, 'sample.txt'), 'searchable')
+    assert.equal(run('find', { args: [workspace, workspace, 'sample.txt'] }), './src/dev/sys/proc/sample.txt\0')
+    assert.equal(run('grep', { args: [workspace, workspace, 'searchable', '*.txt', '1', '0', '0'] }), './src/dev/sys/proc/sample.txt:1:searchable\n')
     await writeFile(join(workspace, 'note.txt'), 'retained')
     const reconnected = commands([register, { type: 'query', operationId }, mutate, { type: 'read', root: 'workspace', path: 'note.txt' }])
     assert.equal(reconnected[1].result.operationId, operationId)

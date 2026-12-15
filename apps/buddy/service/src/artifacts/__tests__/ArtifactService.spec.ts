@@ -1,11 +1,12 @@
 import type { Model } from '@earendil-works/pi-ai'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CapturedFileWriter } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ArtifactEvent } from '../ArtifactService'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,11 +18,12 @@ import { NativeFileEngine } from '../../files/NativeFileEngine'
 import { ImageGenerationMaterialStore } from '../../images/ImageGenerationMaterialStore'
 import { ImageGenerationService } from '../../images/ImageGenerationService'
 import { createArtifactRepository } from '../../storage/artifactRepository'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationDirectoryGrantRepository } from '../../storage/conversationDirectoryGrantRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
 import { createRunRepository } from '../../storage/runRepository'
-import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT } from '../ArtifactService'
+import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT } from '../ArtifactService'
 import { classifyOutputPresentTool, isOutputPresentToolInput, outputPresentParameters } from '../artifactToolContract'
 import { createOutputPresentationExtension } from '../outputPresentationExtension'
 
@@ -35,6 +37,86 @@ afterEach(async () => {
   for (const database of databases.splice(0))
     database.close()
   await Promise.all(directories.splice(0).map(path => rm(path, { force: true, recursive: true })))
+})
+
+describe('transferred Linux output snapshots', () => {
+  it('transfers only requested bytes, keeps duplicate names distinct and never resolves remote paths on the host', async () => {
+    const f = await createFixture()
+    const decoy = join(f.workspace, 'report.txt')
+    await writeFile(decoy, 'host only')
+    const tools: ToolDefinition[] = []
+    const options = {
+      artifactService: f.service,
+      conversationId: 'conversation-1',
+      cwd: f.workspace,
+      grants: f.grants,
+      getRunId: () => 'run-1',
+      linuxWorkspace: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' },
+    }
+    const register = async (bytes?: (path: string, maxBytes: number) => Promise<Buffer>) => {
+      const extension = createOutputPresentationExtension({ ...options, linuxSessionWorkspace: bytes ? { bytes } : undefined })
+      await extension.factory({ registerTool: (tool: ToolDefinition) => tools.push(tool), on() {} } as unknown as ExtensionAPI)
+      return (paths: string[]) => tools.at(-1)!.execute('call', { paths }, undefined, undefined, {} as ExtensionToolContext)
+    }
+    const disabled = await register()
+    await expect(disabled([decoy])).resolves.toMatchObject({ details: { artifactIds: [], code: 'BUDDY_CAPABILITY_UNAVAILABLE' } })
+    const failed = await register(async () => {
+      throw Object.assign(new Error('private diagnostic'), { code: 'FILE_CHANGED' })
+    })
+    const denied = await failed([decoy])
+    expect(denied.details).toEqual({ artifactIds: [], code: 'FILE_CHANGED' })
+    expect(JSON.stringify(denied)).not.toContain('private diagnostic')
+    expect(f.repository.listForConversation(options.conversationId)).toEqual([])
+    const first = Buffer.from('Linux data')
+    const second = Buffer.from([0, 1, 255])
+    const transfer = await register(async (path, maxBytes) => {
+      if (path === decoy)
+        return first
+      expect(maxBytes).toBe(BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT - first.length)
+      return second
+    })
+    const result = await transfer([decoy, 'other/report.txt'])
+    const { artifactIds } = result.details as { artifactIds: string[] }
+    expect(new Set(artifactIds).size).toBe(2)
+    expect(JSON.stringify(result)).not.toContain(f.root)
+    const outputs = artifactIds.map(id => f.repository.findById(id)!)
+    expect(outputs.map(file => file.relativePath)).toEqual(['report.txt', 'report.txt'])
+    expect(outputs[0]!.directoryRoot).not.toBe(outputs[1]!.directoryRoot)
+    const restarted = new ArtifactService({ repository: f.repository })
+    for (const [index, file] of outputs.entries()) {
+      const { bytes } = await restarted.materializeConversationArtifact(options.conversationId, file.id)
+      expect(bytes).toEqual(index ? second : first)
+      expect(await readdir(file.directoryRoot)).toEqual(['report.txt'])
+    }
+    expect(await readFile(decoy, 'utf8')).toBe('host only')
+    await restarted.dispose()
+  })
+
+  it('rejects unsafe names, limits and interrupted batches before publishing, and blocks redirected storage', async () => {
+    const f = await createFixture()
+    const conversationId = 'conversation-1'
+    const paths = new BuddyDataPaths(f.root)
+    const controller = new AbortController()
+    const request = {
+      conversationId,
+      signal: controller.signal,
+      paths: ['report.txt'],
+      workspace: { bytes: async () => Buffer.from('snapshot') },
+    }
+    for (const path of ['.', '..', 'report.txt:stream', 'folder\\file', 'NUL.txt'])
+      await expect(f.service.presentLinuxOutputs({ ...request, paths: [path] })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    await expect(f.service.presentLinuxOutputs({ ...request, paths: ['first', 'second'], workspace: { bytes: async path => path === 'first' ? Buffer.alloc(BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT) : Buffer.from('overflow') } })).rejects.toMatchObject({ code: 'FILE_TOO_LARGE' })
+    const interrupted = f.service.presentLinuxOutputs({ ...request, workspace: { bytes: async () => {
+      controller.abort()
+      return Buffer.from('unused')
+    } } })
+    await expect(interrupted).rejects.toMatchObject({ receipt: { written: 0, artifactIds: [] } })
+    await mkdir(paths.conversationDirectory(conversationId), { recursive: true })
+    await symlink(f.workspace, paths.conversationArtifactsDirectory(conversationId), 'junction')
+    await expect(f.service.presentLinuxOutputs({ ...request, signal: undefined })).rejects.toMatchObject({ code: 'FILE_CHANGED' })
+    expect(await readdir(f.workspace)).toEqual([])
+    expect(f.repository.listForConversation(conversationId)).toEqual([])
+  })
 })
 
 describe('artifactService', () => {
@@ -472,7 +554,7 @@ async function createFixture() {
     repository,
     writeFiles: publication.writeFiles,
     root,
-    service: new ArtifactService({ repository }),
+    service: new ArtifactService({ repository, paths: new BuddyDataPaths(root) }),
     workspace,
   }
 }

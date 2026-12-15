@@ -153,7 +153,7 @@ export async function readSkillDocument(filePath: string, allowedRoot = dirname(
   return parseSkillDocument(path, content)
 }
 
-export function parseSkillDocument(path: string, content: Buffer) {
+export function parseSkillDocument(path: string, content: Buffer, paths = { basename, dirname }) {
   if (content.length > MAX_SKILL_BYTES)
     throw new SkillError('SKILL_TOO_LARGE')
   const text = content.toString('utf8')
@@ -163,7 +163,7 @@ export function parseSkillDocument(path: string, content: Buffer) {
   }
   catch { parsed = { frontmatter: {}, body: text } }
   const { frontmatter, body } = parsed
-  const name = typeof frontmatter.name === 'string' && frontmatter.name ? frontmatter.name : (basename(path) === 'SKILL.md' ? basename(dirname(path)) : basename(path, '.md'))
+  const name = typeof frontmatter.name === 'string' && frontmatter.name ? frontmatter.name : (paths.basename(path) === 'SKILL.md' ? paths.basename(paths.dirname(path)) : paths.basename(path, '.md'))
   return {
     name,
     hasDeclaredName: typeof frontmatter.name === 'string' && !!frontmatter.name.trim(),
@@ -173,7 +173,7 @@ export function parseSkillDocument(path: string, content: Buffer) {
     body: body.trim(),
     metadata: Object.entries(frontmatter).map(([name, value]) => ({ name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '' })),
     path,
-    baseDirectory: dirname(path),
+    baseDirectory: paths.dirname(path),
     manualOnly: frontmatter['disable-model-invocation'] === true,
     compatibility: typeof frontmatter.compatibility === 'string' ? frontmatter.compatibility : null,
   }

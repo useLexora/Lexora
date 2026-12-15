@@ -184,6 +184,7 @@ export function createReusableBuddySession(
       }
     }
     const input = prepare()
+    options.runContext.current.inputMessageIds?.add(input.messageId)
     pendingInputs.set(input.messageId, input)
     if (mode === 'steer')
       pendingSteering.add(input.messageId)
@@ -195,6 +196,8 @@ export function createReusableBuddySession(
   }
   function prompt(text: string, promptOptions?: Parameters<ReusableBuddySession['prompt']>[1]) {
     const { inputReference, ...piPromptOptions } = promptOptions ?? {}
+    if (inputReference)
+      options.runContext.current?.inputMessageIds?.add(inputReference.messageId)
     options.inputReferences.pending = inputReference ?? null
     return withPiSessionStorageBoundary(session, async () => {
       try {
@@ -304,6 +307,7 @@ export function createReusableBuddySession(
       options.runContext.current = {
         branchId: input.branchId,
         generation: input.generation,
+        inputMessageIds: new Set(),
         onRelease: new Set(),
         actorIdentity: input.actorIdentity ? Object.freeze({ ...input.actorIdentity }) : undefined,
         deferQueuedInputs: input.deferQueuedInputs,

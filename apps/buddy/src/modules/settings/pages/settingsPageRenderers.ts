@@ -16,6 +16,7 @@ export const settingsPageRenderers: Record<Exclude<BuiltinSettingsCategory, 'gen
   'usage': defineAsyncComponent(() => import('./DesktopUsageSettingsView.vue')),
   'web': defineAsyncComponent(() => import('./DesktopWebSettingsView.vue')),
   'browser': defineAsyncComponent(() => import('./DesktopBrowserSettingsView.vue')),
+  'ssh': defineAsyncComponent(() => import('./DesktopSshSettingsView.vue')),
   'file-opening': defineAsyncComponent(() => import('./DesktopFileOpeningSettingsView.vue')),
   'storage': defineAsyncComponent(() => import('./DesktopStorageSettingsView.vue')),
   'connections': defineAsyncComponent(() => import('./DesktopConnectionsSettingsView.vue')),

@@ -1,10 +1,7 @@
-import type { SpaceAdditionalDirectoryChanges } from '@buddy-shared/spaces/spaceApi'
+import type { LocalSpaceCreateInput, SpaceAdditionalDirectoryChanges } from '@buddy-shared/spaces/spaceApi'
 import type { SpaceIcon, SpaceIconColor } from '@buddy-shared/spaces/spaceAppearance'
 
-import type { WslWorkspace } from '@buddy-shared/spaces/wslWorkspace'
-
-export interface TaskSpaceInput {
-  wsl?: WslWorkspace
+export interface TaskSpaceInput extends Pick<LocalSpaceCreateInput, 'wsl' | 'ssh'> {
   additionalDirectoryChanges?: SpaceAdditionalDirectoryChanges
   icon: SpaceIcon
   iconColor: SpaceIconColor

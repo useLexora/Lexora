@@ -1,9 +1,11 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { BackupScope } from '../../../shared/storage/backupScope'
 import { storageError } from '../../../platform/storage/storageFiles'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { backupCapabilityOwners, backupMergeColumns, backupTables, backupTableScopes, databaseRowScope, persistenceIdentityTables } from './backupDatabasePolicy'
 import { pruneBuddyAvatars } from './buddyAvatarImages'
 import { reconcileRestoredTaskState } from './restoreTaskState'
+import { readSpaceWorkspace } from './spaceRepository'
 import { resetTaskHistoryOrder } from './taskHistoryOrder'
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`
@@ -144,7 +146,7 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
       if (!keys.length)
         throw storageError('SNAPSHOT_DATABASE_INVALID')
       const where = keys.map(key => `${quote(key)} IS ?`).join(' AND ')
-      const find = target.prepare(`SELECT 1 FROM ${quote(table)} WHERE ${where}`)
+      const find = target.prepare(`SELECT ${table === 'spaces' ? '*' : '1'} FROM ${quote(table)} WHERE ${where}`)
       const insert = target.prepare(`INSERT INTO ${quote(table)} (${names.map(quote).join(',')}) VALUES (${names.map(() => '?').join(',')})`)
       const update = target.prepare(`UPDATE ${quote(table)} SET ${names.map(name => `${quote(name)} = ?`).join(',')} WHERE ${where}`)
       for (const row of source.prepare(`SELECT * FROM ${quote(table)}${order.length ? ` ORDER BY ${order.map(quote).join(',')}` : ''}`).iterate()) {
@@ -156,6 +158,11 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
         const selected = scopes.includes(scope)
         const key = keys.map(name => row[name] as SQLInputValue)
         const existing = find.get(...key)
+        if (table === 'spaces') {
+          const workspace = linuxWorkspaceOf(readSpaceWorkspace(row))
+          if (existing && !sameLinuxWorkspace(workspace, linuxWorkspaceOf(readSpaceWorkspace(existing))))
+            throw storageError('SNAPSHOT_DEPENDENCY_CONFLICT')
+        }
         if (existing && persistence && ((table === 'runs' && newerRuns.has(String(row.id))) || (typeof row.run_id === 'string' && newerRuns.has(row.run_id) && ['messages', 'approvals', 'usage_records', 'execution_state'].includes(table))))
           continue
         if (existing && persistence && ['run_events', 'approval_reviews', 'product_content_references', 'approval_decisions', 'legacy_request_aliases', 'execution_mailbox_sources', 'execution_mailbox_receipts'].includes(table)) {

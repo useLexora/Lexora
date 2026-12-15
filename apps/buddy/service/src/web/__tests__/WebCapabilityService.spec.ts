@@ -9,7 +9,7 @@ import { DEFAULT_WEB_SETTINGS, WebError } from '../../../../shared/network/webPr
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { observeWebDiagnostics } from '../observeWebDiagnostics'
 import { WebCapabilityService } from '../WebCapabilityService'
-import { WebContentCache } from '../WebContentCache'
+import { WebContentCache, WebContentPages } from '../WebContentCache'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -150,6 +150,28 @@ describe('web capability routing', () => {
     expect(result).toMatchObject({ ok: false, code: 'WEB_ACCESS_DENIED', attempts: [{ provider: 'local' }] })
     expect(result.attempts).toHaveLength(1)
   })
+  it('continues the same UTF-8 snapshot without disclosing a Core file or accepting another session or URL', async () => {
+    const { options } = await fixture()
+    const content = `${'x'.repeat(24 * 1024 - 2)}${'🦊'.repeat(6500)}尾`
+    const url = 'https://example.org/plain'
+    options.host.get = async url => ({ bytes: new TextEncoder().encode(content), headers: new Headers({ 'content-type': 'text/plain' }), status: 200, url })
+    const service = new WebCapabilityService(options)
+    const pages = new WebContentPages()
+    try {
+      const first = await service.fetch({ url, conversationId: 'workspace', pages })
+      if (!first.ok || !first.nextCursor)
+        throw new Error('Expected a continued snapshot')
+      expect(first.contentPath).toBeNull()
+      expect(() => new WebContentPages().read(url, first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+      expect(() => pages.read('https://example.org/other', first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+      const second = pages.read(url, first.nextCursor)
+      const last = pages.read(url, second.nextCursor!)
+      expect(last.nextCursor).toBeNull()
+      expect(first.content + second.content + last.content).toBe(content)
+    }
+    finally { await service.dispose() }
+  })
+
   it('bounds concurrent cache retention without crossing conversation boundaries', async () => {
     const { options } = await fixture()
     const cache = new WebContentCache(options.paths)

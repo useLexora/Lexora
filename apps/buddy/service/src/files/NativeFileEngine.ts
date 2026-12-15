@@ -1,5 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { ZodType } from 'zod'
+import type { LinuxFileUpload } from '../../../platform/linuxWorkspace/fileUpload'
+import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -88,7 +90,8 @@ async function within<T>(promise: Promise<T>, milliseconds: number, code: string
 
 interface NativeFileTransport {
   spawn: () => ChildProcessWithoutNullStreams
-  readBytes: NativeFileEngine['readBytes']
+  readBytes: (root: string, path: string, maxBytes: number, signal: AbortSignal | undefined, metadata: LinuxFileReadVersion) => Promise<Buffer>
+  upload?: LinuxFileUpload
   readyTimeoutMs: number
 }
 
@@ -119,7 +122,26 @@ export class NativeFileEngine {
 
   async ready(): Promise<void> { await this.#connect() }
 
+  async registerLinuxWriteRoot(key: string, path: string) {
+    if (!this.#transport?.upload)
+      throw new FileEngineError('LINUX_FILE_UPLOAD_UNAVAILABLE')
+    const registered = await this.register(key, path)
+    if (registered.path !== path) {
+      await this.revoke(key)
+      throw new FileEngineError('FILE_PERMISSION_REVOKED')
+    }
+  }
+
+  async withLinuxUpload(...args: Parameters<LinuxFileUpload>) {
+    if (!this.#transport?.upload)
+      throw new FileEngineError('LINUX_FILE_UPLOAD_UNAVAILABLE')
+    await this.ready()
+    return this.#transport.upload(...args)
+  }
+
   async withStagingDirectory<T>(operation: (directory: string, root: string) => Promise<T>): Promise<T> {
+    if (this.#transport)
+      throw new FileEngineError('FILE_INVALID_REQUEST')
     await this.ready()
     const path = join(this.#directory, 'publication')
     await mkdir(path, { recursive: true, mode: 0o700 })
@@ -131,9 +153,11 @@ export class NativeFileEngine {
     finally { await rm(directory, { recursive: true, force: true }) }
   }
 
-  readBytes(root: string, path: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
-    if (this.#transport)
-      return this.#transport.readBytes(root, path, maxBytes, signal)
+  readBytes(root: string, path: string, maxBytes: number, signal?: AbortSignal, metadata?: LinuxFileReadVersion): Promise<Buffer> {
+    if (this.#transport && metadata)
+      return this.#transport.readBytes(root, path, maxBytes, signal, metadata)
+    if (this.#transport || metadata)
+      return Promise.reject(new FileEngineError('FILE_INVALID_REQUEST'))
     return readNativeBoundedFile(root, path, maxBytes, signal, this.#executable)
   }
 
@@ -257,7 +281,7 @@ export class NativeFileEngine {
 
   #spawn(): FileEngineConnection {
     const env = Object.fromEntries(['SystemRoot', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TEMP', 'TMP'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []))
-    const child = this.#transport?.spawn() ?? spawn(this.#executable!, ['--serve', this.#directory], { env, windowsHide: true, stdio: 'pipe' })
+    const child = this.#transport ? this.#transport.spawn() : spawn(this.#executable!, ['--serve', this.#directory], { env, windowsHide: true, stdio: 'pipe' })
     const connection: FileEngineConnection = {
       child,
       ready: Promise.withResolvers<void>(),

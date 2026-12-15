@@ -11,14 +11,13 @@ interface TerminalLaunchOptions {
 export async function resolveTerminalLaunch(target: TerminalTarget | null | undefined, options: TerminalLaunchOptions): Promise<TerminalLaunchTarget | null> {
   if (target && target.kind !== 'directory') {
     const launch = terminalLaunchRpc.response.parse(await options.request(terminalLaunchRpc.method, terminalLaunchRpc.input.parse(target)))
-    if (launch?.kind === 'wsl')
-      return launch
-    if (launch) {
+    if (launch?.kind === 'local') {
       const directory = await resolveFilePath(launch.cwd, 'existing')
       if (!directory.isDirectory || directory.canonicalPath !== launch.cwd)
         throw new Error('DIRECTORY_NOT_AUTHORIZED')
-      return launch
     }
+    if (launch)
+      return launch
     if (target.kind !== 'draft' || target.spaceId !== null)
       throw new Error('DIRECTORY_NOT_AUTHORIZED')
   }

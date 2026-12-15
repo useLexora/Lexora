@@ -37,6 +37,7 @@ export interface ImageReferencePage {
 }
 
 export interface ImageReferenceAccessOptions {
+  linuxSnapshotsOnly?: boolean
   conversationId: string
   getRunId: () => string | undefined
   signal: AbortSignal
@@ -57,17 +58,23 @@ export class ImageReferenceAccess {
   }
 
   authorize(referenceIds: readonly string[], signal: AbortSignal): void {
+    this.resolve(referenceIds, signal)
+  }
+
+  resolve(referenceIds: readonly string[], signal: AbortSignal): ImageReferenceItem[] {
     this.options.signal.throwIfAborted()
     signal.throwIfAborted()
     if (referenceIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 256))
       throw new Error('IMAGE_REFERENCE_INVALID')
     if (!referenceIds.length)
-      return
-    const visible = new Set(this.#items(signal, new Set(referenceIds)).map(item => item.referenceId))
-    for (const id of referenceIds) {
-      if (!visible.has(id))
+      return []
+    const visible = new Map(this.#items(signal, new Set(referenceIds)).map(item => [item.referenceId, item]))
+    return referenceIds.map((id) => {
+      const item = visible.get(id)
+      if (!item)
         throw new Error(`IMAGE_REFERENCE_NOT_VISIBLE: ${id}; use lexora_image_list to find a visible referenceId`)
-    }
+      return item
+    })
   }
 
   list(input: ImageReferenceQuery, signal: AbortSignal): ImageReferencePage {
@@ -131,12 +138,12 @@ export class ImageReferenceAccess {
         return
       try {
         const record = this.options.attachments.getInputMetadata([id], conversationId)[0]
-        if (record && isAttachmentImageMimeType(record.mimeType) && record.conversationId === conversationId && record.draftId === null) {
+        if (record?.id === id && isAttachmentImageMimeType(record.mimeType) && record.conversationId === conversationId && record.draftId === null) {
           items.set(id, {
             referenceId: id,
             sourceKind: 'attachment',
             name: record.name.slice(0, 256),
-            path: record.storedPath,
+            path: this.options.linuxSnapshotsOnly ? `attachment:${id}` : record.storedPath,
             sourceMessageId: sourceMessageId ?? record.messageId,
             sourceRunId,
             mimeType: record.mimeType,
@@ -154,14 +161,14 @@ export class ImageReferenceAccess {
       if (requested && !requested.has(id))
         return
       try {
-        const { resource, canonicalPath } = this.options.artifacts.resolveConversationArtifactLocation(conversationId, id)
-        if (resource.kind !== 'file' || !resource.mimeType.startsWith('image/') || resource.conversationId !== conversationId)
+        const { resource, canonicalPath, linuxSnapshot } = this.options.artifacts.resolveConversationArtifactLocation(conversationId, id)
+        if ((this.options.linuxSnapshotsOnly && !linuxSnapshot) || resource.id !== id || resource.kind !== 'file' || !resource.mimeType.startsWith('image/') || resource.conversationId !== conversationId)
           return
         const item: ImageReferenceItem = {
           referenceId: id,
           sourceKind: 'artifact',
           name: resource.name.slice(0, 256),
-          path: canonicalPath,
+          path: this.options.linuxSnapshotsOnly ? `artifact:${id}` : canonicalPath,
           sourceMessageId: null,
           sourceRunId,
           mimeType: resource.mimeType,

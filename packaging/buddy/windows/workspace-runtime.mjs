@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
-import { listWslDistributions, prepareReleasedWslRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, startWslFileService } from '../../../apps/buddy/platform/wsl/workspaceRuntime.ts'
+import { listWslDistributions, prepareReleasedWslRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, startWslFileService } from '../../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
 import { readBuddyProductMetadata } from '../release/release-metadata.mjs'
 
 function requiredLocalAppData() {
@@ -28,7 +28,7 @@ async function main() {
     const { archive, sha256, 'distribution-id': distributionId } = values
     if (!distributionId || (archive && !sha256))
       throw new Error('Usage: workspace-runtime.mjs --list | --distribution-id <id> [--archive <path> --sha256 <trusted digest>] [--serve-files <profile UUID>]')
-    const bootstrap = await readFile(new URL('../../../apps/buddy/platform/wsl/workspace-runtime.sh', import.meta.url), 'utf8')
+    const bootstrap = await readFile(new URL('../../../apps/buddy/platform/linuxWorkspace/workspace-runtime.sh', import.meta.url), 'utf8')
     const { version } = readBuddyProductMetadata()
     const identity = sha256 ? await probeWslIdentity(distributionId, bootstrap) : undefined
     const runtime = identity && sha256

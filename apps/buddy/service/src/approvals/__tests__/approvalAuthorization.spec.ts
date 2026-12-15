@@ -34,6 +34,24 @@ describe('approval authorization identity', () => {
     expect(keys({ kind: 'shell', shell: { cwd: '/workspace', boundary: 'sandbox', reason: 'manual-policy' } }).source).not.toBe(first.source)
   })
 
+  it('isolates POSIX path approval by workspace identity, user and directory binding, including explicit overrides', () => {
+    const forTarget = (key: string, revision: number, path: string, reuse?: ApprovalRequest['reuse']) => keys({
+      kind: 'write',
+      toolName: 'write',
+      reuse,
+      paths: { access: 'write', grant: null, targets: [{ path, zone: 'workspace' }] },
+      linuxTarget: { key, binding: { spaceId: 'space', primaryDirectoryBinding: { id: 'directory', revision }, additionalDirectoryBindings: [] } },
+    })
+    for (const reuse of [undefined, { operation: ['copy', 'attachment'], source: ['copy'] }]) {
+      const initial = forTarget('host-a/1000', 1, 'file.txt', reuse)
+      expect(initial).toEqual(forTarget('host-a/1000', 1, '/workspace/./file.txt', reuse))
+      for (const other of [forTarget('host-a/1000', 2, 'file.txt', reuse), forTarget('host-a/1001', 1, 'file.txt', reuse), forTarget('host-b/1000', 1, 'file.txt', reuse)]) {
+        expect(other.source).not.toBe(initial.source)
+        expect(other.operation).not.toBe(initial.operation)
+      }
+    }
+  })
+
   it('bounds web authorization by origin and search provider', () => {
     const web = (url: string) => keys({ toolName: 'lexora_web_fetch', arguments: { url } })
     expect(web('https://example.com/a#one')).toEqual(web('https://example.com/a#two'))

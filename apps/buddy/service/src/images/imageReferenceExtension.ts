@@ -13,7 +13,7 @@ export const imageReferenceListParameters = Type.Object({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: IMAGE_REFERENCE_LIST_LIMIT, default: 20 })),
 }, { additionalProperties: false })
 
-export function createImageReferenceCapability(access: Pick<ImageReferenceAccess, 'list'>): BuddyCapability {
+export function createImageReferenceCapability(access: Pick<ImageReferenceAccess, 'list'>, linux = false): BuddyCapability {
   return {
     classify(event, signal) {
       if (event.toolName !== IMAGE_TOOLS.list.name)
@@ -35,7 +35,13 @@ export function createImageReferenceCapability(access: Pick<ImageReferenceAccess
         pi.registerTool(defineTool({
           ...IMAGE_TOOLS.list,
           label: 'List visible image references',
-          description: 'List a bounded page of image attachments and artifacts visible to this execution on its accepted task branch. Returns explicit referenceId (attachmentId or artifactId), sourceKind, name, sourceMessageId, sourceRunId, path and image metadata. path locates the saved attachment or current artifact; reading still requires ordinary file authorization. query searches only names and IDs, not image contents. Does not import files, choose a reference, or expand file permissions.',
+          description: [
+            'List a bounded page of image attachments and artifacts visible to this execution on its accepted task branch. Returns explicit referenceId (attachmentId or artifactId), sourceKind, name, sourceMessageId, sourceRunId, path and image metadata.',
+            linux
+              ? 'path is a snapshot handle (attachment:<id> or artifact:<id>) for lexora_image_read, not a Linux file. Use the bare referenceId for image generation.'
+              : 'path locates the saved attachment or current artifact; reading still requires ordinary file authorization.',
+            'query searches only names and IDs, not image contents. Does not import files, choose a reference, or expand file permissions.',
+          ].join(' '),
           parameters: imageReferenceListParameters,
           promptGuidelines: ['Use lexora_image_list to recover image reference IDs lost from context or compaction. Pass the exact returned referenceId to image generation; composer resourceId is a different identity. Keep the requested reference order and choose only the images relevant to the user request. sourceMessageId may be null for generated artifacts. The directory is metadata, not visual inspection or file access authorization.'],
           async execute(_id, input, signal) {

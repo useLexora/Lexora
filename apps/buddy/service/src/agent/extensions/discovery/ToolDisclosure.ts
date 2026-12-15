@@ -88,7 +88,7 @@ export class ToolDisclosure {
   constructor(tools: readonly ToolInfo[], baseline: readonly string[], policies: readonly BuddyToolDisclosurePolicy[], resolveExposure?: BuddyToolExposureResolver, scope?: SessionToolScope) {
     scope?.assertRegistered(tools.map(tool => tool.name))
     const unifiedShell = tools.some(tool => tool.name === 'lexora_shell') && !scope?.denial('lexora_shell')
-    this.#tools = new Map([...createToolCatalog(tools, baseline, policies)].filter(([name]) => !scope?.denial(name) && !(unifiedShell && isPiShellToolName(name))))
+    this.#tools = new Map([...createToolCatalog(tools, scope?.builtinTools ?? baseline, policies)].filter(([name]) => !scope?.denial(name) && !(unifiedShell && isPiShellToolName(name))))
     this.#resolveExposure = resolveExposure
     this.#index = new MiniSearch({
       idField: 'name',
@@ -141,6 +141,10 @@ export class ToolDisclosure {
     }
     const model = context.model ? Object.freeze({ provider: context.model.provider, id: context.model.id }) : null
     return { model, direct, active, catalog: { groups: groupSummaries(deferred), tools: deferred.filter(tool => !tool.namespace).map(candidate) } }
+  }
+
+  canUse(names: readonly string[], context: BuddyToolExposureContext): boolean {
+    return names.every(name => this.#available(name, context))
   }
 
   active(context: BuddyToolExposureContext): string[] {

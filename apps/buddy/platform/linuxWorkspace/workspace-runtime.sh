@@ -27,6 +27,7 @@ program_failed() {
   esac
 }
 
+[ "$(uname -s)" = Linux ] || fail WORKSPACE_TARGET_UNSUPPORTED
 case "$(uname -m)" in
   x86_64) target=linux-x64 ;;
   aarch64) target=linux-arm64 ;;
@@ -65,7 +66,15 @@ fi
 
 if [ "$action" = metadata ]; then
   [ "$uid" = "$2" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
-  if [ ! -e "$3" ]; then printf WORKSPACE_PATH_NOT_FOUND; exit 8; fi
+  if [ ! -e "$3" ]; then
+    parent=$3
+    while [ ! -e "$parent" ]; do
+      [ ! -L "$parent" ] && [ "$parent" != / ] || exit 8
+      case "$parent" in /*) parent=${parent%/*}; parent=${parent:-/} ;; *) exit 8 ;; esac
+    done
+    if [ -d "$parent" ] && [ -x "$parent" ] && [ "$(readlink -f -- "$parent")" = "$parent" ]; then printf WORKSPACE_PATH_NOT_FOUND; fi
+    exit 8
+  fi
   actual=$(readlink -f -- "$3" && printf .)
   [ "$actual" = "$3$(printf '\n.')" ] || exit 8
   if [ -d "$3" ]; then kind=directory; elif [ -f "$3" ]; then kind=file; else exit 8; fi
@@ -173,16 +182,56 @@ case "$action" in
     export NO_PROXY="$bypass" no_proxy="$bypass"
     exec "$release/lexora-buddy-process-control" --supervise-shell "$8"
     ;;
-  search)
+  search|find|grep)
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     root=$5
     start=$6
     cd -P -- "$root" && [ "$PWD" = "$root" ] || exit 8
+    case "$start/" in "$root/"*) ;; *) [ "$root" = / ] || exit 8 ;; esac
+    if [ "$action" = grep ] && [ -f "$start" ]; then
+      [ ! -L "$start" ] || exit 8
+      source_name=./${start##*/}
+      start=${start%/*}
+      start=${start:-/}
+    else
+      source_name=.
+    fi
     cd -P -- "$start" && [ "$PWD" = "$start" ] || exit 8
-    case "$PWD/" in "$root/"*|"$root/") ;; *) [ "$root" = / ] || exit 8 ;; esac
-    depth=$7
-    term=${8-}
-    exec "$release/search-tools/fd" --color=never --type f --type d --max-depth "$depth" --max-results 100 --exclude node_modules --exclude dist --exclude target --exclude out --fixed-strings --ignore-case --print0 -- "$term" .
+    if [ "$action" = grep ]; then
+      pattern=$7
+      glob=$8
+      literal=$9
+      insensitive=${10}
+      context=${11}
+      set -- --no-config --no-heading --color=never --line-number --with-filename --max-columns=500 --max-columns-preview --no-follow --context "$context"
+      if [ "$literal" = 1 ]; then set -- "$@" --fixed-strings; fi
+      if [ "$insensitive" = 1 ]; then set -- "$@" --ignore-case; fi
+      if [ -n "$glob" ]; then set -- "$@" --glob "$glob"; fi
+      case "$start" in
+        /) set -- "$@" --glob '!/{proc,sys,dev}/**' --glob '!/etc/{shadow,gshadow}' ;;
+        /etc) set -- "$@" --glob '!/{shadow,gshadow}' ;;
+      esac
+      case "$start" in
+        "$HOME/.pi"|"$HOME/.pi/agent"|"$HOME/.codex") set -- "$@" --glob '!**/auth.json' ;;
+        "$HOME/.claude") set -- "$@" --glob '!.credentials.json' ;;
+        "$HOME/.docker") set -- "$@" --glob '!config.json' ;;
+        "$HOME/.local"|"$HOME/.local/share"|"$HOME/.local/share/lexora") set -- "$@" --glob '!**/workspace-runtime/**' ;;
+      esac
+      exec "$release/search-tools/rg" "$@" --glob '!**/{.git,.ssh,.gnupg,.aws,.kube,.mozilla,.pi,.codex,.claude,.docker,.local,node_modules}/**' --glob '!**/{.netrc,.npmrc,.pgpass}' -- "$pattern" "$source_name"
+    fi
+    if [ "$action" = find ]; then
+      pattern=$7
+      set -- --glob --exclude .git
+      case "$pattern" in */*) set -- "$@" --full-path; pattern="**/${pattern#./}" ;; esac
+    else
+      pattern=${8-}
+      set -- --max-depth "$7" --max-results 100 --exclude dist --exclude target --exclude out --fixed-strings --ignore-case
+    fi
+    case "$start" in
+      /) set -- "$@" --exclude /proc --exclude /sys --exclude /dev --exclude /etc/shadow --exclude /etc/gshadow ;;
+      /etc) set -- "$@" --exclude /shadow --exclude /gshadow ;;
+    esac
+    exec "$release/search-tools/fd" --color=never --type f --type d --print0 --exclude node_modules "$@" -- "$pattern" .
     ;;
   stream)
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
@@ -192,12 +241,37 @@ case "$action" in
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     exec "$release/lexora-buddy-file-reader"
     ;;
-  files)
+  files|stage)
     owner=$5
     case "$owner" in ''|*[!0-9a-f-]*) fail WORKSPACE_OWNER_INVALID ;; esac
     [ "${#owner}" = 36 ] || fail WORKSPACE_OWNER_INVALID
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
-    exec "$release/lexora-buddy-file-reader" --serve "$base/state/$owner/files"
+    journal="$base/state/$owner/files"
+    if [ "$action" = files ]; then
+      exec "$release/lexora-buddy-file-reader" --serve "$journal"
+    fi
+    [ "$#" = 9 ] && [ "$HOME" = "$6" ] && [ "$(id -un)" = "$7" ] || fail WORKSPACE_USER_CHANGED
+    upload=$8
+    size=$9
+    case "$upload" in ''|*[!0-9a-f-]*) fail WORKSPACE_REQUEST_INVALID ;; esac
+    case "$size" in ''|*[!0-9]*) fail WORKSPACE_REQUEST_INVALID ;; esac
+    [ "${#upload}" = 36 ] && [ "${#size}" -le 8 ] && [ "$size" -le 67108864 ] || fail WORKSPACE_REQUEST_INVALID
+    cd -P -- "$journal" && [ "$PWD" = "$journal" ] || storage_failed
+    mkdir -p -- publication || storage_failed
+    cd -P -- publication && [ "$PWD" = "$journal/publication" ] && [ "$(stat -c '%u:%a' .)" = "$uid:700" ] || storage_failed
+    stage="upload-$upload"
+    mkdir -- "$stage" || storage_failed
+    trap 'rm -rf -- "$stage" || exit 5' EXIT
+    trap 'exit 1' HUP INT TERM PIPE
+    (
+      cd -P -- "$stage" && [ "$PWD" = "$journal/publication/$stage" ] || exit 5
+      printf '\001'
+      timeout 120 dd bs=65536 iflag=fullblock,count_bytes count="$size" conv=excl oflag=nofollow of=bytes status=none
+      [ "$(stat -c %s bytes)" = "$size" ] || exit 5
+    )
+    printf '\002'
+    timeout 180 head -c 1 >/dev/null
+    exit 0
     ;;
   *) fail WORKSPACE_REQUEST_INVALID ;;
 esac

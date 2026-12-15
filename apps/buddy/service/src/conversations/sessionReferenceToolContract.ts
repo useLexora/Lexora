@@ -1,12 +1,21 @@
 import type { Static } from 'typebox'
+import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { BuddyToolPresentation } from '../../../shared/runs/runEventPresentation'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
 import { Type } from 'typebox'
 import { redactSensitiveText } from '../../../shared/permissions/approvalReviewPayload'
+import { toolCatalogId } from '../agent/extensions/discovery/toolCatalog'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { boundedToolPreview, readOptionalString, readRecord, readToolDetails, readToolOutput } from '../events/toolPresentationSupport'
 
 export const SESSION_TOOLS = toPiToolGroup({ name: 'lexora_session', description: 'Search and read user-referenced task materials on the accepted conversation branch, including bounded reference chains.', tools: [{ name: 'search' }, { name: 'read' }] })
+
+export const SESSION_TOOL_SOURCE = { kind: 'builtin', id: 'session_reference', title: 'Referenced tasks' } as const
+
+export function canReadSessionReferences(selection: BuddySettings['tools']): boolean {
+  return selection.mode === 'all' || (selection.mode === 'selected'
+    && Object.values(SESSION_TOOLS).every(tool => selection.ids.includes(toolCatalogId(SESSION_TOOL_SOURCE, tool))))
+}
 
 export const SESSION_SEARCH_TOOL = SESSION_TOOLS.search.name
 export const SESSION_READ_TOOL = SESSION_TOOLS.read.name
@@ -35,6 +44,11 @@ export const sessionReadParameters = Type.Object({
   source: sessionReferenceSourceSchema,
   offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Zero-based text offset. Use nextOffset to continue reading the same source.' })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16000, description: 'Maximum text characters returned, default 12000.' })),
+}, { additionalProperties: false })
+
+export const sessionSnapshotSearchParameters = Type.Object({
+  ...sessionSearchParameters.properties,
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: 'Case-insensitive keywords in referenced messages, failure metadata or saved resource names. Omit to browse. Does not search inside files.' })),
 }, { additionalProperties: false })
 
 export function createSessionReferenceToolPresentation(input: CreateBuddyToolPresentationInput): BuddyToolPresentation | null {

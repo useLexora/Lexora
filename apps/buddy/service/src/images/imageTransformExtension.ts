@@ -5,6 +5,7 @@ import type { CapturedFileWriterFactory } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageTransformService } from './ImageTransformService'
 import type { ImageTransformToolDetails } from './imageTransformToolContract'
+import type { LinuxImageBridge } from './LinuxImageBridge'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { IMAGE_TOOLS } from './imageToolGroup'
 import {
@@ -29,6 +30,7 @@ export function createImageTransformCapability(options: CreateImageTransformExte
 }
 
 export interface CreateImageTransformExtensionOptions {
+  linux?: LinuxImageBridge
   createFileWriter?: CapturedFileWriterFactory
   getExecutionGrants?: (toolCallId: string) => readonly DirectoryGrant[]
   conversationId: string
@@ -47,7 +49,9 @@ export function createImageTransformExtension(
       pi.registerTool(defineTool<TSchema, ImageTransformToolDetails>({
         description: [
           'Deterministically remove a solid chroma background from a PNG conversation artifact.',
-          'Creates a new transparent PNG artifact with source lineage and preserves the original canvas.',
+          options.linux
+            ? 'Use a visible PNG artifact snapshot. Creates a new Linux file without overwriting, then delivers its snapshot. The tool preserves the original canvas.'
+            : 'Creates a new transparent PNG artifact with source lineage and preserves the original canvas.',
         ].join(' '),
         execute: async (toolCallId, parameters, signal) => {
           if (!isImageTransformToolInput(parameters))
@@ -56,6 +60,7 @@ export function createImageTransformExtension(
           if (!runId)
             return imageTransformFailure('VALIDATION_FAILED')
           try {
+            const linux = options.linux?.output(toolCallId, IMAGE_TRANSFORM_TOOL_NAME, parameters, signal ?? new AbortController().signal)
             const artifact = await options.service.removeChroma({
               color: parameters.keyColor ?? '#00ff00',
               conversationId: options.conversationId,
@@ -66,7 +71,7 @@ export function createImageTransformExtension(
               softness: parameters.softness ?? 80,
               sourceArtifactId: parameters.sourceArtifactId,
               tolerance: parameters.tolerance ?? 60,
-            }, signal, options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_TRANSFORM_TOOL_NAME, input: parameters as Record<string, unknown>, signal }))
+            }, signal, options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_TRANSFORM_TOOL_NAME, input: parameters as Record<string, unknown>, signal }), linux)
             return {
               content: [{
                 text: JSON.stringify({ artifactIds: [artifact.id], transformedCount: 1 }),

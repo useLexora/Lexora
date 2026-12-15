@@ -204,6 +204,7 @@ export class ExtensionAgentRuntime {
     const names = new Map(descriptor.agent.tools.map(tool => [tool.id, `lexora_plugin_${createHash('sha256').update(tool.id).digest('hex').slice(0, 16)}`]))
     const instructions = descriptor.agent.instructions.replace(/\{\{([^}]+)\}\}/g, (_match, id: string) => names.get(id) ?? id)
     const tools = descriptor.agent.tools.map(tool => ({ ...tool, name: names.get(tool.id)!, schema: extensionToolSchema(tool.parameters) }))
+    const available = () => !context.signal.aborted && !this.#stop.signal.aborted && this.#isCurrent(descriptor)
     return {
       resourceRevisions: [{ source: 'plugin', id: descriptor.id, revision: JSON.stringify([descriptor.revision, descriptor.configurationRevision]) }],
       disclosure: [{
@@ -211,7 +212,7 @@ export class ExtensionAgentRuntime {
         exposure: 'on_demand',
         keywords: 'plugin extension 插件 扩展',
         tools: tools.map(tool => ({ name: tool.name, id: tool.id, title: tool.title })),
-        available: () => !context.signal.aborted && !this.#stop.signal.aborted && this.#isCurrent(descriptor),
+        available,
       }],
       classify: (event) => {
         const tool = tools.find(tool => tool.name === event.toolName)
@@ -230,9 +231,16 @@ export class ExtensionAgentRuntime {
               parameters: tool.schema,
               execute: async (toolCallId, input, signal) => {
                 const runId = context.getRunId()
-                if (!runId || !extensionToolInputSchema.safeParse(input).success || !Check(tool.schema, input))
+                if (!runId || !available() || !extensionToolInputSchema.safeParse(input).success || !Check(tool.schema, input))
                   throw new Error('EXTENSION_AGENT_UNAVAILABLE')
-                const output: NonNullable<ExtensionInvocationScope['output']> = { access: tool.access ?? 'read', cwd: context.cwd, grants: context.getExecutionGrants?.(toolCallId) ?? context.grants, images: [], imageBytes: 0, artifactIds: [], writeFiles: context.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: tool.name, input: input as Record<string, unknown>, signal }) }
+                const output: NonNullable<ExtensionInvocationScope['output']> = { access: tool.access ?? 'read', images: [], imageBytes: 0, artifactIds: [] }
+                if (output.access === 'write' && !context.linuxWorkspace && context.createFileWriter) {
+                  output.localFiles = {
+                    cwd: context.cwd,
+                    grants: context.getExecutionGrants?.(toolCallId) ?? context.grants,
+                    writeFiles: context.createFileWriter({ type: 'tool_call', toolCallId, toolName: tool.name, input: input as Record<string, unknown>, signal }),
+                  }
+                }
                 try {
                   const result = await this.invoke(inputDescriptor, { tool: tool.id, input: input as Record<string, JsonValue> }, { conversationId: context.conversationId, runId, output }, signal ?? new AbortController().signal)
                   return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...output.images], details: { ok: true, result, artifactIds: output.artifactIds } }

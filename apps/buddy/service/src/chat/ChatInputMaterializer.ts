@@ -18,12 +18,14 @@ import { isBuddyReviewCommand, isBuddyRunChatCommand, isRetiredBuddyPromptComman
 import { buddyUserContentToText, getBuddyUserContentActorReferences } from '../../../shared/conversation/buddyUserContent'
 import { inputMaterialInlineBytes } from '../../../shared/conversation/inputMaterialProjection'
 import { isBuddyThinkingLevel } from '../../../shared/conversation/modelSelection'
+import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
+import { requireWorkspaceResource } from '../attachments/workspaceResource'
 import { resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { getModelFileInputMimeTypes } from '../providers/modelCapabilities'
 import { resolveInteractiveModelSelection } from '../providers/resolveInteractiveModelSelection'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { SkillError } from '../skills/skillFiles'
-import { formatBuddySkillPrompt } from '../skills/SkillService'
+import { formatBuddySkillPrompt, skillTargetForSpace } from '../skills/SkillService'
 import { BUDDY_REVIEW_PROMPT, buildBuddyReviewPrompt } from './buddyReviewPrompt'
 
 const MAX_CONTEXT_FILE_BYTES = 1024 * 1024
@@ -71,6 +73,15 @@ interface ChatInputMaterializerOptions {
   skills: Pick<SkillService, 'materializeForSpace'>
 }
 
+export function assertInputResourceTargets(space: SpaceRecord | null, resources: readonly BuddyUserMessageResourceSnapshot[] = []) {
+  for (const resource of resources) {
+    if (resource.localReference && linuxWorkspaceOf(space))
+      throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
+    if (resource.workspaceReference)
+      requireWorkspaceResource(space, resource.workspaceReference.target, resource.workspaceReference)
+  }
+}
+
 export class ChatInputMaterializer {
   readonly #options: ChatInputMaterializerOptions
 
@@ -85,6 +96,7 @@ export class ChatInputMaterializer {
       replayInput,
       input.requestedModel,
     )
+    assertInputResourceTargets(input.space, input.composer?.resources)
     const directives = !replayInput && input.composer
       ? await materializeComposerDirectives(input.composer.content, input.space, this.#options.skills)
       : null
@@ -147,6 +159,12 @@ export class ChatInputMaterializer {
     }
   }
 
+  async validateRequiredSkills(space: SpaceRecord, ids: readonly string[]) {
+    const loaded = await this.#options.skills.materializeForSpace(space.id, ids.map(requiredId => ({ requiredId })), skillTargetForSpace(space))
+    if (ids.some(id => !loaded.some(skill => skill.reference.id === id)))
+      throw new SkillError('SKILL_NOT_FOUND')
+  }
+
   async validateSkills(spaceId: string | null, items: readonly RunInputRecord['contextItems'][number][]) {
     const selections = items.filter(item => item.kind === 'skill').map(item => item.skill ?? item.value)
     const loaded = await this.#options.skills.materializeForSpace(spaceId, selections)
@@ -195,7 +213,7 @@ async function materializeComposerDirectives(
   const hasReviewDirective = directives.some(node => node.directive === 'slash_command' && isBuddyReviewCommand(node.value))
   const reviewsAsText = textCommand?.name === 'review' && !hasReviewDirective
   const selections = directives.flatMap(node => node.directive === 'skill' ? [node.skill ?? node.value] : [])
-  const loaded = await skills.materializeForSpace(space?.id ?? null, selections)
+  const loaded = await skills.materializeForSpace(space?.id ?? null, selections, skillTargetForSpace(space))
   return {
     reviewRequested: hasReviewDirective || reviewsAsText,
     contextSuffix: reviewsAsText ? BUDDY_REVIEW_PROMPT : '',
@@ -221,6 +239,7 @@ async function materializeContextItems(
   const selectedSkills = await skills.materializeForSpace(
     space?.id ?? null,
     items.filter(item => item.kind === 'skill').map(item => item.skill ?? item.value),
+    skillTargetForSpace(space),
   )
   const sections: string[] = []
   for (const item of items) {
@@ -231,7 +250,7 @@ async function materializeContextItems(
     }
     if (item.kind === 'slashCommand')
       continue
-    if (!space || space.wsl)
+    if (!space || linuxWorkspaceOf(space))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const primaryDirectory = space.primaryDirectory
     const directories = [

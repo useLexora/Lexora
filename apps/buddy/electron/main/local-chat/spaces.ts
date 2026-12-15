@@ -1,9 +1,9 @@
 import type { LocalChatIpcContext } from './registrar'
 import { clipboard, shell } from 'electron'
 import { validationRequestSchemas } from '../../../shared/runtime/apiValidation'
+import { linuxWorkspaceOf, parseWslNetworkPath } from '../../../shared/spaces/linuxWorkspace'
 import { spacesRequestSchemas, spacesRpc } from '../../../shared/spaces/spaceApi'
 import { spaceDirectoryRequestSchema, spaceFilesRpc, spaceFileTargetSchema, spaceSaveDocumentSchema } from '../../../shared/spaces/spaceFileApi'
-import { parseWslNetworkPath } from '../../../shared/spaces/wslWorkspace'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { translateDesktopNative } from '../desktopNativeI18n'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
@@ -28,6 +28,8 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
   })
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesReveal, async (_event, input) => {
     const target = await request(spaceFilesRpc.locate, spaceFileTargetSchema.parse(input))
+    if (target.shellPath === null)
+      throw new Error('REMOTE_REVEAL_UNAVAILABLE')
     if (target.kind === 'file') {
       shell.showItemInFolder(target.shellPath ?? target.path)
       return
@@ -65,18 +67,20 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
 }
 
 function withSpaceDirectorySelection<SpaceInput extends {
-  wsl?: import('../../../shared/spaces/wslWorkspace').WslWorkspace
+  wsl?: import('../../../shared/spaces/linuxWorkspace').WslWorkspace
+  ssh?: import('../../../shared/spaces/linuxWorkspace').SshWorkspace
   primaryDirectory: { root: string } | null
   additionalDirectoryChanges?: { add: string[], remove: string[] }
 }>(
   input: SpaceInput,
   selections: SpaceDirectorySelectionLedger,
 ): SpaceInput & { primaryDirectorySelectionVerified: boolean, additionalDirectorySelectionsVerified: boolean } {
+  const workspace = linuxWorkspaceOf(input)
   return {
     ...input,
-    additionalDirectorySelectionsVerified: selections.consumeAll(input.additionalDirectoryChanges?.add ?? [], input.wsl),
+    additionalDirectorySelectionsVerified: selections.consumeAll(input.additionalDirectoryChanges?.add ?? [], workspace),
     primaryDirectorySelectionVerified: input.primaryDirectory
-      ? selections.consume(input.primaryDirectory.root, input.wsl)
+      ? selections.consume(input.primaryDirectory.root, workspace)
       : false,
   }
 }

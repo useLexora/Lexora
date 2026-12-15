@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { BuddyInputDelivery } from '../../../shared/conversation/chatApi'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '../../../shared/conversation/modelSelection'
+import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { BuddyApprovalPolicy } from '../../../shared/permissions/approvalPolicy'
 import type { BuddyExecutionProfile } from '../../../shared/permissions/executionProfile'
 import type { BuddyExecutionDefinition } from '../buddies/BuddyExecutionDefinition'
 import type { ComposerDraftCommitReceipt } from './commitComposerDraft'
 import type { ConversationModelSelection } from './conversationRecord'
 import type { RunInputContextItem } from './runInputRepository'
+import { isDeepStrictEqual } from 'node:util'
 import { buddyDraftParticipantsSchema } from '../../../shared/conversation/composerDraft'
 import { isExecutionProfileWithin } from '../../../shared/permissions/executionProfile'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
@@ -17,6 +19,8 @@ import { CONVERSATION_CURRENT_MODEL_SELECTION_SQL } from './conversationRecord'
 import { buddyExecutionColumn, withTransaction } from './database'
 import { createExecutionRepository, ExecutionAdmissionError, executionFence } from './executionRepository'
 import { createMailboxRepository } from './mailboxRepository'
+import { resolveTurnExecutionContext } from './runExecutionContext'
+import { readRunExecutionContext } from './runRecord'
 import { actorThreadId, createThreadBindingRepository } from './threadBindingRepository'
 
 export function findTurnInputDeliveryTarget(database: DatabaseSync, input: PrepareTurnRequestInput | PrepareQuestionReplyInput) {
@@ -34,6 +38,7 @@ export function findTurnInputDeliveryTarget(database: DatabaseSync, input: Prepa
     || target.run.conversationId !== input.conversationId || root.run.conversationId !== input.conversationId
     || target.run.branchId !== input.branchId || root.run.branchId !== input.branchId
     || target.run.buddyId !== delivery.actorId || target.run.purpose !== 'chat'
+    || (input.executionContext !== undefined && !isDeepStrictEqual(input.executionContext, target.run.executionContext))
     || !['root', 'actor_child'].includes(target.run.executionKind)) {
     throw new BuddyServiceError('INPUT_DELIVERY_TARGET_UNAVAILABLE')
   }
@@ -80,6 +85,7 @@ export function resolveTurnExecutionProfile(input: { executionProfile: BuddyExec
 }
 
 export interface PrepareTurnRequestInput {
+  executionContext?: SpaceExecutionContext | null
   participants?: { leaderId: string, actorIds: readonly string[] } | null
   delivery?: BuddyInputDelivery
   leaderId?: string
@@ -170,6 +176,7 @@ export interface RetryInterruptedTurnRequestInput {
 }
 
 export interface RegenerateTurnRequestInput {
+  executionContext?: SpaceExecutionContext | null
   actorIds?: readonly string[]
   expectedActorModelSelection?: ConversationModelSelection | null
   actorSnapshot?: BuddyExecutionDefinition
@@ -224,6 +231,7 @@ interface ConversationBindingRow {
 }
 
 interface RetryRunRow {
+  execution_context_json: string | null
   model_override_json: string | null
   actor_snapshot_json: string | null
   buddy_id: string
@@ -387,8 +395,8 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
     INSERT INTO runs (
       id, conversation_id, branch_id, triggering_message_id, provider, model,
       context_window, max_tokens, purpose, status, pi_session_file, error_code,
-      started_at, completed_at, approval_policy, execution_profile, buddy_id, actor_snapshot_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'chat', 'queued', ?, NULL, ?, NULL, ?, ?, ?, ?)
+      started_at, completed_at, approval_policy, execution_profile, execution_context_json, buddy_id, actor_snapshot_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'chat', 'queued', ?, NULL, ?, NULL, ?, ?, ?, ?, ?)
   `)
   const insertRunInput = database.prepare(`
     INSERT INTO run_inputs (
@@ -480,6 +488,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
         ) {
           throw new TurnRequestConflictError()
         }
+        const executionContext = resolveTurnExecutionContext(database, input)
         insertForkBranch.run(
           input.branchId,
           input.conversationId,
@@ -512,6 +521,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           input.createdAt,
           input.approvalPolicy,
           resolveTurnExecutionProfile(input),
+          executionContext ? JSON.stringify(executionContext) : null,
           input.buddyId ?? conversation!.buddy_id,
           input.actorSnapshot ? JSON.stringify(input.actorSnapshot) : null,
         )
@@ -572,10 +582,13 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
             throw new TurnRequestConflictError()
           return toRecord(existing, false)
         }
+        let inheritedContext: SpaceExecutionContext | null | undefined
         if (input.queuedMessageId) {
           const queued = database.prepare('SELECT prepared_json FROM chat_queue WHERE id = ? AND state IN (\'waiting\', \'paused\') AND conversation_id = ? AND branch_id = ?').get(input.queuedMessageId, input.conversationId, input.branchId)
-          if (!queued || JSON.stringify((JSON.parse(String(queued.prepared_json)) as PrepareTurnRequestInput).delivery) !== JSON.stringify(input.delivery))
+          const prepared = queued && JSON.parse(String(queued.prepared_json)) as PrepareTurnRequestInput
+          if (!prepared || prepared.spaceId !== input.spaceId || !isDeepStrictEqual(prepared.delivery, input.delivery))
             throw new TurnRequestConflictError()
+          inheritedContext = prepared.executionContext ?? null
         }
         let questionOwner: ReturnType<typeof executions.find> = null
         let questionFileAccessCeiling = false
@@ -591,17 +604,20 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
             throw new TurnRequestConflictError()
           if (!isExecutionProfileWithin(resolveTurnExecutionProfile(input), questionOwner.run.executionProfile))
             throw new TurnRequestConflictError()
+          inheritedContext = questionOwner.run.executionContext
           questionFileAccessCeiling = questionOwner.fileAccessCeiling === 'read_only'
             || questionOwner.run.actorSnapshot?.settings.limits.fileAccess === 'read_only'
             || questionOwner.run.executionProfile === 'read_only'
           while (questionOwner?.run.executionKind === 'npc_child' && questionOwner.run.parentRunId)
             questionOwner = executions.find(questionOwner.run.parentRunId)
           if (!questionOwner || questionOwner.phase !== 'closed' || questionOwner.run.status !== 'completed' || questionOwner.cleanupState !== 'clean' || questionOwner.cancelRequestedAt
+            || !isDeepStrictEqual(inheritedContext, questionOwner.run.executionContext)
             || questionOwner.run.conversationId !== input.conversationId || questionOwner.run.branchId !== input.branchId) {
             throw new TurnRequestConflictError()
           }
         }
         assertTurnInputDelivery(database, input, 'dispatch')
+        const executionContext = resolveTurnExecutionContext(database, input, inheritedContext)
         const actorLane = (input.delivery !== undefined || input.actorIds?.length === 1) && !input.followup
         const conversation = findConversation.get(input.conversationId) as ConversationBindingRow | undefined
         const buddyId = input.buddyId ?? conversation?.buddy_id ?? (database.prepare('SELECT default_buddy_id FROM buddy_catalog WHERE id = 1').get() as { default_buddy_id: string }).default_buddy_id
@@ -697,6 +713,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           input.createdAt,
           input.approvalPolicy,
           resolveTurnExecutionProfile(input),
+          executionContext ? JSON.stringify(executionContext) : null,
           buddyId,
           input.actorSnapshot ? JSON.stringify(input.actorSnapshot) : null,
         )
@@ -792,6 +809,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           throw new TurnRequestConflictError()
         }
 
+        const executionContext = resolveTurnExecutionContext(database, { spaceId: conversation.space_id, executionContext: input.executionContext })
         insertForkBranch.run(
           input.branchId,
           input.conversationId,
@@ -812,6 +830,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           input.createdAt,
           input.approvalPolicy,
           resolveTurnExecutionProfile(input),
+          executionContext ? JSON.stringify(executionContext) : null,
           input.buddyId ?? conversation!.buddy_id,
           input.actorSnapshot ? JSON.stringify(input.actorSnapshot) : null,
         )
@@ -862,6 +881,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
         if (database.prepare('SELECT 1 FROM runs WHERE conversation_id = ? AND branch_id = ? AND status IN (\'queued\', \'running\') LIMIT 1').get(run.conversation_id, run.branch_id))
           throw new TurnRequestConflictError()
 
+        const executionContext = resolveTurnExecutionContext(database, { spaceId: conversation.space_id }, readRunExecutionContext(run.execution_context_json))
         const previous = findPreviousCompletedSession.get(
           actorThreadId(run.conversation_id, run.buddy_id, run.branch_id),
           run.branch_id,
@@ -879,6 +899,7 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           input.createdAt,
           run.approval_policy,
           run.execution_profile,
+          executionContext ? JSON.stringify(executionContext) : null,
           run.buddy_id,
           run.actor_snapshot_json ?? null,
         )

@@ -8,7 +8,7 @@ import { extensionIdentityRequestSchema } from '../../../shared/extensions/exten
 import { workbenchCapabilityKinds } from '../../../shared/workbench/workbenchContributionCatalog'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 
-const PLUGIN_TOOLS = toPiToolGroup({ name: 'lexora_plugin', description: 'Create, inspect and build workbench plugins.', tools: [{ name: 'build' }, { name: 'inspect' }, { name: 'capabilities' }, { name: 'identity' }] })
+const PLUGIN_TOOLS = toPiToolGroup({ name: 'lexora_plugin', description: 'Inspect workbench plugins and prepare plugin identities. Building requires a local workspace.', tools: [{ name: 'build' }, { name: 'inspect' }, { name: 'capabilities' }, { name: 'identity' }] })
 
 const name = PLUGIN_TOOLS.build.name
 const inspectName = PLUGIN_TOOLS.inspect.name
@@ -30,6 +30,9 @@ const parameters = Type.Object({
 }, { additionalProperties: false })
 
 export function createPluginAuthoringCapability(context: BuddyCapabilityContext, host: PluginAuthoringHost, builder: PluginAuthoringService): BuddyCapability {
+  const canBuild = !context.linuxWorkspace
+  const tools = canBuild ? Object.values(PLUGIN_TOOLS) : [PLUGIN_TOOLS.inspect, PLUGIN_TOOLS.capabilities, PLUGIN_TOOLS.identity]
+  const keywords = 'plugin extension create identity author inspect capabilities 插件 创建 身份 作者 诊断 插槽'
   return {
     classify(event) {
       if (event.toolName === identityName)
@@ -40,11 +43,13 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
         return Check(inspectParameters, event.input) ? { access: 'read', paths: [] } : { blocked: true, reason: 'VALIDATION_FAILED' }
       if (event.toolName !== name)
         return null
+      if (!canBuild)
+        return { blocked: true, reason: 'EXTENSION_BUILD_REQUIRES_LOCAL_WORKSPACE' }
       if (!Check(parameters, event.input))
         return { blocked: true, reason: 'VALIDATION_FAILED' }
       return { access: 'write', paths: [{ path: event.input.source, mode: 'existing' }, { path: event.input.output, mode: 'create' }] }
     },
-    disclosure: [{ source: { kind: 'builtin', id: 'plugins', title: 'Plugin authoring' }, exposure: 'on_demand', keywords: 'plugin extension build create identity author inspect capabilities 插件 创建 身份 作者 编译 校验 安装 诊断 插槽', tools: Object.values(PLUGIN_TOOLS) }],
+    disclosure: [{ source: { kind: 'builtin', id: 'plugins', title: 'Plugin authoring' }, exposure: 'on_demand', keywords: canBuild ? `${keywords} build 编译 校验 安装` : keywords, tools }],
     extension: {
       name: 'lexora-plugin-authoring',
       factory(pi) {
@@ -71,6 +76,8 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
           parameters: capabilitiesParameters,
           description: 'Query the actual Lexora host for contribution targets and runtime capabilities. No filters returns a compact index; filter by kind or exact target for sizing, selection, scope and interaction rules. Read-only.',
           async execute(_toolCallId, input, signal) {
+            if (!Check(capabilitiesParameters, input))
+              return response({ ok: false, code: 'VALIDATION_FAILED' })
             try {
               const abort = signal ? AbortSignal.any([signal, context.signal]) : context.signal
               const capabilities = await host.capabilities(input, abort)
@@ -85,6 +92,8 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
           parameters: inspectParameters,
           description: 'Read a Lexora plugin installation, pending update, runtime views, errors and available entry commands from the actual desktop host. Does not install, activate, execute commands, read private plugin data or prove visual and media behavior.',
           async execute(_toolCallId, input, signal) {
+            if (!Check(inspectParameters, input))
+              return response({ ok: false, code: 'VALIDATION_FAILED' })
             try {
               const abort = signal ? AbortSignal.any([signal, context.signal]) : context.signal
               const status = await host.inspect(input.id, abort)
@@ -93,19 +102,21 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
             catch { return response({ ok: false, code: 'EXTENSION_INSPECTION_FAILED' }) }
           },
         }))
-        pi.registerTool(defineTool({
-          ...PLUGIN_TOOLS.build,
-          label: 'Build plugin',
-          parameters,
-          description: 'Validate and compile a self-contained Lexora TS/JS plugin using the isolated built-in compiler, and write an installable package. Returns the actual id, name, author (empty means unsigned), version and diagnostics. Author signature is the manifest author field, independent of the ID prefix; changing an author must not regenerate or rename the ID. Does not run plugin code, install dependencies or install plugins. Optionally opens the user installation review.',
-          async execute(toolCallId, input, signal) {
-            if (!Check(parameters, input))
-              return response({ ok: false, code: 'VALIDATION_FAILED', diagnostics: [] })
-            return response(await builder.build(context, toolCallId, input, signal))
-          },
-        }))
+        if (canBuild) {
+          pi.registerTool(defineTool({
+            ...PLUGIN_TOOLS.build,
+            label: 'Build plugin',
+            parameters,
+            description: 'Validate and compile a self-contained Lexora TS/JS plugin using the isolated built-in compiler, and write an installable package. Returns the actual id, name, author (empty means unsigned), version and diagnostics. Author signature is the manifest author field, independent of the ID prefix; changing an author must not regenerate or rename the ID. Does not run plugin code, install dependencies or install plugins. Optionally opens the user installation review.',
+            async execute(toolCallId, input, signal) {
+              if (!Check(parameters, input))
+                return response({ ok: false, code: 'VALIDATION_FAILED', diagnostics: [] })
+              return response(await builder.build(context, toolCallId, input, signal))
+            },
+          }))
+        }
         pi.on('tool_result', (event) => {
-          if (Object.values(PLUGIN_TOOLS).some(tool => tool.name === event.toolName) && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)
+          if (tools.some(tool => tool.name === event.toolName) && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)
             return { isError: true }
         })
       },

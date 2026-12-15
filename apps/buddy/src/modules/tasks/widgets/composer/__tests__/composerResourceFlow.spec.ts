@@ -3,22 +3,25 @@ import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { BuddyComposerResource } from '@buddy-shared/conversation/composerResource'
 import type { JSONContent } from '@tiptap/core'
 import { File as NodeFile } from 'node:buffer'
-import { getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
+import { BUDDY_MEDIA_FILE_BYTES_LIMIT } from '@buddy-shared/conversation/attachmentFormats'
+import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
 import { appendBuddyResourceQuote, BUDDY_QUOTE_TEXT_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
 import { Emitter } from '@buddy-shared/events/Emitter'
 import { deferred } from '@buddy-tests/deferred'
 import { EditorContent } from '@tiptap/vue-3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { chatComposerDocumentToUserContent, getChatComposerResourceIds, pruneChatComposerResources, userContentToChatComposerDocument } from '@/modules/prompt-input'
 import { useComposerResources } from '../../../state/composer/useComposerResources'
 import ChatInputMaterialStrip from '../../materials/ChatInputMaterialStrip.vue'
 import { useChatComposer } from '../useChatComposer'
+import { useComposerFileCopies } from '../useComposerFileCopies'
 
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
-async function mountFlow() {
+async function mountFlow(copyFiles = false) {
+  const copyLocalFiles = shallowRef(copyFiles)
   const accepting = deferred<void>()
   const uploading = deferred<void>()
   const records = new Map<string, BuddyComposerResource>()
@@ -93,6 +96,8 @@ async function mountFlow() {
   const sent = vi.fn()
   const resources = useComposerResources({
     api,
+    copyLocalFiles,
+    onLocalReferenceRejected: () => errors.push(new Error('Local reference rejected')),
     draftId,
     getReferencedIds: () => getChatComposerResourceIds(content.value as never),
     onError: error => errors.push(error),
@@ -105,9 +110,11 @@ async function mountFlow() {
   const root = document.createElement('div')
   document.body.append(root)
   let composer!: ReturnType<typeof useChatComposer>
+  let transfer!: ReturnType<typeof useComposerFileCopies>
   const app = createApp(defineComponent({
     setup() {
       composer = useChatComposer({
+        copyLocalFiles,
         canSend: shallowRef(true),
         composerContent: content,
         draft,
@@ -135,7 +142,8 @@ async function mountFlow() {
           content.value = value
         },
       })
-      return () => h('div', [
+      transfer = useComposerFileCopies(reactive({ copyLocalFiles, draftId, editorKey: draftId, isSending: false }), composer.attachFiles)
+      return () => h('div', { onPasteCapture: transfer.captureFileTransfer, onDropCapture: transfer.captureFileTransfer }, [
         h(EditorContent, { editor: composer.editor.value }),
         h(ChatInputMaterialStrip, { removable: true, disabled: false, language: 'zh-CN', materials: composer.materials.value, onRemove: composer.removeMaterial, onRetry: resources.retry, onPreviewText: composer.pastedText.open }),
       ])
@@ -167,8 +175,154 @@ async function mountFlow() {
     Object.defineProperty(event, 'clipboardData', { value: { files: [], getData: (type: string) => type === 'text/plain' ? text : type === 'text/html' ? html : '' } })
     editor.view.dom.dispatchEvent(event)
   }
-  return { sent, api, changes, accepting, uploading, records, storedFiles, storedText, content, draftId, pasteTextAsAttachment, resources, root, composer, editor, pasteImages, pasteText, errors }
+  return { transfer, sent, api, changes, accepting, uploading, records, storedFiles, storedText, content, draftId, pasteTextAsAttachment, resources, root, composer, editor, pasteImages, pasteText, errors }
 }
+
+describe('local file copies in a Linux workspace', () => {
+  beforeEach(() => {
+    vi.stubGlobal('File', NodeFile)
+    vi.stubGlobal('lexoraDesktop', {
+      clipboard: {
+        getFilePath() {
+          throw new Error('Host path lookup is not permitted')
+        },
+      },
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('sends only file content and names, and counts in-flight copies against the draft limits', async () => {
+    const flow = await mountFlow(true)
+    const files = [new File(['exact\n中文'], 'first.ts'), new File(['second'], 'second.txt')]
+    flow.composer.attachFiles(files, 'panel')
+    expect(flow.composer.canSubmit.value).toBe(false)
+    expect(flow.resources.begin(Array.from({ length: BUDDY_ATTACHMENT_COUNT_LIMIT - 1 }, () => files[0]!))).toEqual([])
+    expect(flow.errors).toEqual([new Error('Limit exceeded')])
+    flow.accepting.resolve()
+    await flow.resources.whenAccepted()
+    expect([...flow.records.values()].map(resource => resource.name)).toEqual(['first.ts', 'second.txt'])
+    for (const record of flow.records.values()) {
+      expect(record).toMatchObject({ storage: 'snapshot', nameSource: 'file' })
+      expect(record).not.toHaveProperty('sourcePath')
+      expect(record).not.toHaveProperty('localReference')
+    }
+    flow.uploading.resolve()
+    await vi.waitFor(() => expect(flow.composer.canSubmit.value).toBe(true))
+    expect([...flow.storedText.values()]).toEqual(['exact\n中文', 'second'])
+    flow.composer.submit()
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual([...flow.records.keys()])
+    expect(flow.sent.mock.calls[0]?.[0].userContent.panelResourceIds).toEqual([...flow.records.keys()])
+  })
+
+  it('keeps an unreadable copy retryable without exposing local file errors or switching to a path', async () => {
+    const flow = await mountFlow(true)
+    const file = new File(['saved'], 'notes.txt')
+    vi.spyOn(file, 'arrayBuffer').mockRejectedValueOnce(new Error('read failed /local/notes.txt'))
+    flow.accepting.resolve()
+    flow.uploading.resolve()
+    flow.composer.attachFiles([file], 'panel')
+    await vi.waitFor(() => expect(flow.errors).toHaveLength(1))
+    expect(String(flow.errors[0])).toContain('ATTACHMENT_IMPORT_FAILED')
+    expect(String(flow.errors[0])).not.toContain('/local')
+    const [entry] = flow.resources.resources.value
+    expect(entry).toMatchObject({ canRetry: true, resource: { state: 'failed' } })
+    await flow.resources.retry(entry!.resource.resourceId)
+    expect([...flow.storedText.values()]).toEqual(['saved'])
+    expect(flow.composer.canSubmit.value).toBe(true)
+  })
+
+  it('rejects directories, path imports and oversized files before accepting any part of the batch', async () => {
+    const flow = await mountFlow(true)
+    const nested = new File(['x'], 'nested.txt')
+    Object.defineProperty(nested, 'webkitRelativePath', { value: 'directory/nested.txt' })
+    expect(flow.resources.begin([nested])).toEqual([])
+    expect(await flow.resources.selectSource({ localPath: '/local/notes.txt' })).toBeNull()
+    expect(await flow.resources.selectFiles('draft-1')).toEqual([])
+    expect(flow.errors).toEqual(Array.from({ length: 3 }, () => new Error('Local reference rejected')))
+    const sized = (name: string, size: number) => {
+      const file = new File(['x'], name)
+      Object.defineProperty(file, 'size', { value: size })
+      return file
+    }
+    expect(flow.resources.begin([sized('code.ts', BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT + 1)])).toEqual([])
+    expect(flow.resources.begin([sized('song.mp3', BUDDY_MEDIA_FILE_BYTES_LIMIT + 1)])).toEqual([])
+    expect(flow.resources.begin([sized('paper.pdf', BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT), sized('small.txt', 1)])).toEqual([])
+    expect(flow.errors.slice(-3).map(error => String(error))).toEqual([
+      expect.stringContaining('ATTACHMENT_TOO_LARGE'),
+      expect.stringContaining('ATTACHMENT_TOO_LARGE'),
+      'Error: Limit exceeded',
+    ])
+    expect(flow.resources.resources.value).toEqual([])
+  })
+
+  it('requires explicit consent for file paste, and prevents a stale confirmation or directory drop inserting paths', async () => {
+    const flow = await mountFlow(true)
+    flow.pasteImages()
+    expect(flow.transfer.pendingFileCopy.value?.origin).toBe('clipboard')
+    expect(flow.resources.resources.value).toEqual([])
+    flow.draftId.value = 'another-draft'
+    flow.transfer.confirmFileCopy()
+    expect(flow.resources.resources.value).toEqual([])
+    const drop = (directory: boolean) => {
+      const event = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'dataTransfer', { value: {
+        files: [new File(['contents'], 'note.txt')],
+        items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: directory }) }],
+        getData: () => 'file:///local/note.txt',
+      } })
+      flow.editor.view.dom.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    drop(true)
+    expect(flow.transfer.pendingFileCopy.value?.files).toEqual([])
+    flow.transfer.confirmFileCopy()
+    expect(flow.resources.resources.value).toEqual([])
+    drop(false)
+    expect(flow.transfer.pendingFileCopy.value?.origin).toBe('file')
+    expect(flow.resources.resources.value).toEqual([])
+    flow.accepting.resolve()
+    flow.uploading.resolve()
+    flow.transfer.confirmFileCopy()
+    await vi.waitFor(() => expect([...flow.storedText.values()]).toEqual(['contents']))
+    expect(flow.editor.getText()).not.toContain('file:///')
+    expect([...flow.records.values()][0]).toMatchObject({ storage: 'snapshot', name: 'note.txt' })
+  })
+
+  it('does not turn a file URI transfer into text, while plain text and confirmed clipboard images still work', async () => {
+    const flow = await mountFlow(true)
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: {
+      files: [],
+      types: ['text/plain', 'text/uri-list'],
+      getData: () => 'file:///local/file.txt',
+    } })
+    flow.editor.view.dom.dispatchEvent(paste)
+    expect(paste.defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('')
+    flow.transfer.confirmFileCopy()
+    flow.pasteText('plain text')
+    expect(flow.editor.getText()).toBe('plain text')
+    expect(flow.transfer.pendingFileCopy.value).toBeNull()
+    flow.pasteImages()
+    flow.accepting.resolve()
+    flow.uploading.resolve()
+    flow.transfer.confirmFileCopy()
+    await vi.waitFor(() => expect(flow.storedFiles.size).toBe(2))
+    expect([...flow.records.values()]).toEqual([
+      expect.objectContaining({ storage: 'snapshot', name: 'red.png', nameSource: 'clipboard' }),
+      expect.objectContaining({ storage: 'snapshot', name: 'blue.png', nameSource: 'clipboard' }),
+    ])
+  })
+
+  it('continues using a host reference in a local workspace', async () => {
+    vi.stubGlobal('lexoraDesktop', { clipboard: { getFilePath: () => '/local/notes.txt' } })
+    const flow = await mountFlow()
+    flow.accepting.resolve()
+    const [id] = flow.resources.begin([new File(['content'], 'notes.txt')])
+    await flow.resources.whenAccepted()
+    expect(flow.records.get(id!)).toMatchObject({ sourcePath: '/local/notes.txt', storage: 'reference' })
+  })
+})
 
 describe('pasted text attachments', () => {
   beforeEach(() => {

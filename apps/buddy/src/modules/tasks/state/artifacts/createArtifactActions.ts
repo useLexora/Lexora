@@ -6,7 +6,7 @@ import { artifactFileTarget } from '../../model/artifacts/artifactFileTarget'
 
 export interface ArtifactActionsOptions {
   task: () => TaskCapability | null
-  resources: Pick<TaskResourcePanel, 'locateFile'>
+  resources: Pick<TaskResourcePanel, 'locateFile'> & Partial<Pick<TaskResourcePanel, 'conversationSpace'>>
   revealFile: LocalChatApi['artifacts']['revealFile']
   writeClipboardText: (text: string) => Promise<void>
 }
@@ -23,6 +23,13 @@ export function createArtifactActions(options: ArtifactActionsOptions) {
       && !workspace.execution.isSending.value && !workspace.execution.isMutatingBranch.value
       ? task
       : null
+  }
+  function canReveal(artifact: LocalArtifact) {
+    const task = options.task()
+    const space = task?.workspace.session.activeConversationId.value === artifact.conversationId
+      ? task.workspace.session.activeSpace.value
+      : options.resources.conversationSpace?.(artifact.conversationId)
+    return !space?.ssh
   }
   function fileTarget(artifact: LocalArtifact) {
     const task = options.task()
@@ -62,11 +69,14 @@ export function createArtifactActions(options: ArtifactActionsOptions) {
     canReference: (artifact: LocalArtifact) => !!referenceTask(artifact.conversationId),
     canReferenceFile: (conversationId: string) => !!referenceTask(conversationId),
     referenceFile: (conversationId: string, path: string) => reference(conversationId, { localPath: path }),
+    canReveal,
     canLocate: (artifact: LocalArtifact) => !!fileTarget(artifact),
     async execute(action: ArtifactAction, artifact: LocalArtifact): Promise<void> {
       if (action === 'copyPath')
         return options.writeClipboardText(artifact.path)
       if (action === 'reveal') {
+        if (!canReveal(artifact))
+          throw new Error('REMOTE_REVEAL_UNAVAILABLE')
         await options.revealFile({ artifactId: artifact.artifactId })
         return
       }

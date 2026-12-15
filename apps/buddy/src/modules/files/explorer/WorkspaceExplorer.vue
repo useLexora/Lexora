@@ -40,7 +40,7 @@ const commands = useExplorerCommands({
   api: props.api,
   refresh: () => props.refresh(),
 })
-const { labels, busy, nameRequest, nameError, clipboard } = commands
+const { labels, busy, nameRequest, nameError, canReveal, canPaste, environment } = commands
 const error = shallowRef('')
 const showRefreshing = useDelayedLoading(() => props.loadingKeys.has('') && props.nodes.length > 0)
 const showBusy = useDelayedLoading(() => !!busy.value && !nameRequest.value)
@@ -57,9 +57,9 @@ const menuOptions = computed(() => [
   { key: 'copy', label: labels.value.copy, disabled: !menu.value?.node },
   { key: 'copyPath', label: labels.value.copyPath, disabled: !menu.value?.node },
   { key: 'cut', label: labels.value.cut, disabled: !menu.value?.node },
-  { key: 'paste', label: labels.value.paste, disabled: !clipboard.value },
+  { key: 'paste', label: labels.value.paste, disabled: !canPaste.value },
   { key: 'trash', label: labels.value.trash, disabled: !menu.value?.node },
-  { key: 'reveal', label: labels.value.reveal },
+  { key: 'reveal', label: labels.value.reveal, show: canReveal.value },
   { key: 'refresh', label: labels.value.refresh },
 ])
 async function refreshRecovery() {
@@ -124,7 +124,7 @@ async function acknowledge(operation: SpaceFileOperation) {
     </div>
     <ExplorerRecovery v-if="recoveryOperations.length" :operations="recoveryOperations" :language="language" :busy="!!busy" @acknowledge="acknowledge" />
     <NDropdown :show="!!menu" :x="menuPosition.x" :y="menuPosition.y" :options="menuOptions" trigger="manual" placement="bottom-start" @select="selectCommand" @clickoutside="menu = null" />
-    <ExplorerNameDialog :request="nameRequest" :error="nameError" :busy="!!busy" :language="language" :platform="platform" @finish="commands.finishName" @edit="commands.clearNameError" />
+    <ExplorerNameDialog :request="nameRequest" :error="nameError" :busy="!!busy" :language="language" :platform="environment === 'wsl' || environment === 'ssh' ? 'linux' : platform" @finish="commands.finishName" @edit="commands.clearNameError" />
   </div>
 </template>
 

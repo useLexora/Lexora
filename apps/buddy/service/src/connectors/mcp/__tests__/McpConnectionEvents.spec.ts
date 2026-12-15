@@ -82,6 +82,16 @@ describe('mcpConnectionEvents', () => {
     expect(fixture.events.filter(event => event.type === 'catalog')).toEqual([expect.objectContaining({ generation: 1 })])
   })
 
+  it('does not redirect a captured HTTP tool to a confirmed host process with the same connector id', async () => {
+    const { manager, repository } = createFixture()
+    await manager.refresh('fixture')
+    const binding = { generation: manager.generation('fixture'), exposure: 'deferred' as const, transport: 'streamable-http' as const }
+    expect(manager.toolAvailable('fixture', binding)).toBe(true)
+    repository.upsert({ ...repository.findById('fixture')!, transport: 'stdio', url: null, command: 'fixture', args: [], executionConfirmedAt: '2026-01-01T00:00:00Z' })
+    expect(manager.toolAvailable('fixture', binding)).toBe(false)
+    await expect(manager.callTool('fixture', binding, tools[0]!, {})).rejects.toMatchObject({ code: 'MCP_CONNECTOR_DISABLED' })
+  })
+
   it('rejects a captured tool when its exposure changes during catalog refresh', async () => {
     const fixture = createFixture()
     await fixture.manager.refresh('fixture')
@@ -93,7 +103,7 @@ describe('mcpConnectionEvents', () => {
       return tools
     })
     vi.spyOn(McpClientSession.prototype, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'completed' }] })
-    const call = fixture.manager.callTool('fixture', { generation: fixture.manager.generation('fixture'), exposure: 'deferred' }, tools[0]!, {})
+    const call = fixture.manager.callTool('fixture', { generation: fixture.manager.generation('fixture'), exposure: 'deferred', transport: 'streamable-http' }, tools[0]!, {})
     const rejected = expect(call).rejects.toMatchObject({ code: 'MCP_CONNECTOR_DISABLED' })
     try {
       await entered.promise

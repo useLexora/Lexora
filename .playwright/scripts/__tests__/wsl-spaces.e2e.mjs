@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
-import { importWorkspaceRuntimeArchive } from '../../../apps/buddy/platform/wsl/workspaceRuntimeDownload.ts'
+import { importWorkspaceRuntimeArchive } from '../../../apps/buddy/platform/linuxWorkspace/workspaceRuntimeDownload.ts'
 import { add, panel as contextPanel, row, rows } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 

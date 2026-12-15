@@ -439,6 +439,55 @@ describe('useTaskCapability', () => {
     expect(await chat.workspace.execution.send('saved input')).toBe(true)
   })
 
+  it.each(['wsl', 'ssh'] as const)('routes %s drafts through byte snapshots and refuses plain host path sources', async (kind) => {
+    const api = createDesktopApi()
+    const timestamp = '2026-09-08T00:00:00.000Z'
+    const account = { uid: 1000, user: 'dev', home: '/home/dev' }
+    const workspace = kind === 'ssh'
+      ? { ssh: { ...account, alias: 'build', identity: 'a'.repeat(64) } }
+      : { wsl: { ...account, distributionId: crypto.randomUUID(), distributionName: 'Development' } }
+    vi.mocked(api.localChat.spaces.list).mockResolvedValue([{
+      ...workspace,
+      id: 'remote',
+      name: 'Remote',
+      icon: 'folder',
+      iconColor: 'default',
+      activeRunCount: 0,
+      additionalDirectories: [],
+      memoryScope: 'space_only',
+      primaryDirectory: null,
+      revokedAt: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }])
+    const received: string[] = []
+    vi.mocked(api.localChat.composerResources.complete).mockImplementation(async ({ bytes, draftId, resourceId }) => {
+      received.push(new TextDecoder().decode(bytes))
+      return { draftId, resourceId, attachmentId: 'snapshot', kind: 'text', mimeType: 'text/plain', name: 'sample.txt', sizeBytes: bytes.length, state: 'ready', previewUrl: null }
+    })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { draftKey: 'copy-files', conversationId: null, branchId: null, spaceId: 'remote' }))!
+    try {
+      await chat.index.refresh()
+      await chat.initialize()
+      const { composer, status } = chat.workspace
+      expect(composer.copyLocalFiles.value).toBe(true)
+      expect(await composer.selectSource({ localPath: '/host/only.txt' })).toBeNull()
+      expect(status.errorMessage.value).toBeTruthy()
+      const id = await composer.importFileSnapshot(new File(['original'], 'sample.txt', { type: 'text/plain' }))
+      expect(id).toBeTruthy()
+      expect(received).toEqual(['original'])
+      const metadata = vi.mocked(api.localChat.composerResources.accept).mock.calls[0]![0].resources[0]
+      expect(metadata).toMatchObject({ storage: 'snapshot', name: 'sample.txt', resourceId: id })
+      expect(metadata).not.toHaveProperty('sourcePath')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
   it('returns a late file selection to the originating draft without changing the newly opened conversation', async () => {
     const api = createDesktopApi()
     const selected = deferred<Awaited<ReturnType<typeof api.localChat.composerResources.selectFiles>>>()

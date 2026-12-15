@@ -4,6 +4,7 @@ import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { NativeSearchModels } from './NativeWebSearch'
 import type { WebCapabilityChange, WebOperationObserver } from './WebCapabilityEvents'
 import type { WebDocument } from './webContent'
+import type { WebContentPages } from './WebContentCache'
 import type { WebHostClient } from './WebHostClient'
 import type { WebSearchResponse } from './webSearchBackends'
 import type { WebSettingsService } from './WebSettingsService'
@@ -18,14 +19,15 @@ import { throwIfNetworkAuthorizationFailed } from '../network/networkAuthorizati
 import { githubWebFetch } from './githubWebFetch'
 import { nativeSearchFamily, nativeWebSearch } from './NativeWebSearch'
 import { extractHtml, extractWebResource } from './webContent'
-import { WebContentCache } from './WebContentCache'
+import { WebContentCache, webTextPage } from './WebContentCache'
 import { WebRequestContext, webRequestContext } from './webRequestContext'
 import { publicWebSearch, tavilyRequest, tavilySearch } from './webSearchBackends'
 
 interface WebAttempt { provider: string, code: WebErrorCode | null, durationMs: number }
 interface WebFailure { ok: false, code: WebErrorCode, provider: string | null, attempts: WebAttempt[] }
 type SearchResult = (WebFailure | (WebSearchResponse & { ok: true, query: string, provider: string, attempts: WebAttempt[] })) & { availableProviders: string[], modelUsage?: Usage }
-type FetchResult = (WebFailure | (WebDocument & { ok: true, provider: string, mode: 'http' | 'render' | 'remote', outputTruncated: boolean, contentPath: string | null, attempts: WebAttempt[] })) & { availableProviders: string[] }
+interface FetchInput { url: string, provider?: string, conversationId: string, signal?: AbortSignal, pages?: WebContentPages }
+type FetchResult = (WebFailure | (WebDocument & { ok: true, provider: string, mode: 'http' | 'render' | 'remote', outputTruncated: boolean, contentPath: string | null, nextCursor?: string | null, attempts: WebAttempt[] })) & { availableProviders: string[] }
 
 export interface WebCapabilityOptions {
   host: Pick<WebHostClient, 'get' | 'providerFetch' | 'render' | 'authorize'>
@@ -130,7 +132,7 @@ export class WebCapabilityService {
     return { ...result, ...(modelUsage ? { modelUsage } : {}), availableProviders: availableProviders.filter(enabled) }
   }
 
-  async fetch(input: { url: string, provider?: string, conversationId: string, signal?: AbortSignal }): Promise<FetchResult> {
+  async fetch(input: FetchInput): Promise<FetchResult> {
     let availableProviders: string[] = []
     const result = await this.#run('fetch', input.signal, async (signal, attempts, publish, budget) => {
       const url = publicWebUrl(input.url)
@@ -208,7 +210,7 @@ export class WebCapabilityService {
           if (mode === 'remote')
             await this.#options.host.authorize(document.url, attemptSignal)
           publish({ phase: 'received', provider, mode, count: Buffer.byteLength(document.content) })
-          const output = await this.#publish(document, input.conversationId, attemptSignal, publish)
+          const output = await this.#publish(document, input, provider, attemptSignal, publish)
           attempts.push({ provider, code: null, durationMs: Date.now() - started })
           publish({ phase: 'attempt-finished', provider, mode, attempt: attempts.length, durationMs: Date.now() - started })
           return { ...output, ok: true as const, provider, mode, attempts }
@@ -253,22 +255,24 @@ export class WebCapabilityService {
     return key
   }
 
-  async #publish(document: WebDocument, conversationId: string, signal: AbortSignal, publish: WebOperationObserver): Promise<WebDocument & { outputTruncated: boolean, contentPath: string | null }> {
+  async #publish(document: WebDocument, input: FetchInput, provider: string, signal: AbortSignal, publish: WebOperationObserver): Promise<WebDocument & { outputTruncated: boolean, contentPath: string | null, nextCursor?: string | null }> {
     const bytes = Buffer.from(document.content)
     if (bytes.byteLength > 4 * 1024 * 1024)
       throw new WebError('WEB_RESPONSE_TOO_LARGE')
-    if (bytes.byteLength <= 24 * 1024)
+    const { content, end } = webTextPage(bytes)
+    if (end === bytes.length)
       return { ...document, outputTruncated: false, contentPath: null }
-    const receipt = await this.#cache.write(conversationId, `Source: ${document.url}\nUntrusted external content.\n\n${document.content}`, signal).catch(() => {
+    if (input.pages) {
+      const nextCursor = input.pages.save(input.url, bytes, end, provider, document.acquisitionIncomplete)
+      return { ...document, content, outputTruncated: true, contentPath: null, nextCursor }
+    }
+    const receipt = await this.#cache.write(input.conversationId, `Source: ${document.url}\nUntrusted external content.\n\n${document.content}`, signal).catch(() => {
       throw new WebError('WEB_CACHE_FAILED')
     })
     publish({ phase: 'cache-published', count: receipt.bytes, cancelled: signal.aborted })
     if (receipt.cleanup === 'failed')
       publish({ phase: 'cache-cleanup-failed', errorCode: 'WEB_CACHE_FAILED', count: receipt.removed })
-    let end = 24 * 1024
-    while ((bytes[end]! & 0xC0) === 0x80)
-      end--
-    return { ...document, content: bytes.subarray(0, end).toString('utf8'), outputTruncated: true, contentPath: receipt.path }
+    return { ...document, content, outputTruncated: true, contentPath: receipt.path }
   }
 
   #run<T>(kind: 'search' | 'fetch', parent: AbortSignal | undefined, operation: (signal: AbortSignal, attempts: WebAttempt[], publish: WebOperationObserver, budget: Omit<WebRequestBudget, 'executionMs'>) => Promise<T>): Promise<T | WebFailure> {

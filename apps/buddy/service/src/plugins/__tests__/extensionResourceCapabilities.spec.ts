@@ -53,7 +53,7 @@ async function fixture(bytes = Buffer.alloc(140_000, 7), mimeType = 'application
   let released = false
   const resource = { id: randomUUID(), name: mimeType.startsWith('image/') ? 'page.png' : 'report.docx', mimeType, size: bytes.length }
   const requests: { offset: number, length: number }[] = []
-  const scope: ExtensionInvocationScope = { conversationId: 'task', runId: 'run', extensionId: 'tests.office', invocationId: randomUUID(), signal: controller.signal, output: { access: 'write', cwd: root, grants: [{ grantId: 'task', kind: 'workspace', root, canonicalRoot: root }], images: [], imageBytes: 0, artifactIds: [], writeFiles } }
+  const scope: ExtensionInvocationScope = { conversationId: 'task', runId: 'run', extensionId: 'tests.office', invocationId: randomUUID(), signal: controller.signal, output: { access: 'write', localFiles: { cwd: root, grants: [{ grantId: 'task', kind: 'workspace', root, canonicalRoot: root }], writeFiles }, images: [], imageBytes: 0, artifactIds: [] } }
   const rpc = { request: async (method: string, raw: unknown) => {
     expect(method).toBe(extensionAgentRpc.resource)
     const input = raw as { resourceId: string, offset: number, length: number }
@@ -99,9 +99,20 @@ it('denies readonly tools, actions, foreign resources, unsafe names and stale ta
   expect(f.scope.output!.artifactIds).toEqual([])
 })
 
+it('keeps task scope without borrowing a host output directory or reading a resource for a denied publication', async () => {
+  const f = await fixture()
+  delete f.scope.output!.localFiles
+  await expect(f.handlers['task.scope'](null, f.context)).resolves.toEqual({ taskId: 'task', branchId: 'branch', runId: 'run' })
+  await expect(f.handlers['artifacts.publish']({ resource: { id: f.resource.id } }, f.context)).rejects.toThrow('EXTENSION_PERMISSION_DENIED')
+  expect(f.requests).toEqual([])
+  expect(f.records.size).toBe(0)
+  expect(f.scope.output!.artifactIds).toEqual([])
+})
+
 it('validates real PNG bytes before adding bounded native model images, never JSON base64', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
   const f = await fixture(png, 'image/png')
+  delete f.scope.output!.localFiles
   f.scope.output!.access = 'read'
   const result = await f.handlers['results.addImage']({ resource: { id: f.resource.id } }, f.context)
   expect(result).toBeNull()

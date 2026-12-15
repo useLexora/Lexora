@@ -20,9 +20,11 @@ export interface ExtensionInvocationScope {
   signal: AbortSignal
   output?: {
     access: 'read' | 'write'
-    cwd: string
-    grants: readonly DirectoryGrant[]
-    writeFiles?: CapturedFileWriter
+    localFiles?: {
+      cwd: string
+      grants: readonly DirectoryGrant[]
+      writeFiles: CapturedFileWriter
+    }
     images: ImageContent[]
     imageBytes: number
     artifactIds: string[]

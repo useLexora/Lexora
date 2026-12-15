@@ -100,7 +100,7 @@ const menuOptions = computed<DropdownOption[]>(() => [
     icon: () => h(DesktopIcon, { component: Folder20Regular }),
     disabled: busy.value || !actions?.canLocate(props.artifact),
   },
-  { key: 'reveal', label: t('desktop.artifacts.reveal'), icon: () => h(DesktopIcon, { component: FolderOpen20Regular }), disabled: busy.value || !actions },
+  { key: 'reveal', show: actions?.canReveal(props.artifact), label: t('desktop.artifacts.reveal'), icon: () => h(DesktopIcon, { component: FolderOpen20Regular }), disabled: busy.value || !actions },
   { key: 'copyPath', label: t('desktop.artifacts.copyPath'), icon: () => h(DesktopIcon, { component: Copy20Regular }), disabled: busy.value || !actions },
 ])
 function closeMenus() {

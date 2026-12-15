@@ -1,6 +1,7 @@
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { TaskFile } from '@buddy-shared/files/taskFileApi'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -11,7 +12,7 @@ import { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { deferred } from '../../../../../../__tests__/deferred'
 import { contextPanelFixture } from './contextPanelFixture'
 
-function fixture() {
+function fixture(spaces: readonly LocalSpace[] = []) {
   const activeConversationId = shallowRef<string | null>('conversation')
   const gate = deferred<DesktopBrowserState>()
   let sessionOpen = true
@@ -48,12 +49,38 @@ function fixture() {
   })
   const guestCatalog = new BrowserGuestCatalog(browser)
   onTestFinished(() => guestCatalog.dispose())
-  const panel = scope.run(() => useTaskResourcePanel({ ...options, guestCatalog, autoCollapse: shallowRef(false), linkOpening: shallowRef('in-app'), spaces: shallowRef([]), activeRunId: shallowRef(null), browser, changeSets: shallowRef([]), runOutputs, files, fileOpening, openFile }))!
+  const panel = scope.run(() => useTaskResourcePanel({ ...options, guestCatalog, autoCollapse: shallowRef(false), linkOpening: shallowRef('in-app'), spaces: shallowRef(spaces), activeRunId: shallowRef(null), browser, changeSets: shallowRef([]), runOutputs, files, fileOpening, openFile }))!
   const release = () => gate.resolve({ sessionId: 'session', conversationId: 'conversation' } as DesktopBrowserState)
   return { activeConversationId, mode, browser, panel, detachedClose, release, runOutputs, scope, files, documents, fileOpening, openFile, onError: options.onError, sessionOpen: () => sessionOpen }
 }
 
 describe('resource panel operations', () => {
+  it.each(['ssh', 'wsl'] as const)('opens a bound %s link in the space editor and does not fall back to local previews outside the root', async (transport) => {
+    const timestamp = '2026-09-08T00:00:00.000Z'
+    const f = fixture([{
+      id: 'space',
+      name: 'Build',
+      icon: 'folder',
+      iconColor: 'default',
+      memoryScope: 'space_only',
+      activeRunCount: 0,
+      additionalDirectories: [],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      revokedAt: null,
+      ...transport === 'ssh'
+        ? { ssh: { alias: 'build', identity: 'a'.repeat(64), user: 'dev', uid: 1000, home: '/home/dev' } }
+        : { wsl: { distributionName: 'Build', distributionId: '15676d7b-527b-4e45-a5d0-caf792b3b4e7', user: 'dev', uid: 1000, home: '/home/dev' } },
+      primaryDirectory: { id: 'project', spaceId: 'space', root: '/workspace', canonicalRoot: '/workspace', revision: 1, createdAt: timestamp, updatedAt: timestamp, accessGrantedAt: timestamp, resourcesTrustedAt: timestamp, revokedAt: null },
+    }])
+    await f.panel.previewFile('/workspace/report.md')
+    expect(f.panel.activeTab.value).toMatchObject({ kind: 'files', target: { spaceId: 'space', directoryId: 'project', revision: 1, path: 'report.md' } })
+    await f.panel.previewFile('/outside/report.md')
+    expect(f.documents).toEqual([])
+    expect(f.panel.activeTab.value).toMatchObject({ kind: 'files', target: { path: 'report.md' } })
+    expect(f.panel.allTabs.value).toHaveLength(1)
+  })
+
   it('removes only the named native-closed page, even in an inactive task', () => {
     const f = fixture()
     f.panel.openBrowser()

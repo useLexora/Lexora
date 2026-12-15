@@ -6,6 +6,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerSourceOptions, createChatComposerSuggestions, getChatComposerResourceIds, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { useWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
+import { workspaceReferenceOf } from '../../model/composer/composerFileCopy'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 
 function directoryPrefix(query: string) {
@@ -13,7 +14,7 @@ function directoryPrefix(query: string) {
 }
 
 export function useChatComposerSuggestions(
-  options: Pick<UseChatComposerOptions, 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'language' | 'loadContextOptions' | 'resources'>,
+  options: Pick<UseChatComposerOptions, 'composerContent' | 'copyLocalFiles' | 'deepSearch' | 'draftId' | 'editorKey' | 'language' | 'loadContextOptions' | 'resources'>,
   onSelect: (option: ChatPromptContextOption | undefined, action?: 'complete' | 'select') => void,
   getImageLabel: (resourceId: string) => string | undefined,
 ) {
@@ -34,16 +35,17 @@ export function useChatComposerSuggestions(
     const resources = new Map(options.resources.value.map(({ resource }) => [resource.resourceId, resource]))
     return getChatComposerResourceIds(options.composerContent.value).flatMap((id) => {
       const resource = resources.get(id)
+      const reference = resource && workspaceReferenceOf(resource)
       return resource?.draftId === options.draftId.value && resource.state === 'ready'
         ? [{
             category: 'current',
-            description: resource.localReference?.path ?? resource.sourcePath ?? null,
+            description: reference?.path ?? (options.copyLocalFiles?.value ? null : resource.localReference?.path ?? resource.sourcePath ?? null),
             entryKind: resource.kind === 'directory' ? 'directory' : 'file',
             fileName: resource.name,
             fileMetadata: { mimeType: resource.mimeType, sizeBytes: resource.sizeBytes, nameSource: resource.nameSource },
             kind: 'file',
             label: getImageLabel(resource.resourceId) ?? resource.name,
-            path: resource.localReference?.path ?? null,
+            path: reference?.path ?? (options.copyLocalFiles?.value ? null : resource.localReference?.path ?? null),
             resourceId: resource.resourceId,
             value: resource.resourceId,
           }]

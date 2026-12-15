@@ -7,6 +7,7 @@ import type { FileOpeningState } from '@/modules/files'
 import type { FileLinkMenuAction } from '@/shared/ui/markdown/fileLinkMenu'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { fileOpeningTitle } from '@buddy-shared/files/fileOpening'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { resolveChatToolFileTarget } from '../../model/transcript/chatToolFileTarget'
 
@@ -49,8 +50,20 @@ export function createFileLinkMenu(options: FileLinkMenuOptions) {
     }
     if (!current())
       return []
+    const space = task?.session.activeSpace.value ?? null
+    const spaceTarget = resolveChatToolFileTarget(space, href)
+    if (linuxWorkspaceOf(space) && !artifact) {
+      const actions: FileLinkMenuAction[] = []
+      if (spaceTarget) {
+        actions.push({ key: 'open', label: t('desktop.fileLink.open'), run: run(() => options.resources.previewFile(href, source)) })
+        actions.push({ key: 'reference', label: t('desktop.artifacts.reference'), disabled: !options.artifacts.canReferenceFile(conversationId), run: run(async () => {
+          await options.artifacts.referenceSource(conversationId, { spaceId: spaceTarget.spaceId, bindingId: spaceTarget.directoryId, bindingRevision: spaceTarget.revision, relativePath: spaceTarget.path })
+        }) })
+      }
+      actions.push({ key: 'copyPath', label: t('desktop.artifacts.copyPath'), run: run(() => options.writeClipboardText(path)) })
+      return actions
+    }
     const opening = options.opening.resolve(name, 'standalone')
-    const spaceTarget = resolveChatToolFileTarget(task?.session.activeSpace.value ?? null, href)
     return [
       { key: 'open', label: t('desktop.fileLink.open'), run: run(() => options.resources.previewFile(href, source)) },
       ...(opening.candidates.length && artifact?.kind !== 'directory'
@@ -80,16 +93,18 @@ export function createFileLinkMenu(options: FileLinkMenuOptions) {
             options.resources.locateFile(spaceTarget, file.kind, source)
         }
       }) },
-      { key: 'reveal', label: t('desktop.artifacts.reveal'), run: run(async () => {
-        if (artifact) {
-          await options.artifacts.execute('reveal', artifact)
-        }
-        else {
-          const file = await resolve()
-          if (current())
-            await options.files.revealFile(file.target)
-        }
-      }) },
+      ...space?.ssh
+        ? []
+        : [{ key: 'reveal', label: t('desktop.artifacts.reveal'), run: run(async () => {
+            if (artifact) {
+              await options.artifacts.execute('reveal', artifact)
+            }
+            else {
+              const file = await resolve()
+              if (current())
+                await options.files.revealFile(file.target)
+            }
+          }) }],
       { key: 'copyPath', label: t('desktop.artifacts.copyPath'), run: run(async () => {
         const value = artifact?.path ?? (await resolve()).target.path
         if (current())

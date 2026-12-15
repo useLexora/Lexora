@@ -7,7 +7,8 @@ import ChatComposerSourceMenu from '../ChatComposerSourceMenu.vue'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
-async function mountMenu() {
+async function mountMenu(copyLocalFiles = false) {
+  const copies: File[][] = []
   const show = shallowRef(false)
   const queries: string[] = []
   const selections: ChatPromptContextOption[] = []
@@ -18,6 +19,7 @@ async function mountMenu() {
   const app = createApp(defineComponent({
     setup() {
       return () => h(ChatComposerSourceMenu, {
+        copyLocalFiles,
         'disabled': false,
         'language': 'zh-CN',
         'loading': false,
@@ -25,6 +27,7 @@ async function mountMenu() {
         'show': show.value,
         'onUpdate:show': (visible: boolean) => { show.value = visible },
         'onAttach': () => { attachmentRequests += 1 },
+        'onCopy': files => copies.push(files),
         'onQuery': query => queries.push(query),
         'onSelect': option => selections.push(option),
       })
@@ -47,6 +50,8 @@ async function mountMenu() {
       return attachmentRequests
     },
     open,
+    root,
+    copies,
     options,
     queries,
     selections,
@@ -84,6 +89,24 @@ describe('chat composer source menu', () => {
     expect(document.activeElement).toBe(menu.trigger)
     await menu.open()
     expect(document.querySelectorAll('.desktop-chat-composer__source-action')).toHaveLength(2)
+  })
+
+  it('offers an explicit multi-file copy without asking the host to select references', async () => {
+    const menu = await mountMenu(true)
+    await menu.open()
+    const action = document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!
+    expect(action.textContent).toContain('添加本机文件副本')
+    expect(action.parentElement?.textContent).toContain('不共享本机路径或目录')
+    const input = menu.root.querySelector<HTMLInputElement>('input[type=file][multiple]')!
+    expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.txt', '.ts', '.pdf', '.webp', '.mp3']))
+    const files = [new File(['first'], 'notes.txt'), new File(['second'], 'example.ts')]
+    Object.defineProperty(input, 'files', { value: files })
+    input.addEventListener('click', () => input.dispatchEvent(new Event('change')))
+    action.click()
+    await nextTick()
+    expect(menu.show.value).toBe(false)
+    expect(menu.copies).toEqual([files])
+    expect(menu.attachmentRequests).toBe(0)
   })
 
   it('emits the selected source and leaves asynchronous success or failure to its parent', async () => {

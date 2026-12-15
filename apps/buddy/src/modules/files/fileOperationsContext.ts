@@ -3,6 +3,8 @@ import type { InjectionKey, ShallowRef } from 'vue'
 import { inject } from 'vue'
 
 export interface FileOperations {
+  environment: (spaceId: string) => 'local' | 'wsl' | 'ssh' | undefined
+  sameEnvironment: (left: string, right: string) => boolean
   clipboard: ShallowRef<{ target: SpaceFileTarget, move: boolean } | null>
   execute: (input: SpaceFileMutation) => Promise<SpaceFileOperation | null>
 }

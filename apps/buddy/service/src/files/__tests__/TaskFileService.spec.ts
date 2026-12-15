@@ -10,7 +10,7 @@ import { createArtifactRepository } from '../../storage/artifactRepository'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationDirectoryGrantRepository } from '../../storage/conversationDirectoryGrantRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
-import { openBuddyDatabase } from '../../storage/database'
+import { openBuddyDatabase, openBuddySqliteDatabase } from '../../storage/database'
 import { createSpaceRepository } from '../../storage/spaceRepository'
 import { TaskFileAccess } from '../TaskFileAccess'
 import { TaskFileService } from '../TaskFileService'
@@ -215,6 +215,33 @@ describe('task file service', () => {
       await expect(invoke()).rejects.toMatchObject({ code: 'PATH_OUTSIDE_GRANTED_DIRECTORY' })
   })
 
+  it.each([
+    { ssh: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' } },
+    { wsl: { distributionId: '4049a729-a130-4c05-bc5b-60efb89e89cc', distributionName: 'Dev', home: '/home/dev', uid: 1000, user: 'dev' } },
+  ])('never resolves a Linux link via a same-named host file or the owned space workspace (%#)', async (target) => {
+    const f = await fixture(openBuddySqliteDatabase)
+    const spaceId = 'linux'
+    f.spaces.create({
+      ...target,
+      id: spaceId,
+      name: 'Linux',
+      memoryScope: 'space_only',
+      createdAt,
+      primaryDirectory: { id: 'primary', root: f.workspace, canonicalRoot: f.workspace, accessGrantedAt: createdAt, resourcesTrustedAt: createdAt },
+      additionalDirectories: [],
+    })
+    f.conversations.setSpace({ id: conversationId, spaceId, updatedAt: createdAt })
+    const owned = f.paths.spaceWorkspace(spaceId)
+    await mkdir(owned, { recursive: true })
+    for (const root of [f.workspace, owned]) {
+      const path = join(root, 'report.txt')
+      await writeFile(path, 'local data')
+      await expect(f.service.resolve({ conversationId, href: path })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+      await expect(f.service.read({ conversationId, path })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    }
+    await expect(f.service.resolve({ conversationId, href: 'report.txt' })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+  })
+
   it('rejects deleted tasks and sensitive paths even inside granted roots', async () => {
     const f = await fixture()
     vi.stubEnv('HOME', f.root)
@@ -255,10 +282,10 @@ describe('task file service', () => {
   })
 })
 
-async function fixture() {
+async function fixture(open = openBuddyDatabase) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-task-file-')))
   directories.push(root)
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  const database = open({ databasePath: ':memory:' })
   databases.push(database)
   const paths = new BuddyDataPaths(root)
   const workspace = paths.conversationWorkspace(conversationId)

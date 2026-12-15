@@ -15,6 +15,7 @@ import buddyVersion from '../../../buddy.version.json'
 import { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
 import { resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import { combineSpeechBackends } from '../../../platform/speech/combineSpeechBackends'
+import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { ThemeService } from '../../../platform/themes/ThemeService'
 import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
 import { CONVERSATION_CHANGED, conversationSchema } from '../../../shared/conversation/conversationApi'
@@ -72,6 +73,7 @@ import { registerWorkbenchIpc } from '../workbench/registerWorkbenchIpc'
 import { WorkbenchStateStore } from '../workbench/WorkbenchStateStore'
 import { registerApplicationLogIpc } from './registerApplicationLogIpc'
 import { registerPerformanceIpc } from './registerPerformanceIpc'
+import { registerSshWorkspaceIpc } from './registerSshWorkspaceIpc'
 import { registerStartupIpc } from './registerStartupIpc'
 import { registerWslWorkspaceIpc } from './registerWslWorkspaceIpc'
 
@@ -316,7 +318,9 @@ export class DesktopIntegrations {
     })
     this.#subscriptions.push(registerWorkbenchIpc(new WorkbenchStateStore(paths.buddyHome), () => windows.window))
     this.#subscriptions.push(registerContextPanelIpc(runtime.contextPanel, () => windows.window))
-    this.#subscriptions.push(registerTerminalIpc({
+    const sshHosts = new SshHostStore(paths.buddyHome)
+    const terminals = registerTerminalIpc({
+      authorizeSsh: workspace => sshHosts.authorize(workspace),
       getWindow: () => windows.window,
       executable: () => resolveBuddyTerminal({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
       resolveLaunch: (target, window, signal) => resolveTerminalLaunch(target, {
@@ -326,7 +330,8 @@ export class DesktopIntegrations {
           return result.canceled ? null : result.filePaths[0] ?? null
         },
       }),
-    }))
+    })
+    this.#subscriptions.push(terminals.dispose)
     this.#subscriptions.push(registerStartupIpc(this.#environment.startup, () => windows.window))
     this.#subscriptions.push(registerApplicationLogIpc(new ApplicationLogReader(paths.logs, diagnostics.launchId, homedir()), () => windows.window, event => diagnostics.record(event), () => diagnostics.flushWithin(1000)))
     this.#subscriptions.push(registerPerformanceIpc(runtime, () => windows.window, this.#environment.events.publish))
@@ -404,6 +409,7 @@ export class DesktopIntegrations {
     const updates = registerDesktopUpdates(this.#environment, runtime, windows, this.#requestInstall)
     this.#subscriptions.push(updates.dispose)
     const spaceDirectorySelections = new SpaceDirectorySelectionLedger()
+    this.#subscriptions.push(registerSshWorkspaceIpc(runtime, paths.buddyHome, () => windows.window, spaceDirectorySelections, sshHosts, terminals.disconnectSsh))
     if (process.platform === 'win32')
       this.#subscriptions.push(registerWslWorkspaceIpc(runtime, paths.lexoraHome, () => windows.window, spaceDirectorySelections))
     const backups = new StorageBackupService(this.#environment, () => windows.window, runtime)

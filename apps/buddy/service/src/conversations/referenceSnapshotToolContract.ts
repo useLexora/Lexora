@@ -4,12 +4,12 @@ import { TEXT_MATERIAL_READ_DEFAULT_UNITS, TEXT_MATERIAL_READ_MAX_BYTES, TEXT_MA
 import { toolCatalogId } from '../agent/extensions/discovery/toolCatalog'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 
-export const REFERENCE_TOOLS = toPiToolGroup({ name: 'lexora_reference', description: 'Read immutable excerpts saved with accepted user messages on this task branch.', tools: [{ name: 'list' }, { name: 'read' }] })
+export const REFERENCE_TOOLS = toPiToolGroup({ name: 'lexora_reference', description: 'Access immutable snapshots saved with accepted user messages on this task branch.', tools: [{ name: 'list' }, { name: 'read' }, { name: 'materialize' }] })
 export const REFERENCE_TOOL_SOURCE = { kind: 'builtin', id: 'reference_snapshot', title: 'Saved references' } as const
 
 export function canReadReferenceSnapshots(selection: BuddySettings['tools']): boolean {
   return selection.mode === 'all' || (selection.mode === 'selected'
-    && Object.values(REFERENCE_TOOLS).every(tool => selection.ids.includes(toolCatalogId(REFERENCE_TOOL_SOURCE, tool))))
+    && [REFERENCE_TOOLS.list, REFERENCE_TOOLS.read].every(tool => selection.ids.includes(toolCatalogId(REFERENCE_TOOL_SOURCE, tool))))
 }
 
 const identity = Type.String({ minLength: 1, maxLength: 128 })
@@ -18,6 +18,12 @@ export const referenceListParameters = Type.Object({
   sourceMessageId: Type.Optional(identity),
   offset: Type.Optional(offset),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Maximum references, default 20. Use nextOffset to continue.' })),
+}, { additionalProperties: false })
+
+export const referenceMaterializeParameters = Type.Object({
+  sourceMessageId: identity,
+  referenceId: identity,
+  path: Type.String({ minLength: 1, maxLength: 4096, description: 'New file in the authorized Linux workspace, e.g. inputs/report.pdf. The parent directory must exist. Existing files are never replaced.' }),
 }, { additionalProperties: false })
 
 export const referenceReadParameters = Type.Object({

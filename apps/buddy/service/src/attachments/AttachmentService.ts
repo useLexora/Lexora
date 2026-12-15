@@ -604,6 +604,24 @@ export class AttachmentService {
     }
   }
 
+  async readSnapshotBytes(id: string, conversationId: string, signal?: AbortSignal): Promise<Buffer> {
+    signal?.throwIfAborted()
+    const record = this.#requireForPrompt(id, conversationId, null)
+    if (record.sizeBytes > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
+      throw new AttachmentError('ATTACHMENT_TOO_LARGE')
+    const bytes = await this.#readBytes(record, async () => {
+      const path = record.storedPath
+      if (await realpath(path) !== path)
+        throw new AttachmentError('ATTACHMENT_INVALID')
+      return readBoundedFile(dirname(path), path, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, signal)
+    })
+    signal?.throwIfAborted()
+    const current = this.#requireForPrompt(id, conversationId, null)
+    if (current.messageId !== record.messageId || current.storedPath !== record.storedPath)
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    return bytes
+  }
+
   async readText(id: string, draftId: string | null, conversationId: string | null): Promise<string> {
     const record = this.#requireForPrompt(id, conversationId, draftId)
     if (!isTextAttachmentMimeType(record.mimeType))

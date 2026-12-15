@@ -104,7 +104,7 @@ export function createComposerResourceRepository(database: DatabaseSync) {
         return toResource(existing)
       }
       const selected = reuseSource
-        ? 'localReference' in source
+        ? 'localReference' in source || 'workspaceReference' in source
           ? (list.all(draftId) as unknown as ComposerResourceRow[]).find(row => row.source_json !== null && sourceIdentity(row.source_json) === sourceIdentity(sourceJson))
           : findSource.get(draftId, sourceJson) as ComposerResourceRow | undefined
         : undefined
@@ -158,6 +158,8 @@ export function createComposerResourceRepository(database: DatabaseSync) {
 
 function sourceIdentity(value: string): string {
   const source = buddyComposerSourceOriginSchema.parse(JSON.parse(value))
+  if ('workspaceReference' in source)
+    return JSON.stringify({ kind: source.workspaceReference.kind, target: source.workspaceReference.target })
   return JSON.stringify('localReference' in source ? { kind: source.localReference.kind, path: source.localReference.path, origin: source.origin } : source)
 }
 

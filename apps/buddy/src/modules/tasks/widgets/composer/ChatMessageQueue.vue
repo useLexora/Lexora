@@ -27,9 +27,10 @@ const rows = computed(() => props.items.map((item) => {
   const materials = getInputMaterialViews(item.content.userContent, (id) => {
     const snapshot = snapshots.get(id)
     const attachment = snapshot?.attachmentId ? attachments.get(snapshot.attachmentId) : undefined
+    const reference = snapshot?.workspaceReference ?? snapshot?.localReference
     const resource = attachment
       ? { ...attachment, kind: attachment.mimeType.startsWith('image/') ? 'image' as const : 'binary' as const, state: 'ready' as const }
-      : snapshot?.localReference ? { ...snapshot.localReference, state: 'ready' as const } : undefined
+      : reference ? { ...reference, state: 'ready' as const } : undefined
     return resource
       ? {
           resource,

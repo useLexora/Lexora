@@ -15,6 +15,7 @@ import type { RuntimeSupervisorStore } from '@/platform/runtime/useRuntimeSuperv
 import { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS } from '@buddy-electron/shared/desktopApi'
 import { hasBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { BUDDY_DEFAULT_PERMISSION_MODE } from '@buddy-shared/permissions/permissionMode'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { until } from '@vueuse/core'
 import { computed, readonly, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -187,18 +188,6 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   })
   const { composerContent, draft, draftId } = drafts
   const draftBuddyId = computed(() => drafts.participants.value?.leaderId ?? null)
-  const composerResources = useComposerResources({
-    api: api.localChat.composerResources,
-    draftId,
-    getReferencedIds: drafts.resourceIdsForDraft,
-    onError: setError,
-    onLimitExceeded: () => errorMessage.value = t('desktop.chat.attachmentLimit'),
-    onRejected: drafts.rejectResources,
-  })
-  watch([draftId, () => getChatComposerResourceIds(composerContent.value as JSONContent | null).join('\0')], ([id, references]) => {
-    if (references)
-      void composerResources.restore(id).catch(setError)
-  }, { immediate: true })
   const {
     activateDraftScope,
     activateGlobalDraft,
@@ -219,6 +208,35 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     selectDefaultModel: restoreScopeModel,
     session: chatSession,
   })
+  const taskSpaces = useTaskSpaces({
+    activateDraftScope,
+    index: options.index,
+    draftId,
+    onError: setError,
+    persistWorkspaceState,
+    spaceId,
+    selectDefaultModel: restoreScopeModel,
+  })
+  const {
+    activeSpace,
+    createSpace,
+    activateSpaceDraft,
+  } = taskSpaces
+  const copyLocalFiles = computed(() => Boolean(linuxWorkspaceOf(activeSpace.value)))
+  const composerResources = useComposerResources({
+    api: api.localChat.composerResources,
+    copyLocalFiles,
+    onLocalReferenceRejected: () => errorMessage.value = t('desktop.chat.localReferenceUnavailable'),
+    draftId,
+    getReferencedIds: drafts.resourceIdsForDraft,
+    onError: setError,
+    onLimitExceeded: () => errorMessage.value = t('desktop.chat.attachmentLimit'),
+    onRejected: drafts.rejectResources,
+  })
+  watch([draftId, () => getChatComposerResourceIds(composerContent.value as JSONContent | null).join('\0')], ([id, references]) => {
+    if (references)
+      void composerResources.restore(id).catch(setError)
+  }, { immediate: true })
   const actorInput = useActorInputTarget({
     content: drafts.content,
     scopeKey: drafts.targetKey,
@@ -286,20 +304,6 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     if (id === previousId && actorId !== previousActorId && !addressedActorId.value)
       drafts.setModelSelection(null)
   }, { flush: 'sync' })
-  const taskSpaces = useTaskSpaces({
-    activateDraftScope,
-    index: options.index,
-    draftId,
-    onError: setError,
-    persistWorkspaceState,
-    spaceId,
-    selectDefaultModel: restoreScopeModel,
-  })
-  const {
-    activeSpace,
-    createSpace,
-    activateSpaceDraft,
-  } = taskSpaces
   watch(activeSpace, (space, previous) => {
     if (!activeConversationId.value && previous && !previous.revokedAt && (!space || space.revokedAt))
       void activateGlobalDraft().catch(setError)
@@ -410,6 +414,8 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   })
   const { contextUsage } = contextUsageTracker
   const composerModelInputIssue = computed(() => resolveChatComposerModelInputIssue({
+    copyLocalFiles: copyLocalFiles.value,
+    hasSessionReferences: Boolean(drafts.content.value.sessionReferences?.length),
     model: taskModels.selectedModel.value,
     modelSelection: taskModels.currentSelection(),
     resourceIds: getChatComposerResourceIds(composerContent.value as JSONContent),
@@ -706,6 +712,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       draftId: readonly(draftId),
       editorKey: readonly(drafts.editorKey),
       resources: composerResources.resources,
+      copyLocalFiles,
       rejectedResourceIds: composerResources.rejectedIds,
       beginImport: (files: readonly File[], origin?: 'file' | 'clipboard') => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.begin(files, origin) : [],
       importPastedText: (text: string) => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.importText(text) : Promise.resolve(null),

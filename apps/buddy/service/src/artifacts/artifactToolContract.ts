@@ -13,17 +13,18 @@ export const OUTPUT_TOOLS = toPiToolGroup({ name: 'lexora_output', description: 
 
 export const OUTPUT_PRESENT_TOOL_NAME = OUTPUT_TOOLS.present.name
 
-export const outputPresentParameters = Type.Object({
-  paths: Type.Array(Type.String({
-    description: 'Existing file or directory path, relative to the current workspace or absolute.',
-    maxLength: 4096,
-    minLength: 1,
-  }), {
-    maxItems: 16,
-    minItems: 1,
-    uniqueItems: true,
-  }),
-}, { additionalProperties: false })
+function presentParameters(description: string) {
+  return Type.Object({
+    paths: Type.Array(Type.String({ description, maxLength: 4096, minLength: 1 }), {
+      maxItems: 16,
+      minItems: 1,
+      uniqueItems: true,
+    }),
+  }, { additionalProperties: false })
+}
+
+export const outputPresentParameters = presentParameters('Existing file or directory path, relative to the current workspace or absolute.')
+export const linuxOutputPresentParameters = presentParameters('Existing regular file inside an authorized Linux directory, relative to the current workspace or absolute.')
 
 export type OutputPresentToolInput = Static<typeof outputPresentParameters>
 

@@ -1,5 +1,6 @@
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { DatabaseSync } from 'node:sqlite'
 import type { BuddyPermissionSettings } from '../../../../../shared/permissions/permissionMode'
 import type { BuddyExtensionRunContext } from '../../extensions/BuddyExtensionRunContext'
 import process from 'node:process'
@@ -11,7 +12,9 @@ import { EXECUTION_MAILBOX_ENTRY_TYPE, executionMailboxMessageSchema } from '../
 import { managedBuddyFixture } from '../../../buddies/__tests__/managedBuddyFixture'
 import { BuddyDefinitionResolver } from '../../../buddies/BuddyDefinitionResolver'
 import { createExecutionStorageFixture } from '../../../storage/__tests__/executionFixture'
+import { createSpaceTurnFixture } from '../../../storage/__tests__/turnExecutionContextFixture'
 import { createConversationMemberRepository } from '../../../storage/conversationMemberRepository'
+import { openBuddySqliteDatabase } from '../../../storage/database'
 import { createMailboxRepository, hashExecutionMailboxMessage } from '../../../storage/mailboxRepository'
 import { createDelegationCapability } from '../../extensions/delegationCapability'
 import { getPiShellToolName } from '../../extensions/piBuiltinTools'
@@ -21,8 +24,8 @@ import { renderMailboxMessage } from '../executionMailboxEntries'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).reverse().forEach(cleanup => cleanup()))
 
-function fixture() {
-  const f = createExecutionStorageFixture()
+function fixture(database?: DatabaseSync) {
+  const f = createExecutionStorageFixture(undefined, database)
   cleanups.push(() => f.database.close())
   const members = createConversationMemberRepository(f.database)
   const definitions = new BuddyDefinitionResolver({ buddies: f.buddies, members, providers: { getDefaultModel: async () => null, executionModels: { resolveAvailable: async () => {
@@ -307,6 +310,62 @@ describe('execution delegation boundary', () => {
     expect(f.executions.find(first.runId)?.run.model).toBe('M1')
     expect(f.executions.find(second.runId)?.run.threadId).not.toBe(original.run.threadId)
     expect(f.database.prepare('SELECT count(*) AS count FROM messages').get()?.count).toBe(0)
+  })
+
+  it('uses the Linux tool catalogue and freezes the same bound target and file ceiling for child work', async () => {
+    const f = fixture(openBuddySqliteDatabase({ databasePath: ':memory:' }))
+    const chat = createSpaceTurnFixture(f.database, { ssh: { alias: 'worker', identity: 'b'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' } })
+    const initial = f.buddies.get(f.npc.id)
+    f.buddies.update({ buddyId: initial.id, expectedRevision: initial.revision, settings: { ...buddySettingsSchema.parse(initial.settings), tools: { mode: 'all' } } })
+    const getLinuxToolOptions = () => ['read', 'write', 'lexora_web_fetch', 'lexora_host_shell'].map(name => ({
+      name,
+      title: name,
+      id: JSON.stringify(['builtin', 'core', name]),
+      source: { kind: 'builtin' as const, id: 'core', title: 'Fixture' },
+    }))
+    const input = { operation: 'delegate', targetId: f.npc.id, text: 'Check the selected workspace' }
+    await expect(f.service.execute({ ...f.caller, getLinuxToolOptions }, 'unbound', input, f.controller.signal)).rejects.toMatchObject({ code: 'stale' })
+    const root = chat.turns.prepare(await chat.prepare('start'))
+    chat.runs.markRunning(root.runId, chat.now)
+    const caller = { ...f.caller, run: { ...f.caller.run, runId: root.runId }, getLinuxToolOptions }
+    const executionContext = { additionalDirectoryBindings: [{ id: 'shared', revision: 1 }], primaryDirectoryBinding: { id: 'project', revision: 1 }, spaceId: chat.space.id }
+    expect(f.runs.findById(root.runId)?.executionContext).toEqual(executionContext)
+    f.executions.setFileAccessCeiling(root.runId)
+    await expect(f.service.execute(caller, 'catalog', { operation: 'list' }, f.controller.signal)).resolves.toMatchObject({
+      npcs: [{ id: f.npc.id, tools: ['read', 'lexora_web_fetch'], shell: null, fileAccessLimit: 'read_only' }],
+    })
+    const { runId } = await f.service.execute(caller, 'bound', input, f.controller.signal) as { runId: string }
+    expect(f.executions.find(runId)).toMatchObject({ fileAccessCeiling: 'read_only', run: { executionContext } })
+    const close = (id: string) => {
+      f.runs.reconcileTerminal(id, 'completed', chat.now, null)
+      f.database.prepare('UPDATE execution_state SET cleanup_state = \'clean\' WHERE run_id = ?').run(id)
+    }
+    close(runId)
+    const resumed = await f.service.execute(caller, 'continue', { operation: 'resume', runId, text: 'Continue on the same target' }, f.controller.signal) as { runId: string }
+    expect(f.executions.find(resumed.runId)).toMatchObject({ fileAccessCeiling: 'read_only', work: { previousRunId: runId }, run: { executionContext } })
+    const npc = f.buddies.get(f.npc.id)
+    const unavailable = JSON.stringify(['plugin', 'desktop', 'write'])
+    const tools = { mode: 'selected' as const, ids: [JSON.stringify(['builtin', 'core', 'read']), unavailable] }
+    f.buddies.update({ buddyId: npc.id, expectedRevision: npc.revision, settings: { ...buddySettingsSchema.parse(npc.settings), tools, skills: { mode: 'all' }, requiredSkills: ['team-skill'] } })
+    await expect(f.service.execute(caller, 'limited', { operation: 'list' }, f.controller.signal)).resolves.toMatchObject({
+      npcs: [{ id: npc.id, tools: ['read'], unavailableToolIds: [unavailable], fileAccessLimit: 'read_only' }],
+    })
+    const limited = await f.service.execute(caller, 'selected', input, f.controller.signal) as { runId: string }
+    expect(f.executions.find(limited.runId)).toMatchObject({ fileAccessCeiling: 'read_only', run: { executionContext, actorSnapshot: { settings: { tools, requiredSkills: ['team-skill'] } } } })
+
+    f.database.prepare('UPDATE space_directory_bindings SET revision = revision + 1 WHERE id = ?').run('project')
+    await expect(f.service.execute(caller, 'changed', input, f.controller.signal)).rejects.toMatchObject({ code: 'stale' })
+    expect(f.executions.listTree(root.runId)).toHaveLength(4)
+    close(resumed.runId)
+    close(limited.runId)
+    close(root.runId)
+    const next = chat.turns.prepare(await chat.prepare('next', root))
+    chat.runs.markRunning(next.runId, chat.now)
+    const nextCaller = { ...caller, run: { ...caller.run, runId: next.runId } }
+    expect(chat.runs.findById(next.runId)?.executionContext?.primaryDirectoryBinding?.revision).toBe(2)
+    await expect(f.service.execute(nextCaller, 'resume', { operation: 'resume', runId: resumed.runId, text: 'Do not cross targets' }, f.controller.signal)).rejects.toMatchObject({ code: 'stale' })
+    await expect(f.service.execute(nextCaller, 'history', { operation: 'history' }, f.controller.signal)).resolves.toMatchObject({ work: [{ resumable: false }, { resumable: false }] })
+    expect(f.executions.listTree(next.runId)).toHaveLength(1)
   })
 
   it('uses current caller authorization while enforcing inherited file limits', async () => {

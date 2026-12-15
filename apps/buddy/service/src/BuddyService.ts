@@ -18,7 +18,6 @@ import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import process from 'node:process'
 import { currentPlatform } from '../../platform/currentPlatform'
 import { artifactsChanged } from '../../shared/artifacts/artifactApi'
 import { automationNotifications } from '../../shared/automation/automationApi'
@@ -50,6 +49,7 @@ import { userQuestionsChanged } from '../../shared/questions/userQuestionApi'
 import { toPublicRunEvent } from '../../shared/runs/publicRunEvent'
 import { runNotifications } from '../../shared/runs/runApi'
 import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
+import { updateSshHostRpc } from '../../shared/spaces/linuxWorkspace'
 import { spaceChanged } from '../../shared/spaces/spaceApi'
 import { spaceFilesChanged } from '../../shared/spaces/spaceFileApi'
 import { terminalLaunchRpc } from '../../shared/terminal/terminalLaunch'
@@ -204,13 +204,13 @@ import {
   registerSkillServiceRpc,
   SkillService,
 } from './skills/SkillService'
+import { LinuxWorkspaceRuntime } from './spaces/LinuxWorkspaceRuntime'
 import { registerSpaceFileRpc } from './spaces/registerSpaceFileRpc'
 import { registerSpaceQueries, registerSpaceRpc } from './spaces/registerSpaceRpc'
 import { SpaceDependents } from './spaces/SpaceDependents'
 import { matchesSpaceExecutionContext } from './spaces/spaceExecutionContext'
 import { SpaceFileService } from './spaces/SpaceFileService'
 import { SpaceService } from './spaces/SpaceService'
-import { WslWorkspaceRuntime } from './spaces/WslWorkspaceRuntime'
 import { createApprovalRepository } from './storage/approvalRepository'
 import { createArtifactRepository } from './storage/artifactRepository'
 import { createAttachmentRepository } from './storage/attachmentRepository'
@@ -435,9 +435,9 @@ export async function startBuddyService(
     const personalDrafts = commandContext ? { findById: (id: string) => findPersonalComposerDraft(options.database, id) } : composerDrafts
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
-    const wslRuntime = options.productIdentity && process.platform === 'win32' ? new WslWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId) : undefined
+    const linuxRuntime = options.productIdentity ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId) : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
-      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), wslRuntime)
+      const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), linuxRuntime)
       const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
       const diagnostics = service.onDidCommit(event => record({ event: `space.${event.kind.replaceAll('-', '_')}`, level: 'info', spaceId: event.spaceId, revision: event.revision, count: event.directories.length }))
       defer(async () => {
@@ -455,7 +455,7 @@ export async function startBuddyService(
     })
     const fileResources = new FileResourceCoordinator(fileEngine)
     const spaceFiles = await host.start('runtime.space_files', ({ defer }) => {
-      const service = new SpaceFileService(spacesRepository, fileEngine, wslRuntime)
+      const service = new SpaceFileService(spacesRepository, fileEngine, linuxRuntime)
       const notices = service.onDidChange(event => notify(spaceFilesChanged.method, event))
       const revoked = spaceService.onDidCommit(event => service.revoke(event.revokedDirectoryIds))
       defer(() => {
@@ -598,7 +598,7 @@ export async function startBuddyService(
     const taskFileService = new TaskFileService(new TaskFileAccess({ conversations, conversationGrants: conversationDirectoryGrants, spaces: spacesRepository, paths }))
     const artifactsRepository = createArtifactRepository(options.database)
     const artifactService = await host.start('runtime.artifact_catalogue', ({ defer }) => {
-      const service = new ArtifactService({ repository: artifactsRepository, onListenerError: () => record({ event: 'observer.failed', component: 'runtime.artifact_catalogue', level: 'warn' }) })
+      const service = new ArtifactService({ repository: artifactsRepository, paths, onListenerError: () => record({ event: 'observer.failed', component: 'runtime.artifact_catalogue', level: 'warn' }) })
       service.onDidChange(event => record({ event: `artifact.${event.receipt.cause}.${event.kind.replaceAll('-', '_')}${event.kind === 'batch-settled' ? `.${event.receipt.outcome}.${event.receipt.stage}` : ''}`, level: event.errorCode ? 'warn' : 'info', producerInstanceId: event.sourceId, operationId: event.receipt.operationId, conversationId: event.receipt.conversationId, revision: event.revision, count: event.kind === 'file-written' ? event.receipt.written : event.receipt.artifactIds.length, errorCode: event.errorCode }))
       service.onDidChange((event) => {
         if (event.kind === 'catalogue-committed')
@@ -615,12 +615,26 @@ export async function startBuddyService(
       paths,
     }))
     const composerResourceService = await host.start('runtime.composer_resources', ({ defer }) => {
-      const service = new ComposerResourceService({ artifacts: artifactService, attachments: attachmentService, conversationGrants: conversationDirectoryGrants, conversations, drafts: personalDrafts, publications: treeRepository, paths, repository: createComposerResourceRepository(options.database), spaces: spacesRepository })
+      const service = new ComposerResourceService({
+        artifacts: artifactService,
+        attachments: attachmentService,
+        conversationGrants: conversationDirectoryGrants,
+        conversations,
+        drafts: personalDrafts,
+        linuxFiles: {
+          search: (space, query, deepSearch) => spaceService.searchLinuxDirectory(space, query, deepSearch),
+          inspect: target => spaceFiles.inspectLinuxResource(target),
+        },
+        publications: treeRepository,
+        paths,
+        repository: createComposerResourceRepository(options.database),
+        spaces: spacesRepository,
+      })
       service.onDidChange(event => notify(composerResourcesChanged.method, { revision: event.revision, draftIds: [...new Set(event.resources.map(resource => resource.draftId))] }))
       service.onDidChange(event => record({ event: 'composer.resources.committed', level: 'info', operationId: event.operationId, revision: event.revision, count: event.resources.length }))
       defer(() => service.dispose())
       return service
-    }, ['runtime.attachment_storage'])
+    }, ['runtime.attachment_storage', 'runtime.space_files'])
     const workspaceStateService = await host.start('runtime.workspace_state', ({ defer }) => {
       const service = new WorkspaceStateService({ repository: workspace, normalize: value => normalizeComposerWorkspace(value, { conversations, resources: composerResourceService }) })
       service.onDidChange(event => record({ event: `workspace.state.${event.kind.replaceAll('-', '_')}`, level: event.kind === 'normalization-failed' ? 'warn' : 'info', operationId: event.operationId, revision: event.revision }))
@@ -823,6 +837,7 @@ export async function startBuddyService(
       defer(options.platform.skills.subscribe(() => pluginSkillsChanged.fire()))
       const skillService = new SkillService({
         agentDirectory,
+        files: spaceFiles,
         builtinSkillsDirectories: options.builtinSkillsDirectories,
         spaces: spacesRepository,
         repository: createSkillRepository(options.database),
@@ -1101,7 +1116,7 @@ export async function startBuddyService(
       questions: { ask: (...args) => questions.ask(...args), wait: (...args) => questions.wait(...args) },
       delegation: { pending: (...arguments_) => delegation.pending(...arguments_), execute: (...arguments_) => delegation.execute(...arguments_), assertShellExecutionAllowed: runId => delegation.assertShellExecutionAllowed(runId) },
       followUp: async (runId, signal) => { await chatQueueService?.followUp(runId, signal) },
-      prepareForRun: signal => connectorService.prepareForRun(signal),
+      prepareForRun: (signal, scope) => connectorService.prepareForRun(signal, scope),
       shellSandbox: await host.start('runtime.shell_sandbox', ({ defer }) => {
         const sandbox = options.platform.createSandbox()
         const diagnostics = observeSandboxClient(sandbox, record)
@@ -1109,7 +1124,7 @@ export async function startBuddyService(
           if (currentPlatform.shell !== 'powershell')
             return
           for (const space of spaceService.list()) {
-            if (space.wsl || space.revokedAt || (spaceId && space.id !== spaceId))
+            if (space.wsl || space.ssh || space.revokedAt || (spaceId && space.id !== spaceId))
               continue
             const roots = [...(space.primaryDirectory ? [space.primaryDirectory] : []), ...space.additionalDirectories]
               .filter(directory => !directory.revokedAt)
@@ -1848,7 +1863,9 @@ export async function startBuddyService(
         if (role === 'management') {
           privateNetwork?.register(rpc)
           registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
-          registerRuntimeRequest(rpc, terminalLaunchRpc, target => resolveTaskTerminalLaunch({ conversations, drafts: personalDrafts, spaces: spacesRepository, paths, wslRuntime }, target))
+          if (linuxRuntime)
+            registerRuntimeRequest(rpc, updateSshHostRpc, change => linuxRuntime.updateSshHost(change, engine => spaceFiles.detach(engine)))
+          registerRuntimeRequest(rpc, terminalLaunchRpc, target => resolveTaskTerminalLaunch({ conversations, drafts: personalDrafts, spaces: spacesRepository, paths, linuxRuntime }, target))
           {
             const cleanup = new ConversationCleanupService({
               database: options.database,

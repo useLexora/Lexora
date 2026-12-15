@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import type { WslDistribution } from '@buddy-shared/releases/workspaceRuntime'
-import type { WslWorkspace } from '@buddy-shared/spaces/wslWorkspace'
+import type { LinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
+import type { LinuxTarget } from '../space/spaceLocationHints'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { parseWslNetworkPath } from '@buddy-shared/spaces/wslWorkspace'
+import { parseWslNetworkPath } from '@buddy-shared/spaces/linuxWorkspace'
 import { WindowConsole20Regular } from '@vicons/fluent'
 import { NButton, NSpin } from 'naive-ui'
 import { computed, onMounted, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopWslDirectoryBrowser from './DesktopWslDirectoryBrowser.vue'
-import { useWslSpaceBrowser } from './useWslSpaceBrowser'
+import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
+import DesktopLinuxDirectoryBrowser from './DesktopLinuxDirectoryBrowser.vue'
+import { useLinuxSpaceBrowser } from './useLinuxSpaceBrowser'
 
 const props = defineProps<{
   language: BuddyLocale
-  distributions: readonly WslDistribution[]
-  distribution: string
-  expected?: WslWorkspace
+  targets: readonly LinuxTarget[]
+  target: LinuxTarget
+  expected?: LinuxWorkspace
   initialPath: string
   initialSelection?: string
   fromFile?: boolean
@@ -23,22 +24,30 @@ const props = defineProps<{
   excluded: readonly string[]
   disabled: boolean
 }>()
-const emit = defineEmits<{ cancel: [], choose: [workspace: WslWorkspace, path: string] }>()
+const emit = defineEmits<{ cancel: [], choose: [workspace: LinuxWorkspace, path: string] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { page, busy, slow, choosingPackage, error, browse } = useWslSpaceBrowser()
-const id = shallowRef(props.distribution)
+const { page, busy, slow, choosingPackage, error, browse } = useLinuxSpaceBrowser()
+const target = shallowRef(props.target)
+const ssh = computed(() => target.value.kind === 'ssh')
 const expected = shallowRef(props.expected)
 const picked = shallowRef('')
 const badAddress = shallowRef(false)
-const canChoosePackage = computed(() => !page.value && ((!error.value && (slow.value || choosingPackage.value)) || error.value === 'download' || error.value === 'release' || error.value === 'localPackage'))
-const name = computed(() => props.distributions.find(item => item.id === id.value)?.name ?? expected.value?.distributionName ?? id.value)
+const canChoosePackage = computed(() => !ssh.value && !page.value && ((!error.value && (slow.value || choosingPackage.value)) || error.value === 'download' || error.value === 'release' || error.value === 'localPackage'))
+const errorText = computed(() => {
+  const reason = error.value
+  if (!reason)
+    return t(ssh.value ? 'desktop.ssh.wrongHost' : 'desktop.wsl.wrongDistribution')
+  if (ssh.value || reason === 'disabled' || reason === 'connection' || reason === 'unsupported')
+    return t(`desktop.ssh.error.${reason}`)
+  return t(`desktop.wsl.error.${reason}`)
+})
 const selected = computed(() => picked.value || page.value?.path || '')
 let lastPath = props.initialPath
 
 async function visit(path: string, more = false, fromFile = false) {
   badAddress.value = false
   lastPath = path
-  const next = await browse(id.value, expected.value, path, more, fromFile)
+  const next = await browse(target.value, expected.value, path, more, fromFile)
   if (next && next !== 'canceled') {
     expected.value = next.workspace
     if (!more)
@@ -48,13 +57,17 @@ async function visit(path: string, more = false, fromFile = false) {
 }
 async function address(path: string) {
   const network = parseWslNetworkPath(path)
-  if (network && network.name.toLowerCase() !== name.value?.toLowerCase()) {
-    const target = props.distributions.find(item => item.name.toLowerCase() === network.name.toLowerCase())
-    if (!props.allowTargetChange || !target) {
+  if (network && ssh.value) {
+    badAddress.value = true
+    return
+  }
+  if (network && network.name.toLowerCase() !== target.value.name.toLowerCase()) {
+    const next = props.targets.find(item => item.kind === 'wsl' && item.name.toLowerCase() === network.name.toLowerCase())
+    if (!props.allowTargetChange || !next) {
       badAddress.value = true
       return
     }
-    id.value = target.id
+    target.value = next
     expected.value = undefined
   }
   await visit(network?.path ?? path)
@@ -84,26 +97,26 @@ onMounted(async () => {
   <div class="desktop-space-picker flex min-h-0 flex-col">
     <div class="desktop-space-dialog__body grid min-h-0 gap-3 overflow-y-auto">
       <div class="flex min-w-0 items-center gap-2 text-[13px] text-muted">
-        <DesktopIcon :component="WindowConsole20Regular" :size="17" />
-        <strong class="truncate font-550 text-strong">{{ name }}</strong>
+        <DesktopIcon :component="ssh ? SshHostIcon : WindowConsole20Regular" :size="17" />
+        <strong class="truncate font-550 text-strong">{{ target.name }}</strong>
         <span v-if="page">· {{ page.workspace.user }}</span>
       </div>
-      <DesktopWslDirectoryBrowser v-if="page" :page="page" :selected="selected" :language="language" :busy="busy" :slow="slow" :disabled="disabled" @browse="visit($event)" @addressed="address" @select="selectPath" @more="visit(page.path, true)" />
+      <DesktopLinuxDirectoryBrowser v-if="page" :page="page" :selected="selected" :language="language" :busy="busy" :slow="slow" :disabled="disabled" @browse="visit($event)" @addressed="address" @select="selectPath" @more="visit(page.path, true)" />
       <div v-if="!page || error || badAddress" class="grid content-center gap-2 text-[13px] text-muted" :class="page ? 'justify-items-start' : 'min-h-[148px] justify-items-center rounded-menu border border-border px-4 text-center'">
-        <span v-if="error || badAddress" class="text-danger" role="alert">{{ t(error ? `desktop.wsl.error.${error}` : 'desktop.wsl.wrongDistribution') }}</span>
-        <span v-else-if="slow || choosingPackage" role="status" class="inline-flex items-center gap-2"><NSpin :size="16" /> {{ t('desktop.wsl.preparing') }}</span>
+        <span v-if="error || badAddress" class="text-danger" role="alert">{{ errorText }}</span>
+        <span v-else-if="slow || choosingPackage" role="status" class="inline-flex items-center gap-2"><NSpin :size="16" /> {{ t(ssh ? 'desktop.ssh.preparing' : 'desktop.wsl.preparing') }}</span>
         <div v-if="error || canChoosePackage" class="flex flex-wrap items-center justify-center gap-3">
           <NButton v-if="canChoosePackage" text type="primary" size="small" :disabled="choosingPackage" @click="visit(lastPath, false, true)">
             {{ t('desktop.wsl.installLocal') }}
           </NButton>
-          <NButton v-if="error === 'release'" tag="a" role="link" text type="primary" size="small" href="https://github.com/useLexora/Lexora/releases" target="_blank" rel="noreferrer">
+          <NButton v-if="!ssh && error === 'release'" tag="a" role="link" text type="primary" size="small" href="https://github.com/useLexora/Lexora/releases" target="_blank" rel="noreferrer">
             {{ t('desktop.wsl.versions') }}
           </NButton>
           <NButton v-else-if="error === 'directory'" text type="primary" size="small" @click="visit('~')">
             {{ t('desktop.wsl.home') }}
           </NButton>
-          <NButton v-else-if="error === 'identity' && allowTargetChange" text type="primary" size="small" @click="reselect">
-            {{ t('desktop.wsl.chooseAgain', { name }) }}
+          <NButton v-else-if="!ssh && error === 'identity' && allowTargetChange" text type="primary" size="small" @click="reselect">
+            {{ t('desktop.wsl.chooseAgain', { name: target.name }) }}
           </NButton>
           <NButton v-else-if="error" text type="primary" size="small" :disabled="choosingPackage" @click="visit(lastPath)">
             {{ t('desktop.wsl.retry') }}

@@ -159,10 +159,11 @@ export async function importWorkspaceRuntimeArchive(options: {
       throw new Error('WSL_LOCAL_PACKAGE_INVALID', { cause: error })
     rethrowCacheError(error)
   }
-  return { release: { version, target, sha256 }, getArchive: async () => destination }
+  return { release: { version, target, sha256 }, size: info.size, getArchive: async () => destination }
 }
 
 export async function resolveWorkspaceRuntimeDownload(options: {
+  developmentDirectory?: string
   directory: string
   version: string
   target: WorkspaceRuntimeTarget
@@ -174,6 +175,16 @@ export async function resolveWorkspaceRuntimeDownload(options: {
   signal.throwIfAborted()
   const version = releaseVersionSchema.parse(options.version)
   const name = workspaceRuntimeArtifactName(version, target)
+  if (options.developmentDirectory) {
+    const checksumDirectory = options.developmentDirectory
+    const archive = join(checksumDirectory, name)
+    const local = await lstat(archive).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT')
+        throw error
+    })
+    if (local)
+      return importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory })
+  }
   const get: Request = options.get ?? ((url, init) => fetch(url, { ...init, redirect: 'manual' }))
   const resolved = await resolveCachedAsset(directory, version, name, get, signal).catch(rethrowCacheError)
   async function getArchive() {
@@ -198,6 +209,7 @@ export async function resolveWorkspaceRuntimeDownload(options: {
   }
   return {
     release: { version, target, sha256: resolved.sha256 },
+    size: resolved.size,
     getArchive: () => getArchive().catch(rethrowCacheError),
   }
 }

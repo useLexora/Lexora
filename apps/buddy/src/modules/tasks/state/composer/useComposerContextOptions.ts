@@ -82,13 +82,15 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
           category: file.category,
           description: null,
           fileName: file.name,
-          fileMetadata: {
-            mimeType: file.mimeType,
-            sizeBytes: file.sizeBytes,
-            createdAt: file.history?.createdAt,
-            messageNumber: file.history?.messageNumber,
-            nameSource: file.nameSource,
-          },
+          fileMetadata: file.sizeBytes === null
+            ? undefined
+            : {
+                mimeType: file.mimeType,
+                sizeBytes: file.sizeBytes,
+                createdAt: file.history?.createdAt,
+                messageNumber: file.history?.messageNumber,
+                nameSource: file.nameSource,
+              },
           kind: 'file' as const,
           entryKind: file.kind,
           label: file.label,

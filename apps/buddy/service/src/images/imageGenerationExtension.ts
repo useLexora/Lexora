@@ -15,6 +15,7 @@ import { createImageGenerationParameters, describeImageGeneration, isImageGenera
 import { IMAGE_TOOLS } from './imageToolGroup'
 
 export interface CreateImageGenerationExtensionOptions {
+  linux?: boolean
   createFileWriter?: CapturedFileWriterFactory
   getExecutionGrants?: (toolCallId: string) => readonly DirectoryGrant[]
   getRunId: () => string | undefined
@@ -78,7 +79,7 @@ export function createImageGenerationExtension(
 function createImageGenerationTool(options: CreateImageGenerationExtensionOptions, description?: ImageGenerationDescription): ToolDefinition {
   const parametersSchema = createImageGenerationParameters(description)
   return defineTool<TSchema, ImageGenerationToolDetails>({
-    description: describeImageGeneration(description),
+    description: describeImageGeneration(description, options.linux),
     execute: async (toolCallId, parameters, signal, _onUpdate, context) => {
       if (!isImageGenerationToolInput(parametersSchema, parameters) || !options.getRunId())
         return imageToolFailure('VALIDATION_FAILED')
@@ -106,6 +107,7 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
         return imageToolFailure(failure.code, {
           ...failure,
           outputPath,
+          linux: options.linux,
           inspectionReferences: parameters.referenceIds?.some(id => id.startsWith('image:')),
         })
       }
@@ -118,8 +120,13 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
       'The image generation backend cannot see chat attachments, conversation history or images inspected with lexora_image_read. For reference-based generation or editing, pass ALL user-designated images in referenceIds, using exact attachmentId or artifactId values in order. A character reference plus a pose or style reference needs both images, not only the character. Assign their roles in prompt; descriptions cannot replace the actual images. Omit referenceIds only for a new image that uses no references.',
       'For edits with references, keep prompt focused on the requested transformation and numbered image roles: preserve image 1 and apply only the requested pose or style from image 2. Do not reconstruct unchanged appearance as a text inventory or guess anatomy, colors, logos or lettering. Such guesses can override the supplied image and change the subject; the actual reference, not your paraphrase, is the source of unchanged details.',
       'A follow-up or confirmation continues the original image task and its relevant references. If IDs are missing, use lexora_image_list and explicitly select the intended images; do not switch to text-only generation. A recent result is only a candidate, not an instruction to use it. Do not guess IDs, pass paths or image: hashes, automatically include unrelated images, or use the removed reference/mode parameters.',
-      'For workspace output, use a relative outputPath such as output/edited.png. A leading / means the filesystem root: do not invent /workspace or /output paths. An absolute path must be the actual intended, writable destination. The tool appends the image extension when omitted and numeric suffixes when multiple images are returned.',
-      'A successful image receipt proves file creation, not visual correctness. Compare the actual output with the relevant original references before claiming character, pose or style preservation. A partial outcome with retainedOutputs means images were generated and saved, but the requested destination was not fully published: copy the retained files to an authorized destination and present them using existing file tools, keeping the originals. Do not inspect the input images to fix a local save failure. For unknown or partial outcomes, do not call image generation again or change prompt, path or references to evade the pending request.',
+      options.linux
+        ? 'Use one new PNG path in the authorized Linux workspace, for example output/edited.png. The .png extension is optional. Existing files cannot be overwritten. Successful outputs already include a delivered snapshot; do not present them again.'
+        : 'For workspace output, use a relative outputPath such as output/edited.png. A leading / means the filesystem root: do not invent /workspace or /output paths. An absolute path must be the actual intended, writable destination. The tool appends the image extension when omitted and numeric suffixes when multiple images are returned.',
+      'A successful image receipt proves file creation, not visual correctness. Compare the actual output with the relevant original references before claiming character, pose or style preservation. For unknown or partial outcomes, do not call image generation again or change prompt, path or references to evade the pending request.',
+      options.linux
+        ? 'On partial publication, retainedOutputs identify confirmed Linux writes. Check their contents before presenting them; never assume the snapshot was delivered.'
+        : 'A partial outcome with retainedOutputs means images were generated and saved, but the requested destination was not fully published: copy the retained files to an authorized destination and present them using existing file tools, keeping the originals. Do not inspect the input images to fix a local save failure.',
     ],
   })
 }
@@ -134,11 +141,17 @@ function imageToolFailure(
     retainedOutputs?: ImageGenerationRetainedOutput[]
     outputPath?: string
     inspectionReferences?: boolean
+    linux?: boolean
   } = {},
 ) {
   const { diagnostic, outcome = 'failed', request, artifactIds = [], retainedOutputs = [], outputPath } = options
   let message: string
-  if (outcome === 'partial') {
+  if (outcome === 'partial' && options.linux) {
+    message = retainedOutputs.length
+      ? 'The provider generated an image and the Linux write succeeded, but snapshot publication was incomplete. Verify retainedOutputs against their recorded hashes before presenting. Do not generate again.'
+      : 'The provider returned a result, but no Linux write was confirmed. Only one new PNG can be published per request. Check the destination and do not generate again.'
+  }
+  else if (outcome === 'partial') {
     message = retainedOutputs.length
       ? 'The provider already generated images. Local publication was incomplete, but the files listed in retainedOutputs were saved. Recover by copying those files with existing file tools to an authorized destination, then present them; keep the retained originals. This does not confirm outputPath was saved. Do not inspect the input references to repair a local save failure, and do not call lexora_image_generate again.'
       : `The provider returned a result, but local publication was incomplete. ${artifactIds.length ? 'Only the listed artifactIds identify published results.' : 'No published artifact or retained output is available in this receipt; do not claim that a generated file was saved.'} Explain the local publication failure to the user. Inspecting the input references cannot repair it. Do not automatically generate again.`

@@ -9,8 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { createImageGenerationCapability } from '../../../images/imageGenerationExtension'
 import { OpenAiImageGenerationService } from '../../../images/OpenAiImageGenerationService'
+import { createLinuxShellCapability } from '../../../sandbox/linuxShellCapability'
 import { WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from '../../../sandbox/shellExecution'
-import { createWslShellCapability } from '../../../sandbox/wslShellCapability'
 import { SkillService } from '../../../skills/SkillService'
 import { BuddyDataPaths } from '../../../storage/BuddyDataPaths'
 import { openBuddyDatabase } from '../../../storage/database'
@@ -18,7 +18,7 @@ import { createSkillRepository } from '../../../storage/skillRepository'
 import { createSpaceRepository } from '../../../storage/spaceRepository'
 import { createEstimatedContextUsage } from '../../context/contextUsageBreakdown'
 import { createToolDiscoveryCapability } from '../../extensions/discovery/toolDiscoveryExtension'
-import { createWslFileExtension } from '../../extensions/wslFileExtension'
+import { createLinuxFileExtension } from '../../extensions/linuxFileExtension'
 import { createPermissionPrompt } from '../../resources/createBuddyResourceLoader'
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddySystemPrompt } from '../../resources/createBuddySystemPrompt'
 
@@ -103,13 +103,26 @@ describe('createBuddySession', () => {
     const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
     const model = modelRuntime.getModels()[0]!
     await modelRuntime.setRuntimeApiKey(model.provider, 'offline-test-only')
-    const files = createWslFileExtension({
+    const files = createLinuxFileExtension({
+      grep: async () => ({ entries: [], truncated: false }),
+      find: async () => ({ entries: [], truncated: false }),
+      edit: async () => {},
+      write: async () => {},
       list: async () => ({ entries: [], nextCursor: null }),
-      text: async path => path === 'note.txt' ? 'Linux workspace content' : Promise.reject(new Error('FILE_NOT_FOUND')),
+      async textPage(path) {
+        if (path !== 'note.txt')
+          throw new Error('FILE_NOT_FOUND')
+        const body = 'Linux workspace content'
+        return { body, metadata: { state: 'current', range: { unit: 'utf16', start: 0, end: body.length }, complete: true, next: null } }
+      },
     })
     const wsl = { distributionId: '15676d7b-527b-4e45-a5d0-caf792b3b4e7', distributionName: 'Test Linux', uid: 1000, user: 'guest', home: '/home/guest', cwd: '/home/guest/项目 01' }
-    const shell = createWslShellCapability({
-      workspace: { environment: wsl, shellTarget: async () => { throw new Error('Unconnected workspace') } },
+    const shell = createLinuxShellCapability({
+      workspace: {
+        environment: wsl,
+        binding: { spaceId: 'space', primaryDirectoryBinding: { id: 'main', revision: 1 }, additionalDirectoryBindings: [] },
+        shellTarget: async () => { throw new Error('Unconnected workspace') },
+      },
       getRunContext: () => null,
       getProfile: () => executionProfile,
       mutations: new MutationCoordinator(),
@@ -128,7 +141,7 @@ describe('createBuddySession', () => {
       model,
       modelRuntime,
       platform: 'win32' as const,
-      resources: { ...emptyResources(), wsl },
+      resources: { ...emptyResources(), linux: wsl },
     }
     const result = await createBuddySession(options)
     try {
@@ -137,8 +150,9 @@ describe('createBuddySession', () => {
       observeModelRequest(modelRuntime, (prompt, usage) => requests.push({ prompt, usage }))
       await result.session.prompt('Check the current environment')
       const names = result.session.getActiveToolNames()
-      expect(names).toContain('ls')
-      expect(names).toContain('read')
+      expect(names).toEqual(expect.arrayContaining(['ls', 'read', 'grep', 'find']))
+      expect(result.session.getAllTools().map(tool => tool.name)).not.toContain('bash')
+      expect(result.session.getAllTools().map(tool => tool.name)).not.toContain('powershell')
       expect(names.includes('lexora_host_shell')).toBe(executionProfile !== 'read_only')
       expect(names).not.toContain('powershell')
       const request = requests[0]!
@@ -152,7 +166,7 @@ describe('createBuddySession', () => {
       expect(snapshot?.systemPromptTokens).toBe(request.usage.systemPromptTokens)
       const reader = result.session.agent.state.tools.find(tool => tool.name === 'read')!
       const reply = await reader.execute('wsl-read', { path: 'note.txt' })
-      expect(reply.content).toEqual([{ type: 'text', text: 'Linux workspace content' }])
+      expect(reply.content).toEqual([{ type: 'text', text: expect.stringContaining('Linux workspace content') }])
     }
     finally { await result.shutdown('quit') }
   })

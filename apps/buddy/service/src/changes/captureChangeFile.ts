@@ -6,7 +6,7 @@ import { lstat, open, realpath } from 'node:fs/promises'
 import { redactSensitiveText } from '../../../shared/permissions/approvalReviewPayload'
 import { decodeText, isSensitivePath, MAX_CHANGE_HASH_BYTES, MAX_CHANGE_TEXT_BYTES } from './changeFileContent'
 
-interface ChangeFileContent {
+export interface ChangeFileContent {
   hash: string | null
   kind: Exclude<FileCaptureKind, 'missing' | 'unavailable'>
   redacted: boolean
@@ -51,16 +51,17 @@ export async function captureChangeFile(path: string, displayPath: string, maxBy
       throw new Error('Change capture target changed while reading')
     }
     const text = sensitive || sizeBytes > MAX_CHANGE_TEXT_BYTES ? null : decodeText(Buffer.concat(chunks, sizeBytes))
-    const snapshotText = text === null ? null : redactSensitiveText(text)
-    return {
-      hash: hash.digest('hex'),
-      kind: sensitive ? 'sensitive' : sizeBytes > MAX_CHANGE_TEXT_BYTES ? 'oversized' : text === null ? 'binary' : 'text',
-      redacted: snapshotText !== null && snapshotText !== text,
-      sizeBytes,
-      snapshotText,
-    }
+    return describeChangeContent(hash.digest('hex'), sizeBytes, sensitive, text)
   }
   finally {
     await handle.close()
   }
+}
+
+export function describeChangeContent(hash: string, sizeBytes: number, sensitive: boolean, text: string | null): ChangeFileContent {
+  const kind = sensitive ? 'sensitive' : sizeBytes > MAX_CHANGE_TEXT_BYTES ? 'oversized' : text === null ? 'binary' : 'text'
+  const snapshotText = kind === 'text' && text !== null ? redactSensitiveText(text) : null
+  if (snapshotText && snapshotText !== text && Buffer.byteLength(snapshotText) > MAX_CHANGE_TEXT_BYTES)
+    return { hash, kind: 'oversized', redacted: true, sizeBytes, snapshotText: null }
+  return { hash, kind, redacted: snapshotText !== null && snapshotText !== text, sizeBytes, snapshotText }
 }

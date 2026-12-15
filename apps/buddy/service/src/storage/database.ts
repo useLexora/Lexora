@@ -235,7 +235,7 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
   if (currentVersion >= 44)
     assertChangeSnapshotSchema(database)
   if (currentVersion >= 45)
-    assertWslSpaceSchema(database)
+    assertSpaceWorkspaceSchema(database, currentVersion)
   if (currentVersion >= 46)
     assertHistorySchema(database)
   if (currentVersion >= 48)
@@ -265,7 +265,7 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
   if (targetVersion >= 44)
     assertChangeSnapshotSchema(database)
   if (targetVersion >= 45)
-    assertWslSpaceSchema(database)
+    assertSpaceWorkspaceSchema(database, targetVersion)
   if (targetVersion >= 46)
     assertHistorySchema(database)
   if (targetVersion >= 48)
@@ -303,9 +303,15 @@ function assertHistorySchema(database: DatabaseSync): void {
     throw new BuddyDatabaseVersionError('incomplete task history schema')
 }
 
-function assertWslSpaceSchema(database: DatabaseSync): void {
-  if (!database.prepare('PRAGMA table_info(spaces)').all().some(row => row.name === 'wsl_workspace'))
+function assertSpaceWorkspaceSchema(database: DatabaseSync, version: number): void {
+  const columns = database.prepare('PRAGMA table_info(spaces)').all().map(row => row.name)
+  if (!columns.includes('wsl_workspace'))
     throw new BuddyDatabaseVersionError('incomplete WSL space schema')
+  if (version >= 50 && (!columns.includes('ssh_workspace') || !database.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'spaces_workspace_immutable' AND tbl_name = 'spaces'
+  `).get())) {
+    throw new BuddyDatabaseVersionError('incomplete SSH space schema')
+  }
 }
 
 function assertChangeSnapshotSchema(database: DatabaseSync): void {
