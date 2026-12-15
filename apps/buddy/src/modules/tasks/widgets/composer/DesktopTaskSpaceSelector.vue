@@ -8,7 +8,6 @@ import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import {
   Checkmark16Regular,
   ChevronDown16Regular,
-  Edit16Regular,
   FolderAdd16Regular,
   Search16Regular,
   WindowConsole20Regular,
@@ -24,13 +23,11 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
 
 const props = defineProps<{
-  bound?: boolean
   activeSpace: LocalSpace | null
   language: BuddyLocale
   spaces: ReadonlyArray<LocalSpace>
   selectDirectory: () => Promise<string | null>
   createSpace: (input: TaskSpaceInput) => Promise<boolean>
-  updateSpace: (input: TaskSpaceInput & { spaceId: string }) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{
@@ -40,7 +37,6 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const panelOpen = shallowRef(false)
 const spaceDialogOpen = shallowRef(false)
-const editingSpace = shallowRef<LocalSpace | null>(null)
 const query = shallowRef('')
 const searchInput = useTemplateRef<InputInst>('searchInput')
 const workspace = computed(() => linuxWorkspaceOf(props.activeSpace))
@@ -62,8 +58,7 @@ watch(panelOpen, async (open) => {
     return
   query.value = ''
   await nextTick()
-  if (!props.bound)
-    searchInput.value?.focus()
+  searchInput.value?.focus()
 })
 
 function selectSpace(spaceId: string) {
@@ -77,13 +72,9 @@ function clearSpace() {
   emit('selectSpace', null)
 }
 
-function openSpaceDialog(space: LocalSpace | null) {
-  editingSpace.value = space
+function openSpaceDialog() {
   panelOpen.value = false
   spaceDialogOpen.value = true
-}
-function saveSpace(input: TaskSpaceInput) {
-  return editingSpace.value ? props.updateSpace({ ...input, spaceId: editingSpace.value.id }) : props.createSpace(input)
 }
 </script>
 
@@ -136,56 +127,51 @@ function saveSpace(input: TaskSpaceInput) {
           </strong>
           <code class="break-all font-mono text-[12px] text-muted">{{ activeSpace.primaryDirectory?.root }}</code>
         </div>
-        <template v-if="!bound">
-          <div class="desktop-task-space-selector__search pb-[5px]">
-            <NInput
-              ref="searchInput"
-              v-model:value="query"
-              clearable
-              size="small"
-              :placeholder="t('desktop.tasks.spaceSearch')"
-            >
-              <template #prefix>
-                <DesktopIcon class="desktop-task-space-selector__icon" :component="Search16Regular" :size="16" />
-              </template>
-            </NInput>
-          </div>
+        <div class="desktop-task-space-selector__search pb-[5px]">
+          <NInput
+            ref="searchInput"
+            v-model:value="query"
+            clearable
+            size="small"
+            :placeholder="t('desktop.tasks.spaceSearch')"
+          >
+            <template #prefix>
+              <DesktopIcon class="desktop-task-space-selector__icon" :component="Search16Regular" :size="16" />
+            </template>
+          </NInput>
+        </div>
 
-          <div class="desktop-task-space-selector__spaces grid max-h-[calc(var(--buddy-menu-row-height)_*_5_+_var(--buddy-menu-row-gap)_*_4)] content-start overflow-y-auto gap-menu-gap" role="listbox">
-            <button
-              v-for="space in visibleSpaces"
-              :key="space.id"
-              class="desktop-task-space-selector__space"
-              :class="{ 'is-selected': activeSpace?.id === space.id }"
-              type="button"
-              role="option"
-              :aria-selected="activeSpace?.id === space.id"
-              @click="selectSpace(space.id)"
-            >
-              <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="space.icon" :icon-color="space.iconColor" :size="16" />
-              <span>{{ space.name }} <small v-if="spaceHints.has(space.id) || linuxWorkspaceOf(space)" class="text-muted">{{ spaceHints.get(space.id) ?? (space.ssh ? 'SSH' : 'WSL') }}</small></span>
-              <DesktopIcon
-                v-if="activeSpace?.id === space.id"
-                class="desktop-task-space-selector__icon"
-                :component="Checkmark16Regular"
-                :size="16"
-              />
-            </button>
-            <span v-if="!visibleSpaces.length" class="grid place-items-center text-muted text-[0.72rem] min-h-menu-row">
-              {{ t('desktop.tasks.spaceSearchEmpty') }}
-            </span>
-          </div>
+        <div class="desktop-task-space-selector__spaces grid max-h-[calc(var(--buddy-menu-row-height)_*_5_+_var(--buddy-menu-row-gap)_*_4)] content-start overflow-y-auto gap-menu-gap" role="listbox">
+          <button
+            v-for="space in visibleSpaces"
+            :key="space.id"
+            class="desktop-task-space-selector__space"
+            :class="{ 'is-selected': activeSpace?.id === space.id }"
+            type="button"
+            role="option"
+            :aria-selected="activeSpace?.id === space.id"
+            @click="selectSpace(space.id)"
+          >
+            <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="space.icon" :icon-color="space.iconColor" :size="16" />
+            <span>{{ space.name }} <small v-if="spaceHints.has(space.id) || linuxWorkspaceOf(space)" class="text-muted">{{ spaceHints.get(space.id) ?? (space.ssh ? 'SSH' : 'WSL') }}</small></span>
+            <DesktopIcon
+              v-if="activeSpace?.id === space.id"
+              class="desktop-task-space-selector__icon"
+              :component="Checkmark16Regular"
+              :size="16"
+            />
+          </button>
+          <span v-if="!visibleSpaces.length" class="grid place-items-center text-muted text-[0.72rem] min-h-menu-row">
+            {{ t('desktop.tasks.spaceSearchEmpty') }}
+          </span>
+        </div>
 
-          <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
-        </template>
-        <button v-if="bound && activeSpace && target" class="desktop-task-space-selector__action grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog(activeSpace)">
-          <DesktopIcon :component="Edit16Regular" :size="16" /><span>{{ t('desktop.tasks.editSpaceTitle') }}</span>
-        </button>
-        <button class="desktop-task-space-selector__action desktop-task-space-selector__create grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog(null)">
+        <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
+        <button class="desktop-task-space-selector__action desktop-task-space-selector__create grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog">
           <DesktopIcon class="desktop-task-space-selector__icon" :component="FolderAdd16Regular" :size="16" />
           <span>{{ t('desktop.tasks.createSpaceTitle') }}</span>
         </button>
-        <template v-if="!bound && activeSpace">
+        <template v-if="activeSpace">
           <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
           <button
             class="desktop-task-space-selector__action desktop-task-space-selector__clear grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]"
@@ -202,9 +188,9 @@ function saveSpace(input: TaskSpaceInput) {
     <DesktopSpaceDialog
       v-model:show="spaceDialogOpen"
       :language="language"
-      :space="editingSpace"
+      :space="null"
       :select-directory="selectDirectory"
-      :save="saveSpace"
+      :save="createSpace"
     />
   </div>
 </template>
