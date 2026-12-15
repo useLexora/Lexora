@@ -49,7 +49,7 @@ export function assertInputReferencesReadable(
 ) {
   if (sessions?.length && (!supportsTools || !canReadSessionReferences(tools)))
     throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
-  if ((projection?.deferredReferences || projection?.deferredResourceIds.length) && (!supportsTools || !canReadReferenceSnapshots(tools)))
+  if (projection?.deferredReferences && (!supportsTools || !canReadReferenceSnapshots(tools)))
     throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
 }
 

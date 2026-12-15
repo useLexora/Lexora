@@ -4,7 +4,7 @@ import { TEXT_MATERIAL_READ_DEFAULT_UNITS, TEXT_MATERIAL_READ_MAX_BYTES, TEXT_MA
 import { toolCatalogId } from '../agent/extensions/discovery/toolCatalog'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 
-export const REFERENCE_TOOLS = toPiToolGroup({ name: 'lexora_reference', description: 'Access immutable snapshots saved with accepted user messages on this task branch.', tools: [{ name: 'list' }, { name: 'read' }, { name: 'materialize' }] })
+export const REFERENCE_TOOLS = toPiToolGroup({ name: 'lexora_reference', description: 'Access immutable snapshots saved with accepted user messages on this task branch.', tools: [{ name: 'list' }, { name: 'read' }, { name: 'archive' }, { name: 'materialize' }] })
 export const REFERENCE_TOOL_SOURCE = { kind: 'builtin', id: 'reference_snapshot', title: 'Saved references' } as const
 
 export function canReadReferenceSnapshots(selection: BuddySettings['tools']): boolean {
@@ -18,6 +18,17 @@ export const referenceListParameters = Type.Object({
   sourceMessageId: Type.Optional(identity),
   offset: Type.Optional(offset),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Maximum references, default 20. Use nextOffset to continue.' })),
+}, { additionalProperties: false })
+
+export const referenceArchiveParameters = Type.Object({
+  sourceMessageId: identity,
+  referenceId: identity,
+  operation: Type.Union([Type.Literal('list'), Type.Literal('read'), Type.Literal('search')]),
+  memberId: Type.Optional(Type.String({ pattern: '^entry-[0-9]{1,4}$', description: 'Required for read, optional for search within one member. Use a memberId from this archive.' })),
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: 'Search only. A nonblank case-sensitive literal.' })),
+  textOffset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2097152, description: 'Search only. Continue at nextTextOffset within the first member of the page.' })),
+  offset: Type.Optional(offset),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: TEXT_MATERIAL_READ_MAX_UNITS, description: 'Maximum entries (list, capped at 50), matches (search, capped at 30) or UTF-16 units (read).' })),
 }, { additionalProperties: false })
 
 export const referenceMaterializeParameters = Type.Object({

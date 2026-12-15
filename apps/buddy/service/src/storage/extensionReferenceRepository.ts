@@ -33,6 +33,7 @@ export interface ReferenceSnapshotQuery {
 }
 
 export function createExtensionReferenceRepository(database: DatabaseSync, lineage: ConversationBranchLineage) {
+  const managed = database.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'managed_files\'').get()
   const committed = `EXISTS (SELECT 1 FROM runs WHERE runs.triggering_message_id = messages.id AND runs.execution_kind = 'root')
     OR EXISTS (SELECT 1 FROM chat_queue WHERE chat_queue.id = messages.id AND chat_queue.state = 'sent')`
   function inputs(scope: SessionReferenceScope) {
@@ -80,15 +81,20 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
       referenceId?: string
       offset?: number
       limit?: number
+      attachmentId?: string
+      archiveOnly?: boolean
       includeBinary?: boolean
       selection?: { attachmentIds: readonly string[], messageIds: readonly string[] }
     } = {}) {
       const { parameters, sql } = inputs(scope)
       parameters.push(scope.conversationId)
-      if (!input.includeBinary)
+      const archive = '(attachments.mime_type IN (\'application/zip\', \'application/x-zip-compressed\', \'application/octet-stream\') OR attachments.name LIKE \'%.zip\')'
+      if (!input.includeBinary && !input.archiveOnly)
         parameters.push(...BUDDY_TEXT_ATTACHMENT_MIME_TYPES)
       if (input.selection)
         parameters.push(JSON.stringify(input.selection.attachmentIds), JSON.stringify(input.selection.messageIds))
+      if (input.attachmentId)
+        parameters.push(input.attachmentId)
       if (input.sourceMessageId)
         parameters.push(input.sourceMessageId)
       if (input.referenceId)
@@ -98,14 +104,18 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
           json_each(inputs.content_json, '$.resourceSnapshots') AS resource
         JOIN attachments ON attachments.id = json_extract(resource.value, '$.attachmentId')
         JOIN messages owner ON owner.id = attachments.message_id
-        WHERE owner.conversation_id = ? AND attachments.draft_id IS NULL
-          ${input.includeBinary
-            ? 'AND owner.id = inputs.message_id'
-            : `AND (attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))`}
+        ${managed ? 'JOIN managed_files ON managed_files.path = attachments.stored_path AND managed_files.state = \'ready\'' : ''}
+        WHERE owner.conversation_id = ? AND owner.id = inputs.message_id AND attachments.draft_id IS NULL
+          ${input.archiveOnly
+            ? `AND ${archive}`
+            : input.includeBinary
+              ? ''
+              : `AND (${archive} OR attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))`}
           ${input.selection
             ? `AND (attachments.id IN (SELECT value FROM json_each(?))
               OR inputs.message_id IN (SELECT value FROM json_each(?)))`
             : ''}
+          ${input.attachmentId ? 'AND attachments.id = ?' : ''}
           ${input.sourceMessageId ? 'AND inputs.message_id = ?' : ''}
           ${input.referenceId ? 'AND json_extract(resource.value, \'$.resourceId\') = ?' : ''}`
       const total = Number((database.prepare(`SELECT COUNT(*) AS total FROM (${selection})`).get(...parameters) as { total: number }).total)

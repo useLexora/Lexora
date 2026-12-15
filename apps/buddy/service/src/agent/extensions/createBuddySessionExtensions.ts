@@ -66,6 +66,7 @@ import { createToolPolicyExtension } from './toolPolicyExtension'
 
 export interface BuddySessionExtensionServices {
   codemodeWorkers: CodemodeWorkerPool
+  resolveInputAttachment?: (conversationId: string, runId: string, attachmentId: string, sourceMessageId: string, signal: AbortSignal) => { sourceMessageId: string, referenceId: string } | undefined
   getInputProjection?: ExtensionReferenceRepository['inputProjection']
   networkPermissions?: NetworkPermissionsStore
   imageReading?: Pick<ImageReadingService, 'read' | 'allowsNativeInput'>

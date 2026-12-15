@@ -212,6 +212,42 @@ export function createExecutionRepository(database: DatabaseSync) {
       WHERE work.work_id = ? AND queue.state = 'sent'`).all(record.work.workId, record.work.workId) as { id: string }[]).map(row => row.id)
   }
 
+  function attachmentMessages(record: ExecutionStateRecord) {
+    const selected = new Set<string>()
+    const visited = new Set<string>()
+    let attempt = record
+    while (true) {
+      if (visited.has(attempt.run.id) || attempt.work.workId !== record.work.workId || attempt.run.threadId !== record.run.threadId
+        || attempt.run.conversationId !== record.run.conversationId || attempt.run.branchId !== record.run.branchId) {
+        throw new ExecutionAdmissionError('unauthorized')
+      }
+      visited.add(attempt.run.id)
+      const sources = attempt.work.contextMode === 'isolated' ? attempt.work.contextSourceIds : null
+      if (!sources || sources.length) {
+        const rows = database.prepare(`SELECT message_id FROM conversation_publications
+          WHERE conversation_id = ? AND sequence <= ? AND message_id IS NOT NULL
+            AND (? IS NULL OR source_id IN (SELECT value FROM json_each(?)))
+            AND EXISTS (SELECT 1 FROM attachments WHERE message_id = conversation_publications.message_id)`)
+          .all(record.run.conversationId, publications.getPublicSnapshot(attempt.run.id), sources ? 1 : null, JSON.stringify(sources))
+        for (const row of rows)
+          selected.add(String(row.message_id))
+      }
+      if (!attempt.work.previousRunId)
+        return selected
+      attempt = requireRecord(attempt.work.previousRunId)
+    }
+  }
+
+  function delegationContext(caller: ExecutionStateRecord) {
+    const materials = publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller))
+    if (caller.run.executionKind === 'root' || caller.work.contextMode !== 'isolated')
+      return { materials, restricted: false }
+    const selected = attachmentMessages(caller)
+    const hasAttachment = database.prepare('SELECT 1 FROM attachments WHERE message_id = ? LIMIT 1')
+    const visible = materials.filter(item => item.kind !== 'message' || item.role !== 'user' || selected.has(item.messageId) || !hasAttachment.get(item.messageId))
+    return { materials: visible, restricted: visible.length !== materials.length }
+  }
+
   function assertNoForwardFallback(callerId: string, actorId: string): void {
     const latestInput = publicContext.findForwardGuardInput(callerId)
     if (!latestInput)
@@ -263,6 +299,7 @@ export function createExecutionRepository(database: DatabaseSync) {
     },
     find,
     listAttachments,
+    attachmentMessages,
     assertNoForwardFallback,
     requirePublicWork,
     isForwardedPublicInput: publicContext.isForwardedInput,
@@ -331,8 +368,7 @@ export function createExecutionRepository(database: DatabaseSync) {
         ORDER BY child.started_at DESC, child.id DESC LIMIT ? OFFSET ?`).all(caller.run.conversationId, caller.run.branchId, caller.run.buddyId, limit, offset) as { id: string }[]).map(row => requireRecord(row.id))
     },
     listContext(runId: string) {
-      const caller = requireRecord(runId)
-      return publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller))
+      return delegationContext(requireRecord(runId)).materials
     },
     listUnfinishedTree(rootRunId: string): ExecutionStateRecord[] {
       return listTree(rootRunId).filter(record => record.phase !== 'closed' || record.cleanupState !== 'clean')
@@ -421,8 +457,9 @@ export function createExecutionRepository(database: DatabaseSync) {
         const availableAttachments = new Set([...listAttachments(caller.run.id), ...(previous ? listAttachments(previous.run.id) : [])])
         if (input.initialInput.attachmentIds.some(id => !availableAttachments.has(id)))
           throw new ExecutionAdmissionError('unauthorized')
-        const availableSources = new Set(publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller)).map(material => material.sourceId))
-        if (context.contextSourceIds.some(id => !availableSources.has(id)))
+        const { materials, restricted } = delegationContext(caller)
+        const availableSources = new Set(materials.map(material => material.sourceId))
+        if ((restricted && context.contextMode === 'conversation') || context.contextSourceIds.some(id => !availableSources.has(id)))
           throw new ExecutionAdmissionError('unauthorized')
         if (snapshot.kind === 'actor')
           freezeConversationMemberModel(database, caller.run.conversationId, snapshot.id, snapshot.model)

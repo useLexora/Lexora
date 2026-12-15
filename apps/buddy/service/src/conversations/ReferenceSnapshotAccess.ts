@@ -1,7 +1,6 @@
 import type { Static } from 'typebox'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { AttachmentService } from '../attachments/AttachmentService'
-import type { ConversationTreeRepository } from '../storage/conversationTreeRepository'
 import type { ExecutionRepository } from '../storage/executionRepository'
 import type { ExtensionReferenceRepository, ReferenceSnapshot } from '../storage/extensionReferenceRepository'
 import type { SessionReferenceScope } from '../storage/sessionReferenceRepository'
@@ -14,9 +13,8 @@ export interface ReferenceSnapshotAccessOptions extends Pick<BuddyCapabilityCont
   conversationId: string
   getRunId: () => string | undefined
   references: ExtensionReferenceRepository
-  executions?: Pick<ExecutionRepository, 'find' | 'listAttachments'>
-  publications?: Pick<ConversationTreeRepository, 'getPublicSnapshot' | 'listPublications'>
-  attachments?: Pick<AttachmentService, 'getInputMetadata' | 'readText'> & Partial<Pick<AttachmentService, 'readSnapshotBytes'>>
+  executions?: Pick<ExecutionRepository, 'find' | 'listAttachments' | 'attachmentMessages'>
+  attachments?: Pick<AttachmentService, 'getInputMetadata' | 'readText'> & Partial<Pick<AttachmentService, 'readSnapshotBytes' | 'prepareSnapshotDelivery'>>
   signal: AbortSignal
 }
 
@@ -27,11 +25,11 @@ export class ReferenceSnapshotAccess {
     this.options = options
   }
 
-  available(attachmentsOnly = false): boolean {
+  available(kind: 'all' | 'attachment' | 'archive' = 'all'): boolean {
     try {
       const { scope } = this.#capture()
-      return (!attachmentsOnly && this.options.references.snapshots(scope, { offset: 0, limit: 1 }).items.length > 0)
-        || this.#attachmentSnapshots(scope, { limit: 1 }).total > 0
+      return (kind === 'all' && this.options.references.snapshots(scope, { offset: 0, limit: 1 }).items.length > 0)
+        || this.#attachmentSnapshots(scope, { limit: 1, archiveOnly: kind === 'archive' }).total > 0
     }
     catch { return false }
   }
@@ -56,7 +54,7 @@ export class ReferenceSnapshotAccess {
           sourceKind: 'attachment',
           title: snapshot.record.name,
           sizeBytes: snapshot.record.sizeBytes,
-          ...this.options.linuxWorkspace ? { mimeType: snapshot.record.mimeType, textReadable: isTextAttachmentMimeType(snapshot.record.mimeType) } : {},
+          ...this.options.linuxWorkspace || !isTextAttachmentMimeType(snapshot.record.mimeType) ? { mimeType: snapshot.record.mimeType, textReadable: isTextAttachmentMimeType(snapshot.record.mimeType) } : {},
         })),
       ],
       total,
@@ -102,17 +100,19 @@ export class ReferenceSnapshotAccess {
       this.read(input, signal)
       return
     }
-    this.bindAttachment(input, signal, true)
+    this.bindAttachment(input, signal, 'text')
   }
 
-  bindAttachment(input: { sourceMessageId: string, referenceId: string }, signal?: AbortSignal, textOnly = false) {
+  bindAttachment(input: { sourceMessageId: string, referenceId: string }, signal?: AbortSignal, format?: 'text' | 'archive') {
     const captured = this.#capture(signal)
-    const identity = { sourceMessageId: input.sourceMessageId, referenceId: input.referenceId }
+    const identity = { sourceMessageId: input.sourceMessageId, referenceId: input.referenceId, archiveOnly: format === 'archive' }
     const snapshot = this.#requireAttachment(captured.scope, identity)
-    if (textOnly && !isTextAttachmentMimeType(snapshot.record.mimeType))
+    if (format === 'text' && !isTextAttachmentMimeType(snapshot.record.mimeType))
       throw new Error('REFERENCE_NOT_TEXT')
     return {
-      ...identity,
+      runId: captured.runId,
+      sourceMessageId: identity.sourceMessageId,
+      referenceId: identity.referenceId,
       attachmentId: snapshot.attachmentId,
       name: snapshot.record.name,
       sizeBytes: snapshot.record.sizeBytes,
@@ -128,8 +128,11 @@ export class ReferenceSnapshotAccess {
   async readMaterial(input: Static<typeof referenceReadParameters>, signal?: AbortSignal) {
     if (input.kind !== 'attachment')
       return this.read(input, signal)
-    const snapshot = this.bindAttachment(input, signal, true)
-    const text = await this.options.attachments!.readText(snapshot.attachmentId, null, this.options.conversationId)
+    const snapshot = this.bindAttachment(input, signal, 'text')
+    const text = await this.options.attachments!.readText(snapshot.attachmentId, null, this.options.conversationId, {
+      runId: snapshot.runId,
+      signal: signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal,
+    })
     snapshot.assertCurrent(signal)
     return {
       sourceMessageId: snapshot.sourceMessageId,
@@ -142,62 +145,53 @@ export class ReferenceSnapshotAccess {
     }
   }
 
-  #requireAttachment(scope: SessionReferenceScope, input: { sourceMessageId: string, referenceId: string }) {
-    const matches = this.#attachmentSnapshots(scope, { sourceMessageId: input.sourceMessageId, referenceId: input.referenceId, limit: 2 })
+  resolveInputAttachment(attachmentId: string, sourceMessageId: string) {
+    const { scope } = this.#capture()
+    const page = this.options.references.attachmentSnapshots(scope, {
+      attachmentId,
+      sourceMessageId,
+      includeBinary: true,
+      selection: this.#attachmentSelection(scope),
+      limit: 2,
+    })
+    const match = page.items[0]
+    return page.total === 1 && match ? { sourceMessageId: match.sourceMessageId, referenceId: match.referenceId } : undefined
+  }
+
+  #requireAttachment(scope: SessionReferenceScope, input: { sourceMessageId: string, referenceId: string, archiveOnly?: boolean }) {
+    const matches = this.#attachmentSnapshots(scope, { ...input, limit: 2 })
     if (matches.total !== 1 || matches.items.length !== 1)
       throw new Error('REFERENCE_NOT_AUTHORIZED')
     return matches.items[0]!
   }
 
-  #attachmentSnapshots(scope: SessionReferenceScope, input: { sourceMessageId?: string, referenceId?: string, offset?: number, limit?: number } = {}) {
+  #attachmentSnapshots(scope: SessionReferenceScope, input: { sourceMessageId?: string, referenceId?: string, offset?: number, limit?: number, archiveOnly?: boolean } = {}) {
     if (!this.options.attachments)
       return { items: [], total: 0 }
     const includeBinary = !!this.options.linuxWorkspace
-    const selection = includeBinary ? this.#linuxAttachmentSelection(scope) : undefined
+    const selection = this.#attachmentSelection(scope)
     const page = this.options.references.attachmentSnapshots(scope, { ...input, includeBinary, selection })
     const items = page.items.flatMap((snapshot) => {
       try {
         const record = this.options.attachments!.getInputMetadata([snapshot.attachmentId], scope.conversationId)[0]
-        return record && (includeBinary || isTextAttachmentMimeType(record.mimeType)) ? [{ ...snapshot, record }] : []
+        return record ? [{ ...snapshot, record }] : []
       }
       catch { return [] }
     })
     return { items, total: page.total }
   }
 
-  #linuxAttachmentSelection(scope: SessionReferenceScope) {
-    const { executions, publications } = this.options
+  #attachmentSelection(scope: SessionReferenceScope) {
+    const { executions } = this.options
     const runId = this.options.getRunId()
     const current = runId ? executions?.find(runId) : null
-    if (!current || !executions || !publications || current.run.id !== runId || current.run.conversationId !== scope.conversationId
+    if (!current || !executions || current.run.id !== runId || current.run.conversationId !== scope.conversationId
       || current.run.branchId !== scope.branchId || current.run.status !== 'running' || current.cancelRequestedAt || current.phase === 'closing' || current.phase === 'closed') {
       throw new Error('REFERENCE_SCOPE_UNAVAILABLE')
     }
     if (current.run.executionKind === 'root')
       return undefined
-    const visited = new Set<string>()
-    const messageIds = new Set<string>()
-    let attempt = current
-    while (true) {
-      visited.add(attempt.run.id)
-      const selected = attempt.work.contextMode === 'isolated' ? new Set(attempt.work.contextSourceIds) : null
-      if (!selected || selected.size) {
-        const boundary = publications.getPublicSnapshot(attempt.run.id)
-        for (const material of publications.listPublications(scope.conversationId, scope.branchId, boundary)) {
-          if (material.kind === 'message' && material.role === 'user' && (!selected || selected.has(material.sourceId)))
-            messageIds.add(material.messageId)
-        }
-      }
-      if (!attempt.work.previousRunId)
-        break
-      const previous = executions.find(attempt.work.previousRunId)
-      if (!previous || visited.has(previous.run.id) || previous.run.conversationId !== scope.conversationId || previous.run.branchId !== scope.branchId
-        || previous.run.threadId !== current.run.threadId || previous.work.workId !== current.work.workId) {
-        throw new Error('REFERENCE_SCOPE_UNAVAILABLE')
-      }
-      attempt = previous
-    }
-    return { attachmentIds: executions.listAttachments(runId), messageIds: [...messageIds] }
+    return { attachmentIds: executions.listAttachments(runId), messageIds: [...executions.attachmentMessages(current)] }
   }
 
   #capture(signal?: AbortSignal) {

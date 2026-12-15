@@ -1,7 +1,7 @@
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 
 import { describe, expect, it } from 'vitest'
-import { isMetadataOnlyFile, resolveChatComposerModelInputIssue } from '../chatComposerModelCapability'
+import { resolveChatComposerModelInputIssue } from '../chatComposerModelCapability'
 
 function model(capabilities: readonly string[]): LocalRuntimeModelOption {
   return {
@@ -56,8 +56,6 @@ describe('composer model capability', () => {
     const text = { ...model(['text']), toolCalling: false }
     const pdf = { resourceId: 'pdf', kind: 'pdf' as const, mimeType: 'application/pdf' }
     const input = { copyLocalFiles: true, model: text, resources: [{ resource: pdf }], resourceIds: ['pdf'] }
-    expect(isMetadataOnlyFile(pdf, text)).toBe(true)
-    expect(isMetadataOnlyFile(pdf, model(['text', 'pdf']))).toBe(false)
     expect(resolveChatComposerModelInputIssue(input)).toBeNull()
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true })).toBe('reference_tools_unsupported')
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true, model: { ...text, toolCalling: true } })).toBeNull()

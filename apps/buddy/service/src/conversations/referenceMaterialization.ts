@@ -15,8 +15,8 @@ type MaterializeInput = Static<typeof referenceMaterializeParameters>
 export function createReferenceMaterialization(access: ReferenceSnapshotAccess, options: ReferenceMaterializationOptions) {
   const { linuxWorkspace, conversationId, attachments, signal: lifetime } = access.options
   const { linuxSessionWorkspace: workspace, assertExecutionPermit } = options
-  const readBytes = attachments?.readSnapshotBytes?.bind(attachments)
-  if (!linuxWorkspace || !workspace?.writeBytes || !workspace.classify || !assertExecutionPermit || !readBytes)
+  const prepareDelivery = attachments?.prepareSnapshotDelivery?.bind(attachments)
+  if (!linuxWorkspace || !workspace?.writeBytes || !workspace.classify || !assertExecutionPermit || !prepareDelivery)
     return null
 
   const tool = REFERENCE_TOOLS.materialize
@@ -40,7 +40,10 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
       return target
     }
     const initial = await destination(signal)
+    const delivery = await prepareDelivery(attachment.attachmentId, conversationId, signal)
+    attachment.assertCurrent(signal)
     return {
+      delivery,
       attachment,
       path,
       target: initial,
@@ -53,7 +56,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
   }
   const pending = new Map<string, Awaited<ReturnType<typeof prepare>>>()
   return {
-    available: () => writable() && access.available(true),
+    available: () => writable() && access.available('attachment'),
     release: (id: string) => pending.delete(id),
     clear: () => pending.clear(),
     async classify(event: ToolCallEvent, signal: AbortSignal): Promise<BuddyToolClassification> {
@@ -69,7 +72,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
         forceAsk: true,
         approval: {
           summary: `Copy saved attachment ${attachment.name} (${attachment.sizeBytes} bytes) to the Linux workspace`,
-          reuse: { operation: [tool.name, linuxWorkspaceKey(linuxWorkspace), target.grantId, target.canonicalPath, conversationId, attachment.sourceMessageId, attachment.referenceId, attachment.attachmentId] },
+          reuse: { operation: [tool.name, linuxWorkspaceKey(linuxWorkspace), target.grantId, target.canonicalPath, conversationId, attachment.sourceMessageId, attachment.referenceId, attachment.attachmentId, prepared.delivery.sha256] },
         },
         async validateBeforeExecution() {
           try {
@@ -101,7 +104,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
             throw new Error('READ_ONLY_PROFILE')
           assertExecutionPermit(toolCallId, tool.name, input)
           prepared.attachment.assertCurrent(active)
-          const bytes = await readBytes(prepared.attachment.attachmentId, conversationId, active)
+          const bytes = await prepared.delivery.read(active)
           if (bytes.byteLength !== prepared.attachment.sizeBytes)
             throw new Error('ATTACHMENT_INVALID')
           await prepared.validate(active)
