@@ -267,6 +267,7 @@ function selectAddress(event: FocusEvent): void {
     <ContentWindowDropdown
       v-slot="triggerProps"
       v-model:show="menuOpen"
+      over-browser
       trigger="click"
       placement="bottom-end"
       size="small"

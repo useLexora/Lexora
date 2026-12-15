@@ -49,11 +49,30 @@ export async function selectTask(page, id) {
   await expect(panel(page)).toBeVisible()
 }
 
+export async function popupDocument(page, selector = '.n-dropdown-menu') {
+  const owner = await page.evaluate(() => document.querySelector('[data-browser-context-window]')?.dataset.browserContextWindow ?? 'main')
+  let target
+  await expect.poll(async () => {
+    for (const candidate of page.context().pages()) {
+      if (candidate !== page && candidate.url() !== 'about:blank')
+        continue
+      const scope = candidate === page ? candidate : candidate.locator(`[data-content-overlay-owner="${owner}"]`)
+      if (await scope.locator(selector).first().isVisible().catch(() => false)) {
+        target = candidate
+        return true
+      }
+    }
+    return false
+  }).toBe(true)
+  return target
+}
+
 export async function add(page, name) {
   const before = await members(page)
   if (before.length) {
     await panel(page).getByTestId('context-add-tab').click()
-    await page.getByRole('menuitem', { name, exact: true }).click()
+    const popup = await popupDocument(page, '.desktop-task-context-panel__menu')
+    await popup.getByRole('menuitem', { name, exact: true }).click()
   }
   else {
     await panel(page).getByRole('button', { name, exact: true }).click()
@@ -65,7 +84,7 @@ export async function add(page, name) {
 }
 
 export async function chooseClosingAction(page, action) {
-  const choice = page.getByTestId(action)
+  const choice = (await popupDocument(page, `[data-testid="${action}"]`)).getByTestId(action)
   await expect(choice).toBeVisible()
   try {
     await choice.click({ noWaitAfter: true })
@@ -82,7 +101,7 @@ export async function menu(page, id, action, { closesWindow = false } = {}) {
   if (closesWindow)
     await chooseClosingAction(page, action)
   else
-    await page.getByTestId(action).click()
+    await (await popupDocument(page, `[data-testid="${action}"]`)).getByTestId(action).click()
 }
 
 export async function detach({ app }, page, id, action = () => menu(page, id, 'context-tab-new-window')) {

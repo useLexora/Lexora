@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { popupDocument } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 test('browser button picks a typed element without clicking the page, cancels safely and retains the latest draft', async ({ buddy }) => {
@@ -118,10 +120,11 @@ test('browser button picks a typed element without clicking the page, cancels sa
     await pick.click()
     await waitPicker()
     await nativePoint('#target')
-    const menu = page.locator('.resource-selection-menu.n-dropdown:visible')
+    const popup = await popupDocument(page)
+    const menu = popup.locator('.resource-selection-menu.n-dropdown:visible')
     await expect(menu).toBeVisible()
     await menu.getByRole('menuitem', { name: '引用到其他对话', exact: true }).hover()
-    const targets = page.locator('.resource-selection-menu:visible').filter({ has: page.locator('.resource-selection-menu-option__label').filter({ hasText: /^分屏 2/ }) })
+    const targets = popup.locator('.resource-selection-menu:visible').filter({ has: popup.locator('.resource-selection-menu-option__label').filter({ hasText: /^分屏 2/ }) })
     await targets.getByRole('menuitem').filter({ hasText: /^分屏 2/ }).click()
     await expect(page.locator('.resource-quote-card').filter({ hasText: 'New snapshot for one target' })).toHaveCount(1)
     await expect(inputs.first()).toContainText('Keep my latest question.')
@@ -140,7 +143,7 @@ test('native element identity survives scrolling and shadow roots, rejects repla
   const server = createServer((_request, response) => {
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
     response.end(`<!doctype html><title>Native element identity</title>
-      <style>body{margin:32px;font:16px system-ui;min-height:1400px}button{padding:20px;border:0;border-radius:6px}iframe{display:block;width:260px;height:120px;border:0;margin-top:60px}</style>
+      <style>html{scrollbar-width:none}body{margin:32px;font:16px system-ui;min-height:1400px}button{background:#eee;padding:20px;border:0;border-radius:6px}iframe{display:block;width:260px;height:120px;border:0;margin-top:60px}</style>
       <button id="target">Original element</button><div id="shadow" style="margin-top:60px"></div>
       <iframe srcdoc="<button id='frame-button' style='padding:16px;border:0'>Frame element</button>"></iframe>
       <script>const root = document.querySelector('#shadow').attachShadow({mode:'closed'}); root.innerHTML='<button id="shadow-button" style="padding:20px;border:0">Shadow element</button>'; window.shadowButton=root.firstChild;</script>`)
@@ -192,9 +195,27 @@ test('native element identity survives scrolling and shadow roots, rejects repla
       await point(target, true)
       return page.evaluate(() => window.selectionResult)
     }
+    const raw = () => app.evaluate(async ({ webContents }, url) => {
+      const guest = webContents.getAllWebContents().find(contents => contents.getURL() === url)
+      return (await guest.capturePage()).toPNG().toString('base64')
+    }, url)
+    const base = await raw()
+    const dom = await guestEval('document.documentElement.outerHTML')
     const original = await pick('main')
     expect(original).toMatchObject({ status: 'selected', text: 'Original element', element: { attributes: { id: 'target' } } })
     const locate = ({ source, element, text }) => page.evaluate(input => window.lexoraDesktop.browser.locateElement(input), { source, element, text })
+    expect(await locate(original)).toBe(true)
+    await expect.poll(async () => (await raw()) !== base).toBe(true)
+    expect(await guestEval('document.documentElement.outerHTML')).toBe(dom)
+    const file = test.info().outputPath('located.png')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, file)
+    await page.getByTestId('browser-more').click()
+    const popup = await popupDocument(page)
+    await popup.getByText('截图', { exact: true }).click()
+    await expect.poll(() => readFile(file).then(bytes => bytes.toString('base64') === base, () => false)).toBe(true)
+    await expect.poll(async () => (await raw()) !== base).toBe(true)
     await guestEval('window.scrollTo(0, 400)')
     expect(await locate(original)).toBe(true)
     await expect.poll(() => guestEval('window.scrollY')).toBeLessThan(60)
@@ -202,14 +223,26 @@ test('native element identity survives scrolling and shadow roots, rejects repla
     expect(await locate(original)).toBe(false)
     expect(await pick('shadow')).toMatchObject({ status: 'selected', text: 'Shadow element', element: { attributes: { id: 'shadow-button' } } })
     expect(await pick('frame')).toMatchObject({ status: 'selected', text: 'Frame element', element: { attributes: { id: 'frame-button' } } })
+    const cleanFrame = await raw()
     await start()
     await point('frame')
-    await expect.poll(() => guestEval('document.querySelector("iframe").contentDocument.querySelectorAll(":popover-open").length')).toBe(1)
+    await expect.poll(async () => (await raw()) !== cleanFrame).toBe(true)
+    expect(await guestEval('document.querySelector("iframe").contentDocument.querySelectorAll(":popover-open").length')).toBe(0)
+    const hoverFile = test.info().outputPath('hover.png')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, hoverFile)
+    await page.evaluate(async () => {
+      const [guest] = await window.lexoraDesktop.browser.listGuests()
+      await window.lexoraDesktop.browser.captureScreenshot(guest.sessionId)
+    })
+    expect((await readFile(hoverFile)).toString('base64') === cleanFrame).toBe(true)
     await page.evaluate(async () => {
       const [guest] = await window.lexoraDesktop.browser.listGuests()
       await window.lexoraDesktop.browser.cancelElementPick(guest.sessionId, window.selectionRequestId)
     })
     expect(await page.evaluate(() => window.selectionResult)).toEqual({ status: 'cancelled' })
+    await expect.poll(async () => (await raw()) === cleanFrame).toBe(true)
     expect(await guestEval('document.querySelector("iframe").contentDocument.querySelectorAll(":popover-open").length')).toBe(0)
     expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
   }

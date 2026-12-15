@@ -4,7 +4,7 @@ import { dropdownProps, modalProps, NDropdown, NModal, NPopover, NTooltip, popov
 import { computed, defineComponent, h, shallowRef } from 'vue'
 import { useContentWindowModal } from './useContentWindowModal'
 import { useContentWindowPopup } from './useContentWindowPopup'
-import { useContentWindowScope } from './useContentWindowScope'
+import { provideContentWindowScope, useContentWindowScope } from './useContentWindowScope'
 
 export const ContentWindowTooltip = defineComponent({
   name: 'ContentWindowTooltip',
@@ -23,7 +23,11 @@ export const ContentWindowTooltip = defineComponent({
   },
 })
 
-function useAnchoredPopup(props: { show?: boolean, defaultShow?: boolean }, emit: (event: 'update:show', value: boolean) => void, onEscape?: (event: KeyboardEvent) => void) {
+function popupProps<T extends { overBrowser: boolean }>({ overBrowser: _overBrowser, ...props }: T) {
+  return props
+}
+
+function useAnchoredPopup(props: { show?: boolean, defaultShow?: boolean, overBrowser: boolean }, emit: (event: 'update:show', value: boolean) => void, onEscape?: (event: KeyboardEvent) => void) {
   const localShow = shallowRef(!!props.defaultShow)
   const show = computed(() => props.show ?? localShow.value)
   function update(value: boolean) {
@@ -33,20 +37,24 @@ function useAnchoredPopup(props: { show?: boolean, defaultShow?: boolean }, emit
   const popup = useContentWindowPopup(show, () => {
     if (show.value)
       update(false)
-  }, onEscape)
+  }, onEscape, props.overBrowser)
+  if (props.overBrowser) {
+    const scope = useContentWindowScope()
+    provideContentWindowScope({ ownerDocument: scope.ownerDocument, overlayTarget: computed(() => show.value ? popup.overlayTarget.value : scope.overlayTarget.value) })
+  }
   return { ...popup, show, update }
 }
 
 export const ContentWindowPopover = defineComponent({
   name: 'ContentWindowPopover',
   inheritAttrs: false,
-  props: popoverProps,
+  props: { ...popoverProps, overBrowser: Boolean },
   emits: { 'update:show': (value: boolean) => typeof value === 'boolean' },
   setup(props, { attrs, slots, emit }) {
     const { overlayTarget, marker, show, update } = useAnchoredPopup(props, emit)
     return () => h(NPopover, {
       ...attrs,
-      ...props,
+      ...popupProps(props),
       ...marker,
       'to': overlayTarget.value ?? props.to,
       'show': show.value,
@@ -58,14 +66,14 @@ export const ContentWindowPopover = defineComponent({
 export const ContentWindowDropdown = defineComponent({
   name: 'ContentWindowDropdown',
   inheritAttrs: false,
-  props: dropdownProps,
+  props: { ...dropdownProps, overBrowser: Boolean },
   emits: { 'update:show': (value: boolean) => typeof value === 'boolean', 'escape': (_event: KeyboardEvent) => true },
   setup(props, { attrs, slots, emit }) {
     const { overlayTarget, marker, show, update } = useAnchoredPopup(props, emit, event => emit('escape', event))
     const menuProps: DropdownMenuProps = (option, options) => Object.assign({}, props.menuProps?.(option, options), marker)
     return () => h(NDropdown, {
       ...attrs,
-      ...props,
+      ...popupProps(props),
       ...(overlayTarget.value && { to: overlayTarget.value }),
       'menuProps': menuProps,
       'show': show.value,

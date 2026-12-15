@@ -2,9 +2,10 @@
 import type { DropdownOption } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
-import { NDropdown, NTooltip } from 'naive-ui'
+import { NTooltip } from 'naive-ui'
 import { computed, h, nextTick, shallowRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { panelResizeIcon } from '@/shared/ui/icon/panelResizeIcon'
 import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
@@ -91,14 +92,14 @@ async function select(key: string | number) {
     </template>
     {{ t(maximized ? 'desktop.context.restore' : 'desktop.context.maximize') }}
   </NTooltip>
-  <NDropdown :key="`${position}-${maximized}`" v-model:show="menuOpen" trigger="click" placement="bottom-end" :options="options" @select="select">
+  <ContentWindowDropdown v-slot="triggerProps" :key="`${position}-${maximized}`" v-model:show="menuOpen" over-browser trigger="click" placement="bottom-end" :options="options" @select="select">
     <NTooltip :delay="350" :disabled="menuOpen">
       <template #trigger>
-        <button ref="menuButton" class="workbench-resource-panel-action grid w-8 h-8 flex-none place-items-center p-0 border-0 rounded-icon cursor-pointer hover:(bg-hover text-strong) ui-focus-ring" :class="menuOpen ? 'bg-hover text-strong' : 'bg-transparent text-muted'" data-testid="context-panel-more" type="button" :aria-label="t('desktop.context.moreActions')" :aria-expanded="menuOpen" aria-haspopup="menu">
+        <button ref="menuButton" v-bind="triggerProps" class="workbench-resource-panel-action grid w-8 h-8 flex-none place-items-center p-0 border-0 rounded-icon cursor-pointer hover:(bg-hover text-strong) ui-focus-ring" :class="menuOpen ? 'bg-hover text-strong' : 'bg-transparent text-muted'" data-testid="context-panel-more" type="button" :aria-label="t('desktop.context.moreActions')" :aria-expanded="menuOpen" aria-haspopup="menu">
           <DesktopIcon :component="MoreHorizontal20Regular" :size="16" />
         </button>
       </template>
       {{ t('desktop.context.moreActions') }}
     </NTooltip>
-  </NDropdown>
+  </ContentWindowDropdown>
 </template>

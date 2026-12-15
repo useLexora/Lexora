@@ -4,6 +4,7 @@ import type { DetachedNavigation } from './DetachedBrowserWindow'
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, View, WebContentsView } from 'electron'
 import { canDetachBrowserPage, canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
+import { ContentOverlay } from '../ContentOverlay'
 import { DetachedBrowserWindow } from './DetachedBrowserWindow'
 
 type PagePresentation
@@ -67,6 +68,12 @@ export class BrowserPresentationHost {
       }
     })
     return page.contents
+  }
+
+  dismissOverlay(sessionId: string) {
+    const host = this.#pages.get(sessionId)?.parent
+    if (host)
+      ContentOverlay.forWindow(host)?.dismiss()
   }
 
   bindWindow(window: ElectronWindow): void {
@@ -336,6 +343,7 @@ export class BrowserPresentationHost {
     page.parent = null
     if (next && !next.isDestroyed()) {
       next.contentView.addChildView(page.clip)
+      ContentOverlay.forWindow(next)?.raise()
       page.parent = next
     }
   }

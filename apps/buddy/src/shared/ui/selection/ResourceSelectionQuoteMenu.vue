@@ -12,11 +12,12 @@ import { getDirectSelectionReferenceTarget } from './workbenchSelectionReference
 const props = defineProps<{ selection: ResourceSelectionQuote, language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
 const { ownerDocument } = useContentWindowScope()
-const { overlayTarget, marker } = useContentWindowPopup(computed(() => props.selection.pending.value !== null), () => props.selection.close())
+const { overlayTarget, marker } = useContentWindowPopup(computed(() => props.selection.pending.value !== null), () => props.selection.close(), undefined, true)
+const menuDocument = computed(() => overlayTarget.value?.ownerDocument ?? ownerDocument.value)
 const menuId = useId()
 let returnFocus: HTMLElement | null = null
 function restoreFocus() {
-  if (ownerDocument.value.getElementById(menuId)?.contains(ownerDocument.value.activeElement) && returnFocus?.isConnected)
+  if (menuDocument.value.getElementById(menuId)?.contains(menuDocument.value.activeElement) && returnFocus?.isConnected)
     returnFocus.focus({ preventScroll: true })
   returnFocus = null
 }
@@ -30,7 +31,7 @@ watch(() => props.selection.pending.value, async (request) => {
     returnFocus = active
   await nextTick()
   if (props.selection.pending.value === request)
-    ownerDocument.value.getElementById(menuId)?.focus({ preventScroll: true })
+    menuDocument.value.getElementById(menuId)?.focus({ preventScroll: true })
 }, { flush: 'post' })
 onBeforeUnmount(restoreFocus)
 const options = computed<DropdownOption[]>((previous) => {

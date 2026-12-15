@@ -118,6 +118,7 @@ export class BrowserIntegration {
     if (this.host)
       return
     this.#host = new BrowserHost({
+      onHumanInput: sessionId => this.#presentation.dismissOverlay(sessionId),
       isContextSurface: sessionId => !!this.getContextWindow(sessionId),
       isDetachedSurface: sessionId => this.#presentation.isDetached(sessionId),
       getFreezeDelay: (visible) => {

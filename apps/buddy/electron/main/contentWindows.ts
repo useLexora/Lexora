@@ -4,8 +4,9 @@ import type { DesktopWindowControls } from '../shared/desktopWindowControls'
 import type { DesktopWindowColors } from './windowAppearance'
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, shell } from 'electron'
-import { contentWindowOpenOptionsSchema, contentWindowPlacementSchema } from '../shared/contentWindowPlacement'
+import { contentOverlayRegionsSchema, contentWindowOpenOptionsSchema, contentWindowPlacementSchema } from '../shared/contentWindowPlacement'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
+import { ContentOverlay } from './ContentOverlay'
 import { installContentWindowDragPreview, isWindowInDragPreview } from './contentWindowDragPreview'
 import { contentWindowBounds, observeContentWindowPlacement, supportsWindowPosition } from './contentWindowPlacement'
 import { holdKwinDropWindowTitle, prepareKwinTaskDrop, supportsKwinTaskDrag } from './kwinTaskDrag'
@@ -118,7 +119,9 @@ export function installContentWindows(
 ) {
   const contents = owner.webContents
   const windows = new Map<string, ContentWindow>()
-  const reservations = new Map<string, Reservation>()
+  type Ticket = Reservation | { overlay: BrowserWindow, frame: WebFrameMain, expires: number }
+  const reservations = new Map<string, Ticket>()
+  const overlays = new Map<string, ContentOverlay>()
   const state: OwnerState = { windows, rendererDocument, appearance: { ...initialAppearance } }
   stateByOwner.set(owner, state)
   const assertOwner = (event: IpcMainInvokeEvent) => {
@@ -137,12 +140,7 @@ export function installContentWindows(
     ['main', owner],
     ...Array.from(windows, ([name, child]) => [name, child.window] as const),
   ])
-  contents.ipc.handle(DESKTOP_IPC_CHANNELS.contentWindowReserve, (event, kind: unknown, placement: unknown, options?: unknown) => {
-    const frame = assertOwner(event)
-    if (kind !== 'task' && kind !== 'context')
-      throw new Error('Invalid content window kind')
-    const bounds = contentWindowPlacementSchema.optional().parse(placement)
-    const { inactive, dropInOpener } = contentWindowOpenOptionsSchema.parse(options ?? {})
+  function reserve(ticket: Ticket) {
     const now = performance.now()
     for (const [key, ticket] of reservations) {
       if (ticket.expires <= now)
@@ -151,8 +149,29 @@ export function installContentWindows(
     if (reservations.size >= 32)
       throw new Error('Too many pending content windows')
     const name = `lexora-content-${randomUUID()}`
-    const ticket: Reservation = { kind, placement: bounds, inactive, frame, expires: now + 5000 }
     reservations.set(name, ticket)
+    return name
+  }
+  contents.ipc.handle(DESKTOP_IPC_CHANNELS.contentOverlayReserve, (event, name: unknown) => {
+    const frame = assertOwner(event)
+    const overlay = name === 'main' ? owner : typeof name === 'string' && resolveContextContentWindow(owner, name)
+    if (!overlay || ContentOverlay.forWindow(overlay))
+      throw new Error('Overlay host is unavailable')
+    return reserve({ overlay, frame, expires: performance.now() + 5000 })
+  })
+  contents.ipc.handle(DESKTOP_IPC_CHANNELS.contentOverlayLayout, (event, name: unknown, regions: unknown) => {
+    assertOwner(event)
+    if (typeof name === 'string')
+      overlays.get(name)?.layout(contentOverlayRegionsSchema.parse(regions))
+  })
+  contents.ipc.handle(DESKTOP_IPC_CHANNELS.contentWindowReserve, (event, kind: unknown, placement: unknown, options?: unknown) => {
+    const frame = assertOwner(event)
+    if (kind !== 'task' && kind !== 'context')
+      throw new Error('Invalid content window kind')
+    const bounds = contentWindowPlacementSchema.optional().parse(placement)
+    const { inactive, dropInOpener } = contentWindowOpenOptionsSchema.parse(options ?? {})
+    const ticket: Reservation = { kind, placement: bounds, inactive, frame, expires: performance.now() + 5000 }
+    const name = reserve(ticket)
     if (dropInOpener && kind === 'task' && !inactive && !supportsWindowPosition() && supportsKwinTaskDrag() && windows.size === 0 && owner.isFocused()) {
       return prepareKwinTaskDrop(name, dropInOpener, contents.getZoomFactor()).catch(() => false).then((ready) => {
         ticket.kwinDrop = ready
@@ -199,6 +218,23 @@ export function installContentWindows(
     if (url !== 'about:blank' || features !== '' || postBody || (disposition !== 'foreground-tab' && disposition !== 'new-window') || ticket.expires <= performance.now()
       || ticket.frame !== contents.mainFrame || !isAllowedRendererNavigation(contents.mainFrame.url, rendererDocument)) {
       return { action: 'deny' }
+    }
+    if ('overlay' in ticket) {
+      const host = ticket.overlay
+      if (host.isDestroyed() || ContentOverlay.forWindow(host))
+        return { action: 'deny' }
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: { show: false, transparent: true, backgroundColor: '#00000000', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false, devTools: false } },
+        createWindow(options) {
+          const overlay = new ContentOverlay(host, options, () => {
+            if (!contents.isDestroyed())
+              contents.send(DESKTOP_IPC_CHANNELS.contentOverlayDismiss, frameName)
+          }, () => overlays.delete(frameName))
+          overlays.set(frameName, overlay)
+          return overlay.contents
+        },
+      }
     }
     const { controls, colors, iconPath } = state.appearance
     const windowOptions: BrowserWindowConstructorOptions = 'preview' in ticket
@@ -257,6 +293,8 @@ export function installContentWindows(
     }
   })
   const reset = () => {
+    for (const overlay of overlays.values()) overlay.dispose()
+    overlays.clear()
     dragPreview.dispose()
     reservations.clear()
     for (const { window } of windows.values()) {
