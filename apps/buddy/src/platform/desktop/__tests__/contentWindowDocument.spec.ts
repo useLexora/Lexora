@@ -8,16 +8,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function openChild() {
+function openChild(kind: 'context' | 'task' = 'task') {
   const frame = document.body.appendChild(document.createElement('iframe'))
   const child = frame.contentWindow!
-  const prepared = prepareContentWindow(child, 'task', 'item', 'Title')
+  const prepared = prepareContentWindow(child, kind, 'item', 'Title')
   cleanup.push(() => {
     prepared.dispose()
     frame.remove()
   })
   return { doc: child.document, ...prepared }
 }
+
+it('permits only extension frames in resource windows and no frames in task windows', () => {
+  for (const kind of ['context', 'task'] as const) {
+    const { doc } = openChild(kind)
+    const policy = doc.head.querySelector('meta')!.content
+    expect(policy).toContain('script-src \'none\'')
+    expect(doc.querySelector('script')).toBeNull()
+    expect(policy).toContain(kind === 'context' ? 'frame-src lexora-extension:;' : 'frame-src \'none\';')
+  }
+})
 
 it('propagates a style edit to each window without rereading unrelated sheets', async () => {
   const changed = document.head.appendChild(document.createElement('style'))

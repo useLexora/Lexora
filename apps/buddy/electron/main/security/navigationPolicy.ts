@@ -14,6 +14,10 @@ export function isAllowedRendererNavigation(targetUrl: string, rendererUrl: stri
     && target.search === renderer.search
 }
 
+export function matchesExtensionViewUrl(url: string, registeredUrl: string): boolean {
+  return url === registeredUrl || url.startsWith(`${registeredUrl}#`)
+}
+
 export function isAllowedExternalUrl(targetUrl: string): boolean {
   const url = parseUrl(targetUrl)
   return url?.protocol === 'http:' || url?.protocol === 'https:'

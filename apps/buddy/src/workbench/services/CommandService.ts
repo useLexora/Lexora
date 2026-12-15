@@ -5,6 +5,7 @@ import { Emitter } from '@buddy-shared/events/Emitter'
 import { copyEventSnapshot } from '@buddy-shared/events/eventSnapshot'
 
 export interface CommandInvocation {
+  contextTarget?: CommandContext['contextTarget']
   source?: CommandContext['source']
   arguments?: string
   paneId?: string

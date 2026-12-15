@@ -1,12 +1,12 @@
 import type { ContentWindowPlacement } from '@buddy-electron/shared/contentWindowPlacement'
-import type { ContextWindowOpenOptions } from '../useContextPanelWindows'
-import { expect, it, vi } from 'vitest'
+import type { ContextWindowOpenOptions, PrepareContextMove } from '../useContextPanelWindows'
+import { describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
 import { useContextPanelWindows } from '../useContextPanelWindows'
 import { useTaskContextPanel } from '../useTaskContextPanel'
 import { contextPanelFixture } from './contextPanelFixture'
 
-function fixture(open: (id: string, placement?: ContentWindowPlacement, options?: ContextWindowOpenOptions) => Promise<void> = async () => {}) {
+function fixture(open: (id: string, placement?: ContentWindowPlacement, options?: ContextWindowOpenOptions) => Promise<void> = async () => {}, hooks: { prepareMove?: PrepareContextMove, movableViews?: boolean } = {}) {
   const task = shallowRef<string | null>('first')
   const branch = shallowRef<string | null>('branch-a')
   const f = contextPanelFixture({ activeConversationId: task, activeBranchId: branch })
@@ -18,7 +18,7 @@ function fixture(open: (id: string, placement?: ContentWindowPlacement, options?
       focusContextGroup: id => focused.push(id),
       canOpenInGroup: (tab, groupId) => canOpenInGroup(tab, groupId),
     })
-    const windows = useContextPanelWindows(context, async () => false, f.options.onError)
+    const windows = useContextPanelWindows(context, async () => false, f.options.onError, hooks.prepareMove)
     canOpenInGroup = windows.canOpenInGroup
     return { ...context, ...windows }
   })!
@@ -55,7 +55,8 @@ function fixture(open: (id: string, placement?: ContentWindowPlacement, options?
         onClosing = undefined
       }
     },
-    canMove: tab => tab.kind !== 'view',
+    canPresent: () => true,
+    canMove: tab => tab.kind !== 'view' || !!hooks.movableViews,
   })
   const ids = (group = 'main') => panel.groupTabs(group).map(tab => tab.id)
   return { task, branch, panel, windows, focused, loseHost, requestClose, ids }
@@ -332,6 +333,16 @@ it('cancels an in-flight transfer if its source scope changes; unsupported resou
   expect(f.panel.groupIds.value).toEqual([])
 })
 
+it('admits a new view independently of whether a live view can transfer', async () => {
+  const f = fixture()
+  await f.panel.transferGroup('main', 'new')
+  const group = f.panel.groupIds.value[0]!
+  f.panel.openView('plugin', 'Editor', undefined, false, group)
+  expect(f.ids(group)).toEqual(['plugin'])
+  expect(f.panel.canTransferTab('plugin')).toBe(false)
+  expect(f.panel.isOpen.value).toBe(false)
+})
+
 it('opens an empty standalone context window from an empty main panel, collapses main, skips snapshot persistence, and closes cleanly', async () => {
   const f = fixture()
   await f.panel.openPanel()
@@ -381,6 +392,86 @@ it('cancels an in-flight empty detach if a tab arrives in the main panel before 
   expect(await detaching).toBe(false)
   expect(f.panel.groupIds.value).toEqual([])
   expect(f.windows.size).toBe(0)
+})
+
+describe('confirming a cross-document move of views', () => {
+  const view = (f: ReturnType<typeof fixture>, id: string) => f.panel.openView(id, id)
+
+  it('confirms a single view before it leaves and again before it returns, but never an ordinary tab', async () => {
+    const calls: string[][] = []
+    const f = fixture(undefined, { movableViews: true, prepareMove: async (ids) => {
+      calls.push([...ids])
+      return { validate: () => true }
+    } })
+    view(f, 'v')
+    f.panel.restoreSnapshot({ tabs: [browser('b')] })
+    expect(await f.panel.transferTab('b', 'new')).toBe(true)
+    expect(calls).toEqual([])
+    expect(await f.panel.transferTab('v', 'new')).toBe(true)
+    expect(calls).toEqual([['v']])
+    expect(f.panel.groupOf('v')).not.toBe('main')
+    expect(await f.panel.transferTab('v', 'main')).toBe(true)
+    expect(calls).toEqual([['v'], ['v']])
+    expect(f.panel.groupOf('v')).toBe('main')
+  })
+
+  it('confirms only the views of a whole group, for a detach and for a return to origin', async () => {
+    const calls: string[][] = []
+    const f = fixture(undefined, { movableViews: true, prepareMove: async (ids) => {
+      calls.push([...ids])
+      return { validate: () => true }
+    } })
+    f.panel.restoreSnapshot({ tabs: [browser('b')] })
+    view(f, 'v')
+    expect(await f.panel.transferGroup('main', 'new')).toBe(true)
+    const group = f.panel.groupOf('v')
+    expect(calls).toEqual([['v']])
+    expect(await f.panel.transferGroup(group, 'origin')).toBe(true)
+    expect(calls).toEqual([['v'], ['v']])
+    expect(f.ids().sort()).toEqual(['b', 'v'])
+  })
+
+  it.each([
+    ['refused', async () => false as const],
+    ['failed', async () => { throw new Error('closing') }],
+  ])('keeps the view where it was when the confirmation is %s, without leaving a window behind', async (_name, prepareMove) => {
+    const f = fixture(undefined, { movableViews: true, prepareMove })
+    view(f, 'v')
+    expect(await f.panel.transferTab('v', 'new')).toBe(false)
+    expect(f.panel.groupOf('v')).toBe('main')
+    expect(f.windows.size).toBe(0)
+    expect(await f.panel.transferGroup('main', 'new')).toBe(false)
+    expect(f.panel.groupIds.value).toEqual([])
+    expect(f.windows.size).toBe(0)
+  })
+
+  it('cancels the move when the confirmed plan is no longer valid at commit time', async () => {
+    let valid = true
+    const gate = Promise.withResolvers<void>()
+    const slow = fixture(() => gate.promise, { movableViews: true, prepareMove: async () => ({ validate: () => valid }) })
+    view(slow, 'v')
+    const moving = slow.panel.transferTab('v', 'new')
+    valid = false
+    gate.resolve()
+    expect(await moving).toBe(false)
+    expect(slow.panel.groupOf('v')).toBe('main')
+    expect(slow.windows.size).toBe(0)
+  })
+
+  it('runs one confirmation for a view that is already being moved', async () => {
+    const gate = Promise.withResolvers<{ validate: () => boolean }>()
+    let calls = 0
+    const f = fixture(undefined, { movableViews: true, prepareMove: () => {
+      calls += 1
+      return gate.promise
+    } })
+    view(f, 'v')
+    const first = f.panel.transferTab('v', 'new')
+    expect(await f.panel.transferTab('v', 'new')).toBe(false)
+    gate.resolve({ validate: () => true })
+    expect(await first).toBe(true)
+    expect(calls).toBe(1)
+  })
 })
 
 it('detaches a tab live with inactive open options, returns the new group id without stealing focus, and cleans up on failure', async () => {

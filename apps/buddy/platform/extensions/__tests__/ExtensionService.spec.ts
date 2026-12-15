@@ -557,6 +557,42 @@ it('rejects unauthorized media and late picker selections without retaining gran
   expect(await f.service.viewRequest(denied.id, denied.generation, denied.token, 'resources.listFiles', null)).toEqual([])
 })
 
+it('routes all native file dialogs through the authenticated view session, not request parameters', async () => {
+  const value = manifest({ apiVersion: 4, permissions: { localResources: true, fileEditing: true, resourceExport: true }, contributes: { views: [{ id: 'tests.reader.editor', title: 'Editor', entry: 'view.js', resource: 'none' }] } })
+  const unexpected = async () => {
+    throw new Error('Cancelled pick must not access a document')
+  }
+  const selections: unknown[] = []
+  const { service } = await fixture({
+    createView: () => {
+      const token = randomUUID()
+      return { token, url: `lexora-extension://${token}/__view.html`, dispose: () => {} }
+    },
+    documents: { commit: unexpected, query: unexpected, resolve: unexpected, reveal: unexpected },
+    selectResources: async (session, _name, selection) => {
+      selections.push([session, selection.directory ? 'directory' : 'open'])
+      return []
+    },
+    selectSavePath: async (session, _name, suggestedName) => {
+      selections.push([session, suggestedName])
+      return null
+    },
+  }, value)
+  const open = () => service.openView({ viewId: randomUUID(), extensionId: value.id, viewType: 'tests.reader.editor', resource: null, state: null, stateVersion: 1 })
+  const first = await open()
+  const second = await open()
+  const expected = { ...first }
+  first.url = second.url
+  const request = (method: string, params: JsonValue) => service.viewRequest(first.id, first.generation, first.token, method, params)
+  await expect(service.viewRequest(first.id, first.generation, second.token, 'resources.pickFiles', {})).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
+  await request('resources.pickFiles', {})
+  await request('resources.pickDirectory', null)
+  await request('documents.pick', {})
+  await request('documents.beginWrite', { mode: 'saveAs', name: 'document.txt', size: 1, operationId: randomUUID() })
+  await request('resources.beginSave', { name: 'export.txt', size: 1 })
+  expect(selections).toEqual(['open', 'directory', 'open', 'document.txt', 'export.txt'].map(kind => [expected, kind]))
+})
+
 it('keeps export permission separate from reads and expires writers with their owning view', async () => {
   let destination = ''
   const value = manifest({ apiVersion: 2, id: 'tests.export', permissions: { localResources: true }, contributes: { views: [{ id: 'tests.export.page', title: 'Export', entry: 'view.js', resource: 'none' }] } })

@@ -35,39 +35,31 @@ const browserApi: DesktopBrowserApi = {
     }
   },
 }
-const { layout } = useWorkbench()
+const { controller, revision } = useWorkbench()
 const opening = useFileOpening()
 const views = useContextResourceViews(props.panel, props.context)
 const mainWindow = window
 const entries = computed(() => contentWindows.windows.value.filter(entry => entry.kind === 'context'))
-function canSelectFile(path: string) {
-  return !path || !opening || (opening.loaded.value && opening.resolve(path, 'inline').provider?.renderer !== 'extension')
-}
-function canMove(tab: TaskContextTab) {
-  if (tab.kind === 'browser') {
-    const state = props.panel.browserStates.value[tab.id]
-    const presentation = browserGuests.presentations
-    return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
-      && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
+function canPresent(tab: TaskContextTab) {
+  if (tab.kind === 'view') {
+    void revision.value
+    const view = controller.layout.views[tab.viewId]
+    return !!view && (view.resource.scheme === 'extension' || ['files.editor', 'files.preview'].includes(view.type))
   }
   if (tab.kind === 'artifact' && tab.artifact.kind === 'file') {
     const providers = opening?.resolve(tab.artifact.name, 'standalone') ?? resolveBuiltinFileOpening(tab.artifact.name, 'standalone')
     const provider = tab.providerId ? providers.candidates.find(provider => provider.id === tab.providerId) : providers.provider
     return (!tab.providerId || !!provider) && provider?.renderer !== 'extension'
   }
-  const workbenchViews = Object.values(layout.value.views)
-  if (tab.kind === 'files') {
-    if (!canSelectFile(tab.target.path))
-      return false
-    const owners = new Set(workbenchViews.filter(view => view.state.contextTabId === tab.id).map(view => view.id))
-    return !workbenchViews.some(view => typeof view.state.inlineOwner === 'string' && owners.has(view.state.inlineOwner))
-  }
-  if (tab.kind === 'view') {
-    const view = layout.value.views[tab.viewId]
-    return !!view && ['files.editor', 'files.preview'].includes(view.type) && canSelectFile(view.title)
-      && !workbenchViews.some(child => child.state.inlineOwner === view.id)
-  }
   return true
+}
+function canMove(tab: TaskContextTab) {
+  if (tab.kind !== 'browser')
+    return canPresent(tab)
+  const state = props.panel.browserStates.value[tab.id]
+  const presentation = browserGuests.presentations
+  return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
+    && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
 }
 onScopeDispose(props.panel.connectGroupWindows({
   open: async (id, placement, options) => {
@@ -81,6 +73,7 @@ onScopeDispose(props.panel.connectGroupWindows({
     if (entry.kind === 'context')
       callback(entry.id)
   }),
+  canPresent,
   canMove,
 }))
 function present(tab: TaskContextTab) {
@@ -111,7 +104,7 @@ watchEffect(() => {
   <DesktopFileSpacePicker :show="panel.fileSpacePickerOpen.value" :spaces="panel.filePickerSpaces.value" :overlay-target="fileSpacePickerOverlay" :language="language" @update:show="panel.setFileSpacePickerOpen" @select="(spaceId, directoryId) => panel.openFiles(spaceId, directoryId, panel.fileSpacePickerGroup.value)" />
   <Teleport v-for="{ entry, id, tabs } in groups" :key="id" :to="entry?.root ?? 'body'" :disabled="!entry">
     <ContentWindowScope :entry="entry">
-      <DesktopContextResourceGroup :data-browser-context-window="entry?.nativeName" data-workbench-context :group-id="id" :host-window="entry?.window ?? mainWindow" :tabs="tabs" :windows="windows" :browser-api="browserApi" :views="views" :can-select-file="canSelectFile" :panel="panel" :context="context" :language="language" :visible="!!entry || visible" @focus-tab="emit('focusTab', $event)">
+      <DesktopContextResourceGroup :data-browser-context-window="entry?.nativeName" data-workbench-context :group-id="id" :host-window="entry?.window ?? mainWindow" :tabs="tabs" :windows="windows" :browser-api="browserApi" :views="views" :panel="panel" :context="context" :language="language" :visible="!!entry || visible" @focus-tab="emit('focusTab', $event)">
         <template v-if="!entry && $slots['header-actions']" #header-actions="bindings">
           <slot name="header-actions" v-bind="bindings" />
         </template>

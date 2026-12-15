@@ -1,13 +1,14 @@
 import { mirrorContentWindow } from './styleMirror'
 
-export function prepareWindowDocument(child: Window, title: string) {
+export function prepareWindowDocument(child: Window, title: string, kind?: 'context' | 'task') {
   const doc = child.document
   if (doc.URL !== 'about:blank')
     throw new Error('CONTENT_WINDOW_UNAVAILABLE')
   child.opener = null
   child.name = ''
   doc.open()
-  doc.write('<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'"><meta charset="utf-8"></head><body></body></html>')
+  const frameSource = kind === 'context' ? 'lexora-extension:' : '\'none\''
+  doc.write(`<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src ${frameSource}; form-action 'none'; base-uri 'none'"><meta charset="utf-8"></head><body></body></html>`)
   doc.close()
   doc.title = title
   const shell = doc.createElement('div')
@@ -18,7 +19,7 @@ export function prepareWindowDocument(child: Window, title: string) {
 }
 
 export function prepareContentWindow(child: Window, kind: 'context' | 'task', id: string, title: string) {
-  const { shell, dispose } = prepareWindowDocument(child, title)
+  const { shell, dispose } = prepareWindowDocument(child, title, kind)
   const doc = shell.ownerDocument
   shell.dataset.contentWindow = kind
   shell.dataset.contentWindowId = id

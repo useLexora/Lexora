@@ -54,12 +54,12 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
             label: launcher.title,
             hidden: true,
             enabled: context => options.ready() && matchesWorkbenchContext(view.when, context.values),
-            execute: async () => {
+            execute: async ({ contextTarget }) => {
               try {
                 const prepared = await api.prepareFileOpening({ providerId: launcher.id, location: 'standalone', source: null })
                 if (scope.signal.aborted || !options.ready() || !matchesWorkbenchContext(view.when, controller.contextKeys.snapshot()))
                   return
-                const viewId = await controller.open({ scheme: 'extension', id: `${prepared.extensionId}:${prepared.viewType}:${crypto.randomUUID()}`, data: { extensionId: prepared.extensionId, viewType: prepared.viewType, resource: prepared.resource } }, launcher.title, { signal: scope.signal, viewType: prepared.viewType, duplicate: true, state: { version: view.stateVersion, value: {} } })
+                const viewId = await controller.open({ scheme: 'extension', id: `${prepared.extensionId}:${prepared.viewType}:${crypto.randomUUID()}`, data: { extensionId: prepared.extensionId, viewType: prepared.viewType, resource: prepared.resource } }, launcher.title, { contextTarget, signal: scope.signal, viewType: prepared.viewType, duplicate: true, state: { version: view.stateVersion, value: {} } })
                 if (viewId)
                   await persistence.flush()
               }

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
+import { add, detach, members, menu, panel, tab } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const { strToU8, zipSync } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('fflate/node')
@@ -15,6 +16,7 @@ const diskText = '# Saved Markdown\n\nThis paragraph is on disk.\n'
 const draftText = '# Unsaved Markdown\n\nThis paragraph exists only in the working copy.\n'
 
 async function renderReader(pluginId, mode, context, container) {
+  globalThis.reader = context
   container.dataset.fileOpeningFixture = pluginId
   container.dataset.fileOpeningMode = mode
   container.dataset.visible = String(context.visible)
@@ -61,7 +63,7 @@ async function renderReader(pluginId, mode, context, container) {
   }
 }
 
-async function prepare(directory, extensions = ['.md'], requestDefault, shared = false) {
+async function prepare(directory, { extensions = ['.md'], requestDefault, shared = false, editing = false } = {}) {
   const manifest = {
     schemaVersion: 1,
     id,
@@ -70,7 +72,7 @@ async function prepare(directory, extensions = ['.md'], requestDefault, shared =
     apiVersion: 4,
     engines: { lexora: '*' },
     entry: 'host.js',
-    permissions: { selectedResource: 'read', references: true },
+    permissions: { selectedResource: 'read', references: true, fileEditing: editing, clipboardWrite: editing },
     contributes: {
       views: [{ id: `${id}.view`, title, entry: 'view.js', resource: 'optional-file' }, { id: `${id}.preview`, title: 'File preview', entry: 'preview.js', resource: 'selected-file' }],
       fileHandlers: [{ id: providerId, title, extensions, preview: { view: shared ? `${id}.view` : `${id}.preview`, requestDefault }, open: { view: `${id}.view` } }],
@@ -252,8 +254,119 @@ test('plugin references preserve content, transfer whole files and confirm opaqu
   })
 })
 
+async function openEmptyResourceWindow(app, page) {
+  if (!await panel(page).isVisible())
+    await page.getByTestId('context-panel-toggle').click()
+  await expect.poll(() => members(page)).toEqual([])
+  await panel(page).getByTestId('context-panel-more').click()
+  const [child] = await Promise.all([app.waitForEvent('window'), page.getByRole('menuitem', { name: '在新窗口打开', exact: true }).click()])
+  await expect(panel(child)).toBeVisible()
+  await expect(page.getByTestId('context-panel-toggle')).toHaveAttribute('aria-expanded', 'false')
+  return child
+}
+
+test('resource window launches plugins from empty state and plus without reopening the main panel', async ({ buddy }, testInfo) => {
+  await withArtifactPreview(buddy, { label: 'resource-window-launch', prepare }, async ({ app, page, directory }) => {
+    await install({ app, page, directory }, [])
+    const child = await openEmptyResourceWindow(app, page)
+    const first = await add(child, 'Open fixture reader')
+    const reader = await expectReader(app, child, 'No file selected', null)
+    await reader.getByLabel('Reader note').fill('Keep me')
+    const second = await add(child, 'Open fixture reader')
+    const another = await expectReader(app, child, 'No file selected', null)
+    expect(another.url()).not.toBe(reader.url())
+    await expect(another.getByLabel('Reader note')).toHaveValue('')
+    await tab(child, first).click()
+    await expect(reader.getByLabel('Reader note')).toHaveValue('Keep me')
+    expect(await members(child)).toEqual([first, second])
+    expect(await members(page)).toEqual([])
+    await expect(page.getByTestId('context-panel-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await testInfo.attach('resource-window', { body: await child.screenshot(), contentType: 'image/png' })
+  })
+})
+
+test('a resource window blocks moves during file creation and releases the upload on reload', async ({ buddy }) => {
+  await withArtifactPreview(buddy, { label: 'resource-window-upload', prepare }, async ({ app, page, directory }) => {
+    await install({ app, page, directory }, [])
+    const child = await openEmptyResourceWindow(app, page)
+    const id = await add(child, 'Open fixture reader')
+    const reader = await expectReader(app, child, 'No file selected', null)
+    await reader.evaluate(async () => {
+      await globalThis.reader.setDocumentInfo({ title: 'New file', dirty: false })
+      location.hash = '#section'
+      const started = Promise.withResolvers()
+      const data = new Blob(['partial'])
+      data.slice = () => {
+        started.resolve()
+        return { arrayBuffer: () => new Promise(() => {}) }
+      }
+      void globalThis.reader.resources.createFile({ name: 'partial.txt', data }).catch(started.reject)
+      await started.promise
+    })
+    await menu(child, id, 'context-tab-main')
+    const warning = child.getByText('插件正在加载或保存，请完成后再移动到其他窗口。')
+    await expect(warning).toBeVisible()
+    await child.keyboard.press('Escape')
+    await expect(warning).toBeHidden()
+    await Promise.all([
+      child.waitForEvent('framenavigated', { predicate: frame => frame === reader, timeout: 10000 }),
+      reader.evaluate(() => location.reload()),
+    ])
+    expect(reader.url()).toContain('#section')
+    await expect(reader.getByTestId('resource-text')).toHaveText('No file selected')
+    await reader.evaluate(async () => {
+      const { resources, setDocumentInfo } = globalThis.reader
+      await Promise.all(['one.txt', 'two.txt'].map(name => resources.createFile({ name, data: new Blob([name]) })))
+      await setDocumentInfo({ title: 'New file', dirty: false })
+    })
+    await menu(child, id, 'context-tab-main', { closesWindow: true })
+    await expect(tab(page, id)).toBeVisible()
+  })
+})
+
+test('a plugin can edit, save and return from a resource window after hash navigation', async ({ buddy }, testInfo) => {
+  await withArtifactPreview(buddy, { label: 'resource-window-editor', prepare: directory => prepare(directory, { editing: true }) }, async ({ app, page, directory, output }) => {
+    await install({ app, page, directory }, ['standalone'])
+    await output('report.md').getByRole('button', { name: 'report.md', exact: true }).click()
+    const original = await expectReader(app, page, diskText, 'report.md')
+    await original.evaluate(() => globalThis.reader.setDocumentInfo({ title: 'report.md', dirty: false }))
+    const [id] = await members(page)
+    const { child, windowId } = await detach({ app }, page, id)
+    const editor = await expectReader(app, child, diskText, 'report.md')
+    expect(editor.url()).toBe(original.url())
+    const file = path.join(directory, 'report.md')
+    const copy = path.join(directory, 'copy.md')
+    await app.evaluate(({ dialog }, { windowId, file, copy }) => {
+      dialog.showOpenDialog = async owner => ({ canceled: owner.id !== windowId, filePaths: [file] })
+      dialog.showSaveDialog = async owner => ({ canceled: owner.id !== windowId, filePath: copy })
+    }, { windowId, file, copy })
+    const edited = 'Edited in the resource window'
+    await editor.getByLabel('Reader note').fill(edited)
+    await editor.evaluate(() => location.hash = '#section')
+    await expect.poll(() => editor.url()).toContain('#section')
+    await editor.evaluate(async () => {
+      const { clipboard, documents, setDocumentInfo } = globalThis.reader
+      const text = document.querySelector('input').value
+      await clipboard.write({ text })
+      const doc = await documents.pick()
+      const data = new Blob([text])
+      await documents.save(doc, { data })
+      await documents.saveAs({ name: 'copy.md', data })
+      await setDocumentInfo({ title: 'report.md', dirty: false })
+    })
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(edited)
+    expect(await fs.readFile(file, 'utf8')).toBe(edited)
+    expect(await fs.readFile(copy, 'utf8')).toBe(edited)
+    await testInfo.attach('resource-window-editor', { body: await child.screenshot(), contentType: 'image/png' })
+    await menu(child, id, 'context-tab-main', { closesWindow: true })
+    await expect(tab(page, id)).toBeVisible()
+    const returned = await expectReader(app, page, edited, 'report.md')
+    expect(returned.url()).toBe(original.url())
+  })
+})
+
 test('references from separate no-file plugin instances return to their own view', async ({ buddy }) => {
-  await withArtifactPreview(buddy, { label: 'plugin-reference-instances', prepare: directory => prepare(directory, ['.md'], false, true) }, async ({ app, page, directory }) => {
+  await withArtifactPreview(buddy, { label: 'plugin-reference-instances', prepare: directory => prepare(directory, { requestDefault: false, shared: true }) }, async ({ app, page, directory }) => {
     await install({ app, page, directory }, [], { inline: false, standalone: true })
     const panel = page.getByTestId('task-context-panel')
     if (!await panel.isVisible())
@@ -291,7 +404,7 @@ test('references from separate no-file plugin instances return to their own view
 })
 
 test('file-opening review keeps location defaults independent and shared views can launch without a file', async ({ buddy }) => {
-  await withArtifactPreview(buddy, { label: 'file-opening-defaults', prepare: directory => prepare(directory, ['.md'], false, true) }, async ({ app, page, directory }) => {
+  await withArtifactPreview(buddy, { label: 'file-opening-defaults', prepare: directory => prepare(directory, { requestDefault: false, shared: true }) }, async ({ app, page, directory }) => {
     await page.evaluate(async () => {
       await window.lexoraDesktop.extensions.setFileOpener({ extension: '.md', location: 'inline', providerId: 'lexora.text' })
       await window.lexoraDesktop.extensions.setFileOpener({ extension: '.md', location: 'standalone', providerId: 'lexora.markdown' })
@@ -330,6 +443,10 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     const preview = await expectReader(app, page, diskText, 'report.md')
     await expect(preview.locator('[data-file-opening-fixture]')).toHaveAttribute('data-file-opening-mode', 'preview')
     await page.getByTestId('document-mode-edit').click()
+    const autoSave = page.getByRole('switch', { name: '自动保存', exact: true })
+    if (await autoSave.isChecked())
+      await autoSave.click()
+    await expect(autoSave).not.toBeChecked()
     const editor = page.getByTestId('workbench-text-editor')
     await expect(editor.locator('.view-lines')).toContainText('This paragraph is on disk.')
     await editor.locator('.view-lines').click()
@@ -367,6 +484,8 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click()
     await expect(page.locator('.file-editor:visible .desktop-document-content__markdown')).toContainText('This paragraph exists only in the working copy.')
     await card.getByRole('button', { name: 'report.md', exact: true }).click()
+    await expect(page.locator('.desktop-artifact-context-surface:visible')).toBeVisible()
+    expect(await fs.readFile(path.join(directory, 'report.md'), 'utf8')).toBe(diskText)
     await expect(page.locator('.desktop-artifact-context-surface:visible .desktop-document-content__markdown')).toContainText('This paragraph is on disk.')
     expect((await defaults(page))['.md']).toEqual(retained)
 
@@ -389,7 +508,7 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
 
 test('installation review keeps confirmation reachable while long associations scroll and cancellation installs nothing', async ({ buddy }) => {
   const extensions = Array.from({ length: 24 }, (_, index) => `.file${index}`)
-  await withArtifactPreview(buddy, { label: 'install-review', prepare: directory => prepare(directory, extensions) }, async ({ app, page, directory }) => {
+  await withArtifactPreview(buddy, { label: 'install-review', prepare: directory => prepare(directory, { extensions }) }, async ({ app, page, directory }) => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.isVisible()).setContentSize(900, 640))
     await page.locator('.desktop-app-sidebar').getByRole('button', { name: '插件', exact: true }).click()
     await app.evaluate(({ dialog }, file) => {

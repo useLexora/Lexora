@@ -97,6 +97,11 @@ export class ExtensionDataClient {
     this.releaseIfIdle()
   }
 
+  clearObservations(): void {
+    for (const id of this.observations.keys())
+      this.unobserve(id)
+  }
+
   refresh(): void {
     if (this.disposed)
       return

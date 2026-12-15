@@ -117,8 +117,8 @@ export interface ExtensionServicePorts {
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
   notify?: (id: string, notification: { title: string, body: string }) => boolean
   compile?: ExtensionCompiler
-  selectResources?: (name: string, selection: ExtensionResourceSelection & { directory?: boolean }, signal: AbortSignal) => Promise<string[]>
-  selectSavePath?: (name: string, suggestedName: string, signal: AbortSignal) => Promise<string | null>
+  selectResources?: (session: ExtensionViewSession, name: string, selection: ExtensionResourceSelection & { directory?: boolean }, signal: AbortSignal) => Promise<string[]>
+  selectSavePath?: (session: ExtensionViewSession, name: string, suggestedName: string, signal: AbortSignal) => Promise<string | null>
   selectShellExecutable?: (name: string) => Promise<string | null>
 }
 interface RunningExtension {
@@ -1519,7 +1519,6 @@ export class ExtensionService {
     }
     else if (method.startsWith('documents.')) {
       const documents = this.#documents
-      const extensionId = view.running.package.manifest.id
       if (!documents || !view.running.package.manifest.permissions.fileEditing || placement?.kind === 'decoration' || contribution.location === 'window-overlay')
         throw new Error('EXTENSION_DOCUMENT_DENIED')
       const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal])
@@ -1530,10 +1529,8 @@ export class ExtensionService {
           throw new Error('EXTENSION_VIEW_EXPIRED')
       }
       result = await documents.request({
-        extensionId,
+        session: view.session,
         name: view.running.package.manifest.name,
-        viewId: id,
-        token,
         signal,
         current,
         source: async (resourceId) => {
@@ -1558,7 +1555,7 @@ export class ExtensionService {
         name: view.running.package.manifest.name,
         signal: AbortSignal.any([view.abort.signal, view.running.abort.signal]),
         assertCurrent: assertView,
-        selectSavePath: this.#ports.selectSavePath,
+        selectSavePath: this.#ports.selectSavePath?.bind(null, view.session),
       }, method, params)
     }
     else if (method === 'resources.hash') {
@@ -1603,7 +1600,7 @@ export class ExtensionService {
           throw new Error('EXTENSION_RESOURCE_UNAVAILABLE')
         const selection = method === 'resources.pickDirectory' ? { filters: [], multiple: false, directory: true } : extensionResourceSelectionSchema.parse(params)
         const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal, AbortSignal.timeout(120000)])
-        const paths = await this.#ports.selectResources(view.running.package.manifest.name, selection, signal)
+        const paths = await this.#ports.selectResources(view.session, view.running.package.manifest.name, selection, signal)
         signal.throwIfAborted()
         assertView()
         const assertSelection = () => {

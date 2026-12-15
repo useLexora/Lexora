@@ -74,7 +74,13 @@ export interface WorkbenchLauncher {
   when?: (values: WorkbenchContextValues) => boolean
   command: string
 }
+export type WorkbenchContextScope = `task:${string}` | `draft:${string}` | 'independent' | 'workspace'
+export interface WorkbenchContextTarget {
+  readonly groupId: string
+  readonly scope: WorkbenchContextScope
+}
 export interface CommandContext {
+  contextTarget?: WorkbenchContextTarget
   source?: 'palette' | 'slash' | 'shortcut' | 'menu'
   arguments?: string
   view: WorkbenchView | null

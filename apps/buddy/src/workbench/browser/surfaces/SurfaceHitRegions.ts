@@ -2,11 +2,12 @@ import type { WorkbenchHitRegion, WorkbenchRegionActivation } from '@buddy-share
 import type { SurfaceLayout, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
 
 export class SurfaceHitRegions {
-  readonly element = document.createElement('div')
+  readonly element: HTMLDivElement
   readonly #lease: SurfaceLayoutLease
   #regions: readonly WorkbenchHitRegion[] = []
   #visible = false
   constructor(layout: SurfaceLayout, options: SurfaceLayoutOptions, readonly activate: (event: WorkbenchRegionActivation) => void) {
+    this.element = (options.anchor?.ownerDocument ?? document).createElement('div')
     this.element.dataset.workbenchHitRegions = ''
     this.#lease = layout.attach(this.element, this.#options(options))
   }
@@ -17,7 +18,7 @@ export class SurfaceHitRegions {
       return
     this.#regions = regions
     const buttons = regions.map((region) => {
-      const button = document.createElement('button')
+      const button = this.element.ownerDocument.createElement('button')
       button.type = 'button'
       button.dataset.hitRegion = region.id
       button.setAttribute('aria-label', region.label)
