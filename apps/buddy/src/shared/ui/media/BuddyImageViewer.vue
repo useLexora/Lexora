@@ -5,7 +5,7 @@ import { NButton, NSpin, NTooltip } from 'naive-ui'
 import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import { useImagePreviewActions } from './useImagePreviewActions'
+import { isRemoteImage, useImagePreviewActions } from './useImagePreviewActions'
 import { useImageViewer } from './useImageViewer'
 
 const props = defineProps<ImagePreviewProps & {
@@ -146,11 +146,11 @@ function onKeydown(event: KeyboardEvent) {
           </template>
           {{ t('desktop.imagePreview.copy') }}
         </NButton>
-        <NButton quaternary :theme-overrides="buttonTheme" :disabled="busy" @click="save">
+        <NButton quaternary :theme-overrides="buttonTheme" :disabled="!ready || busy" @click="save">
           <template #icon>
             <DesktopIcon :component="ArrowDownload24Regular" />
           </template>
-          {{ t('desktop.imagePreview.save') }}
+          {{ t(isRemoteImage(source) ? 'desktop.imagePreview.savePng' : 'desktop.imagePreview.save') }}
         </NButton>
         <NTooltip>
           <template #trigger>
