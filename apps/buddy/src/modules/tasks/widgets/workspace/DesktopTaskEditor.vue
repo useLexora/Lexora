@@ -192,15 +192,13 @@ useProvideChatContent({
           </div>
         </div>
       </template>
-      <template v-if="activeTaskId === null || binding" #composerLeadingContext>
+      <template v-if="activeTaskId === null" #composerLeadingContext>
         <DesktopTaskSpaceSelector
           :active-space="activeSpace"
-          :bound="activeTaskId !== null"
           :language="language"
           :spaces="spaces"
           :select-directory="indexActions.selectSpaceDirectory"
           :create-space="indexActions.createSpace"
-          :update-space="indexActions.updateSpace"
           @select-space="startTask"
         />
       </template>
