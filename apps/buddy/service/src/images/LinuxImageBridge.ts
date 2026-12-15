@@ -2,6 +2,7 @@ import type { ImageContent } from '@earendil-works/pi-ai'
 import type { ImageGenerationRetainedOutput } from '../../../shared/images/imageGeneration'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { ArtifactService } from '../artifacts/ArtifactService'
+import type { AttachmentService } from '../attachments/AttachmentService'
 import type { ArtifactRecord } from '../storage/artifactRepository'
 import type { ImageGenerationServiceOptions } from './ImageGenerationService'
 import type { ImageReferenceAccess, ImageReferenceItem } from './ImageReferenceAccess'
@@ -18,7 +19,7 @@ interface LinuxImageBridgeOptions {
   assertExecutionPermit?: BuddyCapabilityContext['assertExecutionPermit']
   references: ImageReferenceAccess
   artifacts: Pick<ArtifactService, 'materializeConversationArtifact' | 'presentLinuxOutputs'>
-  attachments: ImageGenerationServiceOptions['attachmentService']
+  attachments: ImageGenerationServiceOptions['attachmentService'] & Pick<AttachmentService, 'readSnapshotBytes'>
 }
 
 export interface LinuxImageTarget {
@@ -50,7 +51,7 @@ export class LinuxImageBridge {
     const [item] = this.#options.references.resolve([id], signal)
     if (!item || item.path !== reference)
       throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
-    return this.#materialize(item, maxBytes, signal)
+    return this.#materialize(item, maxBytes, signal, 'read')
   }
 
   async materializeReferences(ids: readonly string[], signal: AbortSignal) {
@@ -59,7 +60,7 @@ export class LinuxImageBridge {
     let remaining: number = imageReadingLimits.inputBytes
     for (const id of ids) {
       const item = this.#options.references.resolve([id], signal)[0]!
-      const bytes = await this.#materialize(item, remaining, signal)
+      const bytes = await this.#materialize(item, remaining, signal, 'generation')
       remaining -= bytes.byteLength
       await runNativeImage(bytes, { operation: 'validate', options: { mimeType: item.mimeType } }, signal)
       images.push({ type: 'image', data: bytes.toString('base64'), mimeType: item.mimeType })
@@ -69,7 +70,7 @@ export class LinuxImageBridge {
     return { images, artifactIds }
   }
 
-  async #materialize(item: ImageReferenceItem, maxBytes: number, signal: AbortSignal) {
+  async #materialize(item: ImageReferenceItem, maxBytes: number, signal: AbortSignal, intent: 'read' | 'generation') {
     const { attachments, artifacts, references } = this.#options
     const { conversationId, getRunId } = references.options
     const runId = getRunId()
@@ -78,7 +79,10 @@ export class LinuxImageBridge {
       throw new Error('IMAGE_READING_UNSUPPORTED')
     try {
       let bytes: Buffer
-      if (sourceKind === 'attachment') {
+      if (sourceKind === 'attachment' && intent === 'read') {
+        bytes = await attachments.readSnapshotBytes(id, conversationId, signal)
+      }
+      else if (sourceKind === 'attachment') {
         const { images, records } = await attachments.materializeConversationImages(conversationId, [id])
         if (records.length !== 1 || records[0]?.id !== id || images.length !== 1 || images[0]?.mimeType !== mimeType)
           throw new Error('IMAGE_REFERENCE_MISMATCH')

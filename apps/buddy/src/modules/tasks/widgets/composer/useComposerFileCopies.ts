@@ -1,20 +1,9 @@
 import type { DesktopChatComposerProps } from './typing'
-import { shallowRef, watch } from 'vue'
-
-interface FileCopyRequest {
-  files: File[]
-  origin: 'clipboard' | 'file'
-}
 
 export function useComposerFileCopies(
-  props: Pick<DesktopChatComposerProps, 'copyLocalFiles' | 'draftId' | 'editorKey' | 'isSending'>,
+  props: Pick<DesktopChatComposerProps, 'copyLocalFiles' | 'isSending'>,
   attachFiles: (files: readonly File[], placement: 'panel' | 'both', origin: 'clipboard' | 'file') => void,
 ) {
-  const pendingFileCopy = shallowRef<FileCopyRequest | null>(null)
-  watch(() => [props.copyLocalFiles, props.draftId, props.editorKey, props.isSending], () => {
-    pendingFileCopy.value = null
-  }, { flush: 'sync' })
-
   function captureFileTransfer(event: ClipboardEvent | DragEvent) {
     if (!props.copyLocalFiles)
       return
@@ -29,17 +18,11 @@ export function useComposerFileCopies(
     event.stopPropagation()
     if (props.isSending)
       return
-    const directory = Array.from(data.items ?? []).some(item => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)
-    pendingFileCopy.value = { files: directory ? [] : files, origin: pasted ? 'clipboard' : 'file' }
+    const items = Array.from(data.items ?? []).filter(item => item.kind === 'file')
+    const invalid = (items.length > 0 && items.length !== files.length)
+      || items.some(item => item.webkitGetAsEntry?.()?.isDirectory || item.getAsFile?.() === null)
+    attachFiles(invalid ? [] : files, pasted ? 'both' : 'panel', pasted ? 'clipboard' : 'file')
   }
 
-  function confirmFileCopy() {
-    const request = pendingFileCopy.value
-    pendingFileCopy.value = null
-    if (!request?.files.length || !props.copyLocalFiles || props.isSending)
-      return
-    attachFiles(request.files, request.origin === 'clipboard' ? 'both' : 'panel', request.origin)
-  }
-
-  return { pendingFileCopy, captureFileTransfer, confirmFileCopy }
+  return { captureFileTransfer }
 }

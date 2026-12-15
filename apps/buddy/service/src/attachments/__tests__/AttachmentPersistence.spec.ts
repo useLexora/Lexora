@@ -1,9 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { InputModel } from '../../providers/modelCapabilities'
 import { Buffer } from 'node:buffer'
+import { Hash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { convertToLlm } from '@earendil-works/pi-coding-agent'
+import { PhotonImage } from '@silvia-odwyer/photon-node'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as boundedFile from '../../../../platform/filesystem/boundedFile'
+import { createBuddyInputReference, createBuddyInputReferenceMessage } from '../../agent/context/BuddyInputReference'
+import { PiRequestMaterializer } from '../../agent/sessions/PiRequestMaterializer'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationRepository } from '../../storage/conversationRepository'
@@ -13,6 +20,7 @@ import { AttachmentService } from '../AttachmentService'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -116,6 +124,7 @@ describe('persistent managed attachment lifecycle', () => {
     const path = prepared.bindings[0]!.storedPath
     bind(f.database, path, id)
     await prepared.commit()
+    const updates = vi.spyOn(Hash.prototype, 'update')
     const original = await f.service.readPreview(id, null)
     expect(original).toMatchObject({ version: expect.any(String), data: bytes.toString('base64') })
     if (!('version' in original) || !original.version)
@@ -125,8 +134,52 @@ describe('persistent managed attachment lifecycle', () => {
     f.database.exec('UPDATE conversations SET deleted_at = \'2026-10-01\' WHERE id = \'conversation-1\'')
     await expect(f.service.readPreview(id, version)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
     f.database.exec('UPDATE conversations SET deleted_at = NULL WHERE id = \'conversation-1\'')
+    expect(updates.mock.calls.every(([data]) => typeof data === 'string')).toBe(true)
     await writeFile(path, Buffer.alloc(bytes.byteLength))
     await expect(f.service.readPreview(id, version)).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+  })
+
+  it('replays the managed image preview without loading the original or repeatedly hashing the blob', async () => {
+    const f = await setup()
+    const image = new PhotonImage(new Uint8Array(96 * 48 * 4).fill(255), 96, 48)
+    const bytes = Buffer.from(image.get_bytes())
+    image.free()
+    const [record] = await f.service.registerUploads('draft-1', [{ name: 'source.png', mimeType: 'image/png', bytes }])
+    const id = record!.id
+    const prepared = await f.service.prepareMessageAttachments({ attachmentIds: [id], conversationId: 'conversation-1', draftId: 'draft-1', messageId: 'message-1' })
+    message(f.database)
+    const path = prepared.bindings[0]!.storedPath
+    bind(f.database, path, id)
+    await prepared.commit()
+    const model: InputModel = { api: 'openai-completions', id: 'vision', name: 'Vision', provider: 'fixture', baseUrl: 'https://example.test', contextWindow: 128000, maxTokens: 1024, input: ['text', 'image'], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, inputLimits: { images: { resize: { maxWidth: 48, maxHeight: 24, maxBytes: 4096 } } } }
+    const preview = () => f.service.prepareInputImages([{ attachmentId: id, mimeType: 'image/png' }], 'conversation-1', model)
+    const read = boundedFile.readBoundedFile
+    let sourceBytes = 0
+    vi.spyOn(boundedFile, 'readBoundedFile').mockImplementation(async (...args) => {
+      const content = await read(...args)
+      if (args[1] === path)
+        sourceBytes += content.length
+      return content
+    })
+    const updates = vi.spyOn(Hash.prototype, 'update')
+    const original = await preview()
+    const encoded = original.get(id)!.image.data
+    const previewBytes = Buffer.from(encoded, 'base64')
+    expect(previewBytes.equals(bytes)).toBe(false)
+    expect(sourceBytes).toBe(bytes.length)
+    expect(updates.mock.calls.map(([chunk]) => chunk)).toEqual([previewBytes])
+    await f.reopen()
+    updates.mockClear()
+    sourceBytes = 0
+    expect(await preview()).toEqual(original)
+    expect(await preview()).toEqual(original)
+    expect(sourceBytes).toBe(0)
+    expect(updates.mock.calls.map(([chunk]) => chunk)).toEqual([previewBytes])
+    const replacement = Buffer.from(bytes)
+    replacement[replacement.length - 1] = replacement[replacement.length - 1]! ^ 1
+    await writeFile(path, replacement)
+    await expect(f.service.materializeConversationImages('conversation-1', [id])).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    await expect(preview()).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
   })
 
   it('rejects a late binding after the source owner or actor changes', async () => {
@@ -175,7 +228,77 @@ describe('persistent managed attachment lifecycle', () => {
     expect(() => fixture.repository.persistence!.prepare({ operationId: 'new', availableBytes: 100, stagingDirectory: join(fixture.root, 'staging'), ownerInstance: 'new', kind: 'import', targetOwnerId: 'draft-2', path: record.storedPath, sizeBytes: 12 })).toThrow()
   })
 
-  it('protects active reads and marks same-size corruption unavailable while retaining references', async () => {
+  it('projects retained snapshots without reading bodies and checks same-size changes only on exact delivery', async () => {
+    const f = await setup()
+    message(f.database)
+    const archive = Buffer.alloc(5807129, 65)
+    const text = Buffer.alloc(63897, 66)
+    const records = await f.service.registerUploads('draft-1', [
+      { name: 'guide.zip', mimeType: 'application/zip', bytes: archive },
+      { name: 'notes.md', mimeType: 'text/markdown', bytes: text },
+    ])
+    const prepared = await f.service.prepareMessageAttachments({ attachmentIds: records.map(item => item.id), conversationId: 'conversation-1', draftId: 'draft-1', messageId: 'message-1' })
+    withTransaction(f.database, () => prepared.bindings.forEach(item => bind(f.database, item.storedPath, item.id)))
+    await prepared.commit()
+    let readBytes = 0
+    const readBoundedFile = boundedFile.readBoundedFile
+    vi.spyOn(boundedFile, 'readBoundedFile').mockImplementation(async (...args) => {
+      const bytes = await readBoundedFile(...args)
+      readBytes += bytes.length
+      return bytes
+    })
+    const service = new AttachmentService({ paths: f.paths, repository: f.repository, readFile: (async (path: string) => {
+      const bytes = await readFile(path)
+      readBytes += bytes.length
+      return bytes
+    }) as typeof readFile })
+    cleanups.push(() => service.dispose())
+    const ids = prepared.bindings.map(item => item.id)
+    const reference = createBuddyInputReference({ messageId: 'message-1', prompt: 'Inspect', attachmentIds: ids, images: [] })
+    const history = [createBuddyInputReferenceMessage(reference, 1)]
+    const materializer = new PiRequestMaterializer({
+      convertToLlm,
+      hasPendingInput: () => false,
+      streamFunction: () => { throw new Error('offline') },
+      onRequest: () => {},
+      getInputMetadata: keys => service.getInputMetadata(keys, 'conversation-1'),
+      materializeInput: async input => [{ type: 'text', text: await service.materializeInputResources(input, 'conversation-1', undefined) }],
+    })
+    const project = () => materializer.convert([...history, { role: 'user', content: 'continue', timestamp: 2 }], {
+      id: 'test',
+      name: 'test',
+      api: 'openai-completions',
+      provider: 'fixture',
+      baseUrl: 'https://example.test',
+      contextWindow: 128000,
+      maxTokens: 8192,
+      input: ['text'],
+      reasoning: false,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })
+    const updates = vi.spyOn(Hash.prototype, 'update')
+    expect(JSON.stringify(await project())).toContain('guide.zip')
+    expect(readBytes).toBe(0)
+    expect((await service.readSnapshotBytes(ids[0]!, 'conversation-1')).equals(archive)).toBe(true)
+    expect(await service.readText(ids[1]!, null, 'conversation-1')).toBe(text.toString())
+    expect(readBytes).toBe(archive.length + text.length)
+    readBytes = 0
+    const target = prepared.bindings[0]!.storedPath
+    await writeFile(target, Buffer.alloc(archive.length, 67))
+    expect(JSON.stringify(await project())).toContain('notes.md')
+    expect(readBytes).toBe(0)
+    const replaced = await service.readSnapshotBytes(ids[0]!, 'conversation-1')
+    expect(replaced[0]).toBe(67)
+    expect(updates.mock.calls).toHaveLength(0)
+    const signal = new AbortController().signal
+    const delivery = await service.prepareSnapshotDelivery(ids[0]!, 'conversation-1', signal)
+    await expect(delivery.read(signal)).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    expect(updates.mock.calls.map(([chunk]) => Buffer.byteLength(chunk))).toEqual([archive.length])
+    expect(f.repository.persistence!.get(target)?.state).toBe('unavailable')
+    await expect(service.materializeInputResources(reference, 'conversation-1', undefined)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+  })
+
+  it('protects active reads and marks truncated originals unavailable while retaining references', async () => {
     const fixture = await setup()
     const record = await fixture.upload()
     let release!: () => void
@@ -197,7 +320,7 @@ describe('persistent managed attachment lifecycle', () => {
     release()
     await pending
     await service.dispose()
-    await writeFile(record.storedPath, 'broken bytes')
+    await writeFile(record.storedPath, 'short')
     await expect(fixture.service.readText(record.id, 'draft-1', null)).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
     expect(fixture.repository.persistence!.get(record.storedPath)?.state).toBe('unavailable')
     expect(fixture.database.prepare('SELECT count(*) AS count FROM file_references').get()?.count).toBe(1)

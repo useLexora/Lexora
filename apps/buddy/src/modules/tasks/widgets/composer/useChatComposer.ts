@@ -13,7 +13,7 @@ import { addChatComposerQuote, insertChatComposerActorReference, insertChatCompo
 import { useConversationMcpPanel } from '@/modules/tasks/state/runs/conversationMcpPanel'
 import { useConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
 import { resolveComposerResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
-import { isMetadataOnlyFile, resolveChatComposerModelInputIssue } from '../../model/composer/chatComposerModelCapability'
+import { resolveChatComposerModelInputIssue } from '../../model/composer/chatComposerModelCapability'
 import { workspaceReferenceOf } from '../../model/composer/composerFileCopy'
 import { isPastedTextResource } from '../../model/composer/pastedText'
 import { getInputMaterialViews } from '../../model/materials/inputMaterialView'
@@ -96,10 +96,6 @@ export function useChatComposer(options: UseChatComposerOptions) {
   const quotes = computed(() => serializedContent.value.userContent?.quotes ?? [])
   const resourceQuotes = computed(() => serializedContent.value.userContent?.resourceQuotes ?? [])
   const sessionReferences = computed(() => serializedContent.value.userContent?.sessionReferences ?? [])
-  const hasMetadataOnlyFile = computed(() => options.copyLocalFiles?.value && resourceIds.value.some((id) => {
-    const resource = resourceById.value.get(id)?.resource
-    return resource?.state === 'ready' && isMetadataOnlyFile(resource, options.selectedModel.value)
-  }))
   const modelInputIssue = computed(() => resolveChatComposerModelInputIssue({
     copyLocalFiles: options.copyLocalFiles?.value,
     hasSessionReferences: sessionReferences.value.length > 0,
@@ -420,7 +416,6 @@ export function useChatComposer(options: UseChatComposerOptions) {
     leaveSessions,
     sessionScope: query.sessionScope,
     modelInputIssue,
-    hasMetadataOnlyFile,
     mentionActor,
     panelResources,
     quotes,

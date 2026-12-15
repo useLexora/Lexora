@@ -29,35 +29,41 @@ const legacyImageSchema = imageMetadata.extend({
 const imageSchema = imageMetadata.extend({ version: z.literal(2), blob: imageBlobReferenceSchema }).strict()
 const cachedImageSchema = z.discriminatedUnion('version', [legacyImageSchema, imageSchema])
 
+interface ImageSource {
+  sha256?: string | null
+  read: () => Promise<Buffer>
+}
+
 export interface PreparedAttachmentImage {
   image: ImageContent
   note?: string
 }
 
 export class AttachmentImageStore {
+  #blobs?: ImageBlobStore
   readonly #pending = new Map<string, Promise<PreparedAttachmentImage | null>>()
 
-  prepare(record: AttachmentRecord, bytes: Buffer, directory: string, model: InputModel): Promise<PreparedAttachmentImage | null> {
+  prepare(record: AttachmentRecord, source: ImageSource, directory: string, model: InputModel): Promise<PreparedAttachmentImage | null> {
     const path = join(directory, `${record.id}.json`)
     const existing = this.#pending.get(path)
     if (existing)
-      return existing.then(() => this.#prepare(record, bytes, directory, model))
-    const pending = this.#prepare(record, bytes, directory, model).finally(() => this.#pending.delete(path))
+      return existing.then(() => this.#prepare(record, source, directory, model))
+    const pending = this.#prepare(record, source, directory, model).finally(() => this.#pending.delete(path))
     this.#pending.set(path, pending)
     return pending
   }
 
-  async #prepare(record: AttachmentRecord, bytes: Buffer, directory: string, model: InputModel): Promise<PreparedAttachmentImage | null> {
-    if (bytes.length !== record.sizeBytes)
-      throw new Error('RESOURCE_MATERIALIZATION_FAILED')
+  async #prepare(record: AttachmentRecord, source: ImageSource, directory: string, model: InputModel): Promise<PreparedAttachmentImage | null> {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (!(await lstat(directory)).isDirectory())
       throw new Error('RESOURCE_MATERIALIZATION_FAILED')
     const path = join(directory, `${record.id}.json`)
-    const blobs = new ImageBlobStore(conversationImageDirectory(dirname(directory)))
-    const sourceHash = hash(bytes)
+    const blobDirectory = conversationImageDirectory(dirname(directory))
+    if (this.#blobs?.directory !== blobDirectory)
+      this.#blobs = new ImageBlobStore(blobDirectory)
+    const blobs = this.#blobs
+    let imageData: string | undefined
     let cached: z.infer<typeof cachedImageSchema>
-    let changed = false
     try {
       const metadata = await lstat(path)
       if (!metadata.isFile() || metadata.size > MAX_CACHE_BYTES)
@@ -66,12 +72,13 @@ export class AttachmentImageStore {
       if (!parsed.success)
         throw new Error('RESOURCE_MATERIALIZATION_FAILED')
       cached = parsed.data
-      if (cached.sourceHash !== sourceHash || (cached.version === 1 && cached.dataHash !== hash(cached.data)))
+      if ((source.sha256 && cached.sourceHash !== source.sha256) || (cached.version === 1 && cached.dataHash !== hash(cached.data)))
         throw new Error('RESOURCE_MATERIALIZATION_FAILED')
     }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         throw error
+      const bytes = await source.read()
       await validateResourceBytes(record, bytes)
       const converted = ['image/png', 'image/jpeg'].includes(record.mimeType)
         ? { data: bytes.toString('base64'), mimeType: record.mimeType }
@@ -85,23 +92,24 @@ export class AttachmentImageStore {
         formatDimensionNote(resized),
         ['image/gif', 'image/webp'].includes(record.mimeType) ? 'Static image preview; animation is not supplied. Use the original file to inspect other frames.' : undefined,
       ].filter(Boolean).join(' ')
+      imageData = resized.data
+      const blob = await blobs.put(imageData)
       cached = imageSchema.parse({
         version: 2,
-        sourceHash,
-        blob: await blobs.put(resized.data),
+        sourceHash: source.sha256 ?? (converted.data === imageData && converted.mimeType === record.mimeType ? blob.sha256 : hash(bytes)),
+        blob,
         mimeType: resized.mimeType,
         width: resized.width,
         height: resized.height,
         ...note ? { note } : {},
       })
-      changed = true
     }
     if (cached.version === 1) {
       const { data, dataHash: _dataHash, version: _version, ...metadata } = cached
+      imageData = data
       cached = { ...metadata, version: 2, blob: await blobs.put(data) }
-      changed = true
     }
-    if (changed) {
+    if (imageData !== undefined) {
       const temporary = `${path}.${randomUUID()}.part`
       try {
         await writeFile(temporary, JSON.stringify(cached), { flag: 'wx', mode: 0o600, flush: true })
@@ -115,7 +123,7 @@ export class AttachmentImageStore {
         })
       }
     }
-    const data = (await blobs.read(cached.blob)).toString('base64')
+    const data = imageData ?? (await blobs.read(cached.blob)).toString('base64')
     const limits = getModelImageResize(model)
     if (cached.width > limits.maxWidth || cached.height > limits.maxHeight || data.length > limits.maxBytes)
       return null

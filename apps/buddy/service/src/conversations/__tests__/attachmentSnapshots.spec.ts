@@ -2,10 +2,13 @@ import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition 
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
 import { Buffer } from 'node:buffer'
+import { Hash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { strToU8, zipSync } from 'fflate'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as boundedFile from '../../../../platform/filesystem/boundedFile'
 import { createBuddyUserContent, readBuddyUserMessageContent } from '../../../../shared/conversation/buddyUserContent'
 import { createBuddyInputReference } from '../../agent/context/BuddyInputReference'
 import { AttachmentService } from '../../attachments/AttachmentService'
@@ -17,27 +20,40 @@ import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationHistoryStore } from '../../storage/conversationHistoryRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { createConversationTreeRepository } from '../../storage/conversationTreeRepository'
-import { openBuddyDatabase } from '../../storage/database'
+import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/database'
 import { createExecutionRepository } from '../../storage/executionRepository'
 import { createExecutionWorkRepository } from '../../storage/executionWorkRepository'
 import { createExtensionReferenceRepository } from '../../storage/extensionReferenceRepository'
 import { createRunRepository } from '../../storage/runRepository'
+import { createArchiveTool } from '../referenceArchive'
 import { ReferenceSnapshotAccess } from '../ReferenceSnapshotAccess'
 import { createReferenceSnapshotCapability } from '../referenceSnapshotExtension'
 import { REFERENCE_TOOLS } from '../referenceSnapshotToolContract'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0))
     await cleanup()
 })
 
-async function fixture() {
+async function fixture(persistent = false) {
   const root = await mkdtemp(join(tmpdir(), 'saved-text-attachments-'))
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  const database = (persistent ? openBuddyMigrationCandidate : openBuddyDatabase)({ databasePath: ':memory:' })
+  if (persistent)
+    database.exec(`UPDATE storage_profile SET authority = 'sqlite', migration_state = 'ready'`)
   const conversations = createConversationRepository(database)
   const repository = createAttachmentRepository(database)
-  const attachments = new AttachmentService({ paths: new BuddyDataPaths(root), repository })
+  let directBytes = 0
+  const attachments = new AttachmentService({
+    paths: new BuddyDataPaths(root),
+    repository,
+    readFile: async (path: string) => {
+      const bytes = await readFile(path)
+      directBytes += bytes.length
+      return bytes
+    },
+  })
   const references = createExtensionReferenceRepository(database, createConversationHistoryStore(database).lineage)
   const executions = createExecutionRepository(database)
   const publications = createConversationTreeRepository(database)
@@ -74,9 +90,9 @@ async function fixture() {
     return id
   }
   function access(service: Pick<AttachmentService, 'getInputMetadata' | 'readText'> = attachments) {
-    return new ReferenceSnapshotAccess({ conversationId: 'task', getRunId: () => currentRunId, references, attachments: service, signal: controller.signal })
+    return new ReferenceSnapshotAccess({ conversationId: 'task', getRunId: () => currentRunId, references, executions, attachments: service, signal: controller.signal })
   }
-  return { root, database, conversations, attachments, references, executions, publications, controller, input, run, access, getRunId: () => currentRunId }
+  return { directBytes: () => directBytes, root, database, conversations, attachments, references, executions, publications, controller, input, run, access, getRunId: () => currentRunId }
 }
 
 function identity(input: { message: { id: string }, resourceId: string }) {
@@ -117,10 +133,20 @@ async function linuxTools(f: Awaited<ReturnType<typeof fixture>>, linuxWorkspace
     signal: run.signal,
     references: f.references,
     executions: f.executions,
-    publications: f.publications,
     attachments: {
       getInputMetadata: (...args) => f.attachments.getInputMetadata(...args),
       readText: (...args) => f.attachments.readText(...args),
+      async prepareSnapshotDelivery(...args) {
+        const delivery = await f.attachments.prepareSnapshotDelivery(...args)
+        return {
+          sha256: delivery.sha256,
+          async read(signal) {
+            const bytes = await delivery.read(signal)
+            state.afterRead()
+            return bytes
+          },
+        }
+      },
       async readSnapshotBytes(...args) {
         const bytes = await f.attachments.readSnapshotBytes(...args)
         state.afterRead()
@@ -167,6 +193,106 @@ function copyInput(input: Parameters<typeof identity>[0]) {
   return { sourceMessageId: input.message.id, referenceId: input.resourceId, path: 'copy.pdf' }
 }
 
+describe('read-only saved ZIP access', () => {
+  const archive = Buffer.from(zipSync({ 'docs/前端 启动.md': strToU8('abc😀tail'), 'settings.xml': [strToU8('<ok/>'), { level: 0 }], 'image.png': new Uint8Array(3000000) }))
+  const metadata = { mimeType: 'application/zip', name: 'guide.zip' }
+  it.each([ssh, wsl])('reads only a requested validated member without touching the Linux workspace', async (target) => {
+    const f = await fixture(true)
+    const source = await f.input(archive, metadata)
+    f.run(source)
+    const updates = vi.spyOn(Hash.prototype, 'update')
+    const { prepare, files, targets, state } = await linuxTools(f, target)
+    state.profile = 'read_only'
+    const identity = { sourceMessageId: source.message.id, referenceId: source.resourceId }
+    const call = async (args: Record<string, unknown>) => {
+      const operation = await prepare({ ...identity, ...args }, REFERENCE_TOOLS.archive.name)
+      expect(operation.classification).toMatchObject({ access: 'read', paths: [] })
+      const result = await operation.execute()
+      const text = result.content.find(item => item.type === 'text')!.text
+      expect(text).not.toContain(f.root)
+      return JSON.parse(text)
+    }
+    const page = await call({ operation: 'list', limit: 1 })
+    expect(page).toMatchObject({ total: 3, nextOffset: 1, items: [{ name: 'docs/前端 启动.md', memberId: 'entry-0' }] })
+    expect(await call({ operation: 'list', offset: 1 })).toMatchObject({ nextOffset: null, items: [{ name: 'settings.xml' }, { name: 'image.png', skip: 'non_text' }] })
+    expect(await call({ operation: 'read', memberId: 'entry-0', limit: 4 })).toMatchObject({ text: 'abc', nextOffset: 3, complete: false })
+    expect(await call({ operation: 'read', memberId: 'entry-0', offset: 3 })).toMatchObject({ text: '😀tail', nextOffset: null, complete: true })
+    expect(await call({ operation: 'read', memberId: 'entry-1' })).toMatchObject({ text: '<ok/>' })
+    await expect(call({ operation: 'read', memberId: 'entry-2' })).rejects.toThrow('ZIP_NOT_TEXT_MEMBER')
+    await expect(call({ operation: 'read', memberId: 'entry-0', offset: 4 })).rejects.toThrow('TEXT_READ_OFFSET_INSIDE_SURROGATE_PAIR')
+    await expect(call({ operation: 'list', path: '/tmp/guide.zip' })).rejects.toThrow('VALIDATION_FAILED')
+    expect(updates.mock.calls.some(([chunk]) => Buffer.byteLength(chunk) === archive.length)).toBe(false)
+    state.afterRead = () => f.database.prepare('DELETE FROM messages WHERE id = ?').run(source.message.id)
+    await expect(call({ operation: 'list' })).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    expect(targets).toEqual([])
+    expect(files.size).toBe(0)
+  })
+
+  it('resumes literal search at the next match, reporting skipped material and exact UTF-16 positions', async () => {
+    const f = await fixture()
+    const fact = `[.*]${randomUUID()}`
+    const body = `😀${fact} middle ${fact}`
+    const source = await f.input(Buffer.from(zipSync({
+      'docs/前端启动.md': strToU8(body),
+      'big.png': new Uint8Array(3000000),
+      'maven/settings.example.xml': strToU8(`<server>${fact}</server>`),
+      'invalid.md': new Uint8Array([255, 0]),
+    })), metadata)
+    f.run(source)
+    const { prepare, targets } = await linuxTools(f)
+    const search = async (args: Record<string, unknown>) => {
+      const operation = await prepare({ operation: 'search', sourceMessageId: source.message.id, referenceId: source.resourceId, query: fact, ...args }, REFERENCE_TOOLS.archive.name)
+      const result = await operation.execute()
+      const text = result.content.find(item => item.type === 'text')!.text
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32768)
+      return JSON.parse(text)
+    }
+    const page = await search({ limit: 1 })
+    expect(page).toMatchObject({ items: [{ memberId: 'entry-0', name: 'docs/前端启动.md', offset: 2 }], nextOffset: 0, nextTextOffset: body.lastIndexOf(fact), complete: false })
+    const rest = await search({ offset: page.nextOffset, textOffset: page.nextTextOffset })
+    expect(rest).toMatchObject({
+      items: [{ memberId: 'entry-0', offset: body.lastIndexOf(fact) }, { memberId: 'entry-2', offset: 8 }],
+      nextOffset: null,
+      complete: false,
+      skipped: [{ reason: 'non_text' }, { reason: 'ZIP_NOT_UTF8_TEXT' }],
+    })
+    expect(await search({ memberId: 'entry-2', query: 'absent' })).toMatchObject({ items: [], complete: true })
+    expect(await search({ query: 'absent' })).toMatchObject({ items: [], complete: false })
+    await expect(search({ query: ' ' })).rejects.toThrow('VALIDATION_FAILED')
+    await expect(search({ query: 'x'.repeat(129) })).rejects.toThrow('VALIDATION_FAILED')
+    expect(targets).toEqual([])
+  })
+
+  it('caps cumulative expanded bytes and continues with the first unscanned member', async () => {
+    const f = await fixture()
+    const files = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`${i}.md`, Buffer.alloc(2 * 1024 * 1024, i === 4 ? 90 : 65)]))
+    const source = await f.input(Buffer.from(zipSync(files)), metadata)
+    f.run(source)
+    const tool = createArchiveTool(f.access())
+    const search = async (offset: number) => {
+      const result = await tool.execute('test', { sourceMessageId: source.message.id, referenceId: source.resourceId, operation: 'search', query: 'ZZ', limit: 1, offset }, f.controller.signal, undefined, {} as ExtensionToolContext)
+      return JSON.parse(result.content.find(item => item.type === 'text')!.text)
+    }
+    expect(await search(0)).toMatchObject({ scannedBytes: 8388608, items: [], complete: false, nextOffset: 4 })
+    expect(await search(4)).toMatchObject({ items: [{ memberId: 'entry-4', offset: 0 }], nextOffset: 4, nextTextOffset: 2 })
+  })
+
+  it('reads a managed local archive but withholds the directory from an isolated child or a forged id', async () => {
+    const f = await fixture()
+    const source = await f.input(archive, metadata)
+    const root = f.run(source)
+    const tool = createArchiveTool(f.access())
+    const input = { operation: 'list' as const, sourceMessageId: source.message.id, referenceId: source.resourceId }
+    const list = (referenceId = source.resourceId) => tool.execute('test', { ...input, referenceId }, f.controller.signal, undefined, {} as ExtensionToolContext)
+    expect(f.access().list({})).toMatchObject({ items: [identity(source)] })
+    expect(JSON.stringify((await list()).content)).toContain('前端 启动.md')
+    await expect(list(source.record.id)).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    f.run(source, true, root)
+    await expect(list()).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    expect(f.access().list({})).toMatchObject({ items: [], total: 0 })
+  })
+})
+
 describe('controlled Linux attachment copies', () => {
   it.each([['WSL', wsl], ['SSH', ssh]] as const)('requires approval and creates one byte-exact file_only copy on %s without leaking or using a host path', async (_, workspace) => {
     const f = await fixture()
@@ -196,6 +322,30 @@ describe('controlled Linux attachment copies', () => {
     await expect(prepare(copyInput(source))).rejects.toThrow('EEXIST')
     expect(files.get('/work/copy.pdf')!.toString()).toBe('user edited')
     expect(await readFile(source.record.storedPath)).toEqual(pdf)
+  })
+
+  it.each([false, true])('refuses same-size replacement after approval without leaving a target file (managed=%s)', async (managed) => {
+    const f = await fixture(managed)
+    const source = await f.input(pdf, pdfOptions)
+    f.run(source)
+    const { state, prepare, files } = await linuxTools(f)
+    state.approve = true
+    const copy = await prepare(copyInput(source))
+    expect(await copy.authorize()).toBeNull()
+    const replacement = Buffer.from(pdf)
+    replacement[replacement.length - 1] = 66
+    await writeFile(source.record.storedPath, replacement)
+    await expect(copy.execute()).rejects.toThrow('ATTACHMENT_INVALID')
+    expect(files.size).toBe(0)
+    if (managed) {
+      await expect(prepare(copyInput(source))).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    }
+    else {
+      const retry = await prepare(copyInput(source))
+      expect(retry.classification.approval?.reuse?.operation).not.toEqual(copy.classification.approval?.reuse?.operation)
+      const repeat = await prepare(copyInput(source))
+      expect(repeat.classification.approval?.reuse?.operation).toEqual(retry.classification.approval?.reuse?.operation)
+    }
   })
 
   it('continues reading saved text without creating a file when the target is read-only', async () => {
@@ -317,15 +467,89 @@ describe('controlled Linux attachment copies', () => {
     const approved = await prepare(copy)
     expect(await approved.authorize()).toBeNull()
     await expect(approved.execute({ ...copy, path: 'elsewhere' })).rejects.toThrow('TOOL_AUTHORIZATION_UNAVAILABLE')
-    await rm(source.record.storedPath)
     const missing = await prepare(copy)
     expect(await missing.authorize()).toBeNull()
+    await rm(source.record.storedPath)
     await expect(missing.execute()).rejects.toThrow(/^ATTACHMENT_NOT_FOUND$/)
     expect(files.size).toBe(0)
   })
 })
 
 describe('saved attachment reference snapshots', () => {
+  it('restores all 88 default pages of a saved MiB in one bounded read without hashing the attachment', async () => {
+    const f = await fixture(true)
+    const text = '0123456789abcdef'.repeat(65536)
+    const source = await f.input(text)
+    f.run(source)
+    const access = f.access()
+    const before = f.directBytes()
+    let boundedBytes = 0
+    const read = boundedFile.readBoundedFile
+    vi.spyOn(boundedFile, 'readBoundedFile').mockImplementation(async (...args) => {
+      const bytes = await read(...args)
+      boundedBytes += bytes.length
+      return bytes
+    })
+    const updates = vi.spyOn(Hash.prototype, 'update')
+    const pages: string[] = []
+    let offset: number | null = 0
+    while (offset !== null) {
+      const page = await access.readMaterial({ ...identity(source), offset })
+      pages.push(page.text)
+      offset = page.nextOffset
+    }
+    expect(pages.join('')).toBe(text)
+    const hashSizes = updates.mock.calls.map(([chunk]) => Buffer.byteLength(chunk))
+    expect({ pages: pages.length, read: boundedBytes + f.directBytes() - before, hashSizes }).toEqual({ pages: 88, read: 1048576, hashSizes: [] })
+  })
+
+  it('supports out-of-order UTF-16 pages and drops stale data on replacement, removal and cancellation', async () => {
+    const f = await fixture(true)
+    const source = await f.input('甲😀乙中')
+    f.run(source)
+    const access = f.access()
+    const read = (offset: number, signal?: AbortSignal) => access.readMaterial({ ...identity(source), limit: 2, offset }, signal)
+    expect(await read(3)).toMatchObject({ text: '乙中', complete: true })
+    expect(await read(0)).toMatchObject({ text: '甲', nextOffset: 1 })
+    await expect(read(2)).rejects.toThrow('TEXT_READ_OFFSET_INSIDE_SURROGATE_PAIR')
+    expect(await read(1)).toMatchObject({ text: '😀', nextOffset: 3 })
+    await expect(read(3, AbortSignal.abort())).rejects.toThrow()
+    await writeFile(source.record.storedPath, '甲😀丙文')
+    expect(await read(3)).toMatchObject({ text: '丙文' })
+    await rm(source.record.storedPath)
+    await expect(read(3)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    await expect(read(0)).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+  })
+
+  it.each(['cancel', 'replace'] as const)('does not publish an in-flight page after %s or reuse its stale bytes', async (change) => {
+    const f = await fixture(true)
+    const source = await f.input('original')
+    f.run(source)
+    const access = f.access()
+    const controller = new AbortController()
+    const read = boundedFile.readBoundedFile
+    vi.spyOn(boundedFile, 'readBoundedFile').mockImplementationOnce(async (...args) => {
+      const bytes = await read(...args)
+      if (change === 'cancel')
+        controller.abort()
+      else
+        await writeFile(source.record.storedPath, 'replaced')
+      return bytes
+    })
+    await expect(access.readMaterial(identity(source), controller.signal)).rejects.toThrow()
+    expect((await access.readMaterial(identity(source))).text).toBe(change === 'cancel' ? 'original' : 'replaced')
+  })
+
+  it('checks run and message visibility on every page including cache hits', async () => {
+    const f = await fixture()
+    const source = await f.input('private text')
+    const root = f.run(source)
+    const access = f.access()
+    expect(await access.readMaterial({ ...identity(source), limit: 7 })).toMatchObject({ text: 'private', nextOffset: 7 })
+    f.run(source, true, root)
+    await expect(access.readMaterial({ ...identity(source), offset: 7 })).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+  })
+
   it('reads saved bytes by resource identity after the workspace copy changes without exposing host storage paths', async () => {
     const f = await fixture()
     const text = 'Original😀字\u0001'.repeat(5000)
@@ -396,6 +620,32 @@ describe('saved attachment reference snapshots', () => {
     const page = f.references.attachmentSnapshots(f.references.activeScope('task', runId)!, {})
     expect(page).toMatchObject({ total: 1, items: [{ sourceMessageId: first.message.id }] })
     await expect(f.access().readMaterial(identity(second))).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+  })
+
+  it('filters local isolated and mismatched same-task attachment identities before pagination', async () => {
+    const f = await fixture()
+    const hidden = await f.input('secret')
+    f.run(hidden)
+    const handed = await f.input('shared')
+    const root = f.run(handed)
+    f.database.prepare(`UPDATE messages SET content_json = json_set(content_json, '$.resourceSnapshots[0].attachmentId', ?) WHERE id = ?`).run(handed.record.id, hidden.message.id)
+    expect(f.access().list({ limit: 1 })).toMatchObject({ total: 1, items: [identity(handed)], nextOffset: null })
+    const child = f.run(handed, true, root)
+    expect(f.access().list({})).toEqual({ total: 0, items: [], nextOffset: null })
+    f.database.prepare(`INSERT INTO run_inputs (run_id, prompt, attachment_ids_json, context_items_json, created_at) VALUES (?, 'Read', ?, '[]', ?)`).run(child, JSON.stringify([handed.record.id]), handed.message.createdAt)
+    expect(f.access().resolveInputAttachment(handed.record.id, handed.message.id)).toEqual({ sourceMessageId: handed.message.id, referenceId: handed.resourceId })
+    expect(f.access().resolveInputAttachment(hidden.record.id, hidden.message.id)).toBeUndefined()
+    expect(await f.access().readMaterial(identity(handed))).toMatchObject({ text: 'shared' })
+    const request = createBuddyInputReference({ messageId: 'synthetic-trigger', prompt: 'Inspect the handoff', images: [], attachmentIds: [handed.record.id] })
+    const manifest = await f.attachments.materializeInputResources(request, 'task', undefined, null, {
+      canUse: name => name === REFERENCE_TOOLS.read.name,
+      resolveSource: (id, messageId) => f.access().resolveInputAttachment(id, messageId),
+    })
+    expect(JSON.parse(manifest.split('\n')[1]!)[0]).toMatchObject({ content: 'file_only', readTool: REFERENCE_TOOLS.read.name, snapshotRead: identity(handed) })
+    f.database.prepare('UPDATE messages SET content_json = json_remove(content_json, \'$.resourceSnapshots\') WHERE id = ?').run(handed.message.id)
+    expect(f.access().resolveInputAttachment(handed.record.id, handed.message.id)).toBeUndefined()
+    await expect(f.access().readMaterial({ ...identity(handed), offset: 3 })).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    await expect(f.access().readMaterial(identity(hidden))).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
   })
 
   it('reads only validated projection metadata with message ownership and deferred bindings', async () => {

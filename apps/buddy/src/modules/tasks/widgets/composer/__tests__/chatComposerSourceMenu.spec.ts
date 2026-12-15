@@ -95,11 +95,11 @@ describe('chat composer source menu', () => {
     const menu = await mountMenu(true)
     await menu.open()
     const action = document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!
-    expect(action.textContent).toContain('添加本机文件副本')
-    expect(action.parentElement?.textContent).toContain('不共享本机路径或目录')
+    expect(action.textContent).toContain('从本机添加')
+    expect(action.parentElement?.textContent).not.toContain('不共享本机路径或目录')
     const input = menu.root.querySelector<HTMLInputElement>('input[type=file][multiple]')!
-    expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.txt', '.ts', '.pdf', '.webp', '.mp3']))
-    const files = [new File(['first'], 'notes.txt'), new File(['second'], 'example.ts')]
+    expect(input.accept).toBe('')
+    const files = [new File(['first'], 'README'), new File(['second'], 'example.unknown')]
     Object.defineProperty(input, 'files', { value: files })
     input.addEventListener('click', () => input.dispatchEvent(new Event('change')))
     action.click()

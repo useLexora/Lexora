@@ -11,8 +11,11 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai'
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
+import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { currentPlatform } from '../../../../../platform/currentPlatform'
+import { AttachmentInputMaterializer } from '../../../attachments/AttachmentInputMaterializer'
+import { InputMaterialProjector } from '../../../attachments/InputMaterialProjector'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { assertInputReferencesReadable } from '../../../chat/ChatInputPreparation'
 import { createMcpTools } from '../../../connectors/mcp/createMcpTools'
@@ -98,6 +101,27 @@ describe('linux product sessions in Pi', () => {
     expect(moved.resources.revision).not.toBe(first.resources.revision)
   })
 
+  it.each(['all', 'archive', 'text'] as const)('enforces %s role selection in archive discovery and CodeMode on read-only Linux', async (mode) => {
+    const archive = 'lexora_reference_archive'
+    const tools = mode !== 'text' ? [archive] : ['lexora_reference_list', 'lexora_reference_read']
+    const f = await fixture({ transport: 'ssh', tools: mode === 'all' ? { mode } : { mode: 'selected', ids: tools.map(name => JSON.stringify(['builtin', 'reference_snapshot', name])) } })
+    f.extensions.updatePermissionSettings({ executionProfile: 'read_only', approvalPolicy: 'policy' })
+    const discover = JSON.parse(await f.call('lexora_tool_search', { toolNames: [archive] }))
+    expect(f.extensions.toolCapabilities.canUse([archive], { model: f.model })).toBe(mode !== 'text')
+    const args = { sourceMessageId: 'user-message', referenceId: 'guide', operation: 'read', memberId: 'entry-0' }
+    if (mode === 'text') {
+      expect(discover.notFound).toEqual([archive])
+      expect(await f.call('codemode', { code: 'text({archive:"lexora_reference_archive" in tools})' })).toContain('"archive":false')
+    }
+    else {
+      expect(f.requests.at(-1)?.names).toContain(archive)
+      expect(await f.call(archive, { ...args, operation: 'search', query: 'SNAPSHOT' })).toContain('SNAPSHOT_ONLY')
+      expect(await f.call(archive, args)).toContain('SNAPSHOT_ONLY')
+      expect(await f.call('codemode', { code: `text(await tools.lexora_reference_archive(${JSON.stringify(args)}))` })).toContain('SNAPSHOT_ONLY')
+    }
+    expect([...f.remote.keys()]).toEqual(['note.txt'])
+  })
+
   it('applies a selected role to discovery and nested calls, without enabling local fallbacks', async () => {
     const f = await fixture({ transport: 'ssh', tools: { mode: 'selected', ids: [JSON.stringify(['builtin', 'core', 'read'])] } })
     expect(f.extensions.toolCapabilities.canUse(referenceTools, { model: f.model })).toBe(false)
@@ -106,8 +130,19 @@ describe('linux product sessions in Pi', () => {
     expect(f.remote.get('note.txt')).toBe('Linux-only text')
   })
 
-  it.each(['session', 'snapshot'] as const)('does not send fresh %s references when retrieval is hidden after preflight', async (kind) => {
+  it.each(['session', 'snapshot', 'archive', 'hidden'] as const)('projects %s with actual retrieval availability at request time', async (kind) => {
     const f = await fixture({ transport: 'ssh' })
+    const attached = kind === 'archive' || kind === 'hidden'
+    const records = [
+      { id: 'zip', name: 'guide.zip', sizeBytes: 5807129, mimeType: 'application/zip' },
+      { id: 'notes', name: 'notes.md', sizeBytes: 63897, mimeType: 'text/markdown' },
+    ].map(record => ({ ...record, conversationId: 'task', messageId: 'with-ref', draftId: null, storedPath: join(f.root, record.name), createdAt: '2026-01-01' }))
+    const reader = {
+      get: (id: string) => records.find(item => item.id === id)!,
+      inspect: async (record: { sizeBytes: number }) => ({ isFile: true, size: record.sizeBytes }),
+      read: unexpected,
+    }
+    const materializer = new AttachmentInputMaterializer({ reader, projector: new InputMaterialProjector(reader), imageDirectory: unexpected, listForConversation: unexpected })
     const blueprint = await f.blueprint()
     const run = {
       id: 'run',
@@ -133,22 +168,20 @@ describe('linux product sessions in Pi', () => {
         ...f.services,
         delegation: undefined,
         prepareForRun: async (_signal, scope) => { expect(scope).toBe('http-only') },
-        resolveToolExposure: tool => referenceTools.includes(tool.name) ? 'hidden' : undefined,
+        resolveToolExposure: tool => tool.name.startsWith('lexora_reference_') || referenceTools.includes(tool.name)
+          ? kind === 'archive' && tool.name === 'lexora_reference_archive' ? 'on_demand' : 'hidden'
+          : undefined,
         getInputProjection: (_task, id) => id !== 'with-ref'
           ? null
           : {
-              resourceSnapshots: [],
-              ...kind === 'session' ? { hasSessionReferences: true } : { materialProjection: { deferredResourceIds: [], deferredReferences: true } },
+              resourceSnapshots: attached ? records.map(record => ({ resourceId: `${record.id}-resource`, attachmentId: record.id })) : [],
+              ...kind === 'session' ? { hasSessionReferences: true } : { materialProjection: { deferredResourceIds: attached ? ['notes-resource'] : [], deferredReferences: !attached } },
             },
         attachmentService: {
-          getInputMetadata: () => [],
+          getInputMetadata: ids => ids.map(reader.get),
           materializeDocumentInputs: unexpected,
           prepareInputImages: async () => new Map(),
-          materializeInputResources: async (_input, _task, workspace) => {
-            if (workspace)
-              throw new Error('Unexpected desktop workspace')
-            return ''
-          },
+          materializeInputResources: materializer.materializeInputResources.bind(materializer),
         },
       },
     }
@@ -158,10 +191,24 @@ describe('linux product sessions in Pi', () => {
     const send = async (messageId: string) => {
       const release = await session.activateTurn(context)
       try {
-        await session.prompt('Inspect the new input', { inputReference: createBuddyInputReference({ prompt: 'Inspect the new input', messageId, images: [] }) })
+        await session.prompt('Inspect the new input', { inputReference: createBuddyInputReference({ prompt: 'Inspect the new input', messageId, images: [], attachmentIds: attached && messageId === 'with-ref' ? ['zip', 'notes'] : [] }) })
         return session.getInputContext?.().messages.at(-1)
       }
       finally { await release() }
+    }
+    if (attached) {
+      expect(await send('with-ref')).toMatchObject({ stopReason: 'stop' })
+      expect(await send('plain')).toMatchObject({ stopReason: 'stop' })
+      expect(f.requests).toHaveLength(2)
+      for (const request of f.requests) {
+        expect(request.content).toContain('guide.zip')
+        expect(request.content).toContain('notes-resource')
+        expect(request.content).toContain('file_only')
+        expect(request.content).not.toContain(f.root)
+        expect(request.content).not.toContain('lexora_reference_read')
+        expect(request.content.includes('lexora_reference_archive')).toBe(kind === 'archive')
+      }
+      return
     }
     expect(await send('with-ref')).toMatchObject({ stopReason: 'error', errorMessage: 'MODEL_INPUT_UNSUPPORTED' })
     expect(f.requests).toHaveLength(0)
@@ -182,6 +229,7 @@ describe('linux product sessions in Pi', () => {
     }
     expect(() => assertInputReferencesReadable(tools, false, sessions)).toThrow(expect.objectContaining({ code: 'MODEL_INPUT_UNSUPPORTED' }))
     expect(() => assertInputReferencesReadable(tools, false, [])).not.toThrow()
+    expect(() => assertInputReferencesReadable({ mode: 'none' }, false, [], { ...projection, deferredReferences: false })).not.toThrow()
   })
 
   it('rejects a restored target without a directory', async () => {
@@ -238,6 +286,7 @@ async function fixture(options: { transport: 'ssh' | 'wsl', unbound?: boolean, t
   const blueprint = await createBlueprint()
   const outputs: string[] = []
   const captures: Parameters<BuddySessionExtensionServices['changeCaptureService']['beginInvocation']>[0][] = []
+  const archiveBytes = Buffer.from(zipSync({ 'inside.md': strToU8('SNAPSHOT_ONLY') }))
   const scope = { conversationId: 'task', branchId: 'branch', throughSequence: 1 }
   const message = { role: 'assistant', id: 'referenced-message', content: 'Referenced task answer' }
   const mcp = createMcpTools({
@@ -269,7 +318,7 @@ async function fixture(options: { transport: 'ssh' | 'wsl', unbound?: boolean, t
     referenceSnapshots: {
       activeScope: () => scope,
       snapshots: () => ({ total: 1, items: [{ sourceMessageId: 'user-message', kind: 'message', quote: { id: 'quote-id', text: `${'x'.repeat(3000)}snapshot-tail`, source: {} } }] }),
-      attachmentSnapshots: () => ({ total: 0, items: [] }),
+      attachmentSnapshots: () => ({ total: 1, items: [{ sourceMessageId: 'user-message', referenceId: 'guide', attachmentId: 'zip' }] }),
     },
     webService: { fetch: async () => ({ ok: true, outputTruncated: true, content: 'web preview', contentPath: join(root, 'cache.txt') }) },
     artifactService: {
@@ -280,7 +329,11 @@ async function fixture(options: { transport: 'ssh' | 'wsl', unbound?: boolean, t
       },
     },
     imageGenerationGateway: { supports: () => false },
-    attachmentService: { listForConversation: () => [] },
+    attachmentService: {
+      listForConversation: () => [],
+      getInputMetadata: () => [{ id: 'zip', name: 'guide.zip', mimeType: 'application/zip', sizeBytes: archiveBytes.length, storedPath: join(root, 'private') }],
+      readSnapshotBytes: async () => archiveBytes,
+    },
     connectorService: {
       getTools: (_signal: AbortSignal, writer: unknown, scope: string) => {
         if (scope !== 'http-only' || writer !== undefined)
@@ -324,10 +377,10 @@ async function fixture(options: { transport: 'ssh' | 'wsl', unbound?: boolean, t
   const created = await createIsolatedBuddySession({ ...blueprint, cwd: root, agentDir: join(root, 'agent'), conversationsDirectory: join(root, 'conversations'), model, modelRuntime: runtime, getPermissionSettings: extensions.getPermissionSettings, inProcessExtensions: extensions.inProcessExtensions })
   cleanups.push(() => created.shutdown('quit'))
   extensions.runContext.current = { runId: 'run', signal, flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {} }
-  const requests: { prompt: string, names: string[] }[] = []
+  const requests: { prompt: string, names: string[], content: string }[] = []
   let next: ToolCall | undefined
   vi.spyOn(runtime, 'streamSimple').mockImplementation((target, context) => {
-    requests.push({ prompt: getCurrentSystemPrompt(context.messages), names: getCurrentTools(context.messages).map(tool => tool.name) })
+    requests.push({ content: JSON.stringify(context.messages.filter(item => item.role === 'user')), prompt: getCurrentSystemPrompt(context.messages), names: getCurrentTools(context.messages).map(tool => tool.name) })
     const call = next
     next = undefined
     const message: AssistantMessage = {

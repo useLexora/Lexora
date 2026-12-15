@@ -1,5 +1,7 @@
 import type { AdmitChildExecutionInput } from '../executionRepository'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { createAttachmentRepository } from '../attachmentRepository'
 import { hashChildAdmissionRequest, MAX_CHILD_ATTEMPTS_PER_ROOT } from '../executionRepository'
 import { createExecutionStorageFixture, executionNow } from './executionFixture'
 
@@ -94,6 +96,42 @@ describe('durable execution work', () => {
     input.requestHash = hashChildAdmissionRequest(input)
     expect(() => f.executions.admitChild(input)).toThrow(expect.objectContaining({ code: 'unauthorized' }))
     expect(f.runs.findById('untrusted')).toBeNull()
+  })
+
+  it('limits nested delegation to selected sources and explicit handoffs across isolated attempts', () => {
+    const f = fixture()
+    for (const id of ['goal', 'shared']) {
+      f.conversations.createMessage({ id, conversationId: 'conversation', branchId: 'branch', role: 'user', runId: null, createdAt: executionNow, content: { resourceSnapshots: [{ resourceId: id, attachmentId: id }], userContent: { ...createBuddyUserContent('File'), panelResourceIds: [id] } } })
+      createAttachmentRepository(f.database).create({ id, messageId: id, draftId: null, storedPath: `/fixture/${id}`, name: id, mimeType: 'text/plain', sizeBytes: 1, conversationId: 'conversation', createdAt: executionNow })
+    }
+    settle(f, 'root')
+    f.runs.create({ ...f.runs.findById('root')!, id: 'current', triggeringMessageId: 'shared', rootRunId: 'current', status: 'running', completedAt: null })
+    f.database.prepare('INSERT INTO run_inputs (run_id, prompt, attachment_ids_json, context_items_json, created_at) VALUES (\'current\', \'Read\', ?, \'[]\', ?)').run(JSON.stringify(['shared']), executionNow)
+    const sources = new Map(f.executions.listContext('current').flatMap(item => item.kind === 'message' ? [[item.messageId, item.sourceId] as const] : []))
+    const actor = request(f.child('actor', f.actor.id, 'current'))
+    actor.work.contextSourceIds = [sources.get('shared')!]
+    actor.initialInput.attachmentIds = ['shared']
+    actor.requestHash = hashChildAdmissionRequest(actor)
+    f.executions.admitChild(actor)
+    settle(f, 'actor')
+    f.executions.admitChild(request(f.child('continued', f.actor.id, 'current'), 'actor'))
+    f.executions.claimWorking(f.fence('continued'))
+    f.runs.markRunning('continued', executionNow)
+    expect(f.executions.listContext('continued').map(item => item.sourceId)).toEqual([sources.get('shared')])
+    for (const mode of ['direct', 'selected', 'conversation', 'allowed']) {
+      const npc = request(f.child(mode, f.npc.id, 'continued'))
+      if (mode === 'conversation')
+        npc.work.contextMode = 'conversation'
+      if (mode === 'direct' || mode === 'allowed')
+        npc.initialInput.attachmentIds = [mode === 'allowed' ? 'shared' : 'goal']
+      if (mode === 'selected' || mode === 'allowed')
+        npc.work.contextSourceIds = [sources.get(mode === 'allowed' ? 'shared' : 'goal')!]
+      npc.requestHash = hashChildAdmissionRequest(npc)
+      if (mode === 'allowed')
+        expect(f.executions.admitChild(npc).execution.initialInput?.attachmentIds).toEqual(['shared'])
+      else
+        expect(() => f.executions.admitChild(npc)).toThrow(expect.objectContaining({ code: 'unauthorized' }))
+    }
   })
 
   it('records evidence separately from completion and permits an idempotent owner review', () => {

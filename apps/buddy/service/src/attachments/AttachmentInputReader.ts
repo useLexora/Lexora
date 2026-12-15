@@ -9,6 +9,6 @@ export interface AttachmentInputScope {
 
 export interface AttachmentInputReader {
   get: (id: string, scope: AttachmentInputScope) => AttachmentRecord
-  read: (record: AttachmentRecord) => Promise<Buffer>
-  inspect: (record: AttachmentRecord) => Promise<{ isFile: boolean, size: number }>
+  read: (record: AttachmentRecord, intent?: 'delivery') => Promise<Buffer>
+  inspect: (record: AttachmentRecord) => Promise<{ isFile: boolean, size: number, sha256?: string | null }>
 }

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
 import { fileStorage } from '../../../platform/filesystem/fileStorage'
+import { mediaFileIdentity } from '../../../shared/files/mediaPreview'
 
 export const MAX_IMAGE_BLOB_BYTES = 32 * 1024 * 1024
 export const imageBlobReferenceSchema = z.object({
@@ -19,6 +20,7 @@ export function conversationImageDirectory(conversationDirectory: string): strin
 
 export class ImageBlobStore {
   readonly directory: string
+  readonly #verified = new Map<string, string>()
 
   constructor(directory: string) {
     this.directory = directory
@@ -36,7 +38,7 @@ export class ImageBlobStore {
     const path = join(this.directory, reference.sha256)
     try {
       await lstat(path)
-      await this.read(reference)
+      await this.#read(reference, true)
       return reference
     }
     catch (error) {
@@ -59,15 +61,26 @@ export class ImageBlobStore {
   }
 
   async read(input: ImageBlobReference): Promise<Buffer> {
-    const reference = imageBlobReferenceSchema.parse(input)
+    return this.#read(imageBlobReferenceSchema.parse(input), false)
+  }
+
+  async #read(reference: ImageBlobReference, deduplicating: boolean): Promise<Buffer> {
     await this.#assertDirectory()
     const path = join(this.directory, reference.sha256)
-    const metadata = await lstat(path)
-    if (!metadata.isFile() || metadata.size !== reference.sizeBytes)
+    const metadata = await lstat(path, { bigint: true })
+    if (!metadata.isFile() || metadata.size !== BigInt(reference.sizeBytes))
       throw new Error('RESOURCE_MATERIALIZATION_FAILED')
     const bytes = await readBoundedFile(this.directory, path, reference.sizeBytes)
-    if (bytes.length !== reference.sizeBytes || hash(bytes) !== reference.sha256)
+    const version = mediaFileIdentity(metadata)
+    if (bytes.length !== reference.sizeBytes || mediaFileIdentity(await lstat(path, { bigint: true })) !== version)
       throw new Error('RESOURCE_MATERIALIZATION_FAILED')
+    if (deduplicating || this.#verified.get(reference.sha256) !== version) {
+      if (hash(bytes) !== reference.sha256)
+        throw new Error('RESOURCE_MATERIALIZATION_FAILED')
+      this.#verified.set(reference.sha256, version)
+      if (this.#verified.size > 128)
+        this.#verified.delete(this.#verified.keys().next().value!)
+    }
     return bytes
   }
 

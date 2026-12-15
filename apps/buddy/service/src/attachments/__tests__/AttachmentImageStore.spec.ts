@@ -20,7 +20,7 @@ describe('stable attachment image inputs', () => {
   it('resizes a valid large image once and keeps the original and encoded input across restart', async () => {
     const fixture = await createFixture(png(3000, 1500))
     const store = new AttachmentImageStore()
-    const first = await store.prepare(fixture.record, fixture.bytes, fixture.directory, model)
+    const first = await store.prepare(fixture.record, fixture.source, fixture.directory, model)
     expect(first).not.toBeNull()
     const image = PhotonImage.new_from_byteslice(Buffer.from(first!.image.data, 'base64'))
     try {
@@ -36,19 +36,19 @@ describe('stable attachment image inputs', () => {
     expect(metadata.version).toBe(2)
     expect(metadata).not.toHaveProperty('data')
     expect(await readFile(join(conversationImageDirectory(fixture.root), metadata.blob.sha256))).toEqual(Buffer.from(first!.image.data, 'base64'))
-    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)).toEqual(first)
+    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)).toEqual(first)
     expect(await readFile(join(fixture.directory, 'attachment.json'))).toEqual(saved)
     expect(await readFile(fixture.record.storedPath)).toEqual(fixture.bytes)
   })
 
   it('atomically converts an existing preview without re-encoding its bytes or changing its model profile', async () => {
     const fixture = await createFixture(png(60, 30))
-    const first = await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)
+    const first = await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)
     const path = join(fixture.directory, 'attachment.json')
     const { blob: _blob, ...metadata } = JSON.parse(await readFile(path, 'utf8'))
     await writeFile(path, JSON.stringify({ ...metadata, version: 1, data: first!.image.data, dataHash: createHash('sha256').update(first!.image.data).digest('hex') }))
     await rm(conversationImageDirectory(fixture.root), { recursive: true })
-    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)).toEqual(first)
+    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)).toEqual(first)
     const converted = JSON.parse(await readFile(path, 'utf8'))
     expect(converted).toMatchObject({ ...metadata, version: 2 })
     expect(converted).not.toHaveProperty('data')
@@ -58,16 +58,16 @@ describe('stable attachment image inputs', () => {
   it('uses the first model profile and does not rewrite history for a stricter model', async () => {
     const fixture = await createFixture(png(80, 40))
     const firstModel = { ...model, inputLimits: { images: { resize: { maxWidth: 40, maxHeight: 40, maxBytes: 1024 } } } }
-    const first = await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, firstModel)
+    const first = await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, firstModel)
     expect(first!.image.data.length).toBeLessThanOrEqual(1024)
     const stricter = { ...model, inputLimits: { images: { resize: { maxWidth: 20 } } } }
-    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, stricter)).toBeNull()
-    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)).toEqual(first)
+    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, stricter)).toBeNull()
+    expect(await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)).toEqual(first)
   })
 
   it('converts a GIF to a static PNG preview and describes the lost animation', async () => {
     const fixture = await createFixture(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'), 'image/gif')
-    const result = await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)
+    const result = await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)
     expect(result!.image.mimeType).toBe('image/png')
     expect(result!.note).toContain('animation is not supplied')
     expect(Buffer.from(result!.image.data, 'base64').subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
@@ -75,13 +75,13 @@ describe('stable attachment image inputs', () => {
 
   it('rejects invalid image bytes and cache corruption instead of sending unchecked bytes', async () => {
     const invalid = await createFixture(Buffer.from('not a PNG'))
-    await expect(new AttachmentImageStore().prepare(invalid.record, invalid.bytes, invalid.directory, model)).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    await expect(new AttachmentImageStore().prepare(invalid.record, invalid.source, invalid.directory, model)).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
     const fixture = await createFixture(png(2, 1))
-    await new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)
+    await new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)
     const path = join(fixture.directory, 'attachment.json')
     const cache = JSON.parse(await readFile(path, 'utf8'))
     await writeFile(join(conversationImageDirectory(fixture.root), cache.blob.sha256), 'corrupted')
-    await expect(new AttachmentImageStore().prepare(fixture.record, fixture.bytes, fixture.directory, model)).rejects.toThrow('RESOURCE_MATERIALIZATION_FAILED')
+    await expect(new AttachmentImageStore().prepare(fixture.record, fixture.source, fixture.directory, model)).rejects.toThrow('RESOURCE_MATERIALIZATION_FAILED')
   })
 })
 
@@ -90,7 +90,7 @@ async function createFixture(bytes: Buffer, mimeType = 'image/png') {
   roots.push(root)
   const record: AttachmentRecord = { id: 'attachment', conversationId: 'conversation', messageId: 'message', draftId: null, createdAt: new Date(0).toISOString(), name: 'image', mimeType, sizeBytes: bytes.length, storedPath: join(root, 'original') }
   await writeFile(record.storedPath, bytes)
-  return { root, directory: join(root, 'image-inputs'), record, bytes }
+  return { root, directory: join(root, 'image-inputs'), record, bytes, source: { read: async () => bytes } }
 }
 
 function png(width: number, height: number): Buffer {

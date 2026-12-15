@@ -10,7 +10,6 @@ import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbench
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
-import { NButton, NModal } from 'naive-ui'
 import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopModelSelector } from '@/modules/models/ui'
@@ -82,7 +81,6 @@ const {
   sessionScope,
   loadContextOptions,
   modelInputIssue,
-  hasMetadataOnlyFile,
   mentionActor,
   pasteIssueMessage,
   materials,
@@ -124,7 +122,7 @@ const {
   onLocateMaterial: material => resourceStrip.value?.highlightMaterial(material),
 })
 
-const { pendingFileCopy, captureFileTransfer, confirmFileCopy } = useComposerFileCopies(props, attachFiles)
+const { captureFileTransfer } = useComposerFileCopies(props, attachFiles)
 const inputDelivery = computed(() => isLocalCommand.value ? undefined : props.inputDelivery)
 const queuesSubmission = computed(() => {
   if (isLocalCommand.value)
@@ -327,9 +325,6 @@ function captureDraft(): WorkbenchMenuSelection {
       <p v-if="modelInputIssue === 'local_file_reference' || modelInputIssue === 'reference_tools_unsupported'" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ modelInputIssueMessage }}
       </p>
-      <p v-else-if="hasMetadataOnlyFile" role="status" class="m-0 py-1 text-xs text-muted">
-        {{ t('desktop.chat.fileCopyMetadataOnly') }}
-      </p>
       <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ speechError }}
       </p>
@@ -432,31 +427,6 @@ function captureDraft(): WorkbenchMenuSelection {
       </WorkbenchSlot>
     </template>
   </DesktopChatComposerFrame>
-  <NModal
-    v-if="copyLocalFiles"
-    :show="pendingFileCopy !== null" preset="dialog" :title="t('desktop.chat.addLocalFileCopy')"
-    @update:show="!$event && (pendingFileCopy = null)"
-  >
-    <template v-if="pendingFileCopy?.files.length">
-      <p>{{ t('desktop.chat.localFileCopyHint') }}</p>
-      <ul class="max-h-[12rem] overflow-auto pl-5 break-all">
-        <li v-for="(file, index) in pendingFileCopy.files" :key="index">
-          {{ file.name }}
-        </li>
-      </ul>
-    </template>
-    <p v-else>
-      {{ t('desktop.chat.localReferenceUnavailable') }}
-    </p>
-    <template #action>
-      <NButton @click="pendingFileCopy = null">
-        {{ t(pendingFileCopy?.files.length ? 'common.cancel' : 'common.close') }}
-      </NButton>
-      <NButton v-if="pendingFileCopy?.files.length" type="primary" :disabled="isSending" @click="confirmFileCopy">
-        {{ t('desktop.chat.addLocalFileCopy') }}
-      </NButton>
-    </template>
-  </NModal>
   <ComposerTextPreview
     :preview="pastedText.preview.value"
     :language="language"
