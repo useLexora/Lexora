@@ -57,14 +57,14 @@ it('prompts once for a group with unknown save state and respects cancellation',
 
 it('blocks loading views and rechecks writes and the session before moving', async () => {
   const f = fixture()
-  const surface = { session: { token: 'first' }, ready: false, pendingWrites: new Set(), documentInfo: { dirty: false } } as Parameters<typeof f.surfaces.set>[1]
+  const surface = { session: { token: 'first' }, ready: false, pendingWrites: new Map(), documentInfo: { dirty: false } } as Parameters<typeof f.surfaces.set>[1]
   f.surfaces.set('inline', surface)
   expect(await f.prepare(['files'], f.signal)).toBe(false)
   expect(f.warn).toHaveBeenCalledWith('files', f.signal, 'busy')
   surface.ready = true
   const plan = await f.prepare(['files'], f.signal)
   expect(plan && plan.validate()).toBe(true)
-  surface.pendingWrites!.add('upload')
+  surface.pendingWrites!.set('upload', null)
   expect(plan && plan.validate()).toBe(false)
   expect(await f.prepare(['files'], f.signal)).toBe(false)
   surface.pendingWrites!.clear()

@@ -9,7 +9,7 @@ import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { installContentWindowDragPreview, isWindowInDragPreview } from './contentWindowDragPreview'
 import { contentWindowBounds, observeContentWindowPlacement, supportsWindowPosition } from './contentWindowPlacement'
 import { holdKwinDropWindowTitle, prepareKwinTaskDrop, supportsKwinTaskDrag } from './kwinTaskDrag'
-import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
+import { isAllowedExternalUrl, isAllowedRendererNavigation, matchesExtensionViewUrl } from './security/navigationPolicy'
 import { applyWindowFrameAppearance, desktopWindowFrame, electronThemeColor, readDesktopWindowState } from './windowAppearance'
 
 interface Reservation {
@@ -68,7 +68,7 @@ export function resolveExtensionViewFrame(owner: BrowserWindow, url: string) {
     if (!window || window.webContents.isDestroyed() || window.webContents.mainFrame.detached)
       continue
     for (const frame of window.webContents.mainFrame.frames) {
-      if (frame.detached || frame.url !== url)
+      if (frame.detached || !matchesExtensionViewUrl(frame.url, url))
         continue
       if (match)
         return null

@@ -21,8 +21,9 @@ it('serves verified package media with range semantics and invalidates disposed 
     return new Response('selected content')
   })
   expect(protocol.validViewUrl(endpoint.url)).toBe(true)
+  expect(protocol.validViewUrl(`${endpoint.url}#section`)).toBe(true)
   const host = protocol.register(store.installed['tests.reader']!.current, 'host')
-  for (const url of [host.url, new URL('/__view.html', host.url).href, `${endpoint.url}?x`, `${endpoint.url}#x`, endpoint.url.replace('://', '://other@'), endpoint.url.replace('/__view.html', ':9999/__view.html'), 'invalid'])
+  for (const url of [host.url, new URL('/__view.html', host.url).href, `${endpoint.url}?x`, `${endpoint.url}?x#section`, endpoint.url.replace('://', '://other@'), endpoint.url.replace('/__view.html', ':9999/__view.html'), 'invalid'])
     expect(protocol.validViewUrl(url)).toBe(false)
   host.dispose()
   let respond!: (request: Request) => Promise<Response>
@@ -58,6 +59,7 @@ it('serves verified package media with range semantics and invalidates disposed 
   authorized = true
   endpoint.dispose()
   expect(protocol.validViewUrl(endpoint.url)).toBe(false)
+  expect(protocol.validViewUrl(`${endpoint.url}#section`)).toBe(false)
   expect((await respond(new Request(selectedUrl))).status).toBe(403)
   expect((await respond(new Request(url))).status).toBe(403)
 })

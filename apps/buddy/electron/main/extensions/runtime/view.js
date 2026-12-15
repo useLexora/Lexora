@@ -87,7 +87,9 @@ addEventListener('keydown', (event) => {
   if (state.snapshot.control && event.isTrusted && event.key === 'Escape')
     parent.postMessage({ channel: 'lexora-extension', token, dismiss: true }, '*')
 })
-addEventListener('pagehide', () => {
+addEventListener('pagehide', (event) => {
+  if (!event.isTrusted)
+    return
   replies.port1.close()
   controller.abort()
   for (const item of pending.values()) {
@@ -192,9 +194,12 @@ async function initialize() {
     if (typeof entry.render !== 'function')
       throw new Error('EXTENSION_VIEW_ENTRY_INVALID')
     await entry.render(api, document.querySelector('main'))
-    await request('view.ready')
+    if (!controller.signal.aborted)
+      await request('view.ready')
   }
   catch (error) {
+    if (controller.signal.aborted)
+      return
     controller.abort()
     document.querySelector('main').textContent = overlay ? '' : 'This plugin view could not be loaded.'
     void request('view.failed', { code: /^EXTENSION_[A-Z_]+$/.test(error?.message) ? error.message : 'EXTENSION_VIEW_FAILED' }).catch(() => {})

@@ -7,6 +7,7 @@ import viewSource from 'virtual:extension-runtime/view'
 import { fileRange } from '../../../platform/filesystem/fileRange'
 import { extensionResourceMimeType } from '../../../shared/extensions/extensionResources'
 import { EXTENSION_PROTOCOL } from '../../../shared/platform/desktopSchemes'
+import { matchesExtensionViewUrl } from '../security/navigationPolicy'
 
 type SelectedResourceReader = (id: string, request: Request, signal: AbortSignal) => Promise<Response>
 interface ExtensionEndpoint { token: string, url: string, kind: 'host' | 'view', package: ExtensionPackage, abort: AbortController, readSelected?: SelectedResourceReader }
@@ -36,7 +37,7 @@ export class ExtensionProtocol {
   validViewUrl(raw: string): boolean {
     try {
       const endpoint = this.#endpoints.get(new URL(raw).hostname)
-      return endpoint?.kind === 'view' && endpoint.url === raw
+      return endpoint?.kind === 'view' && matchesExtensionViewUrl(raw, endpoint.url)
     }
     catch { return false }
   }

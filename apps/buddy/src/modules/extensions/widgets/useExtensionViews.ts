@@ -23,7 +23,7 @@ export interface ExtensionControlBinding {
 }
 export interface ExtensionSurface {
   documentInfo?: ExtensionDocumentInfo
-  pendingWrites?: Set<string | symbol>
+  pendingWrites?: Map<string | symbol, (() => void) | null>
   settingsHeaderActions?: readonly ExtensionSettingsHeaderAction[]
   settingsHeaderActionsEnabled?: boolean
   input: ExtensionViewInput

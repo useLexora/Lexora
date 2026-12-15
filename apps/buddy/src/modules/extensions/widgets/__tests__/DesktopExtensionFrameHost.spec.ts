@@ -81,7 +81,7 @@ async function connect(frame: HTMLIFrameElement, token: string) {
     })
   }
   expect(await request('bootstrap', [port2])).toMatchObject({ token, ok: true })
-  return { request, events: (type: string) => replies.filter(reply => reply.event?.type === type) }
+  return { request, replies, close: () => port1.close(), events: (type: string) => replies.filter(reply => reply.event?.type === type) }
 }
 
 it('scopes broadcasts by extension and generation and header actions by exact view session', async () => {
@@ -155,18 +155,48 @@ it('protects pending state and concurrent file transfers until completion or can
   saving.resolve(null)
   await checkpoint
   expect(surface.pendingWrites?.size).toBe(0)
-  viewRequest.mockResolvedValueOnce('export').mockResolvedValueOnce('document')
+  viewRequest.mockResolvedValueOnce('export').mockResolvedValueOnce('document').mockResolvedValueOnce('created')
   await request('resources.beginSave')
   await request('documents.beginWrite')
+  await request('resources.beginCreate')
+  await request('resources.writeChunk', [], { id: 'created' })
   await request('documents.writeChunk', [], { id: 'document' })
-  expect(surface.pendingWrites?.size).toBe(2)
+  expect(surface.pendingWrites?.size).toBe(3)
   await request('resources.cancelSave', [], { id: 'export' })
+  await request('resources.commitSave', [], { id: 'created' })
   expect(surface.pendingWrites?.size).toBe(1)
   await request('documents.commitWrite', [], { id: 'document' })
   expect(surface.pendingWrites?.size).toBe(0)
   viewRequest.mockRejectedValueOnce(new Error('EXTENSION_STATE_SAVE_FAILED'))
   expect(await request('view.setState')).toMatchObject({ ok: false })
   expect(surface.pendingWrites?.size).toBe(0)
+})
+
+it('reconnects after a document reload and drops late replies from the old port', async () => {
+  const { show, viewRequest } = fixture()
+  const { frame, session, surface } = await show()
+  const first = await connect(frame(), session.token)
+  await first.request('view.ready')
+  surface.documentInfo = { title: 'First', dirty: false }
+  const pending = Promise.withResolvers<null>()
+  viewRequest.mockReturnValueOnce(pending.promise)
+  const id = post(window, frame().contentWindow!, session.token, 'view.ready')
+  const creation = Promise.withResolvers<string>()
+  viewRequest.mockReturnValueOnce(creation.promise)
+  post(window, frame().contentWindow!, session.token, 'resources.beginCreate')
+  first.close()
+  await vi.waitFor(() => expect(surface.ready).toBe(false))
+  expect(surface.documentInfo).toBeUndefined()
+  const second = await connect(frame(), session.token)
+  pending.resolve(null)
+  creation.resolve('late-upload')
+  await second.request('events.snapshot')
+  expect(surface.pendingWrites?.size).toBe(0)
+  expect(viewRequest).toHaveBeenCalledWith(session.id, session.generation, session.token, 'resources.cancelSave', { id: 'late-upload' })
+  expect(surface.ready).toBe(false)
+  expect(second.replies.some(reply => reply.id === id)).toBe(false)
+  await second.request('view.ready')
+  expect(surface.ready).toBe(true)
 })
 
 it('routes only the current frame to its registered document and keeps inactive tabs there while parked', async () => {

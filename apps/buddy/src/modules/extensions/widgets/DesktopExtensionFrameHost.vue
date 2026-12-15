@@ -92,6 +92,15 @@ function trackOwners(next: Set<Document>) {
     owners.add(doc)
   }
 }
+function resetDocument(frame: Frame) {
+  const { surface } = frame
+  surface.ready = false
+  delete surface.documentInfo
+  surface.settingsHeaderActions = []
+  surface.regions = []
+  for (const cancel of surface.pendingWrites?.values() ?? [])
+    cancel?.()
+}
 function disposeFrame(frame: Frame) {
   frame.replies?.close()
   frame.data.dispose()
@@ -120,10 +129,8 @@ function sync() {
     if (target === frame.element.ownerDocument)
       continue
     frames.delete(token)
-    if (frame.surface.session?.token === token) {
-      frame.surface.ready = false
-      delete frame.surface.documentInfo
-    }
+    if (frame.surface.session?.token === token)
+      resetDocument(frame)
     disposeFrame(frame)
   }
   for (const surface of views.surfaces.values()) {
@@ -214,25 +221,38 @@ function assertFocusedView(frame: Frame, errorCode: string) {
   if (!frame.visible || !frame.surface.visible || !frame.surface.eligible || !frame.surface.active || !frame.surface.ready || frame.surface.error || isOverlay(frame.surface) || document.visibilityState !== 'visible' || !document.hasFocus() || document.activeElement !== frame.element)
     throw new Error(errorCode)
 }
-async function viewRequest(surface: ExtensionSurface, session: ExtensionViewSession, method: string, params: JsonValue) {
-  const request = () => state.api.viewRequest(session.id, session.generation, session.token, method, params)
-  const begin = method === 'resources.beginSave' || method === 'documents.beginWrite'
+const uploadCancellation = new Map([
+  ['resources.beginSave', 'resources.cancelSave'],
+  ['resources.beginCreate', 'resources.cancelSave'],
+  ['documents.beginWrite', 'documents.cancelWrite'],
+])
+async function viewRequest(surface: ExtensionSurface, session: ExtensionViewSession, method: string, params: JsonValue, current: () => boolean) {
+  const request = (action = method, input = params) => state.api.viewRequest(session.id, session.generation, session.token, action, input)
+  const cancel = uploadCancellation.get(method)
   const finish = ['resources.commitSave', 'resources.cancelSave', 'documents.commitWrite', 'documents.cancelWrite'].includes(method)
-  if (!begin && !finish && method !== 'view.setState' && method !== 'view.setDocumentInfo')
+  if (!cancel && !finish && method !== 'view.setState' && method !== 'view.setDocumentInfo')
     return request()
-  const writes = surface.pendingWrites ??= new Set()
+  const writes = surface.pendingWrites ??= new Map()
   const pending = Symbol('pending-write')
-  writes.add(pending)
+  writes.set(pending, null)
+  if (finish && params && typeof params === 'object' && 'id' in params && typeof params.id === 'string')
+    writes.delete(params.id)
   try {
     const result = await request()
-    if (begin && typeof result === 'string')
-      writes.add(result)
+    if (cancel && typeof result === 'string') {
+      const abort = () => {
+        writes.delete(result)
+        void request(cancel, { id: result }).catch(() => {})
+      }
+      if (current())
+        writes.set(result, abort)
+      else
+        abort()
+    }
     return result
   }
   finally {
     writes.delete(pending)
-    if (finish && params && typeof params === 'object' && 'id' in params && typeof params.id === 'string')
-      writes.delete(params.id)
   }
 }
 async function receive(event: MessageEvent) {
@@ -245,12 +265,27 @@ async function receive(event: MessageEvent) {
     || !event.source || event.source !== frame.element.contentWindow) {
     return
   }
+  const replies = frame.replies ?? event.ports[0]
+  if (!replies)
+    return
+  const current = () => frames.get(session.token) === frame && frame.surface.session === session && frame.replies === replies
   if (data.method === 'bootstrap') {
     if (frame.replies || event.ports.length !== 1 || typeof data.id !== 'string' || !/^[\da-f-]{36}$/.test(data.id))
       return
-    frame.replies = event.ports[0]
+    frame.replies = replies
+    replies.addEventListener('close', () => {
+      if (!current())
+        return
+      delete frame.replies
+      frame.started = performance.now()
+      frame.ping = null
+      frame.data.clearObservations()
+      resetDocument(frame)
+      sync()
+    }, { once: true })
+    replies.start()
   }
-  else if (!frame.replies || event.ports.length) {
+  else if (event.ports.length) {
     return
   }
   const document = frame.element.ownerDocument
@@ -300,9 +335,9 @@ async function receive(event: MessageEvent) {
       value = null
     }
     else {
-      value = await viewRequest(frame.surface, session, data.method, data.params)
+      value = await viewRequest(frame.surface, session, data.method, data.params, current)
     }
-    if (frames.get(data.token) !== frame || frame.surface.session !== session)
+    if (!current())
       return
     if (data.method === 'clipboard.read')
       assertFocusedView(frame, 'EXTENSION_CLIPBOARD_UNAVAILABLE')
@@ -324,7 +359,7 @@ async function receive(event: MessageEvent) {
   catch (error) {
     value = extensionErrorCode(error)
   }
-  if (frames.get(data.token) === frame && frame.surface.session === session)
+  if (current())
     send(session.token, frame, { id: data.id, ok, value })
 }
 function focused(event: Event) {

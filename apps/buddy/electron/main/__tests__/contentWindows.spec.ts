@@ -293,7 +293,7 @@ describe('workbench content window admission', () => {
     const pickers = createExtensionPickers(getWindow)
     const signal = new AbortController().signal
     const selection = { filters: [], multiple: false }
-    const frame = { url: session.url }
+    const frame = { url: `${session.url}#section` }
     bindExtensionViewNavigation(f.desktop, url => url === session.url)
     const first = f.child('context').window
     const second = f.child('context').window
@@ -340,9 +340,14 @@ describe('workbench content window admission', () => {
     const save = () => pickers.selectSavePath(session, 'Save', 'output.txt', new AbortController().signal)
     await expect(save()).rejects.toThrow('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
     child.webContents.mainFrame.frames = [frame]
-    f.webContents.mainFrame.frames = [{ ...frame }]
+    f.webContents.mainFrame.frames = [{ url: `${session.url}#another` }]
     await expect(save()).rejects.toThrow('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
     expect(native.showSaveDialog).not.toHaveBeenCalled()
+    for (const url of [`${session.url}?other#section`, `${session.url}/other#section`, 'lexora-extension://other/__view.html#section']) {
+      child.webContents.mainFrame.frames = [{ url }]
+      expect(resolveExtensionViewFrame(f.desktop, session.url)?.window).toBe(f.desktop)
+    }
+    child.webContents.mainFrame.frames = [frame]
     f.webContents.mainFrame.frames = []
     const dialog = deferred<{ canceled: boolean, filePath: string }>()
     native.showSaveDialog.mockReturnValueOnce(dialog.promise)
