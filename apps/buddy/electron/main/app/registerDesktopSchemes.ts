@@ -10,7 +10,7 @@ export function registerDesktopSchemes(): void {
     { scheme: AVATAR_PROTOCOL, privileges: base },
     { scheme: ATTACHMENT_PROTOCOL, privileges: cors },
     { scheme: ARTIFACT_PROTOCOL, privileges: cors },
-    { scheme: FILE_PROTOCOL, privileges: stream },
+    { scheme: FILE_PROTOCOL, privileges: cors },
     { scheme: RENDERER_PROTOCOL, privileges: { ...base, codeCache: true } },
     { scheme: EXTENSION_PROTOCOL, privileges: cors },
     { scheme: FILE_ICON_PROTOCOL, privileges: base },

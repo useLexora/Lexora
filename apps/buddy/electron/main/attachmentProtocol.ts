@@ -68,7 +68,12 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
 
   void protocol.handle(ARTIFACT_PROTOCOL, allowRendererRead(request => handleMediaRequest(request, runtime, fileReader)))
 
-  void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader))
+  const readFileMedia = (request: Request) => handleMediaRequest(request, runtime, fileReader)
+  const readPreview = allowRendererRead(readFileMedia)
+  void protocol.handle(FILE_PROTOCOL, (request) => {
+    const { hostname } = new URL(request.url)
+    return hostname === 'media' || hostname === 'task-media' ? readPreview(request) : readFileMedia(request)
+  })
 
   return () => {
     previews.clear()
