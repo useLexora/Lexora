@@ -255,18 +255,12 @@ describe('local file copies in a Linux workspace', () => {
     expect(flow.resources.resources.value).toEqual([])
   })
 
-  it('requires explicit consent for file paste, and prevents a stale confirmation or directory drop inserting paths', async () => {
+  it('imports a drop once and rejects mixed directories without inserting paths', async () => {
     const flow = await mountFlow(true)
-    flow.pasteImages()
-    expect(flow.transfer.pendingFileCopy.value?.origin).toBe('clipboard')
-    expect(flow.resources.resources.value).toEqual([])
-    flow.draftId.value = 'another-draft'
-    flow.transfer.confirmFileCopy()
-    expect(flow.resources.resources.value).toEqual([])
     const drop = (directory: boolean) => {
       const event = new Event('drop', { bubbles: true, cancelable: true })
       Object.defineProperty(event, 'dataTransfer', { value: {
-        files: [new File(['contents'], 'note.txt')],
+        files: [new File(['contents'], 'note.txt'), ...directory ? [new File([], 'folder')] : []],
         items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: directory }) }],
         getData: () => 'file:///local/note.txt',
       } })
@@ -274,21 +268,18 @@ describe('local file copies in a Linux workspace', () => {
       expect(event.defaultPrevented).toBe(true)
     }
     drop(true)
-    expect(flow.transfer.pendingFileCopy.value?.files).toEqual([])
-    flow.transfer.confirmFileCopy()
+    expect(flow.errors.map(String)).toEqual(['Error: Local reference rejected'])
     expect(flow.resources.resources.value).toEqual([])
     drop(false)
-    expect(flow.transfer.pendingFileCopy.value?.origin).toBe('file')
-    expect(flow.resources.resources.value).toEqual([])
+    expect(flow.resources.resources.value).toHaveLength(1)
     flow.accepting.resolve()
     flow.uploading.resolve()
-    flow.transfer.confirmFileCopy()
     await vi.waitFor(() => expect([...flow.storedText.values()]).toEqual(['contents']))
     expect(flow.editor.getText()).not.toContain('file:///')
     expect([...flow.records.values()][0]).toMatchObject({ storage: 'snapshot', name: 'note.txt' })
   })
 
-  it('does not turn a file URI transfer into text, while plain text and confirmed clipboard images still work', async () => {
+  it('does not turn a file URI transfer into text, while plain text and clipboard images still work', async () => {
     const flow = await mountFlow(true)
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', { value: {
@@ -299,14 +290,11 @@ describe('local file copies in a Linux workspace', () => {
     flow.editor.view.dom.dispatchEvent(paste)
     expect(paste.defaultPrevented).toBe(true)
     expect(flow.editor.getText()).toBe('')
-    flow.transfer.confirmFileCopy()
     flow.pasteText('plain text')
     expect(flow.editor.getText()).toBe('plain text')
-    expect(flow.transfer.pendingFileCopy.value).toBeNull()
     flow.pasteImages()
     flow.accepting.resolve()
     flow.uploading.resolve()
-    flow.transfer.confirmFileCopy()
     await vi.waitFor(() => expect(flow.storedFiles.size).toBe(2))
     expect([...flow.records.values()]).toEqual([
       expect.objectContaining({ storage: 'snapshot', name: 'red.png', nameSource: 'clipboard' }),

@@ -8,6 +8,7 @@ import type { CreateAutomationToolOptions } from './automations/createAutomation
 import type { BrowserCapabilityHost } from './browser/BrowserCapabilityService'
 import type { BuddiesService } from './buddies/BuddiesService'
 import type { McpConnectorService } from './connectors/mcp/McpConnectorService'
+import type { ReferenceSnapshotAccessOptions } from './conversations/ReferenceSnapshotAccess'
 import type { SessionReferenceServices } from './conversations/SessionReferenceService'
 import type { ImageGenerationGateway } from './images/ImageGenerationGateway'
 import type { ImageGenerationServiceOptions } from './images/ImageGenerationService'
@@ -50,7 +51,7 @@ export interface BuddyCapabilityServices {
   pluginBuilder: PluginAuthoringService
   skillAuthoring: Omit<SkillAuthoringServices, 'conversations'>
   artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & SessionReferenceServices['artifacts']
-  attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes'>
+  attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes' | 'prepareSnapshotDelivery'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost
   presentBrowser: (source: BrowserPresentationSource) => Promise<void>
@@ -61,7 +62,7 @@ export interface BuddyCapabilityServices {
   webService: Pick<WebCapabilityService, 'search' | 'fetch'>
   conversations: SessionReferenceServices['conversations']
   publications: SessionReferenceServices['publications'] & ImageReferenceAccessOptions['publications']
-  executions: ImageReferenceAccessOptions['executions']
+  executions: ImageReferenceAccessOptions['executions'] & NonNullable<ReferenceSnapshotAccessOptions['executions']>
   runInputs: ImageReferenceAccessOptions['inputs']
   runEvents: ImageReferenceAccessOptions['events']
   references: SessionReferenceRepository
@@ -125,7 +126,6 @@ export function createBuddyCapabilityFactory(
         signal,
         references: services.referenceSnapshots,
         executions: services.executions,
-        publications: services.publications,
         attachments: services.attachmentService,
         linuxWorkspace: context.linuxWorkspace,
         linuxSessionWorkspace: context.linuxSessionWorkspace,

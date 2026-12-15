@@ -32,9 +32,9 @@ export class InputMaterialProjectionBudget {
     this.#remaining = Math.max(0, bytes)
   }
 
-  project(text: string, readAvailable: boolean, metadataBytes = 0): { text: string, deferred: boolean } {
+  project(text: string, readAvailable: boolean | 'preview', metadataBytes = 0): { text: string, deferred: boolean } {
     const bytes = new TextEncoder().encode(JSON.stringify(text)).byteLength - 2 + metadataBytes
-    if ((!readAvailable || text.length <= INPUT_MATERIAL_INLINE_LIMIT) && bytes <= this.#remaining) {
+    if ((readAvailable !== true || text.length <= INPUT_MATERIAL_INLINE_LIMIT) && bytes <= this.#remaining) {
       this.#remaining -= bytes
       return { text, deferred: false }
     }

@@ -325,8 +325,8 @@ describe('saved reference input projection', () => {
     expect(input.prompt.length).toBeLessThan(3000)
     expect(saved.content).toMatchObject({ materialProjection: { deferredReferences: true, deferredResourceIds: [] } })
   })
-  it('projects uploaded text by message/resource identity and preserves the original through replay', async () => {
-    const f = await checkedTurns()
+  it.each([true, false])('projects uploaded text and preserves the original through replay with toolCall=%s', async (toolCall) => {
+    const f = await checkedTurns({ toolCall })
     const text = `${'冻结附件😀。'.repeat(5000)}END_OF_SNAPSHOT`
     const draft = await f.draft('long-attachment', 'long.txt', Buffer.from(text))
     const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'attachment-start' })
@@ -338,6 +338,7 @@ describe('saved reference input projection', () => {
     expect(input.prompt).toContain(`"sourceMessageId":"${sourceRun.triggeringMessageId}"`)
     expect(input.prompt).toContain('"referenceId":"long-attachment"')
     expect(input.prompt).not.toContain('END_OF_SNAPSHOT')
+    expect(input.prompt).not.toContain('lexora_reference_read')
     expect(input.prompt.length).toBeLessThan(2500)
     expect(await f.attachments.readText(input.attachmentIds[0]!, null, turn.conversationId)).toBe(text)
     const scratch = f.paths.conversationWorkspace(turn.conversationId)
@@ -345,14 +346,16 @@ describe('saved reference input projection', () => {
     const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [], messageId: sourceRun.triggeringMessageId, prompt: input.prompt })
     const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, new AttachmentToolWorkspace(scratch), readBuddyUserMessageContent(saved.content))
     expect(JSON.parse(manifest.split('\n')[1]!)[0]).toMatchObject({ content: 'file_only', snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' } })
-    const linuxManifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined, readBuddyUserMessageContent(saved.content))
+    const linuxManifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined, readBuddyUserMessageContent(saved.content), { canUse: () => toolCall })
     expect(JSON.parse(linuxManifest.split('\n')[1]!)[0]).toEqual({
       attachmentId: input.attachmentIds[0],
       label: '[FILE#1]',
       name: 'long.txt',
       mimeType: 'text/plain',
       content: 'file_only',
-      snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' },
+      ...toolCall
+        ? { readTool: 'lexora_reference_read', copyTool: 'lexora_reference_materialize', snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' } }
+        : { snapshotReference: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId } },
     })
     const regenerated = await f.turns.regenerateAssistant({ conversationId: turn.conversationId, sourceRunId: turn.runId, requestId: 'attachment-replay' })
     expect(createRunInputRepository(f.database).findByRunId(regenerated.runId)?.prompt).toBe(input.prompt)
@@ -501,6 +504,20 @@ describe('attachment working copies', () => {
     const input = createBuddyInputReference({ attachmentIds: [available.id], resourceLabels: recovery.resourceLabels, images: [], messageId: 'message', prompt: 'Inspect the files' })
     const manifest = await fixture.attachments.materializeInputResources(input, turn.conversationId, new AttachmentToolWorkspace(scratch))
     expect(JSON.parse(manifest.split('\n')[1]!)).toMatchObject([{ attachmentId: available.id, label: '[FILE#2]' }])
+  })
+
+  it('keeps an ordinary desktop ZIP selection as a live local reference', async () => {
+    const f = await checkedTurns()
+    const path = join(f.root, 'archive.zip')
+    await writeFile(path, Buffer.from('uninspected'))
+    const [resource] = await f.service.registerFiles({ draftId: 'local-zip', paths: [path] })
+    const draft = f.drafts.open({ draftId: 'local-zip', initialContent: { ...createBuddyUserContent('Inspect'), panelResourceIds: [resource!.resourceId] }, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope: { kind: 'global' }, now: new Date().toISOString() })
+    const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'local-zip' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.prompt).toContain('localReference')
+    expect(input.prompt).toContain(JSON.stringify(path))
+    expect(input.attachmentIds).toEqual([])
+    expect(f.attachments.listForConversation(turn.conversationId)).toEqual([])
   })
 
   it('keeps an explicitly saved copy separate from the original and does not follow it during materialization', async () => {
@@ -698,9 +715,10 @@ describe('isolated Linux inputs', () => {
     expect(input.prompt).not.toContain('host only')
     expect(input.prompt).not.toContain('localReference')
     const [first, second] = input.attachmentIds
-    const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [{ attachmentId: first!, mimeType: 'image/png' }], messageId: 'message', prompt: input.prompt })
-    const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined)
-    expect(JSON.parse(manifest.split('\n')[1]!)).toEqual([
+    const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [{ attachmentId: first!, mimeType: 'image/png' }], messageId: f.runs.findById(turn.runId)!.triggeringMessageId, prompt: input.prompt })
+    const sent = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(message => message.id === reference.messageId)!
+    const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined, readBuddyUserMessageContent(sent.content))
+    expect(JSON.parse(manifest.split('\n')[1]!)).toMatchObject([
       { attachmentId: first, label: '[FILE#1]', content: 'native', mimeType: 'image/png', name: 'image.png' },
       { attachmentId: second, label: '[FILE#2]', content: 'text', mimeType: 'text/plain', name: 'report.txt' },
     ])

@@ -2,7 +2,6 @@
 import type { ComponentPublicInstance } from 'vue'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
-import { BUDDY_ATTACHMENT_DIALOG_EXTENSIONS } from '@buddy-shared/conversation/attachmentPolicy'
 import { Add20Regular, ArrowLeft16Regular, ArrowUpload20Regular, ChatMultiple20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { NButton, NInput } from 'naive-ui'
@@ -33,7 +32,6 @@ const sourcePickerQuery = shallowRef('')
 const sourcePopoverThemeOverrides = { padding: '8px' } as const
 const sourceTrigger = useTemplateRef<ComponentPublicInstance>('sourceTrigger')
 const copyInput = useTemplateRef<HTMLInputElement>('copyInput')
-const copyFormats = BUDDY_ATTACHMENT_DIALOG_EXTENSIONS.map(extension => `.${extension}`).join(',')
 
 watch(show, (visible) => {
   sourceMenuView.value = 'menu'
@@ -90,7 +88,7 @@ function handleDocumentKeydown(event: KeyboardEvent) {
 <template>
   <input
     v-if="copyLocalFiles" ref="copyInput" type="file" hidden multiple
-    data-testid="composer-local-file-copy" :accept="copyFormats" :disabled="disabled" @change="attachCopies"
+    data-testid="composer-local-file-copy" :disabled="disabled" @change="attachCopies"
   >
   <ContentWindowPopover
     placement="top-start"
@@ -120,7 +118,7 @@ function handleDocumentKeydown(event: KeyboardEvent) {
     <div
       v-if="show"
       class="desktop-chat-composer__source-menu grid w-fit min-w-[min(8.5rem,_calc(100vw_-_2rem))] max-w-[min(13rem,_calc(100vw_-_2rem))] gap-[0.125rem] overflow-hidden"
-      :class="{ 'is-files': sourceMenuView === 'files', 'is-copy': copyLocalFiles && sourceMenuView === 'menu' }"
+      :class="{ 'is-files': sourceMenuView === 'files' }"
     >
       <template v-if="sourceMenuView === 'menu'">
         <button
@@ -129,11 +127,8 @@ function handleDocumentKeydown(event: KeyboardEvent) {
           @click="chooseLocalFiles"
         >
           <DesktopIcon class="desktop-chat-composer__source-action-icon" :component="ArrowUpload20Regular" />
-          <span>{{ t(copyLocalFiles ? 'desktop.chat.addLocalFileCopy' : 'desktop.chat.addLocalFile') }}</span>
+          <span>{{ t('desktop.chat.addLocalFile') }}</span>
         </button>
-        <p v-if="copyLocalFiles" class="mx-[0.35rem] mt-0 mb-1 text-xs leading-relaxed text-muted">
-          {{ t('desktop.chat.localFileCopyHint') }}
-        </p>
         <button
           class="desktop-chat-composer__source-action grid w-full grid-cols-[1.1rem_minmax(0,_1fr)] py-[0.36rem] px-[0.35rem] gap-x-2 text-[0.8rem] leading-[1.35]"
           type="button"
@@ -202,11 +197,6 @@ function handleDocumentKeydown(event: KeyboardEvent) {
 .desktop-chat-composer__source-menu {
   interpolate-size: allow-keywords;
   transition: width 160ms var(--buddy-motion-state-easing);
-
-  &.is-copy {
-    width: min(19rem, calc(100vw - 2rem));
-    max-width: min(19rem, calc(100vw - 2rem));
-  }
 
   &.is-files {
     width: min(22rem, calc(100vw - 2rem));

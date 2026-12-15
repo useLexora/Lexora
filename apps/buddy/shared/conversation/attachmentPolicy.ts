@@ -1,4 +1,4 @@
-import { BUDDY_MEDIA_EXTENSIONS, isAttachmentImageMimeType, isDocumentMimeType } from './attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from './attachmentFormats'
 
 export const BUDDY_ATTACHMENT_COUNT_LIMIT = 16
 export const BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT = 32 * 1024 * 1024
@@ -8,14 +8,6 @@ export const BUDDY_TEXT_ATTACHMENT_MIME_TYPES: readonly string[] = ['application
 export function isTextAttachmentMimeType(mimeType: string): boolean {
   return mimeType.startsWith('text/') || BUDDY_TEXT_ATTACHMENT_MIME_TYPES.includes(mimeType)
 }
-
-export const BUDDY_IMAGE_ATTACHMENT_EXTENSIONS = [
-  'gif',
-  'jpeg',
-  'jpg',
-  'png',
-  'webp',
-] as const
 
 export const BUDDY_TEXT_ATTACHMENT_EXTENSIONS = [
   'bash',
@@ -59,13 +51,6 @@ export const BUDDY_TEXT_ATTACHMENT_EXTENSIONS = [
   'yml',
   'zsh',
 ] as const
-
-export const BUDDY_ATTACHMENT_DIALOG_EXTENSIONS = [
-  'pdf',
-  ...Object.keys(BUDDY_MEDIA_EXTENSIONS).map(extension => extension.slice(1)),
-  ...BUDDY_IMAGE_ATTACHMENT_EXTENSIONS,
-  ...BUDDY_TEXT_ATTACHMENT_EXTENSIONS,
-]
 
 export interface BuddyAttachmentUpload {
   nameSource?: 'file' | 'clipboard'

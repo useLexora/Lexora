@@ -19,6 +19,7 @@ import { ImageGenerationMaterialStore } from '../../images/ImageGenerationMateri
 import { ImageReadingMaterialStore } from '../../images/ImageReadingMaterialStore'
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { BuddyAgentRunError } from '../../runs/runError'
+import { projectAttachmentPrompt } from '../context/attachmentGuidelines'
 import { createBuddySessionExtensions } from '../extensions/createBuddySessionExtensions'
 import { createBuddySession } from './createBuddySession'
 import { createReusableBuddySession } from './createReusableBuddySession'
@@ -229,19 +230,25 @@ export class BuddySessionFactory {
         materializeInput: async (input, images) => {
           const message = this.#options.services.getInputProjection?.(blueprint.conversationId, input.messageId)
           const projection = message?.materialProjection
-          if (run.purpose !== 'conversation.compaction') {
+          const model = session.session.model
+          const active = extensions.runContext.current
+          const compacting = run.purpose === 'conversation.compaction'
+          if (!compacting) {
             const requiredTools: string[] = []
-            if (projection?.deferredReferences || projection?.deferredResourceIds.length)
+            if (projection?.deferredReferences)
               requiredTools.push(REFERENCE_TOOLS.list.name, REFERENCE_TOOLS.read.name)
             if (message?.hasSessionReferences && extensions.runContext.current?.inputMessageIds?.has(input.messageId))
               requiredTools.push(SESSION_SEARCH_TOOL, SESSION_READ_TOOL)
-            const model = session.session.model
             if (requiredTools.length && (!model || !supportsModelToolCalls(model) || !extensions.toolCapabilities.canUse(requiredTools, { model })))
               throw new Error('MODEL_INPUT_UNSUPPORTED')
           }
-          const resources = await this.#options.services.attachmentService.materializeInputResources(input, blueprint.conversationId, inputWorkspace, message)
+          const resolveSource = this.#options.services.resolveInputAttachment
+          const resources = await this.#options.services.attachmentService.materializeInputResources(input, blueprint.conversationId, inputWorkspace, message, {
+            canUse: name => !compacting && !!model && supportsModelToolCalls(model) && extensions.toolCapabilities.canUse([name], { model }),
+            resolveSource: active && !compacting && resolveSource ? (id, messageId) => resolveSource(blueprint.conversationId, active.runId, id, messageId, active.signal) : undefined,
+          })
           return [
-            { text: input.prompt, type: 'text' as const },
+            { text: projectAttachmentPrompt(input, projection?.deferredResourceIds), type: 'text' as const },
             ...resources ? [{ text: resources, type: 'text' as const }] : [],
             ...input.images.flatMap((reference) => {
               const prepared = images?.get(reference.attachmentId)

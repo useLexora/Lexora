@@ -12,6 +12,8 @@ import type { AttachmentToolWorkspace } from './AttachmentToolWorkspace'
 import type { InputMaterialProjector } from './InputMaterialProjector'
 import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
+import { escapeLiteralMarkers } from '../../../shared/conversation/buddyUserReferenceText'
+import { REFERENCE_TOOLS } from '../conversations/referenceSnapshotToolContract'
 import { AttachmentError } from './AttachmentError'
 import { AttachmentImageStore } from './AttachmentImageStore'
 import { getAttachmentLabels } from './attachmentLabels'
@@ -50,13 +52,13 @@ export class AttachmentInputMaterializer {
       : ids
     if (selectedIds.length === 0)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
-    const materialized = await this.materializePrompt(selectedIds, '', conversationId)
-    if (materialized.images.length !== selectedIds.length)
-      throw new AttachmentError('VALIDATION_FAILED')
-    return {
-      images: materialized.images,
-      records: materialized.records,
-    }
+    const records = selectedIds.map((id) => {
+      const record = this.#reader.get(id, { conversationId })
+      if (!isAttachmentImageMimeType(record.mimeType))
+        throw new AttachmentError('VALIDATION_FAILED')
+      return record
+    })
+    return { records, images: await this.#loadImages(records, 'delivery') }
   }
 
   async materializePrompt(
@@ -79,26 +81,57 @@ export class AttachmentInputMaterializer {
     }
   }
 
-  async materializeInputResources(input: BuddyInputReferenceV1, conversationId: string, workspace: AttachmentToolWorkspace | undefined, message?: Pick<BuddyUserMessageContentV1, 'materialProjection' | 'resourceSnapshots'> | null): Promise<string> {
+  async materializeInputResources(
+    input: BuddyInputReferenceV1,
+    conversationId: string,
+    workspace: AttachmentToolWorkspace | undefined,
+    message?: Pick<BuddyUserMessageContentV1, 'materialProjection' | 'resourceSnapshots'> | null,
+    tools?: {
+      canUse: (name: string) => boolean
+      resolveSource?: (id: string, sourceMessageId: string) => { sourceMessageId: string, referenceId: string } | undefined
+    },
+  ): Promise<string> {
     const ids = input.attachmentIds ?? [...input.images, ...input.documents ?? []].map(file => file.attachmentId)
     const records = ids.map(id => this.#reader.get(id, { conversationId }))
+    validateTotalBytes(records.map(record => record.sizeBytes))
     const nativeIds = new Set([...input.images, ...input.documents ?? []].map(file => file.attachmentId))
     const labels = input.resourceLabels ?? getAttachmentLabels(records, input.prompt)
     const resources = await Promise.all(records.map(async (record) => {
-      const bytes = await this.#reader.read(record)
-      if (bytes.length !== record.sizeBytes || (isDocumentMimeType(record.mimeType) && !hasDocumentSignature(record.mimeType, bytes)))
-        throw new AttachmentError('VALIDATION_FAILED')
-      const savedResource = message?.resourceSnapshots.find(resource => resource.attachmentId === record.id)
-      const deferred = savedResource && message?.materialProjection?.deferredResourceIds.includes(savedResource.resourceId)
+      const metadata = await this.#reader.inspect(record)
+      if (!metadata.isFile || metadata.size !== record.sizeBytes)
+        throw new AttachmentError('ATTACHMENT_INVALID')
+      const saved = record.messageId === input.messageId && message?.resourceSnapshots.find(resource => resource.attachmentId === record.id)
+      const identity = tools?.resolveSource && record.messageId
+        ? tools.resolveSource(record.id, record.messageId)
+        : saved ? { sourceMessageId: input.messageId, referenceId: saved.resourceId } : undefined
+      const deferred = saved && message?.materialProjection?.deferredResourceIds.includes(saved.resourceId)
+      const label = labels[record.id]
+      const text = isTextAttachmentMimeType(record.mimeType)
+      const supplied = text && !!saved && !deferred
+        && input.prompt.includes(`${label} ${JSON.stringify(escapeLiteralMarkers(record.name))} (TEXT)\n`)
+      const content = nativeIds.has(record.id) ? 'native' : supplied ? 'text' : 'file_only'
+      const archive = identity && (/\.zip$/i.test(record.name) || ['application/octet-stream', 'application/zip', 'application/x-zip-compressed'].includes(record.mimeType)) && tools?.canUse(REFERENCE_TOOLS.archive.name)
+      const read = identity && text && !supplied && (!tools || tools.canUse(REFERENCE_TOOLS.read.name))
+      const path = await workspace?.materialize(record, async () => {
+        const bytes = await this.#reader.read(record)
+        if (bytes.length !== record.sizeBytes || (isDocumentMimeType(record.mimeType) && !hasDocumentSignature(record.mimeType, bytes)))
+          throw new AttachmentError('VALIDATION_FAILED')
+        return bytes
+      })
       return {
-        ...(deferred ? { snapshotRead: { sourceMessageId: input.messageId, referenceId: savedResource.resourceId, kind: 'attachment' } } : {}),
-        ...(!workspace && savedResource && !deferred ? { snapshotReference: { sourceMessageId: input.messageId, referenceId: savedResource.resourceId } } : {}),
+        ...(read ? { snapshotRead: { ...identity, kind: 'attachment' } } : identity && (!workspace || archive) ? { snapshotReference: identity } : {}),
+        ...archive ? { archiveTool: REFERENCE_TOOLS.archive.name } : {},
+        ...read && tools ? { readTool: REFERENCE_TOOLS.read.name } : {},
+        ...identity && !workspace && tools?.canUse(REFERENCE_TOOLS.materialize.name) ? { copyTool: REFERENCE_TOOLS.materialize.name } : {},
+        ...content === 'file_only' && isAttachmentImageMimeType(record.mimeType) && tools?.canUse('lexora_image_read')
+          ? { imageTool: 'lexora_image_read', imageSource: path ?? `attachment:${record.id}` }
+          : {},
         attachmentId: record.id,
-        label: labels[record.id],
+        label,
         name: record.name,
         mimeType: record.mimeType,
-        ...(workspace ? { path: await workspace.materialize(record, bytes), sourcePath: record.sourcePath } : {}),
-        content: nativeIds.has(record.id) ? 'native' : isTextAttachmentMimeType(record.mimeType) && !deferred ? 'text' : 'file_only',
+        ...(path ? { path, sourcePath: record.sourcePath } : {}),
+        content,
       }
     }))
     return resources.length ? `<attachment_resources>\n${JSON.stringify(resources)}\n</attachment_resources>` : ''
@@ -137,11 +170,15 @@ export class AttachmentInputMaterializer {
       }
       return record
     })
+    return this.#loadImages(records)
+  }
+
+  async #loadImages(records: AttachmentRecord[], intent?: 'delivery'): Promise<ImageContent[]> {
     validateTotalBytes(records.map(record => record.sizeBytes))
     return Promise.all(records.map(async (record) => {
       try {
         return {
-          data: (await this.#reader.read(record)).toString('base64'),
+          data: (await this.#reader.read(record, intent)).toString('base64'),
           mimeType: record.mimeType,
           type: 'image' as const,
         }
@@ -167,9 +204,12 @@ export class AttachmentInputMaterializer {
       const metadata = await this.#reader.inspect(record)
       if (!metadata.isFile || metadata.size !== record.sizeBytes || metadata.size > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
         throw new AttachmentError('ATTACHMENT_INVALID')
-      const bytes = await this.#reader.read(record)
       const directory = this.#imageDirectory(conversationId)
-      images.set(record.id, await this.#images.prepare(record, bytes, directory, model))
+      const prepared = await this.#images.prepare(record, { sha256: metadata.sha256, read: () => this.#reader.read(record) }, directory, model)
+      const current = await this.#reader.inspect(record)
+      if (!current.isFile || current.size !== record.sizeBytes || current.sha256 !== metadata.sha256)
+        throw new AttachmentError('ATTACHMENT_INVALID')
+      images.set(record.id, prepared)
     }
     return images
   }
@@ -235,7 +275,7 @@ export class AttachmentInputMaterializer {
           : { images: [toImageReference(record)], missingAttachmentId: null }
       }
       catch (error) {
-        if (isFileNotFound(error))
+        if (isFileNotFound(error) || (error instanceof AttachmentError && error.code === 'ATTACHMENT_NOT_FOUND'))
           return { images: [], missingAttachmentId: id }
         throw error
       }

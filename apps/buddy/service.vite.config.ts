@@ -6,7 +6,7 @@ import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
-const externalPackages = new Set(['@earendil-works/pi-codemode', '@silvia-odwyer/photon-node'])
+const externalPackages = new Set(['@earendil-works/pi-codemode', '@silvia-odwyer/photon-node', 'yauzl'])
 
 function packageName(id: string) {
   return id.startsWith('@') ? id.split('/').slice(0, 2).join('/') : id.split('/')[0]!

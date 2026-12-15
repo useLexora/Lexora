@@ -133,6 +133,7 @@ import { ConversationPurgeService } from './conversations/ConversationPurgeServi
 import { createExtensionReferenceCapabilities } from './conversations/extensionReferenceCapabilities'
 import { createExtensionTaskCapabilities } from './conversations/extensionTaskCapabilities'
 import { ExtensionTaskContext } from './conversations/ExtensionTaskContext'
+import { ReferenceSnapshotAccess } from './conversations/ReferenceSnapshotAccess'
 import { registerConversationArchiveRpc } from './conversations/registerConversationArchiveRpc'
 import { registerConversationCleanupRpc } from './conversations/registerConversationCleanupRpc'
 import { registerConversationRpc } from './conversations/registerConversationRpc'
@@ -1148,6 +1149,13 @@ export async function startBuddyService(
       }),
       approvalService,
       attachmentService,
+      resolveInputAttachment: (conversationId, runId, id, messageId, signal) => new ReferenceSnapshotAccess({
+        conversationId,
+        getRunId: () => runId,
+        signal,
+        references: extensionReferences,
+        executions: executionRecords,
+      }).resolveInputAttachment(id, messageId),
       getInputProjection: (conversationId, messageId) => extensionReferences.inputProjection(conversationId, messageId),
       changeCaptureService,
       mutations,

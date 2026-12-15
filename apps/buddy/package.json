@@ -61,6 +61,7 @@
     "semver": "^7.8.5",
     "smol-toml": "^1.9.1",
     "yaml": "2.9.0",
+    "yauzl": "3.4.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -87,6 +88,7 @@
     "@types/semver": "^7.8.0",
     "@types/turndown": "^5.0.6",
     "@types/ws": "8.18.1",
+    "@types/yauzl": "3.4.0",
     "@unocss/core": "66.10.5",
     "@uselexora/lexora-buddy-core": "workspace:*",
     "@vicons/fluent": "^0.13.0",

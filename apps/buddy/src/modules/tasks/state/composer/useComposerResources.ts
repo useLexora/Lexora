@@ -165,8 +165,11 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       ...[...pendingResourceIds].filter(id => entries.get(id)?.resource.draftId === options.draftId.value),
     ])
     const empty = { ids: [], pending: Promise.resolve() }
-    if (!files.length)
+    if (!files.length) {
+      if (options.copyLocalFiles?.value)
+        options.onLocalReferenceRejected?.()
       return empty
+    }
     if (currentIds.size + files.length > BUDDY_ATTACHMENT_COUNT_LIMIT) {
       options.onLimitExceeded()
       return empty
