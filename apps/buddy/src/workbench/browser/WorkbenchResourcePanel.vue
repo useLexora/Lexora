@@ -66,9 +66,9 @@ const tabMenu = useResourcePanelMenu({
     void nextTick(() => tabsScrollRoot.value?.ownerDocument.getElementById(`${panelId}-${id}`)?.focus())
   },
 })
-const { overlayTarget, marker } = useContentWindowPopup(tabMenu.show, tabMenu.dismiss)
+const { overlayTarget, marker } = useContentWindowPopup(tabMenu.show, tabMenu.dismiss, undefined, true)
 const tabMenuPlacement = computed(() => {
-  const host = overlayTarget.value?.ownerDocument.defaultView
+  const host = tabsScrollRoot.value?.ownerDocument.defaultView
   if (!host)
     return 'bottom-start'
   const { x, y } = tabMenu.position.value
@@ -229,7 +229,7 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
           </div>
         </DragDropProvider>
       </div>
-      <ContentWindowPopover v-if="tabs.length && actions.length" v-model:show="menuOpen" trigger="click" placement="bottom-start" :show-arrow="false" :theme-overrides="{ padding: '4px' }">
+      <ContentWindowPopover v-if="tabs.length && actions.length" v-model:show="menuOpen" over-browser trigger="click" placement="bottom-start" :show-arrow="false" :theme-overrides="{ padding: '4px' }">
         <template #trigger="triggerProps">
           <button v-bind="triggerProps" class="desktop-task-context-panel__add grid w-8 h-8 flex-none self-center place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer" :class="{ 'is-open': menuOpen }" type="button" data-testid="context-add-tab" :aria-label="t('desktop.context.addTab')" :aria-expanded="menuOpen" aria-haspopup="menu">
             <DesktopIcon :component="Add20Regular" />

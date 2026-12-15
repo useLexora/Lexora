@@ -1,8 +1,10 @@
 import { Buffer } from 'node:buffer'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { popupDocument } from '../fixtures/context-content-windows.mjs'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 import { selectComposerPermission } from '../fixtures/model-controls.mjs'
 
@@ -16,6 +18,7 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
       hits.push(pathname)
       response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Draft ${pathname}</title><link rel="icon" href="data:,">
         <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}</style>
+        <div id="feedback" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484"></div>
         <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>`)
       return
     }
@@ -44,7 +47,7 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     await useSyntheticCredentialStorage(desktop)
     await desktop.page.evaluate(async (baseUrl) => {
       const providers = window.lexoraDesktop.localChat.providers
-      await providers.upsertCustom({ id: 'browser-fixture', displayName: 'Browser fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'browser-fixture', name: 'Browser fixture', input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
+      await providers.upsertCustom({ id: 'browser-fixture', displayName: 'Browser fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'browser-fixture', name: 'Browser fixture', input: ['text', 'image'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
       const stop = providers.onAuthChallenge((challenge) => {
         if (challenge.providerId === 'browser-fixture' && challenge.type === 'secret')
           void providers.respondToAuth(challenge.challengeId, 'offline-fixture-key')
@@ -89,7 +92,13 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
         expect(available(await current())).toBe(true)
       }
       calls.shift().next.resolve({ tool, args })
-      const last = (await current()).messages.at(-1)
+      const payload = await current()
+      if (name === 'snapshot' && args.mode === 'screenshot') {
+        const content = payload.messages.at(-1).content
+        expect(Array.isArray(content)).toBe(true)
+        return content.find(item => item.type === 'image_url')?.image_url.url.split(',')[1]
+      }
+      const last = payload.messages.at(-1)
       const result = typeof last.content === 'string' ? last.content : last.content[0].text
       return JSON.parse(result.split('\n')[0])
     }
@@ -108,13 +117,80 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     const surface = page.getByTestId('browser-guest-surface').last()
     expect((await surface.boundingBox()).y).toBe((await bar.boundingBox()).y)
     const original = await viewport()
-    const input = first.elements.find(element => element.role === 'textbox')
+    const capture = clip => app.evaluate(async ({ webContents }, { url, clip }) => {
+      const target = webContents.getAllWebContents().find(page => page.getURL() === url)
+      return (await target.capturePage(clip)).toPNG().toString('base64')
+    }, { url, clip })
+    const initialScale = await guest('devicePixelRatio')
+    const zoom = async (factor) => {
+      await page.evaluate(async (factor) => {
+        const [guest] = await window.lexoraDesktop.browser.listGuests()
+        await window.lexoraDesktop.browser.setZoomFactor(guest.sessionId, factor)
+      }, factor)
+      await page.getByTestId('browser-return-control').click()
+      await expect.poll(() => guest('devicePixelRatio')).toBeCloseTo(initialScale * factor)
+    }
+    await zoom(1.25)
+    expect((await call('snapshot', {})).pageId).toBe(first.pageId)
+    const base = await capture()
+    const region = await capture({ x: 20, y: 355, width: 210, height: 90 })
+    const atCursor = () => capture({ x: 100, y: 394, width: 26, height: 30 })
+    const background = await atCursor()
+    const nodes = await guest('document.documentElement.outerHTML')
+    await call('act', { action: { kind: 'clickAt', x: 80, y: 315 } })
+    await expect.poll(async () => (await atCursor()) !== background).toBe(true)
+    expect(await guest('document.documentElement.outerHTML')).toBe(nodes)
+    await page.getByTestId('browser-more').click()
+    const popup = await popupDocument(page)
+    expect(popup).not.toBe(page)
+    const menu = popup.locator('.n-dropdown-menu')
+    for (const selector of [undefined, '#feedback', undefined]) {
+      const png = await call('snapshot', { mode: 'screenshot', selector })
+      expect(png === (selector ? region : base)).toBe(true)
+      await expect(menu).toBeVisible()
+    }
+    const file = test.info().outputPath('cursor.png')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, file)
+    await call('act', { action: { kind: 'clickAt', x: 80, y: 315 } })
+    await expect.poll(async () => (await atCursor()) !== background).toBe(true)
+    await popup.getByText('截图', { exact: true }).click()
+    await expect(menu).toBeHidden()
+    await expect.poll(() => readFile(file).then(bytes => bytes.toString('base64') === base, () => false)).toBe(true)
+    await page.getByTestId('browser-take-control').click()
+    await expect(page.getByTestId('browser-return-control')).toBeVisible()
+    await expect.poll(async () => (await capture()) === base).toBe(true)
+    await page.evaluate(async () => {
+      const [guest] = await window.lexoraDesktop.browser.listGuests()
+      window.picking = window.lexoraDesktop.browser.pickElement(guest.sessionId, crypto.randomUUID())
+    })
+    await app.evaluate(({ webContents }, url) => {
+      const target = webContents.getAllWebContents().find(page => page.getURL() === url)
+      for (const type of ['mouseMove', 'mouseDown', 'mouseUp'])
+        target.sendInputEvent({ type, x: 100, y: 394, button: 'left', clickCount: 1 })
+    }, url)
+    const selected = await page.evaluate(() => window.picking)
+    expect(selected).toMatchObject({ status: 'selected', element: { attributes: { id: 'feedback' } } })
+    const { source, text: quote, element } = selected
+    expect(await page.evaluate(input => window.lexoraDesktop.browser.locateElement(input), { source, text: quote, element })).toBe(true)
+    await page.getByTestId('browser-return-control').click()
+    await page.getByTestId('browser-more').click()
+    await expect(menu).toBeVisible()
+    for (const selector of ['#feedback', undefined]) {
+      expect((await capture()) === base).toBe(false)
+      const png = await call('snapshot', { mode: 'screenshot', selector })
+      expect(png === (selector ? region : base)).toBe(true)
+    }
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await zoom(1)
+    const input = (await call('snapshot', {})).elements.find(element => element.role === 'textbox')
     const filled = await call('act', { action: { kind: 'fill', ref: input.ref, text: 'pending draft' } })
     expect(filled.tabId, JSON.stringify(filled).slice(0, 180)).toBe(first.tabId)
     await expect(bar).toBeVisible()
-    expect(await guest('document.documentElement.lastElementChild.inert && document.elementFromPoint(120,110).tagName')).toBe('INPUT')
-    await call('snapshot', { mode: 'screenshot' })
-    expect(await guest('document.documentElement.lastElementChild.inert')).toBe(false)
+    expect(await guest('document.elementFromPoint(120,110).tagName')).toBe('INPUT')
+    expect(await guest('document.documentElement.outerHTML')).toBe(nodes)
     const text = (await call('snapshot', {})).elements.find(element => element.name === 'Rename draft' && element.role === 'text')
     expect(text).toBeDefined()
     const edited = await call('act', { action: { kind: 'dblclick', ref: text.ref } })

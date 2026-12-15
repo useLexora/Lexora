@@ -71,7 +71,9 @@ export const cdpDomSnapshotSchema = z.object({
 })
 
 export const cdpLayoutMetricsSchema = z.object({
+  visualViewport: z.object({ clientHeight: z.number().nonnegative() }).optional(),
   cssVisualViewport: z.object({
+    zoom: z.number().positive().optional(),
     clientHeight: z.number().nonnegative(),
     clientWidth: z.number().nonnegative(),
     pageX: z.number(),

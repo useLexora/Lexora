@@ -1,6 +1,6 @@
 import process from 'node:process'
 import { held, place, sweep, withoutDragPlacement } from '../fixtures/chrome-tab-drag.mjs'
-import { add, browser, chooseClosingAction, detach, draftServer, isolatedMouse, members, menu, nativeClose, owners, panel, persisted, prepareTasks, readGuest, row, rows, screenCenter, selectTask, tab } from '../fixtures/context-content-windows.mjs'
+import { add, browser, chooseClosingAction, detach, draftServer, isolatedMouse, members, menu, nativeClose, owners, panel, persisted, popupDocument, prepareTasks, readGuest, row, rows, screenCenter, selectTask, tab } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 test('two context windows keep different live pages across task changes; merging A into B and returning preserves the native guest', async ({ buddy }) => {
@@ -41,9 +41,9 @@ test('two context windows keep different live pages across task changes; merging
   }
   await tab(first.child, a.id).click({ button: 'right' })
   const merge = `context-group-to-${second.group}`
-  await expect(first.child.getByTestId(merge)).toBeVisible()
+  await expect((await popupDocument(first.child)).getByTestId(merge)).toBeVisible()
   await expect(page.getByTestId(merge)).toHaveCount(0)
-  await expect.poll(() => owners(app, pair)).toEqual([[], [second.windowId]])
+  await expect.poll(() => owners(app, pair)).toEqual([[first.windowId], [second.windowId]])
   await chooseClosingAction(first.child, merge)
   await expect.poll(() => members(second.child)).toEqual([b.id, changesB, a.id, changes])
   await expect.poll(() => owners(app, pair)).toEqual([[second.windowId], []])
@@ -63,20 +63,82 @@ test('two context windows keep different live pages across task changes; merging
   const detached = await detach(desktop, page, a.id)
   await expect.poll(() => owners(app, [a.wc])).toEqual([[detached.windowId]])
   await detached.child.getByTestId('browser-more').click()
-  const more = detached.child.locator('.n-dropdown-menu:visible')
+  const more = (await popupDocument(detached.child)).locator('.n-dropdown-menu:visible')
   await expect(more).toBeVisible()
   await detached.child.keyboard.press('Escape')
   await expect(more).toBeHidden()
   await tab(detached.child, a.id).click({ button: 'right' })
-  await expect(detached.child.getByTestId('context-tab-main')).toBeVisible()
+  const moveBack = (await popupDocument(detached.child)).getByTestId('context-tab-main')
+  await expect(moveBack).toBeVisible()
   await detached.child.keyboard.press('Escape')
-  await expect(detached.child.getByTestId('context-tab-main')).toBeHidden()
+  await expect(moveBack).toBeHidden()
   await expect.poll(() => owners(app, [a.wc])).toEqual([[detached.windowId]])
   await nativeClose(detached.native)
   await expect.poll(() => detached.child.isClosed()).toBe(true)
   await expect.poll(() => members(page)).toEqual([changes])
   await expect.poll(() => app.evaluate(({ webContents }, id) => !!webContents.fromId(id), a.wc)).toBe(false)
   expect(await readGuest(app, b.wc)).toEqual(b.original)
+})
+
+test('browser menus keep the live view attached and route keyboard, zoom and transparent clicks to the correct window', async ({ buddy }) => {
+  test.skip(process.platform !== 'linux', 'Uses input on the worker-owned Xvfb display')
+  await using server = await draftServer()
+  const desktop = await prepareTasks(buddy, 'browser-overlay')
+  const { app, page } = desktop
+  const mouse = await isolatedMouse(app)
+  const live = await browser(app, page, `http://127.0.0.1:${server.address().port}/overlay`, 'unchanged')
+  const guest = expression => app.evaluate(({ webContents }, { wc, expression }) => webContents.fromId(wc).executeJavaScript(expression), { wc: live.wc, expression })
+  await guest(`window.clicks = 0; window.frames = 0; window.onclick = () => ++clicks;
+    requestAnimationFrame(function tick() {
+      document.body.style.background = ++frames % 2 ? '#336699' : '#446699';
+      requestAnimationFrame(tick)
+    })`)
+  async function check(owner, native) {
+    const windowId = await native.evaluate(win => win.id)
+    const click = async (element) => {
+      const { x, y } = await screenCenter({ native }, element)
+      await mouse('mousemove', x, y, 'click', 1)
+    }
+    const more = owner.getByTestId('browser-more')
+    await expect(more).toBeEnabled()
+    await click(more)
+    const layer = await popupDocument(owner, '.browser-zoom')
+    expect(layer).not.toBe(owner)
+    expect(await layer.evaluate(() => typeof window.lexoraDesktop)).toBe('undefined')
+    const menu = layer.locator('.n-dropdown-menu')
+    await expect(menu).toHaveCSS('opacity', '1')
+    const frame = await guest('frames')
+    await expect.poll(() => guest('frames')).toBeGreaterThan(frame + 5)
+    expect(await owners(app, [live.wc])).toEqual([[windowId]])
+    const reset = layer.locator('.browser-zoom__value')
+    await click(layer.locator('.browser-zoom button').last())
+    await expect(reset).toHaveText('110%')
+    await click(reset)
+    await expect(reset).toHaveText('100%')
+    await mouse('key', 'Escape')
+    await expect(menu).toBeHidden()
+    await expect(more).toBeFocused()
+    await mouse('key', 'Return')
+    await expect(menu).toHaveCSS('opacity', '1')
+    await mouse('key', 'Down')
+    await expect(menu.locator('.n-dropdown-option-body--pending')).toHaveCount(1)
+    const rect = await menu.boundingBox()
+    const { bounds, zoom } = await native.evaluate(win => ({ bounds: win.getContentBounds(), zoom: win.webContents.getZoomFactor() }))
+    const before = await guest('clicks')
+    await mouse('mousemove', Math.round(bounds.x + (rect.x - 5) * zoom), Math.round(bounds.y + (rect.y + 100) * zoom), 'click', 1)
+    await expect(menu).toBeHidden()
+    await expect.poll(() => guest('clicks')).toBe(before + 1)
+    expect(await guest('document.hasFocus()')).toBe(true)
+    expect(await readGuest(app, live.wc)).toEqual(live.original)
+  }
+  await check(page, await app.browserWindow(page))
+  const group = await detach(desktop, page, live.id)
+  await group.native.evaluate((win) => {
+    win.setBounds({ x: 200, y: 40, width: 850, height: 740 })
+    win.webContents.setZoomFactor(1.25)
+  })
+  await expect.poll(() => group.child.evaluate(() => innerWidth)).toBe(680)
+  await check(group.child, group.native)
 })
 
 test('XTest drags a live browser from one existing native context window onto another', async ({ buddy }) => {
@@ -92,6 +154,8 @@ test('XTest drags a live browser from one existing native context window onto an
   await tab(page, a.id).click()
   const main = { native: await app.browserWindow(page) }
   await place(main, { x: 14, y: 12, width: 1100, height: 700 })
+  // A pending resize event cancels native tab drags even after innerWidth changes.
+  await expect.poll(() => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(innerWidth))))).toBe(1100)
   const mainId = await main.native.evaluate(win => win.id)
   const startTab = await screenCenter(main, tab(page, a.id))
   const outside = { x: 1280, y: 820 }

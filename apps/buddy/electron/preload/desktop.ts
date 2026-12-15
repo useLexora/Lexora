@@ -8,7 +8,7 @@ import type { SshHostChange, SshImportProgress } from '../../shared/spaces/linux
 import type { BackupOptions } from '../../shared/storage/backupScope'
 import type { StorageProgress } from '../../shared/storage/storageApi'
 import type { BackupConfiguration, SyncConnectionInput, SyncState } from '../../shared/sync/syncApi'
-import type { ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowKind, ContentWindowOpenOptions, ContentWindowPlacement, ContentWindowPlacementChange, DesktopAppInfo, DesktopOpenTarget, DesktopWindowState, LexoraConfigPatch, LexoraDesktopApi } from '../shared/desktopApi'
+import type { ContentOverlayRegion, ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowKind, ContentWindowOpenOptions, ContentWindowPlacement, ContentWindowPlacementChange, DesktopAppInfo, DesktopOpenTarget, DesktopWindowState, LexoraConfigPatch, LexoraDesktopApi } from '../shared/desktopApi'
 import type { DesktopCommandId } from '../shared/desktopCommands'
 import type { DesktopUpdateAction, DesktopUpdateState } from '../shared/desktopUpdates'
 import { ipcRenderer, webUtils } from 'electron'
@@ -37,6 +37,9 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
 
   return {
     contentWindows: Object.freeze({
+      reserveOverlay: (owner: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentOverlayReserve, owner),
+      layoutOverlay: (ticket: string, regions: ContentOverlayRegion[]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentOverlayLayout, ticket, regions),
+      onOverlayDismiss: (listener: (ticket: string) => void) => subscribe(DESKTOP_IPC_CHANNELS.contentOverlayDismiss, listener),
       verifyTaskReturn: (source: string, release: ContentWindowDragPoint, target: string, enter: ContentWindowDragPoint) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowVerifyTaskReturn, source, { ...release }, target, { ...enter }),
       supportsCursorPreview: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowSupportsCursorPreview),
       supportsDragPlacement: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.contentWindowSupportsDragPlacement),

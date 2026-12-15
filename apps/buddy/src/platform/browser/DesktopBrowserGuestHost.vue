@@ -7,6 +7,7 @@ import type { BrowserGuestCatalog } from './BrowserGuestCatalog'
 import type { BrowserGuestSurface } from './browserGuestSurface'
 import type { SurfaceLayout, SurfaceLayoutGeometry, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
+import { attachContentOverlay } from '@/platform/desktop/contentOverlay'
 import { hiddenSurfaceGeometry } from '@/shared/ui/surfaces/surfaceLayout'
 
 import { browserSurfaceOccluded } from './browserSurfaceOcclusion'
@@ -147,7 +148,8 @@ function layoutOptions(entry: BrowserGuestEntry, surface?: BrowserGuestSurface):
   }
 }
 
-function observeOverlays(doc: Document): () => void {
+function observeOverlays(doc: Document, name: string): () => void {
+  const detachOverlay = attachContentOverlay(doc, name)
   const owner = doc.defaultView!
   let frame = 0
   const schedule = () => {
@@ -169,6 +171,7 @@ function observeOverlays(doc: Document): () => void {
   doc.addEventListener('transitionend', schedule, true)
   doc.addEventListener('animationend', schedule, true)
   return () => {
+    detachOverlay()
     observer.disconnect()
     owner.cancelAnimationFrame(frame)
     doc.removeEventListener('transitionend', schedule, true)
@@ -259,7 +262,7 @@ function removeGuest(entry: BrowserGuestEntry): void {
 }
 
 function scheduleLayout(): void {
-  const documents = new Set<Document>()
+  const documents = new Map<Document, string>()
   for (const entry of guests.values()) {
     const surface = surfaces.get(entry.descriptor.sessionId)
     const doc = surface?.element.ownerDocument ?? document
@@ -268,7 +271,7 @@ function scheduleLayout(): void {
     if (foreign && !nativeName)
       continue
     if (surface && doc.defaultView)
-      documents.add(doc)
+      documents.set(doc, nativeName ?? 'main')
     if (entry.element.ownerDocument !== doc) {
       entry.layout?.dispose()
       entry.layout = null
@@ -291,9 +294,9 @@ function scheduleLayout(): void {
       observations.delete(doc)
     }
   }
-  for (const doc of documents) {
+  for (const [doc, name] of documents) {
     if (!observations.has(doc))
-      observations.set(doc, observeOverlays(doc))
+      observations.set(doc, observeOverlays(doc, name))
   }
   props.layout.invalidate()
 }

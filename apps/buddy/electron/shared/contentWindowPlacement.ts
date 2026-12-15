@@ -7,6 +7,16 @@ export const contentWindowPlacementSchema = z.object({
   height: z.number().int().positive().max(32768),
 }).strict().refine(value => (value.x === undefined) === (value.y === undefined))
 
+export const contentOverlayRegionsSchema = z.array(z.object({
+  x: z.number().min(-32768).max(32768),
+  y: z.number().min(-32768).max(32768),
+  width: z.number().positive().max(32768),
+  height: z.number().positive().max(32768),
+  radius: z.number().nonnegative().max(32768),
+}).strict()).max(32)
+
+export type ContentOverlayRegion = z.infer<typeof contentOverlayRegionsSchema>[number]
+
 export const contentWindowDragPointSchema = z.object({
   x: z.number().int().min(-2147483648).max(2147483647),
   y: z.number().int().min(-2147483648).max(2147483647),

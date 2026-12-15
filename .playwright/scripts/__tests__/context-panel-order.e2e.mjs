@@ -1,3 +1,4 @@
+import { popupDocument } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 test('resource tabs move by pointer and keyboard without activating, detaching, or crossing the pin boundary', async ({ buddy }) => {
@@ -12,7 +13,8 @@ test('resource tabs move by pointer and keyboard without activating, detaching, 
   await panel.getByRole('button', { name: '浏览器', exact: true }).click()
   for (let i = 0; i < 2; i++) {
     await panel.getByTestId('context-add-tab').click()
-    await page.getByRole('menuitem', { name: '浏览器', exact: true }).click()
+    const popup = await popupDocument(page, '.desktop-task-context-panel__menu')
+    await popup.getByRole('menuitem', { name: '浏览器', exact: true }).click()
   }
 
   const tabs = panel.getByRole('tab')
@@ -24,9 +26,10 @@ test('resource tabs move by pointer and keyboard without activating, detaching, 
   const row = id => panel.locator('[data-resource-tab]').filter({ has: page.locator(`[role="tab"][id="${id}"]`) })
   await expect(tab(third)).toHaveAttribute('aria-selected', 'true')
   await tab(first).click({ button: 'right' })
-  await page.locator('.n-dropdown-menu:visible').getByText('固定', { exact: true }).click()
+  const menu = await popupDocument(page)
+  await menu.locator('.n-dropdown-menu:visible').getByText('固定', { exact: true }).click()
   await expect(row(first)).toHaveAttribute('data-pinned', 'true')
-  await expect(page.locator('.n-dropdown-menu')).toHaveCount(0)
+  await expect(menu.locator('.n-dropdown-menu')).toHaveCount(0)
 
   async function holdOver(source, destination) {
     const from = await tab(source).boundingBox()
@@ -50,7 +53,7 @@ test('resource tabs move by pointer and keyboard without activating, detaching, 
 
   await tab(second).focus()
   await page.keyboard.press('Shift+F10')
-  await expect(page.locator('.n-dropdown-menu:visible').getByText('向左移动标签')).toBeVisible()
+  await expect((await popupDocument(page)).locator('.n-dropdown-menu:visible').getByText('向左移动标签')).toBeVisible()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')

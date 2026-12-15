@@ -9,12 +9,12 @@ import type { BrowserSecurityPage, BrowserSecuritySession } from './BrowserSecur
 import { randomUUID } from 'node:crypto'
 import { DESKTOP_BROWSER_ERROR_CODES } from '../../../shared/browser/browserDesktopApi'
 import { browserZoomFactorSchema, stepBrowserZoom } from '../../../shared/browser/browserPreferences'
-import { BrowserActionCursor } from './BrowserActionCursor'
 import { BrowserDebugger } from './BrowserDebugger'
 import { BrowserElementPicker } from './BrowserElementPicker'
 import { BrowserHostError } from './BrowserHostError'
 import { BrowserNetworkAuthorization } from './BrowserNetworkAuthorization'
 import { BrowserPageActivity } from './BrowserPageActivity'
+import { BrowserPageFeedback } from './BrowserPageFeedback'
 import { BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
@@ -141,7 +141,7 @@ export class BrowserPageSession {
   #activity: BrowserPageActivity | null = null
   pageReady = createBrowserPageDeferred()
   securityPolicy: BrowserSecurityPolicy | null = null
-  readonly cursor = new BrowserActionCursor()
+  feedback: BrowserPageFeedback | null = null
   semanticDriver: SemanticBrowserDriver | null = null
   shouldClearBootstrapHistory = true
   readonly state: BrowserSessionState
@@ -184,6 +184,7 @@ export class BrowserPageSession {
   }
 
   invalidateElementReferences(): void {
+    void this.feedback?.clear()
     this.documentVersion += 1
     this.state.documentVersion = this.documentVersion
     this.cancelElementPick()
@@ -279,7 +280,14 @@ export class BrowserPageSession {
       operationTimeoutMs: this.#options.operationTimeoutMs,
       onAbort: reason => this.#destroyPage(page, reason),
     })
-    this.elementPicker = new BrowserElementPicker(this.#connection, () => page.getZoomFactor())
+    this.feedback = new BrowserPageFeedback(this.#connection, async () => {
+      const painted = await page.executeJavaScriptInIsolatedWorld?.(1001, [{
+        code: 'new Promise(resolve => { const timer = setTimeout(() => resolve(false), 1000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true) })) })',
+      }])
+      if (painted !== true)
+        throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Could not confirm a clean browser frame')
+    })
+    this.elementPicker = new BrowserElementPicker(this.#connection, () => page.getZoomFactor(), this.feedback)
     this.#listen(page.debugger, 'message', (_event: unknown, method: string, params: Record<string, unknown>) => {
       this.elementPicker?.handleDebuggerMessage(method, params)
     })
@@ -302,11 +310,8 @@ export class BrowserPageSession {
     page.setZoomMode('isolated')
     page.setZoomFactor(this.state.zoomFactor)
     this.semanticDriver = new SemanticBrowserDriver({
-      cursor: {
-        visible: () => this.page === page && this.state.visible && this.state.workState === 'working',
-        show: point => this.cursor.show(page, point),
-        clear: () => this.cursor.clear(),
-      },
+      feedback: this.feedback,
+      cursorVisible: () => this.page === page && this.state.visible && this.state.workState === 'working',
       connection: this.#connection,
       createId: this.#options.createId,
       page,
@@ -734,7 +739,7 @@ export class BrowserPageSession {
       this.semanticDriver?.dispose()
     }
     catch {}
-    void this.cursor.clear()
+    this.feedback = null
     this.semanticDriver = null
     for (const removeListener of this.#listeners) {
       try {

@@ -5,6 +5,7 @@ import { browserQuote } from '../../../../shared/browser/__tests__/browserSelect
 import { browserPickResultSchema } from '../../../../shared/browser/browserSelection'
 import { BrowserDebugger } from '../BrowserDebugger'
 import { BrowserElementPicker } from '../BrowserElementPicker'
+import { BrowserPageFeedback } from '../BrowserPageFeedback'
 
 function fixture(snapshot: unknown = { status: 'selected', text: browserQuote.text, element: browserQuote.element }) {
   const viewport = { clientWidth: 200, clientHeight: 100, pageX: 0, pageY: 0 }
@@ -23,7 +24,8 @@ function fixture(snapshot: unknown = { status: 'selected', text: browserQuote.te
       return { result: { value: snapshot } }
     return {}
   })
-  const picker = new BrowserElementPicker(new BrowserDebugger({ attach: vi.fn(), detach: vi.fn(), isAttached: () => true, sendCommand }), () => 2)
+  const connection = new BrowserDebugger({ attach: vi.fn(), detach: vi.fn(), isAttached: () => true, sendCommand })
+  const picker = new BrowserElementPicker(connection, () => 2, new BrowserPageFeedback(connection, async () => {}))
   const mouse = (type: string) => ({ type, button: 'left', x: 100, y: 80 } as MouseInputEvent)
   return { picker, sendCommand, mouse, viewport }
 }
