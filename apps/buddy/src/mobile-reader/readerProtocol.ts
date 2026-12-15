@@ -49,6 +49,11 @@ export const readerMessageSchema = schema.object({
     name: schema.string(),
     description: schema.string(),
     available: schema.boolean(),
+    fileCard: schema.object({
+      title: schema.string(),
+      format: schema.string(),
+      tone: schema.enum(['pdf', 'sheet', 'document', 'slides', 'other']),
+    }).strict().optional(),
     photo: schema.object({
       revision: id,
       status: schema.enum(['idle', 'loading', 'ready', 'failed', 'unavailable']),
@@ -142,7 +147,7 @@ export const readerActionSchema = schema.discriminatedUnion('action', [
   action('regenerate', { id }),
   action('followup', { id }),
   action('detail', { id }),
-  action('resource', { id, resourceId: id, revision: id.optional() }),
+  action('resource', { id, resourceId: id, revision: id.optional(), options: schema.literal(true).optional() }),
   action('photo-thumbnail', { id, resourceId: id, revision: id, retry: schema.literal(true).optional() }),
   action('copy', { id: schema.string().optional(), runId: id.optional(), text: schema.string(), feedback: schema.literal('message').optional() }),
   action('link', { href: schema.string() }),

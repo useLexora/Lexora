@@ -2,6 +2,8 @@ package app.uselexora.mobile.ui
 
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
+import app.uselexora.mobile.session.InputAttachment
+import app.uselexora.mobile.session.InputFile
 import app.uselexora.mobile.session.MobileOperationFailure
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +42,8 @@ enum class AttachmentRetry(val labelRes: Int) {
     Resume(R.string.incoming_retry), ChooseFile(R.string.attachment_choose_again),
 }
 
+enum class AttachmentStatus { Ready, Busy, Waiting, Attention }
+
 data class MobileAttachmentItem(
     val id: String,
     val name: String,
@@ -47,7 +51,11 @@ data class MobileAttachmentItem(
     val stateLabel: String,
     val canRemove: Boolean,
     val retry: AttachmentRetry? = null,
+    val file: InputFile? = null,
+    val progress: Float? = null,
+    val status: AttachmentStatus = AttachmentStatus.Ready,
 ) {
+    val snapshot get() = InputAttachment(id, name, mimeType, file)
     val transferId: String? get() = id.takeIf { it.startsWith("transfer:") }?.removePrefix("transfer:")
     val ready: Boolean get() = transferId == null
 }
@@ -151,6 +159,8 @@ class MobileUiState {
     var questions by mutableStateOf<List<JSONObject>>(emptyList())
     var questionsSupported by mutableStateOf(false)
     var branches by mutableStateOf<List<JSONObject>>(emptyList())
+    internal var inputThumbnails: InputThumbnails? = null
+    internal var previewEpoch by mutableIntStateOf(0)
     var attachments by mutableStateOf<List<MobileAttachmentItem>>(emptyList())
     internal var resultRead by mutableStateOf<ResultReadObservation?>(null)
     var stoppingRunId by mutableStateOf<String?>(null)

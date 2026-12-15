@@ -31,6 +31,15 @@ import app.uselexora.mobile.ui.ResultReadObservation
 import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.ReaderArtifactContext
+import app.uselexora.mobile.ui.InputThumbnails
+import app.uselexora.mobile.ui.MobileAttachmentItem
+import app.uselexora.mobile.ui.AttachmentRetry
+import app.uselexora.mobile.ui.AttachmentStatus
+import app.uselexora.mobile.ui.TaskFileCopies
+import app.uselexora.mobile.session.InputFile
+import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.storage.TransferStore
+import app.uselexora.mobile.storage.LocalStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -336,6 +345,127 @@ class SharedReaderInstrumentedTest {
         } finally {
             compose.runOnUiThread { app.uselexora.mobile.ui.MobileAppearance.selectSkin(context, original) }
         }
+    }
+
+    @Test fun compactPhotosReuseVerifiedPhoneCopiesOfflineWithoutFetchingMissingFiles() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
+        val partition = "photo-test-${java.util.UUID.randomUUID()}"
+        val id = java.util.UUID.randomUUID().toString()
+        val file = File(File(context.filesDir, "staging").apply { mkdirs() }, id)
+        context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> file.outputStream().use { input.copyTo(it) } }
+        val hash = MobileFiles.hash(file)
+        val metadata = JSONObject().put("name", "photo.png").put("mimeType", "image/png").put("sizeBytes", file.length()).put("sha256", hash)
+        val record = JSONObject().put("partition", partition).put("id", id).put("inputId", "input").put("kind", "upload")
+            .put("state", "adopted").put("path", file.absolutePath).put("file", metadata).put("attachmentId", "photo")
+            .put("contentVersion", hash).put("resourceId", "binding")
+        fun image(key: String) = JSONObject(metadata.toString()).put("kind", "attachment").put("resourceId", "attachment:$key")
+            .put("revision", hash).put("bindingId", "binding").put("availability", "ready")
+        LocalStore(context).use { store -> TransferStore(context).use { transfers ->
+            try {
+                transfers.save(record)
+                val copies = TaskFileCopies(context, transfers, store)
+                val downloads = java.util.concurrent.atomic.AtomicInteger()
+                val thumbnails = InputThumbnails(context, transfers)
+                fun source(owner: String, client: app.uselexora.mobile.network.ProductClient? = null) = ReaderArtifactContext(
+                    owner, "branch", client, schemas, localFile = copies::forThumbnail, inputThumbnail = thumbnails::cached,
+                ) { _, _ ->
+                    downloads.incrementAndGet(); error("Unexpected download")
+                }
+                turn = ReaderTurnContext(ConversationTarget("task", "branch"), enabled = true)
+                artifactContext = source(partition)
+                fun document(name: String) = JSONObject().put("kind", "attachment").put("resourceId", "attachment:$name")
+                    .put("name", name).put("mimeType", "application/octet-stream").put("availability", "ready").put("revision", "v1")
+                val documents = listOf("旅行手册.pdf", "预算明细.xlsx", "行程安排.docx")
+                messages = listOf(
+                    message("files", "帮我核对这三份资料。", "user").put("resources", JSONArray(documents.map(::document))),
+                    message("reply", "预算和行程一致。要把路线图也放进手册吗？"),
+                    message("mixed", "加上这张图。", "user").put("resources", JSONArray().put(image("photo")).put(document("路线图.pdf"))),
+                )
+                val night = androidx.compose.runtime.mutableStateOf(false)
+                val state = MobileUiState().apply {
+                    screen = MobileScreen.Conversation; conversationReady = true; viewBranchId = "branch"
+                    this.messages = this@SharedReaderInstrumentedTest.messages
+                    inputThumbnails = thumbnails
+                    selectedTask = JSONObject().put("id", "task").put("title", "旅行手册排版")
+                    connected = true; inputEnabled = true; sendEnabled = true; modelLabel = "Lexora"
+                    attachments = listOf(MobileAttachmentItem("binding", "photo.png", "image/png", "", true, file = InputFile.from(record)),
+                        MobileAttachmentItem("doc", "前言.docx", "", "", true), MobileAttachmentItem("sheet", "清单.xlsx", "", "", true))
+                }
+                compose.setContent {
+                    val local = androidx.compose.ui.platform.LocalContext.current
+                    val input = androidx.compose.runtime.remember { EditText(local).apply { showSoftInputOnFocus = false; setText("把这些材料也加上。") } }
+                    LexoraTheme(darkTheme = night.value) { MobileShell(state, input, { _, _ -> }) { modifier ->
+                        AndroidView(factory = { ReaderView(it).also { reader -> host = reader } }, modifier = modifier, onRelease = { it.dispose() })
+                    } }
+                }
+                update()
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("attachment-thumbnail", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+                until("document.querySelector('.photo-preview img')?.naturalWidth > 0 && document.querySelectorAll('.message-file').length === 4")
+                compose.onAllNodesWithTag("attachment-card").assertCountEquals(3).fetchSemanticsNodes().forEach {
+                    val side = 56 * context.resources.displayMetrics.density
+                    assertEquals(side, it.boundsInRoot.width, 1f)
+                    assertEquals(side, it.boundsInRoot.height, 1f)
+                }
+                assertEquals("true", js("""(() => {
+                    const items = [...document.querySelectorAll('.user .message-resources > *')];
+                    return items.length === 5 && items.every(i=>i.offsetWidth === 88 && i.offsetHeight === 88) &&
+                        document.querySelector('[data-message-id=files] .file-title').textContent === '旅行手册' &&
+                        !document.body.innerText.includes('photo.png');
+                })()"""))
+                snapshot("attachment-b")
+                js("document.querySelector('.message-file').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))")
+                compose.waitUntil(5_000) { actions.contains("resource:attachment:旅行手册.pdf") }
+                val original = state.attachments
+                compose.runOnIdle {
+                    night.value = true
+                    state.sendEnabled = false
+                    state.attachments = listOf(original.first(),
+                        original[1].copy(id = "transfer:doc", stateLabel = "上传失败", status = AttachmentStatus.Attention, retry = AttachmentRetry.Resume),
+                        original[2].copy(id = "transfer:sheet", stateLabel = "正在上传", status = AttachmentStatus.Busy, progress = .65f))
+                }
+                dark = true; scale = 1.3f
+                topic = "overflow"
+                messages = listOf(message("first", "查看图片", "user").put("resources", JSONArray().put(image("photo"))),
+                    message("mixed", "", "user").put("resources", JSONArray().put(image("photo")).put(image("other"))
+                        .put(document("行程预算修订版.V2.xlsx")).put(image("last")).put(document("计划.pdf")).put(document("附录.docx"))))
+                update()
+                until("document.querySelectorAll('.photo-preview img').length === 2 && Array.from(document.querySelectorAll('.photo-preview img')).every(i=>i.complete && i.naturalWidth > 0 && i.naturalWidth <= 320)")
+                until("document.querySelectorAll('[data-message-id=mixed] .photo-reference').length >= 1")
+                assertEquals("true", js("""(() => {
+                    const row = document.querySelector('[data-message-id=mixed]');
+                    const strip = row.querySelector('.message-resources');
+                    return !row.querySelector('.message-body') && strip.scrollWidth > strip.clientWidth &&
+                        document.querySelector('[data-message-id=first] .message-photo').offsetWidth === 88 &&
+                        [...strip.children].every(i=>i.offsetHeight === 88 && i.offsetWidth === 88 && i.offsetTop === strip.children[0].offsetTop) &&
+                        document.documentElement.scrollWidth <= innerWidth
+                })()"""))
+                compose.onNodeWithTag("send").assertIsNotEnabled()
+                compose.waitForIdle()
+                snapshot("local-attachment-strip")
+                js("document.querySelector('.photo-preview').click()")
+                compose.waitUntil(5_000) { actions.contains("resource:attachment:photo") }
+                thumbnails.handOff(original.map { it.snapshot })
+                assertTrue(file.delete())
+                topic = "submitted"
+                messages = listOf(message("accepted", "", "user").put("resources", JSONArray().put(image("photo"))))
+                update()
+                until("document.querySelector('[data-message-id=accepted] img')?.naturalWidth > 0")
+                SyntheticProductService(schemas, listOf("runs.listOutputs")) { error("Unexpected remote operation") }.use { service ->
+                    val client = service.connect()
+                    try {
+                        artifactContext = source(client.identity!!.partition, client)
+                        topic = "other-topic"
+                        update()
+                        until("!document.querySelector('.photo-preview img') && document.querySelector('[data-message-id=accepted] .photo-reference') !== null")
+                        assertEquals(0, downloads.get())
+                    } finally { client.close() }
+                }
+            } finally {
+                file.delete()
+                transfers.writableDatabase.delete("transfers", "partition=?", arrayOf(partition))
+            }
+        } }
     }
 
     @Test fun acceptedFirstInputStaysVisibleWhileTheConversationSynchronizes() {

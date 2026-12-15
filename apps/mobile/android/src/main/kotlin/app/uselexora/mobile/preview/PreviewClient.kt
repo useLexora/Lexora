@@ -21,6 +21,7 @@ class PreviewClient(private val context: Context) : AutoCloseable {
     private val pending = ConcurrentHashMap<Int, CompletableFuture<Bundle>>()
     private val sequence = AtomicInteger()
     private val closed = AtomicBoolean()
+    internal val isClosed get() = closed.get()
     private val rendering = AtomicBoolean()
     private var bound = false
     private val reply = Messenger(Handler(Looper.getMainLooper()) { message -> pending.remove(message.arg1)?.complete(message.data); true })

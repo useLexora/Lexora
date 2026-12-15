@@ -420,7 +420,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 turn.onComposerActivity(ComposerActivity(topic, source, data.getString("label"), data.getBoolean("active"), data.getBoolean("warning")))
             return
         }
-        if (turn.enabled && data.optString("action") in setOf("photo-thumbnail", "artifact-thumbnail", "tool-image")) return
+        if (turn.enabled && data.optString("action") == "tool-image") return
         if (data.optString("action") == "branch") {
             branches.firstOrNull { it.optString("id") == data.optString("branchId") }?.let(selectBranch)
             return
@@ -473,7 +473,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
             if (runId !in turnRunIds && runs.none { it.optString("id") == runId }) return
             when (data.getString("action")) {
                 "outputs" -> artifacts?.request(runId, data.optString("retry") == "true")
-                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"))
+                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"), localOnly = turn.enabled)
                 else -> artifacts?.resource(runId, data.optString("resourceId"))?.let { if (data.getString("action") == "artifact") resourceAction(it) else resourceOptions(it) }
             }
             return
@@ -513,8 +513,11 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 artifacts?.requestPhoto(resource, data.optBoolean("retry"))
             }
             "resource" -> {
+                val options = data.optBoolean("options")
+                if (options && message?.optString("role") != "user") return
+                val open = if (options) resourceOptions else resourceAction
                 if (data.has("revision")) {
-                    ReaderMessagePhotos.resolve(message, data)?.takeIf { MobileReadingPolicy.resource(it).available }?.let(resourceAction)
+                    ReaderMessagePhotos.resolve(message, data)?.takeIf { MobileReadingPolicy.resource(it).available }?.let(open)
                     return
                 }
                 if (message == null) {
@@ -522,9 +525,9 @@ class ReaderView(context: Context) : FrameLayout(context) {
                     return
                 }
                 val presentation = MobileMessagePresentation.message(message)
-                val detail = MobileMessagePresentation.matchingDetail(message, details[presentation.id])
-                val resource = (presentation.resources + listOfNotNull(detail?.resource)).firstOrNull { it.optString("resourceId") == data.optString("resourceId") }
-                resource?.let(resourceAction)
+                val detail = if (options) null else MobileMessagePresentation.matchingDetail(message, details[presentation.id])
+                val resource = (presentation.resources + listOfNotNull(detail?.resource)).firstOrNull { it.optString("resourceId") == data.optString("resourceId") } ?: return
+                if (!options || MobileReadingPolicy.resource(resource).available) open(resource)
             }
             "copy" -> {
                 if (message == null && runs.none { it.optString("id") == data.optString("runId") }) return

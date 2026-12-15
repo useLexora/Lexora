@@ -105,7 +105,7 @@ internal class ReaderProjection {
                     .put("error", detail?.error ?: JSONObject.NULL).put("notice", detail?.notice ?: JSONObject.NULL)
                     .put("detailResource", detail?.resource?.optString("resourceId") ?: JSONObject.NULL)
                     .put("actionsVisible", (message.role == "user" && (!message.source.optBoolean("localInput") || detail?.error != null)) || (message.role == "assistant" && !runActive && !item.intermediate && (runId == null || finalAssistant)))
-                    .put("canCopy", (detail?.text != null || !message.source.has("textRange") || message.source.getJSONObject("textRange").optLong("start") == 0L) && MobileMessagePresentation.canCopy(text))
+                    .put("canCopy", text.isNotBlank() && (detail?.text != null || !message.source.has("textRange") || message.source.getJSONObject("textRange").optLong("start") == 0L) && MobileMessagePresentation.canCopy(text))
                     .apply { if (message.source.optBoolean("localInput") && detail?.error != null) put("returnToComposer", detail.canReturnToComposer) }
                     .put("canEdit", message.role == "user" && message.source.getJSONObject("body").let { it.optString("kind") == "user" && MobileContentAdapter.canEditAsText(it.getJSONObject("content")) })
                     .put("resultCandidate", finalAssistant && !runActive && !item.intermediate)
@@ -116,7 +116,13 @@ internal class ReaderProjection {
                         JSONObject().put("id", resource.getString("resourceId")).put("name", label.name)
                             .put("description", listOfNotNull(label.type, label.size, label.status).joinToString(" · "))
                             .put("available", label.available).apply {
-                                if (ReaderMessagePhotos.isPhoto(message.role, resource)) put("photo", photoState(resource).wire(resource))
+                                if (ReaderMessagePhotos.isPhoto(message.role, resource)) {
+                                    put("photo", photoState(resource).wire(resource))
+                                } else if (message.role == "user") {
+                                    val card = attachmentCard(label.name)
+                                    put("fileCard", JSONObject().put("format", card.format).put("title", card.title)
+                                        .put("tone", card.tone.name.lowercase()))
+                                }
                             }
                     }))
             })))

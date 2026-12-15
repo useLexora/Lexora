@@ -420,6 +420,8 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         val size = prepared.getString("sizeBytes").toLong()
         if (size !in 0..MAX_BYTES) throw ProtocolFailure("FILE_TOO_LARGE")
         val version = prepared.getString("contentVersion")
+        if (previewOnly && resource.getString("resourceId").startsWith("attachment:") && version != resource.getString("revision"))
+            throw ProtocolFailure("SOURCE_CHANGED")
         val previous = existing?.takeIf { it.optString("contentVersion") == version }
         val id = previous?.getString("id") ?: UUID.randomUUID().toString()
         val directory = File(context.filesDir, "exports").apply { mkdirs() }

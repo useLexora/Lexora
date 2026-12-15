@@ -192,6 +192,20 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
                 throw ProtocolFailure("DATA_GENERATION_CHANGED")
         }
     }
+    internal fun <T> withPreviewClient(partition: String, operation: (ProductClient) -> T): T {
+        if (!reconnectAllowed) throw ProtocolFailure("LOCAL_COPY_UNAVAILABLE")
+        val saved = devices.active() ?: throw ProtocolFailure("LOCAL_COPY_UNAVAILABLE")
+        if (ProductIdentity.partition(saved.credential) != partition) throw ProtocolFailure("SOURCE_CHANGED")
+        val shared = synchronized(connectionLock) {
+            active?.takeIf { it.expiry == null && it.saved.selection == saved.selection }?.client
+        }
+        if (shared?.isConnected == true && shared.identity?.partition == partition) return operation(shared)
+        val client = connectSaved(saved.credential)
+        try {
+            if (!reconnectAllowed || devices.selection() != saved.selection) throw ProtocolFailure("SOURCE_CHANGED")
+            return operation(client)
+        } finally { client.close() }
+    }
     fun <T> http(identity: ProductIdentity, operation: (PinnedTransport, String) -> T): T {
         val saved = devices.active()?.credential ?: throw ProtocolFailure("NOT_CONNECTED")
         if (saved.optString("serviceId") != identity.serviceId || saved.optString("profileId") != identity.profileId || saved.optString("dataGeneration") != identity.dataGeneration || saved.optString("deviceId") != identity.deviceId) throw ProtocolFailure("DATA_GENERATION_CHANGED")

@@ -1,7 +1,11 @@
 package app.uselexora.mobile.ui
 
 import app.uselexora.mobile.TestMobileStrings
+import app.uselexora.mobile.protocol.MobileContentAdapter
 import app.uselexora.mobile.protocol.MobileMessageDetail
+import app.uselexora.mobile.session.AcceptedInputEcho
+import app.uselexora.mobile.session.InputFile
+import app.uselexora.mobile.session.MobileOperationOwner
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import org.json.JSONArray
 import org.json.JSONObject
@@ -161,6 +165,66 @@ class ReaderProjectionTest {
         val latest = encode(projection, first.copy(topic = "two"))
         assertTrue(latest.isNull("anchorMessageId")); assertFalse(latest.getBoolean("hasLaterMessages"))
     }
+    @Test fun echoKeepsOrderedAttachmentsOutsideTheBodyAcrossReceiptAndProjection() {
+        val owner = MobileOperationOwner("p", "topic", "draft:one", 2, 1)
+        val items = listOf("one", "two").map { id ->
+            MobileAttachmentItem("binding-$id", "camera.jpg", "image/jpeg", "", true,
+                file = InputFile("p", "input", "transfer-$id", 512, "version-$id", id))
+        }
+        val receipt = JSONObject("""{"decision":"accepted","decidedAt":"2026-10-12T16:00:00Z","target":{"runId":"r","messageId":"msg","conversationId":"task","branchId":"main"}}""")
+        for (text in listOf("caption", "")) {
+            val local = LocalInputEcho(owner, text, items, emptyList())
+            val content = MobileContentAdapter.textContent(text).put("panelResourceIds", JSONArray(items.map { it.id }))
+            val accepted = requireNotNull(AcceptedInputEcho.from(receipt, "chat.startTurn", content, items.reversed().associate { it.id to it.snapshot }))
+            for (source in listOf(local.row, accepted.row)) {
+                val entry = encode(ReaderProjection(), snapshot("topic", listOf(source)))
+                    .getJSONArray("entries").getJSONObject(0).getJSONArray("messages").getJSONObject(0)
+                assertEquals(text, entry.getString("text"))
+                assertEquals(text.isNotEmpty(), entry.getBoolean("canCopy"))
+                val resources = entry.getJSONArray("resources")
+                assertEquals(2, resources.length())
+                assertEquals("attachment:one", resources.getJSONObject(0).getString("id"))
+                assertEquals("version-two", resources.getJSONObject(1).getJSONObject("photo").getString("revision"))
+                assertFalse(entry.toString().contains("draft:one"))
+                assertFalse(entry.toString().contains("transfer-"))
+            }
+            val localFile = local.row.getJSONArray("resources").getJSONObject(0)
+            assertEquals(owner.inputScope, localFile.getString("localScope"))
+            assertEquals("input", localFile.getString("localInputId"))
+            assertFalse(accepted.row.getJSONArray("resources").getJSONObject(0).has("localInputId"))
+            assertFalse(accepted.isProjected(listOf(local.row), emptyList()))
+            assertTrue(accepted.isProjected(listOf(message("msg", text)), emptyList()))
+            val second = local.row.getJSONArray("resources").getJSONObject(1)
+            val document = JSONObject(localFile.toString()).put("mimeType", "application/pdf").put("name", "notes.pdf")
+            val missing = JSONObject(localFile.toString()).put("availability", "removed")
+            local.row.put("resources", JSONArray().put(localFile).put(document).put(missing).put(second))
+            val gallery = requireNotNull(ReaderMessagePhotos.gallery(listOf(accepted.row, local.row), second))
+            val photos = gallery.getJSONArray("photos")
+            assertEquals(1, gallery.getInt("index"))
+            assertEquals(2, photos.length())
+            assertEquals("attachment:two", photos.getJSONObject(1).getString("resourceId"))
+            assertEquals(owner.inputScope, photos.getJSONObject(0).getString("localScope"))
+            assertNull(ReaderMessagePhotos.gallery(listOf(accepted.row), second))
+            assertNull(ReaderMessagePhotos.gallery(listOf(local.row), document))
+            localFile.put("revision", "changed")
+            assertEquals("version-one", photos.getJSONObject(0).getString("revision"))
+        }
+    }
+
+    @Test fun fileCardsKeepTheirFullResourceNameAndUseTheSameFormatAsTheComposer() {
+        val names = listOf("guide.v3.PdF", "budget.xlsx", "notes.docx", ".env", "no_extension", "archive.tar.gz")
+        val records = names.mapIndexed { i, name -> JSONObject().put("resourceId", "file:$i").put("name", name)
+            .put("kind", "attachment").put("availability", "ready") }
+        val user = message("msg", "").put("role", "user").put("resources", JSONArray(records))
+        val resources = encode(ReaderProjection(), snapshot("files", listOf(user))).getJSONArray("entries")
+            .getJSONObject(0).getJSONArray("messages").getJSONObject(0).getJSONArray("resources")
+        assertEquals(names, names.indices.map { resources.getJSONObject(it).getString("name") })
+        val cards = names.indices.map { resources.getJSONObject(it).getJSONObject("fileCard") }
+        assertEquals(listOf("PDF", "XLSX", "DOCX", "FILE", "FILE", "GZ"), cards.map { it.getString("format") })
+        assertEquals(listOf("guide.v3", "budget", "notes", ".env", "no_extension", "archive.tar"), cards.map { it.getString("title") })
+        assertEquals(listOf("pdf", "sheet", "document"), cards.take(3).map { it.getString("tone") })
+    }
+
     @Test fun userPhotoIsBoundToItsMessageAndRevisionWithoutRequiringANewBindingId() {
         val photo = JSONObject().put("resourceId", "attachment:photo").put("revision", "v1").put("name", "camera.jpg")
             .put("kind", "attachment").put("mimeType", "image/jpeg").put("availability", "ready").put("sizeBytes", "512")
