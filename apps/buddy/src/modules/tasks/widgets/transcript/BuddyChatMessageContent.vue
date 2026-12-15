@@ -72,7 +72,7 @@ const attachmentByResourceId = computed(() => {
     props.message.attachments.map(attachment => [attachment.attachmentId, attachment]),
   )
   return new Map(structuredUserContent.value?.resourceSnapshots.flatMap((snapshot) => {
-    const attachment = attachmentsById.get(snapshot.attachmentId ?? '') ?? snapshot.localReference
+    const attachment = attachmentsById.get(snapshot.attachmentId ?? '') ?? snapshot.workspaceReference ?? snapshot.localReference
     return attachment ? [[snapshot.resourceId, attachment] as const] : []
   }) ?? [])
 })

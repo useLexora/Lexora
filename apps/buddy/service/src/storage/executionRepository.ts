@@ -6,6 +6,7 @@ import type { RunInputRecord } from './runInputRepository'
 import type { RunRecord, RunStatus } from './runRecord'
 import type { CreateRunInput } from './runRepository'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { buddySettingsSchema } from '../../../shared/buddies/buddySettings'
 import { executionMailboxMessageSchema } from '../../../shared/executions/executionApi'
 import { executionReviewSchema, executionSubmissionSchema } from '../../../shared/executions/executionWork'
@@ -18,6 +19,7 @@ import { createConversationPublicationRepository } from './conversationPublicati
 import { withTransaction } from './database'
 import { createExecutionPublicContext } from './executionPublicContext'
 import { createExecutionWorkRepository } from './executionWorkRepository'
+import { canInheritRunTarget, readRunExecutionTarget } from './runExecutionContext'
 import { createRunInputRepository } from './runInputRepository'
 import { createRunRepository } from './runRepository'
 import { createThreadBindingRepository } from './threadBindingRepository'
@@ -355,6 +357,12 @@ export function createExecutionRepository(database: DatabaseSync) {
           || input.run.purpose !== caller.run.purpose) {
           throw new ExecutionAdmissionError('stale')
         }
+        const conversation = database.prepare('SELECT space_id FROM conversations WHERE id = ?').get(caller.run.conversationId) as { space_id: string | null }
+        const targetContext = readRunExecutionTarget(database, conversation.space_id)
+        if (!targetContext || !isDeepStrictEqual(input.run.executionContext ?? null, targetContext.context)
+          || chain.some(ancestor => !isDeepStrictEqual(ancestor.run.executionContext, targetContext.context))) {
+          throw new ExecutionAdmissionError('stale')
+        }
         if (listTree(root.run.id).length - 1 >= MAX_CHILD_ATTEMPTS_PER_ROOT)
           throw new ExecutionAdmissionError('budget_exceeded')
         const snapshot = buddyExecutionDefinitionSchema.parse(input.run.actorSnapshot)
@@ -404,6 +412,7 @@ export function createExecutionRepository(database: DatabaseSync) {
           const owner = previous.run.parentRunId ? requireRecord(previous.run.parentRunId) : null
           if (!owner || owner.run.buddyId !== caller.run.buddyId || previous.run.conversationId !== caller.run.conversationId
             || previous.run.branchId !== caller.run.branchId || previous.run.buddyId !== snapshot.id
+            || !canInheritRunTarget(targetContext, previous.run.executionContext)
             || previous.phase !== 'closed' || previous.cleanupState !== 'clean' || work.successor(previous.run.id)
             || context.contextMode !== previous.work.contextMode) {
             throw new ExecutionAdmissionError('stale')

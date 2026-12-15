@@ -3,12 +3,15 @@ import type { LocalChatQueueItem, LocalChatQueueReceipt, LocalChatQueueScope, Lo
 import type { BuddyExecutionProfile } from '../../../shared/permissions/executionProfile'
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
 import type { PrepareTurnRequestInput } from './turnRequestRepository'
+import { isDeepStrictEqual } from 'node:util'
 import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../../shared/conversation/buddyUserContent'
 import { buddyExecutionDefinitionSchema, buddyExecutionFingerprint } from '../buddies/BuddyExecutionDefinition'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createAttachmentRepository } from './attachmentRepository'
 import { createComposerDraftCommitter } from './commitComposerDraft'
 import { buddyExecutionColumn, withTransaction } from './database'
+import { resolveTurnExecutionContext } from './runExecutionContext'
+import { readRunExecutionContext } from './runRecord'
 import { assertTurnAttachmentBindings, assertTurnInputDelivery, findTurnInputDeliveryTarget, TurnRequestAttachmentError } from './turnRequestRepository'
 
 interface QueueRow {
@@ -87,6 +90,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
         const conversation = database.prepare('SELECT space_id FROM conversations WHERE id = ?').get(input.conversationId)
         if (conversation?.space_id !== input.spaceId)
           throw new BuddyServiceError('CONVERSATION_SPACE_CONFLICT')
+        const executionContext = resolveTurnExecutionContext(database, input)
         assertTurnAttachmentBindings(input)
         const id = input.userMessageId
         if (input.followup)
@@ -104,6 +108,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
         }
         const prepared: QueuedTurnRequestInput = {
           ...input,
+          executionContext,
           actorSnapshot: undefined,
           queueRouting: routing(input),
           buddyId: input.buddyId ?? (database.prepare('SELECT buddy_id FROM conversations WHERE id = ?').get(input.conversationId) as { buddy_id: string }).buddy_id,
@@ -203,14 +208,20 @@ export function createChatQueueRepository(database: DatabaseSync) {
           throw new BuddyServiceError('BUDDY_CONFLICT')
         const queued = find(input.queuedMessageId!)
         const originalDelivery = promoteNext && input.delivery?.mode === 'current' ? { ...input.delivery, mode: 'next' } : input.delivery
-        if (!queued || !['waiting', 'paused'].includes(queued.state) || JSON.stringify(decode(queued).delivery) !== JSON.stringify(originalDelivery))
+        if (!queued || queued.conversation_id !== input.conversationId || queued.branch_id !== input.branchId || !['waiting', 'paused'].includes(queued.state))
+          throw new BuddyServiceError('VALIDATION_FAILED')
+        const prepared = decode(queued)
+        if (prepared.spaceId !== input.spaceId || !isDeepStrictEqual(prepared.delivery, originalDelivery))
           throw new BuddyServiceError('VALIDATION_FAILED')
         assertTurnInputDelivery(database, input, 'in_run', runId)
-        const run = database.prepare(`SELECT r.id, r.actor_snapshot_json FROM runs r JOIN conversations c ON c.id = r.conversation_id
+        const executionContext = resolveTurnExecutionContext(database, input, prepared.executionContext ?? null)
+        const run = database.prepare(`SELECT r.id, r.actor_snapshot_json, r.execution_context_json, c.space_id FROM runs r JOIN conversations c ON c.id = r.conversation_id
           WHERE r.id = ? AND r.conversation_id = ? AND r.branch_id = ? AND r.status = 'running' AND r.purpose = 'chat' AND r.execution_kind IN ('root', 'actor_child')
           AND c.approval_policy = ? AND c.execution_profile = ? AND r.buddy_id = ?`).get(runId, input.conversationId, input.branchId, input.approvalPolicy, input.executionProfile, input.buddyId!)
         if (!run || runPermissionCeiling !== input.runExecutionProfile)
           throw new BuddyServiceError('VALIDATION_FAILED')
+        if (run.space_id !== input.spaceId || !isDeepStrictEqual(readRunExecutionContext(run.execution_context_json as string | null), executionContext))
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
         const snapshot = run.actor_snapshot_json ? buddyExecutionDefinitionSchema.parse(JSON.parse(String(run.actor_snapshot_json))) : null
         if (snapshot && input.actorSnapshot ? buddyExecutionFingerprint(snapshot) !== buddyExecutionFingerprint(input.actorSnapshot) : !!snapshot !== !!input.actorSnapshot)
           throw new BuddyServiceError('BUDDY_CONFLICT')
@@ -225,7 +236,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
           if (Number(database.prepare('UPDATE attachments SET draft_id = NULL, message_id = ? WHERE id = ? AND draft_id = ?').run(input.userMessageId, binding.id, input.queuedMessageId!).changes) !== 1)
             throw new TurnRequestAttachmentError()
         }
-        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ?, prepared_json = ? WHERE id = ?').run(runId, JSON.stringify({ ...decode(queued), delivery: input.delivery }), input.queuedMessageId!)
+        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ?, prepared_json = ? WHERE id = ?').run(runId, JSON.stringify({ ...prepared, delivery: input.delivery }), input.queuedMessageId!)
       })
     },
   }

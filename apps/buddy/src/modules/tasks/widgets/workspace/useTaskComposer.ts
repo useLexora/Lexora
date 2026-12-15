@@ -23,6 +23,7 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
       draftId: composer.draftId.value,
       editorKey: composer.editorKey.value,
       resources: composer.resources.value,
+      copyLocalFiles: composer.copyLocalFiles.value,
       rejectedResourceIds: composer.rejectedResourceIds,
       beginImport: composer.beginImport,
       importPastedText: composer.importPastedText,

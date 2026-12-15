@@ -57,7 +57,7 @@ const menuOptions = computed<DropdownOption[]>(() => [
     icon: () => h(DesktopIcon, { component: FolderOpen20Regular, size: 14 }),
     key: 'open-directory',
     label: t('desktop.tasks.openSpaceWorkingDirectory'),
-    show: Boolean(props.space.primaryDirectory),
+    show: Boolean(props.space.primaryDirectory && !props.space.ssh),
   },
   { key: 'task-management-divider', type: 'divider' },
   {

@@ -79,7 +79,7 @@ export class AttachmentInputMaterializer {
     }
   }
 
-  async materializeInputResources(input: BuddyInputReferenceV1, conversationId: string, workspace: AttachmentToolWorkspace, message?: Pick<BuddyUserMessageContentV1, 'materialProjection' | 'resourceSnapshots'> | null): Promise<string> {
+  async materializeInputResources(input: BuddyInputReferenceV1, conversationId: string, workspace: AttachmentToolWorkspace | undefined, message?: Pick<BuddyUserMessageContentV1, 'materialProjection' | 'resourceSnapshots'> | null): Promise<string> {
     const ids = input.attachmentIds ?? [...input.images, ...input.documents ?? []].map(file => file.attachmentId)
     const records = ids.map(id => this.#reader.get(id, { conversationId }))
     const nativeIds = new Set([...input.images, ...input.documents ?? []].map(file => file.attachmentId))
@@ -88,17 +88,16 @@ export class AttachmentInputMaterializer {
       const bytes = await this.#reader.read(record)
       if (bytes.length !== record.sizeBytes || (isDocumentMimeType(record.mimeType) && !hasDocumentSignature(record.mimeType, bytes)))
         throw new AttachmentError('VALIDATION_FAILED')
-      const path = await workspace.materialize(record, bytes)
       const savedResource = message?.resourceSnapshots.find(resource => resource.attachmentId === record.id)
       const deferred = savedResource && message?.materialProjection?.deferredResourceIds.includes(savedResource.resourceId)
       return {
         ...(deferred ? { snapshotRead: { sourceMessageId: input.messageId, referenceId: savedResource.resourceId, kind: 'attachment' } } : {}),
+        ...(!workspace && savedResource && !deferred ? { snapshotReference: { sourceMessageId: input.messageId, referenceId: savedResource.resourceId } } : {}),
         attachmentId: record.id,
         label: labels[record.id],
         name: record.name,
         mimeType: record.mimeType,
-        path,
-        sourcePath: record.sourcePath,
+        ...(workspace ? { path: await workspace.materialize(record, bytes), sourcePath: record.sourcePath } : {}),
         content: nativeIds.has(record.id) ? 'native' : isTextAttachmentMimeType(record.mimeType) && !deferred ? 'text' : 'file_only',
       }
     }))

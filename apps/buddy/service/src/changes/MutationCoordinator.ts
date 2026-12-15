@@ -20,8 +20,12 @@ export interface MutationIdentity {
   invocationId: string
 }
 
-export interface MutationHazard extends MutationIdentity {
+interface MutationScope {
   claims: readonly MutationClaim[]
+  linuxTarget?: string
+}
+
+export interface MutationHazard extends MutationIdentity, MutationScope {
   reason: string
 }
 
@@ -31,12 +35,11 @@ export interface MutationRunState {
   hazards: readonly MutationHazard[]
 }
 
-export interface MutationLease extends MutationIdentity {
+export interface MutationLease extends MutationIdentity, MutationScope {
   acquiredAt: number
   segmentId: string
   lifetime: MutationLifetime
   sequence: number
-  claims: readonly MutationClaim[]
   coordination: MutationCoordination
   captureBoundary: boolean
   hasConcurrentChanges: () => boolean
@@ -44,14 +47,13 @@ export interface MutationLease extends MutationIdentity {
   markHazard: (reason: string) => Promise<void>
 }
 
-interface PendingMutation extends MutationIdentity {
+interface PendingMutation extends MutationIdentity, MutationScope {
   toolCall?: MutationToolCall
   queuedAt: number
   onWait?: (blocker: ToolResourceBlocker) => void
   lastBlocker?: string
   captureBoundary: boolean
   coordination: MutationCoordination
-  claims: readonly MutationClaim[]
   lifetime: MutationLifetime
   signal: AbortSignal
   resolve: (lease: MutationLease) => void
@@ -87,7 +89,7 @@ export class MutationCoordinator {
   readonly onDidChange = this.#changes.event
   readonly #recoveryNeeded = new Emitter<{ invocationId: string }>(() => console.error('MUTATION_RECOVERY_OBSERVER_FAILED'))
   readonly onDidNeedRecovery = this.#recoveryNeeded.event
-  #lastWriter: { runId: string, segmentId: string } | undefined
+  #lastWriter: { runId: string, segmentId: string, linuxTarget?: string } | undefined
   #sequence = 0
   #disposed = false
 
@@ -110,12 +112,14 @@ export class MutationCoordinator {
     }
   }
 
-  async acquire(input: MutationIdentity & { toolCall?: MutationToolCall, claims: readonly MutationClaim[], lifetime: MutationLifetime, coordination?: MutationCoordination, captureBoundary?: boolean, signal: AbortSignal, onWait?: (blocker: ToolResourceBlocker) => void }): Promise<MutationLease> {
+  async acquire(input: MutationIdentity & MutationScope & { toolCall?: MutationToolCall, lifetime: MutationLifetime, coordination?: MutationCoordination, captureBoundary?: boolean, signal: AbortSignal, onWait?: (blocker: ToolResourceBlocker) => void }): Promise<MutationLease> {
     if (this.#disposed)
       return Promise.reject(new MutationCoordinatorError('MUTATION_COORDINATOR_STOPPED'))
     input.signal.throwIfAborted()
     if (this.#active.has(input.invocationId) || this.#hazards.has(input.invocationId) || this.#repository?.isReleased(input.invocationId) || this.#pending.some(pending => pending.invocationId === input.invocationId))
       return Promise.reject(new MutationCoordinatorError('MUTATION_INVOCATION_CONFLICT'))
+    if (input.linuxTarget !== undefined && (!input.linuxTarget || input.claims.length || input.coordination !== 'observe'))
+      throw new MutationCoordinatorError('MUTATION_RESOURCE_UNSAFE')
     const claims = normalizeClaims(input.claims)
     const lease = await new Promise<MutationLease>((resolve, reject) => {
       const pending: PendingMutation = {
@@ -126,6 +130,7 @@ export class MutationCoordinator {
         coordination: input.coordination ?? 'exclusive',
         runId: input.runId,
         invocationId: input.invocationId,
+        linuxTarget: input.linuxTarget,
         claims,
         lifetime: input.lifetime,
         signal: input.signal,
@@ -162,7 +167,7 @@ export class MutationCoordinator {
   }
 
   async initialize(): Promise<void> {
-    await this.#resources?.reconcile([...this.#hazards.values()], id => this.#repository?.isReleased(id) === true)
+    await this.#resources?.reconcile([...this.#hazards.values()].filter(hazard => hazard.claims.length), id => this.#repository?.isReleased(id) === true)
     for (const hazard of this.#hazards.values())
       void this.resumeRecovery(hazard.invocationId).catch(() => {})
   }
@@ -297,7 +302,7 @@ export class MutationCoordinator {
       throw new MutationCoordinatorError('MUTATION_INVOCATION_CONFLICT')
     this.#hazards.set(hazard.invocationId, copyEventSnapshot({ ...hazard, claims: normalizeClaims(hazard.claims) }))
     for (const lease of this.#active.values()) {
-      if (claimsOverlap(lease.claims, hazard.claims))
+      if (scopesOverlap(lease, hazard))
         this.#overlapping.add(lease.invocationId)
     }
     this.#lastWriter = undefined
@@ -328,10 +333,11 @@ export class MutationCoordinator {
     if (kind === 'quiesced' && (prior?.outcome !== 'requested' || prior.kind !== kind))
       this.#evidence?.append({ invocationId, kind, outcome: 'requested', actor: 'system', reason: 'PROCESS_RELEASE_CONFIRMED' })
     const finish = async () => {
-      if (this.#resources)
+      if (this.#resources && hazard.claims.length)
         await this.#settleResource(invocationId, false)
       if (kind === 'quiesced' && !this.#canConfirmReleased(invocationId)) {
-        await this.#resources?.reconcile([hazard], () => false)
+        if (hazard.claims.length)
+          await this.#resources?.reconcile([hazard], () => false)
         throw new Error('PROCESS_RELEASE_EVIDENCE_MISSING')
       }
       if (this.#evidence)
@@ -384,12 +390,14 @@ export class MutationCoordinator {
       }
       this.#pending.splice(index, 1)
       pending.unsubscribe()
-      const concurrent = [...this.#active.values()].filter(lease => (lease.captureBoundary || pending.captureBoundary) && claimsOverlap(lease.claims, pending.claims))
-      const uncertain = concurrent.length > 0 || [...this.#hazards.values()].some(hazard => claimsOverlap(hazard.claims, pending.claims))
-      const captureBoundary = pending.captureBoundary || uncertain
-      const segmentId = !captureBoundary && this.#lastWriter?.runId === pending.runId ? this.#lastWriter.segmentId : randomUUID()
-      if (pending.claims.length)
-        this.#lastWriter = captureBoundary ? undefined : { runId: pending.runId, segmentId }
+      const active = [...this.#active.values()]
+      const concurrent = active.filter(lease => (lease.captureBoundary || pending.captureBoundary) && scopesOverlap(lease, pending))
+      const uncertain = concurrent.length > 0 || [...this.#hazards.values()].some(hazard => scopesOverlap(hazard, pending))
+      const overlappingLinuxWrites = pending.linuxTarget !== undefined && active.some(lease => lease.linuxTarget === pending.linuxTarget)
+      const captureBoundary = pending.captureBoundary || uncertain || overlappingLinuxWrites
+      const segmentId = !captureBoundary && this.#lastWriter?.runId === pending.runId && this.#lastWriter.linuxTarget === pending.linuxTarget ? this.#lastWriter.segmentId : randomUUID()
+      if (pending.claims.length || pending.linuxTarget)
+        this.#lastWriter = captureBoundary ? undefined : { runId: pending.runId, segmentId, linuxTarget: pending.linuxTarget }
       const settled = Promise.withResolvers<void>()
       const lease: MutationLease = {
         acquiredAt: Date.now(),
@@ -398,6 +406,7 @@ export class MutationCoordinator {
         segmentId,
         sequence: ++this.#sequence,
         claims: pending.claims,
+        linuxTarget: pending.linuxTarget,
         coordination: pending.coordination,
         captureBoundary: pending.captureBoundary,
         hasConcurrentChanges: () => this.#overlapping.has(pending.invocationId),
@@ -448,13 +457,14 @@ export class MutationCoordinator {
       this.#closing.delete(lease.invocationId)
       this.#active.delete(lease.invocationId)
       this.#overlapping.delete(lease.invocationId)
-      if (lease.captureBoundary && lease.claims.length)
+      if (lease.captureBoundary && (lease.claims.length || lease.linuxTarget))
         this.#lastWriter = undefined
       if (reason) {
         this.#hazards.set(lease.invocationId, copyEventSnapshot({
           runId: lease.runId,
           invocationId: lease.invocationId,
           claims: lease.claims,
+          linuxTarget: lease.linuxTarget,
           reason,
         }))
       }
@@ -513,6 +523,10 @@ function normalizeClaims(claims: readonly MutationClaim[]): readonly MutationCla
       result.push({ kind: claim.kind, canonicalPath })
   }
   return copyEventSnapshot(result)
+}
+
+function scopesOverlap(left: MutationScope, right: MutationScope): boolean {
+  return left.linuxTarget || right.linuxTarget ? left.linuxTarget === right.linuxTarget : claimsOverlap(left.claims, right.claims)
 }
 
 function claimsOverlap(left: readonly MutationClaim[], right: readonly MutationClaim[]): boolean {

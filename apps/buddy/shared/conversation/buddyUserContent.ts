@@ -3,7 +3,7 @@ import { browserElementSnapshotSchema, browserSelectionSourceSchema } from '../b
 import { idSchema, timestampSchema } from '../runtime/apiValidation'
 import { skillReferenceSchema } from '../skills/skillApi'
 import { spaceFileTargetSchema } from '../spaces/spaceFileApi'
-import { buddyLocalResourceSchema } from './localResource'
+import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema } from './localResource'
 import { referenceLocatorSchema, referenceViewSourceSchema, sameReferenceJson } from './referenceMaterial'
 
 export const buddyResourceIdSchema = z.string().regex(/^[A-Z0-9][\w-]{0,127}$/i)
@@ -176,7 +176,10 @@ export const buddyUserMessageResourceSnapshotSchema = z.object({
   attachmentId: buddyResourceIdSchema.optional(),
   localReference: buddyLocalResourceSchema.optional(),
   resourceId: buddyResourceIdSchema,
-}).strict().refine(value => value.attachmentId !== undefined || value.localReference !== undefined).readonly()
+  workspaceReference: buddyWorkspaceResourceSchema.optional(),
+}).strict().refine(value => value.workspaceReference
+  ? !value.attachmentId && !value.localReference
+  : value.attachmentId !== undefined || value.localReference !== undefined).readonly()
 
 export function getResourceAttachmentIds(resources: readonly BuddyUserMessageResourceSnapshot[]): string[] {
   return resources.flatMap(resource => resource.attachmentId ? [resource.attachmentId] : [])
@@ -187,7 +190,7 @@ export function bindResourceAttachments(resources: readonly BuddyUserMessageReso
   const bound = resources.map(resource => resource.attachmentId
     ? { ...resource, attachmentId: attachmentIds[index++] }
     : resource)
-  if (index !== attachmentIds.length || bound.some(resource => resource.attachmentId === undefined && !resource.localReference))
+  if (index !== attachmentIds.length || bound.some(resource => resource.attachmentId === undefined && !resource.localReference && !resource.workspaceReference))
     throw new Error('Resource attachment bindings do not match')
   return bound
 }

@@ -1,7 +1,7 @@
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
-import type { SpaceAdditionalDirectoryChanges } from '../../../shared/spaces/spaceApi'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import type { SpaceAdditionalDirectoryChanges, SpaceWorkspace } from '../../../shared/spaces/spaceApi'
 import type { SpaceIcon, SpaceIconColor } from '../../../shared/spaces/spaceAppearance'
-import type { WslWorkspace } from '../../../shared/spaces/wslWorkspace'
 import type { DirectoryGrantMutation } from '../directories/DirectoryGrantService'
 import type {
   PersistedSpaceAdditionalDirectoryInput,
@@ -11,15 +11,16 @@ import type {
   SpaceRecord,
   SpaceRepository,
 } from '../storage/spaceRepository'
-import type { WslWorkspaceRuntime } from './WslWorkspaceRuntime'
+import type { LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
-import { isPrivateWslPath, resolveWslDirectory } from '../../../platform/wsl/workspaceDirectories'
+import { isPrivateLinuxPath, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
-import { parseWslNetworkPath, sameWslWorkspace } from '../../../shared/spaces/wslWorkspace'
+import { linuxWorkspaceOf, parseWslNetworkPath, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { spaceWorkspaceSchema } from '../../../shared/spaces/spaceApi'
 import { parseDirectorySearch, searchDirectoryEntries } from '../directories/searchDirectoryEntries'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { requireActiveSpace } from './requireActiveSpace'
@@ -40,8 +41,7 @@ export interface SpaceFileSearchResult {
   root: string
 }
 
-export interface CreateSpaceInput {
-  wsl?: WslWorkspace
+export interface CreateSpaceInput extends SpaceWorkspace {
   additionalDirectoryChanges?: EventSnapshot<SpaceAdditionalDirectoryChanges>
   additionalDirectorySelectionsVerified?: boolean
   icon?: SpaceIcon
@@ -78,6 +78,8 @@ export interface SpaceCommit {
   readonly revokedDirectoryIds: readonly string[]
 }
 
+type SpaceLinuxRuntime = Pick<LinuxWorkspaceRuntime, 'authorize' | 'search'>
+
 export class SpaceService {
   readonly #spaces: SpaceRepository
   readonly #sourceId = randomUUID()
@@ -88,9 +90,9 @@ export class SpaceService {
   #disposed = false
   #quiescing = false
 
-  readonly #wslRuntime?: WslWorkspaceRuntime
-  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED'), wslRuntime?: WslWorkspaceRuntime) {
-    this.#wslRuntime = wslRuntime
+  readonly #linuxRuntime?: SpaceLinuxRuntime
+  constructor(spaces: SpaceRepository, onListenerError: (error: unknown) => void = () => console.error('SPACE_OBSERVER_FAILED'), linuxRuntime?: SpaceLinuxRuntime) {
+    this.#linuxRuntime = linuxRuntime
     this.#spaces = spaces
     this.#changes = new Emitter(onListenerError)
     this.onDidCommit = this.#changes.event
@@ -106,16 +108,18 @@ export class SpaceService {
   async #create(input: CreateSpaceInput): Promise<SpaceRecord> {
     this.#requireOpen()
     const name = requireSpaceName(input.name)
-    if ((input.wsl && !input.primaryDirectory) || (input.primaryDirectory && !input.primaryDirectorySelectionVerified))
+    const workspace = requestedWorkspace(input)
+    if ((workspace && !input.primaryDirectory) || (input.primaryDirectory && !input.primaryDirectorySelectionVerified))
       throw new SpaceDirectoryError()
     const createdAt = new Date().toISOString()
     const directories = await this.#resolveDirectoryConfiguration({
       additionalDirectories: this.#additionalDirectories(input, null),
       primaryDirectory: input.primaryDirectory,
-    }, null, createdAt, input.wsl)
+    }, null, createdAt, workspace)
     this.#requireOpen()
     const created = this.#spaces.create({
       wsl: input.wsl,
+      ssh: input.ssh,
       additionalDirectories: directories.additionalDirectories,
       createdAt,
       id: randomUUID(),
@@ -137,7 +141,8 @@ export class SpaceService {
   async #update(input: UpdateSpaceInput): Promise<SpaceRecord> {
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
     const name = requireSpaceName(input.name)
-    if (!sameWslWorkspace(input.wsl, space.wsl) || (space.wsl && !input.primaryDirectory))
+    const workspace = linuxWorkspaceOf(space)
+    if (!sameLinuxWorkspace(requestedWorkspace(input), workspace) || (workspace && !input.primaryDirectory))
       throw new SpaceDirectoryError()
     if (
       input.primaryDirectory
@@ -150,7 +155,7 @@ export class SpaceService {
     const directories = await this.#resolveDirectoryConfiguration({
       additionalDirectories: this.#additionalDirectories(input, space),
       primaryDirectory: input.primaryDirectory,
-    }, space, updatedAt, space.wsl)
+    }, space, updatedAt, workspace)
     if (
       directoryConfigurationChanged(space, directories)
       && this.#spaces.hasActiveRuns(space.id)
@@ -164,6 +169,8 @@ export class SpaceService {
       return space
     }
     const updated = this.#spaces.update({
+      wsl: space.wsl,
+      ssh: space.ssh,
       additionalDirectories: directories.additionalDirectories,
       event: {
         createdAt: updatedAt,
@@ -201,11 +208,13 @@ export class SpaceService {
   }
 
   async #grantAdditionalDirectory(input: { root: string, spaceId: string }): Promise<DirectoryGrantMutation> {
-    if (requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl)
+    if (linuxWorkspaceOf(requireActiveSpace(this.#spaces.findById(input.spaceId))))
       throw new SpaceDirectoryError()
     const resolved = await resolveSpaceDirectory(input.root, { create: true })
     this.#requireOpen()
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
+    if (linuxWorkspaceOf(space))
+      throw new SpaceDirectoryError()
 
     const existing = [...getSpaceDirectories(space)]
       .sort((left, right) => right.canonicalRoot.length - left.canonicalRoot.length)
@@ -386,22 +395,10 @@ export class SpaceService {
   async searchFiles(spaceId: string, query: string, deepSearch = false): Promise<SpaceFileSearchResult[]> {
     const space = requireActiveSpace(this.#spaces.findById(spaceId))
     const primary = space.primaryDirectory
+    if (linuxWorkspaceOf(space))
+      return (await this.searchLinuxDirectory(space, query, deepSearch))?.entries ?? []
     if (!primary && !isAbsolute(query))
       return []
-    if (space.wsl) {
-      if (!primary || !this.#wslRuntime || query.includes('\\') || query.includes('\0'))
-        return []
-      const path = query.includes('/') ? posix.resolve(primary.canonicalRoot, query.endsWith('/') ? query : posix.dirname(query)) : primary.canonicalRoot
-      const directory = getSpaceDirectories(space).filter(dir => !dir.revokedAt && (path === dir.canonicalRoot || path.startsWith(`${dir.canonicalRoot.replace(/\/$/, '')}/`))).sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length)[0]
-      if (!directory || isPrivateWslPath(space.wsl, path))
-        return []
-      await resolveWslDirectory(space.wsl, directory.root)
-      const entries = await this.#wslRuntime.search(space.wsl, directory.canonicalRoot, path, query.endsWith('/') ? '' : posix.basename(query), deepSearch)
-      const current = requireActiveSpace(this.#spaces.findById(spaceId))
-      if (!getSpaceDirectories(current).some(binding => !binding.revokedAt && binding.id === directory.id && binding.revision === directory.revision))
-        throw new SpaceDirectoryError()
-      return entries.filter(entry => !isPrivateWslPath(space.wsl!, entry.path)).slice(0, 50).map(entry => ({ ...entry, relativePath: posix.relative(directory.canonicalRoot, entry.path), directoryId: directory.id, root: directory.root }))
-    }
     const parsed = parseDirectorySearch(query, primary?.canonicalRoot ?? query)
     const directory = getSpaceDirectories(space)
       .filter(directory => !directory.revokedAt && containsCanonicalPath(directory.canonicalRoot, parsed.path))
@@ -410,9 +407,43 @@ export class SpaceService {
       return []
     const result = await searchDirectoryEntries({ canonicalRoot: directory.canonicalRoot, grantId: directory.id, kind: 'workspace', root: directory.root }, parsed.path, parsed.term, deepSearch)
     const current = requireActiveSpace(this.#spaces.findById(spaceId))
-    if (!getSpaceDirectories(current).some(candidate => candidate.id === directory.id && candidate.revision === directory.revision && !candidate.revokedAt))
+    if (linuxWorkspaceOf(current) || !getSpaceDirectories(current).some(candidate => candidate.id === directory.id && candidate.revision === directory.revision && !candidate.revokedAt))
       throw new SpaceDirectoryError()
     return result.entries.map(entry => ({ ...entry, directoryId: directory.id, relativePath: relative(directory.canonicalRoot, entry.path), root: directory.root }))
+  }
+
+  async searchLinuxDirectory(space: SpaceRecord, query: string, deepSearch: boolean) {
+    const workspace = linuxWorkspaceOf(space)
+    const primary = space.primaryDirectory
+    if (!workspace || !primary || primary.revokedAt || query.includes('\\') || query.includes('\0'))
+      return null
+    const path = query.includes('/') ? posix.resolve(primary.canonicalRoot, query.endsWith('/') ? query : posix.dirname(query)) : primary.canonicalRoot
+    const term = query.endsWith('/') ? '' : posix.basename(query)
+    const directory = getSpaceDirectories(space)
+      .filter(dir => !dir.revokedAt && containsLinuxPath(dir.canonicalRoot, path))
+      .sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length)[0]
+    if (!directory || isPrivateLinuxPath(workspace, path))
+      return null
+    const runtime = await this.#authorizeWorkspace(workspace)
+    if (!runtime)
+      return null
+    await verifyLinuxDirectory(workspace, directory)
+    const matches = await runtime.search(workspace, directory.canonicalRoot, path, term, deepSearch && !!term)
+    await runtime.authorize(workspace)
+    const current = requireActiveSpace(this.#spaces.findById(space.id))
+    if (!sameLinuxWorkspace(workspace, linuxWorkspaceOf(current)) || !getSpaceDirectories(current).some(binding => !binding.revokedAt && binding.id === directory.id && binding.revision === directory.revision && binding.canonicalRoot === directory.canonicalRoot))
+      throw new SpaceDirectoryError()
+    const visible = matches.filter(entry => entry.path !== path && containsLinuxPath(path, entry.path)
+      && posix.normalize(entry.path) === entry.path && !entry.path.includes('\\') && !isPrivateLinuxPath(workspace, entry.path))
+    const entries = visible.slice(0, 50).map(entry => ({ ...entry, relativePath: posix.relative(directory.canonicalRoot, entry.path), directoryId: directory.id, root: directory.root }))
+    return { path, term, entries, revision: directory.revision, hasMore: visible.length > entries.length }
+  }
+
+  async #authorizeWorkspace(workspace: LinuxWorkspace) {
+    if ('alias' in workspace && !this.#linuxRuntime)
+      throw new SpaceDirectoryError()
+    await this.#linuxRuntime?.authorize(workspace)
+    return this.#linuxRuntime
   }
 
   #additionalDirectories(input: CreateSpaceInput, space: SpaceRecord | null): SpaceAdditionalDirectoryInput[] {
@@ -437,35 +468,36 @@ export class SpaceService {
     },
     currentSpace: SpaceRecord | null,
     timestamp: string,
-    wsl?: WslWorkspace,
+    workspace?: LinuxWorkspace,
   ): Promise<ResolvedSpaceDirectoryConfiguration> {
     if (input.additionalDirectories.length + Number(Boolean(input.primaryDirectory)) > 32)
       throw new SpaceDirectoryError()
+    if (workspace)
+      await this.#authorizeWorkspace(workspace)
     const currentById = new Map(
       currentSpace
         ? getSpaceDirectories(currentSpace).map(directory => [directory.id, directory])
         : [],
     )
     const resolveIdentity = async (directory: SpaceAdditionalDirectoryInput) => {
-      if (!wsl && !directory.id && parseWslNetworkPath(directory.root))
+      if (!workspace && !directory.id && parseWslNetworkPath(directory.root))
         throw new SpaceDirectoryError()
       const existing = directory.id ? currentById.get(directory.id) : null
       if (directory.id && !existing)
         throw new SpaceDirectoryError()
-      if (existing && (wsl ? directory.root : resolve(directory.root)) !== existing.root)
-        throw new SpaceDirectoryError()
       if (existing) {
-        return {
-          accessGrantedAt: existing.accessGrantedAt,
-          canonicalRoot: existing.canonicalRoot,
-          id: existing.id,
-          root: existing.root,
-        }
+        if ((workspace ? directory.root : resolve(directory.root)) !== existing.root)
+          throw new SpaceDirectoryError()
+        if (workspace)
+          await verifyLinuxDirectory(workspace, existing)
+        return toPersistedAdditionalDirectory(existing)
       }
-      const resolved = wsl ? await resolveWslDirectory(wsl, directory.root) : await resolveSpaceDirectory(directory.root)
-      const sensitive = createSensitivePathMatcher()
-      if (!wsl && (sensitive.matches(resolved.root) || sensitive.matches(resolved.canonicalRoot)))
-        throw new SpaceDirectoryError()
+      const resolved = workspace ? await verifyLinuxDirectory(workspace, directory) : await resolveSpaceDirectory(directory.root)
+      if (!workspace) {
+        const sensitive = createSensitivePathMatcher()
+        if (sensitive.matches(resolved.root) || sensitive.matches(resolved.canonicalRoot))
+          throw new SpaceDirectoryError()
+      }
       return {
         accessGrantedAt: timestamp,
         canonicalRoot: resolved.canonicalRoot,
@@ -485,6 +517,8 @@ export class SpaceService {
       throw new SpaceDirectoryError()
     if (new Set(directories.map(directory => directory.canonicalRoot)).size !== directories.length)
       throw new SpaceDirectoryError()
+    if (workspace && 'alias' in workspace)
+      await this.#authorizeWorkspace(workspace)
     const currentPrimary = currentSpace?.primaryDirectory ?? null
     return {
       additionalDirectories,
@@ -498,6 +532,27 @@ export class SpaceService {
         : null,
     }
   }
+}
+
+function requestedWorkspace(input: CreateSpaceInput): LinuxWorkspace | undefined {
+  const parsed = spaceWorkspaceSchema.safeParse(input)
+  if (!parsed.success)
+    throw new SpaceDirectoryError()
+  return linuxWorkspaceOf(parsed.data)
+}
+
+function containsLinuxPath(root: string, path: string): boolean {
+  return path === root || path.startsWith(root === '/' ? '/' : `${root}/`)
+}
+
+async function verifyLinuxDirectory(workspace: LinuxWorkspace, directory: { root: string, canonicalRoot?: string }) {
+  const { root } = directory
+  if (!posix.isAbsolute(root) || posix.normalize(root) !== root || root.includes('\0') || isPrivateLinuxPath(workspace, root))
+    throw new SpaceDirectoryError()
+  const resolved = await resolveLinuxDirectory(workspace, root)
+  if (resolved.root !== root || resolved.canonicalRoot !== root || (directory.canonicalRoot && directory.canonicalRoot !== root))
+    throw new SpaceDirectoryError()
+  return resolved
 }
 
 function directoryConfigurationChanged(

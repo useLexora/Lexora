@@ -2,9 +2,8 @@ import type { RuntimeRequestContract } from '../runtime/apiContract'
 import type { DeepReadonly } from '../runtime/apiValidation'
 import { z } from 'zod'
 import { idSchema, nullableTimestampSchema, timestampSchema, validationRequestSchemas, validationResponseSchemas } from '../runtime/apiValidation'
+import { sshWorkspaceSchema, wslWorkspaceSchema } from './linuxWorkspace'
 import { spaceIconColorSchema, spaceIconSchema } from './spaceAppearance'
-
-import { wslWorkspaceSchema } from './wslWorkspace'
 
 export const spaceDirectorySchema = z.object({
   accessGrantedAt: timestampSchema,
@@ -22,8 +21,14 @@ export const spacePrimaryDirectorySchema = spaceDirectorySchema.safeExtend({
   resourcesTrustedAt: timestampSchema,
 }).strict()
 
-export const spaceSchema = z.object({
+export const spaceWorkspaceSchema = z.object({
   wsl: wslWorkspaceSchema.optional(),
+  ssh: sshWorkspaceSchema.optional(),
+}).refine(space => !space.wsl || !space.ssh, { path: ['ssh'] })
+
+export type SpaceWorkspace = z.infer<typeof spaceWorkspaceSchema>
+
+export const spaceSchema = spaceWorkspaceSchema.safeExtend({
   activeRunCount: z.number().int().nonnegative(),
   icon: spaceIconSchema,
   iconColor: spaceIconColorSchema,
@@ -81,32 +86,29 @@ export type LocalSpacePrimaryDirectory = DeepReadonly<z.infer<typeof spacePrimar
 
 export type LocalSpaceUpdateInput = z.infer<typeof spacesRequestSchemas.spaceUpdate>
 
+const spaceMutationSchema = spaceWorkspaceSchema.safeExtend({
+  additionalDirectoryChanges: spaceAdditionalDirectoryChangesSchema.optional(),
+  icon: spaceIconSchema.optional(),
+  iconColor: spaceIconColorSchema.optional(),
+  memoryScope: z.enum(['personal_and_space', 'space_only']),
+  name: z.string().trim().min(1).max(80),
+  primaryDirectory: spacePrimaryDirectoryInputSchema.nullable(),
+}).strict().refine(space => !(space.wsl || space.ssh) || space.primaryDirectory !== null, { path: ['primaryDirectory'] })
+
+const directoryVerification = {
+  primaryDirectorySelectionVerified: z.boolean(),
+  additionalDirectorySelectionsVerified: z.boolean().optional(),
+}
+
 export const spacesRequestSchemas = {
   spaceFileSearch: z.object({
     spaceId: idSchema,
     query: z.string().max(512),
     deepSearch: z.boolean().optional(),
   }).strict(),
-  spaceCreate: z.object({
-    wsl: wslWorkspaceSchema.optional(),
-    additionalDirectoryChanges: spaceAdditionalDirectoryChangesSchema.optional(),
-    icon: spaceIconSchema.optional(),
-    iconColor: spaceIconColorSchema.optional(),
-    memoryScope: z.enum(['personal_and_space', 'space_only']),
-    name: z.string().trim().min(1).max(80),
-    primaryDirectory: spacePrimaryDirectoryInputSchema.nullable(),
-  }).strict(),
+  spaceCreate: spaceMutationSchema,
   spaceId: z.object({ spaceId: idSchema }).strict(),
-  spaceUpdate: z.object({
-    wsl: wslWorkspaceSchema.optional(),
-    additionalDirectoryChanges: spaceAdditionalDirectoryChangesSchema.optional(),
-    icon: spaceIconSchema.optional(),
-    iconColor: spaceIconColorSchema.optional(),
-    memoryScope: z.enum(['personal_and_space', 'space_only']),
-    name: z.string().trim().min(1).max(80),
-    primaryDirectory: spacePrimaryDirectoryInputSchema.nullable(),
-    spaceId: idSchema,
-  }).strict(),
+  spaceUpdate: spaceMutationSchema.safeExtend({ spaceId: idSchema }),
 } as const
 
 export const spacesResponseSchemas = {
@@ -117,11 +119,11 @@ export const spacesResponseSchemas = {
 } as const
 
 export const spacesRpc = {
-  create: { method: 'spaces.create', input: spacesRequestSchemas.spaceCreate.extend({ primaryDirectorySelectionVerified: z.boolean(), additionalDirectorySelectionsVerified: z.boolean().optional() }).strict(), response: spacesResponseSchemas.space },
+  create: { method: 'spaces.create', input: spacesRequestSchemas.spaceCreate.safeExtend(directoryVerification), response: spacesResponseSchemas.space },
   delete: { method: 'spaces.delete', input: spacesRequestSchemas.spaceId, response: validationResponseSchemas.mutation },
   list: { method: 'spaces.list', input: validationRequestSchemas.limit, response: spacesResponseSchemas.spaces },
   searchFiles: { method: 'spaces.searchFiles', input: spacesRequestSchemas.spaceFileSearch, response: spacesResponseSchemas.spaceFiles },
-  update: { method: 'spaces.update', input: spacesRequestSchemas.spaceUpdate.extend({ primaryDirectorySelectionVerified: z.boolean(), additionalDirectorySelectionsVerified: z.boolean().optional() }).strict(), response: spacesResponseSchemas.space },
+  update: { method: 'spaces.update', input: spacesRequestSchemas.spaceUpdate.safeExtend(directoryVerification), response: spacesResponseSchemas.space },
 } as const satisfies Record<string, RuntimeRequestContract>
 
 export const spaceChangeNoticeSchema = z.object({

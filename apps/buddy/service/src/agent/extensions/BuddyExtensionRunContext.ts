@@ -7,6 +7,7 @@ import type { ConversationModelSelection } from '../../storage/conversationRecor
 export interface BuddyExtensionRunContext {
   actorIdentity?: BuddyExecutionIdentity
   imagePreferences?: ImagePreferencesSnapshot
+  inputMessageIds?: Set<string>
   deferQueuedInputs?: boolean
   requestModel?: Readonly<ConversationModelSelection>
   flushProjectedEvents: () => Promise<void>

@@ -7,6 +7,7 @@ import type {
   AutomationSchedule,
 } from '../../../shared/automation'
 import type { AutomationApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { AutomationService } from './AutomationService'
 import type {
@@ -84,7 +85,7 @@ const schedule = Type.Union([
   }, { additionalProperties: false }),
 ])
 
-const draft = Type.Object({
+const draftFields = {
   executionProfile: Type.Optional(Type.Union([
     Type.Literal('read_only'),
     Type.Literal('workspace_write'),
@@ -109,7 +110,6 @@ const draft = Type.Object({
     }, { additionalProperties: false }),
   ]),
   name: Type.String({ maxLength: 80, minLength: 1 }),
-  spaceId: Type.Union([id, Type.Null()]),
   prompt: Type.String({ maxLength: 32 * 1024, minLength: 1 }),
   timing: Type.Object({
     activeFrom: Type.Union([localDate, Type.Null()]),
@@ -117,7 +117,7 @@ const draft = Type.Object({
     schedule,
     timezone,
   }, { additionalProperties: false }),
-}, { additionalProperties: false })
+}
 
 const target = {
   automationId: id,
@@ -125,40 +125,47 @@ const target = {
   requestId,
 } as const
 
-export const automationToolParameters = Type.Union([
-  Type.Object({
-    cursor: Type.Optional(Type.String({ maxLength: 2_048, minLength: 1 })),
-    limit: Type.Optional(Type.Integer({ maximum: 100, minimum: 1 })),
-    operation: Type.Literal('list'),
-    statuses: Type.Optional(Type.Array(Type.Union([
-      Type.Literal('active'),
-      Type.Literal('paused'),
-      Type.Literal('blocked'),
-      Type.Literal('completed'),
-    ]), { maxItems: 4 })),
-  }, { additionalProperties: false }),
-  Type.Object({
-    automationId: id,
-    operation: Type.Literal('get'),
-  }, { additionalProperties: false }),
-  Type.Object({
-    draft,
-    operation: Type.Literal('upsert'),
-    requestId,
-  }, { additionalProperties: false }),
-  Type.Object({
-    ...target,
-    draft,
-    operation: Type.Literal('upsert'),
-  }, { additionalProperties: false }),
-  ...(['pause', 'resume', 'delete', 'run_now'] as const).map(operation => Type.Object({
-    ...target,
-    operation: Type.Literal(operation),
-  }, { additionalProperties: false })),
-], { type: 'object' })
+function createAutomationParameters<SpaceId extends TSchema>(spaceId: SpaceId) {
+  const draft = Type.Object({ ...draftFields, spaceId }, { additionalProperties: false })
+  return Type.Union([
+    Type.Object({
+      cursor: Type.Optional(Type.String({ maxLength: 2_048, minLength: 1 })),
+      limit: Type.Optional(Type.Integer({ maximum: 100, minimum: 1 })),
+      operation: Type.Literal('list'),
+      statuses: Type.Optional(Type.Array(Type.Union([
+        Type.Literal('active'),
+        Type.Literal('paused'),
+        Type.Literal('blocked'),
+        Type.Literal('completed'),
+      ]), { maxItems: 4 })),
+    }, { additionalProperties: false }),
+    Type.Object({
+      automationId: id,
+      operation: Type.Literal('get'),
+    }, { additionalProperties: false }),
+    Type.Object({
+      draft,
+      operation: Type.Literal('upsert'),
+      requestId,
+    }, { additionalProperties: false }),
+    Type.Object({
+      ...target,
+      draft,
+      operation: Type.Literal('upsert'),
+    }, { additionalProperties: false }),
+    ...(['pause', 'resume', 'delete', 'run_now'] as const).map(operation => Type.Object({
+      ...target,
+      operation: Type.Literal(operation),
+    }, { additionalProperties: false })),
+  ], { type: 'object' })
+}
+
+export const automationToolParameters = createAutomationParameters(Type.Union([id, Type.Null()]))
+const linuxAutomationToolParameters = createAutomationParameters(Type.String({ minLength: 1, maxLength: 256, pattern: '^[^/\\\\]+$', description: 'Explicit target Space ID. Never use a directory path.' }))
 
 export interface CreateAutomationToolOptions {
   service: AutomationService
+  linuxWorkspace?: LinuxWorkspace
 }
 
 const automationToolInputSchema = z.union([
@@ -173,23 +180,27 @@ const automationToolInputSchema = z.union([
 ])
 
 export function createAutomationTool(options: CreateAutomationToolOptions) {
+  const parameters = options.linuxWorkspace ? linuxAutomationToolParameters : automationToolParameters
   return defineTool<TSchema, AutomationToolDetails>({
     description: [
       'List, inspect, create, update, pause, resume, delete, or immediately queue Lexora Buddy automations.',
       'Use list/get before mutating an existing automation so expectedRevision is current.',
       'For upsert, omit automationId and expectedRevision to create; provide both to update.',
+      ...options.linuxWorkspace ? ['Automations do not inherit this Linux workspace. Specify a target Space ID for upsert. An unbound automation cannot be resumed or run here.'] : [],
       'executionProfile defaults to workspace_write; use read_only for inspection-only automations and full_access only when the user explicitly requests unrestricted local access.',
       'Calendar schedules support daily, weekly, monthly, and yearly cadences; interval and once schedules are also supported.',
-      'Mutations always pause for a product confirmation card. Do not replace that confirmation with a conversational question.',
+      'Mutations follow the product approval policy. Do not replace a confirmation card with a conversational question.',
       'run_now only queues one occurrence and returns immediately.',
     ].join(' '),
     async execute(_toolCallId, input) {
-      if (!Check(automationToolParameters, input))
+      if (!Check(parameters, input))
         return failure('invalid', 'VALIDATION_FAILED')
       const parsed = automationToolInputSchema.safeParse(input)
       if (!parsed.success)
         return failure(readOperation(input), 'VALIDATION_FAILED')
       try {
+        if (options.linuxWorkspace && startsStoredAutomation(parsed.data) && !requireAutomation(options.service, parsed.data.automationId).spaceId)
+          return failure(parsed.data.operation, 'AUTOMATION_SPACE_UNAVAILABLE')
         const result = executeAutomationOperation(options.service, parsed.data)
         return {
           content: [{ type: 'text' as const, text: JSON.stringify(result.value) }],
@@ -203,18 +214,23 @@ export function createAutomationTool(options: CreateAutomationToolOptions) {
     },
     label: 'Manage Lexora Buddy automations',
     ...AUTOMATION_TOOLS.manage,
-    parameters: automationToolParameters,
+    parameters,
   })
+}
+
+function startsStoredAutomation(input: z.infer<typeof automationToolInputSchema>) {
+  return input.operation === 'resume' || input.operation === 'run_now'
 }
 
 export function classifyAutomationTool(
   service: AutomationService,
   toolName: string,
   input: unknown,
+  linuxWorkspace?: LinuxWorkspace,
 ): BuddyToolClassificationResult | null {
   if (toolName !== AUTOMATION_TOOL_NAME)
     return null
-  if (!Check(automationToolParameters, input))
+  if (!Check(linuxWorkspace ? linuxAutomationToolParameters : automationToolParameters, input))
     return createToolClassificationFailure('VALIDATION_FAILED')
   const parsed = automationToolInputSchema.safeParse(input)
   if (!parsed.success)
@@ -229,7 +245,10 @@ export function classifyAutomationTool(
     : service.get(parsed.data.automationId)
   if (!automation)
     return createToolClassificationFailure('AUTOMATION_NOT_FOUND')
+  if (linuxWorkspace && startsStoredAutomation(parsed.data) && !automation.spaceId)
+    return createToolClassificationFailure('AUTOMATION_SPACE_UNAVAILABLE')
   return {
+    ...linuxWorkspace && { access: 'write' as const, paths: [] },
     forceAsk: true,
     approval: {
       automation: createAutomationReview(parsed.data.operation, automation),
@@ -392,8 +411,8 @@ function readOperation(input: unknown): AutomationToolDetails['operation'] {
 }
 
 export function classifyAutomationToolCall(
-  service: AutomationService,
+  options: CreateAutomationToolOptions,
   event: ToolCallEvent,
 ): BuddyToolClassificationResult | null {
-  return classifyAutomationTool(service, event.toolName, event.input)
+  return classifyAutomationTool(options.service, event.toolName, event.input, options.linuxWorkspace)
 }

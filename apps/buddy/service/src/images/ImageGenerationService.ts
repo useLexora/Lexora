@@ -7,9 +7,10 @@ import type { ImageGenerationGateway } from './ImageGenerationGateway'
 import type { ImageGenerationMaterialWriter } from './ImageGenerationMaterialStore'
 import type { ImageReferenceAccess } from './ImageReferenceAccess'
 import type { ImageRequestStore } from './ImageRequestStore'
+import type { LinuxImageBridge, LinuxImageTarget } from './LinuxImageBridge'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { extname, resolve } from 'node:path'
+import { extname, posix, resolve } from 'node:path'
 import { diagnosticTransportCode } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { readImageFileErrorCode } from '../../../shared/images/imageGeneration'
@@ -19,6 +20,7 @@ import { ImageGenerationError, readImageGenerationError } from './ImageGeneratio
 import { ImageGenerationMaterialError } from './ImageGenerationMaterialStore'
 import { ImageOperationLifecycle } from './ImageOperationLifecycle'
 import { validateGeneratedImages } from './imageResponseBody'
+import { IMAGE_TOOLS } from './imageToolGroup'
 
 export interface GenerateConversationImageInput {
   output?: Partial<ImageOutputOptions>
@@ -36,6 +38,7 @@ interface ConversationImageSource {
 }
 
 export interface ImageGenerationServiceOptions {
+  linux?: LinuxImageBridge
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
   requests?: Pick<ImageRequestStore, 'begin' | 'completed'>
   artifactService: ConversationImageSource & {
@@ -64,6 +67,7 @@ export class ImageGenerationService {
 
   constructor(options: ImageGenerationServiceOptions) {
     this.#options = {
+      linux: options.linux,
       requests: options.requests,
       writeGeneratedImageMaterial: options.writeGeneratedImageMaterial,
       artifactService: options.artifactService,
@@ -91,6 +95,14 @@ export class ImageGenerationService {
     const preferences = this.#options.getImagePreferences?.()
     return this.#operations.run({ conversationId: this.#options.conversationId, kind: 'generation', signal }, async (progress) => {
       signal.throwIfAborted()
+      const linux = this.#options.linux?.output(invocation?.toolCallId, IMAGE_TOOLS.generate.name, request, signal)
+      try {
+        linux?.assertCurrent()
+      }
+      catch (cause) {
+        signal.throwIfAborted()
+        throw new ImageGenerationError('IMAGE_GENERATION_OUTPUT_UNAVAILABLE', { cause, outcome: 'failed', diagnostic: { stage: 'preparing', fileErrorCode: 'TOOL_AUTHORIZATION_UNAVAILABLE' } })
+      }
       const completed = invocation && await this.#options.requests?.completed(this.#options.conversationId, invocation.runId, invocation.toolCallId)
       if (completed)
         return { value: { ...completed.result, request: completed.request }, artifactIds: completed.result.artifactIds }
@@ -101,8 +113,13 @@ export class ImageGenerationService {
         if (request.referenceIds) {
           if (!request.referenceIds.length || new Set(request.referenceIds).size !== request.referenceIds.length)
             throw new Error('INVALID_IMAGE_REFERENCES')
-          await this.#options.referenceAccess.authorize(request.referenceIds, signal)
-          references = await this.#materializeReferences(request.referenceIds, directories, signal)
+          if (this.#options.linux) {
+            references = await this.#options.linux.materializeReferences(request.referenceIds, signal)
+          }
+          else {
+            await this.#options.referenceAccess.authorize(request.referenceIds, signal)
+            references = await this.#materializeReferences(request.referenceIds, directories, signal)
+          }
         }
       }
       catch (cause) {
@@ -111,12 +128,13 @@ export class ImageGenerationService {
       }
       signal.throwIfAborted()
       const output = imageOutputOptionsSchema.parse(request.output ?? {})
-      const destination = resolve(this.#options.cwd, request.outputPath.trim())
+      const paths = linux ? posix : { resolve, extname }
+      const destination = paths.resolve(this.#options.cwd, request.outputPath.trim())
       const hash = (value: string) => createHash('sha256').update(value).digest('hex')
       const begun = invocation && this.#options.requests
         ? await this.#options.requests.begin(this.#options.conversationId, invocation.runId, invocation.toolCallId, {
             fingerprint: hash(JSON.stringify({ prompt: request.prompt.trim(), output, references: references.images.map(image => ({ mimeType: image.mimeType, digest: hash(image.data) })) })),
-            destination: hash(extname(destination) ? destination : `${destination}.png`),
+            destination: hash(paths.extname(destination) ? destination : `${destination}.png`),
           }, references.images.map((image, index) => ({
             referenceId: request.referenceIds![index]!,
             mimeType: image.mimeType,
@@ -132,8 +150,12 @@ export class ImageGenerationService {
       const retainedOutputs: ImageGenerationRetainedOutput[] = []
       let stage: 'preparing' | 'submitting' | 'receiving' | 'publishing' = 'preparing'
       try {
+        let target: LinuxImageTarget | undefined
         try {
-          await preflightGeneratedImageOutput({ cwd: this.#options.cwd, grants: directories, outputPath: request.outputPath.trim() }, signal)
+          if (linux)
+            target = await linux.prepare()
+          else
+            await preflightGeneratedImageOutput({ cwd: this.#options.cwd, grants: directories, outputPath: request.outputPath.trim() }, signal)
         }
         catch (cause) {
           signal.throwIfAborted()
@@ -141,13 +163,15 @@ export class ImageGenerationService {
         }
         signal.throwIfAborted()
         const writeMaterial = this.#options.writeGeneratedImageMaterial
-        if (!writeMaterial || !writeFiles)
+        if (!target && (!writeMaterial || !writeFiles))
           throw new ImageGenerationError('IMAGE_GENERATION_FAILED', { outcome: 'failed', diagnostic: { fileErrorCode: 'IMAGE_MATERIAL_UNAVAILABLE' } })
+        linux?.assertCurrent()
         progress('processing')
         const generated = await this.#options.imageGenerationGateway.generate({
           requestId: receipt?.request.requestId ?? randomUUID(),
           onSubmitting: async () => {
             await receipt?.submitting()
+            linux?.assertCurrent()
             submitted = true
             stage = 'submitting'
           },
@@ -165,10 +189,12 @@ export class ImageGenerationService {
         progress('result-received')
         signal.throwIfAborted()
         stage = 'publishing'
+        if (target && generated.images.length !== 1)
+          throw new Error('VALIDATION_FAILED')
         for (const image of generated.images) {
           signal.throwIfAborted()
           try {
-            retainedOutputs.push(await writeMaterial(image, directories, writeFiles, signal))
+            retainedOutputs.push(target ? await target.write(image.bytes) : await writeMaterial!(image, directories, writeFiles!, signal))
           }
           catch (error) {
             if (error instanceof ImageGenerationMaterialError)
@@ -179,16 +205,18 @@ export class ImageGenerationService {
         }
         progress('publishing')
         signal?.throwIfAborted()
-        const artifacts = await this.#options.artifactService.registerGeneratedImages({
-          conversationId: this.#options.conversationId,
-          cwd: this.#options.cwd,
-          grants: directories,
-          images: generated.images,
-          outputPath: request.outputPath.trim(),
-          sourceArtifactId: references.artifactIds.at(-1) ?? null,
-        }, writeFiles)
+        const artifacts = target
+          ? [await target.present(retainedOutputs[0]!)]
+          : await this.#options.artifactService.registerGeneratedImages({
+              conversationId: this.#options.conversationId,
+              cwd: this.#options.cwd,
+              grants: directories,
+              images: generated.images,
+              outputPath: request.outputPath.trim(),
+              sourceArtifactId: references.artifactIds.at(-1) ?? null,
+            }, writeFiles)
         artifactIds = artifacts.map(artifact => artifact.id)
-        const outputs = artifacts.map(artifact => ({ artifactId: artifact.id, path: artifact.currentPath, mimeType: artifact.mimeType }))
+        const outputs = artifacts.map(artifact => ({ artifactId: artifact.id, path: target?.path ?? artifact.currentPath, mimeType: artifact.mimeType }))
         const result = { artifactIds, outputs, responseId: generated.responseId, ...(generated.source ? { source: generated.source } : {}) }
         await receipt?.complete(result)
         return { value: { ...result, ...(receipt ? { request: receipt.request } : {}) }, artifactIds }

@@ -3,10 +3,13 @@ import type { ImagePreferencesSnapshot } from '../../../../shared/images/imagePr
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { NetworkOperation } from '../../../../shared/permissions/networkPermissions'
 import type { BuddySessionMode } from '../../../../shared/permissions/sessionMode'
+import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
 import type { BuddyToolClassification, BuddyToolClassificationResult } from '../../approvals/toolClassification'
 import type { CapturedFileWriterFactory } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ImageGenerationMaterialWriter } from '../../images/ImageGenerationMaterialStore'
+import type { ImageReadingExtensionOptions } from '../../images/imageReadingExtension'
+import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyMutationEffect } from './changeCaptureExtension'
 import type { BuddyToolDisclosurePolicy } from './discovery/toolDiscoveryContract'
@@ -29,6 +32,10 @@ export interface BuddyCapability {
 }
 
 export interface BuddyCapabilityContext {
+  linuxWorkspace?: LinuxWorkspace
+  linuxSessionWorkspace?: Pick<LinuxSessionWorkspace, 'bytes' | 'classify' | 'writeBytes'>
+  linuxImageReading?: Pick<ImageReadingExtensionOptions, 'store' | 'readImage'>
+  assertExecutionPermit?: (toolCallId: string, toolName: string, input: unknown) => void
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
   createFileWriter?: CapturedFileWriterFactory
   authorizeNetwork?: (input: { toolCallId: string, transient?: boolean, toolName: string, url: string, operation?: NetworkOperation, signal?: AbortSignal }) => Promise<void>

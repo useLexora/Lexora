@@ -13,6 +13,7 @@ export const builtinSettingsCatalog = {
   'usage': { section: 'ai', requiresRuntime: true },
   'web': { section: 'integrations', requiresRuntime: true },
   'browser': { section: 'integrations', requiresRuntime: false },
+  'ssh': { section: 'integrations', requiresRuntime: false },
   'file-opening': { section: 'integrations', requiresRuntime: false },
   'storage': { section: 'system', requiresRuntime: false },
   'connections': { section: 'system', requiresRuntime: true },

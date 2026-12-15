@@ -1,18 +1,18 @@
 import type { BrowserWindow } from 'electron'
-import type { PreparedWslRuntime } from '../../../platform/wsl/workspaceRuntime'
+import type { PreparedWslRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import type { WslPreparationResult } from '../../../shared/releases/workspaceRuntime'
-import type { WslBrowseResult, WslConnectionError } from '../../../shared/spaces/wslWorkspace'
+import type { WslBrowseResult, WslConnectionError } from '../../../shared/spaces/linuxWorkspace'
 import type { DesktopRuntimeHost } from './DesktopRuntimeHost'
 import { join } from 'node:path'
 import { app, ipcMain } from 'electron'
 import { z } from 'zod'
 import buddyVersion from '../../../buddy.version.json'
-import { DownloadRouteError } from '../../../platform/network/downloadBytes'
-import bootstrap from '../../../platform/wsl/workspace-runtime.sh?raw'
-import { isPrivateWslPath } from '../../../platform/wsl/workspaceDirectories'
-import { inspectWslDirectory, listWslDistributions, prepareReleasedWslRuntime } from '../../../platform/wsl/workspaceRuntime'
+import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
+import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDirectories'
+import { workspaceFailure } from '../../../platform/linuxWorkspace/workspaceFailure'
+import { inspectWslDirectory, listWslDistributions, prepareReleasedWslRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
-import { wslChildPath, wslWorkspaceSchema } from '../../../shared/spaces/wslWorkspace'
+import { linuxChildPath, wslWorkspaceSchema } from '../../../shared/spaces/linuxWorkspace'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { selectPaths } from '../local-chat/nativeSelection'
@@ -24,23 +24,6 @@ const browseInput = z.object({
   offset: z.number().int().nonnegative().optional(),
   expected: wslWorkspaceSchema.optional(),
 }).strict()
-
-function failure(error: unknown): WslConnectionError {
-  if (error instanceof DownloadRouteError || (error instanceof Error && error.name === 'TimeoutError'))
-    return 'download'
-  const reasons: Record<string, WslConnectionError> = {
-    WSL_RELEASE_ASSET_UNAVAILABLE: 'release',
-    WSL_LOCAL_PACKAGE_INVALID: 'localPackage',
-    WSL_LOCAL_VERIFICATION_UNAVAILABLE: 'verification',
-    WSL_HOST_CACHE_STORAGE: 'hostStorage',
-    WSL_RUNTIME_EXECUTION: 'execution',
-    WSL_RUNTIME_STORAGE: 'storage',
-    WSL_RUNTIME_TIMEOUT: 'timeout',
-    WSL_WORKSPACE_USER_CHANGED: 'identity',
-    WSL_WORKSPACE_DIRECTORY_UNAVAILABLE: 'directory',
-  }
-  return error instanceof Error ? reasons[error.message] ?? 'distribution' : 'distribution'
-}
 
 export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: string, getWindow: () => BrowserWindow | null, selections: SpaceDirectorySelectionLedger): () => void {
   const shutdown = new AbortController()
@@ -94,7 +77,7 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
       return { status: 'ready', version: release.version, target: release.target }
     }
     catch (error) {
-      const reason = failure(error)
+      const reason = workspaceFailure(error)
       return { status: 'failed', reason: reason === 'identity' || reason === 'replaced' || reason === 'directory' ? 'distribution' : reason }
     }
   }
@@ -123,11 +106,11 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
     const id = expected.distributionId
     try {
       const page = await inspectWslDirectory({ id, name: expected.distributionName }, expected.uid, path, null, bootstrap, shutdown.signal)
-      return page.path === path && page.workspace.home === expected.home && !isPrivateWslPath(page.workspace, path) ? null : 'directory'
+      return page.path === path && page.workspace.home === expected.home && !isPrivateLinuxPath(page.workspace, path) ? null : 'directory'
     }
     catch (error) {
       prepared.delete(id)
-      const reason = failure(error)
+      const reason = workspaceFailure(error)
       if (reason === 'distribution') {
         const current = await listWslDistributions(shutdown.signal).catch(() => [])
         if (current.some(item => item.name === expected.distributionName && item.id !== id))
@@ -146,15 +129,15 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
       if (expected && expected.uid !== target.uid)
         return { status: 'failed', reason: 'identity' }
       const page = await inspectWslDirectory(target.distribution, target.uid, path, offset, bootstrap, shutdown.signal)
-      if (isPrivateWslPath(page.workspace, page.path))
+      if (isPrivateLinuxPath(page.workspace, page.path))
         return { status: 'failed', reason: 'directory' }
-      page.directories = page.directories.filter(name => !isPrivateWslPath(page.workspace, wslChildPath(page.path, name)))
-      for (const root of [page.path, ...page.directories.map(name => wslChildPath(page.path, name))])
+      page.directories = page.directories.filter(name => !isPrivateLinuxPath(page.workspace, linuxChildPath(page.path, name)))
+      for (const root of [page.path, ...page.directories.map(name => linuxChildPath(page.path, name))])
         visibleFolders.issue(root, page.workspace)
       return { status: 'ready', page }
     }
     catch (error) {
-      const reason = failure(error)
+      const reason = workspaceFailure(error)
       if (reason !== 'directory')
         prepared.delete(distributionId)
       if (expected && reason === 'distribution') {

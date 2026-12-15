@@ -1,7 +1,7 @@
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 
 import { describe, expect, it } from 'vitest'
-import { resolveChatComposerModelInputIssue } from '../chatComposerModelCapability'
+import { isMetadataOnlyFile, resolveChatComposerModelInputIssue } from '../chatComposerModelCapability'
 
 function model(capabilities: readonly string[]): LocalRuntimeModelOption {
   return {
@@ -37,6 +37,32 @@ function model(capabilities: readonly string[]): LocalRuntimeModelOption {
 }
 
 describe('composer model capability', () => {
+  it('rejects host paths only when referenced, while preserving managed artifacts and earlier snapshots', () => {
+    const resource = { resourceId: 'source', kind: 'text' as const, mimeType: 'text/plain', sourcePath: '/local/notes.txt' }
+    const input = { copyLocalFiles: true, model: model(['text']), resources: [{ resource }], resourceIds: ['source'] }
+    expect(resolveChatComposerModelInputIssue(input)).toBe('local_file_reference')
+    expect(resolveChatComposerModelInputIssue({ ...input, model: null })).toBe('local_file_reference')
+    expect(resolveChatComposerModelInputIssue({ ...input, resourceIds: [] })).toBeNull()
+    expect(resolveChatComposerModelInputIssue({ ...input, copyLocalFiles: false })).toBeNull()
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: { ...resource, attachmentId: 'snapshot' } }] })).toBeNull()
+    const origin = { artifactId: 'artifact', branchId: 'branch', conversationId: 'chat' }
+    const localReference = { path: '/managed/image.png', kind: 'file' as const, mimeType: 'image/png', name: 'image.png', sizeBytes: 3 }
+    const artifact = { resourceId: 'source', kind: 'image' as const, mimeType: 'image/png', localReference, source: { localReference, origin } }
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: artifact }] })).toBeNull()
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: { ...artifact, source: { localReference } } }] })).toBe('local_file_reference')
+  })
+
+  it('distinguishes unsupported conversation lookups from files that can still be attached as metadata', () => {
+    const text = { ...model(['text']), toolCalling: false }
+    const pdf = { resourceId: 'pdf', kind: 'pdf' as const, mimeType: 'application/pdf' }
+    const input = { copyLocalFiles: true, model: text, resources: [{ resource: pdf }], resourceIds: ['pdf'] }
+    expect(isMetadataOnlyFile(pdf, text)).toBe(true)
+    expect(isMetadataOnlyFile(pdf, model(['text', 'pdf']))).toBe(false)
+    expect(resolveChatComposerModelInputIssue(input)).toBeNull()
+    expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true })).toBe('reference_tools_unsupported')
+    expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true, model: { ...text, toolCalling: true } })).toBeNull()
+  })
+
   it('allows audio files even when the native format is unsupported', () => {
     const audioModel: LocalRuntimeModelOption = { ...model(['text', 'audio']), fileInputMimeTypes: ['audio/wav', 'audio/mpeg'] }
     const resources = [{ resource: { resourceId: 'audio-1', kind: 'audio' as const, mimeType: 'audio/mp4' } }]

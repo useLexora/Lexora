@@ -1,6 +1,8 @@
 import type { ChangeCoverageReason } from '../../../shared/changes/changeApi'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { LinuxMutationResult, LinuxTextChange } from '../spaces/linuxFileMutation'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
+import type { ChangeFileContent } from './captureChangeFile'
 import type {
   CapturedFileStateRecord,
   ChangeSetRecord,
@@ -12,6 +14,7 @@ import type {
   ChangeSnapshotMaintenanceSummary,
   ChangeSnapshotPackOutcome,
 } from './ChangeSnapshotMaintenanceService'
+import type { LinuxFileScope } from './linuxFileChange'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { Emitter } from '../../../shared/events/Emitter'
@@ -21,6 +24,7 @@ import { captureChangeFile } from './captureChangeFile'
 import { displayGrantedPath } from './changeFileContent'
 import { ChangeSnapshotMaintenanceService } from './ChangeSnapshotMaintenanceService'
 import { hashSnapshotText, readChangeSnapshot, writeContentAddressedSnapshot } from './changeSnapshotPack'
+import { describeLinuxChange } from './linuxFileChange'
 import { packCompletedChanges } from './packCompletedChanges'
 
 interface FileToolInput {
@@ -43,7 +47,7 @@ export interface ChangeInvocationInput {
   segmentId: string
   toolCallId: string
   toolName: string
-  scope: { kind: 'files', paths: readonly string[] } | { kind: 'untracked' }
+  scope: { kind: 'files', paths: readonly string[] } | LinuxFileScope | { kind: 'untracked' }
   coverage?: 'complete' | 'partial'
 }
 
@@ -145,7 +149,7 @@ export class ChangeCaptureService {
     return this.#operate(request.runId, 'before', async () => {
       const now = new Date().toISOString()
       this.#ensureSet(request.runId, request.conversationId, now)
-      this.#repository.createInvocation({ id: request.invocationId, runId: request.runId, segmentId: request.segmentId, toolCallId: request.toolCallId, toolName: request.toolName, captureMode: request.scope.kind, status: 'pending', createdAt: now, completedAt: null })
+      this.#repository.createInvocation({ id: request.invocationId, runId: request.runId, segmentId: request.segmentId, toolCallId: request.toolCallId, toolName: request.toolName, captureMode: request.scope.kind === 'linux-file' ? 'files' : request.scope.kind, status: 'pending', createdAt: now, completedAt: null })
       const pending: PendingInvocation = { input: request, captures: [] }
       this.#invocations.set(request.invocationId, pending)
       try {
@@ -165,7 +169,7 @@ export class ChangeCaptureService {
     }, request.conversationId)
   }
 
-  finishInvocation(handle: ChangeInvocationHandle, outcome: { isError: boolean, started?: boolean, settlement?: 'released' | 'unknown', hasConcurrentChanges?: () => boolean }): Promise<{ complete: boolean }> {
+  finishInvocation(handle: ChangeInvocationHandle, outcome: { isError: boolean, started?: boolean, settlement?: 'released' | 'unknown', hasConcurrentChanges?: () => boolean, linuxResult?: LinuxMutationResult }): Promise<{ complete: boolean }> {
     return this.#operate(handle.runId, 'after', async () => {
       const record = this.#repository.findInvocation(handle.invocationId)
       if (!record || record.runId !== handle.runId)
@@ -174,8 +178,15 @@ export class ChangeCaptureService {
       if (!pending)
         return { complete: record.status === 'completed' }
       const { input } = pending
-      let complete = input.coverage !== 'partial' && outcome.settlement !== 'unknown'
+      const interrupted = outcome.settlement === 'unknown' || outcome.linuxResult === 'unknown'
+      let complete = input.coverage !== 'partial' && !interrupted
       try {
+        if (input.scope.kind === 'linux-file' && outcome.started !== false) {
+          if (typeof outcome.linuxResult === 'object')
+            await this.#commitLinuxChange(input, input.scope, outcome.linuxResult, outcome.isError)
+          else if (!outcome.linuxResult)
+            complete = false
+        }
         for (const captureId of pending.captures)
           await this.#finishFileTool({ ...input, captureId, isError: outcome.isError })
         const concurrent = outcome.hasConcurrentChanges?.() === true
@@ -183,7 +194,7 @@ export class ChangeCaptureService {
           complete = false
           await this.#markPartial(input, 'untracked')
         }
-        if (outcome.settlement === 'unknown')
+        if (interrupted)
           await this.#markPartial(input, 'interrupted')
         else if (!complete && input.scope.kind !== 'untracked' && !concurrent)
           await this.#markPartial(input)
@@ -374,6 +385,31 @@ export class ChangeCaptureService {
     this.#refreshFileCount(input.runId, now)
   }
 
+  async #commitLinuxChange(input: ChangeInvocationInput, scope: LinuxFileScope, change: LinuxTextChange, isError: boolean): Promise<void> {
+    const { relativePath, directoryGrantId, before, after } = describeLinuxChange(scope, change)
+    const captureId = randomUUID()
+    const previous = before ? await this.#saveSnapshot(input, before) : emptyState('missing')
+    const current = await this.#saveSnapshot(input, after)
+    const now = new Date().toISOString()
+    this.#repository.createCapture({
+      id: captureId,
+      changeSetId: input.runId,
+      invocationId: input.invocationId,
+      toolCallId: input.toolCallId,
+      toolName: input.toolName,
+      directoryGrantId,
+      canonicalPath: null,
+      relativePath,
+      before: previous,
+      after: current,
+      status: 'completed',
+      toolReportedError: isError,
+      createdAt: now,
+      completedAt: now,
+    })
+    this.#publish(input.runId, { kind: 'capture-committed', phase: 'after', captureId, toolCallId: input.toolCallId })
+  }
+
   async #markPartial(input: { conversationId: string, runId: string }, reason: ChangeCoverageReason = 'capture_failed'): Promise<void> {
     const now = new Date().toISOString()
     this.#ensureSet(input.runId, input.conversationId, now)
@@ -513,6 +549,10 @@ export class ChangeCaptureService {
       await this.#markPartial(input)
       return emptyState('unavailable')
     }
+    return this.#saveSnapshot(input, state)
+  }
+
+  async #saveSnapshot(input: { conversationId: string, runId: string }, state: ChangeFileContent): Promise<CapturedFileStateRecord> {
     const { snapshotText, ...capture } = state
     if (snapshotText === null)
       return { ...capture, snapshotPath: null }

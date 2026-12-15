@@ -6,22 +6,29 @@ import type { ChangeCaptureService, ChangeInvocationHandle, ChangeInvocationInpu
 import type { MutationClaim, MutationCoordination, MutationCoordinator, MutationLease } from '../../changes/MutationCoordinator'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ToolAuthorizationService, ToolExecutionPermit } from '../../permissions/ToolAuthorizationService'
+import type { LinuxMutationResult } from '../../spaces/linuxFileMutation'
+import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { BuddyExtensionRunContext } from './BuddyExtensionRunContext'
 import { randomUUID } from 'node:crypto'
 import { resolveFilePath } from '../../../../platform/filesystem/resolveFilePath'
+import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { isToolClassificationFailure } from '../../approvals/toolClassification'
+import { linuxFileScope } from '../../changes/linuxFileChange'
 import { ShellCommandDeadline } from '../../sandbox/ShellCommandDeadline'
+import { observeLinuxMutation } from '../../spaces/linuxFileMutation'
 import { isShellToolName } from './piBuiltinTools'
 
 export type BuddyToolWrapper = <Parameters extends TSchema, Details>(tool: ToolDefinition<Parameters, Details>) => ToolDefinition<Parameters, Details>
 
 export type BuddyMutationEffect
   = { kind: 'none' }
+    | { kind: 'linux-file' }
     | { kind: 'paths', paths: readonly { path: string, mode: 'existing' | 'create' }[] }
     | { kind: 'workspace', ownedProcess?: boolean }
     | { kind: 'host', ownedProcess?: boolean }
 
 interface MutationPlan {
+  linuxTarget?: string
   claims: readonly MutationClaim[]
   coordination: MutationCoordination
   scope: ChangeInvocationInput['scope'] | null
@@ -31,6 +38,7 @@ interface MutationPlan {
 }
 
 export interface MutationToolOptions {
+  linuxWorkspace?: Pick<LinuxSessionWorkspace, 'binding' | 'environment'>
   conversationId: string
   cwd: string
   authorization: ToolAuthorizationService
@@ -92,11 +100,12 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
           phase(plan.coordination === 'exclusive' ? 'resource' : 'preparing')
           if (deadline)
             deadline.waiting = true
-          const lease = await options.mutations.acquire({ runId: run.runId, invocationId: randomUUID(), toolCall: { toolCallId, toolName: tool.name }, claims: plan.claims, coordination: plan.coordination, lifetime: tool.name === 'write' || tool.name === 'edit' ? 'runtime' : 'external', captureBoundary: plan.scope?.kind === 'untracked', signal: executionSignal, onWait: waitingFor => run.onToolExecutionPhase?.({ toolCallId, toolName: tool.name, phase: 'resource', waitingFor }) })
+          const lease = await options.mutations.acquire({ runId: run.runId, invocationId: randomUUID(), toolCall: { toolCallId, toolName: tool.name }, claims: plan.claims, linuxTarget: plan.linuxTarget, coordination: plan.coordination, lifetime: tool.name === 'write' || tool.name === 'edit' ? 'runtime' : 'external', captureBoundary: plan.scope?.kind === 'untracked', signal: executionSignal, onWait: waitingFor => run.onToolExecutionPhase?.({ toolCallId, toolName: tool.name, phase: 'resource', waitingFor }) })
           if (deadline)
             deadline.waiting = false
           phase('preparing')
           let handle: ChangeInvocationHandle | undefined
+          let linuxResult: LinuxMutationResult | undefined
           let started = false
           let isError = true
           try {
@@ -114,7 +123,7 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
               handle = plan.scope
                 ? await options.changes.beginInvocation({
                     conversationId: options.conversationId,
-                    cwd: options.cwd,
+                    cwd: options.linuxWorkspace?.environment.cwd ?? options.cwd,
                     grants: plan.grants,
                     invocationId: lease.invocationId,
                     runId: run.runId,
@@ -138,7 +147,9 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
             executionSignal.throwIfAborted()
             started = true
             run.onToolExecutionPhase?.({ toolCallId, toolName: tool.name, phase: plan.ownedProcess ? 'preparing' : 'executing', ...plan.ownedProcess ? {} : { executionBasis: 'tool' as const } })
-            const result = await options.mutations.withInvocation(lease, execute)
+            const result = await options.mutations.withInvocation(lease, plan.scope?.kind === 'linux-file' && handle
+              ? () => observeLinuxMutation(execute, (result) => { linuxResult = result })
+              : execute)
             executionSignal.throwIfAborted()
             isError = 'isError' in result && result.isError === true
             return result
@@ -151,9 +162,9 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
             try {
               if (handle) {
                 try {
-                  if (plan.scope?.kind === 'files')
+                  if (plan.scope?.kind === 'files' || plan.scope?.kind === 'linux-file')
                     phase('capturing')
-                  await options.changes.finishInvocation(handle, { isError, started, settlement, hasConcurrentChanges: lease.hasConcurrentChanges })
+                  await options.changes.finishInvocation(handle, { isError, started, settlement, hasConcurrentChanges: lease.hasConcurrentChanges, linuxResult })
                 }
                 catch { await markPartial(options, run.runId) }
               }
@@ -206,6 +217,21 @@ async function resolveMutationPlan(event: ToolCallEvent, run: BuddyExtensionRunC
   const effect = options.mutationEffect?.(event, classification) ?? defaultMutationEffect(event, classification, options)
   if (effect.kind === 'none')
     return null
+  const linux = options.linuxWorkspace
+  if (linux || effect.kind === 'linux-file') {
+    if (!linux || effect.kind === 'paths')
+      throw new Error('DIRECTORY_NOT_AUTHORIZED')
+    const scope = effect.kind === 'linux-file' ? linuxFileScope(linux, 'path' in event.input ? event.input.path : undefined) : { kind: 'untracked' as const }
+    return {
+      linuxTarget: scope.kind === 'linux-file' ? scope.workspaceKey : linuxWorkspaceKey(linux.environment),
+      claims: [],
+      coordination: 'observe',
+      scope,
+      grants: [],
+      coverage: 'complete',
+      ownedProcess: effect.kind !== 'linux-file' && effect.ownedProcess === true,
+    }
+  }
   const grants = options.getGrants(run, event.toolCallId)
   if (effect.kind === 'paths') {
     if (!effect.paths.length)

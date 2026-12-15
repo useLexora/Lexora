@@ -1,7 +1,8 @@
+import type { BuddyToolOption } from '../../../../../shared/buddies/buddyApi'
 import type { BuddySettings } from '../../../../../shared/buddies/buddySettings'
 import type { BuddyInProcessExtension } from '../BuddyInProcessExtension'
 import type { BuddyToolWrapper } from '../changeCaptureExtension'
-import type { BuddyToolDisclosurePolicy, BuddyToolSource } from './toolDiscoveryContract'
+import type { BuddyToolDisclosurePolicy, BuddyToolExposureContext, BuddyToolSource } from './toolDiscoveryContract'
 import process from 'node:process'
 import { CODEMODE_TOOL_NAME } from '../codemodeExtension'
 import { getActivePiBuiltinToolNames } from '../piBuiltinTools'
@@ -36,14 +37,15 @@ export class BuddyToolScopeError extends Error {
 }
 
 export class SessionToolScope {
-  readonly #available?: ReadonlySet<string>
-  readonly #tools = new Map<string, ScopedTool>()
+  readonly builtinTools?: readonly string[]
+  readonly #tools = new Map<string, BuddyToolOption & { available?: BuddyToolDisclosurePolicy['available'] }>()
   readonly #selected: ReadonlySet<string> | null
-  readonly #registered = new Set<string>(getActivePiBuiltinToolNames(process.platform))
+  readonly #registered: Set<string>
   readonly #fileAccessLimit: BuddySettings['limits']['fileAccess']
 
-  constructor(policies: readonly BuddyToolDisclosurePolicy[], selection: BuddySettings['tools'] = { mode: 'all' }, fileAccessLimit: BuddySettings['limits']['fileAccess'] = 'inherit', available?: ReadonlySet<string>) {
-    this.#available = available
+  constructor(policies: readonly BuddyToolDisclosurePolicy[], selection: BuddySettings['tools'] = { mode: 'all' }, fileAccessLimit: BuddySettings['limits']['fileAccess'] = 'inherit', target: 'local' | 'workspace' = 'local') {
+    this.builtinTools = target === 'local' ? undefined : []
+    this.#registered = new Set(this.builtinTools ?? getActivePiBuiltinToolNames(process.platform))
     this.#selected = selection.mode === 'all' ? null : new Set(selection.mode === 'selected' ? selection.ids : [])
     this.#fileAccessLimit = fileAccessLimit
     const ids = new Set<string>()
@@ -53,17 +55,23 @@ export class SessionToolScope {
         if (this.#tools.has(tool.name) || ids.has(id))
           throw new Error('TOOL_CATALOG_DUPLICATE')
         ids.add(id)
-        this.#tools.set(tool.name, { id, source: { ...policy.source } })
+        this.#tools.set(tool.name, { id, name: tool.name, title: tool.title ?? tool.name, source: { ...policy.source }, available: policy.available })
       }
     }
-    const missing = [...this.#selected ?? []].filter(id => !ids.has(id))
-    if (missing.length)
-      throw new BuddyToolScopeError(missing)
+    if (target === 'local') {
+      const missing = [...this.#selected ?? []].filter(id => !ids.has(id))
+      if (missing.length)
+        throw new BuddyToolScopeError(missing)
+    }
+  }
+
+  registeredOptions(context: BuddyToolExposureContext): BuddyToolOption[] {
+    return [...this.#tools.values()].flatMap(({ available, ...tool }) => (
+      (tool.name === TOOL_SEARCH_NAME || this.#registered.has(tool.name)) && (available?.(context, tool.name) ?? true) ? [tool] : []
+    ))
   }
 
   denial(toolName: string): string | null {
-    if (this.#available && !this.#available.has(toolName))
-      return 'TOOL_OUTSIDE_ROLE_SCOPE'
     return getRoleToolDenial(toolName, this.#tools.get(toolName), this.#selected, this.#fileAccessLimit)
   }
 

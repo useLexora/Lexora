@@ -57,10 +57,11 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
     inputProjection(conversationId: string, messageId: string) {
       const row = database.prepare(`SELECT
           json_extract(messages.content_json, '$.resourceSnapshots') AS resources_json,
-          json_extract(messages.content_json, '$.materialProjection') AS projection_json
+          json_extract(messages.content_json, '$.materialProjection') AS projection_json,
+          json_array_length(messages.content_json, '$.userContent.sessionReferences') AS session_count
         FROM messages JOIN conversations ON conversations.id = messages.conversation_id
         WHERE messages.id = ? AND messages.conversation_id = ? AND messages.role = 'user'
-          AND conversations.deleted_at IS NULL`).get(messageId, conversationId) as { resources_json: string | null, projection_json: string | null } | undefined
+          AND conversations.deleted_at IS NULL`).get(messageId, conversationId) as { resources_json: string | null, projection_json: string | null, session_count: number | null } | undefined
       if (!row)
         return null
       try {
@@ -68,13 +69,26 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
           resourceSnapshots: row.resources_json === null ? null : JSON.parse(row.resources_json),
           materialProjection: row.projection_json === null ? undefined : JSON.parse(row.projection_json),
         })
-        return parsed.success ? parsed.data : null
+        if (!parsed.success)
+          return null
+        return { ...parsed.data, ...row.session_count ? { hasSessionReferences: true } : {} }
       }
       catch { return null }
     },
-    attachmentSnapshots(scope: SessionReferenceScope, input: { sourceMessageId?: string, referenceId?: string, offset?: number, limit?: number } = {}) {
+    attachmentSnapshots(scope: SessionReferenceScope, input: {
+      sourceMessageId?: string
+      referenceId?: string
+      offset?: number
+      limit?: number
+      includeBinary?: boolean
+      selection?: { attachmentIds: readonly string[], messageIds: readonly string[] }
+    } = {}) {
       const { parameters, sql } = inputs(scope)
-      parameters.push(scope.conversationId, ...BUDDY_TEXT_ATTACHMENT_MIME_TYPES)
+      parameters.push(scope.conversationId)
+      if (!input.includeBinary)
+        parameters.push(...BUDDY_TEXT_ATTACHMENT_MIME_TYPES)
+      if (input.selection)
+        parameters.push(JSON.stringify(input.selection.attachmentIds), JSON.stringify(input.selection.messageIds))
       if (input.sourceMessageId)
         parameters.push(input.sourceMessageId)
       if (input.referenceId)
@@ -85,7 +99,13 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
         JOIN attachments ON attachments.id = json_extract(resource.value, '$.attachmentId')
         JOIN messages owner ON owner.id = attachments.message_id
         WHERE owner.conversation_id = ? AND attachments.draft_id IS NULL
-          AND (attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))
+          ${input.includeBinary
+            ? 'AND owner.id = inputs.message_id'
+            : `AND (attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))`}
+          ${input.selection
+            ? `AND (attachments.id IN (SELECT value FROM json_each(?))
+              OR inputs.message_id IN (SELECT value FROM json_each(?)))`
+            : ''}
           ${input.sourceMessageId ? 'AND inputs.message_id = ?' : ''}
           ${input.referenceId ? 'AND json_extract(resource.value, \'$.resourceId\') = ?' : ''}`
       const total = Number((database.prepare(`SELECT COUNT(*) AS total FROM (${selection})`).get(...parameters) as { total: number }).total)

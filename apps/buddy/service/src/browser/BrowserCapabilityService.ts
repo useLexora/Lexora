@@ -29,6 +29,7 @@ import type { BrowserTabsResult } from '../../../shared/browser/results'
 import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { BrowserActionClassification } from '../approvals/browser/classifyBrowserAction'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type {
@@ -96,6 +97,7 @@ export interface BrowserCapabilityServiceOptions {
   conversationId: string
   getGrants: () => readonly DirectoryGrant[]
   host: BrowserCapabilityHost
+  linuxWorkspace?: LinuxWorkspace
 }
 
 type BrowserFailure = Extract<BrowserStateResult, { ok: false }>
@@ -136,7 +138,7 @@ export class BrowserCapabilityService {
   #revision = 0
   #disposing: Promise<void> | undefined
   readonly #conversationId: string
-  readonly #getGrants: () => readonly DirectoryGrant[]
+  readonly #getGrants?: () => readonly DirectoryGrant[]
   readonly #host: BrowserCapabilityHost
   #policyObservation: BrowserPolicyObservation | null = null
   #sessionId: string | null = null
@@ -148,15 +150,20 @@ export class BrowserCapabilityService {
   constructor(options: BrowserCapabilityServiceOptions) {
     this.#conversationId = options.conversationId
     this.#getOwner = options.getOwner
-    this.#getGrants = options.getGrants
+    this.#getGrants = options.linuxWorkspace ? undefined : options.getGrants
     this.#host = options.host
   }
 
   get snapshot() { return copyEventSnapshot({ revision: this.#revision, stopping: this.#shutdown.signal.aborted, pending: this.#pending.size, ...this.#binding() }) }
 
-  open(target: BrowserCapabilityOpenTarget, grants = this.#getGrants(), signal?: AbortSignal): Promise<BrowserOpenResult> {
+  open(target: BrowserCapabilityOpenTarget, grants?: readonly DirectoryGrant[], signal?: AbortSignal): Promise<BrowserOpenResult> {
     const captured = copyEventSnapshot(target)
-    const capturedGrants = grants.map(cloneGrant)
+    let capturedGrants: readonly DirectoryGrant[] = []
+    if (captured.kind === 'local-file') {
+      if (!this.#getGrants)
+        return Promise.resolve({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED', reason: 'UNSUPPORTED_PROTOCOL', recovery: null } })
+      capturedGrants = (grants ?? this.#getGrants()).map(cloneGrant)
+    }
     return this.#queue(() => this.#open(captured, capturedGrants), signal)
   }
 

@@ -54,7 +54,10 @@ function estimateRow(row: ChatTranscriptDisplayRow, layout: ChatTranscriptEstima
   const materials = message.attachments.length || structured?.resourceSnapshots.length
     || structured?.userContent.quotes?.length || structured?.userContent.resourceQuotes?.length || structured?.userContent.sessionReferences?.length
   const hasPhoto = message.attachments.some(item => item.kind === 'image')
-    || structured?.resourceSnapshots.some(({ localReference }) => localReference?.kind === 'file' && isImageMimeType(localReference.mimeType))
+    || structured?.resourceSnapshots.some(({ localReference, workspaceReference }) => {
+      const reference = workspaceReference ?? localReference
+      return reference?.kind === 'file' && isImageMimeType(reference.mimeType)
+    })
   const mediaHeight = materials ? (hasPhoto ? 130 : 76) : 0
   if (message.role === 'user') {
     const lines = wrappedLines(text, Math.min(42 * rem, width * 0.92) - 1.9 * rem, fontSize)

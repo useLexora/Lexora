@@ -171,8 +171,9 @@ export function useTaskIndex(options: TaskIndexOptions) {
       }
     },
     async openSpaceDirectory(spaceId) {
-      const directory = data.spaces.value.find(space => space.id === spaceId && !space.revokedAt)?.primaryDirectory
-      if (!directory || directory.revokedAt)
+      const space = data.spaces.value.find(space => space.id === spaceId && !space.revokedAt)
+      const directory = space?.primaryDirectory
+      if (space?.ssh || !directory || directory.revokedAt)
         return false
       try {
         await api.spaces.revealFile({ spaceId, directoryId: directory.id, revision: directory.revision, path: '' })

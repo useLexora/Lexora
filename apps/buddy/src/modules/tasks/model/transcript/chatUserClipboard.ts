@@ -49,7 +49,7 @@ function projectUserInput(message: LocalMessage, language: BuddyLocale) {
   const materials = content ? getBuddyInputMaterials(content) : []
   const attachments = new Map(message.attachments.map(item => [item.attachmentId, item]))
   const bound = new Set(structured?.resourceSnapshots.flatMap(snapshot => snapshot.attachmentId ? [snapshot.attachmentId] : []))
-  const resources = new Map(structured?.resourceSnapshots.map(snapshot => [snapshot.resourceId, attachments.get(snapshot.attachmentId ?? '') ?? snapshot.localReference]))
+  const resources = new Map(structured?.resourceSnapshots.map(snapshot => [snapshot.resourceId, attachments.get(snapshot.attachmentId ?? '') ?? snapshot.workspaceReference ?? snapshot.localReference]))
   const remaining = [...attachments.values()].filter(item => !bound.has(item.attachmentId))
   const imageLabels = getChatImageLabels([
     ...materials.flatMap((item) => {

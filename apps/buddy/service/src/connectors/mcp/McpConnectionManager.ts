@@ -30,6 +30,7 @@ interface Connection {
 interface McpToolBinding {
   generation: number
   exposure: McpToolExposure
+  transport: McpServerRecord['transport']
 }
 
 export interface McpConnectionManagerOptions {
@@ -144,10 +145,20 @@ export class McpConnectionManager {
   }
 
   available(id: string, generation: number): boolean {
+    return this.#available(this.#options.repository.findById(id), generation)
+  }
+
+  toolAvailable(id: string, binding: McpToolBinding): boolean {
     const record = this.#options.repository.findById(id)
-    const connection = this.#connections.get(id)
-    return !this.#closed && !this.#paused.has(id) && generation === this.generation(id) && record?.enabled === true
-      && (!connection || sameManagedSource(connection.record, record))
+    return binding.exposure !== 'hidden' && record?.transport === binding.transport && record.toolExposure === binding.exposure
+      && this.#available(record, binding.generation)
+  }
+
+  #available(record: McpServerRecord | null, generation: number): boolean {
+    if (!record?.enabled || this.#closed || this.#paused.has(record.id) || generation !== this.generation(record.id))
+      return false
+    const connection = this.#connections.get(record.id)
+    return (!connection || sameConnectionSource(connection.record, record))
       && (record.transport !== 'stdio' || record.executionConfirmedAt !== null)
   }
 
@@ -347,7 +358,7 @@ export class McpConnectionManager {
   }
 
   #assertAvailable(id: string, binding: McpToolBinding, tool: McpCatalogTool): void {
-    if (binding.exposure === 'hidden' || !this.available(id, binding.generation) || this.#options.repository.findById(id)?.toolExposure !== binding.exposure)
+    if (!this.toolAvailable(id, binding))
       throw new McpClientError('MCP_CONNECTOR_DISABLED')
     const current = this.catalog(id).find(candidate => candidate.name === tool.name)
     if (!current || mcpToolFingerprint(current) !== mcpToolFingerprint(tool))
@@ -367,7 +378,7 @@ export class McpConnectionManager {
 
   #assertCurrent(record: McpServerRecord, generation: number): void {
     const current = this.#requireRecord(record.id)
-    if (generation !== this.generation(record.id) || !sameManagedSource(record, current))
+    if (generation !== this.generation(record.id) || !sameConnectionSource(record, current))
       throw new McpClientError('MCP_CONNECTOR_CHANGED')
   }
 
@@ -391,7 +402,9 @@ export class McpConnectionManager {
   }
 }
 
-function sameManagedSource(previous: McpServerRecord, current: McpServerRecord): boolean {
+function sameConnectionSource(previous: McpServerRecord, current: McpServerRecord): boolean {
+  if (previous.transport !== current.transport)
+    return false
   if (!previous.managed)
     return !current.managed
   return !!current.managed && previous.managed.extensionId === current.managed.extensionId

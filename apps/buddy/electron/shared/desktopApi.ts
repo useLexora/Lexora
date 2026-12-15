@@ -74,6 +74,16 @@ export const DESKTOP_IPC_CHANNELS = {
   appUpdatesTakeReminder: 'lexora:app:updates:take-reminder',
   appGetInfo: 'lexora:app:get-info',
   appGetSandboxStatus: 'lexora:app:get-sandbox-status',
+  sshListHosts: 'lexora:app:ssh:list-hosts',
+  sshCandidates: 'lexora:app:ssh:candidates',
+  sshImportHost: 'lexora:app:ssh:import-host',
+  sshImportProgress: 'lexora:app:ssh:import-progress',
+  sshImportDecision: 'lexora:app:ssh:import-decision',
+  sshUpdateHost: 'lexora:app:ssh:update-host',
+  sshTest: 'lexora:app:ssh:test',
+  sshBrowse: 'lexora:app:ssh:browse',
+  sshCheckBinding: 'lexora:app:ssh:check-binding',
+  sshConfirmFolders: 'lexora:app:ssh:confirm-folders',
   wslConfirmFolders: 'lexora:app:wsl:confirm-folders',
   wslCheckBinding: 'lexora:app:wsl:check-binding',
   wslBrowse: 'lexora:app:wsl:browse',
@@ -340,11 +350,22 @@ export interface LexoraDesktopApi {
     updates: DesktopUpdateApi
     checkForUpdates: () => Promise<DesktopUpdateCheckResult>
     getInfo: () => Promise<DesktopAppInfo>
+    ssh: {
+      listHosts: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHost[]>
+      candidates: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHostOption[]>
+      importHost: (alias: string, id: string, progress: (state: import('../../shared/spaces/linuxWorkspace').SshImportProgress) => void) => Promise<import('../../shared/spaces/linuxWorkspace').SshImportResult>
+      decideImport: (id: string, decision: 'install' | 'cancel') => Promise<void>
+      updateHost: (change: import('../../shared/spaces/linuxWorkspace').SshHostChange) => Promise<void>
+      test: (alias: string) => Promise<import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
+      browse: (input: { alias: string, path?: string, offset?: number, expected?: import('../../shared/spaces/linuxWorkspace').SshWorkspace }) => Promise<import('../../shared/spaces/linuxWorkspace').SshBrowseResult>
+      checkBinding: (input: { expected: import('../../shared/spaces/linuxWorkspace').SshWorkspace, path: string }) => Promise<import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
+      confirmFolders: (input: { workspace: import('../../shared/spaces/linuxWorkspace').SshWorkspace, roots: string[] }) => Promise<boolean>
+    }
     wsl: {
       supported: boolean
-      confirmFolders: (input: { workspace: import('../../shared/spaces/wslWorkspace').WslWorkspace, roots: string[] }) => Promise<boolean>
-      checkBinding: (input: { expected: import('../../shared/spaces/wslWorkspace').WslWorkspace, path: string }) => Promise<import('../../shared/spaces/wslWorkspace').WslConnectionError | null>
-      browse: (input: { distributionId: string, path?: string, offset?: number, expected?: import('../../shared/spaces/wslWorkspace').WslWorkspace }) => Promise<import('../../shared/spaces/wslWorkspace').WslBrowseResult>
+      confirmFolders: (input: { workspace: import('../../shared/spaces/linuxWorkspace').WslWorkspace, roots: string[] }) => Promise<boolean>
+      checkBinding: (input: { expected: import('../../shared/spaces/linuxWorkspace').WslWorkspace, path: string }) => Promise<import('../../shared/spaces/linuxWorkspace').WslConnectionError | null>
+      browse: (input: { distributionId: string, path?: string, offset?: number, expected?: import('../../shared/spaces/linuxWorkspace').WslWorkspace }) => Promise<import('../../shared/spaces/linuxWorkspace').WslBrowseResult>
       listDistributions: () => Promise<WslDistribution[]>
       prepare: (distributionId: string) => Promise<WslPreparationResult>
       installLocal: (distributionId: string) => Promise<WslPreparationResult | { status: 'canceled' }>

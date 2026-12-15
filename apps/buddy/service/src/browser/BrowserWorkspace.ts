@@ -51,7 +51,14 @@ export class BrowserWorkspace {
       : undefined)
     if (!result.ok)
       throw result.error
-    return result.tabs
+    if (!this.#options.linuxWorkspace)
+      return result.tabs
+    return result.tabs.map((tab): BrowserTabSummary => {
+      if (!('url' in tab) || !tab.url.startsWith('file:'))
+        return tab
+      const { tabId, visible, workState } = tab
+      return { tabId, visible, workState, canControl: false, reason: 'unavailable' }
+    })
   }
 
   async #list() {

@@ -1,5 +1,6 @@
 import type { GeneralSettingField, SettingsContribution, SettingsText } from './settingsRegistry'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
+import { OPERATING_SYSTEM } from '@buddy-shared/platform/identifiers'
 import { builtinSettingsCatalog, builtinSettingsCategories } from '@buddy-shared/settings/settingsCatalog'
 import { translateBuddy } from '@/i18n/buddyMessages'
 
@@ -14,7 +15,8 @@ export const builtinSettings = {
     order,
     fill: category === 'logs' || category === 'prompts' || category === 'connections',
     title: category === 'file-opening' ? language => language === 'en-US' ? 'Open with' : '打开方式' : text(`desktop.settings.category.${category}`),
-    description: category === 'task-archive'
+    experimental: category === 'ssh' ? { platforms: Object.values(OPERATING_SYSTEM) } : undefined,
+    description: category === 'task-archive' || category === 'ssh'
       ? undefined
       : category === 'file-opening'
         ? language => language === 'en-US' ? 'Choose how each file type is previewed and opened separately.' : '按文件类型分别设置文件内预览和独立打开方式。'

@@ -2,26 +2,32 @@ import type { ImageContent } from '@earendil-works/pi-ai'
 import type { Buffer } from 'node:buffer'
 import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'
 import type {
   ArtifactRecord,
   ArtifactRepository,
 } from '../storage/artifactRepository'
+import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import {
   basename,
   dirname,
   extname,
   isAbsolute,
+  join,
+  posix,
   resolve,
   sep,
 } from 'node:path'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
 import { relativeCanonicalPath } from '../../../platform/filesystem/filePaths'
+import { fileStorage } from '../../../platform/filesystem/fileStorage'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { inferFileMimeType, isImageMimeType } from '../../../shared/files/fileMimeTypes'
+import { validFileName } from '../../../shared/files/fileName'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { resolveMediaFile } from '../files/resolveMediaPreview'
@@ -40,6 +46,7 @@ export interface GeneratedArtifactImage {
 export type ArtifactResource = Omit<ArtifactRecord, 'currentPath' | 'directoryRoot'>
 
 export interface ConversationArtifactLocation {
+  linuxSnapshot?: true
   canonicalPath: string
   canonicalRoot: string
   resource: ArtifactResource
@@ -86,6 +93,13 @@ interface PresentOutputsInput {
   sourceArtifactId?: string | null
 }
 
+export interface PresentLinuxOutputsInput {
+  conversationId: string
+  paths: readonly string[]
+  workspace: Pick<LinuxSessionWorkspace, 'bytes'>
+  signal?: AbortSignal
+}
+
 interface GeneratedImagesInput {
   conversationId: string
   cwd: string
@@ -97,6 +111,7 @@ interface GeneratedImagesInput {
 
 export class ArtifactService {
   readonly #repository: ArtifactRepository
+  readonly #paths?: BuddyDataPaths
   readonly #sourceId = randomUUID()
   readonly #changes: Emitter<ArtifactEvent>
   readonly onDidChange
@@ -104,8 +119,9 @@ export class ArtifactService {
   #revision = 0
   #disposed = false
 
-  constructor(options: { repository: ArtifactRepository, onListenerError?: (error: unknown) => void }) {
+  constructor(options: { repository: ArtifactRepository, paths?: BuddyDataPaths, onListenerError?: (error: unknown) => void }) {
     this.#repository = options.repository
+    this.#paths = options.paths
     this.#changes = new Emitter(options.onListenerError ?? (() => console.error('ARTIFACT_OBSERVER_FAILED')))
     this.onDidChange = this.#changes.event
   }
@@ -113,6 +129,62 @@ export class ArtifactService {
   presentOutputs(input: PresentOutputsInput): Promise<ArtifactRecord[]> {
     const request = copyEventSnapshot({ conversationId: input.conversationId, cwd: input.cwd, grants: input.grants, paths: input.paths, sourceArtifactId: input.sourceArtifactId })
     return this.#batch(request.conversationId, 'presentation', request.paths.length, batch => this.#presentOutputs(request, batch))
+  }
+
+  presentLinuxOutputs({ conversationId, paths, workspace, signal }: PresentLinuxOutputsInput): Promise<ArtifactRecord[]> {
+    const requested = [...paths]
+    return this.#batch(conversationId, 'presentation', requested.length, async (batch) => {
+      if (!this.#paths || !requested.length || requested.length > BUDDY_ARTIFACT_COUNT_LIMIT)
+        throw new ArtifactError('VALIDATION_FAILED')
+      const snapshots = []
+      let remaining = BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT
+      for (const path of requested) {
+        signal?.throwIfAborted()
+        const name = posix.basename(path)
+        if (!validFileName(name, 'win32') || path.endsWith('/'))
+          throw new ArtifactError('VALIDATION_FAILED')
+        const bytes = await workspace.bytes(path, Math.max(1, remaining), signal)
+        if (bytes.byteLength > remaining)
+          throw new ArtifactError('FILE_TOO_LARGE')
+        remaining -= bytes.byteLength
+        snapshots.push({ name, bytes })
+      }
+      signal?.throwIfAborted()
+      const cwd = await prepareArtifactDirectory(this.#paths, conversationId)
+      const grants: DirectoryGrant[] = []
+      const files: string[] = []
+      try {
+        for (const { name, bytes } of snapshots) {
+          signal?.throwIfAborted()
+          const grantId = randomUUID()
+          const root = join(cwd, `linux-${grantId}`)
+          await mkdir(root, { mode: 0o700 })
+          grants.push({ root, canonicalRoot: root, grantId, kind: 'workspace' })
+          if (await realpath(root) !== root)
+            throw new ArtifactError('FILE_CHANGED')
+          const path = join(root, name)
+          batch.stage = 'file'
+          batch.unconfirmedWrites++
+          await writeFile(path, bytes, { flag: 'wx', flush: true, mode: 0o600, signal })
+          await fileStorage.syncDirectory(root)
+          batch.unconfirmedWrites--
+          batch.written++
+          this.#publish(batch, 'file-written')
+          files.push(path)
+        }
+        await fileStorage.syncDirectory(cwd)
+        return await this.#presentOutputs({ conversationId, cwd, grants, paths: files }, batch, signal)
+      }
+      catch (error) {
+        if (batch.stage !== 'catalogue') {
+          await Promise.allSettled(grants.map(async ({ root }) => {
+            if (await realpath(root) === root)
+              await rm(root, { recursive: true, force: true })
+          }))
+        }
+        throw error
+      }
+    })
   }
 
   registerGeneratedImages(input: GeneratedImagesInput, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord[]> {
@@ -203,7 +275,7 @@ export class ArtifactService {
     return receipt
   }
 
-  async #presentOutputs(input: PresentOutputsInput, batch: ArtifactBatch): Promise<ArtifactRecord[]> {
+  async #presentOutputs(input: PresentOutputsInput, batch: ArtifactBatch, signal?: AbortSignal): Promise<ArtifactRecord[]> {
     if (
       input.paths.length === 0
       || input.paths.length > BUDDY_ARTIFACT_COUNT_LIMIT
@@ -232,6 +304,7 @@ export class ArtifactService {
         sizeBytes: metadata.isFile() ? metadata.size : 0,
       }
     }))
+    signal?.throwIfAborted()
     const uniqueCandidates = [...new Map(
       candidates.map(candidate => [candidate.location.canonicalPath, candidate]),
     ).values()]
@@ -338,7 +411,12 @@ export class ArtifactService {
     artifactId: string,
   ): ConversationArtifactLocation {
     const artifact = this.#requireConversationArtifact(conversationId, artifactId)
+    const linuxSnapshot = artifact.kind === 'file'
+      && dirname(artifact.directoryRoot) === this.#paths?.conversationArtifactsDirectory(conversationId)
+      && basename(artifact.directoryRoot) === `linux-${artifact.directoryGrantId}`
+      && dirname(artifact.currentPath) === artifact.directoryRoot
     return {
+      ...(linuxSnapshot ? { linuxSnapshot: true } : {}),
       canonicalPath: artifact.currentPath,
       canonicalRoot: artifact.directoryRoot,
       resource: toArtifactResource(artifact),
@@ -503,6 +581,19 @@ export class ArtifactPublicationError extends ArtifactError {
     this.name = 'ArtifactPublicationError'
     this.receipt = copyEventSnapshot(receipt)
   }
+}
+
+async function prepareArtifactDirectory(paths: BuddyDataPaths, conversationId: string) {
+  const root = paths.conversationArtifactsDirectory(conversationId)
+  for (const directory of [paths.conversationsDirectory, paths.conversationDirectory(conversationId), root]) {
+    await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST')
+        throw error
+    })
+    if (!(await lstat(directory)).isDirectory() || await realpath(directory) !== directory)
+      throw new ArtifactError('FILE_CHANGED')
+  }
+  return root
 }
 
 interface ArtifactLocation {

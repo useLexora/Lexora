@@ -22,7 +22,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent'
 import { BROWSER_ERROR_CODES, browserErrorSchema } from '../../../shared/browser'
 import { GrantedPathError } from '../directories/resolveGrantedPath'
 import { withNetworkAuthorization } from '../network/networkAuthorizationContext'
-import { BROWSER_ACT_TOOL_NAME, BROWSER_OPEN_TOOL_NAME, BROWSER_READ_TOOL_NAME, BROWSER_SNAPSHOT_TOOL_NAME, BROWSER_TASK_TABS_TOOL_NAME, BROWSER_TOOLS, browserActToolParameters, browserOpenToolParameters, browserReadToolParameters, browserSnapshotToolParameters, browserTabsToolParameters, browserToolFailureCodes, classifyBrowserTool, isBrowserActToolInput, isBrowserOpenToolInput, isBrowserReadToolInput, isBrowserSnapshotToolInput, isBrowserTabsToolInput } from './browserToolContract'
+import { BROWSER_ACT_TOOL_NAME, BROWSER_OPEN_TOOL_NAME, BROWSER_READ_TOOL_NAME, BROWSER_SNAPSHOT_TOOL_NAME, BROWSER_TASK_TABS_TOOL_NAME, BROWSER_TOOLS, browserActToolParameters, browserOpenToolParameters, browserOpenUrlToolParameters, browserReadToolParameters, browserSnapshotToolParameters, browserTabsToolParameters, browserToolFailureCodes, classifyBrowserTool, isBrowserActToolInput, isBrowserOpenToolInput, isBrowserReadToolInput, isBrowserSnapshotToolInput, isBrowserTabsToolInput } from './browserToolContract'
 import { BrowserWorkspace } from './BrowserWorkspace'
 
 type BrowserExtensionService = Pick<BrowserCapabilityService, 'act' | 'observe' | 'open' | 'read' | 'readScreenshot'>
@@ -50,9 +50,8 @@ const browserFailureRecoveryGuideline = [
   'Finish only after recovery succeeds, safe alternatives are exhausted, or user action is required.',
 ].join(' ')
 
-interface BrowserExtensionOptions {
+interface BrowserExtensionOptions extends Pick<BrowserCapabilityServiceOptions, 'getExecutionGrants' | 'linuxWorkspace'> {
   authorizeNetwork?: BuddyCapabilityContext['authorizeNetwork']
-  getExecutionGrants?: BrowserCapabilityServiceOptions['getExecutionGrants']
   onOpening?: (owner: BrowserPageOwner, lookupOnly?: boolean) => Promise<void>
 }
 
@@ -66,6 +65,8 @@ export function createBrowserCapability(options: BrowserWorkspaceOptions & Brows
     dispose: () => workspace.dispose(),
     extension: createBrowserExtension({ ...options, workspace }),
     async classify(event) {
+      if (options.linuxWorkspace && browserFileOperation(event.toolName, event.input))
+        return { blocked: true, reason: 'BROWSER_FILE_ACTION_UNAVAILABLE' }
       if (event.toolName === BROWSER_TASK_TABS_TOOL_NAME && isBrowserTabsToolInput(event.input) && event.input.action === 'claim')
         return workspace.classifyClaim(event.input.tabId, event.toolCallId)
       if (event.toolName !== BROWSER_ACT_TOOL_NAME || !isBrowserActToolInput(event.input))
@@ -90,6 +91,8 @@ export function createBrowserCapability(options: BrowserWorkspaceOptions & Brows
 export function createBrowserExtension(
   options: CreateBrowserExtensionOptions,
 ): BuddyInProcessExtension {
+  const { linuxWorkspace } = options
+  const location = linuxWorkspace && `The browser runs on the Core host, not in the ${'alias' in linuxWorkspace ? 'SSH' : 'WSL'} Linux workspace. localhost refers to Core; this tool does not forward workspace ports. Use only HTTP(S) URLs reachable from Core. Local files, file: URLs, file uploads and saving downloads are unavailable. Do not pass workspace paths to the browser as files.`
   return {
     name: 'lexora-browser',
     factory(pi) {
@@ -102,14 +105,33 @@ export function createBrowserExtension(
       ]) {
         pi.registerTool({
           ...tool,
-          execute: (toolCallId, input, signal, update, context) => withNetworkAuthorization(
-            { authorizeNetwork: options.authorizeNetwork, toolCallId, toolName: tool.name, signal },
-            () => tool.execute(toolCallId, input, signal, update, context),
-          ),
+          promptGuidelines: location ? [location, ...tool.promptGuidelines ?? []] : tool.promptGuidelines,
+          async execute(toolCallId, input, signal, update, context) {
+            const blocked = linuxWorkspace && browserFileOperation(tool.name, input)
+            if (blocked)
+              return failureResult(blocked, 'BROWSER_FILE_ACTION_UNAVAILABLE', null)
+            return withNetworkAuthorization(
+              { authorizeNetwork: options.authorizeNetwork, toolCallId, toolName: tool.name, signal },
+              () => tool.execute(toolCallId, input, signal, update, context),
+            )
+          },
         })
       }
       pi.on('tool_result', normalizeBrowserToolResult)
     },
+  }
+}
+
+function browserFileOperation(toolName: string, input: unknown) {
+  const operation = browserToolOperation(toolName)
+  if ((operation !== 'act' && operation !== 'open') || !input || typeof input !== 'object')
+    return
+  const target = operation === 'act' && 'action' in input ? input.action : input
+  if (!target || typeof target !== 'object' || !('kind' in target))
+    return
+  if (target.kind === 'local-file' || target.kind === 'upload' || target.kind === 'download'
+    || ('url' in target && typeof target.url === 'string' && /^\s*file:/i.test(target.url))) {
+    return operation
   }
 }
 
@@ -223,9 +245,10 @@ function createBrowserActTool(options: CreateBrowserExtensionOptions) {
 }
 
 function createBrowserOpenTool(options: CreateBrowserExtensionOptions) {
-  const { getExecutionGrants, onOpening } = options
+  const { getExecutionGrants, linuxWorkspace, onOpening } = options
+  const support = linuxWorkspace ? 'Supports HTTP(S) only, from the Core host. No local files, uploads or downloads.' : 'Supports HTTP(S) and granted local HTML.'
   return defineTool<TSchema, BrowserToolDetails>({
-    description: `Create a NEW tab in Lexora’s browser. Pass {"kind":"url","url":"https://example.com"} for a web page. For existing tabs use lexora_browser_task_tabs. To show it to the user, set background:false. Lexora automatically opens the context panel and selects this new tab. Defaults to background browsing. Supports HTTP(S) and granted local HTML. Web tabs persist across turns in this conversation while available. The normal browser profile shares login state. Returns a fresh observation once the main document is readable. Omit until when that content is sufficient; use text-visible or dom-stable for missing SPA content. page-ready waits for load completion and may be delayed by unrelated resources. ${browserUntrustedDataNotice}`,
+    description: `Create a NEW tab in Lexora’s browser. Pass {"kind":"url","url":"https://example.com"} for a web page. For existing tabs use lexora_browser_task_tabs. To show it to the user, set background:false. Lexora automatically opens the context panel and selects this new tab. Defaults to background browsing. ${support} Web tabs persist across turns in this conversation while available. The normal browser profile shares login state. Returns a fresh observation once the main document is readable. Omit until when that content is sufficient; use text-visible or dom-stable for missing SPA content. page-ready waits for load completion and may be delayed by unrelated resources. ${browserUntrustedDataNotice}`,
     async execute(toolCallId, input, signal) {
       if (!isBrowserOpenToolInput(input))
         return failureResult('open', 'VALIDATION_FAILED', null)
@@ -247,7 +270,8 @@ function createBrowserOpenTool(options: CreateBrowserExtensionOptions) {
           }
           executionSignal.throwIfAborted()
         }
-        const result = await service.open(target, getExecutionGrants?.(toolCallId), executionSignal)
+        const grants = target.kind === 'local-file' ? getExecutionGrants?.(toolCallId) : undefined
+        const result = await service.open(target, grants, executionSignal)
         executionSignal.throwIfAborted()
         if (!result.ok)
           return hostFailureResult('open', result.error)
@@ -269,7 +293,7 @@ function createBrowserOpenTool(options: CreateBrowserExtensionOptions) {
     },
     label: 'Open browser page',
     ...BROWSER_TOOLS.open,
-    parameters: browserOpenToolParameters,
+    parameters: linuxWorkspace ? browserOpenUrlToolParameters : browserOpenToolParameters,
     promptGuidelines: [browserUsageGuideline, browserFailureRecoveryGuideline],
   })
 }

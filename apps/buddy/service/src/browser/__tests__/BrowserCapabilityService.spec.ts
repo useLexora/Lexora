@@ -119,6 +119,27 @@ describe('browserCapabilityService', () => {
     await service.dispose()
   })
 
+  it('never treats an explicit Linux workspace grant as a host file grant', async () => {
+    const host = createHost()
+    const root = '/home/tester/project'
+    const grants = [{ grantId: 'remote', kind: 'workspace' as const, canonicalRoot: root, root }]
+    const getGrants = vi.fn(() => grants)
+    const service = new BrowserCapabilityService({
+      conversationId: READY_STATE.conversationId,
+      getOwner: () => OWNER,
+      getGrants,
+      host,
+      linuxWorkspace: { alias: 'dev', identity: 'a'.repeat(64), uid: 1000, user: 'tester', home: '/home/tester' },
+    })
+    const target = { kind: 'local-file' as const, entryPath: `${root}/index.html` }
+    await expect(service.open(target, grants)).resolves.toMatchObject({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED' } })
+    await expect(service.open(target)).resolves.toMatchObject({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED' } })
+    expect(service.snapshot).toMatchObject({ sessionId: null, pending: 0 })
+    expect(getGrants).not.toHaveBeenCalled()
+    expect(host.openLocal).not.toHaveBeenCalled()
+    await service.dispose()
+  })
+
   it('reads and copies the current Pi session grants for local files', async () => {
     const host = createHost()
     host.openLocal.mockResolvedValue({ ok: true, state: READY_STATE })

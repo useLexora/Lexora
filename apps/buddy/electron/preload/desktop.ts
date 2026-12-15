@@ -4,6 +4,7 @@ import type { ApplicationStartupState } from '../../shared/diagnostics/applicati
 import type { CpuProfileRequest } from '../../shared/diagnostics/performanceDiagnostic'
 import type { RendererDiagnosticReport } from '../../shared/diagnostics/rendererDiagnostic'
 import type { RendererLifecycleReport } from '../../shared/lifecycle/serviceLifecycle'
+import type { SshHostChange, SshImportProgress } from '../../shared/spaces/linuxWorkspace'
 import type { BackupOptions } from '../../shared/storage/backupScope'
 import type { StorageProgress } from '../../shared/storage/storageApi'
 import type { BackupConfiguration, SyncConnectionInput, SyncState } from '../../shared/sync/syncApi'
@@ -138,6 +139,28 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
       }),
       checkForUpdates: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appCheckForUpdates),
       getInfo: (): Promise<DesktopAppInfo> => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetInfo),
+      ssh: Object.freeze({
+        listHosts: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshListHosts),
+        candidates: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshCandidates),
+        async importHost(alias: string, id: string, progress: (state: SshImportProgress) => void) {
+          const stop = subscribe<{ id: string, state: SshImportProgress }>(DESKTOP_IPC_CHANNELS.sshImportProgress, (event) => {
+            if (event.id === id)
+              progress(event.state)
+          })
+          try {
+            return await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshImportHost, alias, id)
+          }
+          finally {
+            stop()
+          }
+        },
+        decideImport: (id: string, decision: 'install' | 'cancel') => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshImportDecision, id, decision),
+        updateHost: (change: SshHostChange) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshUpdateHost, change),
+        test: (alias: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshTest, alias),
+        browse: (input: Parameters<LexoraDesktopApi['app']['ssh']['browse']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshBrowse, input),
+        checkBinding: (input: Parameters<LexoraDesktopApi['app']['ssh']['checkBinding']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshCheckBinding, input),
+        confirmFolders: (input: Parameters<LexoraDesktopApi['app']['ssh']['confirmFolders']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshConfirmFolders, input),
+      }),
       wsl: Object.freeze({
         supported: platform === 'win32',
         confirmFolders: (input: Parameters<LexoraDesktopApi['app']['wsl']['confirmFolders']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.wslConfirmFolders, input),

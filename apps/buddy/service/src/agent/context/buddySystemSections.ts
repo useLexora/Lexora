@@ -1,10 +1,10 @@
 import type { AgentSession, ToolInfo } from '@earendil-works/pi-coding-agent'
-import { ATTACHMENT_GUIDELINES } from './attachmentGuidelines'
+import { ATTACHMENT_GUIDELINES, LINUX_ATTACHMENT_GUIDELINES } from './attachmentGuidelines'
 import { readBuddyInputReference } from './BuddyInputReference'
 
 export const BUDDY_SYSTEM_SECTION_NAMES = ['buddy_tool_guidelines', 'buddy_attachment_resources', 'buddy_actor'] as const
 
-export function buildBuddySystemSections(messages: AgentSession['messages'], tools: readonly ToolInfo[]): Record<string, string> {
+export function buildBuddySystemSections(messages: AgentSession['messages'], tools: readonly ToolInfo[], linuxWorkspace = false): Record<string, string> {
   const guidelines = [...new Set(tools.flatMap(tool => !tool.name.startsWith('mcp__')
     ? tool.promptGuidelines ?? []
     : []).map(value => value.trim()).filter(Boolean))]
@@ -23,6 +23,6 @@ export function buildBuddySystemSections(messages: AgentSession['messages'], too
   })
   return {
     buddy_tool_guidelines: guidelines.length ? `Active tool guidelines:\n${guidelines.map(value => `- ${value}`).join('\n')}` : '',
-    buddy_attachment_resources: hasResources ? ATTACHMENT_GUIDELINES : '',
+    buddy_attachment_resources: hasResources ? (linuxWorkspace ? LINUX_ATTACHMENT_GUIDELINES : ATTACHMENT_GUIDELINES) : '',
   }
 }

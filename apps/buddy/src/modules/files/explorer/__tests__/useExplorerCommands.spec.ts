@@ -21,6 +21,8 @@ const destination: ExplorerNode = { key: 'destination', label: 'destination', ki
 function fixture() {
   const systemClipboard = shallowRef('previous text')
   const operations = {
+    environment: () => 'local',
+    sameEnvironment: () => true,
     clipboard: shallowRef<FileOperations['clipboard']['value']>(null),
     execute: vi.fn().mockResolvedValue({ status: 'applied' }),
   }

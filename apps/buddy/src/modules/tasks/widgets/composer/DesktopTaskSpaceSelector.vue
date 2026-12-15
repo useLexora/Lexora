@@ -4,6 +4,7 @@ import type { InputInst } from 'naive-ui'
 
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskSpaceInput } from '@/modules/tasks/state/task-index/typing'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import {
   Checkmark16Regular,
   ChevronDown16Regular,
@@ -16,10 +17,11 @@ import { NButton, NInput } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSpaceIcon from '@/modules/tasks/widgets/space/DesktopSpaceIcon.vue'
-import { spaceLocationHints } from '@/modules/tasks/widgets/space/spaceLocationHints'
+import { linuxTarget, spaceLocationHints } from '@/modules/tasks/widgets/space/spaceLocationHints'
 import DesktopSpaceDialog from '@/modules/tasks/widgets/task-index/DesktopSpaceDialog.vue'
 import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
 
 const props = defineProps<{
   bound?: boolean
@@ -41,6 +43,8 @@ const spaceDialogOpen = shallowRef(false)
 const editingSpace = shallowRef<LocalSpace | null>(null)
 const query = shallowRef('')
 const searchInput = useTemplateRef<InputInst>('searchInput')
+const workspace = computed(() => linuxWorkspaceOf(props.activeSpace))
+const target = computed(() => workspace.value && linuxTarget(workspace.value))
 const activeSpaces = computed(() => props.spaces.filter(space => space.revokedAt === null))
 const spaceHints = computed(() => spaceLocationHints(activeSpaces.value, t('desktop.wsl.local')))
 const visibleSpaces = computed(() => {
@@ -98,7 +102,7 @@ function saveSpace(input: TaskSpaceInput) {
         <ContentWindowTooltip :disabled="panelOpen">
           <template #trigger>
             <NButton
-              class="desktop-task-space-selector__trigger" :class="{ 'is-wsl': activeSpace?.wsl }" v-bind="triggerProps"
+              class="desktop-task-space-selector__trigger" :class="{ 'is-remote': target }" v-bind="triggerProps"
               quaternary
               size="small"
               aria-haspopup="dialog"
@@ -107,7 +111,7 @@ function saveSpace(input: TaskSpaceInput) {
             >
               <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="activeSpace?.icon" :icon-color="activeSpace?.iconColor" :size="16" />
               <span class="desktop-task-space-selector__label">{{ triggerLabel }}</span>
-              <small v-if="activeSpace?.wsl" class="desktop-task-space-selector__environment">WSL</small>
+              <small v-if="target" class="desktop-task-space-selector__environment">{{ target.kind.toUpperCase() }}</small>
               <DesktopIcon
                 class="desktop-task-space-selector__chevron"
                 :class="{ 'is-open': panelOpen }"
@@ -122,13 +126,13 @@ function saveSpace(input: TaskSpaceInput) {
 
       <section
         class="max-w-[calc(100vw_-_2rem)] overflow-hidden border-1 border-solid border-border rounded-menu bg-raised shadow-overlay text-strong p-[8px]"
-        :class="activeSpace?.wsl ? 'w-[17.75rem]' : 'w-[12rem]'"
+        :class="target ? 'w-[17.75rem]' : 'w-[12rem]'"
         role="dialog"
         :aria-label="t('desktop.tasks.spaceSelect')"
       >
-        <div v-if="activeSpace?.wsl" class="mb-1 grid gap-1 border-b border-border px-2 pb-2 pt-1">
+        <div v-if="target && workspace && activeSpace" class="mb-1 grid gap-1 border-b border-border px-2 pb-2 pt-1">
           <strong class="flex min-w-0 items-center gap-2 text-[13px] font-550">
-            <DesktopIcon class="shrink-0" :component="WindowConsole20Regular" :size="16" /><span class="break-words">{{ activeSpace.wsl.distributionName }} · {{ activeSpace.wsl.user }}</span>
+            <DesktopIcon class="shrink-0" :component="target.kind === 'ssh' ? SshHostIcon : WindowConsole20Regular" :size="16" /><span class="min-w-0 break-words">{{ target.name }} · {{ workspace.user }}</span>
           </strong>
           <code class="break-all font-mono text-[12px] text-muted">{{ activeSpace.primaryDirectory?.root }}</code>
         </div>
@@ -159,7 +163,7 @@ function saveSpace(input: TaskSpaceInput) {
               @click="selectSpace(space.id)"
             >
               <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="space.icon" :icon-color="space.iconColor" :size="16" />
-              <span>{{ space.name }} <small v-if="spaceHints.has(space.id) || space.wsl" class="text-muted">{{ spaceHints.get(space.id) ?? 'WSL' }}</small></span>
+              <span>{{ space.name }} <small v-if="spaceHints.has(space.id) || linuxWorkspaceOf(space)" class="text-muted">{{ spaceHints.get(space.id) ?? (space.ssh ? 'SSH' : 'WSL') }}</small></span>
               <DesktopIcon
                 v-if="activeSpace?.id === space.id"
                 class="desktop-task-space-selector__icon"
@@ -174,7 +178,7 @@ function saveSpace(input: TaskSpaceInput) {
 
           <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
         </template>
-        <button v-if="bound && activeSpace?.wsl" class="desktop-task-space-selector__action grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog(activeSpace)">
+        <button v-if="bound && activeSpace && target" class="desktop-task-space-selector__action grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog(activeSpace)">
           <DesktopIcon :component="Edit16Regular" :size="16" /><span>{{ t('desktop.tasks.editSpaceTitle') }}</span>
         </button>
         <button class="desktop-task-space-selector__action desktop-task-space-selector__create grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog(null)">
@@ -220,7 +224,7 @@ function saveSpace(input: TaskSpaceInput) {
     background-color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing),
     color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing);
 
-  &.is-wsl {
+  &.is-remote {
     background: var(--buddy-accent-surface-subtle);
     color: var(--buddy-accent-text);
   }

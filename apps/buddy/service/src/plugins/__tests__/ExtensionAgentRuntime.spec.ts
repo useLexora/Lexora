@@ -9,6 +9,7 @@ import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it } from 'vitest'
 import { extensionAgentRpc } from '../../../../shared/extensions/extensionAgent'
 import { createBuddyRunOutputs } from '../../agent/events/toolPresentation'
+import { SessionToolScope } from '../../agent/extensions/discovery/SessionToolScope'
 import { ToolDisclosure } from '../../agent/extensions/discovery/ToolDisclosure'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
 import { ExtensionAgentRuntime } from '../ExtensionAgentRuntime'
@@ -135,6 +136,38 @@ describe('extension agent capability and invocation lifetimes', () => {
     f.setDescriptors([descriptor])
     const [legacy] = await f.runtime.capabilities(f.context)
     expect(await legacy!.classify(event, f.stop.signal)).toEqual({ access: 'read', paths: [] })
+    await f.runtime.dispose()
+  })
+
+  it.each(['read', 'write'] as const)('keeps Linux product tools, role scope and catalog revocation without a host file bridge (%s)', async (access) => {
+    const f = fixture()
+    const plugin = { ...descriptor, agent: { ...descriptor.agent, tools: [{ ...descriptor.agent.tools[0]!, access }] } }
+    f.setDescriptors([plugin])
+    f.context.linuxWorkspace = { alias: 'project', identity: 'a'.repeat(64), user: 'guest', uid: 1000, home: '/home/guest' }
+    f.context.executionProfile = 'workspace_write'
+    f.context.grants = [{ root: '/fixture-private', canonicalRoot: '/fixture-private', grantId: 'host', kind: 'workspace' }]
+    f.context.createFileWriter = () => {
+      throw new Error('Unexpected host file authority')
+    }
+    f.handlers['task.scope'] = async (_input, scope) => ({ taskId: scope.conversationId, runId: scope.runId, output: Object.keys(scope.output!).sort() })
+    f.invoke(async (raw) => {
+      const { invocationId } = raw as { invocationId: string }
+      return f.request({ invocationId, method: 'task.scope', params: null })
+    })
+    const [capability] = await f.runtime.capabilities(f.context)
+    expect(capability!.resourceRevisions).toEqual([{ source: 'plugin', id: descriptor.id, revision: JSON.stringify([descriptor.revision, descriptor.configurationRevision]) }])
+    const policies = capability!.disclosure!
+    const name = policies[0]!.tools[0]!.name
+    const selected = { mode: 'selected' as const, ids: [JSON.stringify(['plugin', descriptor.id, descriptor.agent.tools[0]!.id])] }
+    expect(new SessionToolScope(policies, selected, 'inherit', 'workspace').denial(name)).toBeNull()
+    expect(new SessionToolScope(policies, { mode: 'none' }, 'inherit', 'workspace').denial(name)).toBe('TOOL_OUTSIDE_ROLE_SCOPE')
+    expect(new SessionToolScope(policies, selected, 'read_only', 'workspace').denial(name)).toBe('ROLE_FILE_ACCESS_READ_ONLY')
+    expect(await capability!.classify({ type: 'tool_call', toolName: name, toolCallId: 'call', input: {} } as never, f.stop.signal)).toEqual({ access, paths: [] })
+    const execute = await f.tool()
+    expect((await execute()).details).toMatchObject({ ok: true, result: { taskId: 'conversation-1', runId: 'run-1', output: ['access', 'artifactIds', 'imageBytes', 'images'] } })
+    expect(f.runtime.snapshot.projections[0]!.revision).toBe(1)
+    f.changed([{ ...plugin, configurationRevision: 'config-updated' }])
+    await expect(execute()).rejects.toThrow('EXTENSION_AGENT_UNAVAILABLE')
     await f.runtime.dispose()
   })
 
@@ -267,6 +300,8 @@ describe('extension agent capability and invocation lifetimes', () => {
     f.setDescriptors([])
     expect(await f.runtime.capabilities(f.context)).toEqual([])
     expect(f.runtime.snapshot.projections[0]).toMatchObject({ status: 'accepted', descriptors: [] })
+    expect(await f.runtime.capabilities(f.context)).toEqual([])
+    expect(f.runtime.snapshot.projections[0]?.revision).toBe(1)
     f.unavailable(true)
     expect(await f.runtime.capabilities(f.context)).toEqual([])
     expect(f.runtime.snapshot.projections[0]).toMatchObject({ status: 'unavailable', descriptors: [] })

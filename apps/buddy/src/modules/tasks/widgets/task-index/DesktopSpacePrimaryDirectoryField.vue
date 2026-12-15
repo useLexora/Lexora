@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { LinuxTarget } from '../space/spaceLocationHints'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss16Regular, Folder16Regular, ShieldCheckmark16Regular } from '@vicons/fluent'
 import { NButton, NInput } from 'naive-ui'
@@ -6,7 +7,7 @@ import { useId } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ disabled: boolean, language: BuddyLocale, path?: string, remote: boolean, showTrust: boolean }>()
+const props = defineProps<{ disabled: boolean, language: BuddyLocale, path?: string, remote?: LinuxTarget['kind'], showTrust: boolean }>()
 const emit = defineEmits<{ removePrimary: [], selectPrimary: [], selectPackage: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const fieldId = useId()
@@ -36,7 +37,7 @@ const hintId = useId()
       <DesktopIcon class="mt-[2px] shrink-0" :component="ShieldCheckmark16Regular" :size="14" />
       {{ t(remote ? 'desktop.wsl.trust' : 'desktop.tasks.spaceWorkingDirectoryTrust') }}
     </p>
-    <p v-else-if="remote && !path && !disabled" class="m-0 flex flex-wrap items-baseline gap-x-2 text-xs leading-relaxed text-muted">
+    <p v-else-if="remote === 'wsl' && !path && !disabled" class="m-0 flex flex-wrap items-baseline gap-x-2 text-xs leading-relaxed text-muted">
       {{ t('desktop.wsl.firstBrowse') }}
       <NButton text type="primary" size="tiny" @click="emit('selectPackage')">
         {{ t('desktop.wsl.installLocal') }}
@@ -45,7 +46,7 @@ const hintId = useId()
   </div>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .desktop-space-primary-directory :deep(.n-input__input-el) {
   font-family: var(--buddy-font-mono);
   font-size: 13px;

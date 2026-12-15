@@ -1,7 +1,48 @@
+import type { Buffer } from 'node:buffer'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+
+const PAGE_BYTES = 24 * 1024
+
+export function webTextPage(bytes: Buffer, start = 0) {
+  let end = Math.min(bytes.length, start + PAGE_BYTES)
+  while (end < bytes.length && (bytes[end]! & 0xC0) === 0x80)
+    end--
+  return { content: bytes.subarray(start, end).toString('utf8'), end }
+}
+
+export class WebContentPages {
+  readonly #entries = new Map<string, { url: string, bytes: Buffer, provider: string, acquisitionIncomplete: boolean }>()
+  #size = 0
+
+  save(url: string, bytes: Buffer, start: number, provider: string, acquisitionIncomplete: boolean) {
+    const id = randomUUID()
+    this.#entries.set(id, { url, bytes, provider, acquisitionIncomplete })
+    this.#size += bytes.length
+    for (const [key, entry] of this.#entries) {
+      if (this.#entries.size <= 16 && this.#size <= 8 * 1024 * 1024)
+        break
+      this.#size -= entry.bytes.length
+      this.#entries.delete(key)
+    }
+    return `${id}:${start}`
+  }
+
+  read(url: string, cursor: string, provider?: string) {
+    const [id, offset] = cursor.split(':')
+    const entry = id && this.#entries.get(id)
+    const start = Number(offset)
+    if (!entry || url !== entry.url || (provider && provider !== 'auto' && provider !== entry.provider)
+      || cursor !== `${id}:${start}` || !Number.isSafeInteger(start) || start < 0 || start >= entry.bytes.length || (entry.bytes[start]! & 0xC0) === 0x80) {
+      throw new Error('WEB_CURSOR_INVALID_OR_EXPIRED')
+    }
+    const { content, end } = webTextPage(entry.bytes, start)
+    const outputTruncated = end < entry.bytes.length
+    return { ok: true as const, url, provider: entry.provider, acquisitionIncomplete: entry.acquisitionIncomplete, content, contentPath: null, outputTruncated, nextCursor: outputTruncated ? `${id}:${end}` : null }
+  }
+}
 
 export interface WebCacheReceipt {
   readonly path: string

@@ -1,28 +1,44 @@
+import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import type { SpaceExecutionContext } from '../../../shared/conversation/space'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
-import type { WslWorkspaceRuntime } from './WslWorkspaceRuntime'
+import type { LinuxFileSearch, LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
 import { Buffer } from 'node:buffer'
+import { addAbortListener } from 'node:events'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFile'
-import bootstrap from '../../../platform/wsl/workspace-runtime.sh?raw'
-import { isPrivateWslPath, resolveWslDirectory } from '../../../platform/wsl/workspaceDirectories'
-import { statWslPath } from '../../../platform/wsl/workspaceRuntime'
+import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
+import { containsPrivateLinuxPath, isPrivateLinuxPath, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
+import { statLinuxPath } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { Emitter } from '../../../shared/events/Emitter'
 import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../../shared/files/fileMimeTypes'
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { spaceFileMediaUrl } from '../../../shared/files/mediaPreview'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { decodeText } from '../changes/changeFileContent'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { readFilePreview } from '../files/readFilePreview'
 import { resolveMediaPreview } from '../files/resolveMediaPreview'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
+import { createLinuxBinaryFile, validateLinuxBinaryWrite } from './linuxBinaryWrite'
+import { isLinuxFileMissing, mutateLinuxText } from './linuxFileMutation'
 import { requireActiveSpace } from './requireActiveSpace'
+import { matchesSpaceExecutionContext } from './spaceExecutionContext'
 
 export type SpaceFileChange = SpaceFilesChange
+type LinuxFileRuntime = Pick<LinuxWorkspaceRuntime, 'authorize' | 'prepare' | 'files' | 'searchFiles' | 'dispose'>
+interface FileRoute { root: string, workspace?: LinuxWorkspace, binding?: SpaceExecutionContext }
+interface ResolvedFile extends FileRoute { path: string }
+export type LinuxFileTarget = SpaceFileTarget & { expected: Required<FileRoute> }
+export interface LinuxFileSource extends Pick<LinuxFileReadVersion, 'identity' | 'size'> {
+  path: string
+  read: (start: number, length: number) => Promise<Buffer>
+}
 
 export class SpaceFileService {
   readonly #spaces: Pick<SpaceRepository, 'findById'>
@@ -30,16 +46,16 @@ export class SpaceFileService {
   readonly #changes = new Emitter<SpaceFileChange>(() => console.error('SPACE_FILE_OBSERVER_FAILED'))
   readonly onDidChange = this.#changes.event
   readonly #roots = new Map<string, SpaceFileTarget>()
-  readonly #operations = new Map<string, SpaceFileTarget>()
+  readonly #operations = new Map<string, { input: SpaceFileTarget, target: FileRoute, engine: NativeFileEngine }>()
   readonly #pending = new Set<Promise<unknown>>()
   readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
   readonly #rootEngines = new Map<string, NativeFileEngine>()
-  readonly #wslRuntime?: WslWorkspaceRuntime
+  readonly #linuxRuntime?: LinuxFileRuntime
   #revision = 0
   #disposed = false
 
-  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine, wslRuntime?: WslWorkspaceRuntime) {
-    this.#wslRuntime = wslRuntime
+  constructor(spaces: Pick<SpaceRepository, 'findById'>, engine: NativeFileEngine, linuxRuntime?: LinuxFileRuntime) {
+    this.#linuxRuntime = linuxRuntime
     this.#spaces = spaces
     this.#engine = engine
     this.subscribe(engine)
@@ -52,10 +68,10 @@ export class SpaceFileService {
       if (event.event === 'changed') {
         for (const key of event.roots) {
           const input = this.#roots.get(key)
-          if (!input)
+          if (!input || this.#rootEngines.get(key) !== engine)
             continue
           try {
-            this.requireDirectory(input)
+            this.route(input)
             this.publish(input, '', 'changed')
           }
           catch { void engine.revoke(key).catch(() => {}) }
@@ -65,45 +81,66 @@ export class SpaceFileService {
     this.#subscriptions.set(engine, subscription)
   }
 
-  private async engine(input: SpaceFileTarget) {
-    const target = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
-    if (!target)
-      return this.#engine
-    if (!this.#wslRuntime)
+  private linuxRuntime() {
+    if (!this.#linuxRuntime)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const engine = await this.#wslRuntime.files(target)
+    return this.#linuxRuntime
+  }
+
+  private async engine(input: SpaceFileTarget, target: FileRoute, signal?: AbortSignal) {
+    this.route(input, target)
+    if (!target.workspace)
+      return this.#engine
+    const pending = this.linuxRuntime().files(target.workspace)
+    const engine = await (signal ? waitForLinuxEngine(pending, signal) : pending)
+    this.route(input, target)
     this.subscribe(engine)
     return engine
   }
 
-  async wslShellTarget(input: SpaceFileTarget) {
-    const workspace = requireActiveSpace(this.#spaces.findById(input.spaceId)).wsl
-    if (!workspace || !this.#wslRuntime)
+  async linuxShellTarget(input: LinuxFileTarget) {
+    const { workspace } = this.route(input)
+    if (!workspace)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const runtime = await this.#wslRuntime.prepare(workspace)
-    this.requireDirectory(input)
-    return { runtime, workspace, bootstrap }
+    const service = this.linuxRuntime()
+    const runtime = await service.prepare(workspace)
+    await this.resolve(input)
+    const authorizeDispatch = async () => {
+      await service.authorize(workspace)
+      this.route(input)
+    }
+    return { runtime, workspace, bootstrap, authorizeDispatch }
   }
 
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {
-    const root = await this.root(input)
-    const result = await (await this.engine(input)).list(root, input.path, input.cursor)
-    this.requireDirectory(input)
-    const directory = this.requireDirectory(input)
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
-    if (wsl)
-      return { ...result, entries: result.entries.filter(entry => !isPrivateWslPath(wsl, posix.join(directory.canonicalRoot, entry.path))) }
+    const { root, engine, target } = await this.root(input)
+    const result = await engine.list(root, input.path, input.cursor)
+    const { workspace } = target
+    if (workspace)
+      await this.linuxRuntime().authorize(workspace)
+    this.route(input, target)
+    if (workspace) {
+      const entries = result.entries.filter(entry => !isPrivateLinuxPath(workspace, posix.join(target.root, entry.path)))
+      return { entries, nextCursor: result.nextCursor && entries.length ? entries.at(-1)!.name : result.nextCursor }
+    }
     const sensitive = createSensitivePathMatcher()
-    return { ...result, entries: result.entries.filter(entry => !sensitive.matches(resolve(directory.canonicalRoot, entry.path))) }
+    return { ...result, entries: result.entries.filter(entry => !sensitive.matches(resolve(target.root, entry.path))) }
+  }
+
+  async inspectLinuxResource(input: SpaceFileTarget) {
+    if (!this.route(input).workspace)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const target = await this.resolve(input)
+    const { kind, size } = await this.linuxStat(input, target)
+    return { path: target.path, kind, sizeBytes: kind === 'directory' ? 0 : size }
   }
 
   async read(input: SpaceFileTarget): Promise<LocalSpaceFilePreview> {
     const target = await this.resolve(input).catch(rethrowMissingFile)
-    this.requireDirectory(input)
     const url = spaceFileMediaUrl(input)
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
-    if (wsl) {
-      const { size, kind } = await statWslPath(wsl, target.path, bootstrap)
+    if (target.workspace) {
+      const metadata = await this.linuxStat(input, target)
+      const { size, kind } = metadata
       if (kind !== 'file')
         throw new BuddyServiceError('VALIDATION_FAILED')
       const mime = inferFileMimeType(target.path)
@@ -117,56 +154,159 @@ export class SpaceFileService {
         return { ...base, kind: 'oversized' }
       if (image)
         return { ...base, kind: 'image', imageUrl: url }
-      const bytes = await (await this.engine(input)).readBytes(target.root, target.path, maximum)
-      this.requireDirectory(input)
+      const bytes = await this.linuxBytes(input, target, metadata, maximum)
       const text = decodeText(bytes)
       return { ...base, sizeBytes: bytes.length, kind: text === null ? 'binary' : 'text', text }
     }
     const preview = await readFilePreview(target.root, target.path, { image: url, media: url }).catch(error => rethrowMissingFile(error, target.path))
-    this.requireDirectory(input)
+    this.route(input, target)
     return preview
+  }
+
+  private async linuxFile(input: LinuxFileTarget, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const target = await this.resolve(input, 'existing', signal)
+    const metadata = await this.linuxStat(input, target, signal)
+    signal?.throwIfAborted()
+    if (metadata.kind !== 'file')
+      throw new FileReadError('FILE_UNSUPPORTED')
+    return { target, metadata }
+  }
+
+  async openLinuxFile(input: LinuxFileTarget, signal?: AbortSignal): Promise<LinuxFileSource> {
+    const { target, metadata } = await this.linuxFile(input, signal)
+    return {
+      path: target.path,
+      identity: metadata.identity,
+      size: metadata.size,
+      read: (start, length) => this.linuxBytes(input, target, { ...metadata, range: { start, length } }, length, signal),
+    }
+  }
+
+  async readLinuxBytes(input: LinuxFileTarget, maxBytes: number, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024)
+      throw new BuddyServiceError('VALIDATION_FAILED')
+    const { target, metadata } = await this.linuxFile(input, signal)
+    if (metadata.size > maxBytes)
+      throw new FileReadError('FILE_TOO_LARGE')
+    return this.linuxBytes(input, target, metadata, maxBytes, signal)
+  }
+
+  async searchLinuxFiles(input: LinuxFileTarget, query: LinuxFileSearch, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const target = await this.resolve(input)
+    if (!target.workspace)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const metadata = await this.linuxStat(input, target)
+    if (query.kind === 'find' && metadata.kind !== 'directory')
+      throw new Error('FILE_UNSUPPORTED: Expected a directory.')
+    signal?.throwIfAborted()
+    const result = await this.linuxRuntime().searchFiles(target.workspace, target.root, target.path, query, signal)
+    await this.linuxRuntime().authorize(target.workspace)
+    signal?.throwIfAborted()
+    this.route(input, target)
+    return result
+  }
+
+  writeLinuxBytes(input: LinuxFileTarget, bytes: Uint8Array, signal?: AbortSignal) {
+    return this.track(async () => {
+      signal?.throwIfAborted()
+      validateLinuxBinaryWrite(input.path, bytes)
+      if (!input.expected?.workspace || !input.expected.binding || !this.route(input).workspace)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      const { root, engine, target } = await this.root(input, 'linux-upload', signal)
+      const { workspace } = target
+      if (!workspace)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      await createLinuxBinaryFile({
+        root,
+        engine,
+        directory: target.root,
+        path: input.path,
+        bytes,
+        signal,
+        authorize: async () => {
+          await this.linuxRuntime().authorize(workspace)
+          this.route(input, target)
+        },
+        changed: operationId => this.publish(input, operationId, 'changed'),
+      })
+    })
+  }
+
+  writeLinuxText(input: LinuxFileTarget, content: string | ((original: string) => string), signal?: AbortSignal) {
+    return this.track(async () => {
+      signal?.throwIfAborted()
+      const { root, engine, target } = await this.root(input, typeof content === 'string' ? 'create' : 'existing')
+      const { workspace } = target
+      if (!workspace)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      await mutateLinuxText({
+        root,
+        engine,
+        target: input,
+        content,
+        signal,
+        authorize: () => this.linuxRuntime().authorize(workspace),
+        assertCurrent: () => this.route(input, target),
+        changed: operationId => this.publish(input, operationId, 'changed'),
+        directoryExists: async (path) => {
+          const metadata = await this.linuxStat(input, { ...target, path: posix.join(target.root, path) }).catch((error: unknown) => {
+            if (isLinuxFileMissing(error))
+              return null
+            throw error
+          })
+          if (metadata?.kind === 'file')
+            throw new Error('FILE_INVALID_REQUEST')
+          return metadata !== null
+        },
+      })
+    })
   }
 
   async resolveMedia(input: SpaceFileTarget) {
     const target = await this.resolve(input).catch(rethrowMissingFile)
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
-    if (wsl) {
-      const mimeType = inferFileMimeType(target.path)
-      const metadata = await statWslPath(wsl, target.path, bootstrap)
-      if (!this.#wslRuntime || metadata.kind !== 'file' || (!isImageMimeType(mimeType) && !mediaKindForMimeType(mimeType)))
+    const { workspace, path, root } = target
+    if (workspace) {
+      const mimeType = inferFileMimeType(path)
+      const metadata = await this.linuxStat(input, target)
+      if (metadata.kind !== 'file' || (!isImageMimeType(mimeType) && !mediaKindForMimeType(mimeType)))
         throw new FileReadError('FILE_UNSUPPORTED')
       if (isImageMimeType(mimeType) && metadata.size > FILE_IMAGE_PREVIEW_MAX_BYTES)
         throw new FileReadError('FILE_TOO_LARGE')
-      const runtime = await this.#wslRuntime.prepare(wsl)
-      this.requireDirectory(input)
-      return { ...target, mimeType, identity: metadata.identity, sizeBytes: metadata.size, wsl: { distributionId: wsl.distributionId, uid: wsl.uid, version: runtime.release.version, sha256: runtime.release.sha256 } }
+      const { release: { version, sha256 } } = await this.linuxRuntime().prepare(workspace)
+      this.route(input, target)
+      const media = { root, path, mimeType, identity: metadata.identity, sizeBytes: metadata.size }
+      return 'alias' in workspace
+        ? { ...media, ssh: { workspace, version, sha256 } }
+        : { ...media, wsl: { distributionId: workspace.distributionId, uid: workspace.uid, version, sha256 } }
     }
     const preview = await resolveMediaPreview(target.root, target.path, { imageBytesLimit: FILE_IMAGE_PREVIEW_MAX_BYTES }).catch(error => rethrowMissingFile(error, target.path))
     const current = await this.resolve(input).catch(rethrowMissingFile)
-    if (current.path !== preview.path || current.root !== preview.root)
+    if (current.workspace || current.path !== preview.path || current.root !== preview.root)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     return preview
   }
 
-  async locate(input: SpaceFileTarget): Promise<{ path: string, shellPath?: string, kind: 'directory' | 'file' }> {
+  async locate(input: SpaceFileTarget): Promise<{ path: string, shellPath?: string | null, kind: 'directory' | 'file' }> {
     const target = await this.resolve(input)
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
-    if (wsl) {
-      const { kind } = await statWslPath(wsl, target.path, bootstrap)
-      this.requireDirectory(input)
-      return { path: target.path, kind, shellPath: wslExplorerPath(wsl.distributionName, target.path) }
+    const { workspace } = target
+    if (workspace) {
+      const { kind } = await this.linuxStat(input, target)
+      return { path: target.path, kind, shellPath: 'alias' in workspace ? null : wslExplorerPath(workspace.distributionName, target.path) }
     }
     const metadata = await stat(target.path)
-    this.requireDirectory(input)
+    this.route(input, target)
     if (!metadata.isDirectory() && !metadata.isFile())
       throw new BuddyServiceError('VALIDATION_FAILED')
     return { path: target.path, kind: metadata.isDirectory() ? 'directory' : 'file' }
   }
 
   async readDocument(input: SpaceFileTarget): Promise<SpaceTextDocument> {
-    const root = await this.root(input, 'existing').catch(rethrowMissingFile)
-    const result = await (await this.engine(input)).read(root, input.path)
-    this.requireDirectory(input)
+    const { root, engine, target } = await this.root(input, 'existing').catch(rethrowMissingFile)
+    const result = await engine.read(root, input.path)
+    this.route(input, target)
     if (Buffer.byteLength(result.text) > 1024 * 1024)
       throw new BuddyServiceError('VALIDATION_FAILED')
     return { text: result.text, etag: result.etag }
@@ -176,25 +316,26 @@ export class SpaceFileService {
     return this.track(async () => {
       if (Buffer.byteLength(input.text) > 1024 * 1024)
         throw new BuddyServiceError('VALIDATION_FAILED')
-      const root = await this.root(input)
+      const { root, engine, target } = await this.root(input)
       let result: NativeFileOperation
       try {
-        result = await (await this.engine(input)).mutate({ root, path: input.path, operationId: input.operationId, action: { kind: 'write', text: input.text, expected: input.etag } })
+        result = await engine.mutate({ root, path: input.path, operationId: input.operationId, action: { kind: 'write', text: input.text, expected: input.etag } })
       }
       catch (error) {
         if (!(error instanceof Error) || error.message !== 'FILE_CONFLICT')
           throw error
         this.publish(input, input.operationId, 'conflict')
+        this.route(input, target)
         return { status: 'conflict', document: await this.readDocument(input) }
       }
-      this.requireDirectory(input)
+      this.route(input, target)
       if (result.status === 'not-applied' && result.error === 'FILE_CONFLICT')
         return { status: 'conflict', document: await this.readDocument(input) }
       if (result.status !== 'applied' || typeof result.receipt?.etag !== 'string')
         throw new Error(result.error ?? 'FILE_RECOVERY_REQUIRED')
       this.publish(input, input.operationId, 'saved')
       try {
-        this.requireDirectory(input)
+        this.route(input, target)
       }
       catch (error) {
         this.publish(input, input.operationId, 'response-denied')
@@ -206,26 +347,39 @@ export class SpaceFileService {
 
   mutate(input: SpaceFileMutation): Promise<SpaceFileOperation> {
     return this.track(async () => {
-      this.requireDirectory(input)
-      this.#operations.set(input.operationId, input)
+      const { root, engine, target } = await this.root(input)
+      this.#operations.set(input.operationId, { input, target, engine })
       try {
-        const root = await this.root(input)
-        if (input.action.kind === 'rename')
-          await this.resolve({ ...input, path: input.action.destination }, 'create')
-        if ((input.action.kind === 'copy' || input.action.kind === 'move') && await this.engine(input) !== await this.engine(input.action.destination))
-          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-        const action: FileAction = input.action.kind === 'copy' || input.action.kind === 'move'
-          ? { kind: input.action.kind, destinationRoot: await this.root(input.action.destination), destination: input.action.destination.path }
-          : input.action
+        if (input.action.kind !== 'createFile' && input.action.kind !== 'createDirectory')
+          requirePublicTree(target)
+        if (input.action.kind === 'rename') {
+          const renamed = { ...input, path: input.action.destination, expected: target }
+          requirePublicTree(await this.resolve(renamed, 'create'))
+        }
+        let action: FileAction
+        let destination: { input: SpaceFileTarget, target: FileRoute } | undefined
+        if (input.action.kind === 'copy' || input.action.kind === 'move') {
+          const other = input.action.destination
+          if (!sameLinuxWorkspace(target.workspace, this.route(other).workspace))
+            throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+          const registered = await this.root(other)
+          requirePublicTree(registered.target)
+          if (registered.engine !== engine)
+            throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+          destination = { input: other, target: registered.target }
+          action = { kind: input.action.kind, destinationRoot: registered.root, destination: other.path }
+        }
+        else { action = input.action }
         if (action.kind === 'restore') {
           const original = await this.query({ ...input, operationId: action.originalOperationId })
           if (!original?.restorable || original.path !== input.path)
             throw new Error('FILE_INVALID_REQUEST')
         }
-        const record = await (await this.engine(input)).mutate({ root, path: input.path, operationId: input.operationId, action })
-        this.requireDirectory(input)
-        if (input.action.kind === 'copy' || input.action.kind === 'move')
-          this.requireDirectory(input.action.destination)
+        this.route(input, target)
+        const record = await engine.mutate({ root, path: input.path, operationId: input.operationId, action })
+        this.route(input, target)
+        if (destination)
+          this.route(destination.input, destination.target)
         this.publish(input, input.operationId, 'changed')
         return this.present(input, record)
       }
@@ -234,31 +388,47 @@ export class SpaceFileService {
   }
 
   async history(input: SpaceFileTarget): Promise<SpaceFileOperation[]> {
-    const records = await (await this.engine(input)).history(await this.root(input))
+    const { root, engine, target } = await this.root(input)
+    const records = await engine.history(root)
+    this.route(input, target)
     return records.map(record => this.present(input, record))
   }
 
   async query(input: SpaceFileTarget & { operationId: string }): Promise<SpaceFileOperation | null> {
-    await this.root(input)
-    const record = await (await this.engine(input)).query(input.operationId)
+    const { engine, target } = await this.root(input)
+    const record = await engine.query(input.operationId)
+    this.route(input, target)
     return record ? this.present(input, record) : null
   }
 
   async acknowledge(input: SpaceFileTarget & { operationId: string }): Promise<SpaceFileOperation> {
-    const root = await this.root(input)
-    const record = await (await this.engine(input)).acknowledge(root, input.operationId)
+    const { root, engine, target } = await this.root(input)
+    const record = await engine.acknowledge(root, input.operationId)
+    this.route(input, target)
     await this.root(input)
     this.publish(input, input.operationId, 'changed')
     return this.present(input, record)
   }
 
   async cancel(input: SpaceFileTarget & { operationId: string }): Promise<null> {
-    this.requireDirectory(input)
     const active = this.#operations.get(input.operationId)
-    if (active && active.spaceId === input.spaceId && active.directoryId === input.directoryId && active.revision === input.revision)
-      return (await this.engine(input)).cancel(input.operationId)
+    if (active && active.input.spaceId === input.spaceId && active.input.directoryId === input.directoryId && active.input.revision === input.revision) {
+      this.route(input, active.target)
+      return active.engine.cancel(input.operationId)
+    }
     await this.query(input)
     return null
+  }
+
+  detach(engine: NativeFileEngine) {
+    this.#subscriptions.get(engine)?.dispose()
+    this.#subscriptions.delete(engine)
+    for (const [key, registered] of this.#rootEngines) {
+      if (registered === engine) {
+        this.#roots.delete(key)
+        this.#rootEngines.delete(key)
+      }
+    }
   }
 
   revoke(directoryIds: readonly string[]): void {
@@ -276,7 +446,7 @@ export class SpaceFileService {
     await Promise.allSettled(this.#pending)
     for (const subscription of this.#subscriptions.values())
       subscription.dispose()
-    await this.#wslRuntime?.dispose()
+    await this.#linuxRuntime?.dispose()
     this.#changes.dispose()
   }
 
@@ -288,25 +458,30 @@ export class SpaceFileService {
     return pending
   }
 
-  private async root(input: SpaceFileTarget, mode: 'existing' | 'create' = 'create'): Promise<string> {
-    const directory = this.requireDirectory(input)
-    await this.resolve(input, mode)
-    const key = JSON.stringify([directory.id, directory.revision])
-    const engine = await this.engine(input)
-    await engine.register(key, directory.canonicalRoot, true)
+  private async root(input: SpaceFileTarget, mode: 'existing' | 'create' | 'linux-upload' = 'create', signal?: AbortSignal) {
+    const target = await this.resolve(input, mode === 'linux-upload' ? 'create' : mode, signal)
+    const key = JSON.stringify([input.directoryId, input.revision])
+    const engine = await this.engine(input, target, signal)
+    if (mode === 'linux-upload')
+      await engine.registerLinuxWriteRoot(key, target.root)
+    else
+      await engine.register(key, target.root, true)
+    this.route(input, target)
     this.#rootEngines.set(key, engine)
-    this.requireDirectory(input)
-    this.#roots.set(key, { ...input })
-    return key
+    const { spaceId, directoryId, revision } = input
+    const registered = { spaceId, directoryId, revision, path: '', expected: target }
+    this.#roots.set(key, registered)
+    return { root: key, engine, target }
   }
 
   private present(input: SpaceFileTarget, record: NativeFileOperation): SpaceFileOperation {
-    const directory = this.requireDirectory(input)
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
+    const { directory, workspace } = this.route(input)
     const within = (path: string | null) => {
       if (path === null)
         return null
-      if (wsl) {
+      if (workspace) {
+        if (!posix.isAbsolute(path) || isPrivateLinuxPath(workspace, path))
+          return null
         const result = posix.relative(directory.canonicalRoot, path)
         return posix.isAbsolute(result) || result === '..' || result.startsWith('../') ? null : result
       }
@@ -324,26 +499,67 @@ export class SpaceFileService {
     this.#changes.fire({ revision: ++this.#revision, operationId, spaceId: input.spaceId, directoryId: input.directoryId, directoryRevision: input.revision, kind })
   }
 
-  private requireDirectory(input: SpaceFileTarget) {
+  private route(input: SpaceFileTarget & { expected?: FileRoute }, expected = input.expected) {
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
     const directory = [space.primaryDirectory, ...space.additionalDirectories].find(directory => directory?.id === input.directoryId)
     if (!directory || directory.revision !== input.revision || directory.revokedAt)
       throw new BuddyServiceError('VALIDATION_FAILED')
-    return directory
+    const workspace = linuxWorkspaceOf(space)
+    if (expected && (directory.canonicalRoot !== expected.root || !sameLinuxWorkspace(workspace, expected.workspace)))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    if (input.expected?.binding && !matchesSpaceExecutionContext(space, input.expected.binding))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    return { directory, workspace, root: directory.canonicalRoot }
   }
 
-  private async resolve(input: SpaceFileTarget, mode: 'existing' | 'create' = 'existing'): Promise<{ path: string, root: string }> {
-    const directory = this.requireDirectory(input)
-    if (isAbsolute(input.path) || input.path.includes('\\') || input.path.split('/').includes('..'))
+  private async linuxStat(input: SpaceFileTarget, target: ResolvedFile, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    if (!target.workspace)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    await this.linuxRuntime().authorize(target.workspace)
+    signal?.throwIfAborted()
+    this.route(input, target)
+    try {
+      return await statLinuxPath(target.workspace, target.path, bootstrap, signal)
+    }
+    finally {
+      await this.linuxRuntime().authorize(target.workspace)
+      this.route(input, target)
+    }
+  }
+
+  private async linuxBytes(input: SpaceFileTarget, target: ResolvedFile, metadata: LinuxFileReadVersion, maximum: number, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const engine = await this.engine(input, target, signal)
+    signal?.throwIfAborted()
+    const bytes = await engine.readBytes(target.root, target.path, maximum, signal, metadata)
+    signal?.throwIfAborted()
+    const current = await this.linuxStat(input, target, signal)
+    signal?.throwIfAborted()
+    if (bytes.length !== (metadata.range?.length ?? metadata.size) || bytes.length > maximum || current.kind !== 'file' || current.identity !== metadata.identity || current.size !== metadata.size)
+      throw new FileReadError('FILE_CHANGED')
+    return bytes
+  }
+
+  private async resolve(input: SpaceFileTarget, mode: 'existing' | 'create' = 'existing', signal?: AbortSignal): Promise<ResolvedFile> {
+    const route = this.route(input)
+    const { directory, workspace } = route
+    if ((workspace ? posix.isAbsolute(input.path) || /^[a-z]:/i.test(input.path) : isAbsolute(input.path)) || input.path.includes('\\') || input.path.includes('\0') || input.path.split('/').includes('..'))
       throw new BuddyServiceError('VALIDATION_FAILED')
-    const wsl = this.#spaces.findById(input.spaceId)?.wsl
-    if (wsl) {
-      const { canonicalRoot } = await resolveWslDirectory(wsl, directory.root)
-      const path = posix.join(canonicalRoot, input.path)
-      if (canonicalRoot !== directory.canonicalRoot || isPrivateWslPath(wsl, path))
+    if (workspace) {
+      if (!posix.isAbsolute(directory.canonicalRoot))
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-      this.requireDirectory(input)
-      return { path, root: canonicalRoot }
+      const path = posix.resolve(directory.canonicalRoot, input.path)
+      if (isPrivateLinuxPath(workspace, path))
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      await this.linuxRuntime().authorize(workspace)
+      this.route(input, route)
+      signal?.throwIfAborted()
+      const { canonicalRoot } = await resolveLinuxDirectory(workspace, directory.root, signal)
+      if (canonicalRoot !== directory.canonicalRoot)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      this.route(input, route)
+      return { path, root: canonicalRoot, workspace }
     }
     if (await realpath(directory.root) !== directory.canonicalRoot)
       throw new BuddyServiceError('VALIDATION_FAILED')
@@ -357,9 +573,25 @@ export class SpaceFileService {
     const sensitive = createSensitivePathMatcher()
     if (sensitive.matches(directory.root) || sensitive.matches(requestedPath) || sensitive.matches(target.canonicalPath))
       throw new BuddyServiceError('VALIDATION_FAILED')
-    this.requireDirectory(input)
+    this.route(input, route)
     return { path: target.canonicalPath, root: directory.canonicalRoot }
   }
+}
+
+async function waitForLinuxEngine(pending: Promise<NativeFileEngine>, signal: AbortSignal) {
+  const cancelled = Promise.withResolvers<never>()
+  const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason))
+  try {
+    return await Promise.race([pending, cancelled.promise])
+  }
+  finally {
+    subscription[Symbol.dispose]()
+  }
+}
+
+function requirePublicTree(target: ResolvedFile) {
+  if (target.workspace && containsPrivateLinuxPath(target.workspace, target.path))
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
 }
 
 function rethrowMissingFile(error: unknown, targetPath?: string): never {

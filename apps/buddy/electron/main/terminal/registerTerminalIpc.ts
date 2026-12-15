@@ -1,4 +1,5 @@
 import type { BrowserWindow, WebContents } from 'electron'
+import type { SshWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { DesktopTerminalApi, TerminalTarget } from '../../../shared/terminal/desktopTerminal'
 import type { TerminalLaunchTarget } from '../../../shared/terminal/terminalLaunch'
 import type { DesktopTerminalSession } from './DesktopTerminalSession'
@@ -16,9 +17,13 @@ interface TerminalOwner {
 export function registerTerminalIpc(options: {
   getWindow: () => BrowserWindow | null
   executable: () => string
+  authorizeSsh: (workspace: SshWorkspace) => Promise<void>
   resolveLaunch: (target: TerminalTarget, window: BrowserWindow, signal: AbortSignal) => Promise<TerminalLaunchTarget | null>
 }) {
   const owners = new Map<WebContents, TerminalOwner>()
+  const sshAliases = new WeakMap<DesktopTerminalSession, string>()
+  const disconnectedAt = new Map<string, number>()
+  let revision = 0
 
   async function release(owner: WebContents) {
     const entry = owners.get(owner)
@@ -46,21 +51,39 @@ export function registerTerminalIpc(options: {
     if (sessions.size + entry.pending >= 16)
       return { error: 'limit' }
     const current = () => !signal.aborted && !owner.isDestroyed() && owner.mainFrame === frame && options.getWindow()?.webContents === owner
+    const startedAt = revision
+    const disconnected = (launch: TerminalLaunchTarget) => launch.kind === 'ssh' && (disconnectedAt.get(launch.workspace.alias) ?? 0) > startedAt
+    let resolved: [TerminalLaunchTarget | null, typeof import('./DesktopTerminalSession')]
     entry.pending++
-    const [launch, { DesktopTerminalSession }] = await Promise.all([
-      options.resolveLaunch(target, window, signal),
-      import('./DesktopTerminalSession'),
-    ]).finally(() => { entry.pending-- })
+    try {
+      resolved = await Promise.all([
+        options.resolveLaunch(target, window, signal),
+        import('./DesktopTerminalSession'),
+      ])
+      const [launch] = resolved
+      if (launch?.kind === 'ssh' && current() && !disconnected(launch))
+        await options.authorizeSsh(launch.workspace)
+    }
+    finally {
+      entry.pending--
+    }
+    const [launch, { DesktopTerminalSession }] = resolved
     if (!launch || !current())
       return null
+    if (disconnected(launch))
+      return { error: 'sshDisabled' }
     const terminal = launchTerminal(launch, options.executable)
     const session = new DesktopTerminalSession(terminal.child, (message) => {
       if (current() && sessions.has(message.id))
         owner.send(TERMINAL_EVENT, message)
     }, terminal.startTimeoutMs)
+    if (launch.kind === 'ssh')
+      sshAliases.set(session, launch.workspace.alias)
     sessions.set(session.id, session)
     try {
       await session.ready
+      if (disconnected(launch))
+        throw new Error('SSH_HOST_DISABLED')
       if (!current())
         throw new Error('TERMINAL_WINDOW_CLOSED')
       return { id: session.id, cwd: launch.cwd }
@@ -68,7 +91,9 @@ export function registerTerminalIpc(options: {
     catch (error) {
       sessions.delete(session.id)
       await session.close()
-      return current() ? { error: terminal.failure(error) } : null
+      if (!current())
+        return null
+      return { error: disconnected(launch) ? 'sshDisabled' : terminal.failure(error) }
     }
   }
 
@@ -101,8 +126,21 @@ export function registerTerminalIpc(options: {
     }
   })
 
-  return async () => {
-    ipcMain.removeHandler(TERMINAL_CHANNEL)
-    await Promise.all([...owners.keys()].map(release))
+  return {
+    async disconnectSsh(alias: string) {
+      disconnectedAt.set(alias, ++revision)
+      const stops = []
+      for (const { sessions } of owners.values()) {
+        for (const session of sessions.values()) {
+          if (sshAliases.get(session) === alias)
+            stops.push(session.close())
+        }
+      }
+      await Promise.allSettled(stops)
+    },
+    async dispose() {
+      ipcMain.removeHandler(TERMINAL_CHANNEL)
+      await Promise.all([...owners.keys()].map(release))
+    },
   }
 }

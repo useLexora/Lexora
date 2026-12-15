@@ -17,11 +17,16 @@ export function createSessionQuery(query = '') {
   }
 }
 
-export function sessionMessageText(role: string, content: unknown): string {
+export function sessionMessageText(role: string, content: unknown, snapshotsOnly = false): string {
   if (role === 'user') {
     const structured = readBuddyUserMessageContent(content)
-    if (structured)
-      return [projectBuddyUserText(structured.userContent), ...(structured.userContent.quotes ?? []).map(quote => escapeLiteralMarkers(quote.text)), resourceQuoteText(structured.userContent.resourceQuotes), sessionReferenceText(structured.userContent)].filter(Boolean).join('\n')
+    if (structured) {
+      const { userContent } = structured
+      const resources = snapshotsOnly
+        ? userContent.resourceQuotes?.map(quote => escapeLiteralMarkers(quote.text)).join('\n')
+        : resourceQuoteText(userContent.resourceQuotes)
+      return [projectBuddyUserText(userContent), ...(userContent.quotes ?? []).map(quote => escapeLiteralMarkers(quote.text)), resources, sessionReferenceText(userContent)].filter(Boolean).join('\n')
+    }
   }
   if (typeof content === 'string')
     return role === 'user' ? escapeLiteralMarkers(content) : content

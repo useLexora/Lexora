@@ -42,6 +42,7 @@ export function createBuddyServiceEnvironment(
       ...createToolchainEnvironment(environmentSource, targetPlatform.id),
       ...createWindowsHostShellDirectoryHandoff(environmentSource, targetPlatform.id),
       LEXORA_BUDDY_HOME: buddyHome,
+      SSH_AUTH_SOCK: environmentSource.SSH_AUTH_SOCK,
       LEXORA_BUDDY_STORAGE_PROTECTION: storageProtection ? JSON.stringify(storageProtection.sensitiveRoots) : undefined,
       LEXORA_BUDDY_EVENT_RECOVERY: recoveryMode === 'full' ? 'full' : undefined,
       LEXORA_BUDDY_STORAGE_AUTHORITY: environmentSource.LEXORA_BUDDY_STORAGE_AUTHORITY === 'sqlite' ? 'sqlite' : undefined,

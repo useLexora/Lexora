@@ -30,6 +30,7 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     initialAdditionalDirectoryIds = space?.additionalDirectories.map(directory => directory.id) ?? []
     Object.assign(form, {
       wsl: space?.wsl,
+      ssh: space?.ssh,
       additionalDirectories: space?.additionalDirectories.map(directory => ({ id: directory.id, root: directory.root })) ?? [],
       icon: space?.icon ?? 'folder',
       iconColor: space?.iconColor ?? 'default',
@@ -131,6 +132,7 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     const current = session
     const input: TaskSpaceInput = {
       ...(form.wsl ? { wsl: { ...form.wsl } } : {}),
+      ...(form.ssh ? { ssh: { ...form.ssh } } : {}),
       additionalDirectoryChanges: { add: [...additionalDirectoryChanges.value.add], remove: [...additionalDirectoryChanges.value.remove] },
       icon: form.icon,
       iconColor: form.iconColor,

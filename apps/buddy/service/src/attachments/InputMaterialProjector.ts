@@ -73,6 +73,8 @@ export class InputMaterialProjector {
       projected = composer
         ? projectBuddyUserContent(composer.content, (resourceId) => {
             const resource = composer.resources?.find(item => item.resourceId === resourceId)
+            if (resource?.workspaceReference)
+              return { kind: 'workspace', name: resource.workspaceReference.name, workspaceReference: resource.workspaceReference }
             const localReference = resource?.localReference
             if (localReference && !resource.attachmentId)
               return { kind: 'local', name: localReference.name, localReference }

@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import type { SpaceWorkspace } from '../../../shared/spaces/spaceApi'
 import type { SpaceIcon, SpaceIconColor } from '../../../shared/spaces/spaceAppearance'
-import type { WslWorkspace } from '../../../shared/spaces/wslWorkspace'
-import { wslWorkspaceSchema } from '../../../shared/spaces/wslWorkspace'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { spaceWorkspaceSchema } from '../../../shared/spaces/spaceApi'
 import { withTransaction } from './database'
 
 export type SpaceMemoryScope = 'personal_and_space' | 'space_only'
@@ -24,8 +26,7 @@ export interface SpacePrimaryDirectoryBindingRecord extends SpaceDirectoryBindin
 
 export type SpaceAdditionalDirectoryBindingRecord = SpaceDirectoryBindingRecordBase
 
-export interface SpaceRecord {
-  wsl?: WslWorkspace
+export interface SpaceRecord extends SpaceWorkspace {
   activeRunCount: number
   icon: SpaceIcon
   iconColor: SpaceIconColor
@@ -52,8 +53,7 @@ export interface PersistedSpacePrimaryDirectoryInput extends PersistedSpaceDirec
 
 export type PersistedSpaceAdditionalDirectoryInput = PersistedSpaceDirectoryInputBase
 
-export interface CreateSpaceRecordInput {
-  wsl?: WslWorkspace
+export interface CreateSpaceRecordInput extends SpaceWorkspace {
   icon?: SpaceIcon
   iconColor?: SpaceIconColor
   additionalDirectories: readonly PersistedSpaceAdditionalDirectoryInput[]
@@ -72,7 +72,7 @@ export interface SpaceEventInput {
   spaceId: string
 }
 
-export interface UpdateSpaceRecordInput {
+export interface UpdateSpaceRecordInput extends SpaceWorkspace {
   icon?: SpaceIcon
   iconColor?: SpaceIconColor
   additionalDirectories: readonly PersistedSpaceAdditionalDirectoryInput[]
@@ -94,7 +94,8 @@ export interface SpaceRepository {
 }
 
 interface SpaceRow {
-  wsl_workspace: string | null
+  wsl_workspace?: string | null
+  ssh_workspace?: string | null
   active_run_count: number
   icon: SpaceIcon
   icon_color: SpaceIconColor
@@ -148,10 +149,10 @@ export function createSpaceRepository(database: DatabaseSync): SpaceRepository {
     WHERE space_id = ? AND revoked_at IS NULL
     ORDER BY is_primary DESC, created_at, id
   `)
-  const create = database.prepare(`
+  const create = (column?: 'wsl_workspace' | 'ssh_workspace') => database.prepare(`
     INSERT INTO spaces (
-      id, name, memory_scope, icon, icon_color, revoked_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+      id, name, memory_scope, icon, icon_color, revoked_at, created_at, updated_at${column ? `, ${column}` : ''}
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?${column ? ', ?' : ''})
   `)
   const insertDirectory = database.prepare(`
     INSERT INTO space_directory_bindings (
@@ -209,8 +210,9 @@ export function createSpaceRepository(database: DatabaseSync): SpaceRepository {
   return {
     create(input) {
       return withTransaction(database, () => {
-        validateDirectorySet(input.primaryDirectory, input.additionalDirectories)
-        create.run(
+        const workspace = validateSpaceConfiguration(input)
+        const column = workspace && ('alias' in workspace ? 'ssh_workspace' : 'wsl_workspace')
+        create(column).run(
           input.id,
           input.name,
           toStorageMemoryScope(input.memoryScope),
@@ -218,9 +220,8 @@ export function createSpaceRepository(database: DatabaseSync): SpaceRepository {
           input.iconColor ?? 'default',
           input.createdAt,
           input.createdAt,
+          ...(workspace ? [JSON.stringify(workspace)] : []),
         )
-        if (input.wsl)
-          database.prepare('UPDATE spaces SET wsl_workspace = ? WHERE id = ?').run(JSON.stringify(input.wsl), input.id)
         const directories = withDirectoryRoles(input.primaryDirectory, input.additionalDirectories)
         for (const directory of directories)
           persistNewDirectory(insertDirectory, input.id, directory, input.createdAt)
@@ -246,7 +247,10 @@ export function createSpaceRepository(database: DatabaseSync): SpaceRepository {
     },
     update(input) {
       return withTransaction(database, () => {
-        validateDirectorySet(input.primaryDirectory, input.additionalDirectories)
+        const workspace = validateSpaceConfiguration(input)
+        const row = find.get(input.id) as SpaceRow | undefined
+        if (!row || !sameLinuxWorkspace(workspace, linuxWorkspaceOf(readSpaceWorkspace(row))))
+          throw new Error('Lexora Buddy space workspace identity changed')
         const directories = withDirectoryRoles(input.primaryDirectory, input.additionalDirectories)
         const current = readDirectoryRows(input.id)
         const currentById = new Map(current.map(directory => [directory.id, { ...directory }]))
@@ -349,10 +353,11 @@ function persistSpaceEvent(
   )
 }
 
-function validateDirectorySet(
-  primaryDirectory: PersistedSpacePrimaryDirectoryInput | null,
-  additionalDirectories: readonly PersistedSpaceAdditionalDirectoryInput[],
-): void {
+function validateSpaceConfiguration(input: CreateSpaceRecordInput | UpdateSpaceRecordInput): LinuxWorkspace | undefined {
+  const workspace = linuxWorkspaceOf(spaceWorkspaceSchema.parse(input))
+  const { primaryDirectory, additionalDirectories } = input
+  if (workspace && !primaryDirectory)
+    throw new Error('Lexora Buddy Linux space requires a primary directory')
   const directories = [
     ...(primaryDirectory ? [primaryDirectory] : []),
     ...additionalDirectories,
@@ -363,6 +368,15 @@ function validateDirectorySet(
     throw new Error('Lexora Buddy space has duplicate directory bindings')
   if (new Set(directories.map(directory => directory.canonicalRoot)).size !== directories.length)
     throw new Error('Lexora Buddy space has duplicate directory roots')
+  return workspace
+}
+
+export function readSpaceWorkspace(row: { wsl_workspace?: unknown, ssh_workspace?: unknown }): SpaceWorkspace {
+  const { wsl_workspace: wsl, ssh_workspace: ssh } = row
+  return spaceWorkspaceSchema.parse({
+    ...(wsl == null ? {} : { wsl: typeof wsl === 'string' ? JSON.parse(wsl) : wsl }),
+    ...(ssh == null ? {} : { ssh: typeof ssh === 'string' ? JSON.parse(ssh) : ssh }),
+  })
 }
 
 function requireSpace(value: SpaceRecord | null, id: string): SpaceRecord {
@@ -377,7 +391,7 @@ function toSpace(
 ): SpaceRecord {
   const primaryDirectory = directories.find(directory => directory.is_primary === 1) ?? null
   return {
-    ...(row.wsl_workspace ? { wsl: wslWorkspaceSchema.parse(JSON.parse(row.wsl_workspace)) } : {}),
+    ...readSpaceWorkspace(row),
     activeRunCount: row.active_run_count,
     icon: row.icon,
     iconColor: row.icon_color,

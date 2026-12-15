@@ -23,7 +23,7 @@ export function createSystemSectionsExtension(getPendingInput?: () => BuddyInput
         }
         const active = new Set(pi.getActiveTools())
         const tools = context.model && supportsModelToolCalls(context.model) ? pi.getAllTools().filter(tool => active.has(tool.name)) : []
-        Object.assign(event.systemPromptOptions.sections, buildBuddySystemSections(messages, tools))
+        Object.assign(event.systemPromptOptions.sections, buildBuddySystemSections(messages, tools, !!workspaceCwd))
         event.systemPromptOptions.sections.buddy_actor = getActorPrompt?.() ?? ''
         if (getPermissionPrompt)
           event.systemPromptOptions.sections.buddy_permissions = getPermissionPrompt(tools.map(tool => tool.name))

@@ -10,6 +10,7 @@ import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbench
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
+import { NButton, NModal } from 'naive-ui'
 import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopModelSelector } from '@/modules/models/ui'
@@ -29,6 +30,7 @@ import ComposerTextPreview from './ComposerTextPreview.vue'
 import DesktopComposerSubmitActions from './DesktopComposerSubmitActions.vue'
 import DesktopComposerSuggestions from './DesktopComposerSuggestions.vue'
 import DesktopComposerToolbar from './DesktopComposerToolbar.vue'
+import { useComposerFileCopies } from './useComposerFileCopies'
 
 const props = defineProps<DesktopChatComposerProps>()
 const emit = defineEmits<{
@@ -80,6 +82,7 @@ const {
   sessionScope,
   loadContextOptions,
   modelInputIssue,
+  hasMetadataOnlyFile,
   mentionActor,
   pasteIssueMessage,
   materials,
@@ -92,6 +95,7 @@ const {
   sourceOptions,
   suggestions,
 } = useChatComposer({
+  copyLocalFiles: computed(() => Boolean(props.copyLocalFiles)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
   deepSearch,
@@ -120,6 +124,7 @@ const {
   onLocateMaterial: material => resourceStrip.value?.highlightMaterial(material),
 })
 
+const { pendingFileCopy, captureFileTransfer, confirmFileCopy } = useComposerFileCopies(props, attachFiles)
 const inputDelivery = computed(() => isLocalCommand.value ? undefined : props.inputDelivery)
 const queuesSubmission = computed(() => {
   if (isLocalCommand.value)
@@ -157,6 +162,10 @@ const chooserVisible = computed(() => !sourceMenuOpen.value && Boolean(
   activeTrigger.value && (activeTrigger.value.kind === 'mention' || activeTrigger.value.kind === 'skill' || suggestions.value.length || isLoadingContext.value),
 ))
 const modelInputIssueMessage = computed(() => {
+  if (modelInputIssue.value === 'local_file_reference')
+    return t('desktop.chat.localReferenceUnavailable')
+  if (modelInputIssue.value === 'reference_tools_unsupported')
+    return t('desktop.chat.referenceToolsUnsupported')
   if (modelInputIssue.value === 'reasoning_unsupported')
     return t('desktop.chat.modelReasoningUnsupported', { value: props.selectedEffort ?? '' })
   if (modelInputIssue.value === 'service_tier_unsupported')
@@ -222,6 +231,8 @@ function handleFileDragover(event: DragEvent) {
 }
 
 function handleFileDrop(event: DragEvent) {
+  if (props.copyLocalFiles)
+    return
   const files = [...(event.dataTransfer?.files ?? [])]
   if (!files.length)
     return
@@ -262,6 +273,8 @@ function captureDraft(): WorkbenchMenuSelection {
     single-line-toolbar
     :welcome-layout="welcomeLayout"
     @dragover="handleFileDragover"
+    @drop.capture="captureFileTransfer"
+    @paste.capture="captureFileTransfer"
     @drop="handleFileDrop"
   >
     <template #attachments>
@@ -311,6 +324,12 @@ function captureDraft(): WorkbenchMenuSelection {
       <p v-if="pasteIssueMessage" role="status" class="m-0 py-1 text-xs text-muted">
         {{ pasteIssueMessage }}
       </p>
+      <p v-if="modelInputIssue === 'local_file_reference' || modelInputIssue === 'reference_tools_unsupported'" role="alert" class="m-0 py-1 text-xs text-danger">
+        {{ modelInputIssueMessage }}
+      </p>
+      <p v-else-if="hasMetadataOnlyFile" role="status" class="m-0 py-1 text-xs text-muted">
+        {{ t('desktop.chat.fileCopyMetadataOnly') }}
+      </p>
       <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ speechError }}
       </p>
@@ -322,12 +341,15 @@ function captureDraft(): WorkbenchMenuSelection {
         <template #leading>
           <WorkbenchMenu target="composer.actions" :disabled="isSending" :capture="captureDraft" />
           <ChatComposerSourceMenu
+            :key="editorKey"
             v-model:show="sourceMenuOpen"
+            :copy-local-files="copyLocalFiles"
             :disabled="isSelectingFiles || isSending"
             :language="language"
             :loading="isLoadingContext"
             :options="sourceOptions"
             @attach="emit('attach')"
+            @copy="attachFiles($event, 'panel')"
             @query="loadContextOptions"
             @select="selectConversationFile"
             @update:show="show => show && closeSuggestions()"
@@ -410,6 +432,31 @@ function captureDraft(): WorkbenchMenuSelection {
       </WorkbenchSlot>
     </template>
   </DesktopChatComposerFrame>
+  <NModal
+    v-if="copyLocalFiles"
+    :show="pendingFileCopy !== null" preset="dialog" :title="t('desktop.chat.addLocalFileCopy')"
+    @update:show="!$event && (pendingFileCopy = null)"
+  >
+    <template v-if="pendingFileCopy?.files.length">
+      <p>{{ t('desktop.chat.localFileCopyHint') }}</p>
+      <ul class="max-h-[12rem] overflow-auto pl-5 break-all">
+        <li v-for="(file, index) in pendingFileCopy.files" :key="index">
+          {{ file.name }}
+        </li>
+      </ul>
+    </template>
+    <p v-else>
+      {{ t('desktop.chat.localReferenceUnavailable') }}
+    </p>
+    <template #action>
+      <NButton @click="pendingFileCopy = null">
+        {{ t(pendingFileCopy?.files.length ? 'common.cancel' : 'common.close') }}
+      </NButton>
+      <NButton v-if="pendingFileCopy?.files.length" type="primary" :disabled="isSending" @click="confirmFileCopy">
+        {{ t('desktop.chat.addLocalFileCopy') }}
+      </NButton>
+    </template>
+  </NModal>
   <ComposerTextPreview
     :preview="pastedText.preview.value"
     :language="language"

@@ -1,3 +1,4 @@
+import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type {
   ApprovalReuseScope,
   ApprovalReviewKind,
@@ -37,6 +38,7 @@ export type ApprovalRequestResult
     | { decision: `approved_by_${ApprovalReuseScope}`, sourceApprovalId: string }
 
 export interface ApprovalRequest {
+  linuxTarget?: { key: string, binding: SpaceExecutionContext }
   persist?: () => Promise<void>
   persistentDirectory?: { owner: 'conversation' | 'space', root: string }
   networkPermission?: NetworkPermissionReviewInput

@@ -181,6 +181,7 @@ export interface TaskComposer {
   canUpdatePermissionSettings: State<boolean>
   isUpdatingPermissionSettings: State<boolean>
   isSelectingFiles: State<boolean>
+  copyLocalFiles: State<boolean>
   interaction: State<ChatComposerInteraction | null>
   models: State<readonly LocalRuntimeModelOption[]>
   isLoadingModel: State<boolean>

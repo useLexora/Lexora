@@ -62,12 +62,15 @@ export function createExtensionResourceCapabilities(options: { rpc: RuntimeRpcPe
     }),
     'artifacts.publish': extensionAgentHandler('artifacts.publish', async (input) => {
       const output = current(true)
+      if (!output.localFiles)
+        throw new Error('EXTENSION_PERMISSION_DENIED')
+      const { cwd, grants, writeFiles } = output.localFiles
       const source = await open(input.resource.id, EXTENSION_ARTIFACT_BYTES_LIMIT)
       const name = extensionArtifactNameSchema.parse(input.name ?? source.resource.name)
-      const artifact = await options.artifacts.registerGeneratedFile({ conversationId: task.conversationId, cwd: output.cwd, grants: output.grants, outputPath: join(output.cwd, 'outputs', randomUUID(), name), bytes: source.stream(), size: source.resource.size, assertCurrent: async () => {
+      const artifact = await options.artifacts.registerGeneratedFile({ conversationId: task.conversationId, cwd, grants, outputPath: join(cwd, 'outputs', randomUUID(), name), bytes: source.stream(), size: source.resource.size, assertCurrent: async () => {
         current(true)
         await source.verify()
-      } }, output.writeFiles)
+      } }, writeFiles)
       output.artifactIds.push(artifact.id)
       current(true)
       return { id: artifact.id, name: artifact.name, mimeType: artifact.mimeType, size: artifact.sizeBytes }

@@ -21,14 +21,14 @@ import type {
 import type { BuddySessionBlueprint } from './BuddySessionBlueprint'
 import { createHash } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
-import { resolveWslDirectory } from '../../../../platform/wsl/workspaceDirectories'
+import { linuxWorkspaceOf } from '../../../../shared/spaces/linuxWorkspace'
 import { BuddyAgentRunError } from '../../runs/runError'
+import { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import { requireActiveSpace } from '../../spaces/requireActiveSpace'
 import {
   createSpaceExecutionContext,
   matchesSpaceExecutionContext,
 } from '../../spaces/spaceExecutionContext'
-import { WslSessionWorkspace } from '../../spaces/WslSessionWorkspace'
 import { resolveBuddySessionResources } from '../resources/BuddySessionResources'
 
 export interface CreateConversationSessionBlueprintInput {
@@ -111,8 +111,14 @@ export class BuddySessionBlueprintService {
     ) {
       throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
     }
+    let linuxWorkspace: LinuxSessionWorkspace | undefined
+    if (space && linuxWorkspaceOf(space)) {
+      if (!space.primaryDirectory || !this.#options.files)
+        throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+      linuxWorkspace = new LinuxSessionWorkspace(space, this.#options.files)
+    }
     const directories = space
-      ? await resolveSpaceDirectories(space)
+      ? await resolveSpaceDirectories(space, linuxWorkspace)
       : {
           additionalDirectories: await resolveConversationDirectories(
             input.conversationDirectories,
@@ -121,11 +127,8 @@ export class BuddySessionBlueprintService {
         }
     const primaryDirectory = directories.primaryDirectory
     const scratchRoot = await resolveOwnedRoot(input.ownedRoot)
-    if (space?.wsl && !this.#options.files)
-      throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
-    const wslWorkspace = space?.wsl ? new WslSessionWorkspace(space, this.#options.files!) : undefined
-    const canonicalRoot = wslWorkspace ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
-    const workingGrants = wslWorkspace
+    const canonicalRoot = linuxWorkspace ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
+    const workingGrants = linuxWorkspace
       ? [toOwnedDirectoryGrant(scratchRoot, space!.id)]
       : primaryDirectory
         ? [
@@ -148,21 +151,23 @@ export class BuddySessionBlueprintService {
       additionalDirectories: directories.additionalDirectories,
       executionKind: input.executionKind,
       canonicalRoot,
-      cwd: wslWorkspace?.cwd ?? canonicalRoot,
-      wsl: wslWorkspace?.environment,
-      loadContext: wslWorkspace ? () => wslWorkspace.context() : undefined,
+      cwd: linuxWorkspace?.cwd ?? canonicalRoot,
+      linux: linuxWorkspace?.environment,
+      loadContext: linuxWorkspace ? () => linuxWorkspace.context() : undefined,
       loadDirectoryContext: Boolean(primaryDirectory),
       primaryDirectory,
       skills: this.#options.skills,
       spaceId: space?.id ?? null,
     })
-    const grantRevision = createGrantRevision(grants, [
+    const grantRevision = createGrantRevision(linuxWorkspace
+      ? [...grants, toPrimaryDirectoryGrant(primaryDirectory!), ...directories.additionalDirectories.map(toDirectoryGrant)]
+      : grants, [
       ...(primaryDirectory ? [primaryDirectory] : []),
       ...directories.additionalDirectories,
     ])
 
     return {
-      wslWorkspace,
+      linuxWorkspace,
       threadId: input.threadId,
       actor: input.actor,
       approvalPolicy: input.approvalPolicy,
@@ -192,6 +197,7 @@ export class BuddySessionBlueprintService {
 
 async function resolveSpaceDirectories(
   space: SpaceRecord,
+  linuxWorkspace?: LinuxSessionWorkspace,
 ): Promise<{
   additionalDirectories: SpaceAdditionalDirectoryBindingRecord[]
   primaryDirectory: SpacePrimaryDirectoryBindingRecord | null
@@ -200,9 +206,9 @@ async function resolveSpaceDirectories(
     const resolveDirectory = async <Directory extends SpaceAdditionalDirectoryBindingRecord>(
       directory: Directory,
     ): Promise<Directory> => {
-      if (space.wsl) {
-        const { canonicalRoot } = await resolveWslDirectory(space.wsl, directory.root)
-        if (canonicalRoot !== directory.canonicalRoot)
+      if (linuxWorkspace) {
+        const target = await linuxWorkspace.classify(directory.canonicalRoot)
+        if (!target.isDirectory || target.grantId !== directory.id || target.canonicalPath !== directory.canonicalRoot)
           throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
         return directory
       }

@@ -2,7 +2,7 @@ import type { BuddyPromptDirective, BuddyUserContentV1 } from './buddyUserConten
 import { buddyPromptDirectiveToText } from './buddyUserContent'
 
 export function escapeLiteralMarkers(text: string): string {
-  return text.replace(/\[(?:(IMAGE|FILE|LOCAL)#(\d+)|Image #(\d+)|SESSION:[\w-]+|QUOTE:(?:message|resource):[\w-]+)\]/g, match => `［${match.slice(1, -1)}］`)
+  return text.replace(/\[(?:(IMAGE|FILE|LOCAL|WORKSPACE)#(\d+)|Image #(\d+)|SESSION:[\w-]+|QUOTE:(?:message|resource):[\w-]+)\]/g, match => `［${match.slice(1, -1)}］`)
 }
 
 export function projectBuddyUserText(

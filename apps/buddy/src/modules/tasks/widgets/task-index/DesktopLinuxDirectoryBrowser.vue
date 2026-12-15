@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { WslDirectoryPage } from '@buddy-shared/spaces/wslWorkspace'
+import type { LinuxDirectoryPage } from '@buddy-shared/spaces/linuxWorkspace'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { wslChildPath, wslParentPath } from '@buddy-shared/spaces/wslWorkspace'
+import { linuxChildPath, linuxParentPath } from '@buddy-shared/spaces/linuxWorkspace'
 import { ArrowUp16Regular, Checkmark16Regular, ChevronRight16Regular, Edit16Regular, Home16Regular } from '@vicons/fluent'
 import { NButton, NInput, NSpin } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
@@ -9,7 +9,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import FolderIcon from '@/shared/ui/file-icon/FolderIcon.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ page: WslDirectoryPage, selected: string | null, language: BuddyLocale, busy: boolean, slow: boolean, disabled: boolean }>()
+const props = defineProps<{ page: LinuxDirectoryPage, selected: string | null, language: BuddyLocale, busy: boolean, slow: boolean, disabled: boolean }>()
 const emit = defineEmits<{ browse: [path: string], addressed: [path: string], select: [path: string], more: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const editing = shallowRef(false)
@@ -25,7 +25,7 @@ const crumbs = computed(() => {
   const base = inHome ? home : '/'
   const result = [{ path: base, name: inHome ? '~' : '/' }]
   for (const name of path.slice(base.length).split('/').filter(Boolean))
-    result.push({ name, path: wslChildPath(result[result.length - 1]!.path, name) })
+    result.push({ name, path: linuxChildPath(result[result.length - 1]!.path, name) })
   return result
 })
 watch(() => props.page.path, () => {
@@ -51,6 +51,16 @@ async function cancelEdit() {
   await nextTick()
   editButton.value?.$el.focus()
 }
+function onAddressKeydown(event: KeyboardEvent) {
+  if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape'))
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Escape')
+    void cancelEdit()
+  else
+    submit()
+}
 function submit() {
   if (address.value && !locked.value) {
     editing.value = false
@@ -60,10 +70,10 @@ function submit() {
 </script>
 
 <template>
-  <div class="wsl-browser overflow-hidden rounded-menu border border-solid border-border-strong bg-raised" :aria-busy="busy" @keydown.ctrl.l.prevent="edit">
+  <div class="linux-browser wsl-browser overflow-hidden rounded-menu border border-solid border-border-strong bg-raised" :aria-busy="busy" @keydown.ctrl.l.prevent="edit">
     <div class="flex min-h-[37px] items-center gap-1 border-b border-border bg-subtle py-[3px] pl-2 pr-[5px]">
       <template v-if="editing">
-        <NInput ref="field" v-model:value="address" size="small" class="min-w-0 flex-1 font-mono" :input-props="{ 'aria-label': t('desktop.wsl.path') }" @keydown.enter.prevent.stop="submit" @keydown.esc.prevent.stop="cancelEdit" />
+        <NInput ref="field" v-model:value="address" size="small" class="min-w-0 flex-1 font-mono" :input-props="{ 'aria-label': t('desktop.wsl.path') }" @keydown="onAddressKeydown" />
         <NButton quaternary size="small" @click="submit">
           {{ t('desktop.wsl.go') }}
         </NButton>
@@ -78,8 +88,8 @@ function submit() {
             </button>
           </template>
         </nav>
-        <NSpin v-if="slow" :size="14" role="status" :aria-label="t('desktop.wsl.connecting')" />
-        <NButton v-if="page.path === page.workspace.home && page.path !== '/'" class="buddy-icon-button shrink-0" quaternary size="small" :aria-label="t('desktop.wsl.parent')" :disabled="locked" @click="emit('browse', wslParentPath(page.path))">
+        <NSpin v-if="slow" :size="14" role="status" :aria-label="t('alias' in page.workspace ? 'desktop.ssh.connecting' : 'desktop.wsl.connecting')" />
+        <NButton v-if="page.path === page.workspace.home && page.path !== '/'" class="buddy-icon-button shrink-0" quaternary size="small" :aria-label="t('desktop.wsl.parent')" :disabled="locked" @click="emit('browse', linuxParentPath(page.path))">
           <DesktopIcon :component="ArrowUp16Regular" :size="15" />
         </NButton>
         <NButton ref="editButton" class="buddy-icon-button shrink-0" quaternary size="small" :aria-label="t('desktop.wsl.enterPath')" :disabled="locked" @click="edit">
@@ -88,13 +98,13 @@ function submit() {
       </template>
     </div>
     <div ref="list" class="wsl-browser__list min-h-[min(148px,26vh)] max-h-[min(270px,40vh)] overflow-y-auto overscroll-contain p-[5px]">
-      <div v-for="name in page.directories" :key="name" class="wsl-browser__row" :class="{ 'is-selected': selected === wslChildPath(page.path, name) }">
-        <button type="button" class="wsl-browser__folder" :disabled="locked" :aria-pressed="selected === wslChildPath(page.path, name)" @click="emit('select', wslChildPath(page.path, name))" @dblclick="emit('browse', wslChildPath(page.path, name))" @keydown.right.prevent="emit('browse', wslChildPath(page.path, name))">
-          <FolderIcon class="h-4 w-4" :name="wslChildPath(page.path, name)" />
+      <div v-for="name in page.directories" :key="name" class="wsl-browser__row" :class="{ 'is-selected': selected === linuxChildPath(page.path, name) }">
+        <button type="button" class="wsl-browser__folder" :disabled="locked" :aria-pressed="selected === linuxChildPath(page.path, name)" @click="emit('select', linuxChildPath(page.path, name))" @dblclick="emit('browse', linuxChildPath(page.path, name))" @keydown.right.prevent="emit('browse', linuxChildPath(page.path, name))">
+          <FolderIcon class="h-4 w-4" :name="linuxChildPath(page.path, name)" />
           <span class="truncate">{{ name }}</span>
-          <DesktopIcon v-if="selected === wslChildPath(page.path, name)" class="ml-auto shrink-0 text-accent" :component="Checkmark16Regular" :size="15" />
+          <DesktopIcon v-if="selected === linuxChildPath(page.path, name)" class="ml-auto shrink-0 text-accent" :component="Checkmark16Regular" :size="15" />
         </button>
-        <NButton class="buddy-icon-button shrink-0" quaternary size="small" :aria-label="t('desktop.wsl.openFolder', { name })" :disabled="locked" @click="emit('browse', wslChildPath(page.path, name))">
+        <NButton class="buddy-icon-button shrink-0" quaternary size="small" :aria-label="t('desktop.wsl.openFolder', { name })" :disabled="locked" @click="emit('browse', linuxChildPath(page.path, name))">
           <DesktopIcon :component="ChevronRight16Regular" :size="14" />
         </NButton>
       </div>

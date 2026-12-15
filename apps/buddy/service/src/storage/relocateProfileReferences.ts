@@ -47,6 +47,8 @@ export function relocateDatabaseReferences(database: DatabaseSync, source: strin
   const tables = database.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\'').all() as {
     name: string
   }[]
+  const spaceColumns = database.prepare('PRAGMA table_info(spaces)').all().map(column => column.name)
+  const localSpaces = ['wsl_workspace', 'ssh_workspace'].filter(name => spaceColumns.includes(name)).map(name => `${name} IS NULL`).join(' AND ')
   database.exec('BEGIN IMMEDIATE')
   try {
     for (const { name: table } of tables) {
@@ -60,7 +62,10 @@ export function relocateDatabaseReferences(database: DatabaseSync, source: strin
       const selected = columns.filter(({ name }) => pathColumns[table]?.includes(name) || name.endsWith('_json')).map(({ name }) => name)
       if (!selected.length)
         continue
-      for (const row of database.prepare(`SELECT rowid AS __storage_rowid, ${selected.map(name => `"${name}"`).join(',')} FROM "${table}"`).iterate()) {
+      const filter = localSpaces && (table === 'space_directory_bindings' || table === 'space_events')
+        ? ` WHERE space_id IN (SELECT id FROM spaces WHERE ${localSpaces})`
+        : ''
+      for (const row of database.prepare(`SELECT rowid AS __storage_rowid, ${selected.map(name => `"${name}"`).join(',')} FROM "${table}"${filter}`).iterate()) {
         const changes: Array<[
           string,
           string,

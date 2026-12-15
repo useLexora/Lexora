@@ -78,8 +78,13 @@ export function isImageGenerationToolInput(
   return Check(schema, input) && hasValidImageGenerationText(input)
 }
 
-export function describeImageGeneration(description?: ImageGenerationDescription): string {
-  const base = 'Generate or edit images. The image backend receives only this prompt and the images explicitly listed in referenceIds: it cannot see chat attachments, conversation history or lexora_image_read results. For reference-based tasks, pass every intended reference image, not a text description in its place. Without referenceIds this is text-to-image generation, not an edit of the user\'s images. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties. A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.'
+export function describeImageGeneration(description?: ImageGenerationDescription, linux = false): string {
+  const base = [
+    'Generate or edit images. The image backend receives only this prompt and the images explicitly listed in referenceIds: it cannot see chat attachments, conversation history or lexora_image_read results. For reference-based tasks, pass every intended reference image, not a text description in its place. Without referenceIds this is text-to-image generation, not an edit of the user\'s images. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties.',
+    linux
+      ? 'One new PNG only, no overwrite. A Linux publication failure may return retainedOutputs for confirmed writes. Do not generate again.'
+      : 'A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.',
+  ].join(' ')
   if (!description)
     return `${base} Backend capabilities have not been declared; accepted adapter parameters do not guarantee backend support for generation, editing or transparency.`
   const routes = (operation: 'generate' | 'edit') => description[operation].length

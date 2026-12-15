@@ -5,7 +5,7 @@ import { isAttachmentImageMimeType } from '../../../shared/conversation/attachme
 import { getBuddyUserContentResourceIds, readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 import { getChatImageLabels } from '../../../shared/conversation/imageLabels'
 
-export function historicalComposerSources(messages: ReturnType<ConversationRepository['listBranchMessages']>, attachments: readonly AttachmentRecord[], conversationId: string, branchId: string): BuddyComposerSourceOption[] {
+export function historicalComposerSources(messages: ReturnType<ConversationRepository['listBranchMessages']>, attachments: readonly AttachmentRecord[], conversationId: string, branchId: string, spaceId: string | null = null): BuddyComposerSourceOption[] {
   const byMessage = new Map<string, AttachmentRecord[]>()
   for (const attachment of attachments) {
     if (attachment.messageId)
@@ -19,7 +19,7 @@ export function historicalComposerSources(messages: ReturnType<ConversationRepos
     const candidates = ordered.flatMap((id): Array<{ id: string, option: BuddyComposerSourceOption }> => {
       const snapshot = snapshots.get(id)
       const attachment = messageAttachments.find(attachment => attachment.id === (snapshot?.attachmentId ?? id))
-      const reference = snapshot?.localReference
+      const reference = snapshot?.workspaceReference?.target.spaceId === spaceId ? snapshot.workspaceReference : snapshot?.localReference
       const metadata = reference ?? attachment
       if (!metadata)
         return []

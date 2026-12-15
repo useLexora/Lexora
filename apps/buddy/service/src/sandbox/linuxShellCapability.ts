@@ -2,12 +2,13 @@ import type { BuddyExecutionProfile } from '../../../shared/permissions/executio
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { MutationCoordinator } from '../changes/MutationCoordinator'
-import type { WslSessionWorkspace } from '../spaces/WslSessionWorkspace'
+import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'
 import { posix } from 'node:path'
 import { truncateTail } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
-import { wslToolOutputBytes } from '../agent/extensions/wslFileExtension'
+import { linuxWorkspaceKey, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { linuxToolOutputBytes } from '../agent/extensions/linuxFileExtension'
 import { parseBashCommandList } from '../approvals/shell/bash/parseBashCommandList'
 
 const DEFAULT_TIMEOUT_SECONDS = 120
@@ -21,17 +22,21 @@ function splitsWorkspacePath(command: string, cwd: string) {
   return words?.slice(-cwd.split(' ').length).join(' ') === cwd
 }
 
-export function createWslShellCapability(options: {
-  workspace: Pick<WslSessionWorkspace, 'environment' | 'shellTarget'>
+export function createLinuxShellCapability(options: {
+  workspace: Pick<LinuxSessionWorkspace, 'environment' | 'binding' | 'shellTarget'>
   getRunContext: () => BuddyExtensionRunContext | null
   getProfile: () => BuddyExecutionProfile
   mutations: MutationCoordinator
   assertExecutionAllowed: (run: BuddyExtensionRunContext) => void | Promise<void>
 }): BuddyCapability {
   const { workspace, mutations } = options
-  const { distributionId, distributionName, uid, user, home, cwd } = workspace.environment
+  const environment = { ...workspace.environment }
+  const { uid, user, home, cwd } = environment
   const name = 'lexora_host_shell'
-  const source = [name, 'wsl', distributionId, uid, user, home, cwd]
+  const ssh = 'alias' in environment
+  const label = ssh ? 'SSH Bash' : 'WSL Bash'
+  const host = ssh ? environment.alias : environment.distributionName
+  const source = [name, linuxWorkspaceKey(environment), workspace.binding, cwd]
   const lastResult = new WeakMap<BuddyExtensionRunContext, string>()
   function repeated(run: BuddyExtensionRunContext, path: string, command: string, exitCode?: number | null, output?: string) {
     const current = JSON.stringify([path, command, exitCode, output])
@@ -47,9 +52,9 @@ export function createWslShellCapability(options: {
   }
   return {
     disclosure: [{
-      source: { kind: 'builtin', id: 'host', title: 'WSL Bash' },
+      source: { kind: 'builtin', id: 'host', title: label },
       exposure: 'direct',
-      keywords: 'WSL Linux Bash shell terminal command 终端 命令',
+      keywords: `${label} Linux shell terminal command 终端 命令`,
       tools: [{ name }],
       available: () => options.getProfile() !== 'read_only',
     }],
@@ -64,18 +69,18 @@ export function createWslShellCapability(options: {
         shellCwd,
         shellDialect: 'bash',
         approval: {
-          summary: `Run Bash in WSL 2 (${user}@${distributionName}, UID ${uid}) outside the sandbox`,
+          summary: `Run Bash ${ssh ? 'over SSH' : 'in WSL 2'} (${user}@${host}, UID ${uid}) outside the sandbox`,
           reuse: { operation: [...source, event.input], source },
         },
       }
     },
     mutationEffect: event => event.toolName === name ? { kind: 'host', ownedProcess: true } : null,
     extension: {
-      name: 'lexora-wsl-shell',
+      name: ssh ? 'lexora-ssh-shell' : 'lexora-wsl-shell',
       factory(pi) {
         pi.registerTool({
           name,
-          label: 'WSL Bash',
+          label,
           description: 'Run Bash in workdir outside the sandbox. Set workdir instead of using cd. Quote paths containing spaces inside Bash. Background processes end at return. Output includes the tail of stdout and stderr.',
           parameters: Type.Object({
             workdir: Type.String({ minLength: 1, maxLength: 4096, description: 'Directory relative to the workspace root. Pass the project subfolder name including spaces, or "." for the root.' }),
@@ -98,9 +103,16 @@ export function createWslShellCapability(options: {
             const profile = options.getProfile()
             if (profile === 'read_only')
               throw new Error('READ_ONLY_PROFILE')
+            const assertCurrent = () => {
+              if (options.getRunContext() !== run || options.getProfile() !== profile)
+                throw new Error('SHELL_INVOCATION_EXPIRED')
+            }
             await options.assertExecutionAllowed(run)
-            const wsl = await workspace.shellTarget()
-            const maxBytes = wslToolOutputBytes(context.model?.contextWindow)
+            const linux = await workspace.shellTarget()
+            assertCurrent()
+            if (!sameLinuxWorkspace(environment, linux.workspace))
+              throw new Error('DIRECTORY_NOT_AUTHORIZED')
+            const maxBytes = linuxToolOutputBytes(context.model?.contextWindow)
             const decoder = new TextDecoder()
             let buffer = ''
             let clipped = false
@@ -128,8 +140,8 @@ export function createWslShellCapability(options: {
                 PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
               },
             }, {
-              wsl,
-              signal,
+              linux,
+              signal: signal ? AbortSignal.any([signal, run.signal]) : run.signal,
               timeout,
               onData(data) {
                 buffer += decoder.decode(data, { stream: true })
@@ -143,17 +155,20 @@ export function createWslShellCapability(options: {
                 }
               },
               onDispatched() {
-                if (options.getRunContext() !== run || options.getProfile() !== profile)
-                  throw new Error('SHELL_INVOCATION_EXPIRED')
+                assertCurrent()
                 run.onToolExecutionPhase?.({ toolCallId, toolName: name, phase: 'executing', executionBasis: 'dispatch' })
               },
-              onSettlement(settlement) {
+              async onSettlement(settlement) {
+                if (settlement.launchState === 'authorized') {
+                  await linux.authorizeDispatch()
+                  assertCurrent()
+                }
                 if (!mutations.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
                   throw new Error('SHELL_INVOCATION_EXPIRED')
               },
             }).catch((error: unknown) => {
-              if (error instanceof Error && error.message === 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
-                throw new Error(`WSL_WORKSPACE_DIRECTORY_UNAVAILABLE: ${JSON.stringify(path)} must exist and be accessible. Check ls from the workspace root before retrying.`)
+              if (error instanceof Error && error.message === (ssh ? 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE' : 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE'))
+                throw new Error(`${error.message}: ${JSON.stringify(path)} must exist and be accessible. Check ls from the workspace root before retrying.`)
               if (error instanceof Error && error.message.startsWith('timeout:'))
                 throw new Error(`${output().content[0]!.text}\nCommand timed out after ${Number(timeout.toFixed(2))} seconds in ${JSON.stringify(path)}.`)
               throw error

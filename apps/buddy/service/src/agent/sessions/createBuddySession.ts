@@ -39,7 +39,6 @@ import {
   isPiShellToolName,
 } from '../extensions/piBuiltinTools'
 import { createToolMediaExtension, materializeToolMedia } from '../extensions/toolMediaExtension'
-import { WSL_FILE_EXTENSION, WSL_FILE_TOOLS, WSL_SESSION_TOOLS } from '../extensions/wslFileExtension'
 import {
   createBuddyResourceLoader,
   createBuddySettingsManager,
@@ -172,17 +171,17 @@ export async function createBuddyContextSnapshot(
       name: tool.name,
       parameters: tool.parameters,
     }))
-    if (options.resources.wsl) {
+    if (options.resources.linux) {
       const prompt = result.session.extensionRunner.createCommandContext().getSystemPromptOptions()
-      prompt.cwd = options.resources.wsl.cwd
+      prompt.cwd = options.resources.linux.cwd
     }
     let requestContext = buildBuddyRequestContext({
       messages: convertToLlm(prepareBuddyInputHistory(result.session.messages)).filter(message => message.role !== 'system'),
       systemPrompt: result.session.systemPrompt,
       tools,
-    }, result.session.getAllTools())
+    }, result.session.getAllTools(), !!options.resources.linux)
     requestContext = withRequestSystemSection(requestContext, 'buddy_actor', options.resources.actorPrompt ?? '')
-    requestContext = withRequestSystemSection(requestContext, 'buddy_permissions', createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, tools.map(tool => tool.name), options.resources.wsl))
+    requestContext = withRequestSystemSection(requestContext, 'buddy_permissions', createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, tools.map(tool => tool.name), options.resources.linux))
     requestContext = {
       ...requestContext,
       messages: convertToLlm(await result.session.agent.transformContext?.(requestContext.messages, new AbortController().signal) ?? requestContext.messages),
@@ -248,7 +247,7 @@ async function createConfiguredBuddySession(
   const resourceLoader = await createBuddyResourceLoader({
     readImage: options.readImage,
     writeImageMaterial: options.writeImageMaterial,
-    wsl: options.resources.wsl,
+    linux: options.resources.linux,
     actorPrompt: options.resources.actorPrompt,
     getPendingInput: options.getPendingInput,
     approvedSkills: [...options.resources.approvedSkills],
@@ -263,9 +262,14 @@ async function createConfiguredBuddySession(
     platform: options.platform,
     settingsManager,
   })
-  const wsl = options.inProcessExtensions.some(extension => extension.name === WSL_FILE_EXTENSION)
+  const linux = options.resources.linux
   const result = await createAgentSession({
-    ...(wsl ? { noTools: 'builtin' as const, tools: WSL_SESSION_TOOLS } : {}),
+    ...linux
+      ? {
+          noTools: 'builtin' as const,
+          tools: resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]),
+        }
+      : {},
     agentDir: runtime.agentDir,
     cwd: runtime.cwd,
     model: options.model,
@@ -279,10 +283,12 @@ async function createConfiguredBuddySession(
   const platform = options.platform ?? process.platform
   const convertMessages = result.session.agent.convertToLlm
   result.session.agent.convertToLlm = async messages => convertMessages(await materializeToolMedia(messages, imageStore))
-  result.session.setActiveToolsByName([...new Set([
-    ...result.session.getActiveToolNames().filter(toolName => !isPiShellToolName(toolName)),
-    ...(wsl ? WSL_FILE_TOOLS : getActivePiBuiltinToolNames(platform)),
-  ])])
+  if (!linux) {
+    result.session.setActiveToolsByName([...new Set([
+      ...result.session.getActiveToolNames().filter(toolName => !isPiShellToolName(toolName)),
+      ...getActivePiBuiltinToolNames(platform),
+    ])])
+  }
   try {
     await result.session.bindExtensions({ mode: 'rpc' })
   }
@@ -291,7 +297,7 @@ async function createConfiguredBuddySession(
     throw error
   }
   const previousPayloadTransform = result.session.agent.onPayload
-  installBuddySystemSections(result.session, options.getInputMessages, toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames, options.resources.wsl), () => options.resources.actorPrompt ?? '')
+  installBuddySystemSections(result.session, options.getInputMessages, toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames, linux), () => options.resources.actorPrompt ?? '', !!linux)
   result.session.agent.onPayload = async (payload, model) => {
     const previousPayload = await previousPayloadTransform?.(payload, model)
     return applyBuddyOpenAiRequestOptions(

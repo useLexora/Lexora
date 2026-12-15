@@ -177,9 +177,9 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     controller,
     flush: () => persistence.flush(),
     confirmSave: dialogs.confirmSaveFiles,
-    updateSelection: (source, destination) => {
+    updateSelection: (source, destination, spaceId) => {
       for (const tab of options.resources().allTabs.value) {
-        if (tab.kind !== 'files')
+        if (tab.kind !== 'files' || !fileOperations.sameEnvironment(spaceId, tab.target.spaceId))
           continue
         try {
           const root = fileOperations.root(tab.target)

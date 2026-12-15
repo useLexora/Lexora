@@ -10,7 +10,7 @@ const PAGE_SIZE = 50
 const EXCERPT_LENGTH = 1600
 
 export async function searchConversationHistory(
-  { conversations, references }: Pick<SessionReferenceServices, 'conversations' | 'references'>,
+  { conversations, references, snapshotsOnly }: Pick<SessionReferenceServices, 'conversations' | 'references' | 'snapshotsOnly'>,
   target: ConversationRecord,
   input: { query?: string, messageOffset?: number },
   signal?: AbortSignal,
@@ -48,7 +48,7 @@ export async function searchConversationHistory(
       scanned += 1
       if (message.role !== 'user' && message.role !== 'assistant')
         continue
-      const text = sessionMessageText(message.role, message.content)
+      const text = sessionMessageText(message.role, message.content, snapshotsOnly)
       const hostFailure = failures.get(message.id)
       if (!text && !hostFailure)
         continue

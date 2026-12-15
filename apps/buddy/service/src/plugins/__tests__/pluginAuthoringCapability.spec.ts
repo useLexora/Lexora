@@ -1,4 +1,6 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { BuddyCapabilityContext } from '../../agent/extensions/BuddyCapability'
+import type { PluginAuthoringHost } from '../PluginHost'
 import { Buffer } from 'node:buffer'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -74,6 +76,46 @@ async function fixture() {
     execute: async (input: unknown) => await tool!.execute('call', input as never, undefined, undefined, {} as never) as { details: { ok: boolean, code?: string, packagePath?: string, installed?: boolean, runtimeTested?: boolean } },
   }
 }
+
+it('limits Linux plugin authoring to product metadata, including direct execution and stale build calls', async () => {
+  const context: BuddyCapabilityContext = {
+    linuxWorkspace: { distributionId: '15676d7b-527b-4e45-a5d0-caf792b3b4e7', distributionName: 'Test Linux', user: 'guest', uid: 1000, home: '/home/guest' },
+    conversationId: 'task',
+    cwd: '/home/guest/project',
+    executionProfile: 'full_access',
+    getRunId: () => 'run',
+    getExecutionGrants: () => { throw new Error('Unexpected host file authority') },
+    grants: [],
+    sessionMode: 'interactive',
+    signal: new AbortController().signal,
+  }
+  const host: PluginAuthoringHost = {
+    inspect: async id => ({ id, installed: false, enabled: false, version: null, pendingVersion: null, error: null, state: 'not-installed', commands: [], navigation: null, views: [], installations: [], logs: [] }),
+    identity: async ({ slug }) => ({ id: `fixture.${slug}`, author: '', engines: { lexora: '>=0.9.0 <1.0.0' } }),
+    capabilities: async () => ({ apiVersion: 5, targets: [] }),
+    transfer: async () => { throw new Error('Unexpected package transfer') },
+    review: () => { throw new Error('Unexpected installation review') },
+  }
+  const builder = new PluginAuthoringService(host)
+  const capability = createPluginAuthoringCapability(context, host, builder)
+  const tools = new Map<string, ToolDefinition>()
+  await capability.extension.factory({ registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool), on() {} } as never)
+  const names = ['lexora_plugin_capabilities', 'lexora_plugin_identity', 'lexora_plugin_inspect']
+  expect([...tools.keys()].sort()).toEqual(names)
+  expect(capability.disclosure!.flatMap(policy => policy.tools.map(tool => tool.name)).sort()).toEqual(names)
+  const execute = (name: string, input: Record<string, string>) => tools.get(`lexora_plugin_${name}`)!.execute('call', input, undefined, undefined, {} as never)
+  expect((await execute('identity', { slug: 'sample' })).details).toMatchObject({ ok: true, id: 'fixture.sample' })
+  expect((await execute('capabilities', {})).details).toMatchObject({ ok: true, apiVersion: 5 })
+  expect((await execute('inspect', { id: 'fixture.sample' })).details).toMatchObject({ ok: true, state: 'not-installed' })
+  expect((await execute('inspect', { id: '/home/guest/project' })).details).toMatchObject({ ok: false, code: 'VALIDATION_FAILED' })
+  const input = { source: '/home/guest/project', output: '../package.lexora-extension', review: true }
+  expect(await capability.classify({ type: 'tool_call', toolCallId: 'call', toolName: 'lexora_plugin_build', input } as never, context.signal)).toEqual({ blocked: true, reason: 'EXTENSION_BUILD_REQUIRES_LOCAL_WORKSPACE' })
+  await expect(builder.build(context, 'call', input)).resolves.toMatchObject({ ok: false, code: 'EXTENSION_BUILD_REQUIRES_LOCAL_WORKSPACE' })
+  const local = createPluginAuthoringCapability({ ...context, linuxWorkspace: undefined }, host, builder)
+  expect(local.disclosure!.flatMap(policy => policy.tools.map(tool => tool.name))).toContain('lexora_plugin_build')
+  expect(await local.classify({ type: 'tool_call', toolCallId: 'call', toolName: 'lexora_plugin_build', input } as never, context.signal)).toEqual({ access: 'write', paths: [{ mode: 'existing', path: input.source }, { mode: 'create', path: input.output }] })
+  await builder.dispose()
+})
 
 it('preserves package identity and signature and requests review without installing', async () => {
   const f = await fixture()

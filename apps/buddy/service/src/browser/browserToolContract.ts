@@ -98,18 +98,23 @@ const browserOpenWaitSpec = Type.Union([
   }, { additionalProperties: false }),
 ])
 
+const browserOpenOptions = {
+  background: Type.Optional(Type.Boolean({ description: 'Defaults to true. Set false to show this page in the context panel; Lexora opens the panel automatically.' })),
+  until: Type.Optional(browserOpenWaitSpec),
+}
+
+export const browserOpenUrlToolParameters = Type.Object({
+  kind: Type.Literal('url'),
+  ...browserOpenOptions,
+  url: browserUrl,
+}, { additionalProperties: false })
+
 export const browserOpenToolParameters = Type.Union([
-  Type.Object({
-    kind: Type.Literal('url'),
-    background: Type.Optional(Type.Boolean({ description: 'Defaults to true. Set false to show this page in the context panel; Lexora opens the panel automatically.' })),
-    until: Type.Optional(browserOpenWaitSpec),
-    url: browserUrl,
-  }, { additionalProperties: false }),
+  browserOpenUrlToolParameters,
   Type.Object({
     entryPath: browserEntryPath,
     kind: Type.Literal('local-file'),
-    background: Type.Optional(Type.Boolean({ description: 'Defaults to true. Set false to show this page in the context panel; Lexora opens the panel automatically.' })),
-    until: Type.Optional(browserOpenWaitSpec),
+    ...browserOpenOptions,
   }, { additionalProperties: false }),
 ], { type: 'object' })
 
@@ -189,12 +194,14 @@ export type BrowserToolFailureCode
   = BrowserErrorCode
     | GrantedPathError['code']
     | 'BROWSER_CAPABILITY_FAILED'
+    | 'BROWSER_FILE_ACTION_UNAVAILABLE'
     | 'CONTEXT_PANEL_UNAVAILABLE'
     | 'VALIDATION_FAILED'
 
 export const browserToolFailureCodes = new Set<string>([
   ...BROWSER_ERROR_CODES,
   'BROWSER_CAPABILITY_FAILED',
+  'BROWSER_FILE_ACTION_UNAVAILABLE',
   'CONTEXT_PANEL_UNAVAILABLE',
   'INVALID_PATH',
   'PATH_NOT_FOUND',

@@ -15,11 +15,12 @@ import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog
 import type { WorkbenchContextTarget } from '@/workbench/common/workbench'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, onScopeDispose, readonly, shallowRef, watch, watchEffect } from 'vue'
 import { fileOpeningHandler } from '@/modules/files'
-import { browserTabId, contextTabSource } from '../../model/context-panel/taskContextPanel'
-import { resolveChatArtifactTarget } from '../../model/transcript/chatToolFileTarget'
+import { browserTabId, contextTabSource, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
+import { resolveChatArtifactTarget, resolveChatToolFileTarget } from '../../model/transcript/chatToolFileTarget'
 import { useContextPanelWindows } from './useContextPanelWindows'
 import { useTaskBrowserSessions } from './useTaskBrowserSessions'
 import { useTaskContextPanel } from './useTaskContextPanel'
@@ -397,6 +398,13 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       .filter(artifact => artifact.conversationId === conversationId), path)
   }
 
+  function conversationSpace(conversationId: string) {
+    if (conversationId === options.activeConversationId.value && options.activeSpace?.value)
+      return options.activeSpace.value
+    const spaceId = options.scopeSpaceIds.value.get(taskContextPanelScope(conversationId))
+    return options.spaces.value.find(space => space.id === spaceId)
+  }
+
   function canPreviewFile(path: string) {
     return Boolean(options.activeConversationId.value && localFileLinkPath(path))
   }
@@ -416,6 +424,14 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     operation.value += 1
     const isCurrent = currentOperation()
     try {
+      const space = conversationSpace(conversationId)
+      if (space && linuxWorkspaceOf(space)) {
+        const target = resolveChatToolFileTarget(space, path)
+        if (!target)
+          throw new Error('FILE_DIRECTORY_UNAVAILABLE')
+        act(() => taskContext.locateFile(target, path.endsWith('/') ? 'directory' : 'file', context))
+        return
+      }
       const file = await options.files.resolve({ conversationId, href: path })
       if (isCurrent()) {
         await openResource({ name: file.name, kind: file.kind, source: { kind: 'task', target: file.target }, context }, (provider, current, signal) => options.openFile(file, context, provider, current, signal), providerId)
@@ -460,6 +476,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     locateFile: (...args: Parameters<typeof taskContext.locateFile>) => act(() => taskContext.locateFile(...args)),
     openWebLink,
     canPreviewFile,
+    conversationSpace,
     previewFile,
     closeTab,
     closeTabs,

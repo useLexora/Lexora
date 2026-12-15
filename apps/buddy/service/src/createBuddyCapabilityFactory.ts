@@ -34,6 +34,7 @@ import { observeImageDiagnostics } from './images/ImageOperationLifecycle'
 import { ImageReferenceAccess } from './images/ImageReferenceAccess'
 import { createImageReferenceCapability } from './images/imageReferenceExtension'
 import { createImageTransformCapability } from './images/imageTransformExtension'
+import { createLinuxImageCapabilities } from './images/linuxImageCapabilities'
 import { createPluginAuthoringCapability } from './plugins/pluginAuthoringCapability'
 import { createSkillAuthoringCapability } from './skills/skillAuthoringCapability'
 import { createSystemHost } from './system/createSystemHost'
@@ -48,8 +49,8 @@ export interface BuddyCapabilityServices {
   pluginAuthoring: PluginAuthoringHost
   pluginBuilder: PluginAuthoringService
   skillAuthoring: Omit<SkillAuthoringServices, 'conversations'>
-  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs'> & SessionReferenceServices['artifacts']
-  attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText'>
+  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & SessionReferenceServices['artifacts']
+  attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost
   presentBrowser: (source: BrowserPresentationSource) => Promise<void>
@@ -77,28 +78,11 @@ export function createBuddyCapabilityFactory(
       return () => createSystemCapability(host, services.record)
     },
   }
-  const supported = platform.features.map(id => platformFactories[id]())
+  let supported: ((context: BuddyCapabilityContext) => BuddyCapability)[] | undefined
   return async (context) => {
     context.signal.throwIfAborted()
-    const writeMcpResult = createMcpResultWriter({
-      ...context,
-      get grants() { return context.grants },
-      artifactService: services.artifactService,
-    })
-    const mcp = services.connectorService.getTools(context.signal, (bytes, mimeType, signal) => context.executionProfile === 'read_only'
-      ? Promise.reject(new Error('EXECUTION_PROFILE_READ_ONLY'))
-      : writeMcpResult(bytes, mimeType, signal))
-    context.signal.throwIfAborted()
-    const imageReferences = new ImageReferenceAccess({
-      ...context,
-      conversations: services.conversations,
-      publications: services.publications,
-      executions: services.executions,
-      inputs: services.runInputs,
-      events: services.runEvents,
-      attachments: services.attachmentService,
-      artifacts: services.artifactService,
-    })
+    const { conversationId, getRunId, authorizeNetwork, signal } = context
+    const linux = !!context.linuxWorkspace
     const getBrowserOwner = () => {
       const runId = context.getRunId()
       const buddyId = context.getActorId?.()
@@ -106,31 +90,71 @@ export function createBuddyCapabilityFactory(
         throw new Error('RUN_CONTEXT_UNAVAILABLE')
       return { runId, buddyId }
     }
-    const capabilities = [
-      createMcpCapability(mcp, context.isCodemodeEnabled ?? (() => false)),
+    const capabilities: BuddyCapability[] = [
+      createMcpCapability(getSessionMcpTools(context, services), context.isCodemodeEnabled ?? (() => false)),
       createBrowserCapability({
-        authorizeNetwork: context.authorizeNetwork,
+        linuxWorkspace: context.linuxWorkspace,
+        authorizeNetwork,
         report: services.record,
-        conversationId: context.conversationId,
+        conversationId,
         getGrants: () => context.grants,
         getExecutionGrants: context.getExecutionGrants,
         host: services.browserHost,
         getOwner: getBrowserOwner,
         getTurn: context.getTurn,
         onOpening: context.sessionMode === 'interactive'
-          ? (owner, lookupOnly) => services.presentBrowser({ conversationId: context.conversationId, ...owner, lookupOnly })
+          ? (owner, lookupOnly) => services.presentBrowser({ conversationId, ...owner, lookupOnly })
           : undefined,
       }),
-      createWebCapability({ authorizeNetwork: context.authorizeNetwork, service: services.webService, conversationId: context.conversationId }),
-      createImageCapability(context, services, imageReferences),
-      createImageReferenceCapability(imageReferences),
-      createImageTransformCapability({ ...context, service: services.imageTransformService }),
+      createWebCapability({ authorizeNetwork, service: services.webService, conversationId, exposeCachePaths: !linux }),
       createOutputPresentationCapability({ ...context, artifactService: services.artifactService }),
-      createSessionReferenceCapability({ conversationId: context.conversationId, getRunId: context.getRunId, conversations: services.conversations, attachments: services.attachmentService, artifacts: services.artifactService, publications: services.publications, references: services.references }),
-      createReferenceSnapshotCapability({ ...context, references: services.referenceSnapshots, attachments: services.attachmentService }),
-      ...supported.map(create => create(context)),
+      createSessionReferenceCapability({
+        conversationId,
+        getRunId,
+        snapshotsOnly: linux,
+        conversations: services.conversations,
+        attachments: services.attachmentService,
+        artifacts: services.artifactService,
+        publications: services.publications,
+        references: services.references,
+        referenceSnapshots: services.referenceSnapshots,
+      }),
+      createReferenceSnapshotCapability({
+        conversationId,
+        getRunId,
+        signal,
+        references: services.referenceSnapshots,
+        executions: services.executions,
+        publications: services.publications,
+        attachments: services.attachmentService,
+        linuxWorkspace: context.linuxWorkspace,
+        linuxSessionWorkspace: context.linuxSessionWorkspace,
+        get executionProfile() { return context.executionProfile },
+        assertExecutionPermit: context.assertExecutionPermit,
+      }),
     ]
     try {
+      signal.throwIfAborted()
+      if (linux) {
+        capabilities.push(...createLinuxImageCapabilities(context, services))
+      }
+      else {
+        const imageReferences = new ImageReferenceAccess({
+          ...context,
+          conversations: services.conversations,
+          publications: services.publications,
+          executions: services.executions,
+          inputs: services.runInputs,
+          events: services.runEvents,
+          attachments: services.attachmentService,
+          artifacts: services.artifactService,
+        })
+        supported ??= platform.features.map(id => platformFactories[id]())
+        capabilities.push(createImageCapability(context, services, imageReferences))
+        capabilities.push(createImageReferenceCapability(imageReferences))
+        capabilities.push(createImageTransformCapability({ ...context, service: services.imageTransformService }))
+        capabilities.push(...supported.map(create => create(context)))
+      }
       if (context.sessionMode === 'interactive') {
         capabilities.push(createBuddiesCapability(context, services.buddies, () => {
           const runId = context.getRunId()
@@ -138,10 +162,9 @@ export function createBuddyCapabilityFactory(
         }))
         capabilities.push(...await services.pluginCapabilities?.(context) ?? [])
         capabilities.push(createPluginAuthoringCapability(context, services.pluginAuthoring, services.pluginBuilder))
-        capabilities.push(createSkillAuthoringCapability(context, { ...services.skillAuthoring, conversations: services.conversations }))
-        capabilities.push(createAutomationCapability({
-          service: services.automationService,
-        }))
+        if (!linux)
+          capabilities.push(createSkillAuthoringCapability(context, { ...services.skillAuthoring, conversations: services.conversations }))
+        capabilities.push(createAutomationCapability({ service: services.automationService, linuxWorkspace: context.linuxWorkspace }))
       }
       context.signal.throwIfAborted()
       return capabilities
@@ -154,6 +177,19 @@ export function createBuddyCapabilityFactory(
       throw error
     }
   }
+}
+
+function getSessionMcpTools(context: BuddyCapabilityContext, services: BuddyCapabilityServices) {
+  if (context.linuxWorkspace)
+    return services.connectorService.getTools(context.signal, undefined, 'http-only')
+  const writeResult = createMcpResultWriter({
+    ...context,
+    get grants() { return context.grants },
+    artifactService: services.artifactService,
+  })
+  return services.connectorService.getTools(context.signal, (bytes, mimeType, signal) => context.executionProfile === 'read_only'
+    ? Promise.reject(new Error('EXECUTION_PROFILE_READ_ONLY'))
+    : writeResult(bytes, mimeType, signal))
 }
 
 function createImageCapability(context: BuddyCapabilityContext, services: BuddyCapabilityServices, referenceAccess: ImageReferenceAccess): BuddyCapability {

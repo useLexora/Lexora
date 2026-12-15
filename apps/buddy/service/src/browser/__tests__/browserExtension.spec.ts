@@ -1,13 +1,17 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type {
   BrowserObservation,
+  BrowserPageOwner,
   BrowserStateSnapshot,
 } from '../../../../shared/browser'
 import type { ContextPanelOperationRecord } from '../../../../shared/context-panel/contextPanel'
+import type { RuntimeRpcPeerContract } from '../../../../shared/runtime/rpcPeer'
+import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
 import { Check } from 'typebox/value'
 import { describe, expect, it, vi } from 'vitest'
 import { ContextPanelHost } from '../../../../electron/main/context-panel/ContextPanelHost'
-import { createBrowserExtension } from '../browserExtension'
+import { createBrowserCapability, createBrowserExtension } from '../browserExtension'
+import { BrowserHostClient } from '../BrowserHostClient'
 import { classifyBrowserTool, isBrowserActToolInput, isBrowserOpenToolInput, isBrowserSnapshotToolInput } from '../browserToolContract'
 
 const SESSION_ID = '6f828cc1-6549-4245-b26e-43b2917c9281'
@@ -58,6 +62,137 @@ const POST_ACTION_OBSERVATION: BrowserObservation = {
   documentRevision: 4,
   observationId: POST_ACTION_OBSERVATION_ID,
 }
+
+const linuxUser = { uid: 1000, user: 'tester', home: '/home/tester' }
+const ssh = { ...linuxUser, alias: 'dev', identity: 'a'.repeat(64) }
+const wsl = { ...linuxUser, distributionName: 'Test', distributionId: '0f71f4f4-86a7-4bb2-b24a-5536ac411fe7' }
+
+describe('core browser in a Linux workspace', () => {
+  it.each([['WSL', wsl], ['SSH', ssh]] as const)('discloses the Core boundary and blocks %s file actions before authorization or host access', async (name, workspace) => {
+    const fixture = createCoreBrowser(workspace)
+    const open = requireTool(fixture.tools, 'lexora_browser_open')
+    const act = requireTool(fixture.tools, 'lexora_browser_act')
+    for (const tool of fixture.tools.values()) {
+      const guidelines = tool.promptGuidelines?.join(' ')
+      expect(guidelines).toContain('Core host')
+      expect(guidelines).toContain(`${name} Linux workspace`)
+      expect(guidelines).toContain('localhost refers to Core')
+      expect(guidelines).toContain('file uploads and saving downloads are unavailable')
+    }
+    expect(open.description).not.toContain('granted local HTML')
+    expect(JSON.stringify(open.parameters)).not.toContain('entryPath')
+    expect(Check(open.parameters, { kind: 'url', url: READY_STATE.url, background: false })).toBe(true)
+    const path = '/home/tester/project/private.html'
+    expect(Check(open.parameters, { kind: 'local-file', entryPath: path })).toBe(false)
+    for (const [tool, input] of [
+      [open, { kind: 'local-file', entryPath: path, background: false }],
+      [open, { kind: 'local-file', entryPath: 'relative.html' }],
+      [open, { kind: 'url', url: `file://${path}` }],
+      [act, { action: { kind: 'navigate', url: `FILE://${path}` } }],
+      [act, { action: { kind: 'upload', path } }],
+      [act, { action: { kind: 'download', path } }],
+    ] as const) {
+      await expect(fixture.classify(tool.name, input)).resolves.toEqual({ blocked: true, reason: 'BROWSER_FILE_ACTION_UNAVAILABLE' })
+      const result = await execute(tool, input)
+      expect(result).toMatchObject({ isError: true, details: { code: 'BROWSER_FILE_ACTION_UNAVAILABLE' } })
+      expect(JSON.stringify(result)).not.toContain(path)
+    }
+    expect(fixture.request).not.toHaveBeenCalled()
+    expect(fixture.openLocal).not.toHaveBeenCalled()
+    expect(fixture.getGrants).not.toHaveBeenCalled()
+    expect(fixture.getExecutionGrants).not.toHaveBeenCalled()
+    expect(fixture.onOpening).not.toHaveBeenCalled()
+    expect(fixture.authorizeNetwork).not.toHaveBeenCalled()
+  })
+
+  it('keeps a Core web tab bound to its owner, network authorization and reviewed action', async () => {
+    const fixture = createCoreBrowser(ssh)
+    const { request, tools, classify } = fixture
+    let tabId: string | undefined
+    const url = READY_STATE.url
+    const target = { kind: 'url', url, background: false }
+    const open = requireTool(tools, 'lexora_browser_open')
+    const act = requireTool(tools, 'lexora_browser_act')
+    const tabs = requireTool(tools, 'lexora_browser_task_tabs')
+    request.mockImplementation(async (method, input, _timeout, signal, requestId) => {
+      const { owner } = input as { owner: BrowserPageOwner }
+      const state = { ...READY_STATE, owner }
+      switch (method) {
+        case 'host.browser.workspace':
+          return { ok: true, tabs: tabId ? [{ tabId, url, title: 'Example', visible: true, workState: 'working', status: 'ready', canControl: true }] : [] }
+        case 'host.browser.open':
+          await fixture.authorize(requestId, signal)
+          tabId = owner.tabId
+          return { ok: true, state }
+        case 'host.browser.getState':
+          return { ok: true, state }
+        case 'host.browser.observe':
+          return { ok: true, observation: OBSERVATION }
+        case 'host.browser.read':
+          return { ok: true, content: { mode: 'text', items: [{ kind: 'text', text: 'Core page' }], sourceTruncated: false, truncated: false, frameId: 'main', title: 'Example', url, documentRevision: 3, pageId: PAGE_ID, sessionId: SESSION_ID } }
+        case 'host.browser.validateAction':
+        case 'host.browser.releaseControl':
+          return { ok: true }
+        case 'host.browser.acquireControl':
+          return { ok: true, lease: { owner, pageId: PAGE_ID, sessionId: SESSION_ID, controlEpoch: 1, controller: 'agent' } }
+        case 'host.browser.act':
+          return { ok: true, state, observation: POST_ACTION_OBSERVATION, actionKind: 'reload' }
+        default:
+          throw new Error(`Unexpected browser request: ${method}`)
+      }
+    })
+    expect(readContent(await execute(tabs, { action: 'list' }))).toEqual({ tabs: [] })
+    const turnId = request.mock.calls[0]![4]
+    await expect(classify(open.name, target)).resolves.toEqual({ access: 'network', networkManaged: true })
+    expect(readContent(await execute(open, target))).toMatchObject({ tabId: expect.stringMatching(/^t[0-9a-f]{12}$/), observationId: OBSERVATION_ID })
+    expect(fixture.onOpening).toHaveBeenCalledWith({ runId: 'run-1', buddyId: 'actor', tabId, turn: { branchId: 'branch-1', generation: 1 } })
+    expect(fixture.authorizeNetwork).toHaveBeenCalledWith(expect.objectContaining({ toolName: open.name, toolCallId: 'tool-call-1', operation: 'access', url }))
+    await expect(fixture.authorize(turnId)).resolves.toEqual({ ok: true })
+    expect(fixture.authorizeNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ transient: true, url }))
+    expect(readContent(await execute(requireTool(tools, 'lexora_browser_snapshot'), { tabId }))).toMatchObject({ observationId: OBSERVATION_ID })
+    expect(readContent(await execute(requireTool(tools, 'lexora_browser_read'), { tabId }))).toMatchObject({ items: [{ kind: 'text', text: 'Core page' }] })
+    const action = { tabId, action: { kind: 'reload' } }
+    const review = await classify(act.name, action)
+    expect(review).toMatchObject({ access: 'interaction', approval: { kind: 'browser', browser: { pageId: PAGE_ID, observationId: OBSERVATION_ID, action: 'reload' } } })
+    if (!review || 'blocked' in review || !review.validateBeforeExecution)
+      throw new Error('Expected browser approval revalidation')
+    await expect(review.validateBeforeExecution()).resolves.toBeNull()
+    expect(readContent(await execute(act, action))).toMatchObject({ tabId, observation: { observationId: POST_ACTION_OBSERVATION_ID } })
+    await expect(review.validateBeforeExecution()).resolves.toEqual({ blocked: true, reason: 'BROWSER_TARGET_STALE' })
+    expect(fixture.getGrants).not.toHaveBeenCalled()
+    expect(fixture.getExecutionGrants).not.toHaveBeenCalled()
+    expect(fixture.openLocal).not.toHaveBeenCalled()
+    expect(JSON.stringify(request.mock.calls)).not.toContain(linuxUser.home)
+    await fixture.capability.dispose?.()
+    await expect(fixture.authorize(turnId)).resolves.toEqual({ ok: false })
+  })
+
+  it('keeps denied network access blocked without a fallback to local files', async () => {
+    const fixture = createCoreBrowser(wsl)
+    const denied = Object.assign(new Error('NETWORK_POLICY_BLOCKED'), { toolCallBlockReason: 'NETWORK_POLICY_BLOCKED' })
+    fixture.authorizeNetwork.mockRejectedValue(denied)
+    fixture.request.mockImplementation(async (method, _input, _timeout, signal, requestId) => {
+      if (method === 'host.browser.workspace')
+        return { ok: true, tabs: [] }
+      await fixture.authorize(requestId, signal)
+      return { ok: false, error: { code: 'BROWSER_NAVIGATION_BLOCKED', reason: 'NETWORK_POLICY_BLOCKED', recovery: null } }
+    })
+    await expect(execute(requireTool(fixture.tools, 'lexora_browser_open'), { kind: 'url', url: READY_STATE.url })).rejects.toBe(denied)
+    expect(fixture.openLocal).not.toHaveBeenCalled()
+    await fixture.capability.dispose?.()
+  })
+
+  it('does not expose or reuse a host file tab in a Linux workspace', async () => {
+    const fixture = createCoreBrowser(wsl)
+    const tabId = 't123456789abc'
+    fixture.request.mockResolvedValue({ ok: true, tabs: [{ tabId, visible: true, workState: 'idle', canControl: true, title: 'Private', url: 'file:///[redacted]', status: 'ready' }] })
+    const listed = await execute(requireTool(fixture.tools, 'lexora_browser_task_tabs'), { action: 'list' })
+    expect(readContent(listed)).toEqual({ tabs: [{ tabId, visible: true, workState: 'idle', canControl: false, reason: 'unavailable' }] })
+    expect(readContent(await execute(requireTool(fixture.tools, 'lexora_browser_read'), { tabId }))).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
+    expect(fixture.request.mock.calls.map(([method]) => method)).toEqual(['host.browser.workspace', 'host.browser.workspace'])
+    await fixture.capability.dispose?.()
+  })
+})
 
 describe('browserExtension', () => {
   it('keeps screenshot results compact and preserves completed actions when delivery fails', async () => {
@@ -534,17 +669,45 @@ function createFixture(onOpening?: () => Promise<void>) {
     readScreenshot: vi.fn(),
     open: vi.fn(),
   }
+  const extension = createBrowserExtension({ workspace: { resolve: async () => ({ service }) as never, list: async () => [], claim: vi.fn() }, onOpening })
+  return { service, tools: registerTools(extension) }
+}
+
+function createCoreBrowser(linuxWorkspace: LinuxWorkspace) {
+  const request = vi.fn<RuntimeRpcPeerContract['request']>()
+  const onRequest = vi.fn<RuntimeRpcPeerContract['onRequest']>()
+  const host = new BrowserHostClient({ request, onRequest })
+  const openLocal = vi.spyOn(host, 'openLocal').mockRejectedValue(new Error('Unexpected host filesystem access'))
+  const authorizeNetwork = vi.fn(async () => {})
+  const getGrants = vi.fn(() => [])
+  const getExecutionGrants = vi.fn(() => [])
+  const onOpening = vi.fn(async () => {})
+  const signal = new AbortController().signal
+  const capability = createBrowserCapability({
+    conversationId: READY_STATE.conversationId,
+    getOwner: () => ({ runId: 'run-1', buddyId: 'actor' }),
+    getTurn: () => ({ allowUserTabs: true, branchId: 'branch-1', generation: 1, onRelease: new Set(), signal }),
+    linuxWorkspace,
+    host,
+    authorizeNetwork,
+    getGrants,
+    getExecutionGrants,
+    onOpening,
+  })
+  const classify = (toolName: string, input: Record<string, unknown>) => capability.classify({ type: 'tool_call', toolCallId: 'tool-call-1', toolName, input }, signal)
+  const authorize = async (requestId?: string, parent?: AbortSignal) => onRequest.mock.calls[0]![1]({ requestId, operation: 'access', url: READY_STATE.url }, parent)
+  return { capability, request, openLocal, authorize, authorizeNetwork, getGrants, getExecutionGrants, onOpening, classify, tools: registerTools(capability.extension) }
+}
+
+function registerTools(extension: ReturnType<typeof createBrowserExtension>) {
   const tools = new Map<string, ToolDefinition>()
-  createBrowserExtension({ workspace: { resolve: async () => ({ service }) as never, list: async () => [], claim: vi.fn() }, onOpening }).factory({
+  extension.factory({
     on() {},
     registerTool(tool: ToolDefinition) {
       tools.set(tool.name, tool)
     },
   } as never)
-  return {
-    service,
-    tools,
-  }
+  return tools
 }
 
 function requireTool(tools: Map<string, ToolDefinition>, name: string): ToolDefinition {

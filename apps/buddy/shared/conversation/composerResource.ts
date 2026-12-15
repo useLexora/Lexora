@@ -5,7 +5,7 @@ import {
   BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT,
 } from './attachmentPolicy'
 import { buddyResourceIdSchema } from './buddyUserContent'
-import { buddyLocalResourceSchema, localResourcePathSchema } from './localResource'
+import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema, localResourcePathSchema } from './localResource'
 
 export const buddyComposerResourceMetadataSchema = z.object({
   mimeType: z.string().trim().max(255),
@@ -24,6 +24,7 @@ const resourceBaseSchema = buddyComposerResourceMetadataSchema.extend({
 
 export const buddySpaceFileSourceSchema = z.object({
   bindingId: buddyResourceIdSchema,
+  bindingRevision: z.number().int().positive().optional(),
   relativePath: z.string().min(1).max(4096),
   spaceId: buddyResourceIdSchema,
 }).strict()
@@ -65,6 +66,7 @@ export const buddyComposerSourceOriginSchema = z.union([
   buddyMessageInputOriginSchema,
   buddyArtifactOriginSchema,
   buddyLocalResourceOriginSchema,
+  z.object({ workspaceReference: buddyWorkspaceResourceSchema }).strict(),
 ])
 
 export const buddyComposerResourceSchema = z.union([
@@ -140,7 +142,7 @@ export const buddyComposerSourceOptionSchema = z.object({
   }).strict().optional(),
   path: z.string().nullable(),
   kind: z.enum(['file', 'directory']).optional(),
-  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
   source: buddyComposerSourceSchema,
 }).strict()
 

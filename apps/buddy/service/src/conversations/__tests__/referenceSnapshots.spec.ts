@@ -80,10 +80,11 @@ async function fixture() {
 
 describe('saved reference access', () => {
   it('uses the same identities as role tool selection without bypassing explicit restrictions', () => {
-    const ids = Object.values(REFERENCE_TOOLS).map(tool => toolCatalogId(REFERENCE_TOOL_SOURCE, tool))
+    const ids = [REFERENCE_TOOLS.list, REFERENCE_TOOLS.read].map(tool => toolCatalogId(REFERENCE_TOOL_SOURCE, tool))
     expect(canReadReferenceSnapshots({ mode: 'all' })).toBe(true)
     expect(canReadReferenceSnapshots({ mode: 'selected', ids })).toBe(true)
     expect(canReadReferenceSnapshots({ mode: 'selected', ids: ids.slice(0, 1) })).toBe(false)
+    expect(canReadReferenceSnapshots({ mode: 'selected', ids: [toolCatalogId(REFERENCE_TOOL_SOURCE, REFERENCE_TOOLS.materialize)] })).toBe(false)
     expect(canReadReferenceSnapshots({ mode: 'none' })).toBe(false)
   })
   it('pages all snapshot kinds by message and reference kind without exposing locator or view targets', async () => {
@@ -104,6 +105,17 @@ describe('saved reference access', () => {
     const browser = access.read({ referenceId: browserQuote.id, sourceMessageId: input.id, kind: 'resource' })
     expect(JSON.stringify([first, second, resource, browser])).not.toMatch(/private-document|private-target|backendNodeId|frameId/)
     expect(browser).toMatchObject({ element: { role: 'button', name: 'Submit' } })
+  })
+
+  it('omits desktop paths from Linux quote metadata but preserves the frozen text', async () => {
+    const f = await fixture()
+    const path = '/private/saved/code.ts'
+    const input = f.message([{ id: 'quoted', text: 'statement', source: { kind: 'artifact', title: path, artifactId: 'old', conversationId: 'old', runId: 'run', path, updatedAt: '2026-10-24T00:00:00.000Z', format: 'source' } }])
+    f.run(input)
+    const access = new ReferenceSnapshotAccess({ ...f.options(), linuxWorkspace: { uid: 1000, home: '/home/test', user: 'test', alias: 'test', identity: 'a'.repeat(64) } })
+    const result = access.read({ sourceMessageId: input.id, referenceId: 'quoted', kind: 'resource' })
+    expect(result).toMatchObject({ title: 'code.ts', text: 'statement' })
+    expect(JSON.stringify([access.list({}), result])).not.toContain('/private')
   })
 
   it('reads exact original pages after reopening SQLite, independent of summaries and current source state', async () => {

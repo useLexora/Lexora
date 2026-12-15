@@ -4,20 +4,24 @@ import { Buffer } from 'node:buffer'
 import { mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { modelFailureFeedback } from '../../../../shared/providers/modelFailureFeedback'
 import { createBuddyInputReference, createBuddyInputReferenceMessage } from '../../agent/context/BuddyInputReference'
 import { ArtifactService } from '../../artifacts/ArtifactService'
+import { AttachmentService } from '../../attachments/AttachmentService'
 import { RunEventProjector } from '../../events/RunEventProjector'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
 import { createSensitivePathMatcher } from '../../permissions/sensitivePaths'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { createArtifactRepository } from '../../storage/artifactRepository'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
+import { createConversationHistoryStore } from '../../storage/conversationHistoryRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { createConversationTreeRepository } from '../../storage/conversationTreeRepository'
 import { openBuddyDatabase } from '../../storage/database'
+import { createExtensionReferenceRepository } from '../../storage/extensionReferenceRepository'
 import { createRunRepository } from '../../storage/runRepository'
 import { createSessionReferenceRepository } from '../../storage/sessionReferenceRepository'
 import { searchConversationHistory } from '../searchConversationHistory'
@@ -30,20 +34,25 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
 })
 
-async function fixture() {
+async function fixture(snapshotsOnly = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-session-materials-')))
   const database = openBuddyDatabase({ databasePath: ':memory:' })
+  const paths = new BuddyDataPaths(root)
+  const attachments = createAttachmentRepository(database)
+  const attachmentService = new AttachmentService({ paths, repository: attachments })
+  const artifacts = new ArtifactService({ paths, repository: createArtifactRepository(database) })
   cleanups.push(async () => {
+    await attachmentService.dispose()
+    await artifacts.dispose()
     database.close()
     await rm(root, { recursive: true, force: true })
   })
   const conversations = createConversationRepository(database)
-  const attachments = createAttachmentRepository(database)
-  const artifacts = new ArtifactService({ repository: createArtifactRepository(database) })
+  const referenceSnapshots = createExtensionReferenceRepository(database, createConversationHistoryStore(database).lineage)
   const publications = createConversationTreeRepository(database)
   const projector = new RunEventProjector(database)
   const references = createSessionReferenceRepository(database)
-  const services = { conversations, attachments, artifacts, publications, references }
+  const services = { conversations, attachments: attachmentService, artifacts, publications, references, snapshotsOnly }
   const service = new SessionReferenceService(services)
   const now = '2026-01-01T00:00:00.000Z'
   for (const id of ['current', 'source', 'other'])
@@ -70,20 +79,24 @@ async function fixture() {
       attachments.create({ id: attachmentId, conversationId: 'source', createdAt: now, draftId: null, messageId: msg.id, storedPath: snapshotPath, name, mimeType: 'text/plain', sizeBytes: Buffer.byteLength(content) })
     return { path, snapshotPath, message: msg, source: { kind: 'resource' as const, messageId: msg.id, resourceId } }
   }
-  async function artifact(name: string, content: string, branchId = 'source-branch') {
+  async function artifact(name: string, content: string, branchId = 'source-branch', linux = false) {
     const path = join(root, name)
     await writeFile(path, content)
     const trigger = message('Create a deliverable.', { branchId })
     const runId = `run-${trigger.id}`
     createRunRepository(database).create({ id: runId, conversationId: 'source', branchId, triggeringMessageId: trigger.id, provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'completed', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'read_only', startedAt: now })
     const early = message('Early segment.', { branchId, runId, role: 'assistant' })
-    const [record] = await artifacts.presentOutputs({ conversationId: 'source', cwd: root, grants: [{ canonicalRoot: root, root, grantId: 'source', kind: 'workspace' }], paths: [path] })
+    const [record] = linux
+      ? await artifacts.presentLinuxOutputs({ conversationId: 'source', paths: [`/project/${name}`], workspace: { bytes: async () => Buffer.from(content) } })
+      : await artifacts.presentOutputs({ conversationId: 'source', cwd: root, grants: [{ canonicalRoot: root, root, grantId: 'source', kind: 'workspace' }], paths: [path] })
     projector.project([{ runId, sequence: 1, type: 'output.produced', createdAt: now, payload: { artifactIds: [record!.id], sourceToolCallId: `call-${runId}`, sourceToolName: 'lexora_output_present' } }])
     message('Delivered.', { branchId, runId, role: 'assistant' })
     return { path, early, source: { kind: 'artifact' as const, artifactId: record!.id } }
   }
   const input = message({ userContent: { ...createBuddyUserContent('Use source.'), sessionReferences: [{ id: 'source', title: 'source' }] }, resourceSnapshots: [] }, { conversationId: 'current' })
-  const capability = createSessionReferenceCapability({ ...services, conversationId: 'current' })
+  if (snapshotsOnly)
+    createRunRepository(database).create({ id: 'run-current', conversationId: 'current', branchId: input.branchId, triggeringMessageId: input.id, provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'running', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'read_only', startedAt: input.createdAt })
+  const capability = createSessionReferenceCapability({ ...services, conversationId: 'current', referenceSnapshots, getRunId: snapshotsOnly ? () => 'run-current' : undefined })
   const tools = new Map<string, ToolDefinition>()
   const hooks = new Map<string, (input: unknown) => unknown>()
   await capability.extension.factory({
@@ -114,7 +127,7 @@ async function fixture() {
       throw new Error(reason)
     return tools.get(name)!.execute(event.toolCallId, args, controller.signal, undefined, { cwd: root } as ExtensionToolContext)
   }
-  async function read(source: SessionReferenceSource, options: { offset?: number, limit?: number, sessionId?: string } = {}) {
+  async function read(source: SessionReferenceSource, options: { offset?: number, limit?: number, sessionId?: string, branchId?: string } = {}) {
     return call(SESSION_READ_TOOL, { sessionId: 'source', source, ...options })
   }
   async function nextInput() {
@@ -137,7 +150,7 @@ async function fixture() {
     projector.project([{ runId, sequence: 4, createdAt: new Date(Date.parse(createdAt) + 4).toISOString(), type: 'run.failed', payload: { errorCode: code, errorMessage, ...(launchFailure ? { launchFailure } : {}) } }])
     return { early, retried, terminal }
   }
-  return { nextInput, root, conversations, references, service, controller, call, read, message, inputResource, artifact, capability, tools, hooks, failedTurn }
+  return { nextInput, root, database, attachmentService, conversations, references, service, controller, call, read, message, inputResource, artifact, capability, tools, hooks, failedTurn }
 }
 
 function textResult(result: Awaited<ReturnType<ToolDefinition['execute']>>) {
@@ -145,6 +158,56 @@ function textResult(result: Awaited<ReturnType<ToolDefinition['execute']>>) {
 }
 
 describe('referenced task materials', () => {
+  it('reads authorized messages, saved attachments and published Linux snapshots without following live paths or disclosing host metadata', async () => {
+    const f = await fixture(true)
+    const attachment = await f.inputResource('frozen.txt', 'original snapshot', { snapshot: true })
+    await writeFile(attachment.path, 'changed live file')
+    const live = await f.inputResource('desktop.txt', 'live host contents')
+    const localOutput = await f.artifact('local-output.txt', 'live local output')
+    const output = await f.artifact('linux.txt', 'published output', 'source-branch', true)
+    const quote = { id: 'saved-quote', text: 'quoted excerpt', source: { kind: 'artifact', title: 'Saved text', artifactId: 'other', conversationId: 'source', runId: 'old-run', path: join(f.root, 'private.txt'), updatedAt: '2026-10-24T00:00:00.000Z', format: 'source' } }
+    const message = f.message({ userContent: { ...createBuddyUserContent('Read it'), resourceQuotes: [quote] }, resourceSnapshots: [] })
+    const listing = textResult(await f.call(SESSION_SEARCH_TOOL, { sessionId: 'source' }))
+    expect(listing.resources.map((item: { name: string }) => item.name).sort()).toEqual(['frozen.txt', 'linux.txt'])
+    expect(listing.resources.every((item: { storage: string }) => item.storage === 'snapshot')).toBe(true)
+    const query = { sessionId: 'source', branchId: listing.branchId, source: attachment.source }
+    const read = await f.capability.classify({ type: 'tool_call', toolCallId: 'attachment', toolName: SESSION_READ_TOOL, input: query }, f.controller.signal)
+    expect(read).toMatchObject({ access: 'read', paths: [] })
+    const first = textResult(await f.read(attachment.source, { branchId: listing.branchId, limit: 8 }))
+    const next = textResult(await f.read(attachment.source, { branchId: listing.branchId, offset: first.nextOffset }))
+    expect(first.text + next.text).toBe('original snapshot')
+    const published = textResult(await f.read(output.source, { branchId: listing.branchId }))
+    expect(published).toMatchObject({ storage: 'snapshot', text: 'published output' })
+    const savedMessage = textResult(await f.read({ kind: 'message', messageId: message.id }))
+    expect(savedMessage.text).toContain('quoted excerpt')
+    expect(JSON.stringify([listing, read, first, next, published, savedMessage])).not.toContain(f.root)
+    for (const source of [live.source, localOutput.source])
+      await expect(f.read(source)).rejects.toThrow('SOURCE_UNAVAILABLE')
+    await expect(f.read(output.source, { sessionId: 'other' })).rejects.toThrow('NOT_AUTHORIZED')
+    await expect(f.read(attachment.source, { branchId: 'wrong' })).rejects.toThrow('BRANCH_CHANGED')
+    await unlink(attachment.snapshotPath)
+    await expect(f.read(attachment.source)).rejects.toThrow(/^SESSION_REFERENCE_SOURCE_UNAVAILABLE$/)
+  })
+
+  it.each(['revocation', 'branch change', 'run completion'] as const)('withholds snapshot bytes after %s during an asynchronous cross-task read', async (change) => {
+    const f = await fixture(true)
+    const source = await f.inputResource('private.txt', 'private snapshot', { snapshot: true })
+    const read = f.attachmentService.readSnapshotBytes.bind(f.attachmentService)
+    vi.spyOn(f.attachmentService, 'readSnapshotBytes').mockImplementationOnce(async (...args) => {
+      const bytes = await read(...args)
+      if (change === 'branch change')
+        f.conversations.createBranch({ id: 'fork', conversationId: 'source', parentBranchId: null, forkedFromMessageId: null, createdAt: '2026-02-01T00:00:00.000Z', activate: true })
+      if (change === 'revocation')
+        f.database.prepare('INSERT INTO session_reference_exclusions VALUES (?, ?, ?, ?)').run('current', 'current-branch', 'source', '2026-02-01T00:00:00.000Z')
+      if (change === 'run completion')
+        f.database.prepare(`UPDATE runs SET status = 'completed' WHERE id = 'run-current'`).run()
+      return bytes
+    })
+    const error = change === 'branch change' ? 'BRANCH_CHANGED' : change === 'revocation' ? 'REVOKED' : 'NOT_AUTHORIZED'
+    await expect(f.read(source.source)).rejects.toThrow(error)
+    await expect(f.call(SESSION_SEARCH_TOOL, { sessionId: 'source' })).rejects.toThrow(error)
+  })
+
   it('discovers only directly referenced tasks on demand and preserves chain references in search results', async () => {
     const f = await fixture()
     f.message({ userContent: { ...createBuddyUserContent('Continue earlier work.'), sessionReferences: [{ id: 'other', title: 'other' }] }, resourceSnapshots: [] })
@@ -325,11 +388,14 @@ describe('referenced task materials', () => {
     await expect(f.read(secret.source)).rejects.toMatchObject({ name: 'AbortError' })
   })
 
-  it('returns images through the native reader and reports unsupported documents without pretending to extract text', async () => {
-    const f = await fixture()
-    const image = await f.inputResource('pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AP8AAP8AAP//D/kD/aYucFEAAAAASUVORK5CYII=', 'base64'))
-    expect((await f.read(image.source)).content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/png' }))
-    const pdf = await f.inputResource('reference.pdf', '%PDF-1.7\nSYNTHETIC_DOCUMENT_BODY')
+  it.each([false, true])('returns images through the native reader and reports unsupported documents without extracting text (snapshotsOnly=%s)', async (snapshot) => {
+    const f = await fixture(snapshot)
+    const image = await f.inputResource('pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AP8AAP8AAP//D/kD/aYucFEAAAAASUVORK5CYII=', 'base64'), { snapshot })
+    const rendered = await f.read(image.source)
+    expect(rendered.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/png' }))
+    if (snapshot)
+      expect(JSON.stringify(rendered)).not.toContain(f.root)
+    const pdf = await f.inputResource('reference.pdf', '%PDF-1.7\nSYNTHETIC_DOCUMENT_BODY', { snapshot })
     const result = textResult(await f.read(pdf.source))
     expect(result.text).toContain('no file content was extracted')
     expect(result.text).not.toContain('SYNTHETIC_DOCUMENT_BODY')

@@ -1,5 +1,6 @@
-import type { WslWorkspace } from '../../shared/spaces/wslWorkspace'
+import type { LinuxWorkspace } from '../../shared/spaces/linuxWorkspace'
 import { resolve } from 'node:path'
+import { linuxWorkspaceKey } from '../../shared/spaces/linuxWorkspace'
 
 const DEFAULT_SELECTION_TTL_MS = 30 * 60 * 1_000
 
@@ -9,7 +10,7 @@ export interface SpaceDirectorySelectionLedgerOptions {
 }
 
 export class SpaceDirectorySelectionLedger {
-  readonly #expiresAt = new Map<string, number>()
+  readonly #tickets = new Map<string, { expiresAt: number, alias?: string }>()
   readonly #now: () => number
   readonly #ttlMs: number
 
@@ -18,44 +19,51 @@ export class SpaceDirectorySelectionLedger {
     this.#ttlMs = options.ttlMs ?? DEFAULT_SELECTION_TTL_MS
   }
 
-  issue(root: string, wsl?: WslWorkspace): void {
+  issue(root: string, workspace?: LinuxWorkspace): void {
     const now = this.#now()
     this.#prune(now)
-    this.#expiresAt.set(selectionKey(root, wsl), now + this.#ttlMs)
+    this.#tickets.set(selectionKey(root, workspace), { expiresAt: now + this.#ttlMs, alias: workspace && 'alias' in workspace ? workspace.alias : undefined })
   }
 
-  includes(root: string, wsl: WslWorkspace): boolean {
+  includes(root: string, workspace: LinuxWorkspace): boolean {
     this.#prune(this.#now())
-    return this.#expiresAt.has(selectionKey(root, wsl))
+    return this.#tickets.has(selectionKey(root, workspace))
   }
 
-  consume(root: string, wsl?: WslWorkspace): boolean {
+  consume(root: string, workspace?: LinuxWorkspace): boolean {
     const now = this.#now()
     this.#prune(now)
-    const key = selectionKey(root, wsl)
-    if (!this.#expiresAt.delete(key))
+    const key = selectionKey(root, workspace)
+    if (!this.#tickets.delete(key))
       return false
     return true
   }
 
-  consumeAll(roots: readonly string[], wsl?: WslWorkspace): boolean {
+  consumeAll(roots: readonly string[], workspace?: LinuxWorkspace): boolean {
     this.#prune(this.#now())
-    const keys = roots.map(root => selectionKey(root, wsl))
-    if (new Set(keys).size !== keys.length || keys.some(key => !this.#expiresAt.has(key)))
+    const keys = roots.map(root => selectionKey(root, workspace))
+    if (new Set(keys).size !== keys.length || keys.some(key => !this.#tickets.has(key)))
       return false
     for (const key of keys)
-      this.#expiresAt.delete(key)
+      this.#tickets.delete(key)
     return true
+  }
+
+  revokeSsh(alias: string) {
+    for (const [key, ticket] of this.#tickets) {
+      if (ticket.alias === alias)
+        this.#tickets.delete(key)
+    }
   }
 
   #prune(now: number): void {
-    for (const [root, expiresAt] of this.#expiresAt) {
+    for (const [root, { expiresAt }] of this.#tickets) {
       if (expiresAt <= now)
-        this.#expiresAt.delete(root)
+        this.#tickets.delete(root)
     }
   }
 }
 
-function selectionKey(root: string, wsl?: WslWorkspace): string {
-  return wsl ? JSON.stringify([wsl.distributionId, wsl.uid, wsl.distributionName, wsl.user, wsl.home, root]) : resolve(root)
+function selectionKey(root: string, workspace?: LinuxWorkspace): string {
+  return workspace ? JSON.stringify([linuxWorkspaceKey(workspace), root]) : resolve(root)
 }

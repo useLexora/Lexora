@@ -4,7 +4,7 @@ import type { BuddyComposerDraftScope } from '../../../../shared/conversation/co
 import type { InputModel } from '../../providers/modelCapabilities'
 import type { RuntimeModelProvider } from '../../providers/resolveInteractiveModelSelection'
 import type { ComposerResourceChange } from '../composerResourceEvents'
-import type { PreparedComposerInput } from '../ComposerResourceService'
+import type { ComposerResourceServiceOptions, PreparedComposerInput } from '../ComposerResourceService'
 import { Buffer } from 'node:buffer'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,6 +22,7 @@ import { BUDDY_REVIEW_PROMPT } from '../../chat/buddyReviewPrompt'
 import { ChatInputValidationService } from '../../chat/ChatInputValidationService'
 import { ChatQueueService } from '../../chat/ChatQueueService'
 import { ChatTurnService } from '../../chat/ChatTurnService'
+import { SessionReferenceService } from '../../conversations/SessionReferenceService'
 import { RunEventProjector } from '../../events/RunEventProjector'
 import { SpaceService } from '../../spaces/SpaceService'
 import { createArtifactRepository } from '../../storage/artifactRepository'
@@ -35,9 +36,10 @@ import { createConversationDirectoryGrantRepository } from '../../storage/conver
 import { createConversationMemberRepository } from '../../storage/conversationMemberRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { createConversationTreeRepository } from '../../storage/conversationTreeRepository'
-import { openBuddyDatabase } from '../../storage/database'
+import { openBuddyDatabase, openBuddySqliteDatabase } from '../../storage/database'
 import { createRunInputRepository } from '../../storage/runInputRepository'
 import { createRunRepository } from '../../storage/runRepository'
+import { createSessionReferenceRepository } from '../../storage/sessionReferenceRepository'
 import { createSpaceRepository } from '../../storage/spaceRepository'
 import { createThreadBindingRepository } from '../../storage/threadBindingRepository'
 import { createTurnRequestRepository } from '../../storage/turnRequestRepository'
@@ -87,10 +89,10 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-async function setup() {
+async function setup(open = openBuddyDatabase, linuxFiles?: ComposerResourceServiceOptions['linuxFiles']) {
   const root = await mkdtemp(join(tmpdir(), 'buddy-composer-resource-'))
   directories.push(root)
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  const database = open({ databasePath: ':memory:' })
   databases.push(database)
   const paths = new BuddyDataPaths(root)
   const repository = createComposerResourceRepository(database)
@@ -100,7 +102,7 @@ async function setup() {
   const spaces = createSpaceRepository(database)
   const conversations = createConversationRepository(database)
   const conversationGrants = createConversationDirectoryGrantRepository(database)
-  const artifacts = new ArtifactService({ repository: createArtifactRepository(database) })
+  const artifacts = new ArtifactService({ repository: createArtifactRepository(database), paths })
   const projector = new RunEventProjector(database)
   return {
     artifacts,
@@ -120,6 +122,7 @@ async function setup() {
     root,
     service: new ComposerResourceService({
       artifacts,
+      linuxFiles,
       attachments,
       conversationGrants,
       conversations,
@@ -248,8 +251,8 @@ describe('attachment submission validation', () => {
   })
 })
 
-async function checkedTurns(overrides: Partial<InputModel> = {}) {
-  const fixture = await setup()
+async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBuddyDatabase, linuxFiles?: ComposerResourceServiceOptions['linuxFiles']) {
+  const fixture = await setup(open, linuxFiles)
   const { database, attachments, conversations, paths } = fixture
   const runs = createRunRepository(database)
   const runInputs = createRunInputRepository(database)
@@ -342,6 +345,15 @@ describe('saved reference input projection', () => {
     const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [], messageId: sourceRun.triggeringMessageId, prompt: input.prompt })
     const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, new AttachmentToolWorkspace(scratch), readBuddyUserMessageContent(saved.content))
     expect(JSON.parse(manifest.split('\n')[1]!)[0]).toMatchObject({ content: 'file_only', snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' } })
+    const linuxManifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined, readBuddyUserMessageContent(saved.content))
+    expect(JSON.parse(linuxManifest.split('\n')[1]!)[0]).toEqual({
+      attachmentId: input.attachmentIds[0],
+      label: '[FILE#1]',
+      name: 'long.txt',
+      mimeType: 'text/plain',
+      content: 'file_only',
+      snapshotRead: { referenceId: 'long-attachment', sourceMessageId: sourceRun.triggeringMessageId, kind: 'attachment' },
+    })
     const regenerated = await f.turns.regenerateAssistant({ conversationId: turn.conversationId, sourceRunId: turn.runId, requestId: 'attachment-replay' })
     expect(createRunInputRepository(f.database).findByRunId(regenerated.runId)?.prompt).toBe(input.prompt)
   })
@@ -515,6 +527,186 @@ describe('attachment working copies', () => {
     await rm(sourcePath)
     const replay = await fixture.attachments.materializeInputResources(input, turn.conversationId, new AttachmentToolWorkspace(scratch))
     expect(JSON.parse(replay.split('\n')[1]!)[0].sourcePath).toBe(sourcePath)
+  })
+})
+
+describe('isolated Linux inputs', () => {
+  it.each([
+    { ssh: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' } },
+    { wsl: { distributionId: '4049a729-a130-4c05-bc5b-60efb89e89cc', distributionName: 'Dev', home: '/home/dev', uid: 1000, user: 'dev' } },
+  ])('keeps live workspace references bound through selection, submission, reuse and revocation (%#)', async (target) => {
+    const size = 256 * 1024 * 1024
+    const timestamp = new Date().toISOString()
+    let root = ''
+    const f = await checkedTurns({}, openBuddySqliteDatabase, {
+      async search() {
+        return {
+          path: root,
+          term: '',
+          revision: 1,
+          hasMore: false,
+          entries: [{ directoryId: 'primary', name: 'large.txt', kind: 'file', path: join(root, 'large.txt'), relativePath: 'large.txt', root }],
+        }
+      },
+      async inspect({ path }) {
+        return { path: join(root, path), kind: path === 'folder' ? 'directory' : 'file', sizeBytes: path === 'folder' ? 0 : size }
+      },
+    })
+    root = f.root
+    await writeFile(join(root, 'large.txt'), 'HOST_ONLY')
+    const space = f.spaces.create({
+      ...target,
+      id: 'linux',
+      name: 'Linux',
+      memoryScope: 'space_only',
+      createdAt: timestamp,
+      primaryDirectory: { id: 'primary', root, canonicalRoot: root, accessGrantedAt: timestamp, resourcesTrustedAt: timestamp },
+      additionalDirectories: [],
+    })
+    const draftId = 'linux-draft'
+    const scope = { branchId: null, conversationId: null, spaceId: space.id }
+    const result = await f.service.listSources({ draftId, ...scope, query: '' })
+    expect(result.directory?.status).toBe('ready')
+    const source = { spaceId: space.id, bindingId: 'primary', bindingRevision: 1, relativePath: 'large.txt' }
+    expect(result.files[0]?.source).toEqual(source)
+    const file = await f.service.selectSource({ draftId, resourceId: 'large', source })
+    expect(file).toMatchObject({ kind: 'text', sizeBytes: size })
+    expect(file.sourcePath).toBeUndefined()
+    expect(file.localReference).toBeUndefined()
+    const folder = await f.service.selectSource({ draftId, resourceId: 'folder', source: { ...source, relativePath: 'folder' } })
+    expect(folder.kind).toBe('directory')
+    const content = { ...createBuddyUserContent('Read'), panelResourceIds: ['large', 'folder'] }
+    const denied = { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    await expect(f.service.resolveInput(draftId, content)).rejects.toMatchObject(denied)
+    await expect(f.service.selectSource({ draftId, resourceId: 'escape', source: { ...source, relativePath: '../host.txt' } })).rejects.toMatchObject(denied)
+    const draft = f.drafts.open({ draftId, initialContent: content, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope: { kind: 'space', spaceId: space.id }, now: timestamp })
+    const turn = await f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'workspace' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.attachmentIds).toEqual([])
+    expect(input.prompt).toContain('[WORKSPACE#1]')
+    expect(input.prompt).toContain(JSON.stringify(join(root, 'large.txt')))
+    expect(input.prompt).toContain('"kind":"directory"')
+    expect(input.prompt).not.toMatch(/HOST_ONLY|localReference|directoryId/)
+    const next = { draftId: 'reuse', conversationId: turn.conversationId, branchId: f.runs.findById(turn.runId)!.branchId, spaceId: space.id }
+    const references = new SessionReferenceService({
+      attachments: f.attachments,
+      artifacts: f.artifacts,
+      conversations: f.conversations,
+      publications: createConversationTreeRepository(f.database),
+      references: createSessionReferenceRepository(f.database),
+    })
+    expect(references.searchResources(references.requireSession(turn.conversationId), {}).resources).toEqual([])
+    const history = await f.service.listSources({ ...next, query: 'large' })
+    const previous = history.files.find(file => file.category === 'history')!.source
+    await f.service.selectSource({ draftId: next.draftId, resourceId: 'again', source: previous })
+    const reused = { ...content, panelResourceIds: ['again'] }
+    const pending = await f.service.resolveInput(next.draftId, reused, next)
+    preparedInputs.push(pending)
+    expect(pending.inputs[0]?.workspaceReference?.target).toEqual({ spaceId: space.id, directoryId: 'primary', revision: 1, path: 'large.txt' })
+    f.database.prepare('UPDATE space_directory_bindings SET revision = revision + 1 WHERE id = ?').run('primary')
+    expect(() => pending.validate()).toThrow()
+    await expect(f.service.resolveInput(next.draftId, reused, next)).rejects.toMatchObject(denied)
+    await expect(f.service.selectSource({ draftId: next.draftId, resourceId: 'stale', source })).rejects.toMatchObject(denied)
+    await expect(f.service.selectSource({ draftId: next.draftId, resourceId: 'old', source: previous })).rejects.toMatchObject(denied)
+    await expect(f.turns.prepareRegenerate({ requestId: 'replay', conversationId: turn.conversationId, sourceRunId: turn.runId })).rejects.toMatchObject(denied)
+  })
+
+  it('reattaches published Linux text and binary outputs as independent snapshots', async () => {
+    const f = await checkedTurns({}, openBuddySqliteDatabase)
+    const timestamp = '2026-09-15T00:00:00.000Z'
+    const spaceId = 'linux'
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    f.spaces.create({
+      ssh: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' },
+      id: spaceId,
+      name: 'Linux',
+      memoryScope: 'space_only',
+      createdAt: timestamp,
+      primaryDirectory: { id: 'primary', root: '/project', canonicalRoot: '/project', accessGrantedAt: timestamp, resourcesTrustedAt: timestamp },
+      additionalDirectories: [],
+    })
+    f.conversations.create({ id: conversationId, branchId, spaceId, title: 'Remote', approvalPolicy: 'manual', executionProfile: 'read_only', createdAt: timestamp })
+    f.run()
+    const binary = Buffer.from([0, 255, 1])
+    const [artifact, data] = await f.artifacts.presentLinuxOutputs({
+      conversationId,
+      paths: ['/project/result.txt', '/project/data.bin'],
+      workspace: { bytes: async path => path.endsWith('.bin') ? binary : Buffer.from('published content') },
+    })
+    const draftId = 'reattach'
+    const source = { artifactId: artifact!.id, conversationId, branchId }
+    await expect(f.service.selectSource({ draftId, resourceId: 'result', source })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    f.publish({ createdAt: timestamp, payload: { artifactIds: [artifact!.id, data!.id], sourceToolCallId: 'output', sourceToolName: 'lexora_output_present' }, runId: 'run-1', sequence: 1, type: 'output.produced' })
+    const catalog = await f.service.listSources({ branchId, conversationId, spaceId, draftId, query: '' })
+    expect(catalog.files).toContainEqual(expect.objectContaining({ category: 'artifact', path: null, source }))
+    const selectedData = await f.service.selectSource({ draftId, resourceId: 'data', source: { ...source, artifactId: data!.id } })
+    expect(selectedData.localReference).toBeUndefined()
+    expect(selectedData.sourcePath).toBeUndefined()
+    const selected = await f.service.selectSource({ draftId, resourceId: 'result', source })
+    expect(selected.localReference).toBeUndefined()
+    const draft = f.drafts.open({ draftId, initialContent: { ...createBuddyUserContent('Read'), panelResourceIds: ['result', 'data'] }, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope: { kind: 'conversation_branch', conversationId, branchId }, now: timestamp })
+    const turn = await f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'reattach' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.prompt).toContain('published content')
+    expect(input.prompt).not.toContain('localReference')
+    await rm(artifact!.currentPath)
+    await rm(data!.currentPath)
+    expect(await f.attachments.readSnapshotBytes(input.attachmentIds[1]!, conversationId)).toEqual(binary)
+    expect(await f.attachments.readText(input.attachmentIds[0]!, null, conversationId)).toBe('published content')
+  })
+
+  it.each([
+    { ssh: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' } },
+    { wsl: { distributionId: '4049a729-a130-4c05-bc5b-60efb89e89cc', distributionName: 'Dev', home: '/home/dev', uid: 1000, user: 'dev' } },
+  ])('does not turn Linux paths into host selections or disclose host paths for snapshots (%#)', async (target) => {
+    const f = await checkedTurns({ input: ['text', 'image'] }, openBuddySqliteDatabase)
+    const root = join(f.root, 'host-project')
+    await mkdir(root)
+    const sourcePath = join(root, 'report.txt')
+    const image = join(root, 'image.png')
+    await writeFile(sourcePath, 'host only')
+    await writeFile(image, imageBytes())
+    const space = f.spaces.create({
+      ...target,
+      id: 'linux',
+      name: 'Linux',
+      memoryScope: 'space_only',
+      createdAt: '2026-09-15T00:00:00.000Z',
+      primaryDirectory: { id: 'primary', root, canonicalRoot: root, accessGrantedAt: 'now', resourcesTrustedAt: 'now' },
+      additionalDirectories: [],
+    })
+    const draftId = 'linux-draft'
+    const scope = { kind: 'space' as const, spaceId: space.id }
+    const sourceList = await f.service.listSources({ draftId, spaceId: space.id, branchId: null, conversationId: null, query: '' })
+    expect(sourceList).toMatchObject({ files: [], directory: { status: 'unavailable' } })
+    await expect(f.service.selectSpaceFilePath(draftId, space.id, 'report.txt')).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    await expect(f.service.selectSpaceFile({ draftId, resourceId: 'wrong-space', source: { spaceId: space.id, bindingId: 'primary', relativePath: 'report.txt' } })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    const [native, local] = await f.service.registerFiles({ draftId, paths: [image, sourcePath] })
+    const content = { ...createBuddyUserContent('Inspect'), panelResourceIds: [native!.resourceId, local!.resourceId] }
+    const draft = f.drafts.open({ draftId, initialContent: content, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope, now: new Date().toISOString() })
+    await expect(f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'no-copy' })).rejects.toMatchObject({ code: 'MODEL_INPUT_UNSUPPORTED' })
+    expect(f.drafts.findById(draftId)?.content).toEqual(content)
+    expect(f.runs.listRecent()).toEqual([])
+    const bytes = Buffer.from('explicit snapshot')
+    await f.service.accept({ draftId, resources: [{ resourceId: 'copy', name: 'report.txt', mimeType: 'text/plain', sizeBytes: bytes.length, storage: 'snapshot', sourcePath }] })
+    await f.service.complete({ draftId, resourceId: 'copy', bytes })
+    const saved = f.drafts.save({ ...draft, expectedRevision: draft.revision, content: { ...content, panelResourceIds: [native!.resourceId, 'copy'] }, now: new Date().toISOString() })
+    const turn = await f.turns.start({ draftId, expectedRevision: saved.revision, requestId: 'copies' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.prompt).toContain('explicit snapshot')
+    expect(input.prompt).not.toContain('host only')
+    expect(input.prompt).not.toContain('localReference')
+    const [first, second] = input.attachmentIds
+    const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [{ attachmentId: first!, mimeType: 'image/png' }], messageId: 'message', prompt: input.prompt })
+    const manifest = await f.attachments.materializeInputResources(reference, turn.conversationId, undefined)
+    expect(JSON.parse(manifest.split('\n')[1]!)).toEqual([
+      { attachmentId: first, label: '[FILE#1]', content: 'native', mimeType: 'image/png', name: 'image.png' },
+      { attachmentId: second, label: '[FILE#2]', content: 'text', mimeType: 'text/plain', name: 'report.txt' },
+    ])
+    expect((await readdir(root)).sort()).toEqual(['image.png', 'report.txt'])
+    await rm(f.attachments.listForConversation(turn.conversationId)[0]!.storedPath)
+    await expect(f.attachments.materializeInputResources(reference, turn.conversationId, undefined)).rejects.toBeDefined()
   })
 })
 

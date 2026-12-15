@@ -1,23 +1,30 @@
 <script setup lang="ts">
+import type { LinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
-import type { WslWorkspace } from '@buddy-shared/spaces/wslWorkspace'
 import type { SelectOption } from 'naive-ui'
+import type { LinuxTarget } from '../space/spaceLocationHints'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskSpaceInput } from '@/modules/tasks/state/task-index/typing'
-import { parseWslNetworkPath, sameWslWorkspace, wslParentPath } from '@buddy-shared/spaces/wslWorkspace'
+import { linuxParentPath, linuxWorkspaceOf, parseWslNetworkPath, sameLinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
 import { ArrowLeft16Regular, ChevronRight16Regular, Desktop16Regular, Dismiss16Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { NAlert, NButton, NInput, NSelect } from 'naive-ui'
 import { computed, h, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
+import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
 import DesktopSegmentedControl from '@/shared/ui/segmented-control/DesktopSegmentedControl.vue'
+import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
 import DesktopSpaceAppearancePicker from '../space/DesktopSpaceAppearancePicker.vue'
+import { linuxTarget } from '../space/spaceLocationHints'
+import DesktopLinuxSpaceDirectoryPicker from './DesktopLinuxSpaceDirectoryPicker.vue'
 import DesktopSpaceAdvancedFields from './DesktopSpaceAdvancedFields.vue'
 import DesktopSpacePrimaryDirectoryField from './DesktopSpacePrimaryDirectoryField.vue'
-import DesktopWslSpaceDirectoryPicker from './DesktopWslSpaceDirectoryPicker.vue'
+import { lastWslLocation, rememberSpaceLocation, useLinuxSpaceLocations } from './useLinuxSpaceLocations'
 import { useSpaceEditor } from './useSpaceEditor'
-import { lastWslLocation, rememberSpaceLocation, useWslSpaceLocations } from './useWslSpaceBrowser'
+
+type SpaceEnvironment = 'local' | LinuxTarget['kind']
 
 const props = defineProps<{
   language: BuddyLocale
@@ -28,11 +35,16 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:show': [show: boolean] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { supported, distribution, distributions, issue, loading, load, reset } = useWslSpaceLocations()
-const environment = shallowRef<'local' | 'wsl'>('local')
-const remote = computed(() => environment.value === 'wsl')
-const environments = computed(() => [{ value: 'local', label: t('desktop.wsl.local') }, { value: 'wsl', label: 'WSL' }] as const)
-const expected = shallowRef<WslWorkspace>()
+const { wslSupported, targetId, target, targets, issue, loading, load, reset } = useLinuxSpaceLocations()
+const environment = shallowRef<SpaceEnvironment>('local')
+const remote = computed(() => environment.value === 'local' ? undefined : environment.value)
+const environments = computed(() => [
+  { value: 'local', label: t('desktop.wsl.local') },
+  ...wslSupported ? [{ value: 'wsl' as const, label: 'WSL' }] : [],
+  { value: 'ssh', label: 'SSH' },
+] as const)
+const environmentIcons = { local: Desktop16Regular, wsl: WindowConsole20Regular, ssh: SshHostIcon }
+const expected = shallowRef<LinuxWorkspace>()
 const rememberedPath = shallowRef('')
 const localDirectoryError = shallowRef('')
 const picker = shallowRef<{ purpose: 'primary' | 'additional', path: string, selection?: string, fromFile?: boolean }>()
@@ -44,9 +56,9 @@ const anchorTop = shallowRef<number>()
 const advancedId = useId()
 const nameId = useId()
 const titleId = useId()
-const distroLabelId = useId()
-const distroMenuId = useId()
-const distroOpen = shallowRef(false)
+const targetLabelId = useId()
+const targetMenuId = useId()
+const targetOpen = shallowRef(false)
 let returnFocus: HTMLElement | null = null
 let session = 0
 
@@ -55,37 +67,49 @@ const { addDirectory, canSave, directoryChangeBlocked, directoryEditingDisabled,
   space: () => props.space,
   selectDirectory: selectLocalDirectory,
   save: async (input) => {
-    if (input.wsl) {
+    const workspace = linuxWorkspaceOf(input)
+    if (props.space && !sameLinuxWorkspace(workspace, linuxWorkspaceOf(props.space)))
+      return false
+    if (workspace) {
       const roots = [...input.additionalDirectoryChanges?.add ?? []]
       if (input.primaryDirectory && !input.primaryDirectory.id)
         roots.push(input.primaryDirectory.root)
-      if (roots.length && !await window.lexoraDesktop!.app.wsl.confirmFolders({ workspace: { ...input.wsl }, roots }))
-        return false
+      if (roots.length) {
+        const version = session
+        const { ssh, wsl } = requireDesktopApi().app
+        const approved = 'alias' in workspace
+          ? await ssh.confirmFolders({ workspace, roots })
+          : await wsl.confirmFolders({ workspace, roots })
+        if (!approved || version !== session || !props.show)
+          return false
+      }
     }
     return props.save(input)
   },
   onSaved: () => {
-    if (supported && !props.space)
+    if (wslSupported && !props.space)
       rememberSpaceLocation(form.wsl, form.primaryDirectory?.root)
     emit('update:show', false)
   },
 })
-const directoryDisabled = computed(() => saving.value || selectingDirectory.value || directoryEditingDisabled.value || (remote.value && (loading.value || !!issue.value || !distribution.value)))
-const submitEnabled = computed(() => canSave.value && (!remote.value || Boolean(form.wsl && form.primaryDirectory && !loading.value && !issue.value)))
+const boundWorkspace = computed(() => linuxWorkspaceOf(form))
+const existingTarget = computed(() => {
+  const workspace = linuxWorkspaceOf(props.space)
+  return workspace && linuxTarget(workspace)
+})
+const directoryDisabled = computed(() => saving.value || selectingDirectory.value || directoryEditingDisabled.value || (!!remote.value && (loading.value || !!issue.value || !target.value)))
+const submitEnabled = computed(() => canSave.value && (!remote.value || Boolean(boundWorkspace.value && form.primaryDirectory && !loading.value && !issue.value)))
 const excluded = computed(() => picker.value?.purpose === 'additional'
   ? [...form.additionalDirectories.map(item => item.root), ...form.primaryDirectory ? [form.primaryDirectory.root] : []]
   : [])
-const distroOptions = computed(() => props.space?.wsl
-  ? [{ label: props.space.wsl.distributionName, value: props.space.wsl.distributionId }]
-  : distributions.value.map(item => ({ label: item.name, value: item.id })))
-const issueText = computed(() => issue.value === 'list'
-  ? t('desktop.wsl.listFailed')
-  : issue.value === 'empty' ? t('desktop.wsl.empty') : issue.value ? t(`desktop.wsl.error.${issue.value}`) : '')
+const targetOptions = computed(() => (existingTarget.value ? [existingTarget.value] : targets.value).map(item => ({ label: item.name, value: item.id })))
+const selectedId = computed(() => existingTarget.value?.id ?? (targetId.value || null))
+const emptyList = computed(() => issue.value === 'desktop.wsl.empty' || issue.value === 'desktop.ssh.noEnabledHosts')
 const title = computed(() => t(picker.value ? 'desktop.wsl.selectLinuxDirectory' : props.space ? 'desktop.tasks.editSpaceTitle' : 'desktop.tasks.createSpaceTitle'))
 
-function distributionLabel(option: SelectOption) {
+function targetLabel(option: SelectOption) {
   return h('span', { class: 'inline-flex min-w-0 items-center gap-2' }, [
-    h(DesktopIcon, { component: WindowConsole20Regular, size: 15, class: 'shrink-0 text-muted' }),
+    h(DesktopIcon, { component: environmentIcons[environment.value], size: 15, class: 'shrink-0 text-muted' }),
     h('span', { class: 'truncate' }, String(option.label)),
   ])
 }
@@ -98,32 +122,33 @@ function toggleAdvanced() {
 }
 function clearBinding() {
   form.wsl = undefined
+  form.ssh = undefined
   localDirectoryError.value = ''
   setPrimaryDirectory(null)
   form.additionalDirectories = []
   expected.value = undefined
   rememberedPath.value = ''
 }
-async function chooseEnvironment(value: 'local' | 'wsl') {
+async function chooseEnvironment(value: SpaceEnvironment) {
   if (props.space || environment.value === value || saving.value || selectingDirectory.value)
     return
   session++
   clearBinding()
   reset()
   environment.value = value
-  if (value === 'wsl') {
-    const previous = lastWslLocation()
-    expected.value = previous?.workspace
-    rememberedPath.value = previous?.directory ?? ''
-    await load(expected.value)
-  }
+  if (value === 'local')
+    return
+  const previous = value === 'wsl' ? lastWslLocation() : null
+  expected.value = previous?.workspace
+  rememberedPath.value = previous?.directory ?? ''
+  await load(value, expected.value)
 }
-function chooseDistribution(id: string) {
-  if (props.space || saving.value || (distribution.value === id && !issue.value))
+function chooseTarget(id: string) {
+  if (props.space || saving.value || loading.value || (targetId.value === id && !issue.value))
     return
   clearBinding()
-  issue.value = null
-  distribution.value = id
+  issue.value = undefined
+  targetId.value = id
 }
 async function selectLocalDirectory(purpose: 'primary' | 'additional') {
   const version = session
@@ -131,26 +156,26 @@ async function selectLocalDirectory(purpose: 'primary' | 'additional') {
   const path = await props.selectDirectory()
   if (!path || session !== version)
     return null
-  const unc = supported && parseWslNetworkPath(path)
+  const unc = wslSupported && parseWslNetworkPath(path)
   if (!unc)
     return path
   if (props.space || purpose === 'additional') {
     localDirectoryError.value = t('desktop.wsl.localOnly')
     return null
   }
-  await load(undefined, unc.name)
+  await load('wsl', undefined, unc.name)
   if (version === session) {
-    if (distribution.value)
+    if (target.value)
       openPicker('primary', unc.path)
-    else
-      localDirectoryError.value = issueText.value
+    else if (issue.value)
+      localDirectoryError.value = t(issue.value)
   }
   return null
 }
 function openPicker(purpose: 'primary' | 'additional', path?: string, fromFile = false) {
   returnFocus = dialog.value?.ownerDocument.activeElement as HTMLElement | null
   const root = form.primaryDirectory?.root
-  picker.value = { purpose, fromFile, path: path ?? (root ? wslParentPath(root) : rememberedPath.value), selection: !path && purpose === 'primary' ? root : undefined }
+  picker.value = { purpose, fromFile, path: path ?? (root ? linuxParentPath(root) : rememberedPath.value), selection: !path && purpose === 'primary' ? root : undefined }
   void nextTick(() => back.value?.$el.focus({ preventScroll: true }))
 }
 function selectDirectory(purpose: 'primary' | 'additional') {
@@ -169,24 +194,29 @@ function closePicker() {
   returnFocus = null
   void nextTick(() => trigger?.focus({ preventScroll: true }))
 }
-function useDirectory(workspace: WslWorkspace, path: string) {
+function useDirectory(workspace: LinuxWorkspace, path: string) {
   if (!picker.value || directoryDisabled.value)
     return
+  const location = linuxTarget(workspace)
+  const changed = !sameLinuxWorkspace(boundWorkspace.value, workspace)
+  if (props.space && changed)
+    return
   if (picker.value.purpose === 'additional') {
-    if (form.wsl && !sameWslWorkspace(form.wsl, workspace))
+    if (boundWorkspace.value && changed)
       return
     addDirectory(path)
   }
   else {
-    if (!remote.value || (form.wsl && !sameWslWorkspace(form.wsl, workspace)))
+    if (changed)
       form.additionalDirectories = []
-    environment.value = 'wsl'
-    setPrimaryDirectory(path, workspace.distributionName)
+    environment.value = location.kind
+    setPrimaryDirectory(path, location.name)
   }
-  distribution.value = workspace.distributionId
+  targetId.value = location.id
   expected.value = workspace
-  form.wsl = workspace
-  rememberedPath.value = wslParentPath(path)
+  form.wsl = 'distributionId' in workspace ? workspace : undefined
+  form.ssh = 'alias' in workspace ? workspace : undefined
+  rememberedPath.value = linuxParentPath(path)
   closePicker()
 }
 function close() {
@@ -207,14 +237,14 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
   advanced.value = false
   anchorTop.value = undefined
   appearanceOpen.value = false
-  distroOpen.value = false
+  targetOpen.value = false
   localDirectoryError.value = ''
-  const previous = show && supported && !props.space ? lastWslLocation() : null
-  expected.value = props.space?.wsl ?? previous?.workspace
+  const previous = show && wslSupported && !props.space ? lastWslLocation() : null
+  expected.value = linuxWorkspaceOf(props.space) ?? previous?.workspace
   rememberedPath.value = previous?.directory ?? ''
-  environment.value = expected.value ? 'wsl' : 'local'
+  environment.value = expected.value ? linuxTarget(expected.value).kind : 'local'
   if (show && remote.value)
-    void load(expected.value)
+    void load(remote.value, expected.value)
 }, { immediate: true })
 </script>
 
@@ -238,30 +268,36 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
       </header>
       <form v-show="!picker" class="flex min-h-0 flex-col" @submit.prevent="submit">
         <div class="desktop-space-dialog__body grid min-h-0 gap-4 overflow-y-auto overscroll-contain">
-          <div v-if="supported && !space" class="grid gap-[6px]">
+          <div v-if="!space" class="grid gap-[6px]">
             <span class="desktop-space-dialog__label">{{ t('desktop.tasks.spaceEnvironment') }}</span>
             <DesktopSegmentedControl :model-value="environment" :options="environments" :aria-label="t('desktop.tasks.spaceEnvironment')" class="!w-full" :disabled="saving || selectingDirectory" @update:model-value="chooseEnvironment">
               <template #option="{ option }">
-                <span class="inline-flex items-center gap-2"><DesktopIcon :component="option.value === 'local' ? Desktop16Regular : WindowConsole20Regular" :size="16" />{{ option.label }}</span>
+                <span class="inline-flex items-center gap-1.5">
+                  <DesktopIcon :component="environmentIcons[option.value]" :size="16" />{{ option.label }}
+                  <DesktopExperimentalTag v-if="option.value !== 'local'" :language="language" aria-hidden="true" />
+                </span>
               </template>
             </DesktopSegmentedControl>
           </div>
           <div v-if="remote" class="grid gap-[6px]">
             <div class="flex items-baseline justify-between gap-2">
-              <span :id="distroLabelId" class="desktop-space-dialog__label">{{ t('desktop.wsl.distribution') }}</span>
-              <span v-if="distribution" class="truncate text-xs text-muted">{{ form.wsl?.user ?? t('desktop.wsl.defaultUser') }}</span>
+              <span :id="targetLabelId" class="desktop-space-dialog__label">{{ t(remote === 'ssh' ? 'desktop.ssh.host' : 'desktop.wsl.distribution') }}</span>
+              <span v-if="boundWorkspace || (remote === 'wsl' && target)" class="truncate text-xs text-muted">{{ boundWorkspace?.user ?? t('desktop.wsl.defaultUser') }}</span>
             </div>
             <NSelect
-              v-model:show="distroOpen" class="desktop-space-dialog__distro" role="combobox" aria-haspopup="listbox" :aria-expanded="distroOpen" :aria-controls="distroOpen ? distroMenuId : undefined" show-arrow :value="space?.wsl?.distributionId ?? (distribution || null)" :options="distroOptions" :render-label="distributionLabel" :placeholder="t('desktop.wsl.distro')" :loading="loading"
-              :aria-labelledby="distroLabelId" :to="dialog?.closest('dialog') ?? 'body'"
-              :menu-props="{ 'id': distroMenuId, 'role': 'listbox', 'aria-labelledby': distroLabelId }" :node-props="option => ({ 'role': 'option', 'aria-selected': option.value === (space?.wsl?.distributionId ?? distribution) })" :disabled="saving || loading || !distroOptions.length" @update:value="chooseDistribution"
+              v-model:show="targetOpen" :class="remote === 'ssh' ? 'desktop-space-dialog__ssh' : 'desktop-space-dialog__distro'"
+              role="combobox" aria-haspopup="listbox" :aria-expanded="targetOpen" :aria-controls="targetOpen ? targetMenuId : undefined"
+              :show-arrow="!space" :value="selectedId" :options="targetOptions" :render-label="targetLabel" :placeholder="t(remote === 'ssh' ? 'desktop.ssh.selectHost' : 'desktop.wsl.distro')" :loading="loading"
+              :aria-labelledby="targetLabelId" :to="dialog?.closest('dialog') ?? 'body'"
+              :menu-props="{ 'id': targetMenuId, 'role': 'listbox', 'aria-labelledby': targetLabelId }" :node-props="option => ({ 'role': 'option', 'aria-selected': option.value === selectedId })"
+              :disabled="!!space || saving || loading || !targetOptions.length" @update:value="chooseTarget"
             />
             <div v-if="issue" class="flex flex-wrap items-baseline gap-x-2 text-xs">
-              <span :class="issue === 'empty' ? 'text-muted' : 'text-danger'" :role="issue === 'empty' ? 'status' : 'alert'">{{ issueText }}</span>
-              <NButton v-if="issue === 'empty'" tag="a" role="link" text type="primary" size="tiny" href="https://learn.microsoft.com/windows/wsl/install" target="_blank" rel="noreferrer">
+              <span :class="emptyList ? 'text-muted' : 'text-danger'" :role="emptyList ? 'status' : 'alert'">{{ t(issue) }}</span>
+              <NButton v-if="issue === 'desktop.wsl.empty'" tag="a" role="link" text type="primary" size="tiny" href="https://learn.microsoft.com/windows/wsl/install" target="_blank" rel="noreferrer">
                 {{ t('desktop.wsl.installGuide') }}
               </NButton>
-              <NButton text type="primary" size="tiny" @click="load(expected)">
+              <NButton text type="primary" size="tiny" @click="load(remote, expected)">
                 {{ t('desktop.wsl.refresh') }}
               </NButton>
             </div>
@@ -310,8 +346,8 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
           </NButton>
         </div>
       </form>
-      <DesktopWslSpaceDirectoryPicker
-        v-if="picker" :language="language" :distributions="distributions" :distribution="distribution" :expected="form.wsl ?? expected" :initial-path="picker.path" :initial-selection="picker.selection" :from-file="picker.fromFile"
+      <DesktopLinuxSpaceDirectoryPicker
+        v-if="picker && target" :language="language" :targets="targets" :target="target" :expected="boundWorkspace ?? expected" :initial-path="picker.path" :initial-selection="picker.selection" :from-file="picker.fromFile"
         :allow-target-change="!space && picker.purpose === 'primary'" :excluded="excluded" :disabled="directoryDisabled" @cancel="closePicker" @choose="useDirectory"
       />
     </div>

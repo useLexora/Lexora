@@ -1,7 +1,7 @@
 import type { BuddyComposerDraftScope } from '../../../../shared/conversation/composerDraft'
-import type { WslWorkspace } from '../../../../shared/spaces/wslWorkspace'
+import type { SpaceWorkspace } from '../../../../shared/spaces/spaceApi'
 import type { TerminalTarget } from '../../../../shared/terminal/desktopTerminal'
-import type { WslWorkspaceRuntime } from '../../spaces/WslWorkspaceRuntime'
+import type { LinuxWorkspaceRuntime } from '../../spaces/LinuxWorkspaceRuntime'
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,14 +20,14 @@ const now = '2026-09-01T00:00:00.000Z'
 const conversation = { kind: 'conversation', id: 'task' } as const
 const execution = { executionProfile: 'workspace_write', approvalPolicy: 'policy' } as const
 
-async function fixture(wslRuntime?: Pick<WslWorkspaceRuntime, 'prepare'>) {
+async function fixture(linuxRuntime?: Pick<LinuxWorkspaceRuntime, 'prepare'>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-terminal-')))
   const database = openBuddySqliteDatabase({ databasePath: ':memory:' })
   onTestFinished(async () => {
     database.close()
     await rm(root, { force: true, recursive: true })
   })
-  const options = { wslRuntime, paths: new BuddyDataPaths(root), conversations: createConversationRepository(database), drafts: createComposerDraftRepository(database), spaces: createSpaceRepository(database) }
+  const options = { linuxRuntime, paths: new BuddyDataPaths(root), conversations: createConversationRepository(database), drafts: createComposerDraftRepository(database), spaces: createSpaceRepository(database) }
   options.conversations.create({ ...execution, branchId: 'branch', id: conversation.id, spaceId: null, title: 'Task', createdAt: now })
   const request = (method: string, target: unknown) => {
     if (method !== terminalLaunchRpc.method)
@@ -38,7 +38,7 @@ async function fixture(wslRuntime?: Pick<WslWorkspaceRuntime, 'prepare'>) {
     throw new Error('Unexpected picker')
   }
   const resolve = (target: TerminalTarget | null | undefined, pickDirectory = unexpectedPicker) => resolveTerminalLaunch(target, { request, pickDirectory })
-  const space = (primary?: { root: string, canonicalRoot: string }, wsl?: WslWorkspace) => options.spaces.create({ wsl, id: 'space', name: 'Space', createdAt: now, memoryScope: 'space_only', primaryDirectory: primary ? { ...primary, id: 'binding', accessGrantedAt: now, resourcesTrustedAt: now } : null, additionalDirectories: [] })
+  const space = (primary?: { root: string, canonicalRoot: string }, workspace: SpaceWorkspace = {}) => options.spaces.create({ ...workspace, id: 'space', name: 'Space', createdAt: now, memoryScope: 'space_only', primaryDirectory: primary ? { ...primary, id: 'binding', accessGrantedAt: now, resourcesTrustedAt: now } : null, additionalDirectories: [] })
   const draft = (draftId: string, scope: BuddyComposerDraftScope) => options.drafts.open({ draftId, scope, initialContent: createBuddyUserContent(), initialModelSelection: null, initialExecutionConfig: execution, now })
   return { ...options, resolve, space, draft, root, database }
 }
@@ -46,30 +46,36 @@ async function fixture(wslRuntime?: Pick<WslWorkspaceRuntime, 'prepare'>) {
 describe('desktop terminal launch', () => {
   const wsl = { distributionId: '33aec8fe-ef67-43e2-851e-0082765d55af', distributionName: 'Ubuntu', uid: 1000, user: 'user', home: '/home/user' }
   const cwd = '/home/user/项目 \' $demo'
-  const runtime = { distribution: { id: wsl.distributionId, name: wsl.distributionName }, uid: wsl.uid, release: { target: 'linux-x64' as const, version: '1.0.0', sha256: 'a'.repeat(64) } }
+  const ssh = { alias: 'build-host', identity: 'b'.repeat(64), uid: 1000, user: 'user', home: '/home/user' }
+  const release = { target: 'linux-x64' as const, version: '1.0.0', sha256: 'a'.repeat(64) }
+  const targets = [
+    { kind: 'wsl', workspace: wsl, binding: { wsl }, runtime: { distribution: { id: wsl.distributionId, name: wsl.distributionName }, uid: wsl.uid, release } },
+    { kind: 'ssh', workspace: ssh, binding: { ssh }, runtime: { ssh, uid: ssh.uid, release } },
+  ] as const
 
-  it('resolves a WSL task and draft without touching a host directory or opening a picker', async () => {
+  it.each(targets)('resolves a $kind task and draft without touching a host directory or opening a picker', async ({ kind, workspace, binding, runtime }) => {
     const f = await fixture({ prepare: async () => runtime })
-    f.space({ root: cwd, canonicalRoot: cwd }, wsl)
+    f.space({ root: cwd, canonicalRoot: cwd }, binding)
     f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
     f.draft('draft', { kind: 'space', spaceId: 'space' })
-    const launch = { kind: 'wsl', workspace: wsl, cwd, release: runtime.release }
+    const launch = { kind, workspace, cwd, release }
     expect(await f.resolve(conversation)).toEqual(launch)
     expect(await f.resolve({ kind: 'draft', id: 'draft', spaceId: 'space' })).toEqual(launch)
     await expect(stat(f.paths.spaceWorkspace('space'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('rejects a changed binding after WSL preparation instead of launching in either workspace', async () => {
+  it.each(targets)('rejects a changed binding after $kind preparation instead of launching in either workspace', async ({ binding, runtime }) => {
     const gate = Promise.withResolvers<void>()
     const f = await fixture({ prepare: async () => {
       await gate.promise
       return runtime
     } })
-    f.space({ root: cwd, canonicalRoot: cwd }, wsl)
+    f.space({ root: cwd, canonicalRoot: cwd }, binding)
     f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
     const pending = f.resolve(conversation)
     const moved = '/home/user/moved'
     f.spaces.update({
+      ...binding,
       id: 'space',
       name: 'Space',
       memoryScope: 'space_only',
@@ -82,11 +88,43 @@ describe('desktop terminal launch', () => {
     await expect(pending).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
   })
 
-  it('does not substitute a private or unavailable WSL directory with a local directory', async () => {
+  it.each(targets)('does not substitute a private $kind directory with a local directory', async ({ binding, runtime }) => {
     const f = await fixture({ prepare: async () => runtime })
-    f.space({ root: '/home/user/.ssh', canonicalRoot: '/home/user/.ssh' }, wsl)
+    f.space({ root: '/home/user/.ssh', canonicalRoot: '/home/user/.ssh' }, binding)
     f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
     await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+  })
+
+  it('rejects a prepared runtime for a different SSH identity even when the alias, UID and path match', async () => {
+    const f = await fixture({ prepare: async () => ({ ssh: { ...ssh, identity: 'c'.repeat(64) }, uid: ssh.uid, release }) })
+    f.space({ root: cwd, canonicalRoot: cwd }, { ssh })
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'SSH_IDENTITY_CHANGED' })
+  })
+
+  it('refuses disabled SSH sessions with an actionable reason', async () => {
+    const f = await fixture({ prepare: async () => {
+      throw new Error('SSH_HOST_DISABLED')
+    } })
+    f.space({ root: cwd, canonicalRoot: cwd }, { ssh })
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'SSH_HOST_DISABLED' })
+  })
+
+  it('does not send SSH preparation diagnostics to WSL UI or fall back to a host path', async () => {
+    const f = await fixture({ prepare: async () => {
+      throw new Error('WSL_WORKSPACE_USER_CHANGED')
+    } })
+    f.space({ root: cwd, canonicalRoot: cwd }, { ssh })
+    f.conversations.setSpace({ id: conversation.id, spaceId: 'space', updatedAt: now })
+    await expect(f.resolve(conversation)).rejects.toMatchObject({ code: 'SSH_RUNTIME_UNAVAILABLE' })
+    await expect(stat(f.paths.spaceWorkspace('space'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('rejects a forged or incomplete SSH launch without a picker or a local fallback', async () => {
+    for (const response of [null, { kind: 'ssh', workspace: wsl, cwd, release }, { kind: 'ssh', workspace: { ...ssh, alias: '-invalid' }, cwd, release }, { kind: 'local', workspace: ssh, cwd }]) {
+      await expect(resolveTerminalLaunch(conversation, { request: async () => response, pickDirectory: async () => null })).rejects.toThrow()
+    }
   })
 
   it('materializes only the current task or Space owned workspace', async () => {

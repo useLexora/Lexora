@@ -6,7 +6,7 @@ import type { NetworkOperation } from '../../../shared/permissions/networkPermis
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
 import type { SandboxDirectoryGrant, SandboxNetworkTarget } from '../../../shared/permissions/shellSandbox'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
-import type { ApprovalService } from '../approvals/ApprovalService'
+import type { ApprovalRequest, ApprovalService } from '../approvals/ApprovalService'
 import type { BuddyToolClassification } from '../approvals/toolClassification'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { NetworkPermissionsStore } from './NetworkPermissionsClient'
@@ -19,6 +19,7 @@ import { PathClassificationError } from './classifyPath'
 import { PermissionEngine } from './PermissionEngine'
 
 export interface ToolAuthorizationOptions {
+  linuxTarget?: ApprovalRequest['linuxTarget']
   networkPermissions?: NetworkPermissionsStore
   approvalService: Pick<ApprovalService, 'request'> & Partial<Pick<ApprovalService, 'clearRunAuthorizations'>>
   approvalAvailable: boolean
@@ -204,6 +205,7 @@ export class ToolAuthorizationService {
               }
             : undefined
         const approval = await options.approvalService.request({
+          linuxTarget: options.linuxTarget,
           arguments: event.input,
           automation: declared.approval?.automation,
           browser: declared.approval?.browser,

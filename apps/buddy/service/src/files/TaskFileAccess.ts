@@ -6,6 +6,7 @@ import type { SpaceRepository } from '../storage/spaceRepository'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { localFileLinkPath } from '../../../shared/files/fileLink'
+import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
@@ -59,12 +60,12 @@ export class TaskFileAccess {
     if (!conversation || conversation.deletedAt !== null)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const space = conversation.spaceId ? requireActiveSpace(spaces.findById(conversation.spaceId)) : null
+    if (linuxWorkspaceOf(space))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const owned = space ? paths.spaceWorkspace(space.id) : paths.conversationWorkspace(conversation.id)
-    const bindings = space?.wsl
-      ? []
-      : space
-        ? [space.primaryDirectory, ...space.additionalDirectories].filter(binding => binding && !binding.revokedAt)
-        : conversationGrants.listActive(conversation.id)
+    const bindings = space
+      ? [space.primaryDirectory, ...space.additionalDirectories].filter(binding => binding && !binding.revokedAt)
+      : conversationGrants.listActive(conversation.id)
     const grants = (await Promise.all(bindings.map(async (binding) => {
       if (!binding || await realpath(binding.root).catch(() => null) !== binding.canonicalRoot)
         return null
@@ -72,7 +73,7 @@ export class TaskFileAccess {
     }))).filter(grant => grant !== null)
     const canonicalRoot = await realpath(owned).catch(() => null)
     return {
-      cwd: (!space?.wsl && space?.primaryDirectory?.canonicalRoot) || canonicalRoot || owned,
+      cwd: space?.primaryDirectory?.canonicalRoot || canonicalRoot || owned,
       grants: [...grants, ...(canonicalRoot ? [{ sourceRoot: owned, root: canonicalRoot, canonicalRoot, grantId: space?.id ?? conversation.id, kind: 'workspace' as const }] : [])],
     }
   }
