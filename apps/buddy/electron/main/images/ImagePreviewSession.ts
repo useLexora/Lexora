@@ -28,12 +28,15 @@ async function readImage(response: Response, signal: AbortSignal) {
     throw new Error('Invalid image response')
   }
   const bytes = await readResponseBytes(response, maxBytes, signal)
-  if (!bytes.length)
+  if (!bytes.length || (response.headers.has('content-length') && Number(response.headers.get('content-length')) !== bytes.length))
     throw new Error('Empty image')
   return new Blob([Uint8Array.from(bytes)], { type: mimeType })
 }
 
+export type PreviewReader = (url: URL, signal: AbortSignal, method?: 'GET' | 'HEAD') => Promise<Response>
+
 interface Snapshot extends OpenedImage {
+  authorize: () => Promise<void>
   image: Blob
 }
 
@@ -42,7 +45,7 @@ interface Snapshot extends OpenedImage {
 export class ImagePreviewSession {
   #active?: { token: string, controller: AbortController, snapshot?: Snapshot }
 
-  async open(token: string, src: string, name: string | undefined, load: (url: URL, signal: AbortSignal) => Promise<Response>): Promise<OpenedImage> {
+  async open(token: string, src: string, name: string | undefined, load: PreviewReader): Promise<OpenedImage> {
     this.release()
     const controller = new AbortController()
     this.#active = { token, controller }
@@ -54,13 +57,24 @@ export class ImagePreviewSession {
       const response = await load(url, signal)
       const image = await readImage(response, signal)
       signal.throwIfAborted()
+      const filename = response.headers.get('x-lexora-image-name')
       const opened = {
         token,
         src: `lexora-attachment://opened-image/${randomUUID()}`,
-        name: imageFileName(name || url.searchParams.get('path') || 'image', image.type),
+        name: imageFileName((filename && decodeURIComponent(filename)) || name || url.searchParams.get('path') || 'image', image.type),
         mimeType: image.type,
       }
-      this.#active.snapshot = { ...opened, image }
+      const authorize = async () => {
+        controller.signal.throwIfAborted()
+        if (url.protocol === 'lexora-file:' || url.protocol === 'lexora-artifact:') {
+          // Recheck the service's current grant, never use a second GET for export.
+          const check = await load(url, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), 'HEAD')
+          if (!check.ok || check.headers.get('content-type') !== image.type)
+            throw new Error('Image access revoked')
+        }
+        controller.signal.throwIfAborted()
+      }
+      this.#active.snapshot = { ...opened, image, authorize }
       return opened
     }
     catch (error) {
@@ -71,10 +85,18 @@ export class ImagePreviewSession {
     }
   }
 
-  response(src: string) {
+  async response(src: string, checkAccess = false) {
     const current = this.#active?.snapshot
     if (!current || current.src !== src)
       return new Response(null, { status: 404 })
+    if (checkAccess) {
+      try {
+        await current.authorize()
+      }
+      catch {
+        return new Response(null, { status: 403 })
+      }
+    }
     return new Response(current.image, { headers: {
       'cache-control': 'private, no-store',
       'content-security-policy': 'default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; sandbox',

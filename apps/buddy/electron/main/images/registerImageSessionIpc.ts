@@ -1,9 +1,9 @@
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
-import type { ImagePreviewSession } from './ImagePreviewSession'
+import type { ImagePreviewSession, PreviewReader } from './ImagePreviewSession'
 import { randomUUID } from 'node:crypto'
 import { open, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { dialog, ipcMain, net } from 'electron'
+import { dialog, ipcMain } from 'electron'
 import { z } from 'zod'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
@@ -11,7 +11,7 @@ import { assertTrustedSender } from '../ipc'
 const tokenSchema = z.uuidv4()
 const openSchema = z.object({ token: tokenSchema, src: z.string().min(1).max(32768), name: z.string().max(4096).optional() }).strict()
 
-export function registerImageSessionIpc(getWindow: () => BrowserWindow | null, session: ImagePreviewSession) {
+export function registerImageSessionIpc(getWindow: () => BrowserWindow | null, session: ImagePreviewSession, load: PreviewReader) {
   let owner: WebContents | undefined
   function reset() {
     owner?.off('destroyed', reset)
@@ -35,7 +35,7 @@ export function registerImageSessionIpc(getWindow: () => BrowserWindow | null, s
     owner.once('destroyed', reset)
     owner.once('render-process-gone', reset)
     owner.once('did-start-loading', reset)
-    return session.open(token, src, name, (url, signal) => net.fetch(url.href, { signal, cache: 'no-store', redirect: 'error' }))
+    return session.open(token, src, name, load)
   })
   ipcMain.handle(DESKTOP_IPC_CHANNELS.imagePreviewRelease, (event, input: unknown) => {
     trustedWindow(event)
@@ -59,6 +59,7 @@ export function registerImageSessionIpc(getWindow: () => BrowserWindow | null, s
       finally {
         await file.close()
       }
+      await snapshot.authorize()
       if (session.current(token) !== snapshot)
         throw new Error('Image preview changed')
       await rename(temporary, result.filePath)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { screen } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IMAGE_IPC } from '../../../../shared/images/imagePreferences'
 import { DESKTOP_IPC_CHANNELS } from '../../../shared/desktopApi'
 import { registerImagePreviewIpc } from '../registerImagePreviewIpc'
 
@@ -238,4 +239,9 @@ describe('windows native image preview', () => {
     registerImagePreviewIpc(() => null)()
     expect(native.handlers.size).toBe(0)
   })
+})
+
+it('keeps image preference handlers and preview commands on distinct IPC channels at desktop startup', () => {
+  const channels = [...Object.values(IMAGE_IPC), ...Object.values(DESKTOP_IPC_CHANNELS)]
+  expect(new Set(channels).size).toBe(channels.length)
 })

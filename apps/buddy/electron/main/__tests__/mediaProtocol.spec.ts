@@ -289,3 +289,15 @@ describe('controlled media protocol', () => {
     }
   })
 })
+
+it('limits the image session reader to images and exposes only an encoded leaf name', async () => {
+  const clip = await fixture()
+  const request = (path: string) => new Request(taskFileMediaUrl({ conversationId: 'task', path }))
+  const denied = await handleMediaRequest(request(clip.path), { request: clip.resolve }, undefined, true)
+  expect(denied.status).toBe(415)
+  expect(denied.body).toBeNull()
+  const image = await fixture(Buffer.from('image'), '封面 #1.png')
+  const allowed = await handleMediaRequest(request(image.path), { request: image.resolve }, undefined, true)
+  expect(allowed.headers.get('x-lexora-image-name')).toBe(encodeURIComponent('封面 #1.png'))
+  expect(await allowed.text()).toBe('image')
+})

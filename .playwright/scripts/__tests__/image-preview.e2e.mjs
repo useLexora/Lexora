@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
+import { silentWave, withArtifactPreview } from '../fixtures/artifact-preview.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const original = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAVklEQVR4nO3PgQnAIADAMAVv9GTPkn2xQZdc0M579viT9XXA2wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1husM1xmuM1xnuM5wneE6w3UP69UC2Ffb+dkAAAAASUVORK5CYII=', 'base64')
@@ -169,5 +169,51 @@ test('the viewer copies and saves the displayed snapshot even after a file is re
     expect(await fs.readFile(target)).toEqual(recovered)
     await page.keyboard.press('Escape')
     await expect(viewer).toBeHidden()
+  })
+})
+
+test('chat task and inline artifact images use their real filename and do not grant media reads', async ({ buddy }) => {
+  await withArtifactPreview(buddy, {
+    label: 'chat-image-actions',
+    markdown(requests) {
+      const result = requests.at(-1).messages.filter(message => message.role === 'tool')
+      const reference = JSON.stringify(result).match(/artifact-image:[\w-]+/)?.[0]
+      return `![Task](cover.png)\n\n![Inline](${reference})`
+    },
+    async prepare(directory) {
+      await fs.writeFile(path.join(directory, 'cover.png'), original)
+      await fs.writeFile(path.join(directory, 'tone.wav'), silentWave(1))
+      return ['cover.png']
+    },
+  }, async ({ app, page, directory }) => {
+    const viewer = page.locator('.buddy-image-viewer:visible')
+    const button = name => viewer.getByRole('button', { name, exact: true })
+    const status = viewer.locator('[role=status]')
+    for (const alt of ['Task', 'Inline']) {
+      const image = page.locator(`img[alt="${alt}"]`).first()
+      await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(80)
+      if (alt === 'Task') {
+        const audio = new URL(await image.getAttribute('src'))
+        audio.searchParams.set('path', audio.searchParams.get('path').replace('cover.png', 'tone.wav'))
+        expect((await inspect(app, audio.href)).type).toMatch(/^audio\//)
+        expect(await page.evaluate(async src => fetch(src).then(() => true, () => false), audio.href)).toBe(false)
+        expect(await page.evaluate(async src => window.lexoraDesktop.imagePreview.open(crypto.randomUUID(), src).then(() => true, () => false), audio.href)).toBe(false)
+      }
+      const target = path.join(directory, `${alt}.png`)
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async (_, options) => ({ canceled: options.defaultPath !== 'cover.png', filePath })
+      }, target)
+      await image.focus()
+      await image.press('Enter')
+      await expect(button('复制图片')).toBeEnabled()
+      await expect(viewer.locator('header')).toContainText(alt)
+      await page.keyboard.press('ControlOrMeta+c')
+      await expect(status).toHaveText('图片已复制')
+      await button('保存原图').click()
+      await expect(status).toHaveText('已保存原图')
+      expect(await fs.readFile(target)).toEqual(original)
+      await button('关闭大图').click()
+      await expect(viewer).toBeHidden()
+    }
   })
 })

@@ -2,7 +2,7 @@ import type { ImagePreviewSession } from './images/ImagePreviewSession'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { dirname } from 'node:path'
 import process from 'node:process'
-import { app, protocol } from 'electron'
+import { app, net, protocol } from 'electron'
 import { readNativeBoundedFile } from '../../platform/filesystem/nativeBoundedFile'
 import { resolveBuddyFileReader } from '../../platform/native/nativeHost'
 import { attachmentsRequestSchemas } from '../../shared/conversation/attachmentApi'
@@ -12,6 +12,15 @@ import { attachmentHostRpc, attachmentPreviewResultSchema } from '../../shared/r
 import { createAttachmentPreviewCache } from './attachmentPreviewCache'
 import { handleMediaRequest } from './mediaProtocol'
 import { resolveDevelopmentRendererUrl } from './security/navigationPolicy'
+
+export function createLocalPreviewReader(runtime: Pick<BuddyServiceSupervisor, 'request'>) {
+  const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
+  return (url: URL, signal: AbortSignal, method: 'GET' | 'HEAD' = 'GET') => {
+    if (url.protocol === 'lexora-attachment:')
+      return net.fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })
+    return handleMediaRequest(new Request(url, { signal, method }), runtime, fileReader, true)
+  }
+}
 
 export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSession): () => void {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
@@ -37,7 +46,7 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
 
     const url = new URL(request.url)
     if (url.hostname === 'opened-image')
-      return images.response(request.url)
+      return images.response(request.url, request.headers.has('origin'))
     if (url.hostname === 'local-preview') {
       try {
         const [draftId, resourceId, extra] = url.pathname.slice(1).split('/').map(decodeURIComponent)
@@ -71,6 +80,8 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
 
   void protocol.handle(ARTIFACT_PROTOCOL, allowRendererRead(request => handleMediaRequest(request, runtime, fileReader)))
 
+  // File media includes audio and video. Only a prepared image may be read
+  // by the owner through the CORS-enabled attachment endpoint.
   void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader))
 
   return () => {
