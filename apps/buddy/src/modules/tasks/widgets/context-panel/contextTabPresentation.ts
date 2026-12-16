@@ -7,7 +7,10 @@ export function presentContextTab(tab: TaskContextTab, state: DesktopBrowserStat
   switch (tab.kind) {
     case 'view': return { ...common, title: tab.label, dirty: tab.dirty, icon: 'file' }
     case 'artifact': return { ...common, title: tab.artifact.name, icon: tab.artifact.kind === 'directory' ? 'folder' : 'file', fileName: tab.artifact.name }
-    case 'files': return { ...common, title: t('desktop.context.files'), tooltip: tab.rootName, icon: 'folder' }
+    case 'files': {
+      const label = t('desktop.context.files')
+      return { ...common, title: tab.rootName || label, tooltip: tab.rootName ? `${label} · ${tab.rootName}` : undefined, icon: 'folder' }
+    }
     case 'changes': return { ...common, title: t('desktop.context.changes'), icon: 'changes' }
     case 'terminal': return { ...common, title: t('desktop.context.terminal'), tooltip: tab.cwd ? t('desktop.terminal.startDirectory', { path: tab.cwd }) : undefined, icon: 'terminal' }
     case 'browser': {

@@ -1,3 +1,10 @@
+export function absolutePathBasename(path: string): string {
+  const windowsRoot = /^(?:[a-z]:[\\/]|\\\\)/i.exec(path)
+  const relative = windowsRoot ? path.slice(windowsRoot[0].length).replaceAll('\\', '/') : path
+  const trimmed = relative.replace(/\/+$/, '')
+  return trimmed.slice(trimmed.lastIndexOf('/') + 1)
+}
+
 export function validFileName(name: string, platform: string): boolean {
   if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name))
     return false

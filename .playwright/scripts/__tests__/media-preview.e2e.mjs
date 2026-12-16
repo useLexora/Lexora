@@ -58,13 +58,14 @@ test('artifact actions preserve context and share audio playback and recovery wi
     await fs.writeFile(path.join(directory, 'unsupported.wav'), silentWave(2))
     await surface.getByRole('button', { name: '重试', exact: true }).click()
     await expect.poll(() => surface.locator('audio').evaluate(element => element.duration)).toBe(2)
-    await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click()
+    const fileTab = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+    await fileTab.click()
     await page.getByRole('button', { name: '收起目录树', exact: true }).click()
     await expect(tree).toBeHidden()
     await (await menu(output('bundle'))).getByText('在文件中定位', { exact: true }).click()
     await expect(tree.locator('[data-path="bundle/report.md"]')).toBeVisible()
     await expect(page.locator('.file-preview:visible')).toHaveCount(0)
-    await expect(page.getByRole('tab', { name: '文件', exact: true })).toHaveCount(1)
+    await expect(fileTab).toHaveCount(1)
   })
 })
 
@@ -75,7 +76,7 @@ test('artifact menus expose disabled reasons to pointer and keyboard users witho
       await fs.writeFile(path.join(directory, 'report.txt'), 'Delivered report')
       return ['report.txt']
     },
-  }, async ({ page, output }) => {
+  }, async ({ page, output, directory }) => {
     const card = output('report.txt')
     await page.evaluate(async () => {
       const spaces = window.lexoraDesktop.localChat.spaces
@@ -96,7 +97,7 @@ test('artifact menus expose disabled reasons to pointer and keyboard users witho
     await expect(tooltip).toBeVisible()
     await page.keyboard.press('Enter')
     await expect(menu).toBeVisible()
-    await expect(page.getByRole('tab', { name: '文件', exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
     await expect(tooltip).toBeHidden()

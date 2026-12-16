@@ -189,6 +189,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
   const tree = page.getByTestId('context-file-tree')
   const row = name => tree.locator(`[data-path="${name}"]`)
+  await expect(page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })).toBeVisible()
   await row('资料').click()
   await expect(row(`资料/${name}`)).toBeVisible()
   async function command(target, label) {
@@ -231,7 +232,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
-test('file loading stays local while directories and documents arrive independently', async ({ buddy }) => {
+test('file loading stays local while directories and documents arrive independently', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('file-loading')
   const directory = path.join(instance.home, 'documents')
   await fs.mkdir(path.join(directory, 'src'), { recursive: true })
@@ -263,6 +264,8 @@ test('file loading stays local while directories and documents arrive independen
     await toggle.click()
   await page.getByTestId('task-context-open-files').click()
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
+  const fileTabs = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+  await expect(fileTabs).toHaveAttribute('aria-selected', 'true')
   const tree = page.getByTestId('context-file-tree')
   const placeholder = page.locator('.workspace-explorer .desktop-file-loading__placeholder')
   await expect(tree).toHaveAttribute('aria-busy', 'true')
@@ -272,6 +275,7 @@ test('file loading stays local while directories and documents arrive independen
   const readme = tree.locator('[data-path="README.md"]')
   await expect(readme).toBeVisible()
   await expect(placeholder).toHaveCount(0)
+  await testInfo.attach('directory-tab', { body: await page.getByTestId('task-context-panel').screenshot(), contentType: 'image/png' })
   await src.click()
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await expect(src.locator('.is-loading, .explorer-loading')).toBeVisible()
@@ -290,7 +294,8 @@ test('file loading stays local while directories and documents arrive independen
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await app.evaluate(() => globalThis.fileLoadingGates.get('lexora:buddy:space-files:list:src').resolve())
   await expect(tree.locator('[data-path="src/index.ts"]')).toBeVisible()
-  await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).first().click()
+  await expect(fileTabs).toHaveCount(2)
+  await fileTabs.first().click()
   await expect(src).not.toHaveAttribute('aria-busy', 'true')
   await expect(tree.locator('[data-path="src/index.ts"]')).toHaveCount(0)
   await src.click()

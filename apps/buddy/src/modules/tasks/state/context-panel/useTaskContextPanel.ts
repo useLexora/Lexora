@@ -4,6 +4,7 @@ import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPane
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { ArtifactViewMode, ContextPanelScope, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
+import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
@@ -169,7 +170,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
       id: `files:${crypto.randomUUID()}`,
       scope: store.scope.value,
       kind: 'files',
-      rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
+      rootName: absolutePathBasename(directory.root) || directory.root,
       target: { spaceId: space.id, directoryId: directory.id, revision: directory.revision, path: '' },
       source: linked.value ? currentSource() : undefined,
     }, targetGroup)
@@ -187,7 +188,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
       id: previous?.id ?? `files:${crypto.randomUUID()}`,
       scope: source ? taskContextPanelScope(source.conversationId) : previous?.scope ?? store.scope.value,
       kind: 'files',
-      rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
+      rootName: absolutePathBasename(directory.root) || directory.root,
       target: { ...target, path: kind === 'file' ? target.path : '' },
       treeTarget: { path: target.path, kind },
       source: source ?? previous?.source ?? currentSource(),
