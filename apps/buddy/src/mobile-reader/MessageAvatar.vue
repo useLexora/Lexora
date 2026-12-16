@@ -2,7 +2,7 @@
 import { BuddyAvatar } from '../modules/buddies/reader'
 import { useReaderAvatar } from './useReaderAvatars'
 
-const props = defineProps<{ role: string, authorId: string | null }>()
+const props = defineProps<{ authorId: string | null }>()
 const source = useReaderAvatar(() => props.authorId)
 </script>
 

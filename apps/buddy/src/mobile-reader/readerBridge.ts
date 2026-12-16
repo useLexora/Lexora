@@ -17,13 +17,13 @@ import { readerCopyFeedbackKey } from './useReaderCopyFeedback'
 
 export type { ReaderMessage } from './readerProtocol'
 export interface ReaderTranscript { events: LocalRunEvent[], loaded?: boolean, error?: string | null }
-export type ReaderRun = LocalRun & Pick<NonNullable<ReaderUpdate['runs']>[number], 'executionKind'>
+export type ReaderRun = LocalRun & Pick<NonNullable<ReaderUpdate['runs']>[number], 'executionKind' | 'pendingAuthor'>
 export interface ReaderTurnOwner { id: string, name?: string }
 export interface ReaderEntry extends ReaderWireEntry {
   transcriptError?: string | null
   turn?: ChatAgentTurn
   runStatus?: { run: ReaderRun, hasReply: boolean }
-  groupOwner?: { name?: string }
+  groupOwner?: ReaderRun['pendingAuthor'] | 'rootActivity' | 'assistant'
 }
 
 export function useReaderBridge() {

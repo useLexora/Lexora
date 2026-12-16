@@ -136,6 +136,7 @@ it('keeps author identity and tool records in the transcript without duplicating
   await nextTick()
   const group = root.querySelector('[data-activity-id]')!
   const header = group.querySelector('[aria-expanded]')!
+  expect(root.querySelector('[data-entry-id="group"] .message-author')?.textContent).toBe('助手')
   expect(header.textContent?.trim()).toBe('运行 12 条命令')
   expect(header.getAttribute('aria-label')).toBe('运行 12 条命令')
   expect(group.textContent).toContain('4 项异常')
@@ -143,6 +144,39 @@ it('keeps author identity and tool records in the transcript without duplicating
   await nextTick()
   expect(root.querySelector('[data-activity-id]')?.textContent).not.toContain('运行中')
   expect(root.querySelector('.run-hint')).toBeNull()
+})
+
+it('keeps one author above leading reasoning as narration, a command and a saved reply arrive', async () => {
+  const root = mountReader()
+  const author = { id: run.buddyId, name: 'Snapshot' }
+  const user = { id: 'user', continuation: false, messages: [message('user', 'Inspect', 'user')] }
+  const group = { id: 'thought', runId: run.id, afterMessageId: user.id, createdAt: run.startedAt, toolCount: 0, reasoningCount: 1, runningReasoningCount: 1, interruptedReasoningCount: 0, failedCount: 0, interruptedCount: 0, runningCount: 0, activeToolName: null, counts: [] }
+  const thought = { id: group.id, continuation: true, messages: [], activityGroup: group }
+  const note = { id: 'note', continuation: false, messages: [{ ...message('note', 'Checking', 'assistant'), authorId: author.id, author: author.name, showIdentity: true, intermediate: true }] }
+  const tool = { id: 'command', continuation: true, messages: [], activityGroup: { ...group, id: 'command', afterMessageId: note.id, reasoningCount: 0, runningReasoningCount: 0, toolCount: 1, counts: [{ category: 'command' as const, count: 1 }] } }
+  bridge.buddyNames.value = new Map([[author.id, 'Renamed']])
+  bridge.runs.value = [{ ...run, executionKind: 'root', pendingAuthor: author }]
+  bridge.entries.value = [user, thought]
+  await nextTick()
+  const header = root.querySelector('[data-entry-id="thought"] .message-author')!
+  expect(header.textContent).toBe(author.name)
+  expect(header.querySelector('.message-avatar')).not.toBeNull()
+  expect(header.nextElementSibling?.textContent?.trim()).toBe('思考')
+  expect(root.querySelector('[data-entry-id="thought"]')?.classList.contains('continuation')).toBe(false)
+  bridge.runs.value = [run]
+  bridge.entries.value = [user, { ...thought, activityGroup: { ...group, runningReasoningCount: 0 } }, note, tool]
+  await nextTick()
+  expect(root.querySelector('.message-author')).toBe(header)
+  expect(root.querySelectorAll('.message-author')).toHaveLength(1)
+  expect(root.querySelector('[data-entry-id="note"]')?.classList.contains('continuation')).toBe(true)
+  expect(root.textContent).toMatch(/Snapshot[\s\S]*思考[\s\S]*Checking[\s\S]*运行 1 条命令/)
+  bridge.runs.value = [{ ...run, status: 'completed' }]
+  bridge.entries.value = [...bridge.entries.value, { id: 'final', continuation: true, messages: [{ ...note.messages[0]!, id: 'final', text: 'Result', intermediate: false }] }]
+  await nextTick()
+  expect(root.querySelectorAll('.message-author')).toHaveLength(1)
+  expect(root.querySelector('.message-author')).toBe(header)
+  expect(header.textContent).toBe(author.name)
+  expect(root.querySelector('[data-message-id="final"]')?.textContent).toContain('Result')
 })
 
 it('keeps no-reply outputs on their run through the terminal state and does not duplicate a successful reply', async () => {
@@ -175,7 +209,7 @@ it('attributes a returning group only to a proven different public actor, not a 
   const activity = { id: group.id, continuation: true, messages: [], activityGroup: group }
   const rootMessage = said(run.id, run.buddyId, 'Root snapshot')
   const child = said('child', 'actor-2', 'Child snapshot')
-  const owner = () => root.querySelector('[data-entry-id="group"] .group-owner')?.textContent
+  const owner = () => root.querySelector('[data-entry-id="group"] .message-author .author-name')?.textContent
   bridge.runs.value = [{ ...run, executionKind: 'root' }]
   bridge.entries.value = [rootMessage, child, activity]
   await nextTick()
@@ -186,16 +220,28 @@ it('attributes a returning group only to a proven different public actor, not a 
   bridge.entries.value = [child, activity]
   await nextTick()
   expect(owner()).toBe('主任务的操作')
+  bridge.entries.value = [child, { id: 'user', continuation: false, messages: [message('user', 'New input', 'user')] }, activity]
+  await nextTick()
+  expect(owner()).toBe('助手')
+  bridge.entries.value = [child, activity]
   bridge.runs.value = []
   await nextTick()
-  expect(owner()).toBeUndefined()
+  expect(owner()).toBe('助手')
   const childGroup = { ...activity, activityGroup: { ...group, runId: 'child' } }
   bridge.entries.value = [child, rootMessage, childGroup]
   await nextTick()
   expect(owner()).toBe('Child snapshot')
   bridge.entries.value = [rootMessage, { ...activity, activityGroup: { ...group, runId: 'unknown' } }]
   await nextTick()
-  expect(owner()).toBeUndefined()
+  expect(owner()).toBe('助手')
+})
+
+it('identifies distinct runs of the same actor but keeps a same-run steering continuation together', async () => {
+  const root = mountReader()
+  const reply = (id: string, runId: string) => ({ id, continuation: true, messages: [{ ...message(id, id, 'assistant'), authorId: 'actor', runId, turnRootId: run.id }] })
+  bridge.entries.value = [reply('first', run.id), { id: 'steer', continuation: false, messages: [message('steer', 'Also check', 'user')] }, reply('more', run.id), reply('next', 'run-b')]
+  await nextTick()
+  expect(Array.from(root.querySelectorAll('.message-author'), header => header.closest('[data-entry-id]')?.getAttribute('data-entry-id'))).toEqual(['first', 'next'])
 })
 
 it('keeps user editing separate from failed-input recovery and never offers an empty more menu', async () => {

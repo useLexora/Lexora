@@ -6,6 +6,7 @@ export { describeChatCurrentActivity } from './model/transcript/chatCurrentActiv
 export type { ChatMessageBranchNavigator } from './model/transcript/chatMessageBranches'
 export { projectMessageBranchNavigators } from './model/transcript/chatMessageBranches'
 export { getChatToolRegistration } from './model/transcript/chatToolRegistry'
+export { chatTranscriptSpeaker, createChatTranscriptIdentity } from './model/transcript/chatTranscriptIdentity'
 export type { ChatTurnAnchor } from './model/transcript/orderChatTurnRows'
 export { orderChatTurnRows } from './model/transcript/orderChatTurnRows'
 export { projectDesktopTerminalTranscript } from './model/transcript/terminalTranscript'
