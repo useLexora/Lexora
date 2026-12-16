@@ -176,7 +176,7 @@ async function publishRelease(commit) {
   const noteErrors = validateReleaseNotes(release.body)
   if (noteErrors.length)
     throw new Error(noteErrors.join('\n'))
-  const artifacts = releaseAssets(metadata)
+  const artifacts = releaseAssets(readLexoraReleaseMetadata(repoRoot, release.assets.map(asset => asset.name)))
   verifyReleaseAssets(release, artifacts)
 
   const directory = mkdtempSync(join(tmpdir(), 'lexora-release-'))

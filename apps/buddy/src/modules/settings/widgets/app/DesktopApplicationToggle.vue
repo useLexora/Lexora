@@ -8,7 +8,7 @@ import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 
 const props = defineProps<ApplicationSettingsProps & {
-  field: 'launchAtLogin' | 'developerToolsEnabled' | 'updateNotificationsEnabled' | 'autoDownloadUpdates' | 'featureAnnouncementsEnabled'
+  field: 'launchAtLogin' | 'developerToolsEnabled' | 'updateNotificationsEnabled' | 'autoDownloadUpdates' | 'incrementalUpdates' | 'featureAnnouncementsEnabled'
   label: string
   description: string
   disabledReason?: string

@@ -64,6 +64,8 @@ async function main() {
   else
     verifyLinuxPackage(target, packagePath, repoRoot, platform.id)
   renameSync(packagePath, artifact.path)
+  if (target === 'nsis')
+    renameSync(`${packagePath}.blockmap`, `${artifact.path}.blockmap`)
   if (target === 'dmg') {
     const zip = desktopArtifact(platform, 'macos-zip', { cwd: repoRoot })
     renameSync(join(paths.package.desktop, zip.name), zip.path)

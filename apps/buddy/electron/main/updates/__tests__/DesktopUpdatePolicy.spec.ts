@@ -44,7 +44,7 @@ describe('desktop update capability policy', () => {
   it('keeps Windows ZIP updates manual and separate from installers', () => {
     const metadata: DesktopDistribution = { schemaVersion: 1, format: 'windows-zip', signing: 'none', architecture: 'arm64' }
     const portable = new DesktopUpdatePolicy(readDesktopDistribution(metadata, 'win32', 'arm64'))
-    expect(portable.capabilities).toEqual({ download: true, install: false })
+    expect(portable.capabilities).toEqual({ download: true, incremental: false, install: false })
     const plan = portable.resolve(release(['nsis', 'windows-zip', 'macos-zip']), version)
     expect(plan).toMatchObject({
       mode: 'open-package',
@@ -55,6 +55,7 @@ describe('desktop update capability policy', () => {
     expect(portable.resolve(release(['nsis', 'macos-zip']), version)).toMatchObject({ mode: 'release', update: null })
     expect(portable.resolve(release(['windows-zip'], 'x64'), version)).toMatchObject({ mode: 'release', update: null })
     const installed = new DesktopUpdatePolicy({ ...metadata, format: 'nsis' })
+    expect(installed.capabilities.incremental).toBe(true)
     const installer = installed.resolve(release(['nsis', 'windows-zip']), version)
     expect(installer).toMatchObject({ mode: 'restart', update: { name: 'Lexora-Buddy-1.2.3-windows-arm64.exe' } })
     expect(installed.resolve(release(['nsis'], 'x64'), version).mode).toBe('release')

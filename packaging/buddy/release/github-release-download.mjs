@@ -24,6 +24,11 @@ async function request(url, accept, timeoutMs = 60_000) {
   return response
 }
 
+export async function listGithubReleases(repository) {
+  const response = await request(`https://api.github.com/repos/${repository}/releases?per_page=100`, 'application/vnd.github+json')
+  return response.json()
+}
+
 export async function downloadGithubReleaseAsset(release, archive, { timeoutMs = 60_000 } = {}) {
   const source = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)$/.exec(release)
   if (!source)

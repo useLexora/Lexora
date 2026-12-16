@@ -281,6 +281,7 @@ export interface LexoraConfig {
     subtaskNotificationsEnabled: boolean
     updateNotificationsEnabled: boolean
     autoDownloadUpdates: boolean
+    incrementalUpdates: boolean
     updateChannel: import('./desktopUpdates').DesktopUpdateChannel
     localBackupLimit: number
     notifyWhenFocused: boolean

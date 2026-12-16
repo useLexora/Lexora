@@ -165,6 +165,16 @@ async function retryCheck() {
         :language="language"
         :update-settings="updateSettings"
       />
+      <DesktopApplicationToggle
+        field="incrementalUpdates"
+        :label="t('desktop.update.incremental')"
+        :description="t('desktop.update.incrementalDescription')"
+        :disabled-reason="capabilities?.incremental ? undefined : t('desktop.update.incrementalUnavailable')"
+        :config="config"
+        :error="error"
+        :language="language"
+        :update-settings="updateSettings"
+      />
       <DesktopSettingRow
         v-if="ignoredVersion"
         v-slot="{ controlAttrs }"

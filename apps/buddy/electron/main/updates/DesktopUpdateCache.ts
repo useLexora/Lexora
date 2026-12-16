@@ -90,9 +90,12 @@ export class DesktopUpdateCache {
     }
   }
 
-  cleanup(plan: DesktopUpdatePlan, activeDownload?: string): Promise<void> {
+  cleanup(plan: DesktopUpdatePlan, { activeDownload, retainBase = true }: { activeDownload?: string, retainBase?: boolean } = {}): Promise<void> {
     return this.#enqueue(async () => {
       const protectedNames = new Set([plan.update?.name, plan.fallback?.name].filter(Boolean))
+      const distribution = this.#policy.distribution
+      if (retainBase && distribution?.format === 'pacman')
+        protectedNames.add(desktopUpdateArtifactName('pacman', distribution.architecture, this.#currentVersion))
       for (const file of await this.#files()) {
         if ((!file.temporary && protectedNames.has(file.name)) || (file.temporary && file.name === `${activeDownload}.download`))
           continue
