@@ -5,8 +5,8 @@ import type { ReaderOutput, ReaderSend } from './readerProtocol'
 import { computed, provide } from 'vue'
 import { BuddyChatActivityGroup, BuddyChatCompactionRow, BuddyChatPanelGroup, createChatAgentActivityProjector, useChatTranscriptValue, useProvideChatContent } from '../modules/tasks/reader'
 import ChatMarkdownBody from '../shared/ui/markdown/ChatMarkdownBody.vue'
-import MessageAvatar from './MessageAvatar.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
+import ReaderAuthor from './ReaderAuthor.vue'
 import ReaderBranchNavigation from './ReaderBranchNavigation.vue'
 import ReaderMessage from './ReaderMessage.vue'
 import { useReaderStrings } from './readerStrings'
@@ -56,10 +56,7 @@ useProvideChatContent({ terminalRenderer: ReaderTerminal, toolImageRenderer: Rea
 
 <template>
   <article class="reader-turn" :data-run-id="turn.runId" @click="emit('interact')">
-    <div class="message-author">
-      <MessageAvatar role="assistant" :author-id="owner?.id ?? null" />
-      <span class="author-name">{{ owner?.name || labels.assistant }}</span>
-    </div>
+    <ReaderAuthor :author-id="owner?.id ?? null" :name="owner?.name || labels.assistant" />
     <div class="reader-turn-flow">
       <template v-for="row in rows" :key="row.id">
         <BuddyChatActivityGroup v-if="row.kind === 'activity-group'" :group="row" :language="locale" hide-live-status :open-entries="openEntries" @toggle-entry="toggle" @open-entry="id => toggle(id, true)" />

@@ -114,7 +114,7 @@ export const readerUpdateSchema = schema.object({
   dark: schema.boolean(),
   fontScale: schema.number().positive(),
   language: schema.string().optional(),
-  runs: schema.array(productRunSchema).optional(),
+  runs: schema.array(productRunSchema.extend({ pendingAuthor: productTurnMessageSchema.shape.author })).optional(),
   transcripts: schema.record(schema.string(), readerTranscriptSchema).optional(),
   order: schema.array(id).optional(),
   entries: schema.array(readerEntrySchema),

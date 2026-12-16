@@ -4,8 +4,8 @@ import type { ReaderActionInput, ReaderOutput, ReaderSend } from './readerProtoc
 import { Document20Regular } from '@vicons/fluent'
 import { computed } from 'vue'
 import ChatMarkdownBody from '../shared/ui/markdown/ChatMarkdownBody.vue'
-import MessageAvatar from './MessageAvatar.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
+import ReaderAuthor from './ReaderAuthor.vue'
 import ReaderLiveBody from './ReaderLiveBody.vue'
 import ReaderMessageActions from './ReaderMessageActions.vue'
 import ReaderMessageFile from './ReaderMessageFile.vue'
@@ -56,10 +56,7 @@ async function copy(text: string) {
 
 <template>
   <article class="reader-message" :class="[message.role, { intermediate: message.intermediate }]" :data-message-id="message.id" @contextmenu="openActions">
-    <div v-if="message.showIdentity" class="message-author">
-      <MessageAvatar :role="message.role" :author-id="message.authorId" />
-      <span class="author-name">{{ message.author }}</span>
-    </div>
+    <ReaderAuthor v-if="message.showIdentity" :author-id="message.authorId" :name="message.author" />
     <div v-if="message.role === 'assistant' && message.commentary" class="reader-narration" @contextmenu.stop>
       <ReaderLiveBody :message="{ id: message.id, text: message.commentary.text, textRange: message.commentary.range }" :send="send" @interact="emit('interact')" />
     </div>
