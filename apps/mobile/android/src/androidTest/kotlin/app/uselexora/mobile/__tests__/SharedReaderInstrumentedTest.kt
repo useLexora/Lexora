@@ -13,7 +13,9 @@ import app.uselexora.mobile.ui.LexoraTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import app.uselexora.mobile.ui.ConversationPage
 import app.uselexora.mobile.ui.composerSource
+import app.uselexora.mobile.ui.isVisibleReaderMessage
 import app.uselexora.mobile.ui.projectComposerRuns
+import app.uselexora.mobile.ui.readerRunsWithPendingAuthors
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.test.*
@@ -495,6 +497,32 @@ class SharedReaderInstrumentedTest {
             state.messages = listOf(message("user-1", body, "user"), message("reply-1", "收到"))
         }
         until("document.body.innerText.includes('收到') && document.querySelectorAll('[data-message-id=\"user-1\"]').length === 1")
+    }
+
+    @Test fun compactTurnKeepsOneAuthorAboveThinkingWhenTheReplyAndToolArrive() {
+        val user = message("user", "检查进度", "user").put("runId", JSONObject.NULL)
+        val pending = message("reply", "").put("resources", JSONArray())
+        val run = completeRun(JSONObject().put("executionKind", "root"))
+        val thought = JSONObject("""{"id":"thought","runId":"stream-run","afterMessageId":"user","createdAt":"2026-11-11T05:00:01.000Z","toolCount":0,"runningCount":0,"failedCount":0,"interruptedCount":0,"activeToolName":null,"reasoningCount":1,"runningReasoningCount":1,"interruptedReasoningCount":0,"counts":[]}""")
+        val (visible, hidden) = listOf(user, pending).partition(::isVisibleReaderMessage)
+        messages = visible
+        runs = readerRunsWithPendingAuthors(listOf(run), hidden)
+        turn = ReaderTurnContext(enabled = true, groups = listOf(thought))
+        show()
+        until("document.querySelector('[data-entry-id=thought] .author-name')?.textContent === 'Lexora' && document.body.innerText.includes('思考')")
+        assertEquals("true", js("!document.querySelector('[data-message-id=reply]')"))
+        js("window.firstAuthor = document.querySelector('.message-author')")
+        val command = JSONObject("""{"id":"command","runId":"stream-run","afterMessageId":"reply","createdAt":"2026-11-11T05:00:03.000Z","toolCount":1,"runningCount":1,"failedCount":0,"interruptedCount":0,"activeToolName":"bash","reasoningCount":0,"runningReasoningCount":0,"interruptedReasoningCount":0,"counts":[{"category":"command","count":1}]}""")
+        messages = listOf(user, message("reply", "先检查本地进度。"))
+        runs = listOf(run)
+        turn = ReaderTurnContext(enabled = true, groups = listOf(JSONObject(thought.toString()).put("runningReasoningCount", 0), command))
+        update()
+        until("document.body.innerText.includes('先检查本地进度。') && document.body.innerText.includes('运行 1 条命令')")
+        until("""(() => {
+            const rows = ['.message-author', '[data-activity-id=thought]', '[data-message-id=reply]', '[data-activity-id=command]'].map(s => document.querySelector(s));
+            return rows[0] === window.firstAuthor && document.querySelectorAll('.message-author').length === 1 &&
+                rows.every((row, i) => row && row.offsetHeight && (!i || row.getBoundingClientRect().top >= rows[i - 1].getBoundingClientRect().bottom));
+        })()""")
     }
 
     @Test fun compactTurnKeepsNarrationAndFailedGroupWithoutLoadingItsStepsOrTranscript() {

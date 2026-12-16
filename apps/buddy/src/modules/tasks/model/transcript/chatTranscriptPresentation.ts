@@ -6,6 +6,7 @@ import type { ChatTranscriptAgentTurnRow, ChatTranscriptMessageRow, ChatTranscri
 
 import { hasIncompleteExecutionHistory } from '../executions/executionGroups'
 import { getChatTranscriptResultTarget } from './chatMessageActions'
+import { chatTranscriptSpeaker, createChatTranscriptIdentity } from './chatTranscriptIdentity'
 
 export interface ChatTranscriptContinuation {
   precedingAssistantRunId: string | null
@@ -13,18 +14,12 @@ export interface ChatTranscriptContinuation {
 
 export function presentChatTranscript(rows: readonly ChatTranscriptRow[], executions?: ExecutionGroups) {
   let precedingAssistantRunId: string | null = null
-  let precedingSpeaker: string | null = null
-  let hasAssistantSinceUser = false
+  const identity = createChatTranscriptIdentity()
   let streamingContinuation: ChatTranscriptContinuation | null = null
   let speech: ChatTranscriptMessageRow[] = []
   let speechEnd: ChatTranscriptMessageRow | ChatTranscriptAgentTurnRow | null = null
   const presented: ChatTranscriptRow[] = []
-  const identifiedRunIds = new Set<string>()
   const turnsByRunId = new Map(rows.flatMap(row => row.kind === 'agent-turn' || row.kind === 'turn-result' ? [[row.turn.runId, row.turn] as const] : []))
-  const speaker = (runId: string) => {
-    const execution = executions?.byRun.get(runId)
-    return execution ? `${execution.rootRunId}:${execution.buddyId}` : runId
-  }
   const finishSpeech = (handedOff: boolean) => {
     if (handedOff && speechEnd)
       speechEnd.endsSpeech = true
@@ -46,15 +41,16 @@ export function presentChatTranscript(rows: readonly ChatTranscriptRow[], execut
     if (!runId) {
       if (row.kind === 'message' && row.message.role === 'user') {
         finishSpeech(true)
-        hasAssistantSinceUser = false
+        identity.userInput()
       }
       presented.push(row)
       continue
     }
-    const currentSpeaker = speaker(runId)
+    const actor = executions?.byRun.get(runId)
+    const currentSpeaker = chatTranscriptSpeaker(runId, actor?.rootRunId, actor?.buddyId)
     if (row.kind === 'agent-turn' && !row.ownsResultActions
       && !row.turn.nodes.some(node => node.kind === 'text' && node.text.trim())
-      && hasAssistantSinceUser && precedingSpeaker && precedingSpeaker !== currentSpeaker) {
+      && identity.isHandoff(currentSpeaker)) {
       const nodes = row.turn.nodes.filter(node => node.kind !== 'tool' || node.toolName !== 'lexora_agents' || node.isError)
       if (!nodes.length)
         continue
@@ -62,18 +58,14 @@ export function presentChatTranscript(rows: readonly ChatTranscriptRow[], execut
     }
     if (precedingAssistantRunId !== runId)
       finishSpeech(true)
-    const showIdentity = currentSpeaker !== precedingSpeaker || !identifiedRunIds.has(runId)
-    const execution = showIdentity && !identifiedRunIds.has(runId)
-      ? executions?.byRun.get(runId) ?? turnsByRunId.get(runId)
+    const { firstInRun, showIdentity } = identity.advance(runId, currentSpeaker)
+    const execution = firstInRun
+      ? actor ?? turnsByRunId.get(runId)
       : null
     const executionStatus = execution ? { status: execution.status, startedAt: execution.startedAt, completedAt: execution.completedAt } : undefined
-    if (showIdentity)
-      identifiedRunIds.add(runId)
     if (row.kind === 'message' && row.streaming)
       streamingContinuation = { precedingAssistantRunId }
     precedingAssistantRunId = runId
-    precedingSpeaker = currentSpeaker
-    hasAssistantSinceUser = true
     if (row.kind === 'message') {
       const previous = speech.at(-1)
       if (previous)

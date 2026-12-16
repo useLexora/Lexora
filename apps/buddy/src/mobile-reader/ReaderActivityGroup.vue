@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import type { ChatAgentActivitySummary } from '../modules/tasks/reader'
+import type { ReaderEntry } from './readerBridge'
 import type { ReaderSend, ReaderWireEntry } from './readerProtocol'
 import { computed } from 'vue'
 import { BuddyChatActivityGroup, provideChatTranscriptRowState } from '../modules/tasks/reader'
 import ReaderActivitySteps from './ReaderActivitySteps.vue'
+import ReaderAuthor from './ReaderAuthor.vue'
 import { useReaderStrings } from './readerStrings'
 
 const props = defineProps<{
   group: NonNullable<ReaderWireEntry['activityGroup']>
   steps?: ReaderWireEntry['steps']
   rowId: string
-  owner?: { name?: string }
+  owner?: ReaderEntry['groupOwner']
   historical?: boolean
   language: string
   send: ReaderSend
@@ -37,7 +39,10 @@ const summary = computed<ChatAgentActivitySummary>(() => {
 
 <template>
   <div>
-    <span v-if="owner" class="author-name group-owner">{{ owner.name ?? labels.rootActivity }}</span>
+    <ReaderAuthor
+      v-if="owner" :author-id="typeof owner === 'string' ? null : owner.id"
+      :name="typeof owner === 'string' ? labels[owner] : owner.name"
+    />
     <BuddyChatActivityGroup :group="summary" :language="language === 'en' ? 'en-US' : 'zh-CN'" hide-live-status>
       <template #steps>
         <ReaderActivitySteps :run-id="group.runId" :group-id="group.id" :language="language" :steps="steps" :send="send" />

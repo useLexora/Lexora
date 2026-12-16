@@ -246,7 +246,7 @@ class MainActivity : ComponentActivity() {
                 if (items != null && !ui.historyPinned && !ui.historyDetached && readyContext != liveContext()) {
                     projectedTurnWindow = items.any { it.optString("entity") in setOf("historyWindow", "activityGroup") }
                     ui.activityGroups = entities(items, "activityGroup")
-                    messageItems = visibleMessages(entities(items, "message"))
+                    messageItems = entities(items, "message").filter(::isVisibleReaderMessage)
                     ui.awaitingCachedStructure = needsFreshCachedStructure(projectedTurnWindow, messageItems) { client?.supports(it) == true }
                     ui.readingCached = true; syncUi()
                 }
@@ -1156,7 +1156,7 @@ class MainActivity : ComponentActivity() {
                     projectedTurnWindow = turn
                     val page = when {
                         !ui.conversationReady -> rows
-                        turn -> rows.prepend(ConversationPage(messages = streaming, runs = ui.runs, next = rows.next))
+                        turn -> rows.prepend(ConversationPage(messages = streaming, runs = reading.latest.runs, next = rows.next))
                         else -> rows.copy(runs = ui.runs)
                     }
                     resumeLatest(page)
@@ -1300,7 +1300,7 @@ class MainActivity : ComponentActivity() {
             val metadata = if (task == null) current.call("conversations.get", JSONObject().put("conversationId", target.conversationId)) else null
             val turn = current.supports("conversations.getTurnWindow")
             val result = current.call(if (turn) "conversations.getTurnWindow" else "conversations.listMessages", target.params())
-            val messages = visibleMessages(objects(result.getJSONArray("items")))
+            val messages = objects(result.getJSONArray("items")).filter(::isVisibleReaderMessage)
             onUi {
                 if (generation != navigation || client !== current) return@onUi
                 metadata?.let(::acceptTaskProjection)
@@ -1324,8 +1324,10 @@ class MainActivity : ComponentActivity() {
             projectedTurnWindow = turn
             val window = items.firstOrNull { it.optString("entity") == "historyWindow" }?.getJSONObject("value")
             ui.runs = entities(items, "run")
-            val rows = ConversationPage(visibleMessages(entities(items, "message")).sortedWith(compareBy<JSONObject> { it.optString("createdAt") }.thenBy { it.getString("id") }),
-                entities(items, "activityGroup"), ui.runs, window?.opt("nextCursor") as? String)
+            val (messages, hidden) = entities(items, "message").partition(::isVisibleReaderMessage)
+            val readerRuns = if (turn) readerRunsWithPendingAuthors(ui.runs, hidden) else ui.runs
+            val rows = ConversationPage(messages.sortedWith(compareBy<JSONObject> { it.optString("createdAt") }.thenBy { it.getString("id") }),
+                entities(items, "activityGroup"), readerRuns, window?.opt("nextCursor") as? String)
             ui.composerSources = conversationTarget?.let { projectComposerRuns(rows, it.conversationId, it.branchId) }.orEmpty()
             if (reading.project(serial, rows)) {
                 ui.historyPage++
@@ -2000,7 +2002,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun entities(items: List<JSONObject>, name: String) = items.filter { it.optString("entity") == name }.map { it.getJSONObject("value") }
-    private fun readPage(result: JSONObject, messages: List<JSONObject> = visibleMessages(objects(result.getJSONArray("items")))) = ConversationPage(messages,
+    private fun readPage(result: JSONObject, messages: List<JSONObject> = objects(result.getJSONArray("items")).filter(::isVisibleReaderMessage)) = ConversationPage(messages,
         result.optJSONArray("groups")?.let(::objects).orEmpty(), result.optJSONArray("runs")?.let(::objects).orEmpty(), result.opt("nextCursor") as? String)
     private fun displayReading() {
         messageItems = reading.display.messages; ui.activityGroups = reading.display.groups
@@ -2021,10 +2023,6 @@ class MainActivity : ComponentActivity() {
         val cursor = reading.request()?.cursor
         if (ui.historyCursor != cursor) ui.historyPage++
         ui.historyCursor = cursor; ui.historyHasMore = cursor != null
-    }
-    private fun visibleMessages(messages: List<JSONObject>) = messages.filter { message ->
-        val body = message.getJSONObject("body")
-        message.optString("role") != "assistant" || body.optString("kind") != "text" || body.optString("text").isNotBlank() || body.optBoolean("interrupted") || body.optBoolean("truncated") || message.optJSONArray("resources")?.length() != 0
     }
     private fun messageText(message: JSONObject): String {
         val body = message.getJSONObject("body")

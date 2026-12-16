@@ -4,7 +4,7 @@ import type { ReaderEntry, ReaderRun, ReaderTranscript } from './readerBridge'
 import type { ReaderAnchor } from './readerProjection'
 import type { ReaderOutput } from './readerProtocol'
 import { computed, watch } from 'vue'
-import { createChatAgentTurnReducer } from '../modules/tasks/reader'
+import { chatTranscriptSpeaker, createChatAgentTurnReducer, createChatTranscriptIdentity } from '../modules/tasks/reader'
 import { orderReaderTurns } from './orderReaderTurns'
 
 function turnWindowEntries(entries: ReaderEntry[], runs: ReaderRun[], outputs?: Record<string, ReaderOutput>) {
@@ -12,6 +12,7 @@ function turnWindowEntries(entries: ReaderEntry[], runs: ReaderRun[], outputs?: 
   const inputs = new Map<string, number>()
   const replies = new Set<string>()
   const authors = new Map<string, { id: string, name: string }>()
+  const roots = new Map<string, string>()
   entries.forEach((entry, index) => {
     if (entry.activityGroup)
       positions.set(entry.activityGroup.runId, index)
@@ -22,6 +23,8 @@ function turnWindowEntries(entries: ReaderEntry[], runs: ReaderRun[], outputs?: 
       else if (message.role === 'assistant' && message.runId) {
         positions.set(message.runId, index)
         replies.add(message.runId)
+        if (message.turnRootId)
+          roots.set(message.runId, message.turnRootId)
         if (message.authorId && message.author)
           authors.set(message.runId, { id: message.authorId, name: message.author })
       }
@@ -44,33 +47,36 @@ function turnWindowEntries(entries: ReaderEntry[], runs: ReaderRun[], outputs?: 
   }
   const ordered = orderReaderTurns(tails.size ? entries.flatMap((entry, index) => [entry, ...tails.get(index) ?? []]) : entries, runs)
   const runById = new Map(runs.map(run => [run.id, run]))
-  let previous: string | undefined
-  return ordered.map((entry) => {
+  const identity = createChatTranscriptIdentity()
+  return ordered.map((entry): ReaderEntry => {
     const group = entry.activityGroup
     if (group) {
-      const author = authors.get(group.runId)
       const run = runById.get(group.runId)
-      const actor = author?.id ?? run?.buddyId
-      if (previous && actor && previous !== actor && (author || run?.executionKind === 'root')) {
-        previous = actor
-        return { ...entry, groupOwner: { name: author?.name } }
-      }
-      if (previous !== actor)
-        previous = undefined
+      const author = authors.get(group.runId) ?? run?.pendingAuthor
+      const speaker = chatTranscriptSpeaker(group.runId, roots.get(group.runId), author?.id ?? run?.buddyId)
+      const returningRoot = run?.executionKind === 'root' && identity.isHandoff(speaker)
+      if (!identity.advance(group.runId, speaker).showIdentity)
+        return entry.continuation ? entry : { ...entry, continuation: true }
+      return { ...entry, continuation: false, groupOwner: author ?? (returningRoot ? 'rootActivity' : 'assistant') }
     }
     let messages = entry.messages
+    let continuation = entry.continuation
     for (const [index, message] of entry.messages.entries()) {
-      const actor = message.role === 'assistant'
-        ? message.authorId ?? (message.runId && runById.get(message.runId)?.buddyId) ?? undefined
-        : undefined
-      if (previous && actor && previous !== actor && !message.showIdentity) {
+      if (message.role === 'user')
+        identity.userInput()
+      if (message.role !== 'assistant' || !message.runId)
+        continue
+      const speaker = chatTranscriptSpeaker(message.runId, roots.get(message.runId), message.authorId ?? runById.get(message.runId)?.buddyId)
+      const { showIdentity } = identity.advance(message.runId, speaker)
+      if (index === 0)
+        continuation = !showIdentity
+      if (showIdentity !== message.showIdentity) {
         if (messages === entry.messages)
           messages = [...messages]
-        messages[index] = { ...message, showIdentity: true }
+        messages[index] = { ...message, showIdentity }
       }
-      previous = actor
     }
-    return messages === entry.messages ? entry : { ...entry, messages }
+    return messages === entry.messages && continuation === entry.continuation ? entry : { ...entry, messages, continuation }
   })
 }
 
