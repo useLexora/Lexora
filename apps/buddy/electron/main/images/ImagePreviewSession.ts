@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readResponseBytes } from '../../../platform/network/publicWebTransport'
 import { inferFileMimeType, isImageMimeType } from '../../../shared/files/fileMimeTypes'
 import { imageOrigin } from '../../../shared/files/imagePreview'
+import { detectSupportedImageMime } from '../../../shared/images/imageSignature'
 
 const maxBytes = 64 * 1024 * 1024
 const extensions: Record<string, string> = {
@@ -21,15 +22,18 @@ export function imageFileName(input: string, mimeType: string) {
   return `${stem}.${suffix}`
 }
 
-async function readImage(response: Response, signal: AbortSignal) {
+async function readImage(response: Response, signal: AbortSignal, remote: boolean) {
+  const limit = remote ? 32 * 1024 * 1024 : maxBytes
   const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
-  if (response.status !== 200 || !mimeType || !isImageMimeType(mimeType) || Number(response.headers.get('content-length')) > maxBytes || !response.body) {
+  if (response.status !== 200 || !mimeType || !isImageMimeType(mimeType) || Number(response.headers.get('content-length')) > limit || !response.body) {
     await response.body?.cancel()
     throw new Error('Invalid image response')
   }
-  const bytes = await readResponseBytes(response, maxBytes, signal)
+  const bytes = await readResponseBytes(response, limit, signal)
   if (!bytes.length || (response.headers.has('content-length') && Number(response.headers.get('content-length')) !== bytes.length))
-    throw new Error('Empty image')
+    throw new Error('Incomplete image')
+  if (remote && detectSupportedImageMime(bytes) !== mimeType)
+    throw new Error('Invalid remote image format')
   return new Blob([Uint8Array.from(bytes)], { type: mimeType })
 }
 
@@ -55,13 +59,13 @@ export class ImagePreviewSession {
       if (!imageOrigin(url))
         throw new Error('Unsupported image source')
       const response = await load(url, signal)
-      const image = await readImage(response, signal)
+      const image = await readImage(response, signal, url.protocol === 'https:')
       signal.throwIfAborted()
-      const filename = response.headers.get('x-lexora-image-name')
+      const filename = url.protocol !== 'https:' && response.headers.get('x-lexora-image-name')
       const opened = {
         token,
         src: `lexora-attachment://opened-image/${randomUUID()}`,
-        name: imageFileName((filename && decodeURIComponent(filename)) || name || url.searchParams.get('path') || 'image', image.type),
+        name: imageFileName((filename && decodeURIComponent(filename)) || name || 'image', image.type),
         mimeType: image.type,
       }
       const authorize = async () => {

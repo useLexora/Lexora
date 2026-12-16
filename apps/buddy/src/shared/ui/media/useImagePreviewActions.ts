@@ -12,11 +12,19 @@ async function readPreviewBlob(src: string, signal: AbortSignal) {
   return blob
 }
 
-export async function copyPreviewSource(src: string, signal: AbortSignal) {
+async function previewBitmap(src: string, signal: AbortSignal) {
+  // Network and file sources have already been resolved by the owner.
+  if (!src.startsWith('lexora-attachment://opened-image/'))
+    throw new Error('Expected an opened preview')
+  signal.throwIfAborted()
   const blob = await readPreviewBlob(src, signal)
   if (blob.size > CLIPBOARD_IMAGE_MAX_BYTES)
     throw new Error('Image is too large to copy')
-  const bitmap = await createImageBitmap(blob)
+  return createImageBitmap(blob)
+}
+
+export async function previewPng(src: string, signal: AbortSignal) {
+  const bitmap = await previewBitmap(src, signal)
   try {
     signal.throwIfAborted()
     if (bitmap.width * bitmap.height > CLIPBOARD_IMAGE_MAX_PIXELS)
@@ -29,17 +37,24 @@ export async function copyPreviewSource(src: string, signal: AbortSignal) {
     const png = await canvas.convertToBlob({ type: 'image/png' })
     if (png.size > CLIPBOARD_IMAGE_MAX_BYTES)
       throw new Error('Image is too large to copy')
-    const bytes = new Uint8Array(await png.arrayBuffer())
     signal.throwIfAborted()
-    await requireDesktopApi().clipboard.writeImage(bytes)
+    return png
   }
   finally {
     bitmap.close()
   }
 }
 
+export async function copyPreviewSource(src: string, signal: AbortSignal) {
+  const png = await previewPng(src, signal)
+  const bytes = new Uint8Array(await png.arrayBuffer())
+  signal.throwIfAborted()
+  await requireDesktopApi().clipboard.writeImage(bytes)
+}
+
 const messages = {
   copy: { success: 'desktop.imagePreview.copied', failed: 'desktop.imagePreview.copyFailed' },
+  export: { success: 'desktop.imagePreview.exported', failed: 'desktop.imagePreview.exportFailed' },
   save: { success: 'desktop.imagePreview.saved', failed: 'desktop.imagePreview.saveFailed' },
   reference: { success: 'desktop.imagePreview.referenced', failed: 'desktop.imagePreview.referenceFailed' },
 } as const

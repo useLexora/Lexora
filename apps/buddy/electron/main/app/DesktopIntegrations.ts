@@ -253,7 +253,7 @@ export class DesktopIntegrations {
       },
       readText: async (target, signal) => spaceTextDocumentSchema.parse(await service.request('spaceFiles.readDocument', target, { signal })).text,
     })
-    this.#subscriptions.push(registerImageSessionIpc(() => windows.window, runtime.imagePreview, createLocalPreviewReader(service)))
+    this.#subscriptions.push(registerImageSessionIpc(() => windows.window, runtime.imagePreview, createLocalPreviewReader(service), runtime.network))
     this.#subscriptions.push(registerImagePreviewIpc(() => windows.window))
     this.#subscriptions.push(registerImageIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), request: (method, input) => service.request(method, input) }))
     this.#subscriptions.push(registerOcrIpc(() => windows.window, runtime.ocr))

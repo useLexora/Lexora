@@ -3,7 +3,7 @@ import type { Ref } from 'vue'
 import type { ImagePreviewProps, ImagePreviewView, PerformAction } from './imagePreviewChannel'
 import { computed, shallowRef, watch } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
-import { copyPreviewSource } from './useImagePreviewActions'
+import { copyPreviewSource, previewPng } from './useImagePreviewActions'
 
 export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<number>, show: Ref<boolean>) {
   const index = computed(() => Math.max(0, Math.min(current.value, props.items.length - 1)))
@@ -46,6 +46,7 @@ export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<nu
       alt: selected.value?.alt,
       name: image?.name ?? selected.value?.name ?? '',
       image: image && { src: image.src, name: image.name, mimeType: image.mimeType },
+      remote: selected.value?.origin === 'remote',
       unavailable: unavailable.value,
       language: props.language,
       clickToInspect: props.clickToInspect,
@@ -68,7 +69,11 @@ export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<nu
           await copyPreviewSource(src, controller.signal)
           return 'success'
         case 'save':
-          return await requireDesktopApi().imagePreview.save(image.token) === 'saved' ? 'success' : 'cancelled'
+        case 'export': {
+          const png = action === 'export' ? new Uint8Array(await (await previewPng(src, controller.signal)).arrayBuffer()) : undefined
+          controller.signal.throwIfAborted()
+          return await requireDesktopApi().imagePreview.save(image.token, png) === 'saved' ? 'success' : 'cancelled'
+        }
         default:
           return 'failed'
       }

@@ -18,6 +18,7 @@ export interface ImagePreviewView extends Pick<ImagePreviewProps, 'language' | '
   name: string
   alt?: string
   image?: Omit<OpenedImage, 'token'>
+  remote: boolean
   unavailable: boolean
   canReference: boolean
 }
@@ -28,7 +29,7 @@ export interface ImagePreviewSnapshot extends ImagePreviewView {
   themeOverrides: GlobalThemeOverrides
 }
 
-export type ImagePreviewAction = 'reference' | 'copy' | 'save'
+export type ImagePreviewAction = 'reference' | 'copy' | 'save' | 'export'
 export type ActionResult = 'success' | 'cancelled' | 'failed'
 export type PerformAction = (action: ImagePreviewAction, src: string) => Promise<ActionResult>
 export type ImagePreviewRequest

@@ -1,6 +1,6 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import type { ComputedRef, InjectionKey } from 'vue'
-import type { MarkdownRemoteImagePolicy } from './markdownImage'
+import type { MarkdownRemoteImagePolicy, RemoteImagePrompt } from './markdownImage'
 import { readInlineArtifactImageId } from '@buddy-shared/artifacts/inlineArtifactImage'
 import DOMPurify from 'dompurify'
 
@@ -442,7 +442,7 @@ export function sanitizeMarkdownHtmlAttrs(
 
 export function sanitizeMarkdownHtmlFragment(
   rawHtml: string,
-  options: { allowImages: boolean, remoteImages?: MarkdownRemoteImagePolicy, language?: 'zh-CN' | 'en-US' },
+  options: { allowImages: boolean, remoteImages?: MarkdownRemoteImagePolicy, language?: 'zh-CN' | 'en-US', prompt?: RemoteImagePrompt },
 ): SanitizedMarkdownHtmlResult {
   const empty = document.createDocumentFragment()
   if (!rawHtml)
@@ -514,7 +514,10 @@ export function sanitizeMarkdownHtmlFragment(
       continue
     }
     if (kind === 'remote-http' || (kind === 'remote-https' && !allowRemoteHttps)) {
-      image.replaceWith(createBlockedImageFallback(alt, options.language))
+      const placeholder = createBlockedImageFallback(alt, options.language)
+      image.replaceWith(placeholder)
+      if (kind === 'remote-https')
+        options.prompt?.(placeholder, rawSrc, alt)
       continue
     }
     image.classList.add('buddy-markdown-html-img')

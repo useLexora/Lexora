@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import process from 'node:process'
 import { convertToPng } from '@earendil-works/pi-coding-agent'
 import { publicWebUrl, readResponseBytes } from '../../../platform/network/publicWebTransport'
+import { detectSupportedImageMime, isPngSignature } from '../../../shared/images/imageSignature'
 import { WebError } from '../../../shared/network/webProtocol'
 import { ImageGenerationError } from './ImageGenerationGateway'
 import { ImageTransformError } from './ImageTransformError'
@@ -11,7 +12,6 @@ const MAX_GENERATED_IMAGE_BYTES = 32 * 1024 * 1024
 const MAX_RESPONSE_BYTES = Math.ceil(MAX_GENERATED_IMAGE_BYTES * 4 / 3) + 2 * 1024 * 1024
 const MAX_IMAGE_URL_LENGTH = 8192
 const MAX_IMAGE_URL_REDIRECTS = 3
-const PNG_SIGNATURE = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])
 const DATA_URL_BASE64_PREFIX = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i
 
 export async function* readResponseChunks(response: Response, signal: AbortSignal): AsyncGenerator<string> {
@@ -168,32 +168,6 @@ function imageUrl(value: string, providerOrigin: string | undefined, allowProvid
       throw new ImageGenerationError('IMAGE_GENERATION_INVALID_RESPONSE', { cause })
     throw cause
   }
-}
-
-function isPngSignature(bytes: Uint8Array): boolean {
-  return bytes.byteLength >= PNG_SIGNATURE.byteLength && PNG_SIGNATURE.every((byte, index) => bytes[index] === byte)
-}
-
-function detectSupportedImageMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | undefined {
-  if (isPngSignature(bytes))
-    return 'image/png'
-  if (bytes.byteLength >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF)
-    return 'image/jpeg'
-  if (
-    bytes.byteLength >= 12
-    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  ) {
-    return 'image/webp'
-  }
-  if (
-    bytes.byteLength >= 6
-    && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
-    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
-  ) {
-    return 'image/gif'
-  }
-  return undefined
 }
 
 async function normalizeGeneratedImageBytes(bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {

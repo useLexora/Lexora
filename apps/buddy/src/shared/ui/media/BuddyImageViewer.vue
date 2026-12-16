@@ -132,6 +132,9 @@ function onKeydown(event: KeyboardEvent) {
           </template>
           {{ t('desktop.imagePreview.save') }}
         </NButton>
+        <NButton quaternary :theme-overrides="buttonTheme" :disabled="!ready || busy" @click="run('export')">
+          {{ t('desktop.imagePreview.savePng') }}
+        </NButton>
         <NTooltip>
           <template #trigger>
             <NButton class="buddy-icon-button" quaternary :theme-overrides="buttonTheme" :aria-label="t('desktop.imagePreview.close')" @click="emit('close')">
@@ -153,7 +156,7 @@ function onKeydown(event: KeyboardEvent) {
         @click="clickStage" @dblclick="!view.clickToInspect && toggleSize()"
       />
       <div v-if="failed || view.unavailable" class="absolute inset-0 flex items-center justify-center pointer-events-none" role="alert">
-        {{ t('desktop.imagePreview.loadFailed') }}
+        {{ t(view.unavailable && view.remote ? 'desktop.imagePreview.remoteFailed' : 'desktop.imagePreview.loadFailed') }}
       </div>
       <div v-else-if="!ready" class="absolute inset-0 grid place-items-center pointer-events-none">
         <NSpin size="small" :theme-overrides="{ color: 'var(--buddy-media-overlay-text)' }" />

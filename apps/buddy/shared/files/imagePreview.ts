@@ -11,8 +11,10 @@ const sources = new Map([
 ] as const)
 
 export function imageOrigin(url: URL) {
-  if (url.username || url.password || url.port || url.hash)
+  if (url.username || url.password || url.port || (url.hash && url.protocol !== 'https:'))
     return undefined
+  if (url.protocol === 'https:')
+    return 'remote'
   for (const [key, kind] of sources) {
     if (`${url.protocol}//${url.host}` === key)
       return kind
@@ -33,6 +35,14 @@ export function imagePreviewItem(src: string, metadata: { id?: string, name?: st
   const origin = url && imageOrigin(url)
   if (!url || !origin)
     return undefined
+  if (origin === 'remote') {
+    let name = url.pathname.split('/').pop() || 'image'
+    try {
+      name = decodeURIComponent(name)
+    }
+    catch {}
+    return { id: metadata.id ?? src, origin, src, name }
+  }
   url.searchParams.delete('v')
   const name = metadata.name ?? url.searchParams.get('path')?.split(/[\\/]/).pop()
   const mimeType = metadata.mimeType ?? inferFileMimeType(name ?? '')

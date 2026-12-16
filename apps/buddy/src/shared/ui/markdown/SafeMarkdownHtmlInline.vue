@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, shallowRef, useTemplateRef, watch } from 'vue'
-import { markdownImageContextKey } from './markdownImage'
+import { markdownImageContextKey, remoteImagePromptKey } from './markdownImage'
 import { resolveMarkdownHtmlImages } from './resolveMarkdownHtmlImages'
 import { isForbiddenMarkdownHtmlTag, markdownHtmlContextKey, sanitizeMarkdownHtmlFragment } from './safeMarkdownHtml'
 
@@ -16,6 +16,7 @@ const props = defineProps<{
   }
 }>()
 
+const prompt = inject(remoteImagePromptKey, undefined)
 const htmlContext = inject(markdownHtmlContextKey, undefined)
 const imageContext = inject(markdownImageContextKey, undefined)
 const host = useTemplateRef<HTMLElement>('host')
@@ -37,6 +38,7 @@ watch(
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
+      prompt: loading ? undefined : prompt,
       language,
     })
     empty.value = !result.hasContent

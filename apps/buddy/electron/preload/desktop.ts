@@ -213,7 +213,7 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview
     imagePreview: Object.freeze({
       open: (token: string, src: string, name?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewOpen, { token, src, name }),
       release: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewRelease, token),
-      save: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewSave, token),
+      save: (token: string, png?: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewSave, { token, png }),
     }),
     clipboard: Object.freeze({
       writeImage: (png: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardWriteImage, { png }),

@@ -17,3 +17,6 @@ interface MarkdownImageContext {
 }
 
 export const markdownImageContextKey: InjectionKey<MarkdownImageContext> = Symbol('markdownImageContext')
+
+export type RemoteImagePrompt = (placeholder: HTMLElement, src: string, alt: string) => (() => void) | undefined
+export const remoteImagePromptKey: InjectionKey<RemoteImagePrompt> = Symbol('remoteImagePrompt')

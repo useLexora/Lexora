@@ -217,3 +217,56 @@ test('chat task and inline artifact images use their real filename and do not gr
     }
   })
 })
+
+test('chat loads an external image only on request and keeps GIF originals separate from PNG export', async ({ buddy }) => {
+  const gif = Buffer.from('474946383961010001008000000080e9e84b2521ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex')
+  const url = 'https://93.184.216.34/cover.gif'
+  await withArtifactPreview(buddy, {
+    label: 'remote-image-actions',
+    markdown: `![Motion](${url})\n\n<p><img src="${url}" alt="HTML"></p>`,
+    async prepare(directory) {
+      await fs.writeFile(path.join(directory, 'local.png'), original)
+      return ['local.png']
+    },
+  }, async ({ app, page, directory }) => {
+    const triggers = page.getByRole('button', { name: '加载此图 · 93.184.216.34' })
+    await expect(triggers).toHaveCount(2)
+    await expect(page.locator('img[src^="https://93.184.216.34"]')).toHaveCount(0)
+    // Intercept only the test address at the HTTP transport, below the real
+    // URL policy, preview session, renderer and save handler. No CORS headers.
+    await app.evaluate(({ app, dialog }, { directory, bytes }) => {
+      const { createRequire } = process.getBuiltinModule('node:module')
+      const { join } = process.getBuiltinModule('node:path')
+      const { Buffer } = process.getBuiltinModule('node:buffer')
+      const { MockAgent, ProxyAgent } = createRequire(join(app.getAppPath(), 'package.json'))('undici')
+      const mock = new MockAgent()
+      mock.disableNetConnect()
+      mock.get('https://93.184.216.34').intercept({ path: '/cover.gif', method: 'GET' }).reply(200, Buffer.from(bytes), { headers: { 'content-type': 'image/gif' } }).times(2)
+      const dispatch = ProxyAgent.prototype.dispatch
+      ProxyAgent.prototype.dispatch = function (options, handler) {
+        if (new URL(options.origin).hostname === '93.184.216.34')
+          return mock.dispatch(options, handler)
+        return dispatch.call(this, options, handler)
+      }
+      dialog.showSaveDialog = async (_, options) => ({ canceled: false, filePath: join(directory, options.defaultPath) })
+    }, { directory, bytes: [...gif] })
+    const viewer = page.locator('.buddy-image-viewer:visible')
+    const button = name => viewer.getByRole('button', { name, exact: true })
+    for (const [index, alt] of ['Motion', 'HTML'].entries()) {
+      await triggers.nth(index).click()
+      await expect(button('复制图片')).toBeEnabled()
+      await expect(viewer.locator('header')).toContainText(alt)
+      await button('复制图片').click()
+      await expect(viewer.locator('[role=status]')).toHaveText('图片已复制')
+      await button('保存原图').click()
+      await expect(viewer.locator('[role=status]')).toHaveText('已保存原图')
+      expect(await fs.readFile(path.join(directory, 'cover.gif'))).toEqual(gif)
+      await button('导出 PNG').click()
+      await expect(viewer.locator('[role=status]')).toHaveText('已导出 PNG')
+      const exported = await fs.readFile(path.join(directory, 'cover.png'))
+      expect(exported.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+      await button('关闭大图').click()
+      await expect(viewer).toBeHidden()
+    }
+  })
+})

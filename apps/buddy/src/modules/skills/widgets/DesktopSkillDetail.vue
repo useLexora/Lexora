@@ -7,6 +7,8 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopMonacoFile from '@/shared/ui/files/DesktopMonacoFile.vue'
 import DesktopMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
+import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import { useSkillsContext } from '../skillsContext'
 import DesktopSkillDetailActions from './DesktopSkillDetailActions.vue'
 import DesktopSkillFiles from './DesktopSkillFiles.vue'
@@ -25,11 +27,13 @@ const emit = defineEmits<{ close: [], closed: [], update: [skill: LocalSkill], r
 const { writeClipboardText } = useSkillsContext()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
+const { preview, prepareImage, openImage } = useDocumentImagePreview(() => language.value)
 const skill = computed(() => props.detail?.skill ?? props.selected)
 const tab = shallowRef<'description' | 'files'>('description')
 const source = shallowRef(false)
 const files = useTemplateRef<InstanceType<typeof DesktopSkillFiles>>('files')
 watch([() => props.selected?.id, () => props.spaceId], () => {
+  preview.value = null
   tab.value = 'description'
   source.value = false
 })
@@ -66,7 +70,8 @@ async function followLink(event: MouseEvent) {
           <span class="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[1.05rem]" :title="skillInvocationName(skill)">{{ skillInvocationName(skill) }}</span>
         </div>
       </template>
-      <div class="skill-detail flex flex-1 min-h-0 min-w-0 flex-col text-fg font-sans">
+      <div class="skill-detail flex flex-1 min-h-0 min-w-0 flex-col text-fg font-sans" @load.capture="prepareImage" @click="openImage" @keydown="openImage">
+        <BuddyImagePreview v-if="preview" show click-to-inspect :language="language" :items="[preview]" @update:show="show => { if (!show) preview = null }" />
         <div class="skill-detail__tabs flex flex-none items-center gap-4 py-0 px-6 border-b-1 border-b-solid border-b-border">
           <NTabs v-model:value="tab" type="line" :bar-width="28" :theme-overrides="{ tabBorderColor: 'transparent' }">
             <template #suffix>

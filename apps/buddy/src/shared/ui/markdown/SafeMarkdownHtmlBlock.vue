@@ -2,7 +2,7 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import MarkdownRender from 'markstream-vue'
 import { computed, inject, shallowRef, useTemplateRef, watch } from 'vue'
-import { markdownImageContextKey } from './markdownImage'
+import { markdownImageContextKey, remoteImagePromptKey } from './markdownImage'
 import { resolveMarkdownHtmlImages } from './resolveMarkdownHtmlImages'
 import { isAllowedMarkdownHtmlTag, markdownHtmlContextKey, sanitizeMarkdownHtmlAttrs, sanitizeMarkdownHtmlFragment } from './safeMarkdownHtml'
 
@@ -23,6 +23,7 @@ interface HtmlBlockNodeLike {
   loading?: boolean
 }
 
+const prompt = inject(remoteImagePromptKey, undefined)
 const htmlContext = inject(markdownHtmlContextKey, undefined)
 const imageContext = inject(markdownImageContextKey, undefined)
 const host = useTemplateRef<HTMLElement>('host')
@@ -79,6 +80,7 @@ watch(
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
+      prompt: loading ? undefined : prompt,
       language,
     })
     empty.value = !result.hasContent
@@ -100,6 +102,7 @@ watch(
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
+      prompt: loading ? undefined : prompt,
       language,
     })
     element.replaceChildren(result.fragment)

@@ -2,7 +2,7 @@
 import type { ImageNodeProps } from 'markstream-vue'
 import { NButton } from 'naive-ui'
 import { computed, inject, shallowRef, useTemplateRef, watch } from 'vue'
-import { markdownImageContextKey } from './markdownImage'
+import { markdownImageContextKey, remoteImagePromptKey } from './markdownImage'
 import { classifyMarkdownImageSrc, formatBlockedRemoteImageLabel } from './safeMarkdownHtml'
 
 defineOptions({ inheritAttrs: false })
@@ -21,6 +21,15 @@ type ImageViewState
 const context = inject(markdownImageContextKey, undefined)
 const state = shallowRef<ImageViewState>({ kind: 'loading' })
 const image = useTemplateRef<HTMLImageElement>('image')
+const blocked = useTemplateRef<HTMLElement>('blocked')
+const prompt = inject(remoteImagePromptKey, undefined)
+watch([blocked, () => props.node.src, () => props.node.alt, () => context?.language.value], ([element, src, alt], _, onCleanup) => {
+  if (element && src && prompt) {
+    const remove = prompt(element, src, alt ?? '')
+    if (remove)
+      onCleanup(remove)
+  }
+}, { flush: 'post' })
 const attempt = shallowRef(0)
 
 const labels = computed(() => context?.language.value === 'zh-CN'
@@ -116,7 +125,7 @@ function imageFailed(event: Event) {
     referrerpolicy="no-referrer"
     @error="imageFailed"
   >
-  <span v-else-if="state.kind === 'blocked'" class="desktop-markdown-image-blocked" role="status">
+  <span v-else-if="state.kind === 'blocked'" ref="blocked" class="desktop-markdown-image-blocked" role="status">
     {{ blockedLabel }}
   </span>
   <span v-else class="desktop-markdown-image-status inline-flex items-center gap-2 text-muted align-middle" role="status">

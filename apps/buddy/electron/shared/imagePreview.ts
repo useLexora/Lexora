@@ -8,5 +8,5 @@ export interface OpenedImage {
 export interface ImagePreviewApi {
   open: (token: string, src: string, name?: string) => Promise<OpenedImage>
   release: (token: string) => Promise<void>
-  save: (token: string) => Promise<'saved' | 'cancelled'>
+  save: (token: string, png?: Uint8Array) => Promise<'saved' | 'cancelled'>
 }

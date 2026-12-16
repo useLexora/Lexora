@@ -219,6 +219,16 @@ const animateStreaming = computed(() => (
   vertical-align: middle;
 }
 
+.buddy-chat-markdown-host :deep(.buddy-remote-image-trigger) {
+  margin-inline-start: 0.5em;
+  background: transparent;
+  color: var(--buddy-accent-solid);
+  border: 0;
+  cursor: pointer;
+  font-size: 0.85em;
+}
+.buddy-chat-markdown-host :deep(.buddy-remote-image-trigger:hover) { text-decoration: underline; }
+
 .buddy-chat-markdown-host :deep(.buddy-markdown-html-img-fallback),
 .buddy-chat-markdown-host :deep(.buddy-markdown-html-img-blocked),
 .buddy-chat-markdown-host :deep(.desktop-markdown-image-blocked) {
