@@ -301,3 +301,18 @@ it('limits the image session reader to images and exposes only an encoded leaf n
   expect(allowed.headers.get('x-lexora-image-name')).toBe(encodeURIComponent('封面 #1.png'))
   expect(await allowed.text()).toBe('image')
 })
+
+it.each([
+  ['lexora-file://skill-preview/?id=skill&path=missing.png', 'ENOENT'],
+  ['lexora-file://skill-preview/?id=skill&path=missing.png', 'SKILL_NOT_FOUND'],
+  ['lexora-file://media/?spaceId=space&directoryId=dir&revision=1&path=a.png', 'VALIDATION_FAILED'],
+])('maps a lost preview target to 404 for %s (%s)', async (url, code) => {
+  const response = await handleMediaRequest(new Request(url), {
+    request: async () => {
+      throw Object.assign(new Error('RPC failed'), { code: -32000, data: { code } })
+    },
+  })
+  expect(response.status).toBe(404)
+  expect(response.headers.get('x-lexora-error-code')).toBe('FILE_NOT_FOUND')
+  expect(response.body).toBeNull()
+})

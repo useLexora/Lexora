@@ -11,6 +11,7 @@ import { isImageMimeType } from '../../shared/files/fileMimeTypes'
 import { FileReadError, fileReadErrorResponse } from '../../shared/files/fileReadError'
 import { mediaPreviewLocationSchema } from '../../shared/files/mediaPreview'
 import { taskFilesRpc } from '../../shared/files/taskFileApi'
+import { readLocalChatErrorCode } from '../../shared/runtime/localChatError'
 import { skillsRpc } from '../../shared/skills/skillApi'
 import { sameLinuxWorkspace } from '../../shared/spaces/linuxWorkspace'
 import { spaceFilesRpc } from '../../shared/spaces/spaceFileApi'
@@ -75,7 +76,18 @@ export async function handleMediaRequest(request: Request, runtime: Pick<BuddySe
         revision: Number(url.searchParams.get('revision')),
         path: url.searchParams.get('path'),
       })
-      return await createMediaResponse(request, () => runtime.request(spaceFilesRpc.resolveMedia.method, input, { signal: request.signal }), executable, imagesOnly)
+      return await createMediaResponse(request, async () => {
+        try {
+          return await runtime.request(spaceFilesRpc.resolveMedia.method, input, { signal: request.signal })
+        }
+        catch (error) {
+          // The URL was already parsed. A missing or superseded directory binding
+          // invalidates this workspace URL, independently of published artifacts.
+          if (readLocalChatErrorCode(error) === 'VALIDATION_FAILED')
+            throw new FileReadError('FILE_NOT_FOUND')
+          throw error
+        }
+      }, executable, imagesOnly)
     }
     return new Response(null, { status: 404 })
   }

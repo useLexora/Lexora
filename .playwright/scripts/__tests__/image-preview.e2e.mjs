@@ -38,8 +38,19 @@ test('skill image resources decode through their scoped URL and deny reads after
   const url = await image.getAttribute('src')
   expect(url).toMatch(/^lexora-file:\/\/skill-preview\//)
   expect(await inspect(app, url)).toMatchObject({ status: 200, type: 'image/png', bytes: [...original] })
+  await image.click()
+  const viewer = page.locator('.buddy-image-viewer:visible')
+  const copy = viewer.getByRole('button', { name: '复制图片', exact: true })
+  await expect(copy).toBeEnabled()
+  await copy.click()
+  await expect(viewer.locator('[role=status]')).toHaveText('图片已复制')
+  const opened = await viewer.locator('.viewer-canvas img').getAttribute('src')
   await fs.rm(source, { recursive: true })
   expect(await inspect(app, url)).toMatchObject({ status: 404, bytes: [] })
+  // The skill watcher can close the drawer first. In either order the old
+  // session must stop returning bytes to a renderer export request.
+  await expect.poll(() => page.evaluate(async src => (await fetch(src)).ok, opened)).toBe(false)
+  await expect(viewer).toBeHidden()
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
@@ -99,7 +110,8 @@ test('images use scoped streams in both views and recover from decode failure wi
       await window.lexoraDesktop.localChat.spaces.update({ spaceId, name: '文件产物验收', memoryScope: 'space_only', primaryDirectory: null })
     }, fileUrl)
     expect(await inspect(app, fileUrl)).toMatchObject({ status: 404, bytes: [] })
-    expect(await inspect(app, artifactUrl)).toMatchObject({ status: 404, bytes: [] })
+    // Published artifacts retain their own read grant after the directory is unbound.
+    expect(await inspect(app, artifactUrl)).toMatchObject({ status: 200, type: 'image/png', bytes: [...original] })
   })
 })
 

@@ -18,6 +18,7 @@ export function fileReadErrorCode(error: unknown): FileReadErrorCode {
   const codes: Record<string, FileReadErrorCode> = {
     FILE_NOT_FOUND: 'FILE_NOT_FOUND',
     ARTIFACT_NOT_FOUND: 'FILE_NOT_FOUND',
+    SKILL_NOT_FOUND: 'FILE_NOT_FOUND',
     ENOENT: 'FILE_NOT_FOUND',
     ENOTDIR: 'FILE_NOT_FOUND',
     PATH_NOT_FOUND: 'FILE_NOT_FOUND',
@@ -40,8 +41,11 @@ export function fileReadErrorCode(error: unknown): FileReadErrorCode {
   const seen = new Set<object>()
   while (error && typeof error === 'object' && !seen.has(error)) {
     seen.add(error)
-    if ('code' in error && typeof error.code === 'string' && codes[error.code])
+    if ('code' in error && typeof error.code === 'string' && Object.hasOwn(codes, error.code))
       return codes[error.code]!
+    const data = 'data' in error ? error.data : null
+    if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' && Object.hasOwn(codes, data.code))
+      return codes[data.code]!
     error = 'cause' in error ? error.cause : undefined
   }
   return 'FILE_READ_FAILED'
