@@ -118,7 +118,10 @@ class DesktopWorkflowInstrumentedTest {
                 if (config.optBoolean("networkRecovery")) {
                     waitFor { MobileUiTestDriver.enabled("发送") }
                     File(context.filesDir, "desktop-$token-network-ready.json").writeText("ready")
-                    waitFor(30000) { MobileUiTestDriver.exists("发送") && !MobileUiTestDriver.enabled("发送") }
+                    waitFor(30000) { MobileUiTestDriver.exists("发送") && !MobileUiTestDriver.enabled("发送") && MobileUiTestDriver.existsTag("header-reconnect-line") }
+                    assertTrue(MobileUiTestDriver.visibleText("Input model"))
+                    assertFalse(MobileUiTestDriver.enabled("Input model"))
+                    assertFalse(MobileUiTestDriver.contains(app.uselexora.mobile.i18n.mobileText(R.string.send_offline)))
                     scenario.recreate()
                     waitFor { input() == "发送期间继续写的下一条😀" }
                     assertEquals(0, store.outbox(owner).count { it.method == "chat.submitInput" })
@@ -143,7 +146,8 @@ class DesktopWorkflowInstrumentedTest {
                     assertEquals("发送期间继续写的下一条😀", input())
                     waitFor { avatarVisible() }
                     File(context.filesDir, "desktop-$token-offline.json").writeText("ready")
-                    waitFor { MobileUiTestDriver.enabled("发送") }
+                    waitFor { MobileUiTestDriver.enabled("发送") && !MobileUiTestDriver.existsTag("header-reconnect-line") }
+                    assertTrue(MobileUiTestDriver.enabled("Input model"))
                     assertFalse(MobileUiTestDriver.contains("暂时无法到达服务"))
                     val reconnected = connection.connect()!!
                     try {
