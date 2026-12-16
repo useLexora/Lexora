@@ -115,6 +115,7 @@ export default {
   'desktop.imagePreview.copied': '图片已复制',
   'desktop.imagePreview.copyFailed': '复制失败，图片可能不可用或超过大小限制。',
   'desktop.imagePreview.save': '保存原图',
+  'desktop.imagePreview.saved': '已保存原图',
   'desktop.imagePreview.saveFailed': '保存失败，请检查图片是否仍可访问。',
   'desktop.imagePreview.fit': '适应窗口',
   'desktop.imagePreview.originalSize': '原始尺寸',

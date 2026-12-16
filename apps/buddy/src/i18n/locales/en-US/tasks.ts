@@ -117,6 +117,7 @@ export default {
   'desktop.imagePreview.copied': 'Image copied',
   'desktop.imagePreview.copyFailed': 'Could not copy the image. It may be unavailable or exceed the size limit.',
   'desktop.imagePreview.save': 'Save original',
+  'desktop.imagePreview.saved': 'Original saved',
   'desktop.imagePreview.saveFailed': 'Could not save the image. Check that it is still accessible.',
   'desktop.imagePreview.fit': 'Fit to window',
   'desktop.imagePreview.originalSize': 'Original size',

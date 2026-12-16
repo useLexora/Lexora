@@ -31,7 +31,10 @@ export function useArtifactPreview(options: ArtifactPreviewOptions) {
       : null
   })
   const previewUrl = computed(() => previewFailed.value ? null : imageUrl.value)
-  const previewSources = computed(() => previewUrl.value ? [previewUrl.value] : [])
+  const previewItems = computed(() => {
+    const artifact = options.artifact()
+    return previewUrl.value ? [{ id: artifact.artifactId, origin: 'artifact' as const, name: artifact.name, mimeType: artifact.mimeType, src: previewUrl.value }] : []
+  })
 
   watch(imageUrl, () => {
     imageDiagnosis?.abort()
@@ -104,7 +107,7 @@ export function useArtifactPreview(options: ArtifactPreviewOptions) {
     openPreview,
     previewIndex,
     previewOpen,
-    previewSources,
+    previewItems,
     previewUrl,
     textPreview: readonly(textPreview),
     textPreviewError: readonly(textPreviewError),

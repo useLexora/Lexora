@@ -24,7 +24,7 @@ import { subscribe } from './subscribe'
 // eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
 const platform = process.platform
 
-export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
+export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
   const quitListeners = new Set<(requestId: string) => Promise<boolean>>()
   async function prepareQuit(_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) {
     const requestId = input?.requestId
@@ -209,6 +209,11 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
         DESKTOP_IPC_CHANNELS.appOpenReleasePage,
         { url },
       ),
+    }),
+    imagePreview: Object.freeze({
+      open: (token: string, src: string, name?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewOpen, { token, src, name }),
+      release: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewRelease, token),
+      save: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewSave, token),
     }),
     clipboard: Object.freeze({
       writeImage: (png: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardWriteImage, { png }),

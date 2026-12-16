@@ -75,7 +75,7 @@ const selection = useResourceSelectionQuote({
 })
 
 const { t } = useBuddyI18n(() => props.language)
-const { refreshText, failImage, previewError, openPreview, previewIndex, previewOpen, previewSources, previewUrl, textPreview, textPreviewError, textPreviewLoading } = useArtifactPreview({
+const { refreshText, failImage, previewError, openPreview, previewIndex, previewOpen, previewItems, previewUrl, textPreview, textPreviewError, textPreviewLoading } = useArtifactPreview({
   artifact: () => props.artifact,
   imageEnabled: () => image.value,
   textEnabled: () => handler.value ? handler.value.input === 'text' : isTextArtifactMimeType(props.artifact.mimeType),
@@ -101,8 +101,7 @@ watch(textPreview, selection.close, { flush: 'sync' })
       v-model:current="previewIndex"
       v-model:show="previewOpen"
       :language="language"
-      :sources="previewSources"
-      :names="[artifact.name]"
+      :items="previewItems"
       :reference-image="referenceImage"
     />
 

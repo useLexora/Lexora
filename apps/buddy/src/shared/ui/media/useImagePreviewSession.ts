@@ -1,0 +1,85 @@
+import type { OpenedImage } from '@buddy-electron/shared/imagePreview'
+import type { Ref } from 'vue'
+import type { ImagePreviewProps, ImagePreviewView, PerformAction } from './imagePreviewChannel'
+import { computed, shallowRef, watch } from 'vue'
+import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { copyPreviewSource } from './useImagePreviewActions'
+
+export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<number>, show: Ref<boolean>) {
+  const index = computed(() => Math.max(0, Math.min(current.value, props.items.length - 1)))
+  const selected = computed(() => show.value ? props.items[index.value] : undefined)
+  const opened = shallowRef<OpenedImage>()
+  const unavailable = shallowRef(false)
+  let pending: AbortController | undefined
+
+  watch([() => selected.value?.id, () => selected.value?.src], async ([, src], _, onCleanup) => {
+    opened.value = undefined
+    unavailable.value = false
+    if (!src)
+      return
+    const api = requireDesktopApi().imagePreview
+    const token = crypto.randomUUID()
+    let active = true
+    onCleanup(() => {
+      active = false
+      pending?.abort()
+      pending = undefined
+      void api.release(token).catch(() => {})
+    })
+    try {
+      const image = await api.open(token, src, selected.value?.name)
+      if (active)
+        opened.value = image
+    }
+    catch {
+      if (active)
+        unavailable.value = true
+    }
+  }, { immediate: true, flush: 'sync' })
+
+  const view = computed<ImagePreviewView>(() => {
+    const image = opened.value
+    return {
+      current: index.value,
+      count: props.items.length,
+      id: selected.value?.id ?? '',
+      alt: selected.value?.alt,
+      name: image?.name ?? selected.value?.name ?? '',
+      image: image && { src: image.src, name: image.name, mimeType: image.mimeType },
+      unavailable: unavailable.value,
+      language: props.language,
+      clickToInspect: props.clickToInspect,
+      canReference: !!props.referenceImage,
+      referenced: props.referenced,
+    }
+  })
+
+  const perform: PerformAction = async (action, src) => {
+    const image = opened.value
+    if (pending || !image || image.src !== src || !show.value)
+      return 'failed'
+    const controller = new AbortController()
+    pending = controller
+    try {
+      switch (action) {
+        case 'reference':
+          return !props.referenced && await props.referenceImage?.(index.value) ? 'success' : 'failed'
+        case 'copy':
+          await copyPreviewSource(src, controller.signal)
+          return 'success'
+        case 'save':
+          return await requireDesktopApi().imagePreview.save(image.token) === 'saved' ? 'success' : 'cancelled'
+        default:
+          return 'failed'
+      }
+    }
+    catch {
+      return controller.signal.aborted ? 'cancelled' : 'failed'
+    }
+    finally {
+      if (pending === controller)
+        pending = undefined
+    }
+  }
+  return { view, perform }
+}

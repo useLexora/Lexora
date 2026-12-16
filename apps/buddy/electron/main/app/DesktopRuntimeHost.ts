@@ -45,6 +45,7 @@ import { registerExtensionImageReadingRpc } from '../extensions/registerExtensio
 import { registerExtensionImageRpc } from '../extensions/registerExtensionImageRpc'
 import { registerExtensionModelRpc } from '../extensions/registerExtensionModelRpc'
 import { registerExtensionShellRpc } from '../extensions/registerExtensionShellRpc'
+import { ImagePreviewSession } from '../images/ImagePreviewSession'
 import { OcrService } from '../images/OcrService'
 import { DesktopNetwork } from '../network/DesktopNetwork'
 import { HostWebService } from '../network/HostWebService'
@@ -70,6 +71,7 @@ export class DesktopRuntimeHost {
   extensionSkills: ReturnType<typeof registerExtensionIpc>['skills'] | null = null
   extensionCapabilities: ReturnType<typeof registerExtensionIpc>['capabilities'] | null = null
   extensionStorage: Pick<ReturnType<typeof registerExtensionIpc>, 'withStoppedStorage'> | null = null
+  readonly imagePreview = new ImagePreviewSession()
   readonly contextPanel: ContextPanelHost
   readonly configStore: LexoraConfigStore
   readonly #environment: DesktopEnvironment
@@ -388,7 +390,7 @@ export class DesktopRuntimeHost {
     })
     service.start()
     this.performance.start()
-    this.#subscriptions.push(installAttachmentProtocol(service), installAvatarProtocol(service))
+    this.#subscriptions.push(installAttachmentProtocol(service, this.imagePreview), installAvatarProtocol(service))
     this.#subscriptions.push(installRendererProtocol())
   }
 

@@ -17,6 +17,7 @@ import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference } from './des
 import type { DesktopCommandId, DesktopPlatform } from './desktopCommands'
 import type { DesktopUpdateApi, DesktopUpdateCapabilities, DesktopUpdateCheckResult } from './desktopUpdates'
 import type { DesktopWindowControls } from './desktopWindowControls'
+import type { ImagePreviewApi } from './imagePreview'
 import type { LocalChatApi } from './localChatApi'
 import { BUDDY_DEFAULT_PERMISSION_MODE } from '../../shared/permissions/permissionMode'
 import { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS } from './desktopChatWelcome'
@@ -135,6 +136,9 @@ export const DESKTOP_IPC_CHANNELS = {
   browserStop: 'lexora:browser:stop',
   browserReturnControl: 'lexora:browser:return-control',
   browserTakeControl: 'lexora:browser:take-control',
+  imagePreviewOpen: 'lexora:image-preview:open',
+  imagePreviewRelease: 'lexora:image-preview:release',
+  imagePreviewSave: 'lexora:image-preview:save',
   clipboardWriteText: 'lexora:clipboard:write-text',
   clipboardWriteImage: 'lexora:clipboard:write-image',
   commandExecute: 'lexora:command:execute',
@@ -387,6 +391,7 @@ export interface LexoraDesktopApi {
     openReleasePage: (url: string) => Promise<void>
   }
   browser: DesktopBrowserApi
+  imagePreview: ImagePreviewApi
   clipboard: {
     getFilePath: (file: File) => string
     writeText: (text: string, html?: string) => Promise<void>

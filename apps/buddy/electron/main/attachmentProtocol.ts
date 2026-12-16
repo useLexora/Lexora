@@ -1,3 +1,4 @@
+import type { ImagePreviewSession } from './images/ImagePreviewSession'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { dirname } from 'node:path'
 import process from 'node:process'
@@ -12,7 +13,7 @@ import { createAttachmentPreviewCache } from './attachmentPreviewCache'
 import { handleMediaRequest } from './mediaProtocol'
 import { resolveDevelopmentRendererUrl } from './security/navigationPolicy'
 
-export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>): () => void {
+export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSession): () => void {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const developmentUrl = resolveDevelopmentRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
   const rendererOrigin = developmentUrl ? new URL(developmentUrl).origin : 'lexora-app://renderer'
@@ -35,6 +36,8 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
       return new Response(null, { status: 405 })
 
     const url = new URL(request.url)
+    if (url.hostname === 'opened-image')
+      return images.response(request.url)
     if (url.hostname === 'local-preview') {
       try {
         const [draftId, resourceId, extra] = url.pathname.slice(1).split('/').map(decodeURIComponent)

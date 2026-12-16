@@ -1,5 +1,6 @@
+import type { ImagePreviewAction, PerformAction } from './imagePreviewChannel'
 import { CLIPBOARD_IMAGE_MAX_BYTES, CLIPBOARD_IMAGE_MAX_PIXELS } from '@buddy-electron/shared/desktopClipboard'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 
 async function readPreviewBlob(src: string, signal: AbortSignal) {
@@ -37,68 +38,36 @@ export async function copyPreviewSource(src: string, signal: AbortSignal) {
   }
 }
 
-export function useImagePreviewActions(source: () => string, name: () => string, copySource = copyPreviewSource) {
-  const busy = shallowRef(false)
-  const feedback = shallowRef<'desktop.imagePreview.copied' | 'desktop.imagePreview.copyFailed' | 'desktop.imagePreview.saveFailed' | 'desktop.imagePreview.referenced' | 'desktop.imagePreview.referenceFailed' | null>(null)
-  let request: AbortController | null = null
-  const downloads = new Map<string, ReturnType<typeof setTimeout>>()
+const messages = {
+  copy: { success: 'desktop.imagePreview.copied', failed: 'desktop.imagePreview.copyFailed' },
+  save: { success: 'desktop.imagePreview.saved', failed: 'desktop.imagePreview.saveFailed' },
+  reference: { success: 'desktop.imagePreview.referenced', failed: 'desktop.imagePreview.referenceFailed' },
+} as const
 
-  function cancel() {
-    request?.abort()
-    request = null
-    busy.value = false
-    feedback.value = null
-  }
+export function useImagePreviewActions(source: () => string, perform: PerformAction) {
+  const action = shallowRef<ImagePreviewAction>()
+  const busy = computed(() => !!action.value)
+  const feedback = shallowRef<(typeof messages)[ImagePreviewAction]['success' | 'failed']>()
 
-  async function run(action: 'copy' | 'save') {
-    if (busy.value || !source())
-      return
-    const controller = new AbortController()
-    request = controller
-    busy.value = true
-    feedback.value = null
+  watch(source, () => {
+    action.value = undefined
+    feedback.value = undefined
+  }, { flush: 'sync' })
+
+  async function run(kind: ImagePreviewAction) {
     const src = source()
-    const filename = name()
-    try {
-      if (action === 'copy') {
-        await copySource(src, controller.signal)
-        if (!controller.signal.aborted)
-          feedback.value = 'desktop.imagePreview.copied'
-      }
-      else {
-        const blob = await readPreviewBlob(src, controller.signal)
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        link.download = filename
-        link.click()
-        downloads.set(url, setTimeout(() => {
-          URL.revokeObjectURL(url)
-          downloads.delete(url)
-        }, 30_000))
-      }
-    }
-    catch {
-      if (!controller.signal.aborted)
-        feedback.value = action === 'copy' ? 'desktop.imagePreview.copyFailed' : 'desktop.imagePreview.saveFailed'
-    }
-    finally {
-      if (request === controller) {
-        request = null
-        busy.value = false
-      }
-    }
+    if (busy.value || !src)
+      return false
+    action.value = kind
+    feedback.value = undefined
+    const result = await perform(kind, src)
+    if (source() !== src)
+      return false
+    action.value = undefined
+    if (result !== 'cancelled')
+      feedback.value = messages[kind][result]
+    return result === 'success'
   }
 
-  watch(source, cancel, { flush: 'sync' })
-  onScopeDispose(() => {
-    cancel()
-    for (const [url, timer] of downloads) {
-      clearTimeout(timer)
-      URL.revokeObjectURL(url)
-    }
-    downloads.clear()
-  })
-
-  return { busy, feedback, copy: () => run('copy'), save: () => run('save') }
+  return { busy, action, feedback, run }
 }

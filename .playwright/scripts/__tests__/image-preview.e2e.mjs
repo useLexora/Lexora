@@ -102,3 +102,72 @@ test('images use scoped streams in both views and recover from decode failure wi
     expect(await inspect(app, artifactUrl)).toMatchObject({ status: 404, bytes: [] })
   })
 })
+
+test('the viewer copies and saves the displayed snapshot even after a file is replaced', async ({ buddy }) => {
+  await withArtifactPreview(buddy, {
+    label: 'image-snapshot',
+    async prepare(directory) {
+      await fs.writeFile(path.join(directory, 'photo.png'), original)
+      return ['photo.png']
+    },
+  }, async ({ app, page, directory, output }) => {
+    const card = output('photo.png')
+    await card.hover()
+    await card.locator('.buddy-artifact-collection__open').click()
+    const image = page.locator('.desktop-artifact-context-surface:visible .desktop-artifact-context-surface__preview-trigger img')
+    await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(80)
+    await image.click()
+    const viewer = page.locator('.buddy-image-viewer:visible')
+    const button = name => viewer.getByRole('button', { name, exact: true })
+    const status = viewer.locator('[role=status]')
+    await expect(button('复制图片')).toBeEnabled()
+    await expect(viewer.locator('header')).toContainText('photo.png')
+    const src = await viewer.locator('.viewer-canvas img').getAttribute('src')
+    expect(src).toMatch(/^lexora-attachment:\/\/opened-image\//)
+    await fs.writeFile(path.join(directory, 'photo.png'), recovered)
+    const target = path.join(directory, 'saved.png')
+    await app.evaluate(async ({ clipboard, dialog }, filePath) => {
+      await clipboard.clear()
+      let cancel = true
+      dialog.showSaveDialog = async () => {
+        if (cancel) {
+          cancel = false
+          return { canceled: true }
+        }
+        return { canceled: false, filePath }
+      }
+    }, target)
+    await button('复制图片').click()
+    await expect(status).toHaveText('图片已复制')
+    const size = await app.evaluate(async ({ clipboard }) => {
+      const item = (await clipboard.read()).find(item => item.types.includes('image/png'))
+      if (!item)
+        return null
+      const view = new DataView(await (await item.getType('image/png')).arrayBuffer())
+      return [view.getUint32(16), view.getUint32(20)]
+    })
+    expect(size).toEqual([80, 48])
+    await button('保存原图').click()
+    await expect(button('保存原图')).toBeEnabled()
+    await expect(status).toBeEmpty()
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+    await button('保存原图').click()
+    await expect(status).toHaveText('已保存原图')
+    expect(await fs.readFile(target)).toEqual(original)
+    await button('关闭大图').click()
+    await expect(viewer).toBeHidden()
+    await expect.poll(async () => (await inspect(app, src)).status).toBe(404)
+    await card.hover()
+    await card.locator('.buddy-artifact-collection__more').click()
+    await page.locator('.n-dropdown-menu:visible').getByText('在文件中定位', { exact: true }).click()
+    const file = page.locator('.file-preview:visible img').first()
+    await expect.poll(() => file.evaluate(element => element.naturalWidth)).toBe(120)
+    await file.click()
+    await expect(button('保存原图')).toBeEnabled()
+    await button('保存原图').click()
+    await expect(status).toHaveText('已保存原图')
+    expect(await fs.readFile(target)).toEqual(recovered)
+    await page.keyboard.press('Escape')
+    await expect(viewer).toBeHidden()
+  })
+})
