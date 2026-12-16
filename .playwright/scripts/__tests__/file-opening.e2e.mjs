@@ -481,7 +481,8 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     await expect(page.locator('.desktop-file-opening-settings')).toContainText(`已保留原选择（${providerId}）`)
 
     await tasks(page)
-    await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click()
+    const fileTab = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+    await fileTab.click()
     await expect(page.locator('.file-editor:visible .desktop-document-content__markdown')).toContainText('This paragraph exists only in the working copy.')
     await card.getByRole('button', { name: 'report.md', exact: true }).click()
     await expect(page.locator('.desktop-artifact-context-surface:visible')).toBeVisible()
@@ -497,7 +498,7 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
       await expect(control).toContainText(pluginName)
     }
     await tasks(page)
-    await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).click()
+    await fileTab.click()
     await expectReader(app, page, draftText, 'report.md')
     await card.getByRole('button', { name: 'report.md', exact: true }).click()
     await expectReader(app, page, diskText, 'report.md')
