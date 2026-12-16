@@ -4,6 +4,7 @@ import app.uselexora.mobile.i18n.MobileStrings
 import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
+import app.uselexora.mobile.session.MobileConnectionPhase
 import android.icu.text.RelativeDateTimeFormatter
 import android.view.Gravity
 import android.view.ViewGroup
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,7 +84,7 @@ fun MobileShell(
         if (manualReconnect && state.connected) {
             manualReconnect = false
             reconnectMessages.showSnackbar(mobileText(R.string.service_restored))
-        } else if (manualReconnect && state.connectionPhase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) {
+        } else if (manualReconnect && state.connectionPhase == MobileConnectionPhase.Unavailable) {
             manualReconnect = false
             state.connectionFailure?.let { reconnectMessages.showSnackbar(it.connectionMessage()) }
         }
@@ -310,6 +312,8 @@ fun MobileShell(
 
 @Composable
 private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updating: Boolean, more: () -> Unit) {
+    val conversation = state.screen == MobileScreen.Conversation
+    val connecting = conversation && !state.connected && (state.connectionPhase == MobileConnectionPhase.Connecting || state.connectionPhase == MobileConnectionPhase.Retrying)
     val title = when (state.screen) {
         MobileScreen.Workbench -> mobileText(R.string.label_workspace)
         MobileScreen.Spaces -> mobileText(R.string.label_spaces)
@@ -322,7 +326,6 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updat
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val conversation = state.screen == MobileScreen.Conversation
             HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
             Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when (state.screen) {
@@ -337,11 +340,21 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updat
                         Icon(Icons.Outlined.Inventory2, mobileText(if (state.discovery.archived) R.string.mobile_show_active_tasks else R.string.mobile_show_archived_tasks), Modifier.size(20.dp))
                     }
                 }
-                MobileScreen.Conversation -> if (!state.newTaskOpening) HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
+                MobileScreen.Conversation -> if (!state.newTaskOpening) {
+                    if (!state.connected && !connecting && state.devices.any { it.selected }) {
+                        val disconnected = mobileText(R.string.label_disconnected)
+                        HeaderAction(mobileText(R.string.label_reconnect), Icons.Outlined.LinkOff,
+                            Modifier.testTag("header-reconnect").semantics { stateDescription = disconnected }, plain = true) {
+                            act(MobileAction.Reconnect)
+                        }
+                    }
+                    HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
+                }
                 else -> HeaderAction(mobileText(R.string.mobile_phone_settings), Icons.Outlined.Tune, action = more)
             }
         }
-        if (state.screen == MobileScreen.Tasks || state.screen == MobileScreen.Conversation) key(state.partition, state.screen, state.topic, state.selectedSpaceId) {
+        if (conversation) HeaderReconnectLine(connecting, Modifier.align(Alignment.BottomCenter))
+        if (state.screen == MobileScreen.Tasks || conversation) key(state.partition, state.screen, state.topic, state.selectedSpaceId) {
             val list = state.screen == MobileScreen.Tasks
             HeaderSyncLine(updating, if (list) R.string.label_syncing_tasks else R.string.mobile_showing_phone_content_updating,
                 if (list) 20.dp else 16.dp, Modifier.align(Alignment.BottomCenter))
