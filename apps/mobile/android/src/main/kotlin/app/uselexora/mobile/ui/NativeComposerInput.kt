@@ -65,7 +65,7 @@ internal fun NativeComposerInput(
                 input.hint = mobileText(R.string.label_what_would_you_like_lexora_to_do)
                 input.isEnabled = enabled
                 input.minLines = 1
-                input.maxLines = if (fullscreen) Int.MAX_VALUE else 6
+                input.maxLines = if (fullscreen) Int.MAX_VALUE else 4
                 input.gravity = Gravity.TOP or Gravity.START
             },
             modifier = Modifier.weight(1f).then(if (fullscreen) Modifier.fillMaxHeight() else Modifier.heightIn(min = 44.dp.coerceAtMost(maxHeight), max = maxHeight))

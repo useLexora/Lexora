@@ -27,7 +27,13 @@ async function mount(turnWindow = false) {
   })
   const photo = shallowRef<NonNullable<Resource['photo']>>({ revision: 'v1', status: 'idle' })
   const image = { id: 'attachment:photo', name: 'camera.jpg', description: 'Image · 18 KB', available: true }
-  const file = { id: 'attachment:doc', name: 'notes.txt', description: 'Text · 1 KB', available: true }
+  const file: Resource = {
+    id: 'attachment:doc',
+    name: 'Budget.😀.v2.XLSX',
+    description: 'Spreadsheet · 1 KB',
+    available: true,
+    fileCard: { title: 'Budget.😀.v2', format: 'XLSX', tone: 'sheet' },
+  }
   const actions: ReaderActionInput[] = []
   const app = createApp({
     render: () => h(ReaderMessageView, {
@@ -83,19 +89,23 @@ async function mount(turnWindow = false) {
   return { root, photo, actions, visible }
 }
 
-it('opens a versioned photo from its filename without fetching it on a compact connection; a cached thumbnail stays visible', async () => {
+it('probes a visible compact photo, falls back to an actionable reference on local miss and displays a later preview', async () => {
   const { root, actions, photo, visible } = await mount(true)
   await visible(true)
-  const button = root.querySelector<HTMLButtonElement>('.resource-link')!
-  expect(button.textContent).toContain('camera.jpg')
-  expect(actions).toEqual([])
+  expect(actions).toEqual([{ action: 'photo-thumbnail', id: 'msg', resourceId: 'attachment:photo', revision: 'v1' }])
+  photo.value = { revision: 'v1', status: 'unavailable' }
+  await nextTick()
+  const button = root.querySelector<HTMLButtonElement>('.photo-reference')!
+  expect(button.textContent).toContain('Tap to load')
+  expect(button.textContent).not.toContain('camera.jpg')
+  expect(button.getAttribute('aria-label')).toContain('camera.jpg')
   button.click()
-  expect(actions).toEqual([{ action: 'resource', id: 'msg', resourceId: 'attachment:photo', revision: 'v1' }])
+  expect(actions.at(-1)).toEqual({ action: 'resource', id: 'msg', resourceId: 'attachment:photo', revision: 'v1' })
   photo.value = { ...photo.value, status: 'ready', thumbnail }
   await nextTick()
   await visible(true)
   expect(root.querySelector('img')?.src).toBe(thumbnail)
-  expect(actions).toHaveLength(1)
+  expect(actions).toHaveLength(2)
 })
 
 it('requests only near the viewport, keeps retry inside the slot and preserves native preview for both kinds of file', async () => {
@@ -126,12 +136,20 @@ it('requests only near the viewport, keeps retry inside the slot and preserves n
   const preview = slot.querySelector<HTMLButtonElement>('.photo-preview')!
   expect(preview.getAttribute('aria-label')).toContain('camera.jpg · Image · 18 KB')
   preview.click()
-  const ordinary = root.querySelector<HTMLButtonElement>('.resource-link')!
-  expect(ordinary.textContent).toContain('notes.txt')
+  const ordinary = root.querySelector<HTMLButtonElement>('.message-file')!
+  expect(ordinary.getAttribute('aria-label')).toContain('Budget.😀.v2.XLSX · Spreadsheet · 1 KB')
+  expect(ordinary.querySelector('.file-title')?.textContent).toBe('Budget.😀.v2')
+  expect(ordinary.querySelector('.format-sheet')?.textContent).toBe('XLSX')
   ordinary.click()
   expect(actions.slice(-2)).toEqual([
     { action: 'resource', id: 'msg', resourceId: 'attachment:photo', revision: 'v1' },
     { action: 'resource', id: 'msg', resourceId: 'attachment:doc' },
+  ])
+  for (const target of [ordinary, preview])
+    target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  expect(actions.slice(-2)).toEqual([
+    { action: 'resource', id: 'msg', resourceId: 'attachment:doc', options: true },
+    { action: 'resource', id: 'msg', resourceId: 'attachment:photo', revision: 'v1', options: true },
   ])
   img.dispatchEvent(new Event('error'))
   await nextTick()

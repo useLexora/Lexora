@@ -65,6 +65,7 @@ const en = {
   loadingImage: 'Loading image…',
   unavailableImage: 'Image unavailable',
   openImage: 'View image',
+  loadImage: 'Tap to load',
 }
 const zh: Record<keyof typeof en, string> = {
   previousBody: '前文尚未加载 · 阅读上一段',
@@ -128,6 +129,7 @@ const zh: Record<keyof typeof en, string> = {
   loadingImage: '图片加载中…',
   unavailableImage: '图片暂不可用',
   openImage: '查看图片',
+  loadImage: '点击加载',
 }
 
 export function useReaderStrings(source?: Readonly<Ref<string>>) {

@@ -310,6 +310,8 @@
         <item quantity="other">%1$d messages waiting to send</item>
     </plurals>
     <string name="preview_title">File preview</string>
+    <string name="previous_image">Previous image</string>
+    <string name="next_image">Next image</string>
     <string name="previous_page">Previous</string>
     <string name="next_page">Next</string>
     <string name="zoom_out">Zoom out</string>

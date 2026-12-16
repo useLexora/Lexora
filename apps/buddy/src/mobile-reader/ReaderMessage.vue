@@ -8,6 +8,7 @@ import MessageAvatar from './MessageAvatar.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
 import ReaderLiveBody from './ReaderLiveBody.vue'
 import ReaderMessageActions from './ReaderMessageActions.vue'
+import ReaderMessageFile from './ReaderMessageFile.vue'
 import ReaderMessagePhoto from './ReaderMessagePhoto.vue'
 import { useReaderStrings } from './readerStrings'
 import { useReaderBranch } from './useReaderBranches'
@@ -68,7 +69,11 @@ async function copy(text: string) {
           v-if="message.role === 'user' && resource.photo" :key="resource.photo.revision"
           :resource="resource" :photo="resource.photo"
           @load="(revision, retry) => send({ action: 'photo-thumbnail', id: message.id, resourceId: resource.id, revision, ...(retry ? { retry: true } : {}) })"
-          @open="revision => action({ action: 'resource', id: message.id, resourceId: resource.id, revision })"
+          @open="(revision, options) => action({ action: 'resource', id: message.id, resourceId: resource.id, revision, options })"
+        />
+        <ReaderMessageFile
+          v-else-if="message.role === 'user'" :resource="resource"
+          @open="options => action({ action: 'resource', id: message.id, resourceId: resource.id, options })"
         />
         <button v-else class="resource-link" :disabled="!resource.available" @click="action({ action: 'resource', id: message.id, resourceId: resource.id })">
           <Document20Regular class="reader-icon resource-icon" />
@@ -76,7 +81,7 @@ async function copy(text: string) {
         </button>
       </template>
     </div>
-    <div v-if="message.text || message.role !== 'user'" class="message-body" :data-result-run-id="resultRun" :data-result-message-id="message.id">
+    <div v-if="message.text || message.error || message.notice || message.needsDetail || message.role !== 'user'" class="message-body" :data-result-run-id="resultRun" :data-result-message-id="message.id">
       <ReaderLiveBody v-if="message.role === 'assistant' && message.textRange && message.textRange.start > 0" :message="message" :send="send" @interact="emit('interact')" />
       <ChatMarkdownBody v-else-if="message.role === 'assistant' && message.text && message.markdown" :animate="false" :content="message.text" :is-dark="dark" :final="message.final" :allow-images="false" code-overflow="scroll" :write-clipboard-text="copy" />
       <p v-else-if="message.text" class="plain-message">

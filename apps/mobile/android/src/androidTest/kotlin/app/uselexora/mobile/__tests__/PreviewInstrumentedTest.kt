@@ -1,6 +1,9 @@
 package app.uselexora.mobile
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
@@ -19,6 +22,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.preview.*
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.ui.MobileAppearance
+import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.storage.TransferStore
+import app.uselexora.mobile.ui.ReaderMessagePhotos
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -150,6 +158,171 @@ class PreviewInstrumentedTest {
             }
         } finally { source.delete() }
     }
+    private fun gallery(block: (ActivityScenario<PreviewActivity>, File) -> Unit) {
+        val partition = "gallery-${UUID.randomUUID()}"
+        val files = mutableListOf<File>()
+        val photos = JSONArray()
+        TransferStore(context).use { transfers ->
+            try {
+                for (index in 1..3) {
+                    val id = UUID.randomUUID().toString()
+                    val name = "photo-$index.png"
+                    val source = File(File(context.filesDir, "exports").apply { mkdirs() }, "$id-$name")
+                    files.add(source)
+                    context.resources.openRawResource(if (index == 3) R.drawable.workbench_companion else R.mipmap.ic_lexora)
+                        .use { input -> source.outputStream().use { input.copyTo(it) } }
+                    val hash = MobileFiles.hash(source)
+                    val metadata = JSONObject().put("name", name).put("mimeType", "image/png").put("sizeBytes", source.length())
+                    val key = "attachment:$id"
+                    transfers.save(JSONObject().put("partition", partition).put("id", id).put("kind", "download").put("state", "ready")
+                        .put("path", source.absolutePath).put("prepared", metadata).put("resourceId", key)
+                        .put("expectedVersion", hash).put("contentVersion", hash).put("copyPurpose", "preview"))
+                    photos.put(JSONObject(metadata.toString()).put("kind", "attachment").put("resourceId", key)
+                        .put("revision", if (index == 1) "0".repeat(64) else hash).put("availability", "ready"))
+                }
+                val message = JSONObject().put("role", "user").put("resources", photos)
+                val snapshot = requireNotNull(ReaderMessagePhotos.gallery(listOf(message), photos.getJSONObject(1))).put("partition", partition)
+                val intent = Intent(context, PreviewActivity::class.java).putExtra("path", files[1].absolutePath)
+                    .putExtra("name", "photo-2.png").putExtra("mime", "image/png").putExtra("canFollowup", true)
+                    .putExtra("gallery", snapshot.toString())
+                ActivityScenario.launchActivityForResult<PreviewActivity>(intent).use { scenario ->
+                    ready(2)
+                    block(scenario, files[2])
+                }
+            } finally {
+                transfers.writableDatabase.delete("transfers", "partition=?", arrayOf(partition))
+                files.forEach { it.delete() }
+            }
+        }
+    }
+
+    private fun ready(index: Int) = MobileUiTestDriver.waitUntil {
+        MobileUiTestDriver.existsTag("preview-ready") && MobileUiTestDriver.exists("$index / 3") &&
+            MobileUiTestDriver.exists("photo-$index.png") && MobileUiTestDriver.existsTag("preview-more")
+    }
+
+    private fun drag(left: Boolean, pinch: Boolean = false) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val display = context.resources.displayMetrics
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, vararg positions: Float) {
+            val properties = Array(positions.size) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+            val coords = Array(positions.size) { MotionEvent.PointerCoords().apply {
+                x = display.widthPixels * positions[it]; y = display.heightPixels * .5f; pressure = 1f; size = 1f
+            } }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, positions.size, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+            SystemClock.sleep(16)
+        }
+        val start = if (pinch) .4f else if (left) .82f else .18f
+        val end = if (left) .18f else .82f
+        send(MotionEvent.ACTION_DOWN, start)
+        val pointer = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        if (pinch) send(MotionEvent.ACTION_POINTER_DOWN or pointer, start, 1 - start)
+        for (step in 1..12) {
+            val x = start + (end - start) * step / 12
+            if (pinch) send(MotionEvent.ACTION_MOVE, x, 1 - x) else send(MotionEvent.ACTION_MOVE, x)
+        }
+        if (pinch) send(MotionEvent.ACTION_POINTER_UP or pointer, end, 1 - end)
+        send(MotionEvent.ACTION_UP, end)
+    }
+
+    @Test fun imageSwipesStayInPlaceAndZoomedPansNeverChangePhotos() = gallery { scenario, _ ->
+        val driver = MobileUiTestDriver
+        assertFalse(driver.existsTag("preview-previous") || driver.existsTag("preview-next"))
+        assertTrue(requireNotNull(driver.bounds("2 / 3")).bottom < requireNotNull(driver.bounds("photo-2.png")).top)
+        var original: PreviewActivity? = null
+        fun value(index: Int): Float {
+            val matrix = FloatArray(9)
+            scenario.onActivity { it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID).imageMatrix.getValues(matrix) }
+            return matrix[index]
+        }
+        scenario.onActivity { original = it }
+        val fit = value(Matrix.MSCALE_X)
+        drag(left = true, pinch = true)
+        waitFor { value(Matrix.MSCALE_X) > 1.3f * fit }
+        val x = value(Matrix.MTRANS_X)
+        drag(left = true)
+        ready(2)
+        assertTrue(value(Matrix.MTRANS_X) < x)
+        scenario.onActivity { it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID).zoomBy(.25f) }
+        drag(left = false)
+        driver.waitUntil { driver.exists("1 / 3") && driver.existsTag("preview-retry") }
+        assertFalse(driver.existsTag("preview-more") || driver.existsTag("preview-followup"))
+        drag(left = false)
+        assertTrue(driver.exists("1 / 3"))
+        drag(left = true)
+        ready(2)
+        drag(left = true)
+        ready(3)
+        drag(left = true)
+        ready(3)
+        scenario.onActivity { assertSame(original, it) }
+        capture("image-gallery.png")
+        val theme = MobileAppearance.theme
+        try {
+            scenario.onActivity { MobileAppearance.selectTheme(it, "dark") }
+            scenario.recreate()
+            ready(3)
+            capture("image-gallery-dark.png")
+        } finally { scenario.onActivity { MobileAppearance.selectTheme(it, theme) } }
+        scenario.onActivity {
+            val image = it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID)
+            val actions = image.createAccessibilityNodeInfo().actionList
+            assertFalse(actions.any { action -> action.label == mobileText(R.string.next_image) })
+            val previous = actions.first { action -> action.label == mobileText(R.string.previous_image) }
+            assertTrue(image.performAccessibilityAction(previous.id, null))
+        }
+        ready(2)
+    }
+
+    @Test fun imageSaveShareOpenAndFollowupUseTheSwipedPhoto() = gallery { scenario, last ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val output = Uri.parse("content://app.uselexora.mobile.dev.test.file-workflow/output")
+        context.contentResolver.call(output, "reset", null, null)
+        val intents = java.util.concurrent.LinkedBlockingQueue<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? = when (intent.action) {
+                Intent.ACTION_CREATE_DOCUMENT -> {
+                    intents.add(intent)
+                    Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(output))
+                }
+                Intent.ACTION_CHOOSER -> {
+                    intents.add(requireNotNull(intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)))
+                    Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                }
+                else -> null
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            drag(left = true)
+            ready(3)
+            val expected = last.readBytes()
+            fun action(label: Int): Intent {
+                MobileUiTestDriver.clickTag("preview-more")
+                MobileUiTestDriver.click(mobileText(label))
+                return requireNotNull(intents.poll(10, TimeUnit.SECONDS))
+            }
+            assertEquals("photo-3.png", action(R.string.save_file).getStringExtra(Intent.EXTRA_TITLE))
+            MobileUiTestDriver.waitUntil { MobileUiTestDriver.exists(mobileText(R.string.file_saved)) }
+            assertArrayEquals(expected, context.contentResolver.openInputStream(output)!!.use { it.readBytes() })
+            val share = action(R.string.share_file)
+            assertEquals(Intent.ACTION_SEND, share.action)
+            val uri = requireNotNull(share.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            assertArrayEquals(expected, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+            val open = action(R.string.open_other_app)
+            assertEquals(Intent.ACTION_VIEW, open.action)
+            assertEquals(uri, open.data)
+            MobileUiTestDriver.clickTag("preview-followup")
+            assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
+            assertEquals(last.canonicalPath, scenario.result.resultData.getStringExtra("path"))
+            assertEquals("photo-3.png", scenario.result.resultData.getStringExtra("name"))
+            assertEquals("image/png", scenario.result.resultData.getStringExtra("mime"))
+        } finally { instrumentation.removeMonitor(monitor) }
+    }
+
     @Test fun imageGesturesKeepControlsStableAndFileActionsUseTheCurrentFile() {
         val source = file("png")
         context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> source.outputStream().use { input.copyTo(it) } }
@@ -167,6 +340,7 @@ class PreviewInstrumentedTest {
         try {
             ActivityScenario.launchActivityForResult<PreviewActivity>(intent).use { scenario ->
                 MobileUiTestDriver.waitUntil { MobileUiTestDriver.existsTag("preview-ready") }
+                assertFalse(MobileUiTestDriver.existsTag("preview-page"))
                 val title = requireNotNull(MobileUiTestDriver.bounds(name))
                 assertTrue(title.right <= requireNotNull(MobileUiTestDriver.bounds("更多选项")).left)
                 assertTrue(title.left >= requireNotNull(MobileUiTestDriver.bounds("返回")).right)

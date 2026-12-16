@@ -43,6 +43,7 @@ import androidx.core.content.FileProvider
 import app.uselexora.mobile.network.ApprovalDocuments
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.storage.TransferStore
+import app.uselexora.mobile.storage.panelIds
 import app.uselexora.mobile.network.MobileConnection
 import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.session.MobileConnectionSession
@@ -204,6 +205,7 @@ class MainActivity : ComponentActivity() {
         avatars = ReaderAvatars(this, schemas)
         connection = (application as MobileApplication).connection
         transfers = TransferStore(this)
+        ui.inputThumbnails = InputThumbnails(applicationContext, transfers)
         input = MobileComposerSession(store, ComposerMemory(store, transfers), disk, streamHandler, ::onUi)
         files = MobileFiles(this, transfers, store, connection)
         attachmentWork = ComposerAttachmentWork(store, transfers, files, ::attachmentChanged) { record, failure ->
@@ -345,7 +347,7 @@ class MainActivity : ComponentActivity() {
             isSaveEnabled = false
             hint = mobileText(R.string.label_what_would_you_like_lexora_to_do)
             textSize = 16f; gravity = Gravity.TOP
-            minLines = 1; maxLines = 6; setPadding(0, dp(10), 0, dp(10))
+            minLines = 1; maxLines = 4; setPadding(0, dp(10), 0, dp(6))
             background = null
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_NONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -364,6 +366,13 @@ class MainActivity : ComponentActivity() {
             LexoraTheme {
                 val connectedClient = if (ui.connected) client else null
                 val readerClient = connectedClient.takeUnless { ui.historyDetached }
+                val localDownloads = androidx.compose.runtime.remember(ui.downloadRecords) {
+                    ui.downloadRecords.orEmpty().filter { record ->
+                        record.state == app.uselexora.mobile.network.DownloadState.COMPLETED && !record.customFolder &&
+                            record.uri?.authority == android.provider.MediaStore.AUTHORITY && (record.totalBytes ?: 0L) in 1..THUMBNAIL_SOURCE_LIMIT &&
+                            (!record.resourceId.startsWith("attachment:") || record.contentVersion == record.revision)
+                    }.associateBy { ReaderArtifactKey(it.partition, it.resourceId, it.revision) }
+                }
                 ui.incomingMaterial?.let { IncomingMaterialPanel(it, ui, ::chooseMaterialDestination, ::dismissMaterial) }
                 MobileShell(ui, composer, ::handleAction, avatars, onDownloadAction = downloadActions::select) { modifier ->
                     WebMessageTimeline(ui.messages, ui.readerTopic, modifier, details, if (demo) ui.runs else ui.readerRuns,
@@ -377,10 +386,16 @@ class MainActivity : ComponentActivity() {
                                 ReaderArtifactKey(record.partition, record.resourceId, record.revision) to (record.bytes.toDouble() / size).coerceIn(0.0, 1.0)
                             }.toMap()
                         },
-                        artifactContext = ui.viewBranchId?.let { branchId -> ReaderArtifactContext(partition, branchId, readerClient, schemas) { connection, resource ->
+                        artifactContext = ReaderArtifactContext(partition, ui.viewBranchId.orEmpty(), readerClient, schemas,
+                            localFile = { owner, resource ->
+                                taskFileCopies.forThumbnail(owner, resource) ?: localDownloads[ReaderArtifactKey(owner,
+                                    resource.getString("resourceId"), resource.getString("revision"))]?.let(downloadActions::preview)
+                            },
+                            inputThumbnail = { ui.inputThumbnails?.cached(it) }, previewEpoch = ui.previewEpoch, savedCopies = localDownloads.keys,
+                        ) { connection, resource ->
                             val owner = connection.identity?.partition ?: throw ProtocolFailure("NOT_CONNECTED")
                             taskFileCopies.forThumbnail(owner, resource) ?: files.download(connection, resource, previewOnly = true)
-                        } }, onResourceActions = ::resourceActions,
+                        }, onResourceActions = ::resourceActions,
                         branches = ui.branches, selectedBranchId = ui.viewBranchId, onBranch = ::selectBranch,
                         onMessageMenu = { message, anchor, contextual, group -> prepareMessageAction(message, null, anchor, contextual, group) },
                         turn = ReaderTurnContext(conversationTarget, readerClient, ui.turnWindow, ui.activityGroups,
@@ -858,12 +873,13 @@ class MainActivity : ComponentActivity() {
                     val source = item.inputScope ?: continue
                     if (targetScope != null && source != targetScope) continue
                     val checked = try { CommandOutbox(store).reconcile(current, item) } catch (_: Exception) { continue }
+                    val echo = recoveredEcho(checked)
                     onUi {
                         if (partition != owner || client !== current || !foreground || scope != source) return@onUi
                         when (checked.state) {
                             "accepted" -> when (checked.localEffect?.optString("kind")) {
                                 "taskModel" -> { useConfirmedTaskModel(owner, source); refreshModelContext() }
-                                "submit", "send" -> acceptRecoveredInput(checked)
+                                "submit", "send" -> acceptRecoveredInput(checked, echo)
                                 else -> restoreInput()
                             }
                             "not_found" -> if (targetScope != null) reviewMissingInput(current, checked)
@@ -890,10 +906,11 @@ class MainActivity : ComponentActivity() {
                 if (isCurrent(owner) && foreground && current.isConnected) work {
                     val fresh = CommandOutbox(store).reconcile(current, checked)
                     if (fresh.state == "not_found") store.releaseComposerCommand(fresh, reviewed = true)
+                    val echo = recoveredEcho(fresh)
                     onUi {
                         refreshPendingOperations()
                         if (isCurrent(owner) && fresh.state == "accepted") {
-                            if (fresh.localEffect?.optString("kind") in setOf("send", "submit")) acceptRecoveredInput(fresh)
+                            if (fresh.localEffect?.optString("kind") in setOf("send", "submit")) acceptRecoveredInput(fresh, echo)
                             else restoreInput()
                         } else if (isCurrent(owner) && fresh.state in setOf("not_found", "not_received")) {
                             localEcho = null; sendIssue = null; restoreInput()
@@ -1394,7 +1411,7 @@ class MainActivity : ComponentActivity() {
         val owner = operationOwner()
         sendIssue = null
         val execution = executionConfig ?: run { if (ui.choosePermissionToSend) chooseExecution(); return }
-        val attachmentNames = ui.attachments.associate { it.id to it.name }
+        val snapshots = ui.attachments.associate { it.id to it.snapshot }
         val visibleRunIds = activeRuns(ui).mapTo(mutableSetOf()) { it.getString("id") }
         val sendingWhileWorking = method == "chat.startTurn" && scope.startsWith("conversation:") && visibleRunIds.isNotEmpty()
         val echo = if (method == "chat.startTurn" && !sendingWhileWorking) {
@@ -1403,7 +1420,8 @@ class MainActivity : ComponentActivity() {
             if (text.isBlank() && attachments.isEmpty()) return
             LocalInputEcho(owner, text, attachments, ui.messages)
         } else null
-        input.submit(sendingClient, method, visibleRunIds, execution, ::work, reviewed = reviewed, attachmentNames = attachmentNames, queued = { unchanged ->
+        input.submit(sendingClient, method, visibleRunIds, execution, ::work, reviewed = reviewed, attachments = snapshots, queued = { unchanged ->
+            ui.inputThumbnails?.handOff(snapshots.values)
             if (echo != null && isCurrent(owner)) {
                 localEcho?.let { details = details - it.id }; localEcho = echo
                 echo.nextEdit = !unchanged
@@ -1459,17 +1477,21 @@ class MainActivity : ComponentActivity() {
         displayedMessages = null
         displayAttachments(ui.attachments + echo.attachments)
     }
-    private fun acceptRecoveredInput(item: app.uselexora.mobile.storage.OutboxItem) {
-        val receipt = item.receipt ?: return
-        val intent = item.envelope.optJSONObject("intent")
-        val echo = intent?.optJSONObject("input")?.optJSONObject("content")?.let { content ->
-            val method = when (intent.optString("operation")) { "start" -> "chat.startTurn"; "edit" -> "chat.editUserMessage"; else -> return@let null }
-            AcceptedInputEcho.from(receipt, method, content, localEcho?.attachments.orEmpty().associate { it.id to it.name })
-        }
-        val destination = receipt.getJSONObject("target")
+    private fun recoveredEcho(item: app.uselexora.mobile.storage.OutboxItem): AcceptedInputEcho? {
+        val receipt = item.receipt?.takeIf { item.state == "accepted" } ?: return null
+        val intent = item.envelope.optJSONObject("intent") ?: return null
+        val submitted = intent.optJSONObject("input") ?: return null
+        val content = submitted.optJSONObject("content") ?: return null
+        val method = when (intent.optString("operation")) { "start" -> "chat.startTurn"; "edit" -> "chat.editUserMessage"; else -> return null }
+        val items = attachmentWork.boundItems(item.partition, item.inputScope.orEmpty(), submitted.optString("inputId"), content.panelIds(), false)
+        return AcceptedInputEcho.from(receipt, method, content, items.associate { it.id to it.snapshot })
+    }
+    private fun acceptRecoveredInput(item: app.uselexora.mobile.storage.OutboxItem, echo: AcceptedInputEcho?) {
+        val destination = item.receipt?.getJSONObject("target") ?: return
         acceptedInput(ConversationTarget.fromTarget(destination), echo, destination.has("queueId"))
     }
     private fun acceptedInput(target: ConversationTarget, echo: AcceptedInputEcho?, queued: Boolean) {
+        if (localEcho?.attachments?.isNotEmpty() == true) ui.previewEpoch++
         localEcho = null; sendIssue = null
         if (ui.screen != MobileScreen.Conversation) return
         if (conversationTarget == target && scope == target.localKey) {
@@ -2138,7 +2160,11 @@ class MainActivity : ComponentActivity() {
         if (scan != null) { scan.contents?.let { onPairingCode(it) }; return }
         if (requestCode == PREVIEW_REQUEST) {
             val target = pendingPreview; pendingPreview = null
-            if (resultCode == RESULT_OK && target != null) continueFromPreview(target, data?.getStringExtra("quote").orEmpty())
+            if (target?.optBoolean("gallery") == true) ui.previewEpoch++
+            if (resultCode == RESULT_OK && target?.has("scope") == true && data != null) {
+                target.put("path", data.getStringExtra("path")).put("name", data.getStringExtra("name")).put("mime", data.getStringExtra("mime"))
+                continueFromPreview(target, data.getStringExtra("quote").orEmpty())
+            }
             return
         }
         if (requestCode == SAVE_REQUEST) {
@@ -2492,6 +2518,7 @@ class MainActivity : ComponentActivity() {
         if (panel != null) ui.taskFiles = panel.copy(transfers = panel.transfers + (resourceId to (panel.transfers[resourceId] ?: TaskFileTransferState()).copy(loading = true, error = null, retryAction = action)))
         if (panel == null) showNotice(mobileText(R.string.file_preparing_copy))
         val followup = if (selectedTask != null && composer.isEnabled) JSONObject().put("id", store.newId()).put("partition", partition).put("scope", scope) else null
+        val gallery = if (action == R.string.preview_action) ReaderMessagePhotos.gallery(ui.messages, resource) else null
         work {
             val result = runCatching {
                 taskFileCopies.forAction(owner.partition, resource, retain = action != R.string.preview_action) ?: saved?.let(downloadActions::preview) ?: run {
@@ -2509,7 +2536,8 @@ class MainActivity : ComponentActivity() {
                     (resourceId to TaskFileTransferState(error = failure, localCopy = result.isSuccess, retryAction = action)))
                 if (!isCurrent(owner) || panel != null && ui.taskFiles?.id != panel.id) return@onUi
                 result.fold({ file ->
-                    useFile(file, resource.getString("name"), resource.optString("mimeType").takeUnless { it.isBlank() || it == "null" } ?: "application/octet-stream", action, followup)
+                    if (action == R.string.preview_action) ui.previewEpoch++
+                    useFile(file, resource.getString("name"), resource.optString("mimeType").takeUnless { it.isBlank() || it == "null" } ?: "application/octet-stream", action, followup, gallery)
                 }, {
                     if (panel == null) MobileDialog.showMessage(
                         activity = this,
@@ -2523,16 +2551,17 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun useFile(file: File, name: String, mime: String, action: Int, followup: JSONObject? = null) {
+    private fun useFile(file: File, name: String, mime: String, action: Int, followup: JSONObject? = null, gallery: JSONObject? = null) {
         if (action != R.string.share_file_title && action != R.string.save_to_files && action != R.string.preview_action && ApkInstall.matches(name, mime)) { installFile(file, name); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file, name)
         when (action) {
             R.string.preview_action -> {
                 val intent = Intent(this, PreviewActivity::class.java).putExtra("path", file.absolutePath).putExtra("name", name).putExtra("mime", mime)
-                if (followup == null) startActivity(intent)
+                if (followup == null && gallery == null) startActivity(intent)
                 else {
-                    pendingPreview = JSONObject(followup.toString()).put("path", file.absolutePath).put("name", name).put("mime", mime)
-                    startActivityForResult(intent.putExtra("canFollowup", true), PREVIEW_REQUEST)
+                    if (gallery != null) intent.putExtra("gallery", gallery.put("partition", partition).toString())
+                    pendingPreview = (followup ?: JSONObject()).put("gallery", gallery != null)
+                    startActivityForResult(intent.putExtra("canFollowup", followup != null), PREVIEW_REQUEST)
                 }
             }
             R.string.save_to_files -> {

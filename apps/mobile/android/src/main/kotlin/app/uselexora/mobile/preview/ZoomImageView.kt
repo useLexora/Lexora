@@ -27,7 +27,7 @@ class ZoomImageView(context: Context) : ImageView(context) {
     })
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
-        override fun onSingleTapConfirmed(event: MotionEvent): Boolean { performClick(); return true }
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean { if (isAttachedToWindow) performClick(); return true }
         override fun onDoubleTap(event: MotionEvent): Boolean { zoom = if (zoom > 1f) 1f else 2f; offsetX = 0f; offsetY = 0f; updateTransform(); return true }
         override fun onScroll(first: MotionEvent?, current: MotionEvent, dx: Float, dy: Float): Boolean {
             if (!scale.isInProgress) { offsetX -= dx; offsetY -= dy; updateTransform() }; return true
@@ -41,7 +41,15 @@ class ZoomImageView(context: Context) : ImageView(context) {
     fun display(bitmap: Bitmap?) { setImageBitmap(bitmap); zoom = 1f; offsetX = 0f; offsetY = 0f; updateTransform() }
     fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(1f, 4f); updateTransform() }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); updateTransform() }
-    override fun onTouchEvent(event: MotionEvent): Boolean { scale.onTouchEvent(event); gestures.onTouchEvent(event); return true }
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val capture = zoom > 1f || event.pointerCount > 1
+        scale.onTouchEvent(event)
+        gestures.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            parent?.requestDisallowInterceptTouchEvent(false)
+        else if (capture || zoom > 1f) parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
     override fun performClick(): Boolean { super.performClick(); return true }
     private fun updateTransform() {
         val image = drawable ?: return
