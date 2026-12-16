@@ -195,7 +195,7 @@ it('preserves an active partial download while removing abandoned partial files 
   await Promise.all([writeFile(active, 'active'), writeFile(abandoned, 'abandoned'), writeFile(recent, 'recent')])
   const yesterday = new Date(Date.now() - 25 * 60 * 60_000)
   await Promise.all([utimes(active, yesterday, yesterday), utimes(abandoned, yesterday, yesterday)])
-  await f.cache.cleanup(plan, update.name)
+  await f.cache.cleanup(plan, { activeDownload: update.name })
   expect(await readFile(active, 'utf8')).toBe('active')
   expect(await readFile(recent, 'utf8')).toBe('recent')
   await expect(readFile(abandoned)).rejects.toMatchObject({ code: 'ENOENT' })

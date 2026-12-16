@@ -70,11 +70,11 @@ describe('lexoraConfigStore', () => {
   it('defaults existing installations to stable and preserves explicit Beta choice across writes and restarts', async () => {
     const content = '[desktop]\nauto_download_updates=false\nfuture=true\n'
     const { store, configPath } = await createConfigStore(content)
-    expect((await store.read()).desktop).toMatchObject({ updateChannel: 'stable', autoDownloadUpdates: false })
+    expect((await store.read()).desktop).toMatchObject({ updateChannel: 'stable', autoDownloadUpdates: false, incrementalUpdates: true })
     expect(await readFile(configPath, 'utf8')).toBe(content)
-    await store.update({ desktop: { updateChannel: 'beta' } })
+    await store.update({ desktop: { updateChannel: 'beta', incrementalUpdates: false } })
     await store.update({ desktop: { language: 'en-US' } })
-    expect((await new LexoraConfigStore({ configPath }).read()).desktop).toMatchObject({ updateChannel: 'beta', autoDownloadUpdates: false })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop).toMatchObject({ updateChannel: 'beta', autoDownloadUpdates: false, incrementalUpdates: false })
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { update_channel: 'beta', future: true } })
     await store.update({ desktop: { updateChannel: 'stable' } })
     expect((await new LexoraConfigStore({ configPath }).read()).desktop.updateChannel).toBe('stable')

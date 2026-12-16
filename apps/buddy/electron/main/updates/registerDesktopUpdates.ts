@@ -45,8 +45,9 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
   const delivery = new DesktopUpdateDelivery({
     directory,
     cache: directory ? new DesktopUpdateCache(directory, policy, buddyVersion.version) : undefined,
-    get: runtime.network.download,
+    get: runtime.network.get,
     getDownloadSettings: () => runtime.config?.downloads,
+    isIncrementalEnabled: () => runtime.config?.desktop.incrementalUpdates ?? true,
     requestInstall,
     launchInstaller: async (path, update) => {
       const format = policy.distribution?.format
@@ -83,7 +84,7 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
       channel,
       fetchRelease: runtime.network.get,
       signal,
-      onRelease: (release, version) => delivery.discover(compareDesktopVersions(version, buddyVersion.version) > 0 || (version === buddyVersion.version && version === policy.linuxInstallation.failedVersion) ? policy.resolve(release, version) : { mode: 'release', reason: null, update: null, fallback: null }),
+      onRelease: (release, version, base) => delivery.discover(compareDesktopVersions(version, buddyVersion.version) > 0 || (version === buddyVersion.version && version === policy.linuxInstallation.failedVersion) ? policy.resolve(release, version, base) : { mode: 'release', reason: null, update: null, fallback: null }),
     }),
     canPresent: () => environment.startup.state.status === 'ready' && !!windows.window?.isFocused() && windows.window.isVisible(),
     isIdle: async () => {

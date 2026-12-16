@@ -16,6 +16,12 @@ export interface DesktopDistribution {
   signing: 'developer-id' | 'ad-hoc' | 'none'
 }
 
+export const MAX_UPDATE_DELTA_RATIO = 0.8
+
+export function archDeltaName(packageName: string, baseSha256: string): string {
+  return `${packageName}.from-${baseSha256}.delta.zst`
+}
+
 export function desktopUpdateArtifactName(format: DesktopPackageFormat, architecture: DesktopDistribution['architecture'], version: string): string {
   const definition = DESKTOP_PACKAGE_FORMATS[format]
   const platform = definition.platform === 'win32' ? 'windows' : definition.platform === 'darwin' ? 'macos' : format === 'pacman' ? 'arch' : 'linux'

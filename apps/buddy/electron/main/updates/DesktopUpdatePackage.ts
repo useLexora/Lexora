@@ -1,15 +1,17 @@
-import type { ReleaseAsset } from '../../../platform/network/releaseAssets'
+import type { ReleaseAsset, ReleaseRoute } from '../../../platform/network/releaseAssets'
 import type { DownloadSettings } from '../../../shared/network/downloadSettings'
 import type { DesktopDistribution, DesktopPackageFormat } from '../../shared/desktopDistribution'
 import type { GithubRelease } from '../desktopUpdateService'
-import { lstat, mkdir, rm } from 'node:fs/promises'
+import type { DesktopUpdateDelta } from './DesktopUpdateDelta'
+import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DownloadRouteError } from '../../../platform/network/downloadBytes'
-import { downloadReleaseAssetFromRoute, selectReleaseAsset, verifyReleaseAsset } from '../../../platform/network/releaseAssets'
+import { downloadReleaseAssetFromRoute, selectReleaseAsset, verifyReleaseAsset, writeVerifiedReleaseAsset } from '../../../platform/network/releaseAssets'
 import { downloadRoutes } from '../../../shared/network/downloadMirrors'
 import { desktopUpdateArtifactName } from '../../shared/desktopDistribution'
 import { desktopVersionSchema } from '../../shared/desktopUpdates'
 import { REPOSITORY_URL } from '../../shared/productLinks'
+import { findDeltaBase, rebuildDesktopUpdate } from './DesktopUpdateDelta'
 
 export { releaseAssetSchema as desktopUpdatePackageSchema, verifyReleaseAsset as verifyDesktopUpdatePackage } from '../../../platform/network/releaseAssets'
 export type DesktopUpdatePackage = ReleaseAsset
@@ -24,10 +26,11 @@ export function selectDesktopUpdatePackage(release: GithubRelease, version: stri
 export async function downloadDesktopUpdatePackage(options: {
   directory: string
   update: DesktopUpdatePackage
-  get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
+  get: ReleaseRoute['get']
+  delta?: DesktopUpdateDelta
   settings?: DownloadSettings
   signal: AbortSignal
-  progress: (percent: number, received: number) => void
+  progress: (percent: number, received: number, total?: number) => void
 }): Promise<string> {
   const { directory, update, get, signal, progress } = options
   const pending = join(directory, 'pending')
@@ -41,12 +44,46 @@ export async function downloadDesktopUpdatePackage(options: {
   }
   const temporary = `${destination}.download`
   await rm(temporary, { force: true })
-  const routes = downloadRoutes(update.url, options.settings)
+  const delta = options.delta
+  const base = delta && await findDeltaBase(delta, pending)
+  signal.throwIfAborted()
+  if (delta && base) {
+    const scratch = await mkdtemp(join(directory, '.delta-'))
+    try {
+      const bytes = rebuildDesktopUpdate({
+        directory: scratch,
+        base,
+        delta,
+        update,
+        get,
+        signal,
+        progress,
+        download: (asset, path, report) => downloadFromRoutes(asset, path, get, signal, options.settings, report),
+      })
+      return await writeVerifiedReleaseAsset({ destination, temporary, update, signal }, bytes)
+    }
+    catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof DownloadRouteError) && (error as NodeJS.ErrnoException).code !== 'ENOSPC')
+        throw error
+    }
+    finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+  }
+  await downloadFromRoutes(update, destination, get, signal, options.settings, progress)
+  return destination
+}
+
+async function downloadFromRoutes(update: ReleaseAsset, destination: string, get: ReleaseRoute['get'], signal: AbortSignal, settings?: DownloadSettings, progress?: (percent: number, received: number) => void) {
+  const temporary = `${destination}.download`
+  const routes = downloadRoutes(update.url, settings)
   let failure: unknown
   for (const [index, route] of routes.entries()) {
     signal.throwIfAborted()
     try {
-      return await downloadReleaseAssetFromRoute({ destination, temporary, route, update, get, signal, progress, direct: index === routes.length - 1 })
+      await downloadReleaseAssetFromRoute({ destination, temporary, route, update, get, signal, progress, direct: index === routes.length - 1 })
+      return route
     }
     catch (error) {
       signal.throwIfAborted()

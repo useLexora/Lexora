@@ -64,11 +64,6 @@ export class DesktopNetwork {
     return requestThroughHost(session.defaultSession, { url, method: input.method, headers: input.headers, ...(input.body ? { body: Buffer.from(input.body) } : {}) }, input.signal, this.authenticateProxy)
   }
 
-  readonly download = (url: string, init: Pick<RequestInit, 'signal'>): Promise<Response> => {
-    this.assertAvailable()
-    return requestThroughHost(session.defaultSession, { url, method: 'GET', headers: {} }, init.signal ?? AbortSignal.timeout(30_000), this.authenticateProxy)
-  }
-
   readonly authenticateProxy = (authInfo: AuthInfo, callback: (username?: string, password?: string) => void): boolean => {
     if (!authInfo.isProxy || authInfo.host !== '127.0.0.1' || authInfo.port !== this.#proxy.port)
       return false

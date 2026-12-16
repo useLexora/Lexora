@@ -206,6 +206,8 @@ export function verifyLinuxMetadata(target, content, version, buildTarget) {
   const required = deb
     ? ['git', 'libcap2', 'socat', 'libgtk-3-0']
     : ['git', 'libcap', 'socat', 'which', 'gtk3']
+  if (target === 'pacman')
+    required.push('zstd')
   for (const dependency of required) {
     if (!dependencies.includes(dependency))
       throw new Error(`${target} dependency is missing: ${dependency}`)
