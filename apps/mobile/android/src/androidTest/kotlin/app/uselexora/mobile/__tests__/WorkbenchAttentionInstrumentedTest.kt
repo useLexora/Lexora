@@ -149,6 +149,7 @@ class WorkbenchAttentionInstrumentedTest {
             )
             val now = Instant.now()
             val rows = notes.mapIndexed { index, (title, preview) -> core.task("all", index + 1)
+                .put("modelSelection", JSONObject().put("providerId", "fixture").put("modelId", "nova-mini").put("reasoning", JSONObject.NULL).put("serviceTier", JSONObject.NULL))
                 .put("title", title).put("previewText", preview).put("lastActivityAt", now.minusSeconds(60L * listOf(8, 27, 54, 95, 180, 320, 840)[index]).toString()) }
             val space = JSONObject().put("id", "field-notes").put("name", "自然手记").put("memoryScope", "space_only")
             val fieldRows = rows.filterIndexed { index, _ -> index % 2 == 0 }.onEach { it.put("spaceId", space.getString("id")) }
@@ -186,18 +187,24 @@ class WorkbenchAttentionInstrumentedTest {
                     waitUntil { exists(title) && exists(notes[4].first) && exists(mobileText(R.string.label_search_local_tasks)) }
                     capture("02-list-offline")
                     MobileUiTestDriver.click(title)
-                    waitUntil(30000) { MobileUiTestDriver.contains("垂柳的嫩叶") && MobileUiTestDriver.existsTag("offline-connection") }
-                    assertFalse(exists(mobileText(R.string.mobile_offline_conversation_snapshot)))
+                    waitUntil(30000) { MobileUiTestDriver.contains("垂柳的嫩叶") && MobileUiTestDriver.existsTag("header-reconnect-line") }
+                    assertFalse(MobileUiTestDriver.existsTag("header-reconnect"))
+                    assertTrue(MobileUiTestDriver.visibleText("nova-mini"))
+                    assertFalse(MobileUiTestDriver.enabled("nova-mini"))
+                    if (args.getString("captureScreenshots") == "true") android.os.SystemClock.sleep(620)
+                    capture("01-task-reconnecting")
+                    if (record) { recordingGate("offline"); android.os.SystemClock.sleep(4400) }
+                    scenario.onActivity { it.handleAction(MobileAction.Disconnect, null) }
+                    waitUntil { !MobileUiTestDriver.existsTag("header-reconnect-line") && MobileUiTestDriver.existsTag("header-reconnect") }
+                    assertTrue(MobileUiTestDriver.visibleText("nova-mini"))
                     capture("01-task-offline")
-                    clickTag("offline-connection")
-                    waitUntil { exists(mobileText(R.string.mobile_offline_conversation_snapshot)) && exists(mobileText(R.string.label_reconnect)) }
-                    assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                    waitUntil { !exists(mobileText(R.string.mobile_offline_conversation_snapshot)) && exists(title) }
-                    if (record) { recordingGate("offline"); android.os.SystemClock.sleep(1100) }
+                    if (record) android.os.SystemClock.sleep(1400)
                     core.acceptConnections = true
-                    scenario.onActivity { it.handleAction(MobileAction.Reconnect, null) }
+                    clickTag("header-reconnect")
                     waitUntil(30000) { core.conversationReply != null && MobileUiTestDriver.contains("垂柳的嫩叶") }
                     capture("03-task-updating", updating = true)
+                    assertFalse(MobileUiTestDriver.existsTag("header-reconnect"))
+                    assertFalse(MobileUiTestDriver.existsTag("header-reconnect-line"))
                     assertFalse(MobileUiTestDriver.visibleText(mobileText(R.string.mobile_showing_phone_content_updating)))
                     if (record) android.os.SystemClock.sleep(1500)
                     requireNotNull(core.conversationReply).invoke()

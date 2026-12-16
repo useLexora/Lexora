@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -45,6 +46,9 @@ class TaskDiscoveryInstrumentedTest {
         val state = MobileUiState().apply {
             screen = MobileScreen.Conversation
             selectedTask = JSONObject().put("id", "one").put("title", "Offline task")
+            devices = listOf(MobileDeviceItem("fixture", "Service", "", selected = true))
+            modelLabel = "Service model"
+            configEnabled = false
             notice = mobileText(R.string.error_not_connected)
             historyHasMore = true
         }
@@ -62,17 +66,70 @@ class TaskDiscoveryInstrumentedTest {
         compose.runOnIdle { state.messages = listOf(JSONObject().put("id", "cached")) }
         compose.onNodeWithText("Cached message").assertIsDisplayed()
         compose.onNodeWithText(mobileText(R.string.mobile_connect_to_view_conversation)).assertDoesNotExist()
-        val reconnect = compose.onNodeWithText(mobileText(R.string.label_reconnect))
-        compose.onNodeWithTag("offline-connection").performClick()
-        for (phase in listOf(MobileConnectionPhase.Connecting, MobileConnectionPhase.Retrying)) {
+        val reconnect = compose.onNodeWithTag("header-reconnect")
+        val model = compose.onNodeWithTag("model")
+        model.assertTextEquals("Service model").assertIsNotEnabled()
+        val position = model.fetchSemanticsNode().boundsInRoot
+        for (phase in listOf(MobileConnectionPhase.Idle, MobileConnectionPhase.Unavailable)) {
             compose.runOnIdle { state.connectionPhase = phase }
-            reconnect.assertIsDisplayed()
+            reconnect.assertIsDisplayed().assertContentDescriptionEquals(mobileText(R.string.label_reconnect))
+            assertTrue(reconnect.fetchSemanticsNode().boundsInRoot.right <= compose.onNodeWithTag("task-information").fetchSemanticsNode().boundsInRoot.left)
         }
-        compose.runOnIdle { state.selectedTask = JSONObject().put("id", "two").put("title", "Other task") }
+        reconnect.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(MobileAction.Reconnect), actions)
+            state.devices = emptyList()
+        }
         reconnect.assertDoesNotExist()
-        compose.onNodeWithTag("offline-connection").performClick()
-        reconnect.performClick().assertDoesNotExist()
-        compose.runOnIdle { assertEquals(listOf(MobileAction.Reconnect), actions) }
+        assertEquals(position, model.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test fun reconnectSweepsAcrossRetryIntervalsAndLeavesTheComposerInPlace() {
+        val state = MobileUiState().apply {
+            screen = MobileScreen.Conversation
+            devices = listOf(MobileDeviceItem("fixture", "Service", "", selected = true))
+            selectedTask = JSONObject().put("id", "one").put("title", "Task")
+            messages = listOf(JSONObject().put("id", "sent"))
+            modelLabel = "Service model"
+            connected = true
+        }
+        compose.setContent {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
+            LexoraTheme { MobileShell(state, input, { _, _ -> }) { Box(it) } }
+        }
+        val model = compose.onNodeWithTag("model")
+        val line = compose.onNodeWithTag("header-reconnect-line")
+        val original = model.fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread {
+                state.connected = false
+                state.connectionPhase = MobileConnectionPhase.Connecting
+                state.showingAcceptedInput = true
+            }
+            compose.mainClock.advanceTimeBy(240)
+            line.assertDoesNotExist()
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            compose.runOnUiThread { state.connectionPhase = MobileConnectionPhase.Retrying }
+            compose.mainClock.advanceTimeBy(800)
+            line.assertIsDisplayed().assertContentDescriptionEquals(mobileText(R.string.connection_reconnecting))
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            compose.onNodeWithTag("header-sync-line").assertDoesNotExist()
+            model.assertTextEquals("Service model")
+            assertEquals(original, model.fetchSemanticsNode().boundsInRoot)
+            compose.mainClock.advanceTimeBy(3600)
+            val before = line.captureToImage().asAndroidBitmap()
+            compose.mainClock.advanceTimeBy(500)
+            val after = line.captureToImage().asAndroidBitmap()
+            try { assertFalse("The signal must still move after two cycles", before.sameAs(after)) }
+            finally { before.recycle(); after.recycle() }
+            compose.runOnUiThread { state.connected = true; state.connectionPhase = MobileConnectionPhase.Idle }
+            compose.mainClock.advanceTimeBy(320)
+            line.assertDoesNotExist()
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            assertEquals(original, model.fetchSemanticsNode().boundsInRoot)
+        } finally { compose.mainClock.autoAdvance = true }
     }
 
     @Test fun messageOnlyCacheWaitsForOnlineStructureButRemainsReadableOnFailure() {

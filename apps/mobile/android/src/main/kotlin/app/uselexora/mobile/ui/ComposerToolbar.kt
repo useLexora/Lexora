@@ -13,10 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,33 +74,18 @@ internal fun ComposerToolbar(state: MobileUiState, onAction: (MobileAction, JSON
     }
 }
 
-private fun MobileUiState.hasOfflineTaskSnapshot() = !connected && !showingAcceptedInput && !historyInput &&
-    (selectedTask != null || viewBranchId != null) && (messages.isNotEmpty() || runs.isNotEmpty() || activityGroups.isNotEmpty())
-
 @Composable
 private fun ComposerModelSlot(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
-    val offline = state.hasOfflineTaskSnapshot()
-    val target = pickerTarget(state)
-    var details by remember(target, offline) { mutableStateOf(false) }
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Box {
-        TextButton(
-            onClick = { if (offline) details = true else onAction(MobileAction.ChooseModel, null) },
-            enabled = offline || (state.configEnabled && state.inputEnabled),
-            shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.heightIn(min = 48.dp).testTag(if (offline) "offline-connection" else "model"),
-        ) {
-            Text(if (offline) mobileText(R.string.label_disconnected) else state.modelLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.width(4.dp))
-            Icon(desktopSymbol(DesktopSymbol.ChevronDown), null, Modifier.size(14.dp), tint = muted)
-        }
-        if (offline && details) DropdownMenu(expanded = true, onDismissRequest = { details = false }) {
-            Text(mobileText(R.string.mobile_offline_conversation_snapshot), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
-            DropdownMenuItem(text = { Text(mobileText(R.string.label_reconnect)) }, onClick = {
-                details = false
-                if (state.hasOfflineTaskSnapshot() && pickerTarget(state) == target) onAction(MobileAction.Reconnect, null)
-            })
-        }
+    TextButton(
+        onClick = { onAction(MobileAction.ChooseModel, null) },
+        enabled = state.configEnabled && state.inputEnabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+        shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 48.dp).testTag("model"),
+    ) {
+        Text(state.modelLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(4.dp))
+        Icon(desktopSymbol(DesktopSymbol.ChevronDown), null, Modifier.size(14.dp))
     }
 }
 

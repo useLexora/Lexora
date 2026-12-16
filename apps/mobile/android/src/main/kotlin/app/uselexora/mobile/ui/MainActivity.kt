@@ -617,13 +617,13 @@ class MainActivity : ComponentActivity() {
         renderExecution()
         renderSpace()
         ui.inputEnabled = composer.isEnabled
+        ui.configEnabled = localModelScope() || (ui.conversationReady && !ui.viewingArchived)
         ui.hasInput = composer.text.isNotBlank() || ui.attachmentCount > 0
         val waiting = pendingInputScopes[input.scope]
         val issue = sendIssue?.takeIf { it.first == input.scope }?.second
         ui.sendFeedback = when {
             waiting != null && !input.isSubmitting -> mobileText(if (waiting) R.string.send_check_original else R.string.error_command_result_unknown)
             issue != null -> issue
-            !ui.connected && ui.hasInput -> mobileText(R.string.send_offline)
             else -> ""
         }
         ui.canCheckInputReceipt = waiting != null && !input.isSubmitting && ui.connected && checkingReceipts !== client
@@ -640,7 +640,7 @@ class MainActivity : ComponentActivity() {
         val resolvedModel = selection?.let { MobileModelControls.resolve(it, ui.models) }
         if (ui.modelSelection?.toString() != resolvedModel?.toString()) ui.modelSelection = resolvedModel
         ui.modelLabel = entry?.defaults?.nameFor(selection) ?: MobileModelControls.model(ui.modelSelection, ui.models)?.optString("displayName")?.takeIf { it.isNotBlank() }
-            ?: ui.modelSelection?.optString("modelId")?.takeIf { it.isNotBlank() } ?: if (ui.connected) mobileText(R.string.label_choose_model) else mobileText(R.string.label_disconnected)
+            ?: ui.modelSelection?.optString("modelId")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_choose_model)
         ui.spaceLabel = spaceName ?: mobileText(R.string.label_no_space)
         val taskSpace = selectedTask?.opt("spaceId") as? String
         ui.selectedTaskSpaceLabel = if (taskSpace == null) mobileText(R.string.label_no_space) else ui.spaces.firstOrNull { it.optString("id") == taskSpace }?.optString("name") ?: mobileText(R.string.mobile_space_temporarily_unavailable)
@@ -1396,7 +1396,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun renderRows() { syncUi() }
     private fun send(method: String = "chat.startTurn", reviewed: LocalDraft? = null) {
-        if (!demo && client?.isConnected != true) { syncUi(); return }
+        if (!demo && client?.isConnected != true) {
+            showNotice(mobileText(R.string.send_offline))
+            syncUi()
+            return
+        }
         if (attachmentsBlockSend() || ui.newTaskOpening || !canStartInput() || input.scope in pendingInputScopes || input.isSubmitting) return
         if (writingCurrentModel()) {
             if (pendingModel()) { sendIssue = input.scope to mobileText(R.string.error_command_result_unknown); syncUi() }
