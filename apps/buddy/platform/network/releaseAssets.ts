@@ -71,15 +71,57 @@ interface ReleaseAssetOutput {
   progress?: (percent: number, received: number) => void
 }
 
-interface ReleaseDownload extends ReleaseAssetOutput {
+export interface ReleaseRoute {
   route: string
   direct: boolean
   get: (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
+  signal: AbortSignal
+  update: ReleaseAsset
+}
+
+interface ReleaseDownload extends ReleaseAssetOutput, ReleaseRoute {
   resumeInterrupted?: boolean
 }
 
-async function* releaseBytes({ route, direct, update, get, signal, resumeInterrupted }: ReleaseDownload) {
+function releaseRequest({ route, direct, signal }: ReleaseRoute) {
   const allowedOrigins = new Set(['https://github.com', 'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com', new URL(route).origin])
+  return {
+    url: route,
+    signal,
+    timeoutMs: direct ? 30_000 : 15_000,
+    validateUrl: (raw: string) => {
+      const target = new URL(raw)
+      if (target.protocol !== 'https:' || target.username || target.password || !allowedOrigins.has(target.origin))
+        throw new Error('UPDATE_DOWNLOAD_URL_INVALID')
+    },
+  }
+}
+
+export async function* downloadReleaseRange(options: ReleaseRoute, start: number, end: number) {
+  const { get, update } = options
+  let received = 0
+  for await (const chunk of downloadBytes({
+    ...releaseRequest(options),
+    get: (url, init) => get(url, { ...init, headers: { 'Accept-Encoding': 'identity', 'Range': `bytes=${start}-${end - 1}` } }),
+    validateResponse(response) {
+      if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${start}-${end - 1}/${update.size}`
+        || (response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
+        throw new DownloadRouteError('integrity')
+      }
+    },
+  })) {
+    received += chunk.byteLength
+    if (received > end - start)
+      throw new DownloadRouteError('integrity')
+    yield chunk
+  }
+  if (received !== end - start)
+    throw new DownloadRouteError('integrity')
+}
+
+async function* releaseBytes(options: ReleaseDownload) {
+  const { update, get, signal, resumeInterrupted } = options
+  const request = releaseRequest(options)
   let received = 0
   for (let attempt = 0; ; attempt++) {
     const start = received
@@ -87,17 +129,10 @@ async function* releaseBytes({ route, direct, update, get, signal, resumeInterru
     let end = update.size
     try {
       for await (let chunk of downloadBytes({
-        url: route,
-        signal,
-        timeoutMs: direct ? 30_000 : 15_000,
+        ...request,
         get: (url, init) => get(url, resumeInterrupted
           ? { ...init, headers: { 'Accept-Encoding': 'identity', ...(start ? { Range: `bytes=${start}-` } : {}) } }
           : init),
-        validateUrl: (raw) => {
-          const target = new URL(raw)
-          if (target.protocol !== 'https:' || target.username || target.password || !allowedOrigins.has(target.origin))
-            throw new Error('UPDATE_DOWNLOAD_URL_INVALID')
-        },
         validateResponse: (response) => {
           if (!resumeInterrupted)
             return
@@ -151,7 +186,6 @@ export async function writeVerifiedReleaseAsset(
   const { destination, temporary, update, signal, progress } = options
   const file = await open(temporary, 'wx', 0o600)
   try {
-    const hash = createHash('sha256')
     let received = 0
     let previousPercent = 0
     progress?.(0, 0)
@@ -160,7 +194,6 @@ export async function writeVerifiedReleaseAsset(
       received += value.byteLength
       if (received > update.size)
         throw new DownloadRouteError('integrity')
-      hash.update(value)
       await file.writeFile(value)
       const percent = Math.min(99, Math.floor(received * 100 / update.size))
       if (percent !== previousPercent) {
@@ -168,11 +201,14 @@ export async function writeVerifiedReleaseAsset(
         progress?.(percent, received)
       }
     }
-    if (received !== update.size || hash.digest('hex') !== update.sha256)
+    if (received !== update.size)
       throw new DownloadRouteError('integrity')
     signal.throwIfAborted()
     await file.sync()
     await file.close()
+    if (!await verifyReleaseAsset(temporary, update))
+      throw new DownloadRouteError('integrity')
+    signal.throwIfAborted()
     await rename(temporary, destination)
     return destination
   }

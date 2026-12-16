@@ -130,6 +130,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     subtaskNotificationsEnabled: z.boolean().optional(),
     updateNotificationsEnabled: z.boolean().optional(),
     autoDownloadUpdates: z.boolean().optional(),
+    incrementalUpdates: z.boolean().optional(),
     updateChannel: desktopUpdateChannelSchema.optional(),
     localBackupLimit: localBackupLimitSchema.optional(),
     notifyWhenFocused: z.boolean().optional(),

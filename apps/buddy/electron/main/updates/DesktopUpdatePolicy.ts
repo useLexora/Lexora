@@ -1,10 +1,12 @@
 import type { DesktopDistribution } from '../../shared/desktopDistribution'
 import type { DesktopUpdateDeliveryMode, DesktopUpdateDeliveryReason } from '../../shared/desktopUpdates'
 import type { GithubRelease } from '../desktopUpdateService'
+import type { DesktopUpdateDelta } from './DesktopUpdateDelta'
 import type { DesktopUpdatePackage } from './DesktopUpdatePackage'
 import { z } from 'zod'
 import { DESKTOP_PACKAGE_FORMATS } from '../../shared/desktopDistribution'
 import { isDesktopBetaVersion } from '../../shared/desktopUpdates'
+import { selectDesktopUpdateDelta, supportsIncrementalUpdates } from './DesktopUpdateDelta'
 import { selectDesktopUpdatePackage } from './DesktopUpdatePackage'
 
 const distributionSchema = z.object({
@@ -24,6 +26,7 @@ export interface DesktopUpdatePlan {
   reason: DesktopUpdateDeliveryReason
   update: DesktopUpdatePackage | null
   fallback: DesktopUpdatePackage | null
+  delta?: DesktopUpdateDelta
 }
 
 export class DesktopUpdatePolicy {
@@ -35,7 +38,11 @@ export class DesktopUpdatePolicy {
   }
 
   get capabilities() {
-    return { download: this.distribution !== null, install: this.linuxInstallation.available || this.distribution?.format === 'nsis' || (this.distribution?.signing === 'developer-id' && this.distribution.format === 'dmg') }
+    return {
+      download: this.distribution !== null,
+      incremental: supportsIncrementalUpdates(this.distribution?.format),
+      install: this.linuxInstallation.available || this.distribution?.format === 'nsis' || (this.distribution?.signing === 'developer-id' && this.distribution.format === 'dmg'),
+    }
   }
 
   resolveCached(packages: DesktopUpdatePackage[]): DesktopUpdatePlan | null {
@@ -52,7 +59,7 @@ export class DesktopUpdatePolicy {
     return plan.update ? plan : null
   }
 
-  resolve(release: GithubRelease, version: string): DesktopUpdatePlan {
+  resolve(release: GithubRelease, version: string, previous?: GithubRelease): DesktopUpdatePlan {
     const distribution = this.distribution
     if (!distribution)
       return { mode: 'release', reason: 'distribution-unavailable', update: null, fallback: null }
@@ -67,15 +74,17 @@ export class DesktopUpdatePolicy {
       return { mode: 'release', reason: 'asset-unavailable', update: null, fallback: null }
     if (format === 'windows-zip')
       return { mode: 'open-package', reason: 'portable-package', update: fallback, fallback: null }
+    const delta = previous && selectDesktopUpdateDelta(distribution, previous, release, fallback)
     if (['deb', 'rpm', 'pacman'].includes(format)) {
       const failed = this.linuxInstallation.failedVersion === version
-      return { mode: this.linuxInstallation.available && !failed ? 'restart' : 'manual', reason: failed ? 'installer-unavailable' : 'system-package', update: fallback, fallback: null }
+      return { mode: this.linuxInstallation.available && !failed ? 'restart' : 'manual', reason: failed ? 'installer-unavailable' : 'system-package', update: fallback, fallback: null, delta }
     }
     return {
       mode: format === 'nsis' ? 'restart' : 'open-package',
       reason: format === 'dmg' ? signing === 'developer-id' ? 'asset-unavailable' : 'signature-required' : format === 'nsis' ? null : 'system-package',
       update: fallback,
       fallback: null,
+      delta,
     }
   }
 }

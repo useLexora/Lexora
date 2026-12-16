@@ -212,6 +212,7 @@ module.exports = withDesktopNativeVersion({
       'util-linux-libs',
       'which',
       'xdg-utils',
+      'zstd',
     ],
   },
   artifactName: desktopArtifactName(target, packageFormat, macro('version')),

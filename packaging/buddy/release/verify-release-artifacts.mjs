@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { writeError, writeOutput } from '../../shared/cli-output.mjs'
 import { readLexoraReleaseMetadata, releaseAssets } from './artifacts.mjs'
+import { resolveBuddyOutputPaths } from './output-paths.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
 
 export function verifyLexoraReleaseArtifacts({ cwd = repoRoot, directory, verifyChecksum = false } = {}) {
-  const metadata = readLexoraReleaseMetadata(cwd)
+  const metadata = readLexoraReleaseMetadata(cwd, readdirSync(directory ?? resolveBuddyOutputPaths(cwd).artifacts.arch))
   const artifacts = metadata.artifacts.map((artifact) => {
     const path = directory ? join(directory, artifact.name) : artifact.path
     return { ...artifact, path, hash: sha256(readFileSync(path)) }

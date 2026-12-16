@@ -59,6 +59,7 @@ export interface DesktopUpdateCacheSummary {
 export interface DesktopUpdateCapabilities {
   readonly automaticCheck: boolean
   readonly download: boolean
+  readonly incremental: boolean
   readonly install: boolean
 }
 

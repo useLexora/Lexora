@@ -9,7 +9,7 @@ export interface CheckForDesktopUpdateOptions {
   channel?: DesktopUpdateChannel
   signal?: AbortSignal
   fetchRelease?: (url: string, init?: RequestInit) => Promise<Response>
-  onRelease?: (release: GithubRelease, version: string) => void
+  onRelease?: (release: GithubRelease, version: string, base?: GithubRelease) => void
 }
 
 export interface GithubRelease {
@@ -61,7 +61,7 @@ export async function checkForDesktopUpdate(
     signal.throwIfAborted()
     const release = parseLatestBuddyRelease(releases, options.channel ?? 'stable')
     const current = desktopVersionSchema.parse(options.currentVersion)
-    options.onRelease?.(release.metadata, release.version)
+    options.onRelease?.(release.metadata, release.version, release.previous?.version === current ? release.previous.metadata : undefined)
     return desktopUpdateResultSchema.parse({
       currentVersion: current,
       latestVersion: release.version,
@@ -106,6 +106,7 @@ async function fetchReleasePage(fetchRelease: NonNullable<CheckForDesktopUpdateO
 function parseLatestBuddyRelease(value: unknown, channel: DesktopUpdateChannel): {
   metadata: GithubRelease
   version: string
+  previous?: { metadata: GithubRelease, version: string }
 } {
   if (!Array.isArray(value))
     throw new Error('GitHub release response is invalid')
@@ -140,7 +141,6 @@ function parseLatestBuddyRelease(value: unknown, channel: DesktopUpdateChannel):
   if (releases.length === 0)
     throw new Error('GitHub release response is invalid')
 
-  return releases.reduce((latest, release) => (
-    compareDesktopVersions(release.version, latest.version) > 0 ? release : latest
-  ))
+  releases.sort((a, b) => compareDesktopVersions(b.version, a.version))
+  return { ...releases[0]!, previous: releases[1] }
 }
