@@ -504,25 +504,18 @@ private fun CompactConversationActions(state: MobileUiState, onAction: (MobileAc
 @Composable
 private fun AttachmentStrip(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
     if (state.attachments.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 8.dp), modifier = Modifier.fillMaxWidth().testTag("attachment-list")) {
-            items(state.attachments, key = { it.id }) { attachment ->
-                val payload = JSONObject().put("id", attachment.id)
-                Row(Modifier.widthIn(min = 160.dp, max = 264.dp).background(MaterialTheme.colorScheme.secondaryContainer, PaintedShape), verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        Modifier.weight(1f).heightIn(min = 64.dp).clickable(role = Role.Button) { onAction(MobileAction.OpenAttachment, payload) }.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(when { attachment.mimeType.startsWith("image/") -> Icons.Outlined.Image; attachment.mimeType == "application/pdf" -> Icons.Outlined.PictureAsPdf; else -> Icons.Outlined.InsertDriveFile }, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(attachment.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (attachment.stateLabel.isNotBlank()) Text(attachment.stateLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled && !state.submittingInput, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                    }
-                }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxWidth().testTag("attachment-list"),
+        ) {
+            items(state.attachments, key = { it.id }) { item ->
+                val payload = JSONObject().put("id", item.id)
+                ComposerAttachmentCard(
+                    item, state.inputThumbnails, state.inputEnabled && !state.submittingInput,
+                    open = { onAction(MobileAction.OpenAttachment, payload) },
+                    remove = { onAction(MobileAction.RemoveAttachment, payload) },
+                )
             }
         }
     } else if (state.attachmentCount > 0) TextButton(onClick = { onAction(MobileAction.DraftAttachments, null) }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -538,7 +531,7 @@ private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (Mob
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = if (tight) 2.dp else 4.dp, bottom = if (tight) 2.dp else 8.dp)) {
         ComposerPhase(state)
         ComposerSurface(composerStyle, focused.value, if (fullscreen) Modifier.weight(1f) else Modifier) {
-            Column(Modifier.fillMaxWidth().then(if (fullscreen) Modifier.fillMaxHeight() else Modifier).padding(if (tight) 0.dp else 6.dp)) {
+            Column(Modifier.fillMaxWidth().then(if (fullscreen) Modifier.fillMaxHeight() else Modifier).padding(horizontal = if (tight) 0.dp else 6.dp)) {
                 if (!tight) AttachmentStrip(state, onAction)
                 NativeComposerInput(composer, state.inputEnabled, inputMaxHeight, fullscreen, onToggleFullscreen,
                     modifier = if (fullscreen) Modifier.weight(1f) else Modifier) { focused.value = it }

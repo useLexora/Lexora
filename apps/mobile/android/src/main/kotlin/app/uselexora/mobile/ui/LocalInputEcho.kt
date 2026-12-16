@@ -1,6 +1,7 @@
 package app.uselexora.mobile.ui
 
 import app.uselexora.mobile.session.MobileOperationOwner
+import app.uselexora.mobile.session.inputResources
 import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
@@ -9,7 +10,8 @@ import java.util.UUID
 internal class LocalInputEcho(val owner: MobileOperationOwner, val text: String, val attachments: List<MobileAttachmentItem>, before: List<JSONObject>) {
     val id = "local:${UUID.randomUUID()}"
     val row = JSONObject().put("id", id).put("role", "user").put("localInput", true).put("createdAt", Instant.now().toString())
-        .put("body", JSONObject().put("kind", "text").put("text", (listOf(text).filter(String::isNotBlank) + attachments.map { it.name }).joinToString("\n")))
+        .put("body", JSONObject().put("kind", "text").put("text", text))
+        .put("resources", inputResources(attachments.map { it.snapshot }, owner.inputScope))
     private val previousUsers = before.filter { it.optString("role") == "user" }.mapTo(mutableSetOf()) { it.getString("id") }
     var failure: String? = null
     var nextEdit = false

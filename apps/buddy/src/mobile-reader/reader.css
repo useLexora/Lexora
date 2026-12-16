@@ -160,7 +160,27 @@ button:active {
 }
 .user .message-resources {
   order: 0;
-  justify-content: flex-end;
+  min-width: 0;
+  gap: 6px;
+  margin-bottom: 6px;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.user .message-resources > :first-child {
+  margin-inline-start: auto;
+}
+.user .message-resources > * {
+  flex: none;
+  width: 88px;
+  height: 88px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.user .message-resources button:focus-visible {
+  outline-offset: -2px;
 }
 .resource-link {
   display: flex;

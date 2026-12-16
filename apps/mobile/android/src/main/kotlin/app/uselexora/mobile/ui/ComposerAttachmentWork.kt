@@ -6,6 +6,7 @@ import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.protocol.ProtocolFailure
+import app.uselexora.mobile.session.InputFile
 import app.uselexora.mobile.session.MobileOperationFailure
 import app.uselexora.mobile.storage.LocalDraft
 import app.uselexora.mobile.storage.LocalStore
@@ -30,14 +31,26 @@ internal class ComposerAttachmentWork(
     fun items(draft: LocalDraft?, online: Boolean): List<MobileAttachmentItem> {
         if (draft == null) return emptyList()
         val ids = draft.value.getJSONObject("content").panelIds()
-        val records = transfers.list(draft.partition)
         val editable = !store.hasPendingDraftCommand(draft)
-        val attached = ids.map { id ->
-            val file = records.firstOrNull { it.optString("resourceId") == id }?.optJSONObject("file")
-            MobileAttachmentItem(id, file?.optString("name")?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached), file?.optString("mimeType").orEmpty(), mobileText(R.string.mobile_ready), editable)
-        }
+        val attached = boundItems(draft.partition, draft.scope, draft.value.optString("inputId"), ids, editable)
         return attached + store.pendingAttachments(draft, transfers).map { record ->
             pendingAttachmentItem(record, editable, online, record.getString("id") in active)
+        }
+    }
+
+    fun boundItems(partition: String, scope: String, inputId: String, ids: List<String>, editable: Boolean): List<MobileAttachmentItem> {
+        if (ids.isEmpty()) return emptyList()
+        val records = transfers.list(partition).filter { record ->
+            val state = record.optString("state")
+            val matchesInput = inputId.isNotBlank() && record.optString("inputId") == inputId
+            val legacy = state == "adopted" && scope.isNotBlank() && record.optString("scope") == scope
+            record.optString("kind") == "upload" && (state == "ready" || state == "adopted") && (matchesInput || legacy)
+        }
+        return ids.map { id ->
+            val record = records.singleOrNull { it.optString("resourceId") == id }
+            val file = record?.optJSONObject("file")
+            MobileAttachmentItem(id, file?.optString("name")?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached),
+                file?.optString("mimeType").orEmpty(), mobileText(R.string.mobile_ready), editable, file = record?.let(InputFile::from))
         }
     }
 

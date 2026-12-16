@@ -1,14 +1,12 @@
 package app.uselexora.mobile.ui
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.webkit.WebResourceResponse
 import app.uselexora.mobile.network.ProductClient
-import app.uselexora.mobile.preview.PreviewClient
 import app.uselexora.mobile.preview.PreviewKind
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.protocol.ProtocolSchemas
@@ -17,15 +15,21 @@ import app.uselexora.mobile.storage.ReadCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 
-internal fun withinThumbnailLimit(resource: JSONObject) = (resource.optString("sizeBytes").toLongOrNull() ?: 0L) in 1..20L * 1024 * 1024
+internal const val THUMBNAIL_SOURCE_LIMIT = 20L * 1024 * 1024
+internal fun withinThumbnailLimit(resource: JSONObject) = (resource.optString("sizeBytes").toLongOrNull() ?: 0L) in 1..THUMBNAIL_SOURCE_LIMIT
 
 data class ReaderArtifactKey(val partition: String, val resourceId: String, val revision: String)
 
-class ReaderArtifactContext(val partition: String, val branchId: String, val client: ProductClient?, val schemas: ProtocolSchemas, val download: (ProductClient, JSONObject) -> File)
+class ReaderArtifactContext(
+    val partition: String, val branchId: String, val client: ProductClient?, val schemas: ProtocolSchemas,
+    val localFile: (String, JSONObject) -> File? = { _, _ -> null },
+    val inputThumbnail: (ReaderArtifactKey) -> ByteArray? = { null },
+    val previewEpoch: Int = 0, val savedCopies: Set<ReaderArtifactKey> = emptySet(),
+    val download: (ProductClient, JSONObject) -> File,
+)
 
 internal class ReaderArtifacts(private val context: Context, private val changed: () -> Unit) {
     private data class Output(val items: List<JSONObject>, val sequence: String? = null, val failed: Boolean = false)
@@ -50,6 +54,7 @@ internal class ReaderArtifacts(private val context: Context, private val changed
     private val refreshQueued = mutableSetOf<String>()
     private val refreshAfter = mutableMapOf<String, Long>()
     private val imagesRequested = mutableSetOf<String>()
+    private val localMisses = mutableSetOf<String>()
     private val imageWaiters = mutableMapOf<String, MutableList<(String?) -> Unit>>()
     private val outputs = mutableMapOf<String, Output>()
     @Volatile private var images = emptyMap<String, ByteArray>()
@@ -57,13 +62,20 @@ internal class ReaderArtifacts(private val context: Context, private val changed
     fun update(topic: String, source: ReaderArtifactContext, runs: List<JSONObject>, history: Set<String> = emptySet()) {
         val owner = "${source.partition}:$topic:${source.branchId}"
         if (owner != this.owner || source.client !== this.source?.client) {
-            generation++; loading.clear(); imagesRequested.clear(); imageWaiters.clear(); refreshQueued.clear(); refreshAfter.clear(); main.removeCallbacksAndMessages(null)
+            generation++; loading.clear(); imagesRequested.clear(); localMisses.clear(); imageWaiters.clear(); refreshQueued.clear(); refreshAfter.clear(); main.removeCallbacksAndMessages(null)
             if (owner != this.owner) { requested.clear(); outputs.clear(); images = emptyMap() }
             else outputs.replaceAll { _, output -> output.copy(sequence = null, failed = false) }
             this.owner = owner
             publishImages()
         }
+        val refresh = this.source?.previewEpoch != source.previewEpoch || this.source?.savedCopies != source.savedCopies
         this.topic = topic; this.source = source; this.runs = runs; historicalRunIds = history
+        if (refresh && localMisses.isNotEmpty()) {
+            val missed = localMisses.toSet()
+            localMisses.clear()
+            publishImages()
+            outputs.values.flatMap { it.items }.filter { imageKey(it) in missed }.forEach { thumbnailResource(it, localOnly = true) {} }
+        }
         requested.toList().forEach { load(it) }
     }
 
@@ -139,13 +151,13 @@ internal class ReaderArtifacts(private val context: Context, private val changed
     fun imageSource(resource: JSONObject): String? = imageKey(resource).takeIf { images.containsKey(it) }
 
     fun photoState(resource: JSONObject): ReaderPhotoState {
-        val source = source ?: return ReaderPhotoState("unavailable")
+        if (source == null) return ReaderPhotoState("unavailable")
         if (!ReaderMessagePhotos.canLoad(resource)) return ReaderPhotoState("unavailable")
         val key = imageKey(resource)
         return when {
             key in images -> ReaderPhotoState("ready", key)
             key in imageWaiters -> ReaderPhotoState("loading")
-            source.client?.identity?.partition != source.partition -> ReaderPhotoState("unavailable")
+            key in localMisses -> ReaderPhotoState("unavailable")
             key in imagesRequested -> ReaderPhotoState("failed")
             else -> ReaderPhotoState("idle")
         }
@@ -153,21 +165,22 @@ internal class ReaderArtifacts(private val context: Context, private val changed
 
     fun requestPhoto(resource: JSONObject, retry: Boolean) {
         val status = photoState(resource).status
-        if (status == "idle" || (retry && status == "failed")) thumbnailResource(resource, retry) {}
+        if (status == "idle" || (retry && status == "failed")) thumbnailResource(resource, retry, localOnly = true) {}
     }
 
-    fun thumbnail(runId: String, id: String) {
-        resource(runId, id)?.let { thumbnailResource(it) {} }
+    fun thumbnail(runId: String, id: String, localOnly: Boolean) {
+        resource(runId, id)?.let { thumbnailResource(it, localOnly = localOnly) {} }
     }
 
-    fun thumbnailResource(resource: JSONObject, retry: Boolean = false, complete: (String?) -> Unit) {
+    fun thumbnailResource(resource: JSONObject, retry: Boolean = false, localOnly: Boolean = false, complete: (String?) -> Unit) {
         val source = source
         val connection = source?.client
-        if (source == null || connection == null || connection.identity?.partition != source.partition || !isImage(resource) || !withinThumbnailLimit(resource)) { complete(null); return }
+        if (source == null || !isImage(resource) || !withinThumbnailLimit(resource)) { complete(null); return }
         val key = imageKey(resource)
         imageWaiters[key]?.let { it.add(complete); return }
         if (!retry && images.containsKey(key)) { complete(key); return }
-        if (!imagesRequested.add(key) && !retry) { complete(null); return }
+        if (localOnly && !retry && key in localMisses) { complete(null); return }
+        if (!localOnly && !imagesRequested.add(key) && !retry) { complete(null); return }
         if (retry) images = images - key
         imageWaiters[key] = mutableListOf(complete)
         publishImages()
@@ -175,21 +188,21 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         imageWorker.execute {
             if (captured != generation) return@execute
             val bytes = runCatching {
-                val file = source.download(connection, resource)
-                if (captured != generation) return@execute
-                PreviewClient(context).use { preview ->
-                    val bitmap = checkNotNull(preview.render(file, PreviewKind.IMAGE).bitmap)
-                    try {
-                        val scale = minOf(1.0, 320.0 / maxOf(bitmap.width, bitmap.height))
-                        val small = Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * scale).toInt()), maxOf(1, (bitmap.height * scale).toInt()), true)
-                        try { ByteArrayOutputStream().also { check(small.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray().also { check(it.size <= 512 * 1024) } }
-                        finally { if (small !== bitmap) small.recycle() }
-                    } finally { bitmap.recycle() }
+                val cached = source.inputThumbnail(ReaderArtifactKey(source.partition, resource.getString("resourceId"), resource.getString("revision")))
+                if (cached != null) return@runCatching cached
+                val file = when {
+                    localOnly -> source.localFile(source.partition, resource) ?: return@runCatching null
+                    connection?.identity?.partition == source.partition -> source.download(connection, resource)
+                    else -> return@runCatching null
                 }
+                if (captured != generation) return@execute
+                renderThumbnail(context, file)
             }.getOrNull()
             main.post {
                 if (captured != generation) return@post
+                if (bytes == null && localOnly && this.source?.previewEpoch == source.previewEpoch && this.source?.savedCopies == source.savedCopies) localMisses.add(key)
                 if (bytes != null) {
+                    localMisses.remove(key)
                     val next = LinkedHashMap(images)
                     next[key] = bytes
                     while (next.size > 32 || next.values.sumOf { it.size } > 8 * 1024 * 1024) {
