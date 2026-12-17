@@ -93,8 +93,7 @@ const {
   toggle,
   clearModel,
   toggleFastMode,
-  openAdvancedPanel,
-  openMainPanel,
+  setPanel,
   toggleSecondaryPanel,
   selectModel,
   selectEffort,
@@ -141,7 +140,7 @@ defineExpose({
         <DesktopModelTrigger
           :language="language" :model-label="modelLabel" :selected-effort-label="selectedEffortLabel"
           :provider-id="selectedProviderIconId"
-          :is-effort-unavailable="isEffortUnavailable" :is-fast-mode="isFastMode" :is-open="isOpen"
+          :is-effort-unavailable="isEffortUnavailable" :is-fast-mode="isFastMode" :active-panel="isOpen ? activePanel : null"
           :can-open="canOpen" :can-clear-model="canClearModel" :surface="surface"
           @toggle="toggle" @clear="clearModel"
         />
@@ -158,7 +157,7 @@ defineExpose({
           :disabled="controlsDisabled"
           :effort-transition-direction="effortTransitionDirection" :displayed-effort="displayedEffort"
           :displayed-effort-label="displayedEffortLabel" :supports-fast-mode="supportsFastMode" :is-fast-mode="isFastMode"
-          @advanced="openAdvancedPanel" @toggle-fast="toggleFastMode"
+          @advanced="setPanel('advanced')" @toggle-fast="toggleFastMode"
         >
           <template v-if="reasoningLevelOptions.length" #default>
             <WorkbenchControl target="model.reasoning" :context-key="selectedModelId ?? ''" :value="selectedEffortValue" :options="reasoningLevelOptions" :disabled="controlsDisabled" @change="selectContributedEffort" @dismiss="close">
@@ -195,7 +194,7 @@ defineExpose({
           :supports-fast-mode="supportsFastMode"
           :is-fast-mode="isFastMode"
           :secondary-panel="secondaryPanel"
-          @back="openMainPanel"
+          @back="setPanel('main')"
           @panel="toggleSecondaryPanel"
           @toggle-fast="toggleFastMode"
         />

@@ -164,8 +164,7 @@ test('buddy and composer offer the same enabled chat models and follow catalog c
     await expect(candidates).toHaveCount(1)
     await expect(candidates).toHaveAccessibleName('vision-chat vision-chat')
   }
-  await page.locator('.desktop-model-selector__trigger:visible').click()
-  await page.locator('.desktop-model-selector__advanced').click()
+  await page.locator('.desktop-model-selector__model-button:visible').click()
   await page.locator('.desktop-model-selector__panel--advanced').getByRole('button', { name: /^模型/ }).click()
   await expectFixtureChoices()
   await candidates.click()
