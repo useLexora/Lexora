@@ -2,7 +2,7 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
-import type { ArtifactViewMode, ContextPanelScope, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ArtifactViewMode, ContextPanelScope, TaskContextTab, TaskFilesContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
@@ -181,15 +181,21 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     const directory = getActiveSpaceDirectories(space).find(directory => directory.id === target.directoryId && directory.revision === target.revision)
     if (!directory)
       throw new Error('FILE_DIRECTORY_UNAVAILABLE')
-    const candidates = store.tabs.value.filter(tab => tab.kind === 'files' && tab.target.spaceId === target.spaceId
-      && tab.target.directoryId === target.directoryId && tab.target.revision === target.revision)
-    const previous = candidates.find(tab => tab.id === store.activeTab.value?.id) ?? candidates[0]
+    const scope = source ? taskContextPanelScope(source.conversationId) : store.scope.value
+    const candidates = store.tabs.value.filter((tab): tab is TaskFilesContextTab => tab.kind === 'files' && tab.scope === scope
+      && tab.target.spaceId === target.spaceId && tab.target.directoryId === target.directoryId && tab.target.revision === target.revision)
+    const active = candidates.find(tab => tab.id === store.activeTab.value?.id)
+    const path = kind === 'file' ? target.path : ''
+    // Prefer an exact match, then an empty explorer. Only directory navigation may replace another preview.
+    const previous = (active?.target.path === path ? active : candidates.find(tab => tab.target.path === path))
+      ?? (active?.target.path === '' ? active : candidates.find(tab => !tab.target.path))
+      ?? (kind === 'directory' ? active ?? candidates[0] : undefined)
     openTab({
       id: previous?.id ?? `files:${crypto.randomUUID()}`,
-      scope: source ? taskContextPanelScope(source.conversationId) : previous?.scope ?? store.scope.value,
+      scope,
       kind: 'files',
       rootName: absolutePathBasename(directory.root) || directory.root,
-      target: { ...target, path: kind === 'file' ? target.path : '' },
+      target: { ...target, path },
       treeTarget: { path: target.path, kind },
       source: source ?? previous?.source ?? currentSource(),
     })

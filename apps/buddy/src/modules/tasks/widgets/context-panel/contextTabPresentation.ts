@@ -8,6 +8,11 @@ export function presentContextTab(tab: TaskContextTab, state: DesktopBrowserStat
     case 'view': return { ...common, title: tab.label, dirty: tab.dirty, icon: 'file' }
     case 'artifact': return { ...common, title: tab.artifact.name, icon: tab.artifact.kind === 'directory' ? 'folder' : 'file', fileName: tab.artifact.name }
     case 'files': {
+      const { path } = tab.target
+      if (path) {
+        const fileName = path.split(/[\\/]/).at(-1) || path
+        return { ...common, title: fileName, tooltip: path, icon: 'file', fileName }
+      }
       const label = t('desktop.context.files')
       return { ...common, title: tab.rootName || label, tooltip: tab.rootName ? `${label} · ${tab.rootName}` : undefined, icon: 'folder' }
     }

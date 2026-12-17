@@ -28,6 +28,25 @@ describe('useTaskContextPanel', () => {
     expect(readContextTab(tab)).toEqual(tab)
   })
 
+  it('prefers an exact path over an empty explorer and keeps tree navigation in place', () => {
+    const space = fileSpace()
+    const panel = createTaskPanel({ spaces: shallowRef([space]), activeSpace: shallowRef(space) })
+    panel.openFiles(space.id)
+    const first = panel.activeTab.value!
+    if (first.kind !== 'files')
+      throw new Error('Expected files tab')
+    panel.selectFile(first.id, 'a/report.md')
+    panel.openFiles(space.id)
+    const empty = panel.activeTab.value!
+    panel.locateFile({ ...first.target, path: 'a/report.md' }, 'file')
+    expect(panel.activeTab.value?.id).toBe(first.id)
+    panel.locateFile({ ...first.target, path: 'b/report.md' }, 'file')
+    expect(panel.activeTab.value?.id).toBe(empty.id)
+    panel.selectFile(empty.id, 'b/next.md')
+    expect(panel.activeTab.value).toMatchObject({ id: empty.id, target: { path: 'b/next.md' }, treeTarget: undefined })
+    expect(panel.tabs.value).toHaveLength(2)
+  })
+
   it('refuses stale directory revisions instead of opening another binding', () => {
     const space = fileSpace()
     const panel = createTaskPanel({ spaces: shallowRef([space]), activeSpace: shallowRef(space) })
@@ -212,14 +231,20 @@ describe('useTaskContextPanel', () => {
     locate('other.txt')
     const second = panel.activeTab.value!
     expect(second.id).not.toBe(first.id)
+    panel.setTabPinned(second.id, true)
     locate('hello1.md')
-    expect(panel.activeTab.value).toMatchObject({ id: second.id, target: { path: 'hello1.md' } })
-    expect(panel.tabs.value).toHaveLength(1)
+    const third = panel.activeTab.value!
+    expect(third.id).not.toBe(second.id)
+    expect(panel.tabs.value).toHaveLength(2)
+    locate('other.txt')
+    expect(panel.activeTab.value).toMatchObject({ id: second.id, pinned: true, target: { path: 'other.txt' } })
+    locate('hello1.md')
+    expect(panel.tabs.value).toHaveLength(2)
     activeConversationId.value = 'first'
     expect(panel.activeTab.value).toEqual(first)
     expect(panel.activeTab.value).toMatchObject({ target: { path: 'README.md' } })
     activeConversationId.value = 'second'
-    expect(panel.activeTab.value).toMatchObject({ id: second.id, target: { path: 'hello1.md' } })
+    expect(panel.activeTab.value).toMatchObject({ id: third.id, target: { path: 'hello1.md' } })
   })
 
   it('isolates draft resources and carries them into the task created from that draft', () => {

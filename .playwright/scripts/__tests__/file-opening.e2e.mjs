@@ -481,7 +481,7 @@ test('file-opening passes unsaved inline snapshots, reads artifacts from disk an
     await expect(page.locator('.desktop-file-opening-settings')).toContainText(`已保留原选择（${providerId}）`)
 
     await tasks(page)
-    const fileTab = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+    const fileTab = page.getByTestId('task-context-panel').getByRole('tab', { name: /report\.md/ }).and(page.locator('[aria-description="report.md"]'))
     await fileTab.click()
     await expect(page.locator('.file-editor:visible .desktop-document-content__markdown')).toContainText('This paragraph exists only in the working copy.')
     await card.getByRole('button', { name: 'report.md', exact: true }).click()
