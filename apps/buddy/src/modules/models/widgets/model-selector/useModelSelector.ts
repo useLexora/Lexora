@@ -1,7 +1,7 @@
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { ShallowRef } from 'vue'
-import type { ReasoningSelectorOption } from './typing'
+import type { ModelSelectorPanel, ReasoningSelectorOption } from './typing'
 import { BUDDY_FAST_SERVICE_TIER } from '@buddy-shared/conversation/modelSelection'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
@@ -31,7 +31,7 @@ interface ModelSelectorActions {
 
 export function useModelSelector(props: ModelSelectorInput, root: Readonly<ShallowRef<HTMLElement | null>>, actions: ModelSelectorActions) {
   const isOpen = shallowRef(false)
-  const activePanel = shallowRef<'advanced' | 'main'>('main')
+  const activePanel = shallowRef<ModelSelectorPanel>('main')
   const secondaryPanel = shallowRef<'model' | 'reasoning' | null>(null)
   const previewEffort = shallowRef<BuddyThinkingLevel | null>(null)
   const isMeterDragging = shallowRef(false)
@@ -79,40 +79,37 @@ export function useModelSelector(props: ModelSelectorInput, root: Readonly<Shall
       close()
   })
   watch(() => props.selectedModel, (model) => {
-    if (!model && isOpen.value) {
-      activePanel.value = 'advanced'
-      secondaryPanel.value = 'model'
-    }
+    if (!model && isOpen.value)
+      setPanel('advanced', 'model')
   })
 
-  function toggle() {
-    if (!canOpen.value)
-      return
-    isOpen.value = !isOpen.value
-    activePanel.value = props.selectedModel ? 'main' : 'advanced'
-    secondaryPanel.value = props.selectedModel ? null : 'model'
+  function setPanel(panel: ModelSelectorPanel, secondary: 'model' | null = null) {
+    activePanel.value = panel
+    secondaryPanel.value = secondary
+    previewEffort.value = null
+    isMeterDragging.value = false
   }
 
-  function open(panel?: 'model' | 'main') {
+  function toggle(panel?: ModelSelectorPanel) {
+    if (isOpen.value && (!panel || activePanel.value === panel))
+      close()
+    else
+      open(panel)
+  }
+
+  function open(panel: ModelSelectorPanel | 'model' = 'main') {
     if (!canOpen.value)
       return
     isOpen.value = true
-    if (panel === 'model' || !props.selectedModel) {
-      activePanel.value = 'advanced'
-      secondaryPanel.value = 'model'
-    }
-    else {
-      activePanel.value = 'main'
-      secondaryPanel.value = null
-    }
+    if (panel === 'model' || !props.selectedModel)
+      setPanel('advanced', 'model')
+    else
+      setPanel(panel)
   }
 
   function close() {
     isOpen.value = false
-    activePanel.value = 'main'
-    secondaryPanel.value = null
-    previewEffort.value = null
-    isMeterDragging.value = false
+    setPanel('main')
   }
 
   function selectEffort(value: BuddyThinkingLevel) {
@@ -163,20 +160,6 @@ export function useModelSelector(props: ModelSelectorInput, root: Readonly<Shall
     actions.updateServiceTier(isFastMode.value ? null : BUDDY_FAST_SERVICE_TIER)
   }
 
-  function openAdvancedPanel() {
-    activePanel.value = 'advanced'
-    secondaryPanel.value = null
-    previewEffort.value = null
-    isMeterDragging.value = false
-  }
-
-  function openMainPanel() {
-    activePanel.value = 'main'
-    secondaryPanel.value = null
-    previewEffort.value = null
-    isMeterDragging.value = false
-  }
-
   function toggleSecondaryPanel(panel: 'model' | 'reasoning') {
     secondaryPanel.value = secondaryPanel.value === panel ? null : panel
   }
@@ -218,8 +201,7 @@ export function useModelSelector(props: ModelSelectorInput, root: Readonly<Shall
     toggle,
     clearModel,
     toggleFastMode,
-    openAdvancedPanel,
-    openMainPanel,
+    setPanel,
     toggleSecondaryPanel,
     selectModel,
     selectEffort,
