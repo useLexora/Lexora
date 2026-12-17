@@ -317,7 +317,7 @@ describe('execution delegation boundary', () => {
     const chat = createSpaceTurnFixture(f.database, { ssh: { alias: 'worker', identity: 'b'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' } })
     const initial = f.buddies.get(f.npc.id)
     f.buddies.update({ buddyId: initial.id, expectedRevision: initial.revision, settings: { ...buddySettingsSchema.parse(initial.settings), tools: { mode: 'all' } } })
-    const getLinuxToolOptions = () => ['read', 'write', 'lexora_web_fetch', 'lexora_host_shell'].map(name => ({
+    const getLinuxToolOptions = () => ['read', 'write', 'lexora_web_fetch', 'lexora_host_shell', 'lexora_desktop_shell', 'lexora_result_copy', 'lexora_workspace_preview'].map(name => ({
       name,
       title: name,
       id: JSON.stringify(['builtin', 'core', name]),
@@ -330,6 +330,13 @@ describe('execution delegation boundary', () => {
     const caller = { ...f.caller, run: { ...f.caller.run, runId: root.runId }, getLinuxToolOptions }
     const executionContext = { additionalDirectoryBindings: [{ id: 'shared', revision: 1 }], primaryDirectoryBinding: { id: 'project', revision: 1 }, spaceId: chat.space.id }
     expect(f.runs.findById(root.runId)?.executionContext).toEqual(executionContext)
+    await expect(f.service.execute(caller, 'dual-shell', { operation: 'list' }, f.controller.signal)).resolves.toMatchObject({
+      npcs: [{
+        id: f.npc.id,
+        shell: { tool: 'lexora_host_shell', target: 'linux', dialect: 'bash' },
+        ...process.platform !== 'darwin' ? { desktopShell: { tool: 'lexora_desktop_shell', target: 'desktop', dialect: getPiShellToolName(process.platform) } } : {},
+      }],
+    })
     f.executions.setFileAccessCeiling(root.runId)
     await expect(f.service.execute(caller, 'catalog', { operation: 'list' }, f.controller.signal)).resolves.toMatchObject({
       npcs: [{ id: f.npc.id, tools: ['read', 'lexora_web_fetch'], shell: null, fileAccessLimit: 'read_only' }],

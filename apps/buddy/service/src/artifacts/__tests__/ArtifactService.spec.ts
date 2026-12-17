@@ -92,6 +92,51 @@ describe('transferred Linux output snapshots', () => {
     await restarted.dispose()
   })
 
+  it('rejects generated snapshot paths, out-of-bounds and incomplete streams without retaining failed files', async () => {
+    const f = await createFixture()
+    const paths = new BuddyDataPaths(f.root)
+    const conversationId = 'conversation-1'
+    const publish = (name: string, size: number, task = conversationId) => f.service.registerGeneratedSnapshot({
+      conversationId: task,
+      name,
+      size,
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      bytes: (async function* () {
+        yield Uint8Array.of(0, 1)
+        yield Uint8Array.of(255)
+      })(),
+    })
+    for (const name of ['../escape.txt', '/tmp/invalid', 'C:\\invalid', 'NUL.txt'])
+      await expect(publish(name, 3)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    for (const size of [-1, 1.5, 64 * 1024 * 1024 + 1, 2])
+      await expect(publish('report.bin', size)).rejects.toMatchObject({ code: 'ARTIFACT_SIZE_LIMIT' })
+    await expect(publish('report.bin', 64 * 1024 * 1024)).rejects.toMatchObject({ code: 'FILE_CHANGED' })
+    expect(await readdir(paths.conversationArtifactsDirectory(conversationId))).toEqual([])
+    await expect(publish('report.bin', 3, 'deleted-task')).rejects.toMatchObject({ receipt: { stage: 'catalogue', written: 1, artifactIds: [] } })
+    expect(await readdir(paths.conversationArtifactsDirectory('deleted-task'))).toEqual([])
+    expect(f.repository.listForConversation(conversationId)).toEqual([])
+  })
+
+  it('cleans only uncommitted snapshots when part of the catalogue was saved', async () => {
+    const f = await createFixture()
+    const paths = new BuddyDataPaths(f.root)
+    const conversationId = 'conversation-1'
+    const service = new ArtifactService({ paths, repository: { ...f.repository, save(record) {
+      if (record.name === 'second.txt')
+        throw new Error('storage failed')
+      return f.repository.save(record)
+    } } })
+    try {
+      await expect(service.presentLinuxOutputs({ conversationId, paths: ['first.txt', 'second.txt'], workspace: { bytes: async path => Buffer.from(path) } })).rejects.toMatchObject({ receipt: { stage: 'catalogue', written: 2, artifactIds: [expect.any(String)] } })
+      const records = f.repository.listForConversation(conversationId)
+      expect(records).toHaveLength(1)
+      expect(await readFile(records[0]!.currentPath, 'utf8')).toBe('first.txt')
+      expect(await readdir(paths.conversationArtifactsDirectory(conversationId))).toEqual([`linux-${records[0]!.directoryGrantId}`])
+    }
+    finally { await service.dispose() }
+  })
+
   it('rejects unsafe names, limits and interrupted batches before publishing, and blocks redirected storage', async () => {
     const f = await createFixture()
     const conversationId = 'conversation-1'

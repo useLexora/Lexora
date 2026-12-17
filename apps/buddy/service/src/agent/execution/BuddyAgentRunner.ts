@@ -244,6 +244,7 @@ export class BuddyAgentRunner {
       continuation,
       identity,
       input,
+      markCleanupDegraded: execution.markCleanupDegraded,
       onSessionActivated: execution.activateSession,
       onSessionStartupTimeout: () => execution.requestCancellation('AUTOMATION_RUN_TIMEOUT'),
       run,
@@ -271,6 +272,7 @@ export class BuddyAgentRunner {
     const outcome = await this.#executor.executeCompaction({
       identity: execution.identity,
       input,
+      markCleanupDegraded: execution.markCleanupDegraded,
       onSessionActivated: execution.activateSession,
       run: startedRun,
       signal: execution.signal,

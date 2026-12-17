@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { readNativeBoundedFile, readNativeBoundedFiles } from '../nativeBoundedFile'
+import { readNativeBoundedFile, readNativeBoundedFiles, readStrictNativeBoundedFile } from '../nativeBoundedFile'
 
 const execute = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: execute }))
@@ -25,6 +25,31 @@ describe('native bounded read lifecycle', () => {
     child.emit('close', null, 'SIGKILL')
     await expect(pending).rejects.toMatchObject({ code: code === 'ENOENT' ? 'BOUNDED_FILE_READER_UNAVAILABLE' : 'BOUNDED_FILE_READ_FAILED', cause: error })
     expect(settled).toBe(true)
+  })
+
+  it('keeps ordinary requests compatible and never retries a rejected strict request without its constraint', async () => {
+    const requests: unknown[] = []
+    execute.mockImplementation((_executable, _args, _options, complete) => {
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough() })
+      child.stdin.once('finish', () => {
+        const request = JSON.parse(child.stdin.read().toString('utf8'))
+        requests.push(request)
+        if (Object.hasOwn(request, 'strict')) {
+          complete(new Error('unknown field'), Buffer.alloc(0), Buffer.from('BOUNDED_FILE_READ_FAILED'))
+          child.emit('close', 1, null)
+        }
+        else {
+          complete(null, Buffer.from('ordinary'), Buffer.alloc(0))
+          child.emit('close', 0, null)
+        }
+      })
+      return child
+    })
+    const args = [fixtureRoot, fixturePath, 8, undefined, fixtureExecutable] as const
+    await expect(readNativeBoundedFile(...args)).resolves.toEqual(Buffer.from('ordinary'))
+    await expect(readStrictNativeBoundedFile(...args)).rejects.toMatchObject({ code: 'BOUNDED_FILE_READ_FAILED' })
+    const request = { root: fixtureRoot, path: fixturePath, maxBytes: 8 }
+    expect(requests).toEqual([request, { ...request, strict: true }])
   })
 
   it.each([

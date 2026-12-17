@@ -5,17 +5,23 @@ import { OPERATING_SYSTEM } from '../../shared/platform/identifiers'
 import { BoundedFileReadError } from './boundedFileError'
 import { filePaths } from './filePaths'
 
-export async function readNativeBoundedFile(root: string, path: string, maxBytes: number, signal?: AbortSignal, executable = process.env.LEXORA_BUDDY_FILE_READER): Promise<Buffer> {
-  if (!executable)
-    throw new BoundedFileReadError('BOUNDED_FILE_READER_UNAVAILABLE')
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 64 * 1024 * 1024)
-    throw new BoundedFileReadError('BOUNDED_FILE_OUTPUT_LIMIT')
-  const request = JSON.stringify({
-    root: filePaths.resolveInput(root),
-    path: filePaths.resolveInput(path),
-    maxBytes,
-  })
-  return executeReader(request, [], maxBytes, signal, executable)
+export const readNativeBoundedFile = createBoundedReader(false)
+export const readStrictNativeBoundedFile = createBoundedReader(true)
+
+function createBoundedReader(strict: boolean) {
+  return async (root: string, path: string, maxBytes: number, signal?: AbortSignal, executable = process.env.LEXORA_BUDDY_FILE_READER): Promise<Buffer> => {
+    if (!executable)
+      throw new BoundedFileReadError('BOUNDED_FILE_READER_UNAVAILABLE')
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 64 * 1024 * 1024)
+      throw new BoundedFileReadError('BOUNDED_FILE_OUTPUT_LIMIT')
+    const request = JSON.stringify({
+      root: filePaths.resolveInput(root),
+      path: filePaths.resolveInput(path),
+      maxBytes,
+      ...(strict ? { strict: true } : {}),
+    })
+    return executeReader(request, [], maxBytes, signal, executable)
+  }
 }
 
 export async function readNativeBoundedFiles(requests: readonly { root: string, path: string, maxBytes: number }[], signal?: AbortSignal, executable = process.env.LEXORA_BUDDY_FILE_READER): Promise<PromiseSettledResult<Buffer>[]> {

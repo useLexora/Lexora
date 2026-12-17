@@ -42,7 +42,7 @@ export interface ReusableBuddySession extends BuddySessionEventSource {
   resumeInput: () => Promise<void>
   abort: () => Promise<void>
   abortCompaction: () => void
-  activateTurn: (input: BuddySessionTurnContext) => Promise<() => void | Promise<void>>
+  activateTurn: (input: BuddySessionTurnContext) => Promise<() => void | Promise<void | 'degraded'>>
   readInternalMessageReceipts: (messages: readonly ExecutionMailboxMessage[]) => Promise<readonly ExecutionMailboxReceipt[]>
   appendInternalMessages: (messages: readonly ExecutionMailboxMessage[]) => Promise<readonly ExecutionMailboxReceipt[]>
   resumeInternal: (receipts: readonly ExecutionMailboxReceipt[]) => Promise<void>

@@ -10,6 +10,7 @@ import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ImageGenerationMaterialWriter } from '../../images/ImageGenerationMaterialStore'
 import type { ImageReadingExtensionOptions } from '../../images/imageReadingExtension'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
+import type { SessionToolResults } from '../../toolResults/SessionToolResults'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyMutationEffect } from './changeCaptureExtension'
 import type { BuddyToolDisclosurePolicy } from './discovery/toolDiscoveryContract'
@@ -32,6 +33,8 @@ export interface BuddyCapability {
 }
 
 export interface BuddyCapabilityContext {
+  toolResults?: SessionToolResults
+  canUseImageReader?: () => boolean
   linuxWorkspace?: LinuxWorkspace
   linuxSessionWorkspace?: Pick<LinuxSessionWorkspace, 'bytes' | 'classify' | 'writeBytes'>
   linuxImageReading?: Pick<ImageReadingExtensionOptions, 'store' | 'readImage'>

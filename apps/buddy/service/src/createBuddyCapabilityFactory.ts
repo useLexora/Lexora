@@ -27,6 +27,7 @@ import { createBrowserCapability } from './browser/browserExtension'
 import { createBuddiesCapability } from './buddies/buddiesExtension'
 import { createMcpCapability } from './connectors/mcp/mcpExtension'
 import { createMcpResultWriter } from './connectors/mcp/McpResultStore'
+import { sessionMcpScope } from './connectors/mcp/mcpToolScope'
 import { createReferenceSnapshotCapability } from './conversations/referenceSnapshotExtension'
 import { createSessionReferenceCapability } from './conversations/sessionReferenceExtension'
 import { createImageGenerationCapability } from './images/imageGenerationExtension'
@@ -40,6 +41,7 @@ import { createPluginAuthoringCapability } from './plugins/pluginAuthoringCapabi
 import { createSkillAuthoringCapability } from './skills/skillAuthoringCapability'
 import { createSystemHost } from './system/createSystemHost'
 import { createSystemCapability } from './system/systemExtension'
+import { createToolResultCapability } from './toolResults/toolResultExtension'
 import { createWebCapability } from './web/webExtension'
 
 export interface BuddyCapabilityServices {
@@ -93,6 +95,7 @@ export function createBuddyCapabilityFactory(
     }
     const capabilities: BuddyCapability[] = [
       createMcpCapability(getSessionMcpTools(context, services), context.isCodemodeEnabled ?? (() => false)),
+      ...context.toolResults ? [createToolResultCapability(context, context.toolResults)] : [],
       createBrowserCapability({
         linuxWorkspace: context.linuxWorkspace,
         authorizeNetwork,
@@ -107,7 +110,7 @@ export function createBuddyCapabilityFactory(
           ? (owner, lookupOnly) => services.presentBrowser({ conversationId, ...owner, lookupOnly })
           : undefined,
       }),
-      createWebCapability({ authorizeNetwork, service: services.webService, conversationId, exposeCachePaths: !linux }),
+      createWebCapability({ authorizeNetwork, service: services.webService, conversationId, exposeCachePaths: !linux, toolResults: context.toolResults }),
       createOutputPresentationCapability({ ...context, artifactService: services.artifactService }),
       createSessionReferenceCapability({
         conversationId,
@@ -128,7 +131,7 @@ export function createBuddyCapabilityFactory(
         executions: services.executions,
         attachments: services.attachmentService,
         linuxWorkspace: context.linuxWorkspace,
-        linuxSessionWorkspace: context.linuxSessionWorkspace,
+        linuxSessionWorkspace: context.sessionMode === 'interactive' ? context.linuxSessionWorkspace : undefined,
         get executionProfile() { return context.executionProfile },
         assertExecutionPermit: context.assertExecutionPermit,
       }),
@@ -180,8 +183,9 @@ export function createBuddyCapabilityFactory(
 }
 
 function getSessionMcpTools(context: BuddyCapabilityContext, services: BuddyCapabilityServices) {
-  if (context.linuxWorkspace)
-    return services.connectorService.getTools(context.signal, undefined, 'http-only')
+  const scope = sessionMcpScope(!!context.linuxWorkspace, context.sessionMode)
+  if (scope !== 'all')
+    return services.connectorService.getTools(context.signal, undefined, scope, context.toolResults)
   const writeResult = createMcpResultWriter({
     ...context,
     get grants() { return context.grants },

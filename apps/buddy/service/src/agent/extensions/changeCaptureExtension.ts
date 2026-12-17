@@ -16,6 +16,7 @@ import { isToolClassificationFailure } from '../../approvals/toolClassification'
 import { linuxFileScope } from '../../changes/linuxFileChange'
 import { ShellCommandDeadline } from '../../sandbox/ShellCommandDeadline'
 import { observeLinuxMutation } from '../../spaces/linuxFileMutation'
+import { linuxWorkspaceFailure } from '../../spaces/linuxWorkspaceFailure'
 import { isShellToolName } from './piBuiltinTools'
 
 export type BuddyToolWrapper = <Parameters extends TSchema, Details>(tool: ToolDefinition<Parameters, Details>) => ToolDefinition<Parameters, Details>
@@ -123,7 +124,7 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
               handle = plan.scope
                 ? await options.changes.beginInvocation({
                     conversationId: options.conversationId,
-                    cwd: options.linuxWorkspace?.environment.cwd ?? options.cwd,
+                    cwd: permit.classification.executionCwd ?? options.cwd,
                     grants: plan.grants,
                     invocationId: lease.invocationId,
                     runId: run.runId,
@@ -181,6 +182,9 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
           await run.onToolExecutionDenied?.({ toolCallId, toolName: tool.name, denialCode: deadline.errorCode })
           throw deadline.signal.reason
         }
+        const code = options.linuxWorkspace && linuxWorkspaceFailure(error)
+        if (code)
+          throw new Error(code, { cause: error })
         throw error
       }
       finally {
@@ -218,7 +222,7 @@ async function resolveMutationPlan(event: ToolCallEvent, run: BuddyExtensionRunC
   if (effect.kind === 'none')
     return null
   const linux = options.linuxWorkspace
-  if (linux || effect.kind === 'linux-file') {
+  if ((linux && classification.executionTarget !== 'desktop') || effect.kind === 'linux-file') {
     if (!linux || effect.kind === 'paths')
       throw new Error('DIRECTORY_NOT_AUTHORIZED')
     const scope = effect.kind === 'linux-file' ? linuxFileScope(linux, 'path' in event.input ? event.input.path : undefined) : { kind: 'untracked' as const }

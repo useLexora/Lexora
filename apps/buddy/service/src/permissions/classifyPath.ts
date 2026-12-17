@@ -1,7 +1,7 @@
 import type {
   PathZone,
   PermissionGrant,
-  PermissionPathMode,
+  PermissionPath,
 } from './permissionContract'
 import type { SensitivePathMatcher } from './sensitivePaths'
 import { dirname } from 'node:path'
@@ -30,11 +30,9 @@ export class PathClassificationError extends Error {
   }
 }
 
-export interface ClassifyPathOptions {
+export interface ClassifyPathOptions extends PermissionPath {
   cwd: string
   grants: readonly PermissionGrant[]
-  mode: PermissionPathMode
-  path: string
   sensitive: SensitivePathMatcher
 }
 

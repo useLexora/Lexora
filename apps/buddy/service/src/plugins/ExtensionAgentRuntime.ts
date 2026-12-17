@@ -5,10 +5,11 @@ import type { ExtensionAgentMethod } from '../../../shared/extensions/extensionA
 import type { JsonValue } from '../../../shared/workbench/workbenchState'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { ExtensionAgentChange, ExtensionAgentFact, ExtensionCapabilityProjection } from './ExtensionAgentEvents'
-import type { ExtensionAgentHandlers, ExtensionInvocationScope } from './extensionAgentHandlers'
+import type { ExtensionAgentHandlers, ExtensionArtifactResult, ExtensionInvocationScope } from './extensionAgentHandlers'
 import type { PluginAgentHost } from './PluginHost'
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { z } from 'zod'
 import { Emitter } from '../../../shared/events/Emitter'
@@ -17,6 +18,8 @@ import { extensionAgentRequestSchema } from '../../../shared/extensions/extensio
 import { extensionAgentCapabilities } from '../../../shared/extensions/extensionAgentCapabilities'
 import { ExtensionInvocationQueue } from '../../../shared/extensions/ExtensionInvocationQueue'
 import { extensionToolInputSchema } from '../../../shared/extensions/extensionToolParameters'
+import { toolResultNotice } from '../toolResults/SessionToolResults'
+import { resultReferenceFields } from '../toolResults/toolResultContract'
 import { extensionInvocationContext } from './extensionInvocationContext'
 import { extensionToolSchema } from './extensionToolSchema'
 
@@ -190,7 +193,10 @@ export class ExtensionAgentRuntime {
   }
 
   #setCatalog(catalog: ExtensionAgentCatalog): void {
-    this.#catalog = new Map(catalog.map(({ id, revision, configurationRevision }) => [id, { id, revision, configurationRevision }]))
+    this.#catalog = new Map(catalog.map((entry) => {
+      const { id, revision, configurationRevision } = entry
+      return [id, this.#isCurrent(entry) ? this.#catalog.get(id)! : { id, revision, configurationRevision }]
+    }))
   }
 
   #isCurrent(descriptor: ExtensionAgentCatalog[number]): boolean {
@@ -204,7 +210,8 @@ export class ExtensionAgentRuntime {
     const names = new Map(descriptor.agent.tools.map(tool => [tool.id, `lexora_plugin_${createHash('sha256').update(tool.id).digest('hex').slice(0, 16)}`]))
     const instructions = descriptor.agent.instructions.replace(/\{\{([^}]+)\}\}/g, (_match, id: string) => names.get(id) ?? id)
     const tools = descriptor.agent.tools.map(tool => ({ ...tool, name: names.get(tool.id)!, schema: extensionToolSchema(tool.parameters) }))
-    const available = () => !context.signal.aborted && !this.#stop.signal.aborted && this.#isCurrent(descriptor)
+    const binding = this.#catalog.get(descriptor.id)
+    const available = () => !context.signal.aborted && !this.#stop.signal.aborted && this.#catalog.get(descriptor.id) === binding
     return {
       resourceRevisions: [{ source: 'plugin', id: descriptor.id, revision: JSON.stringify([descriptor.revision, descriptor.configurationRevision]) }],
       disclosure: [{
@@ -229,25 +236,61 @@ export class ExtensionAgentRuntime {
               description: tool.description,
               promptGuidelines: instructions ? [instructions] : [],
               parameters: tool.schema,
+              outputSchema: context.toolResults && tool.access === 'write'
+                ? Type.Object({
+                    result: Type.Unknown(),
+                    artifactIds: Type.Array(Type.String()),
+                    toolResults: Type.Optional(Type.Array(Type.Object({ ...resultReferenceFields, artifactId: Type.String(), name: Type.String() }))),
+                  })
+                : undefined,
               execute: async (toolCallId, input, signal) => {
                 const runId = context.getRunId()
                 if (!runId || !available() || !extensionToolInputSchema.safeParse(input).success || !Check(tool.schema, input))
                   throw new Error('EXTENSION_AGENT_UNAVAILABLE')
                 const output: NonNullable<ExtensionInvocationScope['output']> = { access: tool.access ?? 'read', images: [], imageBytes: 0, artifactIds: [] }
-                if (output.access === 'write' && !context.linuxWorkspace && context.createFileWriter) {
-                  output.localFiles = {
-                    cwd: context.cwd,
-                    grants: context.getExecutionGrants?.(toolCallId) ?? context.grants,
-                    writeFiles: context.createFileWriter({ type: 'tool_call', toolCallId, toolName: tool.name, input: input as Record<string, unknown>, signal }),
+                const references: ExtensionArtifactResult[] = []
+                const published = () => {
+                  const toolResults = references.filter(ref => context.toolResults?.has(ref.resultId)).map(ref => ({ ...ref }))
+                  const notice = toolResults.length ? [{ type: 'text' as const, text: toolResultNotice(toolResults) }] : []
+                  const details = { artifactIds: output.artifactIds, ...toolResults.length ? { toolResults } : {} }
+                  return { notice, details }
+                }
+                if (output.access === 'write' && context.executionProfile !== 'read_only') {
+                  const assertPermit = context.assertExecutionPermit
+                  if (context.linuxWorkspace && assertPermit) {
+                    const writer = context.toolResults?.writer(available)
+                    output.artifactTarget = {
+                      kind: 'snapshot',
+                      assertCurrent() {
+                        if (!available() || context.getRunId() !== runId || context.executionProfile === 'read_only')
+                          throw new Error('EXTENSION_PERMISSION_DENIED')
+                        assertPermit(toolCallId, tool.name, input)
+                      },
+                      results: writer ? { writer, references } : undefined,
+                    }
+                  }
+                  else if (!context.linuxWorkspace && !context.linuxSessionWorkspace && context.createFileWriter) {
+                    output.artifactTarget = {
+                      kind: 'local',
+                      cwd: context.cwd,
+                      grants: context.getExecutionGrants?.(toolCallId) ?? context.grants,
+                      writeFiles: context.createFileWriter({ type: 'tool_call', toolCallId, toolName: tool.name, input: input as Record<string, unknown>, signal }),
+                    }
                   }
                 }
                 try {
                   const result = await this.invoke(inputDescriptor, { tool: tool.id, input: input as Record<string, JsonValue> }, { conversationId: context.conversationId, runId, output }, signal ?? new AbortController().signal)
-                  return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...output.images], details: { ok: true, result, artifactIds: output.artifactIds } }
+                  const { notice, details } = published()
+                  return {
+                    content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...notice, ...output.images],
+                    details: { ok: true, result, ...details },
+                    structuredContent: context.toolResults && tool.access === 'write' ? { result, ...details } : undefined,
+                  }
                 }
                 catch (error) {
                   const code = error instanceof Error ? error.message.match(/EXTENSION_[A-Z_]+/)?.[0] : null
-                  return { content: [{ type: 'text', text: code ?? 'EXTENSION_AGENT_FAILED' }], details: { ok: false, result: null, artifactIds: output.artifactIds }, isError: true }
+                  const { notice, details } = published()
+                  return { content: [{ type: 'text', text: code ?? 'EXTENSION_AGENT_FAILED' }, ...notice], details: { ok: false, result: null, ...details }, isError: true }
                 }
               },
             }))

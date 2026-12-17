@@ -7,6 +7,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
+import { toolResultError, workspaceCopyFailure, workspaceCopyReceipt } from '../toolResults/toolResultContract'
 import { REFERENCE_TOOLS, referenceMaterializeParameters } from './referenceSnapshotToolContract'
 
 export type ReferenceMaterializationOptions = Partial<Pick<BuddyCapabilityContext, 'executionProfile' | 'linuxSessionWorkspace' | 'assertExecutionPermit'>>
@@ -92,6 +93,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
       description: 'Only on an explicit user request, copy one saved attachment (including file_only binary data) from this task branch to a new file in the authorized Linux workspace. Requires write access. No overwrite or live file access.',
       promptGuidelines: ['Never transfer an attachment automatically or merely to inspect it. Use sourceMessageId and referenceId from snapshotReference, snapshotRead or an attachment entry in lexora_reference_list. Do not use an attachmentId, desktop path or a referenced task as the source. The copy is independent of the saved original.'],
       parameters: referenceMaterializeParameters,
+      outputSchema: workspaceCopyReceipt,
       async execute(toolCallId, input, signal) {
         const prepared = pending.get(toolCallId)
         pending.delete(toolCallId)
@@ -112,11 +114,11 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
           assertExecutionPermit(toolCallId, tool.name, input)
           const path = prepared.target.canonicalPath
           await workspace.writeBytes(path, bytes, active)
-          return { content: [{ type: 'text', text: JSON.stringify({ path, sizeBytes: bytes.byteLength }) }], details: {} }
+          const receipt = { path, sizeBytes: bytes.byteLength }
+          return { content: [{ type: 'text', text: JSON.stringify(receipt) }], structuredContent: receipt, details: {} }
         }
         catch (error) {
-          active.throwIfAborted()
-          throw new Error(materializationError(error))
+          throw workspaceCopyFailure(error, active, 'REFERENCE_MATERIALIZATION_FAILED')
         }
       },
     }),
@@ -124,6 +126,5 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
 }
 
 export function materializationError(error: unknown) {
-  const code = error instanceof Error ? 'code' in error ? error.code : error.message : null
-  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'REFERENCE_MATERIALIZATION_FAILED'
+  return toolResultError(error, 'REFERENCE_MATERIALIZATION_FAILED')
 }

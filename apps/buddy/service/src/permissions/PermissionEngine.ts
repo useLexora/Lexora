@@ -39,6 +39,7 @@ const BUILTIN_TOOL_ACCESS: Record<string, AccessKind> = {
   find: 'read',
   grep: 'read',
   lexora_host_shell: 'execute',
+  lexora_desktop_shell: 'execute',
   lexora_shell: 'execute',
   ls: 'read',
   powershell: 'execute',
@@ -98,11 +99,11 @@ export class PermissionEngine {
     }
     if (request.shellBoundary === 'sandbox' && request.toolName === 'lexora_authorize_directory')
       return this.#decideSandboxDirectory(request)
-    if (request.toolName === 'lexora_host_shell') {
+    if (request.toolName === 'lexora_host_shell' || request.toolName === 'lexora_desktop_shell') {
       if (request.profile === 'read_only')
         return deny('READ_ONLY_PROFILE', 'profile')
-      if (request.profile !== 'full_access')
-        return finalizeDecision(request, this.#forcedShellAsk(request, 'sandbox-bypass'))
+      readStringProperty(request.arguments, 'command')
+      return finalizeDecision(request, this.#forcedShellAsk(request, 'sandbox-bypass'))
     }
     if (request.shellBoundary === 'sandbox' && access === 'execute') {
       readStringProperty(request.arguments, 'command')
@@ -127,8 +128,7 @@ export class PermissionEngine {
       classifications.push(await this.classify({
         cwd: request.cwd,
         grants: request.grants,
-        mode: path.mode,
-        path: path.path,
+        ...path,
       }))
     }
 

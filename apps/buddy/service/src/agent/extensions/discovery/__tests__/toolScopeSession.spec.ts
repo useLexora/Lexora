@@ -15,6 +15,7 @@ import { Type } from 'typebox'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as userHomePaths from '../../../../../../platform/filesystem/userHomePaths'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../../../shared/permissions/networkPermissions'
+import { readBuddyToolOptions } from '../../../../buddies/readBuddyToolOptions'
 import { MutationCoordinator } from '../../../../changes/MutationCoordinator'
 import { FileResourceCoordinator } from '../../../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../../../files/NativeFileEngine'
@@ -141,6 +142,18 @@ describe('role tool scope in real Pi sessions', () => {
     await invoke(resumed, 'write', { path: sensitivePath, content: 'must stay blocked' })
     expect(resumed.lastResult()).toContain('SENSITIVE_PATH')
     expect(await readFile(sensitivePath, 'utf8')).toBe('after restart')
+  })
+
+  it('does not grant the local host shell when a role selects WSL / SSH Bash in settings', async () => {
+    const catalog = await readBuddyToolOptions(async () => [], tmpdir())
+    const selected = catalog.filter(tool => tool.name === 'lexora_host_shell')
+    expect(selected).toHaveLength(1)
+    const f = await fixture({ tools: { mode: 'selected', ids: selected.map(tool => tool.id) }, executionProfile: 'full_access' })
+    await f.turn(scriptCall('lexora_tool_search', { toolNames: ['lexora_host_shell'] }))
+    expect(f.lastResult()).toContain('"notFound":["lexora_host_shell"]')
+    await f.turn({ name: 'codemode', arguments: { code: 'text({host: "lexora_host_shell" in tools})' } })
+    expect(f.lastResult()).toContain('"host":false')
+    expect(f.approved).toEqual([])
   })
 
   it('keeps none empty across declarations, search and native CodeMode catalogs', async () => {

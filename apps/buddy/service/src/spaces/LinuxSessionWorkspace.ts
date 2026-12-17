@@ -18,6 +18,7 @@ import { PathClassificationError } from '../permissions/classifyPath'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { isLinuxFileMissing } from './linuxFileMutation'
 import { LinuxTextPageReader } from './linuxTextPage'
+import { linuxWorkspaceFailure } from './linuxWorkspaceFailure'
 import { createSpaceExecutionContext } from './spaceExecutionContext'
 
 export class LinuxSessionWorkspace {
@@ -67,6 +68,9 @@ export class LinuxSessionWorkspace {
   async classify(input: string, mode: PermissionPathMode = 'existing'): Promise<PathClassification> {
     const target = this.target(input)
     const location = await this.#files.locate(target).catch((error: unknown) => {
+      const reason = linuxWorkspaceFailure(error)
+      if (reason)
+        throw Object.assign(new Error(reason, { cause: error }), { toolCallBlockReason: reason })
       if (!isLinuxFileMissing(error))
         throw error
       if (mode !== 'create' || !target.path)

@@ -1,13 +1,21 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Tool } from '@modelcontextprotocol/client'
+import type { CreateMcpToolsOptions } from '../createMcpTools'
+import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { describe, expect, it } from 'vitest'
+import { SessionToolScope } from '../../../agent/extensions/discovery/SessionToolScope'
+import { PermissionEngine } from '../../../permissions/PermissionEngine'
+import { SessionToolResults } from '../../../toolResults/SessionToolResults'
 import { createMcpTools } from '../createMcpTools'
+import { createMcpCapability } from '../mcpExtension'
 import { createMcpToolName, McpToolNames } from '../mcpToolNames'
 import { normalizeMcpResult } from '../mcpToolResults'
 
 const tool: Tool = { name: 'lookup', inputSchema: { type: 'object', properties: {} } }
-function create(annotations: Tool['annotations']) {
+function create(annotations: Tool['annotations'], workspaceTransport?: CreateMcpToolsOptions['workspaceTransport']) {
   return createMcpTools({
+    workspaceTransport,
     serverId: 'stable-id',
     serverName: '日历',
     generation: 7,
@@ -67,6 +75,37 @@ describe('mCP adapter contracts', () => {
     expect(classification(undefined)).toMatchObject({ access: 'network', requireApproval: true })
   })
 
+  it.each(['stdio', 'streamable-http', undefined] as const)('only attributes desktop writes to Linux stdio without changing MCP permissions (%s)', async (transport) => {
+    const mcp = create({ readOnlyHint: true }, transport)
+    const capability = createMcpCapability({ ...mcp, disclosure: [mcp.disclosure], available: () => true })
+    const toolName = mcp.tools[0]!.name
+    const event = { type: 'tool_call' as const, toolCallId: 'lookup', toolName, input: {} }
+    const classification = await capability.classify(event, new AbortController().signal)
+    if (!classification || 'blocked' in classification)
+      throw new Error('MISSING_MCP_CLASSIFICATION')
+    const desktop = transport === 'stdio'
+    expect(classification.executionTarget).toBe(desktop ? 'desktop' : undefined)
+    expect(classification.executionCwd).toBe(desktop ? process.cwd() : undefined)
+    expect(capability.mutationEffect?.(event, classification)).toEqual(desktop ? { kind: 'host' } : null)
+    expect(capability.mutationEffect?.({ ...event, toolName: 'lexora_desktop_shell' }, classification)).toBeNull()
+    expect(classification).toMatchObject({ access: 'network', requireApproval: true, approval: { kind: 'mcp', reuse: { operation: ['stable-id', 7, 'lookup'], source: ['stable-id', 7] } } })
+    const permissions = new PermissionEngine()
+    const request = {
+      ...classification,
+      toolName,
+      arguments: event.input,
+      cwd: classification.executionCwd ?? '/workspace',
+      grants: [],
+      approvalAvailable: true,
+      approvalPolicy: 'policy',
+      owner: { kind: 'conversation', id: 'conversation' },
+    } as const
+    expect(await permissions.decide({ ...request, profile: 'workspace_write' })).toMatchObject({ type: 'ask', kind: 'mcp' })
+    expect(await permissions.decide({ ...request, profile: 'full_access' })).toEqual({ type: 'allow' })
+    const readOnly = new SessionToolScope(capability.disclosure!, undefined, 'read_only', transport ? 'workspace' : 'local')
+    expect(readOnly.denial(toolName)).toBe('ROLE_FILE_ACCESS_READ_ONLY')
+  })
+
   it('preserves structured business fields, image blocks and resource URIs', async () => {
     const result = await normalizeMcpResult({
       content: [{ type: 'text', text: 'token_count=18' }, { type: 'resource_link', name: 'Report', uri: 'mcp://reports/1' }, { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' }],
@@ -92,6 +131,25 @@ describe('mCP adapter contracts', () => {
     expect(JSON.stringify(result.content).length).toBeLessThan(64000)
   })
 
+  it('exposes UTF-8 resource blobs for continuation and keeps their original envelopes and bytes', async () => {
+    const lifetime = new AbortController()
+    const results = new SessionToolResults({ signal: lifetime.signal, getOwner: () => ({ runId: 'run', branchId: 'main' }) })
+    const blobs = [
+      { mimeType: 'text/plain; charset=utf-8', text: '\uFEFF第一行\r\n第二行' },
+      { mimeType: 'Application/JSON ; profile="a;b"; CHARSET="UTF-8"', text: '{"value":"🌊"}' },
+    ]
+    const content = blobs.map(({ mimeType, text }, index) => ({ type: 'resource' as const, resource: { uri: `mcp://docs/${index}`, mimeType, blob: Buffer.from(text).toString('base64') } }))
+    const result = await normalizeMcpResult({ content }, undefined, lifetime.signal, false, results.writer())
+    expect(result.structuredContent).toEqual({ content, toolResults: result.toolResults })
+    expect(result.toolResults).toMatchObject([{ kind: 'text', contentIndex: 0, mimeType: 'text/plain' }, { kind: 'text', contentIndex: 1, mimeType: 'application/json' }])
+    for (const [index, { text }] of blobs.entries()) {
+      const { resultId } = result.toolResults![index]!
+      expect(results.readText(resultId).text).toBe(text)
+      expect(results.bytes(resultId)).toEqual(Buffer.from(text))
+    }
+    lifetime.abort()
+  })
+
   it('retains the complete result when the optional artifact writer fails', async () => {
     const remote = { content: [{ type: 'text' as const, text: 'x'.repeat(100000) }], structuredContent: { tail: 'complete' }, _meta: { private: 'host only' } }
     const result = await normalizeMcpResult(remote, async () => {
@@ -102,6 +160,42 @@ describe('mCP adapter contracts', () => {
     expect(result.structuredContent).toEqual({ content: remote.content, structuredContent: remote.structuredContent })
     expect(JSON.stringify(result.content)).not.toContain('host only')
     expect(JSON.stringify(result.content).length).toBeLessThan(64000)
+  })
+
+  it('keeps ordinary text inline, and preserves the original envelope if a temporary result cannot be retained', async () => {
+    const controller = new AbortController()
+    const owner = { runId: 'run', branchId: 'main' }
+    const results = new SessionToolResults({ signal: controller.signal, getOwner: () => owner })
+    const writer = results.writer()
+    const small = { content: [{ type: 'text' as const, text: 'exact' }] }
+    const inline = await normalizeMcpResult(small, undefined, controller.signal, false, writer)
+    expect(inline.content).toEqual(small.content)
+    expect(inline.toolResults).toBeUndefined()
+    owner.runId = 'next'
+    const large = { content: [{ type: 'text' as const, text: 'x'.repeat(100000) }], structuredContent: { value: 42 } }
+    const fallback = await normalizeMcpResult(large, undefined, controller.signal, false, writer)
+    expect(fallback).toMatchObject({ structuredContent: large, isError: false, artifactIds: [] })
+    expect(fallback.toolResults).toBeUndefined()
+    expect(JSON.stringify(fallback.content)).toContain('no file saved')
+    expect(JSON.stringify(fallback.content)).not.toContain('resultId')
+    controller.abort()
+  })
+
+  it('keeps the text and references together inside the inline byte budget even for a full batch', async () => {
+    const lifetime = new AbortController()
+    const results = new SessionToolResults({ signal: lifetime.signal, getOwner: () => ({ runId: 'run', branchId: 'main' }) })
+    const text = 'x'.repeat(63000)
+    const audio = { type: 'audio' as const, mimeType: `${'a'.repeat(64)}/${'b'.repeat(64)}`, data: 'YQ==' }
+    const normalized = await normalizeMcpResult({ content: [{ type: 'text', text }, ...Array.from<typeof audio>({ length: 127 }).fill(audio)] }, undefined, lifetime.signal, false, results.writer())
+    expect(normalized.toolResults).toHaveLength(128)
+    const preview = normalized.content[0]!
+    if (preview.type !== 'text')
+      throw new Error('MISSING_PREVIEW')
+    expect(Buffer.byteLength(preview.text)).toBeLessThanOrEqual(64 * 1024)
+    const textId = normalized.toolResults!.at(-1)!.resultId
+    expect(results.bytes(textId).toString()).toBe(text)
+    expect(preview.text).toContain(textId)
+    lifetime.abort()
   })
 
   it('does not hide cancellation as a tool failure', async () => {

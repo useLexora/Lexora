@@ -11,19 +11,16 @@ import type { ShellExecution } from './shellExecution'
 import type { ShellSandboxClient } from './ShellSandboxClient'
 import type { SelectedShell, ShellSelection } from './ShellSelection'
 import { Buffer } from 'node:buffer'
-import process from 'node:process'
-import { createBashToolDefinition, createPowerShellToolDefinition, defineTool, getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
+import { createBashToolDefinition, createPowerShellToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
-import { buildHostShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
-import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
 import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
 import { ShellSandboxError } from '../../../shared/permissions/shellSandbox'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { ApprovalCancelledError, ApprovalExpiredError } from '../approvals/ApprovalService'
-import { hostShellEnvironment } from '../platform/hostShellDirectories'
+import { runNativeShell } from './runNativeShell'
 import { resolveShellCallExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from './shellExecution'
 import { SHELL_COMMAND_DISCLOSURE, SHELL_COMMAND_TOOL_NAME, SYSTEM_SHELL_ID } from './ShellSelection'
 
@@ -138,32 +135,16 @@ export function createShellCapability(options: {
                     const invocation = options.mutations?.getCurrentInvocation()
                     if (options.mutations && !invocation)
                       throw new Error('SHELL_INVOCATION_REQUIRED')
-                    const { environmentCommand, ...shell } = buildHostShellInvocation({
+                    return runNativeShell(command, cwd, execOptions, {
                       selected: selected?.program,
                       defaultDialect: shellName,
-                      command,
-                      resolveShell: bashPath => !bashPath && shellName === 'powershell' ? getPowerShellConfig() : getShellConfig(bashPath),
+                      receiptDirectory: options.receiptDirectory,
+                      onDispatched,
+                      onSettlement(settlement) {
+                        if (invocation && !options.mutations!.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
+                          throw new Error('SHELL_INVOCATION_EXPIRED')
+                      },
                     })
-                    const source = hostShellEnvironment(execOptions.env ?? process.env)
-                    const environment = selected ? createShellProgramEnvironment(selected.program, source) : source
-                    if (environmentCommand !== undefined)
-                      environment[SHELL_COMMAND_ENV_VAR] = environmentCommand
-                    const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
-                    try {
-                      return await runSupervisedShellProcess({ ...shell, cwd, environment }, {
-                        ...execOptions,
-                        onData: output.onData,
-                        receiptDirectory: options.receiptDirectory,
-                        onDispatched,
-                        onSettlement(settlement) {
-                          if (invocation && !options.mutations!.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
-                            throw new Error('SHELL_INVOCATION_EXPIRED')
-                        },
-                      })
-                    }
-                    finally {
-                      output.flush()
-                    }
                   },
                 },
               }

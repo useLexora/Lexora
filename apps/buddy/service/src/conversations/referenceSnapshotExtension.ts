@@ -42,6 +42,7 @@ export function createReferenceSnapshotCapability(options: ReferenceSnapshotAcce
         return createToolClassificationFailure(copy ? materializationError(error) : error instanceof Error ? error.message : 'REFERENCE_SCOPE_UNAVAILABLE')
       }
     },
+    mutationEffect: event => event.toolName === REFERENCE_TOOLS.materialize.name ? { kind: 'workspace' } : null,
     disclosure: [{
       source: REFERENCE_TOOL_SOURCE,
       exposure: 'on_demand',
