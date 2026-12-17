@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ModelSelectorPanel } from './typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { DismissCircle16Filled, Flash20Filled, Warning16Regular } from '@vicons/fluent'
 import { computed } from 'vue'
@@ -14,23 +15,24 @@ const props = defineProps<{
   selectedEffortLabel: string
   isEffortUnavailable: boolean
   isFastMode: boolean
-  isOpen: boolean
+  activePanel: ModelSelectorPanel | null
   canOpen: boolean
   canClearModel: boolean
   surface: 'compact' | 'field'
 }>()
 
-const emit = defineEmits<{ toggle: [], clear: [] }>()
+const emit = defineEmits<{ toggle: [panel: ModelSelectorPanel], clear: [] }>()
+const buttonClass = 'ui-focus-ring transition-state-colors h-full border-0 rounded-control cursor-pointer py-0 disabled:(cursor-not-allowed opacity-50)'
+const idleClass = 'bg-transparent enabled:hover:not-active:(bg-hover text-strong) enabled:active:(bg-pressed text-strong) focus-visible:(bg-hover text-strong)'
+const activeClass = 'bg-accent-surface text-strong'
 
 const { t } = useBuddyI18n(() => props.language)
-const modelTriggerLabel = computed(() => {
-  if (!props.selectedEffortLabel)
-    return props.modelLabel
-  const effort = props.isEffortUnavailable
-    ? `${props.selectedEffortLabel} (${t('common.unavailable')})`
-    : props.selectedEffortLabel
-  return `${props.modelLabel} · ${effort}`
-})
+const effortLabel = computed(() => props.isEffortUnavailable && props.selectedEffortLabel
+  ? `${props.selectedEffortLabel} (${t('common.unavailable')})`
+  : props.selectedEffortLabel)
+const modelTriggerLabel = computed(() => effortLabel.value
+  ? `${props.modelLabel} · ${effortLabel.value}`
+  : props.modelLabel)
 </script>
 
 <template>
@@ -38,36 +40,53 @@ const modelTriggerLabel = computed(() => {
     class="desktop-model-selector__control relative min-w-0"
     :class="{ 'is-clearable': canClearModel }"
   >
-    <ContentWindowTooltip :disabled="isOpen">
+    <ContentWindowTooltip :disabled="activePanel !== null">
       <template #trigger>
-        <button
-          class="desktop-model-selector__trigger ui-focus-ring transition-state-colors inline-flex min-w-0 items-center gap-[0.35rem] cursor-pointer text-[0.78rem] py-0 disabled:(cursor-not-allowed opacity-50)"
+        <div
+          class="desktop-model-selector__trigger inline-flex min-w-0 items-center text-[0.78rem]"
           :class="[
-            surface === 'field'
-              ? 'is-field w-full max-w-none h-9 border border-solid border-border rounded-2 bg-raised pl-[0.7rem]'
-              : ['is-compact h-control border-0 rounded-control pl-[0.55rem]', isOpen ? 'bg-accent-surface text-strong' : 'bg-transparent enabled:hover:not-active:(bg-hover text-strong) enabled:active:(bg-pressed text-strong) focus-visible:(bg-hover text-strong)'],
-            { 'is-fast': isFastMode },
-            surface === 'field' || !isOpen ? (isFastMode ? 'text-accent-text' : 'text-muted') : '',
-            canClearModel ? 'pr-8' : (surface === 'field' ? 'pr-[0.55rem]' : 'pr-[0.45rem]'),
+            surface === 'field' ? 'is-field w-full h-9 border border-solid border-border rounded-2 bg-raised' : 'is-compact h-control',
+            { 'is-fast': isFastMode, 'pr-8': canClearModel },
           ]"
-          type="button"
-          aria-haspopup="menu"
+          role="group"
           :aria-label="modelTriggerLabel"
-          :aria-expanded="isOpen"
-          :disabled="!canOpen"
-          @click="emit('toggle')"
         >
-          <ProviderIcon class="desktop-model-selector__compact-icon flex-none" :provider-id="providerId" />
-          <DesktopIcon v-if="isFastMode" class="desktop-model-selector__flash flex-none text-gold" :component="Flash20Filled" />
-          <DesktopIcon v-if="isEffortUnavailable" class="desktop-model-selector__warning flex-none text-warning" :component="Warning16Regular" />
-          <span class="desktop-model-selector__model min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-            {{ modelLabel }}
-          </span>
-          <span v-if="selectedEffortLabel" class="desktop-model-selector__separator flex-none text-muted">·</span>
-          <span v-if="selectedEffortLabel" class="desktop-model-selector__effort flex-none text-muted">
-            {{ selectedEffortLabel }}{{ isEffortUnavailable ? ` (${t('common.unavailable')})` : '' }}
-          </span>
-        </button>
+          <button
+            class="desktop-model-selector__model-button relative inline-flex min-w-0 grow items-center gap-[0.35rem] pr-[0.35rem]"
+            :class="[
+              buttonClass,
+              activePanel === 'advanced' ? activeClass : [idleClass, isFastMode ? 'text-accent-text' : 'text-muted'],
+              surface === 'field' ? 'pl-[0.7rem]' : 'justify-center',
+            ]"
+            type="button"
+            aria-haspopup="menu"
+            :aria-label="modelLabel"
+            :aria-expanded="activePanel === 'advanced'"
+            :disabled="!canOpen"
+            @click="emit('toggle', 'advanced')"
+          >
+            <ProviderIcon class="desktop-model-selector__compact-icon flex-none" :provider-id="providerId" />
+            <DesktopIcon v-if="isFastMode" class="desktop-model-selector__flash flex-none text-gold" :component="Flash20Filled" />
+            <DesktopIcon v-if="isEffortUnavailable" class="desktop-model-selector__warning flex-none text-warning" :component="Warning16Regular" />
+            <span class="desktop-model-selector__model min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              {{ modelLabel }}
+            </span>
+          </button>
+          <template v-if="effortLabel">
+            <span class="desktop-model-selector__separator flex-none text-muted" aria-hidden="true">·</span>
+            <button
+              class="desktop-model-selector__effort flex-none pl-[0.35rem] pr-[0.45rem]"
+              :class="[buttonClass, activePanel === 'main' ? activeClass : [idleClass, 'text-muted']]"
+              type="button"
+              :aria-label="`${t('desktop.chat.effort')} · ${effortLabel}`"
+              :aria-expanded="activePanel === 'main'"
+              :disabled="!canOpen"
+              @click="emit('toggle', 'main')"
+            >
+              {{ effortLabel }}
+            </button>
+          </template>
+        </div>
       </template>
       {{ modelTriggerLabel }}
     </ContentWindowTooltip>
@@ -85,10 +104,6 @@ const modelTriggerLabel = computed(() => {
 
 <style scoped lang="scss">
 .desktop-model-selector__control {
-  &.is-clearable {
-    --model-trigger-padding-right: 2rem;
-  }
-
   &.is-clearable:hover .desktop-model-selector__clear,
   &.is-clearable:has(.desktop-model-selector__clear:focus-visible) .desktop-model-selector__clear {
     opacity: 1;
@@ -104,14 +119,18 @@ const modelTriggerLabel = computed(() => {
 }
 
 .desktop-model-selector__trigger.is-compact {
-  position: relative;
   width: var(--composer-model-width, auto);
   max-width: var(--composer-model-max-width, 22rem);
-  justify-content: center;
-  gap: var(--composer-model-gap, 0.35rem);
-  padding-left: var(--composer-model-padding, 0.55rem);
-  padding-right: var(--composer-model-padding, var(--model-trigger-padding-right, 0.45rem));
   font-size: var(--composer-toolbar-font-size, 0.78rem);
+
+  .desktop-model-selector__model-button {
+    gap: var(--composer-model-gap, 0.35rem);
+    padding-inline: var(--composer-model-padding, 0.55rem) var(--composer-model-padding, 0.35rem);
+  }
+}
+
+.desktop-model-selector__model-button {
+  font-size: inherit;
 }
 
 .desktop-model-selector__model {
