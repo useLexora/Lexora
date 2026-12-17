@@ -7,7 +7,7 @@ import type { BuddyPermissionSettings } from '../../../shared/permissions/permis
 import type { SandboxDirectoryGrant, SandboxNetworkTarget } from '../../../shared/permissions/shellSandbox'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { ApprovalRequest, ApprovalService } from '../approvals/ApprovalService'
-import type { BuddyToolClassification } from '../approvals/toolClassification'
+import type { BuddyToolClassification, ToolExecutionTarget } from '../approvals/toolClassification'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { NetworkPermissionsStore } from './NetworkPermissionsClient'
 import type { GrantOwner, GrantProposal, PermissionDecision } from './permissionContract'
@@ -82,6 +82,13 @@ export class ToolAuthorizationService {
   getExecutionPermit(event: ToolAuthorizationCall, run: BuddyExtensionRunContext): ToolExecutionPermit | null {
     const permit = this.#permits.get(run)?.get(event.toolCallId)
     return permit && permit.call.toolName === event.toolName && JSON.stringify(permit.call.input) === JSON.stringify(event.input) ? permit : null
+  }
+
+  assertShellDispatch(run: BuddyExtensionRunContext, toolCallId: string, toolName: string): ToolExecutionTarget {
+    const permit = this.#permits.get(run)?.get(toolCallId)
+    if (!permit || permit.call.toolName !== toolName || !this.isPermitCurrent(permit, run))
+      throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+    return permit.classification.executionTarget ?? 'desktop'
   }
 
   isPermitCurrent(permit: ToolExecutionPermit, run: BuddyExtensionRunContext): boolean {
@@ -161,7 +168,7 @@ export class ToolAuthorizationService {
       if (resource.network && networkPermit?.settings === networkRevision && !networkPermit.lifetime.aborted)
         return null
       await run.flushProjectedEvents()
-      const cwd = declared.shellCwd ?? options.cwd
+      const cwd = declared.executionCwd ?? options.cwd
       const decision = await this.#engine.decide({
         access: declared.access,
         networkPermission,
@@ -205,7 +212,7 @@ export class ToolAuthorizationService {
               }
             : undefined
         const approval = await options.approvalService.request({
-          linuxTarget: options.linuxTarget,
+          linuxTarget: declared.executionTarget === 'desktop' ? undefined : options.linuxTarget,
           arguments: event.input,
           automation: declared.approval?.automation,
           browser: declared.approval?.browser,
@@ -252,7 +259,7 @@ export class ToolAuthorizationService {
       if (!resource.network && executionPaths?.length) {
         try {
           await options.executionPermissions?.authorize(run, event.toolCallId, {
-            cwd: options.cwd,
+            cwd,
             grants: options.getGrants(),
             paths: executionPaths,
             profile: settings.executionProfile,

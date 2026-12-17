@@ -10,7 +10,7 @@ import type {
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, open, realpath, rmdir, stat, unlink } from 'node:fs/promises'
 import {
   basename,
   dirname,
@@ -37,6 +37,7 @@ import { readArtifactFile, resolveArtifactFile } from './ArtifactFileAccess'
 export const BUDDY_ARTIFACT_COUNT_LIMIT = 512
 export const BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT = 32 * 1024 * 1024
 export const BUDDY_ARTIFACT_TEXT_BYTES_LIMIT = 2 * 1024 * 1024
+const GENERATED_FILE_BYTES_LIMIT = 64 * 1024 * 1024
 
 export interface GeneratedArtifactImage {
   bytes: Uint8Array
@@ -100,6 +101,19 @@ export interface PresentLinuxOutputsInput {
   signal?: AbortSignal
 }
 
+interface ManagedSnapshot {
+  name: string
+  bytes: Uint8Array | AsyncIterable<Uint8Array>
+  size: number
+}
+
+interface SnapshotFile {
+  path: string
+  size: number
+  dev: bigint
+  ino: bigint
+}
+
 interface GeneratedImagesInput {
   conversationId: string
   cwd: string
@@ -147,44 +161,89 @@ export class ArtifactService {
         if (bytes.byteLength > remaining)
           throw new ArtifactError('FILE_TOO_LARGE')
         remaining -= bytes.byteLength
-        snapshots.push({ name, bytes })
+        snapshots.push({ name, bytes, size: bytes.byteLength })
       }
-      signal?.throwIfAborted()
-      const cwd = await prepareArtifactDirectory(this.#paths, conversationId)
-      const grants: DirectoryGrant[] = []
-      const files: string[] = []
-      try {
-        for (const { name, bytes } of snapshots) {
-          signal?.throwIfAborted()
-          const grantId = randomUUID()
-          const root = join(cwd, `linux-${grantId}`)
-          await mkdir(root, { mode: 0o700 })
-          grants.push({ root, canonicalRoot: root, grantId, kind: 'workspace' })
-          if (await realpath(root) !== root)
-            throw new ArtifactError('FILE_CHANGED')
-          const path = join(root, name)
-          batch.stage = 'file'
-          batch.unconfirmedWrites++
-          await writeFile(path, bytes, { flag: 'wx', flush: true, mode: 0o600, signal })
-          await fileStorage.syncDirectory(root)
-          batch.unconfirmedWrites--
-          batch.written++
-          this.#publish(batch, 'file-written')
-          files.push(path)
-        }
-        await fileStorage.syncDirectory(cwd)
-        return await this.#presentOutputs({ conversationId, cwd, grants, paths: files }, batch, signal)
-      }
-      catch (error) {
-        if (batch.stage !== 'catalogue') {
-          await Promise.allSettled(grants.map(async ({ root }) => {
-            if (await realpath(root) === root)
-              await rm(root, { recursive: true, force: true })
-          }))
-        }
-        throw error
-      }
+      return this.#presentSnapshots(batch, snapshots, signal)
     })
+  }
+
+  registerGeneratedSnapshot({ conversationId, name, size, bytes, assertCurrent, signal }: {
+    conversationId: string
+    name: string
+    size: number
+    bytes: AsyncIterable<Uint8Array>
+    assertCurrent: () => Promise<void>
+    signal: AbortSignal
+  }): Promise<ArtifactRecord> {
+    return this.#batch(conversationId, 'generated', 1, async (batch) => {
+      if (!validFileName(name, 'win32'))
+        throw new ArtifactError('VALIDATION_FAILED')
+      if (!Number.isSafeInteger(size) || size < 0 || size > GENERATED_FILE_BYTES_LIMIT)
+        throw new ArtifactError('ARTIFACT_SIZE_LIMIT')
+      signal.throwIfAborted()
+      await assertCurrent()
+      const [record] = await this.#presentSnapshots(batch, [{ name, size, bytes: checkedSnapshotBytes(bytes, size) }], signal, assertCurrent)
+      return record!
+    })
+  }
+
+  async #presentSnapshots(batch: ArtifactBatch, snapshots: readonly ManagedSnapshot[], signal?: AbortSignal, assertCurrent?: () => Promise<void>): Promise<ArtifactRecord[]> {
+    if (!this.#paths)
+      throw new ArtifactError('VALIDATION_FAILED')
+    signal?.throwIfAborted()
+    const { conversationId } = batch
+    const cwd = await prepareArtifactDirectory(this.#paths, conversationId)
+    const grants: DirectoryGrant[] = []
+    const files: SnapshotFile[] = []
+    try {
+      for (const { name, bytes, size } of snapshots) {
+        signal?.throwIfAborted()
+        const grantId = randomUUID()
+        const root = join(cwd, `linux-${grantId}`)
+        await mkdir(root, { mode: 0o700 })
+        grants.push({ root, canonicalRoot: root, grantId, kind: 'workspace' })
+        const path = join(root, name)
+        if (await realpath(root) !== root)
+          throw new ArtifactError('FILE_CHANGED')
+        batch.stage = 'file'
+        batch.unconfirmedWrites++
+        const handle = await open(path, 'wx', 0o600)
+        try {
+          const { dev, ino } = await handle.stat({ bigint: true })
+          files.push({ path, size, dev, ino })
+          await handle.writeFile(bytes, { signal })
+          await handle.sync()
+        }
+        finally {
+          await handle.close()
+        }
+        await fileStorage.syncDirectory(root)
+        batch.unconfirmedWrites--
+        batch.written++
+        this.#publish(batch, 'file-written')
+      }
+      await fileStorage.syncDirectory(cwd)
+      return await this.#presentOutputs({ conversationId, cwd, grants, paths: files.map(file => file.path) }, batch, { files, assertCurrent, signal })
+    }
+    catch (error) {
+      await Promise.allSettled(grants.map(async ({ root }, index) => {
+        if (await realpath(root) !== root)
+          return
+        const file = files[index]
+        if (file) {
+          if (batch.stage === 'catalogue' && this.#repository.findByCurrentPath(conversationId, file.path))
+            return
+          const actual = await lstat(file.path, { bigint: true }).catch((failure: NodeJS.ErrnoException) => {
+            if (failure.code !== 'ENOENT')
+              throw failure
+          })
+          if (actual?.dev === file.dev && actual.ino === file.ino)
+            await unlink(file.path)
+        }
+        await rmdir(root)
+      }))
+      throw error
+    }
   }
 
   registerGeneratedImages(input: GeneratedImagesInput, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord[]> {
@@ -195,7 +254,7 @@ export class ArtifactService {
   registerGeneratedFile(input: { conversationId: string, cwd: string, grants: readonly DirectoryGrant[], outputPath: string, bytes: Uint8Array | AsyncIterable<Uint8Array>, size?: number, assertCurrent: () => void | Promise<void> }, writeFiles?: CapturedFileWriter): Promise<ArtifactRecord> {
     const bytes = input.bytes instanceof Uint8Array ? Uint8Array.from(input.bytes) : input.bytes
     const size = bytes instanceof Uint8Array ? bytes.byteLength : input.size
-    if (!Number.isSafeInteger(size) || size! < 0 || size! > 64 * 1024 * 1024)
+    if (!Number.isSafeInteger(size) || size! < 0 || size! > GENERATED_FILE_BYTES_LIMIT)
       return Promise.reject(new ArtifactError('ARTIFACT_SIZE_LIMIT'))
     const request = copyEventSnapshot({ conversationId: input.conversationId, cwd: input.cwd, grants: input.grants, outputPath: input.outputPath })
     return this.#batch(request.conversationId, 'generated', 1, async (batch) => {
@@ -275,7 +334,7 @@ export class ArtifactService {
     return receipt
   }
 
-  async #presentOutputs(input: PresentOutputsInput, batch: ArtifactBatch, signal?: AbortSignal): Promise<ArtifactRecord[]> {
+  async #presentOutputs(input: PresentOutputsInput, batch: ArtifactBatch, managed?: { files: readonly SnapshotFile[], assertCurrent?: () => Promise<void>, signal?: AbortSignal }): Promise<ArtifactRecord[]> {
     if (
       input.paths.length === 0
       || input.paths.length > BUDDY_ARTIFACT_COUNT_LIMIT
@@ -287,12 +346,15 @@ export class ArtifactService {
     if (sourceArtifactId)
       this.#requireConversationArtifact(input.conversationId, sourceArtifactId)
 
-    const candidates = await Promise.all(input.paths.map(async (requestedPath) => {
+    const candidates = await Promise.all(input.paths.map(async (requestedPath, index) => {
       const absolutePath = isAbsolute(requestedPath)
         ? requestedPath
         : resolve(input.cwd, requestedPath)
       const location = await resolveArtifactLocation(input.grants, absolutePath)
-      const metadata = await stat(location.canonicalPath)
+      const metadata = await stat(location.canonicalPath, { bigint: true })
+      const file = managed?.files[index]
+      if (file && (location.canonicalPath !== file.path || !metadata.isFile() || metadata.nlink !== 1n || metadata.size !== BigInt(file.size) || metadata.dev !== file.dev || metadata.ino !== file.ino))
+        throw new ArtifactError('FILE_CHANGED')
       if (!metadata.isFile() && !metadata.isDirectory())
         throw new ArtifactError('VALIDATION_FAILED')
       return {
@@ -301,10 +363,12 @@ export class ArtifactService {
         mimeType: metadata.isDirectory()
           ? 'inode/directory'
           : inferArtifactMimeType(location.canonicalPath),
-        sizeBytes: metadata.isFile() ? metadata.size : 0,
+        sizeBytes: metadata.isFile() ? Number(metadata.size) : 0,
       }
     }))
-    signal?.throwIfAborted()
+    if (managed?.assertCurrent)
+      await managed.assertCurrent()
+    managed?.signal?.throwIfAborted()
     const uniqueCandidates = [...new Map(
       candidates.map(candidate => [candidate.location.canonicalPath, candidate]),
     ).values()]
@@ -581,6 +645,18 @@ export class ArtifactPublicationError extends ArtifactError {
     this.name = 'ArtifactPublicationError'
     this.receipt = copyEventSnapshot(receipt)
   }
+}
+
+async function* checkedSnapshotBytes(bytes: AsyncIterable<Uint8Array>, size: number) {
+  let remaining = size
+  for await (const chunk of bytes) {
+    remaining -= chunk.byteLength
+    if (remaining < 0)
+      throw new ArtifactError('ARTIFACT_SIZE_LIMIT')
+    yield chunk
+  }
+  if (remaining !== 0)
+    throw new ArtifactError('FILE_CHANGED')
 }
 
 async function prepareArtifactDirectory(paths: BuddyDataPaths, conversationId: string) {

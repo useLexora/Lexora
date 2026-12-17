@@ -20,6 +20,18 @@ describe('desktopChatError', () => {
       .toEqual({ code: 'COMMAND_RESULT_UNKNOWN', retryable: false, recoveryId: id })
   })
 
+  it.each(['zh-CN', 'en-US'] as const)('distinguishes workspace failure causes from a revoked directory grant in %s', (language) => {
+    const codes = ['WORKSPACE_CONNECTION_FAILED', 'WORKSPACE_HOST_DISABLED', 'WORKSPACE_IDENTITY_CHANGED', 'WORKSPACE_DIRECTORY_UNAVAILABLE', 'WORKSPACE_RUNTIME_UNAVAILABLE', 'DIRECTORY_NOT_AUTHORIZED'] as const
+    const messages = codes.map((code) => {
+      const ipc = formatLocalChatPublicError({ code, retryable: false })
+      expect(parseLocalChatPublicError(ipc)?.code).toBe(code)
+      const message = resolveLocalChatErrorMessage(new Error(ipc), language)
+      expect(message).not.toContain('desktop.error.')
+      return message
+    })
+    expect(new Set(messages).size).toBe(codes.length)
+  })
+
   it('maps an Electron error without exposing provider diagnostics', () => {
     const language = 'zh-CN'
     const secret = 'private-provider-diagnostic'

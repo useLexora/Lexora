@@ -103,13 +103,13 @@ export class SpaceFileService {
     if (!workspace)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const service = this.linuxRuntime()
-    const runtime = await service.prepare(workspace)
+    const { connectionSignal: signal, ...runtime } = await service.prepare(workspace)
     await this.resolve(input)
     const authorizeDispatch = async () => {
       await service.authorize(workspace)
       this.route(input)
     }
-    return { runtime, workspace, bootstrap, authorizeDispatch }
+    return { runtime, workspace, bootstrap, authorizeDispatch, signal }
   }
 
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {

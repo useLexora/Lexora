@@ -78,8 +78,9 @@ export class LinuxWorkspaceRuntime {
     return { connection, runtime }
   }
 
-  async prepare(workspace: LinuxWorkspace): Promise<PreparedLinuxRuntime> {
-    return (await this.connect(workspace)).runtime
+  async prepare(workspace: LinuxWorkspace): Promise<PreparedLinuxRuntime & { connectionSignal?: AbortSignal }> {
+    const { runtime, connection } = await this.connect(workspace)
+    return { ...runtime, connectionSignal: connection.controller.signal }
   }
 
   async files(workspace: LinuxWorkspace): Promise<NativeFileEngine> {

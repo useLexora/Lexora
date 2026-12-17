@@ -39,9 +39,7 @@ pub fn with_file<T>(
         )
         .map_err(open_error)?,
     );
-    if fs::read_link(descriptor_path(&root)).map_err(|_| ReadError::ReadFailed)? != root_path {
-        return Err(ReadError::ReadFailed);
-    }
+    verify_path(&root, root_path)?;
     let target = File::from(
         openat2(
             &root,
@@ -62,22 +60,27 @@ pub fn with_file<T>(
     if !metadata.is_file() {
         return Err(ReadError::ReadFailed);
     }
-    if exact_path
-        && fs::read_link(descriptor_path(&target)).map_err(|_| ReadError::ReadFailed)? != path
-    {
-        return Err(ReadError::ReadFailed);
+    if exact_path {
+        verify_path(&target, path)?;
     }
     // Reopen the pinned ordinary file, never the caller's replaceable pathname.
     let mut file = File::open(descriptor_path(&target)).map_err(|_| ReadError::ReadFailed)?;
     let result = operation(&mut file)?;
-    if fs::read_link(descriptor_path(&root)).map_err(|_| ReadError::ReadFailed)? != root_path
-        || !fs::read_link(descriptor_path(&target))
-            .map_err(|_| ReadError::ReadFailed)?
-            .starts_with(root_path)
+    verify_path(&root, root_path)?;
+    if !fs::read_link(descriptor_path(&target))
+        .map_err(|_| ReadError::ReadFailed)?
+        .starts_with(root_path)
     {
         return Err(ReadError::ReadFailed);
     }
     Ok(result)
+}
+
+pub(super) fn verify_path(file: &File, expected: &Path) -> Result<(), ReadError> {
+    if fs::read_link(descriptor_path(file)).map_err(|_| ReadError::ReadFailed)? != expected {
+        return Err(ReadError::ReadFailed);
+    }
+    Ok(())
 }
 
 fn descriptor_path(file: &File) -> PathBuf {

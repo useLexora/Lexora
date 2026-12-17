@@ -4,11 +4,12 @@ import type { ExtensionShellRegistry } from '../sandbox/ShellSelection'
 import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { toolCatalogId, toolCatalogPolicies } from '../agent/extensions/discovery/toolCatalog'
+import { workspaceToolOptions } from '../agent/extensions/discovery/workspaceToolOptions'
 import { getActivePiBuiltinToolNames } from '../agent/extensions/piBuiltinTools'
 import { IMAGE_READING_DISCLOSURE } from '../images/imageReadingExtension'
 import { SHELL_COMMAND_DISCLOSURE } from '../sandbox/ShellSelection'
 
-export async function readBuddyToolOptions(createCapabilities: BuddyCapabilityFactory, cwd: string, signal?: AbortSignal, shells?: Pick<ExtensionShellRegistry, 'snapshot'>): Promise<BuddyToolOption[]> {
+export async function readBuddyToolOptions(createCapabilities: BuddyCapabilityFactory, cwd: string, signal?: AbortSignal, shells?: Pick<ExtensionShellRegistry, 'snapshot'>, scope: 'catalog' | 'local' = 'catalog'): Promise<BuddyToolOption[]> {
   const lifetime = new AbortController()
   const capabilities = await createCapabilities({
     conversationId: `catalog-${randomUUID()}`,
@@ -33,6 +34,8 @@ export async function readBuddyToolOptions(createCapabilities: BuddyCapabilityFa
         title: tool.title ?? tool.name,
         source: { ...policy.source },
       })))
+    if (scope === 'catalog')
+      options.push(...workspaceToolOptions)
     catalog = [...new Map(options.map(option => [option.id, option])).values()]
   }
   catch (error) {

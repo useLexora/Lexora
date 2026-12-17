@@ -13,6 +13,7 @@ import { McpClientSession } from '../McpClientSession'
 import { McpConnectorService } from '../McpConnectorService'
 import { createMcpCapability } from '../mcpExtension'
 import { McpSessionResourceConsumer } from '../McpSessionResourceConsumer'
+import { sessionMcpScope } from '../mcpToolScope'
 
 const identity = { approvalPolicy: 'policy' as const, branchId: 'branch', canonicalRoot: '/workspace', conversationId: 'conversation', executionProfile: 'workspace_write' as const, grantRevision: 'grant', resourceRevision: 'resources', skillRevision: 'skills', scratchRoot: '/scratch', sessionMode: 'interactive' as const, spaceId: null }
 const config = { id: 'fixture', name: 'Fixture', transport: 'streamable-http' as const, url: 'https://example.test/mcp', enabled: true, credentialRef: null }
@@ -72,6 +73,34 @@ describe('mcpSessionResources', () => {
       expect(remote.available(tool.name)).toBe(false)
       expect(approval && 'validateBeforeExecution' in approval && await approval.validateBeforeExecution?.()).toMatchObject({ blocked: true, reason: 'MCP_CONNECTOR_DISABLED' })
       expect(await tool.execute('disabled', {}, signal, undefined, {} as never)).toMatchObject({ details: { code: 'MCP_CONNECTOR_DISABLED' } })
+    }
+    finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('rebuilds a workspace subscription when stdio changes but leaves background HTTP sessions intact', async () => {
+    const fixture = createFixture()
+    const { repository, service, consumer, sessions, createSession } = fixture
+    try {
+      const scope = sessionMcpScope(true, 'interactive')
+      const background = sessionMcpScope(true, 'automation_background')
+      expect(sessionMcpScope(false, 'interactive')).toBe('all')
+      repository.upsert(stdio)
+      await service.upsert(config)
+      await service.prepareForRun(new AbortController().signal, scope)
+      const workspace = await sessions.getOrCreate(identity, null, () => createSession(scope))
+      const automated = await sessions.getOrCreate({ ...identity, conversationId: 'automation' }, null, () => createSession(background))
+      await consumer.whenIdle()
+      expect(workspace.session.tools).toHaveLength(2)
+      expect(workspace.resourceRevisions).toContainEqual({ source: 'connector', id: 'mcp:scope', revision: 'workspace' })
+      expect(automated.session.tools).toHaveLength(1)
+      await service.setEnabled(stdio.id, false)
+      await consumer.whenIdle()
+      expect(workspace.session.closed).toBe(true)
+      expect(automated.session.closed).toBe(false)
+      const next = await sessions.getOrCreate(identity, null, () => createSession(scope))
+      expect(next.session.tools.map(tool => tool.name)).toEqual(automated.session.tools.map(tool => tool.name))
     }
     finally {
       await fixture.dispose()

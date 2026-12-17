@@ -25,6 +25,7 @@ export interface BuddyExtensionRunContext {
   branchId?: string
   generation?: number
   onRelease?: Set<() => Promise<void>>
+  cleanupDegraded?: boolean
   runId: string
   retryModelChanged?: boolean
   serviceTier?: BuddyServiceTier | null

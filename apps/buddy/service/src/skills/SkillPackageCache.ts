@@ -4,8 +4,11 @@ import type { LoadedSkill } from './skillFiles'
 import { createHash } from 'node:crypto'
 import { lstat, readdir } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
-import { readNativeBoundedFiles } from '../../../platform/filesystem/nativeBoundedFile'
+import { readNativeBoundedFile, readNativeBoundedFiles } from '../../../platform/filesystem/nativeBoundedFile'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { detectBinaryReadFormat } from '../agent/files/readFileContent'
+import { decodeText } from '../changes/changeFileContent'
+import { assertDesktopSkillFile, isDesktopSkillPath } from './desktopSkill'
 import { MAX_SKILL_BYTES, MAX_SKILL_FILES, MAX_SKILL_PACKAGE_BYTES, parseSkillDocument, readSkill, readSkillDocument, requireSkillPath, SkillError } from './skillFiles'
 
 export type ResolvedSkill = EventSnapshot<Omit<LoadedSkill, 'files' | 'modes'>>
@@ -37,6 +40,23 @@ export class SkillPackageCache {
     })
     this.#pending.set(path, loading)
     return loading
+  }
+
+  async readDesktopResource(skill: ResolvedSkill, path: string, signal: AbortSignal): Promise<string> {
+    const cached = this.#packages.get(skill.path)
+    if (!cached || cached.skill !== skill)
+      throw new SkillError('SKILL_CHANGED')
+    if (!isDesktopSkillPath(path) || basename(skill.path) !== 'SKILL.md')
+      throw new SkillError('SKILL_INVALID')
+    const target = join(skill.baseDirectory, path)
+    await assertDesktopSkillFile(skill.baseDirectory, target)
+    const bytes = await readNativeBoundedFile(skill.baseDirectory, target, MAX_SKILL_BYTES, signal)
+    if (await inspectPackage(skill.path) !== cached.signature || this.#packages.get(skill.path) !== cached)
+      throw new SkillError('SKILL_CHANGED')
+    const text = decodeText(bytes)
+    if (text === null || detectBinaryReadFormat(bytes))
+      throw new SkillError('SKILL_INVALID')
+    return text
   }
 
   async loadMetadata(filePath: string, allowedRoot: string): Promise<ResolvedSkill> {

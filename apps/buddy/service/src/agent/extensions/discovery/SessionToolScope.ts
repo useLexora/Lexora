@@ -8,9 +8,10 @@ import { CODEMODE_TOOL_NAME } from '../codemodeExtension'
 import { getActivePiBuiltinToolNames } from '../piBuiltinTools'
 import { toolCatalogId, toolCatalogPolicies } from './toolCatalog'
 import { TOOL_SEARCH_NAME } from './toolDiscoveryContract'
+import { workspaceToolOptions } from './workspaceToolOptions'
 
 const CONTROL_TOOLS = new Set([TOOL_SEARCH_NAME, CODEMODE_TOOL_NAME, 'lexora_agents', 'lexora_ask_user', 'lexora_wait_user'])
-const READ_ONLY_EXCLUDED_TOOLS = new Set(['write', 'edit', 'lexora_host_shell', 'lexora_authorize_directory'])
+const READ_ONLY_EXCLUDED_TOOLS = new Set(['write', 'edit', 'lexora_host_shell', 'lexora_desktop_shell', 'lexora_result_copy', 'lexora_reference_materialize', 'lexora_workspace_preview', 'lexora_authorize_directory'])
 
 interface ScopedTool {
   readonly id: string
@@ -18,7 +19,8 @@ interface ScopedTool {
 }
 
 export function getRoleToolDenial(toolName: string, tool: ScopedTool | undefined, selected: ReadonlySet<string> | null, fileAccessLimit: BuddySettings['limits']['fileAccess']): string | null {
-  if (!tool || (!CONTROL_TOOLS.has(toolName) && selected && !selected.has(tool.id)))
+  const continuation = toolName === 'lexora_result_read' && !!selected?.size
+  if (!tool || (!CONTROL_TOOLS.has(toolName) && !continuation && selected && !selected.has(tool.id)))
     return 'TOOL_OUTSIDE_ROLE_SCOPE'
   if (fileAccessLimit === 'read_only' && (tool.source.kind !== 'builtin' || READ_ONLY_EXCLUDED_TOOLS.has(toolName)))
     return 'ROLE_FILE_ACCESS_READ_ONLY'
@@ -59,7 +61,7 @@ export class SessionToolScope {
       }
     }
     if (target === 'local') {
-      const missing = [...this.#selected ?? []].filter(id => !ids.has(id))
+      const missing = [...this.#selected ?? []].filter(id => !ids.has(id) && !workspaceToolOptions.some(option => option.id === id))
       if (missing.length)
         throw new BuddyToolScopeError(missing)
     }

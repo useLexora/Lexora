@@ -4,7 +4,7 @@ import type { ArtifactRecord, ArtifactRepository } from '../../storage/artifactR
 import type { ExtensionCapabilityContext, ExtensionInvocationScope } from '../extensionAgentHandlers'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -13,6 +13,7 @@ import { ArtifactService } from '../../artifacts/ArtifactService'
 import { MutationCoordinator } from '../../changes/MutationCoordinator'
 import { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../files/NativeFileEngine'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createExtensionResourceCapabilities } from '../extensionResourceCapabilities'
 
 const roots: string[] = []
@@ -23,19 +24,21 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 async function fixture(bytes = Buffer.alloc(140_000, 7), mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-  const root = await mkdtemp(join(tmpdir(), 'extension-artifact-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'extension-artifact-')))
   roots.push(root)
   const records = new Map<string, ArtifactRecord>()
   const repository: ArtifactRepository = { isPublishedOnBranch: () => false, findByCurrentPath: (conversationId, path) => [...records.values()].find(record => record.conversationId === conversationId && record.currentPath === path) ?? null, findById: id => records.get(id) ?? null, findVisibleById: id => records.get(id) ?? null, listForConversation: id => [...records.values()].filter(record => record.conversationId === id), save: (record) => {
     records.set(record.id, record)
     return record
   } }
-  const artifacts = new ArtifactService({ repository })
+  const paths = new BuddyDataPaths(root)
+  const artifacts = new ArtifactService({ repository, paths })
   const controller = new AbortController()
   const engine = new NativeFileEngine(join(root, 'file-journal'))
   const files = new FileResourceCoordinator(engine)
   const mutations = new MutationCoordinator({ resources: files })
   publications.push(async () => {
+    await artifacts.dispose()
     await mutations.dispose()
     await engine.dispose()
   })
@@ -53,7 +56,7 @@ async function fixture(bytes = Buffer.alloc(140_000, 7), mimeType = 'application
   let released = false
   const resource = { id: randomUUID(), name: mimeType.startsWith('image/') ? 'page.png' : 'report.docx', mimeType, size: bytes.length }
   const requests: { offset: number, length: number }[] = []
-  const scope: ExtensionInvocationScope = { conversationId: 'task', runId: 'run', extensionId: 'tests.office', invocationId: randomUUID(), signal: controller.signal, output: { access: 'write', localFiles: { cwd: root, grants: [{ grantId: 'task', kind: 'workspace', root, canonicalRoot: root }], writeFiles }, images: [], imageBytes: 0, artifactIds: [] } }
+  const scope: ExtensionInvocationScope = { conversationId: 'task', runId: 'run', extensionId: 'tests.office', invocationId: randomUUID(), signal: controller.signal, output: { access: 'write', artifactTarget: { kind: 'local', cwd: root, grants: [{ grantId: 'task', kind: 'workspace', root, canonicalRoot: root }], writeFiles }, images: [], imageBytes: 0, artifactIds: [] } }
   const rpc = { request: async (method: string, raw: unknown) => {
     expect(method).toBe(extensionAgentRpc.resource)
     const input = raw as { resourceId: string, offset: number, length: number }
@@ -69,7 +72,7 @@ async function fixture(bytes = Buffer.alloc(140_000, 7), mimeType = 'application
       throw new Error('EXTENSION_TASK_UNAVAILABLE')
   } }, scope)
   const context: ExtensionCapabilityContext = { ...scope, callNumber: 1 }
-  return { handlers, scope, context, resource, requests, records, bytes, controller, revokeTask: () => current = false, release: () => released = true }
+  return { handlers, scope, context, resource, requests, records, bytes, controller, paths, artifacts, rpc, revokeTask: () => current = false, release: () => released = true }
 }
 
 it('publishes the exact private bytes as an independent task output using bounded reads', async () => {
@@ -101,7 +104,7 @@ it('denies readonly tools, actions, foreign resources, unsafe names and stale ta
 
 it('keeps task scope without borrowing a host output directory or reading a resource for a denied publication', async () => {
   const f = await fixture()
-  delete f.scope.output!.localFiles
+  delete f.scope.output!.artifactTarget
   await expect(f.handlers['task.scope'](null, f.context)).resolves.toEqual({ taskId: 'task', branchId: 'branch', runId: 'run' })
   await expect(f.handlers['artifacts.publish']({ resource: { id: f.resource.id } }, f.context)).rejects.toThrow('EXTENSION_PERMISSION_DENIED')
   expect(f.requests).toEqual([])
@@ -109,10 +112,58 @@ it('keeps task scope without borrowing a host output directory or reading a reso
   expect(f.scope.output!.artifactIds).toEqual([])
 })
 
+it.each(['resource', 'task', 'permit', 'request'])('revokes a snapshot at the final %s check without leaving a file or an output', async (reason) => {
+  const f = await fixture()
+  const request = new AbortController()
+  f.context.signal = AbortSignal.any([request.signal, f.scope.signal])
+  let permitted = true
+  f.scope.output!.artifactTarget = { kind: 'snapshot', assertCurrent: () => {
+    if (!permitted)
+      throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+  } }
+  f.artifacts.onDidChange(({ kind }) => {
+    if (kind !== 'file-written')
+      return
+    if (reason === 'task')
+      f.revokeTask()
+    else if (reason === 'resource')
+      f.release()
+    else if (reason === 'request')
+      request.abort()
+    else
+      permitted = false
+  })
+  await expect(f.handlers['artifacts.publish']({ resource: { id: f.resource.id } }, f.context)).rejects.toMatchObject({ receipt: { written: 1, artifactIds: [] } })
+  expect(await readdir(f.paths.conversationArtifactsDirectory('task'))).toEqual([])
+  expect(f.scope.output!.artifactIds).toEqual([])
+  expect(f.records.size).toBe(0)
+})
+
+it.each(['truncated', 'invalid-base64', 'different-resource', 'early-eof'])('rejects a %s chunk and removes partial private bytes', async (corruption) => {
+  const f = await fixture()
+  f.scope.output!.artifactTarget = { kind: 'snapshot', assertCurrent: () => {} }
+  const read = f.rpc.request
+  f.rpc.request = async (...args) => {
+    const reply = await read(...args) as { resource: typeof f.resource, base64: string, eof: boolean }
+    if ((args[1] as { offset: number }).offset !== 64 * 1024)
+      return reply
+    if (corruption === 'truncated')
+      return { ...reply, base64: reply.base64.slice(0, -4) }
+    if (corruption === 'invalid-base64')
+      return { ...reply, base64: `${reply.base64}!` }
+    if (corruption === 'different-resource')
+      return { ...reply, resource: { ...reply.resource, name: 'changed.docx' } }
+    return { ...reply, eof: true }
+  }
+  await expect(f.handlers['artifacts.publish']({ resource: { id: f.resource.id } }, f.context)).rejects.toMatchObject({ receipt: { written: 0, artifactIds: [] } })
+  expect(await readdir(f.paths.conversationArtifactsDirectory('task'))).toEqual([])
+  expect(f.records.size).toBe(0)
+})
+
 it('validates real PNG bytes before adding bounded native model images, never JSON base64', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
   const f = await fixture(png, 'image/png')
-  delete f.scope.output!.localFiles
+  delete f.scope.output!.artifactTarget
   f.scope.output!.access = 'read'
   const result = await f.handlers['results.addImage']({ resource: { id: f.resource.id } }, f.context)
   expect(result).toBeNull()

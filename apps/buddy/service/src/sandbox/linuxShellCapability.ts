@@ -1,17 +1,27 @@
-import type { BuddyExecutionProfile } from '../../../shared/permissions/executionProfile'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
-import type { MutationCoordinator } from '../changes/MutationCoordinator'
+import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'
+import type { SessionToolResults } from '../toolResults/SessionToolResults'
+import type { WorkspaceShellContext } from './workspaceShellDispatch'
 import { posix } from 'node:path'
-import { truncateTail } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
 import { linuxWorkspaceKey, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { linuxToolOutputBytes } from '../agent/extensions/linuxFileExtension'
 import { parseBashCommandList } from '../approvals/shell/bash/parseBashCommandList'
 
+import { ShellOutput, shellOutputSchema } from './ShellOutput'
+import { createWorkspaceShellDispatch } from './workspaceShellDispatch'
+
 const DEFAULT_TIMEOUT_SECONDS = 120
+
+export const LINUX_SHELL_DISCLOSURE = {
+  source: { kind: 'builtin', id: 'workspace_shell', title: 'Linux workspace shell' },
+  exposure: 'direct',
+  keywords: 'SSH WSL Linux shell terminal command 终端 命令',
+  tools: [{ name: 'lexora_host_shell', title: 'WSL / SSH Bash' }],
+} as const satisfies BuddyToolDisclosurePolicy
 
 function splitsWorkspacePath(command: string, cwd: string) {
   const index = command.indexOf(cwd)
@@ -22,17 +32,14 @@ function splitsWorkspacePath(command: string, cwd: string) {
   return words?.slice(-cwd.split(' ').length).join(' ') === cwd
 }
 
-export function createLinuxShellCapability(options: {
+export function createLinuxShellCapability(options: WorkspaceShellContext & {
   workspace: Pick<LinuxSessionWorkspace, 'environment' | 'binding' | 'shellTarget'>
-  getRunContext: () => BuddyExtensionRunContext | null
-  getProfile: () => BuddyExecutionProfile
-  mutations: MutationCoordinator
-  assertExecutionAllowed: (run: BuddyExtensionRunContext) => void | Promise<void>
+  toolResults?: SessionToolResults
 }): BuddyCapability {
-  const { workspace, mutations } = options
+  const { workspace } = options
   const environment = { ...workspace.environment }
   const { uid, user, home, cwd } = environment
-  const name = 'lexora_host_shell'
+  const { name } = LINUX_SHELL_DISCLOSURE.tools[0]
   const ssh = 'alias' in environment
   const label = ssh ? 'SSH Bash' : 'WSL Bash'
   const host = ssh ? environment.alias : environment.distributionName
@@ -52,10 +59,8 @@ export function createLinuxShellCapability(options: {
   }
   return {
     disclosure: [{
-      source: { kind: 'builtin', id: 'host', title: label },
-      exposure: 'direct',
-      keywords: `${label} Linux shell terminal command 终端 命令`,
-      tools: [{ name }],
+      ...LINUX_SHELL_DISCLOSURE,
+      tools: [{ name, title: label }],
       available: () => options.getProfile() !== 'read_only',
     }],
     classify(event) {
@@ -65,8 +70,9 @@ export function createLinuxShellCapability(options: {
       if (!shellCwd)
         return { blocked: true, reason: 'INVALID_PATH' }
       return {
+        executionTarget: 'workspace',
         access: 'execute',
-        shellCwd,
+        executionCwd: shellCwd,
         shellDialect: 'bash',
         approval: {
           summary: `Run Bash ${ssh ? 'over SSH' : 'in WSL 2'} (${user}@${host}, UID ${uid}) outside the sandbox`,
@@ -82,6 +88,7 @@ export function createLinuxShellCapability(options: {
           name,
           label,
           description: 'Run Bash in workdir outside the sandbox. Set workdir instead of using cd. Quote paths containing spaces inside Bash. Background processes end at return. Output includes the tail of stdout and stderr.',
+          outputSchema: shellOutputSchema,
           parameters: Type.Object({
             workdir: Type.String({ minLength: 1, maxLength: 4096, description: 'Directory relative to the workspace root. Pass the project subfolder name including spaces, or "." for the root.' }),
             command: Type.String({ minLength: 1, description: 'Bash script relative to workdir. Run service checks as ONE script, e.g. server & pid=$!\ntrap \'kill "$pid"\' EXIT\nsleep 1\ncurl -fsS http://127.0.0.1:8080/ . A separate call cannot connect to that server.' }),
@@ -91,37 +98,19 @@ export function createLinuxShellCapability(options: {
             const path = directory(workdir)
             if (!path)
               throw new Error('INVALID_PATH')
-            const run = options.getRunContext()
-            const invocation = mutations.getCurrentInvocation()
-            if (!run || !invocation || invocation.runId !== run.runId)
-              throw new Error('SHELL_INVOCATION_REQUIRED')
+            const dispatch = createWorkspaceShellDispatch(options, toolCallId, name, signal)
+            const { run } = dispatch
             if (splitsWorkspacePath(command, cwd)) {
               throw new Error(repeated(run, path, command)
                 ? 'This identical command failed again before execution. Stop repeating it. Call ls with path "." to find the correct project folder. Use its exact name as workdir and pass only the command to run inside it.'
                 : `No command ran. Bash split the unquoted workspace path ${JSON.stringify(cwd)} into multiple arguments. You are already in that directory. Replace the whole path with "." or set workdir to a relative project folder.`)
             }
-            const profile = options.getProfile()
-            if (profile === 'read_only')
-              throw new Error('READ_ONLY_PROFILE')
-            const assertCurrent = () => {
-              if (options.getRunContext() !== run || options.getProfile() !== profile)
-                throw new Error('SHELL_INVOCATION_EXPIRED')
-            }
-            await options.assertExecutionAllowed(run)
             const linux = await workspace.shellTarget()
-            assertCurrent()
+            dispatch.assertCurrent()
             if (!sameLinuxWorkspace(environment, linux.workspace))
               throw new Error('DIRECTORY_NOT_AUTHORIZED')
             const maxBytes = linuxToolOutputBytes(context.model?.contextWindow)
-            const decoder = new TextDecoder()
-            let buffer = ''
-            let clipped = false
-            let lastUpdate = 0
-            function output() {
-              const { content, truncated } = truncateTail(buffer, { maxBytes })
-              const text = clipped || truncated ? `[Output truncated. Narrow the command or redirect output to a Linux file.]\n${content}` : content
-              return { content: [{ type: 'text' as const, text }], details: { shell: { dialect: 'bash' }, truncated: clipped || truncated } }
-            }
+            const output = new ShellOutput(maxBytes, options.toolResults?.writer())
             const { exitCode, childrenReaped } = await runSupervisedShellProcess({
               shell: '/bin/bash',
               args: ['--login', '-c'],
@@ -141,50 +130,34 @@ export function createLinuxShellCapability(options: {
               },
             }, {
               linux,
-              signal: signal ? AbortSignal.any([signal, run.signal]) : run.signal,
+              signal: dispatch.signal,
               timeout,
               onData(data) {
-                buffer += decoder.decode(data, { stream: true })
-                if (buffer.length > 2 * maxBytes) {
-                  clipped = true
-                  buffer = buffer.slice(-maxBytes)
-                }
-                if (onUpdate && Date.now() - lastUpdate >= 100) {
-                  onUpdate(output())
-                  lastUpdate = Date.now()
-                }
+                output.append(data, onUpdate && (text => onUpdate({ content: [{ type: 'text', text }], details: { shell: { dialect: 'bash' } } })))
               },
-              onDispatched() {
-                assertCurrent()
-                run.onToolExecutionPhase?.({ toolCallId, toolName: name, phase: 'executing', executionBasis: 'dispatch' })
-              },
+              onDispatched: dispatch.onDispatched,
               async onSettlement(settlement) {
                 if (settlement.launchState === 'authorized') {
                   await linux.authorizeDispatch()
-                  assertCurrent()
+                  dispatch.assertCurrent()
                 }
-                if (!mutations.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
-                  throw new Error('SHELL_INVOCATION_EXPIRED')
+                dispatch.onSettlement(settlement)
               },
             }).catch((error: unknown) => {
+              dispatch.checkOutcome(error)
               if (error instanceof Error && error.message === (ssh ? 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE' : 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE'))
-                throw new Error(`${error.message}: ${JSON.stringify(path)} must exist and be accessible. Check ls from the workspace root before retrying.`)
+                throw new Error(`WORKSPACE_DIRECTORY_UNAVAILABLE: ${JSON.stringify(path)} must exist and be accessible. Check ls from the workspace root before retrying.`, { cause: error })
               if (error instanceof Error && error.message.startsWith('timeout:'))
-                throw new Error(`${output().content[0]!.text}\nCommand timed out after ${Number(timeout.toFixed(2))} seconds in ${JSON.stringify(path)}.`)
+                throw new Error(output.finish('bash', null, `Command timed out after ${Number(timeout.toFixed(2))} seconds in ${JSON.stringify(path)}.`).content[0]!.text)
               throw error
             })
-            buffer += decoder.decode()
-            const result = output()
-            if (!buffer)
-              result.content = []
             const location = JSON.stringify(posix.relative(cwd, path) || '.')
             const status = [`Exit code ${exitCode}. Initial workdir ${location}.`]
             if (childrenReaped)
               status.push('Background processes were reaped at command exit. Any server started here is now stopped. To test it, restart it and send every request before the SAME script exits.')
-            if (repeated(run, path, command, exitCode, buffer))
+            if (repeated(run, path, command, exitCode, output.tail))
               status.push('The same command returned the same result again. Unless polling for a change, use a different approach or move on. Check quotes around filenames containing spaces.')
-            result.content.push({ type: 'text', text: status.join(' ') })
-            return { ...result, isError: exitCode !== 0, structuredContent: { exit_code: exitCode } }
+            return output.finish('bash', exitCode, status.join(' '))
           },
         })
       },

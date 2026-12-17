@@ -12,6 +12,7 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { linuxUploadMaxBytes } from '../../../../platform/linuxWorkspace/fileUpload'
 import bootstrap from '../../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
@@ -228,9 +229,105 @@ describe.skipIf(process.platform !== 'linux')('create-only Linux binary writes',
   it('reports an unverified commit rather than claiming success or replaying it when the etag differs', async () => {
     const { session, engine, publication, directory } = await fixture()
     const mutate = engine.mutate.bind(engine)
-    vi.spyOn(engine, 'mutate').mockImplementationOnce(async request => ({ ...await mutate(request), receipt: { etag: '0'.repeat(64) } }))
-    await expect(session.writeBytes('check', Buffer.of(3))).rejects.toThrow('FILE_RECOVERY_REQUIRED')
+    const attempted: string[] = []
+    vi.spyOn(engine, 'mutate').mockImplementation(async (request) => {
+      attempted.push(request.operationId)
+      return { ...await mutate(request), receipt: { etag: '0'.repeat(64) } }
+    })
+    const error = await session.writeBytes('check', Buffer.of(3)).catch(error => error)
+    expect(attempted).toHaveLength(1)
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: attempted[0] })
     expect(await readFile(join(directory, 'check'))).toEqual(Buffer.of(3))
+    expect(await readdir(publication)).toEqual([])
+  })
+
+  it.each(['file', 'parent/file'])('keeps the operation ID after a real SQLite journal failure following creation of %s', async (path) => {
+    const { session, engine, directory, publication, helper } = await fixture()
+    const process = helper()
+    const closed = once(process, 'close')
+    process.kill('SIGKILL')
+    await closed
+    const journal = new DatabaseSync(join(publication, '..', 'operations.sqlite'))
+    try {
+      journal.exec(`CREATE TRIGGER reject_commit BEFORE UPDATE OF status ON operations WHEN NEW.status = '"applied"'
+        BEGIN SELECT RAISE(FAIL, 'journal update fault'); END;`)
+    }
+    finally { journal.close() }
+    const error = await session.writeBytes(path, Buffer.of(42)).catch(error => error)
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: expect.any(String) })
+    const parent = path.includes('/')
+    const record = await engine.query(error.operationId)
+    expect(record).toMatchObject({ status: 'executing', kind: parent ? 'createDirectory' : 'writeFile' })
+    expect(join(record!.source)).toBe(join(directory, parent ? 'parent' : 'file'))
+    if (parent) {
+      expect(error.message).toContain('file write did not start')
+      expect(await readdir(join(directory, 'parent'))).toEqual([])
+    }
+    else {
+      expect(await readFile(join(directory, path))).toEqual(Buffer.of(42))
+    }
+    expect(await engine.leases()).toEqual([])
+    expect(await readdir(publication)).toEqual([])
+  })
+
+  it('does not start the file write after the parent operation loses its reply and lease', async () => {
+    const { session, engine, directory } = await fixture()
+    const mutate = engine.mutate.bind(engine)
+    const calls = vi.spyOn(engine, 'mutate').mockImplementationOnce(async (request) => {
+      await mutate(request)
+      throw Object.assign(new Error('FILE_ENGINE_INTERRUPTED'), { code: 'FILE_ENGINE_INTERRUPTED' })
+    })
+    const error = await session.writeBytes('parent/child', Buffer.of(8)).catch(error => error)
+    expect(calls.mock.calls.map(([request]) => request.path)).toEqual(['parent'])
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: calls.mock.calls[0]![0].operationId })
+    expect(await engine.query(error.operationId)).toMatchObject({ status: 'applied', kind: 'createDirectory' })
+    expect(await readdir(join(directory, 'parent'))).toEqual([])
+  })
+
+  it.each(['lease', 'upload', 'receipt', 'authorization'])('preserves the operation identity even when %s cleanup or confirmation fails', async (failure) => {
+    const { session, engine, directory, publication, primary } = await fixture('ssh', upload => async (...args) => {
+      await upload(...args)
+      if (failure === 'upload')
+        throw new Error('LINUX_FILE_UPLOAD_CLEANUP_FAILED')
+    })
+    const mutate = engine.mutate.bind(engine)
+    const calls = vi.spyOn(engine, 'mutate').mockImplementationOnce(async (request) => {
+      const receipt = await mutate(request)
+      if (failure === 'authorization')
+        primary.revision++
+      return failure === 'receipt' ? { ...receipt, operationId: randomUUID() } : receipt
+    })
+    if (failure === 'lease' || failure === 'receipt') {
+      const release = engine.release.bind(engine)
+      vi.spyOn(engine, 'release').mockImplementationOnce(async (id) => {
+        await release(id)
+        throw new Error('FILE_JOURNAL_FAILED')
+      })
+    }
+    const error = await session.writeBytes('once', Buffer.of(9)).catch(error => error)
+    expect(calls.mock.calls).toHaveLength(1)
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: calls.mock.calls[0]![0].operationId })
+    expect(await readFile(join(directory, 'once'))).toEqual(Buffer.of(9))
+    expect(await readdir(publication)).toEqual([])
+  })
+
+  it.each(['connection', 'authorization'])('keeps the original ID when recovery loses its %s after a committed write', async (loss) => {
+    const { session, engine, directory, publication, primary } = await fixture()
+    const mutate = engine.mutate.bind(engine)
+    const writes: string[] = []
+    vi.spyOn(engine, 'mutate').mockImplementation(async (request) => {
+      writes.push(request.operationId)
+      await mutate(request)
+      if (loss === 'authorization')
+        primary.revision++
+      throw Object.assign(new Error('FILE_ENGINE_INTERRUPTED'), { code: 'FILE_ENGINE_INTERRUPTED' })
+    })
+    if (loss === 'connection')
+      vi.spyOn(engine, 'query').mockRejectedValueOnce(new Error('SSH_CONNECTION_FAILED'))
+    const error = await session.writeBytes('once', Buffer.of(11)).catch(error => error)
+    expect(writes).toHaveLength(1)
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: writes[0] })
+    expect(await readFile(join(directory, 'once'))).toEqual(Buffer.of(11))
     expect(await readdir(publication)).toEqual([])
   })
 
@@ -248,10 +345,14 @@ describe.skipIf(process.platform !== 'linux')('create-only Linux binary writes',
     })
     await session.writeBytes('committed', Buffer.of(9))
     expect(await readFile(join(directory, 'committed'))).toEqual(Buffer.of(9))
-    vi.spyOn(engine, 'mutate').mockImplementationOnce(async () => {
+    let lostId: string | undefined
+    vi.spyOn(engine, 'mutate').mockImplementationOnce(async (request) => {
+      lostId = request.operationId
       throw Object.assign(new Error('FILE_ENGINE_INTERRUPTED'), { code: 'FILE_ENGINE_INTERRUPTED' })
     })
-    await expect(session.writeBytes('unknown', Buffer.of(8))).rejects.toThrow('FILE_RECOVERY_REQUIRED')
+    const error = await session.writeBytes('unknown', Buffer.of(8)).catch(error => error)
+    expect(lostId).toBeDefined()
+    expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId: lostId })
     expect(await readdir(directory)).toEqual(['committed'])
     expect(await readdir(publication)).toEqual([])
   })

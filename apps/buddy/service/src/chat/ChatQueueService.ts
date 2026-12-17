@@ -563,22 +563,33 @@ export class ChatQueueService {
         visited.add(next.buddyId)
         if (next.state !== 'waiting')
           continue
-        if (next.delivery?.mode === 'current' && next.delivery.target) {
+        if (next.delivery?.target) {
           try {
             const pending = this.#options.queue.pending(next)
-            if (pending)
-              this.#options.queue.validateDelivery(pending)
+            if (!pending)
+              continue
+            const source = this.#options.queue.validateDelivery(pending)
+            if (source?.cleanupState === 'degraded') {
+              this.#pauseItem(next)
+              continue
+            }
           }
           catch (error) {
             if (!(error instanceof BuddyServiceError))
               throw error
             this.#pauseItem(next)
+            continue
           }
-          continue
+          if (next.delivery.mode === 'current')
+            continue
         }
         const latest = this.#options.queue.latestRun(current, next.buddyId)
         if (latest?.status === 'failed' || latest?.status === 'cancelled') {
           this.pause(current, next.buddyId)
+          continue
+        }
+        if (!next.delivery && latest?.cleanupState === 'degraded') {
+          this.#pauseItem(next)
           continue
         }
         dispatched = await this.#dispatch(next) || dispatched

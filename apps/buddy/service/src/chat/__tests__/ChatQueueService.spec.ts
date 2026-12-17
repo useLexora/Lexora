@@ -710,6 +710,41 @@ describe('persistent chat queue scheduling', () => {
     expect(f.launched).toEqual([])
   })
 
+  it.each(['bound', 'legacy'])('pauses %s work after turn cleanup degradation, but allows a later clean source', async (kind) => {
+    const f = fixture()
+    const enqueue = (id: string, runId: string) => {
+      const delivery = { mode: 'next' as const, actorId: 'default', target: { rootRunId: runId, runId } }
+      f.queue.enqueue({ ...f.input(id), buddyId: 'default', delivery: kind === 'bound' ? delivery : undefined })
+    }
+    enqueue('A', 'run-initial')
+    f.database.exec('UPDATE runs SET status = \'completed\'; UPDATE execution_state SET phase = \'closed\', cleanup_state = \'degraded\'')
+    f.releaseSlot()
+    await f.service.reconcile(f.scope)
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'A', state: 'paused' }])
+    expect(f.launched).toEqual([])
+    expect(f.queue.cancel(f.target('A'))).toBe(true)
+    f.requests.prepare(f.input('new'))
+    enqueue('B', 'run-new')
+    f.database.exec('UPDATE runs SET status = \'completed\' WHERE id = \'run-new\'; UPDATE execution_state SET phase = \'closed\', cleanup_state = \'clean\' WHERE run_id = \'run-new\'')
+    await f.service.reconcile(f.scope)
+    expect(f.launched).toEqual(['run-B'])
+    expect(f.database.prepare('SELECT cleanup_state FROM execution_state WHERE run_id = ?').get('run-initial')?.cleanup_state).toBe('degraded')
+  })
+
+  it('does not pause independent idle work behind a legacy item with degraded cleanup', async () => {
+    const f = fixture()
+    f.queue.enqueue(f.input('legacy'))
+    f.database.exec('UPDATE runs SET status = \'completed\'; UPDATE execution_state SET phase = \'closed\', cleanup_state = \'degraded\'')
+    f.releaseSlot()
+    f.queue.enqueue({ ...f.input('idle'), buddyId: 'default', delivery: { mode: 'next', actorId: 'default', target: null } })
+    await f.service.reconcile(f.scope)
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'legacy', state: 'paused' }, { id: 'idle', state: 'waiting' }])
+    expect(f.launched).toEqual([])
+    expect(f.queue.cancel(f.target('legacy'))).toBe(true)
+    await f.service.reconcile(f.scope)
+    expect(f.launched).toEqual(['run-idle'])
+  })
+
   it('does not start a new run when disposed during continuation validation', async () => {
     const f = fixture()
     f.queue.enqueue(f.input('A'))

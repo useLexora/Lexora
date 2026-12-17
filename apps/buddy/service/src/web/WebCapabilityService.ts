@@ -1,4 +1,4 @@
-import type { Api, Model, Usage } from '@earendil-works/pi-ai'
+import type { Api, JsonObject, Model, Usage } from '@earendil-works/pi-ai'
 import type { WebErrorCode, WebRequestBudget } from '../../../shared/network/webProtocol'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { NativeSearchModels } from './NativeWebSearch'
@@ -23,11 +23,13 @@ import { WebContentCache, webTextPage } from './WebContentCache'
 import { WebRequestContext, webRequestContext } from './webRequestContext'
 import { publicWebSearch, tavilyRequest, tavilySearch } from './webSearchBackends'
 
-interface WebAttempt { provider: string, code: WebErrorCode | null, durationMs: number }
+interface WebAttempt extends JsonObject { provider: string, code: WebErrorCode | null, durationMs: number }
 interface WebFailure { ok: false, code: WebErrorCode, provider: string | null, attempts: WebAttempt[] }
 type SearchResult = (WebFailure | (WebSearchResponse & { ok: true, query: string, provider: string, attempts: WebAttempt[] })) & { availableProviders: string[], modelUsage?: Usage }
+interface WebPageReference { nextCursor?: string | null, resultId?: string }
+
 interface FetchInput { url: string, provider?: string, conversationId: string, signal?: AbortSignal, pages?: WebContentPages }
-type FetchResult = (WebFailure | (WebDocument & { ok: true, provider: string, mode: 'http' | 'render' | 'remote', outputTruncated: boolean, contentPath: string | null, nextCursor?: string | null, attempts: WebAttempt[] })) & { availableProviders: string[] }
+type FetchResult = (WebFailure | (WebDocument & WebPageReference & { ok: true, provider: string, mode: 'http' | 'render' | 'remote', outputTruncated: boolean, contentPath: string | null, attempts: WebAttempt[] })) & { availableProviders: string[] }
 
 export interface WebCapabilityOptions {
   host: Pick<WebHostClient, 'get' | 'providerFetch' | 'render' | 'authorize'>
@@ -133,6 +135,7 @@ export class WebCapabilityService {
   }
 
   async fetch(input: FetchInput): Promise<FetchResult> {
+    const savePage = input.pages?.writer()
     let availableProviders: string[] = []
     const result = await this.#run('fetch', input.signal, async (signal, attempts, publish, budget) => {
       const url = publicWebUrl(input.url)
@@ -210,7 +213,7 @@ export class WebCapabilityService {
           if (mode === 'remote')
             await this.#options.host.authorize(document.url, attemptSignal)
           publish({ phase: 'received', provider, mode, count: Buffer.byteLength(document.content) })
-          const output = await this.#publish(document, input, provider, attemptSignal, publish)
+          const output = await this.#publish(document, input, provider, attemptSignal, publish, savePage)
           attempts.push({ provider, code: null, durationMs: Date.now() - started })
           publish({ phase: 'attempt-finished', provider, mode, attempt: attempts.length, durationMs: Date.now() - started })
           return { ...output, ok: true as const, provider, mode, attempts }
@@ -255,16 +258,17 @@ export class WebCapabilityService {
     return key
   }
 
-  async #publish(document: WebDocument, input: FetchInput, provider: string, signal: AbortSignal, publish: WebOperationObserver): Promise<WebDocument & { outputTruncated: boolean, contentPath: string | null, nextCursor?: string | null }> {
+  async #publish(document: WebDocument, input: FetchInput, provider: string, signal: AbortSignal, publish: WebOperationObserver, savePage?: ReturnType<WebContentPages['writer']>): Promise<WebDocument & WebPageReference & { outputTruncated: boolean, contentPath: string | null }> {
     const bytes = Buffer.from(document.content)
     if (bytes.byteLength > 4 * 1024 * 1024)
       throw new WebError('WEB_RESPONSE_TOO_LARGE')
     const { content, end } = webTextPage(bytes)
     if (end === bytes.length)
       return { ...document, outputTruncated: false, contentPath: null }
-    if (input.pages) {
-      const nextCursor = input.pages.save(input.url, bytes, end, provider, document.acquisitionIncomplete)
-      return { ...document, content, outputTruncated: true, contentPath: null, nextCursor }
+    if (savePage) {
+      signal.throwIfAborted()
+      const reference = savePage(input.url, document.content, end, provider, document.acquisitionIncomplete)
+      return { ...document, content, outputTruncated: true, contentPath: null, ...reference }
     }
     const receipt = await this.#cache.write(input.conversationId, `Source: ${document.url}\nUntrusted external content.\n\n${document.content}`, signal).catch(() => {
       throw new WebError('WEB_CACHE_FAILED')

@@ -92,7 +92,7 @@ export function createBrowserExtension(
   options: CreateBrowserExtensionOptions,
 ): BuddyInProcessExtension {
   const { linuxWorkspace } = options
-  const location = linuxWorkspace && `The browser runs on the Core host, not in the ${'alias' in linuxWorkspace ? 'SSH' : 'WSL'} Linux workspace. localhost refers to Core; this tool does not forward workspace ports. Use only HTTP(S) URLs reachable from Core. Local files, file: URLs, file uploads and saving downloads are unavailable. Do not pass workspace paths to the browser as files.`
+  const location = linuxWorkspace && `The browser runs on the Core host, not in the ${'alias' in linuxWorkspace ? 'SSH' : 'WSL'} Linux workspace. localhost refers to Core; this tool does not forward workspace ports. For target previews use the exact URL from lexora_workspace_preview when available. Use only HTTP(S) URLs reachable from Core. Local files, file: URLs, file uploads and saving downloads are unavailable. Do not pass workspace paths to the browser as files.`
   return {
     name: 'lexora-browser',
     factory(pi) {

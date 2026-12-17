@@ -59,3 +59,12 @@ pub fn with_file<T>(
     drop(root);
     Ok(result)
 }
+
+pub(super) fn verify_strict_handle(file: &File, path: &str) -> Result<(), ReadError> {
+    let info = windows_fs::information(file).map_err(|_| ReadError::ReadFailed)?;
+    let actual = windows_fs::final_path(file).map_err(|_| ReadError::ReadFailed)?;
+    if info.nNumberOfLinks != 1 || !windows_fs::eq_ignore_case(&actual.to_string_lossy(), path) {
+        return Err(ReadError::ReadFailed);
+    }
+    Ok(())
+}

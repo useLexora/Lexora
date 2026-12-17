@@ -95,6 +95,7 @@ describe('execution coordination', () => {
     f.blockedAdmissions.add('root')
     expect(() => f.coordinator.prepare('root')).toThrow('CONVERSATION_BUSY')
     expect(() => f.coordinator.assertShellExecutionAllowed('root')).toThrow('CONVERSATION_BUSY')
+    expect(() => f.coordinator.assertShellExecutionAllowed('root', 'workspace')).toThrow('CONVERSATION_BUSY')
     await expect(f.coordinator.cancel('root', 'RUN_CANCELLED', async () => false)).resolves.toBe(true)
     expect(f.executions.find('root')).toMatchObject({ phase: 'closed', run: { status: 'cancelled', errorCode: 'RUN_CANCELLED' } })
   })
@@ -399,7 +400,9 @@ describe('execution coordination', () => {
 
     const tree = await fixture(undefined, false)
     await tree.coordinator.begin('root', new AbortController().signal)
+    tree.coordinator.assertShellExecutionAllowed('root', 'workspace')
     await tree.coordinator.admitChild(tree.child('child'))
+    expect(() => tree.coordinator.assertShellExecutionAllowed('child', 'workspace')).not.toThrow()
     expect(() => tree.coordinator.assertShellExecutionAllowed('root')).toThrow(expect.objectContaining({ code: 'SHELL_SUPERVISION_UNAVAILABLE' }))
     expect(() => tree.coordinator.assertShellExecutionAllowed('child')).toThrow(expect.objectContaining({ code: 'SHELL_SUPERVISION_UNAVAILABLE' }))
     expect(tree.executions.find('child')?.phase).toBe('queued')

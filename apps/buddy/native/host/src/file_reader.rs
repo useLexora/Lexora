@@ -33,6 +33,8 @@ pub struct ReadRequest {
     pub root: String,
     pub path: String,
     pub max_bytes: u64,
+    #[serde(default)]
+    pub strict: bool,
 }
 
 pub fn read_request(input: impl Read) -> Result<ReadRequest, ReadError> {
@@ -106,7 +108,8 @@ pub fn read_bounded_file(request: &ReadRequest) -> Result<Vec<u8>, ReadError> {
     if request.max_bytes > MAX_FILE_BYTES {
         return Err(ReadError::OutputLimit);
     }
-    with_file(&request.root, &request.path, false, |file| {
+    with_file(&request.root, &request.path, request.strict, |file| {
+        verify_strict_handle(file, request)?;
         if file.metadata().map_err(|_| ReadError::ReadFailed)?.len() > request.max_bytes {
             return Err(ReadError::OutputLimit);
         }
@@ -117,8 +120,27 @@ pub fn read_bounded_file(request: &ReadRequest) -> Result<Vec<u8>, ReadError> {
         if bytes.len() as u64 > request.max_bytes {
             return Err(ReadError::OutputLimit);
         }
+        verify_strict_handle(file, request)?;
         Ok(bytes)
     })
+}
+
+fn verify_strict_handle(file: &File, request: &ReadRequest) -> Result<(), ReadError> {
+    if !request.strict {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().map_err(|_| ReadError::ReadFailed)?.nlink() != 1 {
+            return Err(ReadError::ReadFailed);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    linux::verify_path(file, std::path::Path::new(&request.path))?;
+    #[cfg(windows)]
+    windows::verify_strict_handle(file, &request.path)?;
+    Ok(())
 }
 
 fn with_file<T>(
