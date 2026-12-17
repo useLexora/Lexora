@@ -3,15 +3,68 @@ import path from 'node:path'
 import { expect, test } from '../fixtures/electron.mjs'
 import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
-async function createSpace(app, page, directory) {
-  await app.evaluate(({ dialog }, directory) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
-  }, directory)
+async function createSpace(app, page, directory, name = '文件树验收', additional = []) {
+  await app.evaluate(({ dialog }, roots) => {
+    dialog.showOpenDialog = async () => {
+      const root = roots.shift()
+      return { canceled: !root, filePaths: root ? [root] : [] }
+    }
+  }, [directory, ...additional])
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
-  await submitLocalSpace(page, '文件树验收', directory)
+  await submitLocalSpace(page, name, directory, additional)
 }
+
+test('directory picker groups complete paths by space and opens the selected binding', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('directory-picker')
+  const docs = path.join(instance.home, 'handbook')
+  const primary = path.join(instance.home, 'console')
+  const workflow = path.join(instance.home, 'services', 'workflow', 'CustomerServiceManagementDashboardResources')
+  const web = path.join(instance.home, 'frontend', 'web')
+  await Promise.all([docs, primary, workflow, web].map(root => fs.mkdir(root, { recursive: true })))
+  await fs.writeFile(path.join(workflow, 'workflow.txt'), 'Additional directory')
+  const { app, page } = await instance.launch()
+  await createSpace(app, page, docs)
+  await createSpace(app, page, primary, '服务项目', [workflow, web])
+
+  const toggle = page.getByTestId('context-panel-toggle')
+  if (await toggle.getAttribute('aria-expanded') === 'false')
+    await toggle.click()
+  const files = page.getByTestId('task-context-open-files')
+  const picker = page.getByTestId('file-space-picker')
+  const project = picker.getByRole('group', { name: '服务项目' })
+  const dialog = page.getByRole('dialog', { name: '选择目录' })
+  const additional = project.getByRole('button', { name: /附加目录/ })
+  const choice = additional.filter({ hasText: path.basename(workflow) })
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(1)
+  await expect(project.getByRole('button', { name: /主目录/ })).toHaveText(primary)
+  await expect(additional).toHaveCount(2)
+  await expect(choice).toHaveText(workflow)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-task.png') })
+  const layout = await choice.evaluate((button) => {
+    const label = button.firstElementChild
+    return {
+      wrapped: label.clientHeight > Number.parseFloat(getComputedStyle(label).lineHeight),
+      fits: label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight,
+    }
+  })
+  expect(layout).toEqual({ wrapped: true, fits: true })
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeHidden()
+
+  await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { contextPanelMode: 'independent', theme: { id: 'lexora.themes.classic-dark' } } }))
+  const desktopWindow = await app.browserWindow(page)
+  await desktopWindow.evaluate(window => window.setSize(980, 640))
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(2)
+  await expect(picker.getByRole('button', { name: /文件树验收/ })).toHaveText(docs)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-independent.png') })
+  await choice.press('Enter')
+  await expect(picker).toBeHidden()
+  await expect(page.getByTestId('context-file-tree').locator('[data-path="workflow.txt"]')).toBeVisible()
+})
 
 test('deep search persists across restart and lets the composer reference a nested file by initials', async ({ buddy }) => {
   const instance = await buddy.createInstance('composer-file-search')
