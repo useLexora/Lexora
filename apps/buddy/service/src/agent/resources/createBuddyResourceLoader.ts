@@ -137,26 +137,35 @@ export function createPermissionPrompt(settings: ExecutionPermissionSettings, pl
     const { user, uid, home } = linux
     const transport = 'alias' in linux ? 'SSH' : 'WSL 2'
     const target = 'alias' in linux ? { alias: linux.alias } : { distributionName: linux.distributionName }
+    const has = (name: string) => activeToolNames?.includes(name) === true
+    const desktop = getPiShellToolName(platform ?? process.platform) === 'powershell' ? 'PowerShell' : 'Bash'
     const environment = [
       `Execution environment: ${transport} Linux. ${JSON.stringify({ ...target, user, uid, home })}`,
-      'File tools operate only in authorized directories on this Linux target. Use paths relative to its workspace root or absolute Linux paths in additional authorized directories. Never reuse desktop paths from earlier messages or attachments as Linux paths or reach the desktop through mounts or interoperability commands.',
-      'Web, interactive browsing, HTTP MCP and other connected services, when available, run on Core. Their localhost is not the workspace. Do not send private files to a service or copy attachments into the workspace without the user’s authorization.',
+      'The default file tools (read, write, edit, find, grep, ls) use Linux workspace paths. Never interpret an attachment or desktop path as a target path, or reach the desktop through mounts or interoperability commands.',
+      'Web, browser, MCP, desktop plugins and connected services run on Core when available. Their localhost is not the Linux workspace. Never switch environments to retry a denied or failed action. Verify unknown outcomes before taking further action.',
+      ...has('lexora_desktop_read') ? ['For a local desktop file, prefer lexora_desktop_read with its absolute path. It does not upload the file.'] : [],
+      'A resultId is temporary session data, not a path. If a tool provides one, use lexora_result_read to continue reading, not the source tool. Only transfer data to Linux when requested. Discover lexora_result_copy for results or lexora_reference_materialize for saved attachments if available. Both require a new file.',
+      ...has('lexora_workspace_preview') ? ['Use lexora_workspace_preview to inspect an existing target loopback HTTP service or serve a static project directory in the desktop browser. Use the returned URL unchanged, then close the preview.'] : [],
       ...settings.approvalPolicy === 'manual' && settings.executionProfile !== 'full_access' ? [BUDDY_MANUAL_APPROVAL_PROMPT] : [],
     ]
     if (settings.executionProfile === 'read_only' || settings.fileAccessLimit === 'read_only')
       return [...environment, 'Read-only access. Shell commands are unavailable.'].join('\n')
-    if (!activeToolNames?.includes('lexora_host_shell'))
+    if (!has('lexora_host_shell') && !has('lexora_desktop_shell'))
       return [...environment, 'Shell execution is unavailable in the current tool scope.'].join('\n')
     return [
       ...environment,
-      'Use lexora_host_shell for noninteractive Bash (/bin/bash) on this target. Commands run as the selected Linux user without sandboxing or automatic elevation.',
-      'Each command starts a new shell. For a project in a subfolder set workdir to that folder on every call, e.g. {"workdir":"my app","command":"git status"}. Use "." only at the workspace root. A previous cd does not persist.',
-      'For a service test, use a single Bash script in one tool call. Start the server in the background with &, save its PID using $!, wait for readiness, send all requests, then stop it. A foreground server blocks the call. No process survives between calls.',
-      'Check /etc/os-release for the distribution and command -v for installed tools. Verify edits on disk and run tests after the change. Report failures accurately.',
-      'Preserve existing edits. Leave unrelated changes alone and continue the task. Never restore, reset, stash or discard user files unless the user explicitly requests that action.',
+      ...has('lexora_host_shell')
+        ? [
+            'Use lexora_host_shell for noninteractive Bash (/bin/bash) on this target as the selected Linux user. Set workdir on every call, e.g. {"workdir":"my app","command":"git status"}. Use "." at the workspace root. A previous cd does not persist.',
+            'Background processes stop at command exit. Start, test and stop a temporary server in the same script.',
+          ]
+        : [],
+      ...has('lexora_desktop_shell') ? [`Use lexora_desktop_shell for local desktop ${desktop} commands, including explicitly requested file checks. It starts in local scratch, not the project. Use absolute desktop paths.`] : [],
+      ...has('lexora_desktop_shell') && has('lexora_host_shell') ? ['You may use both shells in one task, including in a single script when CodeMode is enabled.'] : [],
+      'Preserve existing edits. Never restore, reset, stash or discard user files unless explicitly requested.',
       settings.executionProfile === 'full_access'
-        ? 'Full access is enabled. Commands are automatically approved within the user task.'
-        : `${transport} commands require product approval. Use the tool and let the approval card handle consent.`,
+        ? 'Full access is enabled. Tools are automatically approved across environments. Commands run without sandboxing or automatic elevation. Stay within the user task.'
+        : 'Unsandboxed commands require product approval. Use the tool and let the approval card handle consent.',
     ].join('\n')
   }
   return [createBuddyExecutionPrompt(settings.executionProfile, platform, activeToolNames, settings.fileAccessLimit), ...settings.executionProfile !== 'full_access' && settings.approvalPolicy === 'manual' ? [BUDDY_MANUAL_APPROVAL_PROMPT] : []].join('\n\n')
@@ -194,6 +203,8 @@ function validateLoadedExtensions(loader: DefaultResourceLoader, linux?: BuddySe
           && !(toolName === 'read' && extension.path === `<inline:${READ_FILE_EXTENSION}>`)
           && !((toolName === 'write' || toolName === 'edit') && extension.path === `<inline:${FILE_MUTATION_EXTENSION}>`)
       }
+      if (toolName === 'lexora_desktop_shell' || toolName === 'lexora_desktop_read')
+        return !linux || extension.path !== '<inline:lexora-desktop>'
       if (linux && toolName === 'lexora_host_shell')
         return extension.path !== `<inline:lexora-${'alias' in linux ? 'ssh' : 'wsl'}-shell>`
       if (toolName.startsWith('mcp__'))

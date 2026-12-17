@@ -47,7 +47,7 @@ async function classify(workspace: LinuxWorkspace, parameters = input) {
 describe('non-isolated Linux workspace shell', () => {
   it.each([{ name: 'SSH', workspace: ssh }, { name: 'WSL', workspace: wsl }])('requires host approval and preserves read-only ceilings for $name', async ({ workspace }) => {
     const classification = await classify(workspace)
-    expect(classification).toMatchObject({ access: 'execute', shellDialect: 'bash', shellCwd: `${cwd}/app` })
+    expect(classification).toMatchObject({ access: 'execute', shellDialect: 'bash', executionTarget: 'workspace', executionCwd: `${cwd}/app` })
     expect(classification.shellBoundary).toBeUndefined()
     const engine = new PermissionEngine({ platform: 'win32' })
     const request = {
@@ -55,7 +55,7 @@ describe('non-isolated Linux workspace shell', () => {
       arguments: input,
       approvalAvailable: true,
       approvalPolicy: 'policy',
-      cwd: classification.shellCwd!,
+      cwd: classification.executionCwd!,
       grants: [],
       owner: { kind: 'space', id: 'space' },
       profile: 'workspace_write',

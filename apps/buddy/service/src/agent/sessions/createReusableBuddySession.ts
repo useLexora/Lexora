@@ -346,10 +346,15 @@ export function createReusableBuddySession(
         applySessionSettings('off')
         if (options.runContext.current?.runId === input.runId) {
           turnRetryLimit = undefined
-          const cleanup = options.runContext.current.onRelease
+          const turn = options.runContext.current
           options.runContext.current = null
-          if (cleanup?.size)
-            await Promise.allSettled(Array.from(cleanup, release => release()))
+          if (turn.onRelease?.size) {
+            const results = await Promise.allSettled(Array.from(turn.onRelease, async release => release()))
+            if (results.some(result => result.status === 'rejected'))
+              turn.cleanupDegraded = true
+          }
+          if (turn.cleanupDegraded)
+            return 'degraded' as const
         }
       }
     },

@@ -152,9 +152,10 @@ export function createChatQueueRepository(database: DatabaseSync) {
         WHERE q.conversation_id = ? AND q.branch_id = ? AND c.deleted_at IS NULL AND q.state IN ('waiting', 'paused') LIMIT 1`).get(scope.conversationId, scope.branchId) as LocalChatQueueScope | undefined ?? null
     },
     latestRun(scope: LocalChatQueueScope, actorId?: string) {
-      return database.prepare(`SELECT id, status FROM runs WHERE conversation_id = ? AND branch_id = ?
-        AND ((? IS NOT NULL AND buddy_id = ?) OR (? IS NULL AND scheduling_lane = 'conversation' AND execution_kind IN ('root', 'maintenance')))
-        ORDER BY rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string } | undefined
+      return database.prepare(`SELECT r.id, r.status, e.cleanup_state AS cleanupState FROM runs r
+        LEFT JOIN execution_state e ON e.run_id = r.id WHERE r.conversation_id = ? AND r.branch_id = ?
+        AND ((? IS NOT NULL AND r.buddy_id = ?) OR (? IS NULL AND r.scheduling_lane = 'conversation' AND r.execution_kind IN ('root', 'maintenance')))
+        ORDER BY r.rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string, cleanupState: string | null } | undefined
     },
     pending(target: LocalChatQueueTarget) {
       assertScope(target)

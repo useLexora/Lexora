@@ -2,13 +2,12 @@ import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { LinuxFileTarget, SpaceFileService } from '../spaces/SpaceFileService'
 import type { SpaceRecord } from '../storage/spaceRepository'
 import type { SkillMetadata } from './SkillPackageCache'
-import { opendir } from 'node:fs/promises'
-import { basename, dirname, posix } from 'node:path'
+import { posix } from 'node:path'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { linuxWorkspaceKey, linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { isLinuxFileMissing } from '../spaces/linuxFileMutation'
 import { createSpaceExecutionContext } from '../spaces/spaceExecutionContext'
-import { MAX_SKILL_BYTES, MAX_SKILL_FILES, parseSkillDocument, requireSkillPath, SkillError, skillIdentity } from './skillFiles'
+import { MAX_SKILL_BYTES, MAX_SKILL_FILES, parseSkillDocument, SkillError, skillIdentity } from './skillFiles'
 
 export type LinuxSkillFiles = Pick<SpaceFileService, 'searchLinuxFiles' | 'readLinuxBytes' | 'list' | 'read'>
 
@@ -18,18 +17,6 @@ const MAX_ENTRIES_PER_SOURCE = 128
 export function skillScopeKey(space: SpaceRecord | null) {
   const workspace = linuxWorkspaceOf(space)
   return JSON.stringify([space?.primaryDirectory ?? null, workspace && space ? [linuxWorkspaceKey(workspace), createSpaceExecutionContext(space)] : null])
-}
-
-export async function isStandaloneSkill(path: string, allowedRoot: string) {
-  if (basename(path) !== 'SKILL.md' || await requireSkillPath(allowedRoot, path) !== path)
-    return false
-  let found = false
-  for await (const entry of await opendir(dirname(path))) {
-    if (entry.name !== 'SKILL.md' || !entry.isFile())
-      return false
-    found = true
-  }
-  return found
 }
 
 function validRelativePath(path: string) {

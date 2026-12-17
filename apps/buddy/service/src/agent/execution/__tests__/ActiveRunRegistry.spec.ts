@@ -40,10 +40,27 @@ describe('execution settlement', () => {
     await registry.dispose()
   })
 
+  it('publishes turn cleanup degradation without blocking unrelated runs on the branch', async () => {
+    const registry = new ActiveRunRegistry()
+    const events: ExecutionSettled[] = []
+    registry.onDidSettle(event => events.push(event))
+    for (const id of ['preview', 'next']) {
+      await registry.start({ identity, runId: id, execute: async (execution) => {
+        if (id === 'preview')
+          execution.markCleanupDegraded('turn')
+        return { id, status: 'completed' } as RunRecord
+      } }).completion
+      expect(registry.hasDegradedCleanup(identity.conversationId, identity.branchId)).toBe(false)
+    }
+    expect(events.map(event => [event.runId, event.cleanup])).toEqual([['preview', 'degraded'], ['next', 'completed']])
+    await registry.dispose()
+  })
+
   it('retains one child cleanup failure after another child completes', async () => {
     const registry = new ActiveRunRegistry()
     const failed = registry.start({ identity, runId: 'failed-child', execute: async (execution) => {
       execution.markCleanupDegraded()
+      execution.markCleanupDegraded('turn')
       return { id: 'failed-child', status: 'failed' } as RunRecord
     } })
     await failed.completion

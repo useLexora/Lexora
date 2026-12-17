@@ -3,19 +3,31 @@ import type { ExtensionAgentDescriptor } from '../../../../shared/extensions/ext
 import type { RuntimeRequestHandler, RuntimeRpcPeerContract } from '../../../../shared/runtime/rpcPeer'
 import type { BuddyCapabilityContext } from '../../agent/extensions/BuddyCapability'
 import type { ExtensionAgentChange } from '../ExtensionAgentEvents'
-import type { ExtensionAgentHandlers } from '../extensionAgentHandlers'
-import { randomUUID } from 'node:crypto'
+import type { ExtensionAgentHandlers, ExtensionArtifactResult } from '../extensionAgentHandlers'
+import { Buffer } from 'node:buffer'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { realpath, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it } from 'vitest'
-import { extensionAgentRpc } from '../../../../shared/extensions/extensionAgent'
+import { createStore, manifest, reviewPackage } from '../../../../platform/extensions/__tests__/fixtures'
+import { ExtensionService } from '../../../../platform/extensions/ExtensionService'
+import { extensionAgentInvocationSchema, extensionAgentRpc } from '../../../../shared/extensions/extensionAgent'
+import { extensionAgentResourceRequestSchema } from '../../../../shared/extensions/extensionAgentResources'
 import { createBuddyRunOutputs } from '../../agent/events/toolPresentation'
 import { SessionToolScope } from '../../agent/extensions/discovery/SessionToolScope'
 import { ToolDisclosure } from '../../agent/extensions/discovery/ToolDisclosure'
+import { ArtifactService } from '../../artifacts/ArtifactService'
 import { createRpcRuntimePlatform } from '../../platform/createRpcRuntimePlatform'
+import { createArtifactRepository } from '../../storage/artifactRepository'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
+import { createConversationRepository } from '../../storage/conversationRepository'
+import { openBuddyDatabase } from '../../storage/database'
+import { SessionToolResults } from '../../toolResults/SessionToolResults'
 import { ExtensionAgentRuntime } from '../ExtensionAgentRuntime'
 
 const descriptor: ExtensionAgentDescriptor = { id: 'tests.reader', name: 'Fixture', revision: 'package-revision', configurationRevision: 'config-revision', agent: { actions: [], instructions: 'fixture-private-instructions', tools: [{ id: 'tests.reader.read', title: 'Read', description: 'fixture-private-description', parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } }] } }
-function fixture() {
+function fixture(artifacts?: ArtifactService) {
   const requests = new Map<string, RuntimeRequestHandler>()
   const notifications = new Set<Parameters<RuntimeRpcPeerContract['onNotification']>[0]>()
   const stop = new AbortController()
@@ -50,7 +62,10 @@ function fixture() {
       return invoke(input, signal)
     },
   }
-  const runtime = new ExtensionAgentRuntime({ host: createRpcRuntimePlatform(rpc).plugins, createHandlers: () => handlers })
+  const platform = createRpcRuntimePlatform(rpc)
+  const runtime = new ExtensionAgentRuntime({ host: platform.plugins, createHandlers: scope => artifacts
+    ? { ...handlers, ...platform.createExtensionResources(artifacts, { conversationId: scope.conversationId, branchId: 'branch-1', model: null, assertCurrent: () => scope.signal.throwIfAborted() }, scope) }
+    : handlers })
   const facts: ExtensionAgentChange[] = []
   runtime.onDidChange(event => facts.push(event))
   runtime.bind()
@@ -171,6 +186,128 @@ describe('extension agent capability and invocation lifetimes', () => {
     await f.runtime.dispose()
   })
 
+  it('publishes private plugin bytes in Linux sessions and binds later reads to the authorized session branch', async () => {
+    const { root, store } = await createStore()
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const paths = new BuddyDataPaths(await realpath(root))
+    const repository = createArtifactRepository(database)
+    const artifacts = new ArtifactService({ repository, paths })
+    const f = fixture(artifacts)
+    const { conversationId } = f.context
+    let branchId = 'branch-1'
+    let resourceIds: string[] = []
+    const service = new ExtensionService(store, {
+      createHost: () => ({
+        call: async (method, raw) => {
+          if (method !== 'agent.invoke')
+            return null
+          const { invocationId } = raw as { invocationId: string }
+          for (const id of resourceIds)
+            await f.request({ invocationId, method: 'artifacts.publish', params: { resource: { id } } })
+          return { artifactIds: ['forged'] }
+        },
+        dispose: async () => {},
+        devtools: () => {},
+      }),
+      createView: () => { throw new Error('unused') },
+      changed: () => {},
+      workbench: async () => null,
+      get: async () => new Response(''),
+      readText: async () => '',
+    })
+    try {
+      createConversationRepository(database).create({ id: conversationId, branchId, spaceId: null, title: 'Task', approvalPolicy: 'policy', executionProfile: 'workspace_write', createdAt: new Date().toISOString() })
+      const plugin = manifest({ apiVersion: 3, permissions: { agent: true }, contributes: {
+        agent: { tools: [{ id: 'tests.reader.export', title: 'Export', description: 'Export documents', access: 'write', parameters: { type: 'object', properties: {} } }] },
+      } })
+      await store.install((await reviewPackage(root, store, plugin)).token)
+      f.setDescriptors(await service.agentContributions())
+      f.invoke((input, signal) => {
+        const request = extensionAgentResourceRequestSchema.safeParse(input)
+        return request.success ? service.readAgentResource(request.data, signal!) : service.invokeAgent(extensionAgentInvocationSchema.parse(input), signal!)
+      })
+      f.context.linuxWorkspace = { alias: 'project', identity: 'a'.repeat(64), user: 'guest', uid: 1000, home: '/home/guest' }
+      f.context.createFileWriter = () => {
+        throw new Error('Unexpected desktop writer')
+      }
+      f.context.getExecutionGrants = () => {
+        throw new Error('Unexpected desktop directory grants')
+      }
+      f.context.assertExecutionPermit = (id, tool, input) => {
+        if (id !== 'tool-call-1' || !tool.startsWith('lexora_plugin_') || JSON.stringify(input) !== '{}')
+          throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+      }
+      const results = new SessionToolResults({ signal: f.stop.signal, getOwner: () => ({ runId: 'run-1', branchId, actorId: 'actor' }) })
+      f.context.toolResults = results
+      const execute = await f.tool()
+      const text = `\uFEFF${'中文🙂\r\n'.repeat(12_000)}`
+      const data = [Buffer.from(text), randomBytes(141_053)]
+      const first = await store.resources.import(plugin.id, '报告.txt', 'text/plain', new Response(data[0]), f.stop.signal, () => {})
+      const second = await store.resources.import(plugin.id, 'export.bin', 'application/octet-stream', new Response(data[1]), f.stop.signal, () => {})
+      resourceIds = [first.id]
+      expect((await execute()).details).toMatchObject({ ok: false, artifactIds: [] })
+      f.context.executionProfile = 'workspace_write'
+      const hostPath = join(root, 'local.txt')
+      await writeFile(hostPath, 'host only')
+      const [local] = await store.resources.grant(plugin.id, [hostPath], () => {})
+      resourceIds = [local!.id]
+      expect((await execute()).details).toMatchObject({ ok: false, artifactIds: [] })
+      expect(repository.listForConversation(conversationId)).toEqual([])
+      resourceIds = [first.id, second.id]
+      const result = await execute()
+      expect(result.details).toMatchObject({ ok: true, result: { artifactIds: ['forged'] } })
+      const { artifactIds, toolResults } = result.details as { artifactIds: string[], toolResults: ExtensionArtifactResult[] }
+      expect(artifactIds).toHaveLength(2)
+      expect(result.structuredContent).toEqual({ result: { artifactIds: ['forged'] }, artifactIds, toolResults })
+      expect(toolResults).toMatchObject([{ artifactId: artifactIds[0], name: first.name, kind: 'text', length: text.length }, { artifactId: artifactIds[1], name: second.name, kind: 'binary' }])
+      expect(JSON.stringify(result)).not.toContain(root)
+      expect(result.content).toMatchObject([{ type: 'text', text: '{"artifactIds":["forged"]}' }, { type: 'text', text: expect.stringContaining('lexora_result_read') }])
+      expect(createBuddyRunOutputs({ toolName: 'lexora_plugin_1234567890abcdef', toolCallId: 'call', result, isError: false, arguments: {} })).toMatchObject([{ artifactIds }])
+      for (const id of resourceIds)
+        await store.resources.release(plugin.id, id, () => {})
+      const reopened = new ArtifactService({ repository, paths })
+      try {
+        for (const [index, id] of artifactIds.entries()) {
+          expect(reopened.resolveConversationArtifactLocation(conversationId, id).linuxSnapshot).toBe(true)
+          expect((await reopened.materializeConversationArtifact(conversationId, id)).bytes.equals(data[index]!)).toBe(true)
+          expect(results.bytes(toolResults[index]!.resultId).equals(data[index]!)).toBe(true)
+          await expect(reopened.materializeConversationArtifact('unrelated', id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+        }
+        const textId = toolResults[0]!.resultId
+        expect(results.readText(textId, 1, 4).text).toBe('中文🙂')
+        branchId = 'other-branch'
+        expect(() => results.readText(textId)).toThrow('TOOL_RESULT_UNAVAILABLE_OR_EXPIRED')
+        branchId = 'branch-1'
+        expect(results.readText(textId, 1, 4).text).toBe('中文🙂')
+        f.changed(await service.agentContributions())
+        expect(results.has(textId)).toBe(true)
+        f.changed([])
+        f.changed(await service.agentContributions())
+        expect(() => results.readText(textId)).toThrow('TOOL_RESULT_UNAVAILABLE_OR_EXPIRED')
+        expect((await reopened.readText(artifactIds[0]!)).text).toBe(text.slice(1))
+
+        const large = await store.resources.import(plugin.id, 'large.txt', 'text/plain', new Response('a'.repeat(17 * 1024 * 1024)), f.stop.signal, () => {})
+        resourceIds = [large.id, large.id]
+        const republished = await (await f.tool())()
+        const batch = republished.details as { artifactIds: string[], toolResults: ExtensionArtifactResult[] }
+        expect(new Set(batch.artifactIds).size).toBe(2)
+        expect(batch.toolResults).toMatchObject([{ artifactId: batch.artifactIds[1], kind: 'text' }])
+        expect(republished.structuredContent).toMatchObject({ artifactIds: batch.artifactIds, toolResults: batch.toolResults })
+        expect(JSON.stringify(republished.content)).not.toContain(batch.artifactIds[0]!)
+        expect(results.readText(batch.toolResults[0]!.resultId, 17 * 1024 * 1024 - 2).text).toBe('aa')
+      }
+      finally { await reopened.dispose() }
+    }
+    finally {
+      f.stop.abort()
+      await f.runtime.dispose()
+      await service.dispose()
+      await artifacts.dispose()
+      database.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps unchanged plugins available while withdrawing changed and removed definitions', async () => {
     const f = fixture()
     const other = { ...descriptor, id: 'tests.other', agent: { ...descriptor.agent, tools: [{ ...descriptor.agent.tools[0]!, id: 'tests.other.read' }] } }
@@ -198,6 +335,7 @@ describe('extension agent capability and invocation lifetimes', () => {
     refreshed.restore([], disclosure.persistedState)
     expect(refreshed.active(context)).toEqual([...names].sort())
     f.changed([other])
+    f.changed([{ ...descriptor, configurationRevision: 'config-updated' }, other])
     expect(refreshed.active(context)).toEqual([names[1]])
     expect(direct.active(context)).toEqual([names[1]])
     await f.runtime.dispose()

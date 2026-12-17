@@ -6,6 +6,7 @@ import { AuthorizationServerMismatchError, IssuerMismatchError } from '@modelcon
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createConnectorRepository } from '../../../storage/connectorRepository'
 import { openBuddyDatabase } from '../../../storage/database'
+import { SessionToolResults } from '../../../toolResults/SessionToolResults'
 import { McpClientSession } from '../McpClientSession'
 import { McpConnectorService } from '../McpConnectorService'
 import { mcpErrorCode } from '../mcpErrors'
@@ -187,6 +188,33 @@ describe('mCP HTTP session expiry', () => {
     const tool = service.getTools().tools[0]!
     return { service, tool, execute: (value: string) => tool.execute(value, { value }, undefined, undefined, {} as never) }
   }
+
+  it.each(['workspace', 'http-only'] as const)('continues a large %s HTTP result without another tools/call or host write', async (scope) => {
+    const fixture = await serverFixture()
+    const { service } = await bindHttpTool(fixture.base)
+    const lifetime = new AbortController()
+    const results = new SessionToolResults({ signal: lifetime.signal, getOwner: () => ({ runId: 'run', branchId: 'branch' }) })
+    const mcp = service.getTools(lifetime.signal, async () => ({ artifactId: 'forbidden', path: '/desktop' }), scope, results)
+    const tool = mcp.tools[0]!
+    expect(mcp.classifications.get(tool.name)).toMatchObject({ access: 'network', requireApproval: true })
+    const value = `${'🌊'.repeat(16384)}终点`
+    const response = await tool.execute('large', { value }, lifetime.signal, undefined, {} as never)
+    expect(response.structuredContent).toMatchObject({ content: [{ type: 'text', text: value }], toolResults: [{ kind: 'text', resultId: expect.stringMatching(/^result:/) }] })
+    expect(response.details).toMatchObject({ artifactIds: [], isError: false })
+    const preview = response.content[0]!
+    if (preview.type !== 'text')
+      throw new Error('missing text preview')
+    expect(preview.text).not.toContain('终点')
+    expect(preview.text).not.toContain('/desktop')
+    const resultId = preview.text.match(/result:[0-9a-f-]{36}/)![0]
+    const nextOffset = Number(preview.text.match(/nextOffset: (\d+)/)![1])
+    expect(results.readText(resultId, nextOffset, 12)).toMatchObject({ text: value.slice(nextOffset, nextOffset + 12), complete: false })
+    expect(results.readText(resultId, value.length - 2)).toMatchObject({ text: '终点', complete: true, nextOffset: null })
+    expect(fixture.sessionIds('tools/call')).toHaveLength(1)
+    await service.setEnabled('http', false)
+    expect(() => results.describe(resultId)).toThrow('TOOL_RESULT_UNAVAILABLE_OR_EXPIRED')
+    lifetime.abort()
+  })
 
   it.each([gone, uninitialized])('preserves bound tools across a server-side HTTP $status session expiry', async (error) => {
     const fixture = await serverFixture({ stateful: true })

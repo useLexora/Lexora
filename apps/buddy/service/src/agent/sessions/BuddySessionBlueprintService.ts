@@ -22,8 +22,10 @@ import type { BuddySessionBlueprint } from './BuddySessionBlueprint'
 import { createHash } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { linuxWorkspaceOf } from '../../../../shared/spaces/linuxWorkspace'
+import { PathClassificationError } from '../../permissions/classifyPath'
 import { BuddyAgentRunError } from '../../runs/runError'
 import { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
+import { linuxWorkspaceFailure } from '../../spaces/linuxWorkspaceFailure'
 import { requireActiveSpace } from '../../spaces/requireActiveSpace'
 import {
   createSpaceExecutionContext,
@@ -208,8 +210,10 @@ async function resolveSpaceDirectories(
     ): Promise<Directory> => {
       if (linuxWorkspace) {
         const target = await linuxWorkspace.classify(directory.canonicalRoot)
-        if (!target.isDirectory || target.grantId !== directory.id || target.canonicalPath !== directory.canonicalRoot)
+        if (target.grantId !== directory.id || target.canonicalPath !== directory.canonicalRoot)
           throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+        if (!target.isDirectory)
+          throw new BuddyAgentRunError('WORKSPACE_DIRECTORY_UNAVAILABLE')
         return directory
       }
       const canonicalRoot = await realpath(directory.root)
@@ -224,8 +228,15 @@ async function resolveSpaceDirectories(
     ])
     return { additionalDirectories, primaryDirectory }
   }
-  catch {
-    throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+  catch (error) {
+    if (!linuxWorkspace)
+      throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+    if (error instanceof PathClassificationError)
+      throw new BuddyAgentRunError(error.code === 'PATH_NOT_FOUND' ? 'WORKSPACE_DIRECTORY_UNAVAILABLE' : 'DIRECTORY_NOT_AUTHORIZED')
+    const code = linuxWorkspaceFailure(error)
+    if (code)
+      throw new BuddyAgentRunError(code)
+    throw error
   }
 }
 

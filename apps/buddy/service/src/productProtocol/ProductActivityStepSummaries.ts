@@ -5,7 +5,7 @@ import { buddyToolPresentationSchema } from '../../../shared/runs/runEventPresen
 
 interface Observation { fromSequence: number | null, observationSequence: number | null, toolCallId: string }
 export function isActivityCommand(name: string) {
-  return ['bash', 'powershell', 'lexora_shell', 'lexora_host_shell'].includes(name)
+  return ['bash', 'powershell', 'lexora_shell', 'lexora_host_shell', 'lexora_desktop_shell'].includes(name)
 }
 
 function singleLine(text: string) {

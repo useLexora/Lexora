@@ -1,5 +1,6 @@
 import type { LocalSkill, SkillReference } from '../../../../shared/skills/skillApi'
 import type { BuddyExecutionDefinition } from '../../buddies/BuddyExecutionDefinition'
+import type { DesktopSkillReference } from '../../skills/desktopSkill'
 import type { SkillService } from '../../skills/SkillService'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { ExecutionKind } from '../../storage/runRecord'
@@ -7,15 +8,18 @@ import type { BoundedContextFilesResult } from './loadBoundedContextFiles'
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import { BuddyAgentRunError } from '../../runs/runError'
+import { DESKTOP_SKILL_DISCLOSURE } from '../../skills/desktopSkillCapability'
 import { SkillError } from '../../skills/skillFiles'
 import { formatBuddySkillPrompt } from '../../skills/SkillService'
-
+import { toolCatalogId } from '../extensions/discovery/toolCatalog'
 import { loadBoundedContextFiles } from './loadBoundedContextFiles'
 
 export interface BuddySessionResources {
   linux?: LinuxSessionWorkspace['environment']
   actorPrompt?: string
   availableSkillReferences?: readonly SkillReference[]
+  desktopSkills?: readonly DesktopSkillReference[]
+  manualDesktopSkills?: readonly DesktopSkillReference[]
   approvedSkills: readonly LocalSkill[]
   skillReadRoots: readonly string[]
   skillReferences: readonly SkillReference[]
@@ -62,6 +66,11 @@ export async function resolveBuddySessionResources(
   const approvedSkills = skills.skills.filter(allowed)
   const skillReferences = skills.references.filter(allowed)
   const requiredIds = actor?.settings.requiredSkills ?? []
+  const tools = actor?.settings.tools ?? { mode: 'all' }
+  const desktopToolId = toolCatalogId(DESKTOP_SKILL_DISCLOSURE.source, DESKTOP_SKILL_DISCLOSURE.tools[0])
+  const desktop = options.linux && (tools.mode === 'all' || (tools.mode === 'selected' && tools.ids.includes(desktopToolId)))
+    ? skills.desktopSkills?.filter(allowed)
+    : undefined
   const requiredReferences = requiredIds.map((id) => {
     const reference = skillReferences.find(skill => skill.id === id)
     if (!reference)
@@ -91,6 +100,8 @@ export async function resolveBuddySessionResources(
     linux: options.linux,
     actorPrompt,
     approvedSkills,
+    desktopSkills: desktop?.filter(skill => !skill.manualOnly || requiredIds.includes(skill.id)),
+    manualDesktopSkills: desktop?.filter(skill => skill.manualOnly && !requiredIds.includes(skill.id)),
     skillReadRoots: options.linux ? [] : [...new Set(approvedSkills.map(skill => dirname(skill.filePath)))],
     skillReferences,
     availableSkillReferences: skills.references,

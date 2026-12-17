@@ -385,6 +385,22 @@ describe('harness tool authorization', () => {
     expect(f.records.size).toBe(2)
   })
 
+  it.each(['lexora_host_shell', 'lexora_desktop_shell'])('revokes a prepared %s dispatch even when the original permission profile is restored', async (toolName) => {
+    const f = fixture()
+    const event = f.call(toolName, { command: 'echo test' })
+    const full = { approvalPolicy: 'manual', executionProfile: 'full_access' } as const
+    f.authorization.updatePermissionSettings(full)
+    const executionTarget = toolName === 'lexora_host_shell' ? 'workspace' : 'desktop'
+    await expect(f.authorization.authorize(event, f.run, { access: 'execute', executionTarget })).resolves.toBeNull()
+    expect(f.authorization.assertShellDispatch(f.run, event.toolCallId, toolName)).toBe(executionTarget)
+    expect(() => f.authorization.assertShellDispatch(f.run, event.toolCallId, 'other')).toThrow('TOOL_AUTHORIZATION_EXPIRED')
+    f.authorization.updatePermissionSettings({ approvalPolicy: 'policy', executionProfile: 'read_only' })
+    f.authorization.updatePermissionSettings(full)
+    expect(() => f.authorization.assertShellDispatch(f.run, event.toolCallId, toolName)).toThrow('TOOL_AUTHORIZATION_EXPIRED')
+    expect(f.records.size).toBe(0)
+    await f.approvals.dispose()
+  })
+
   it('rechecks a pending host command after full access is enabled and revokes the old approval', async () => {
     const f = fixture()
     const pending = f.authorization.authorize(f.call('lexora_host_shell', { command: 'node build.mjs' }), f.run, { access: 'execute' })

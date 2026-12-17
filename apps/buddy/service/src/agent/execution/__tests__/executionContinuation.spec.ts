@@ -405,6 +405,33 @@ describe('execution continuation through real Pi sessions', () => {
     expect(f.runContext.current).toBeNull()
   })
 
+  it.each(['consumed', 'pending'])('records %s cleanup failure without losing the answer or skipping other releases', async (state) => {
+    const f = await fixture()
+    const mailbox = createMailbox(f)
+    const completion = f.execute(mailbox.port)
+    await mailbox.waiting.promise
+    const released: string[] = []
+    const cleanup = f.runContext.current!.onRelease!
+    if (state === 'consumed') {
+      f.runContext.current!.cleanupDegraded = true
+    }
+    else {
+      cleanup.add(async () => {
+        throw new Error('PREVIEW_RELEASE_UNCONFIRMED')
+      })
+    }
+    cleanup.add(async () => {
+      await Promise.resolve()
+      released.push('other')
+    })
+    mailbox.finishChildren()
+    await expect(completion).resolves.toMatchObject({ status: 'completed' })
+    expect(f.cleanup()).toBe('degraded')
+    expect(released).toEqual(['other'])
+    expect(f.runContext.current).toBeNull()
+    expect(f.checkpoints()).toEqual(['before', 'after'])
+  })
+
   it('fails a final checkpoint after a resumed answer instead of reporting an earlier answer as completed', async () => {
     const f = await fixture()
     const mailbox = createMailbox(f, () => {
@@ -482,6 +509,7 @@ async function fixture(options: { compact?: () => void, pending?: () => Executio
   const controller = new AbortController()
   const active = new Set<Promise<unknown>>()
   let activeSession: ActiveRunSession | undefined
+  let cleanup: 'clean' | 'degraded' = 'clean'
   const blueprint: BuddySessionBlueprint = { approvalPolicy: 'policy', executionProfile: 'read_only', branchId: run.branchId, conversationId: run.conversationId, canonicalRoot: root, scratchRoot: root, grantRevision: 'test', grants: [], resources, sessionMode: 'interactive', space: null }
   cleanups.push(async () => {
     controller.abort()
@@ -506,6 +534,7 @@ async function fixture(options: { compact?: () => void, pending?: () => Executio
     requests,
     controller,
     active: () => activeSession,
+    cleanup: () => cleanup,
     checkpoints: () => cursor.manager.getBranch().map(readCheckpoint).filter(Boolean).map(checkpoint => checkpoint!.position),
     turnContext: { runId: run.id, generation: run.generation, provider: model.provider, model: model.id, contextWindow: null, maxTokens: null, signal: controller.signal, flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {}, onToolExecutionDenied: async () => {} },
     message(messageId: string, text: string): ExecutionMailboxMessage {
@@ -513,9 +542,17 @@ async function fixture(options: { compact?: () => void, pending?: () => Executio
       return { ...message, payloadHash: hashExecutionMailboxMessage(message) }
     },
     execute(continuation: ExecutionContinuationPort) {
-      const completion = executor.executeTurn({ continuation, identity: toBuddySessionIdentity(blueprint), input: { runId: run.id, session: blueprint, userInput: createBuddyInputReference({ messageId: 'initial', prompt: 'Initial input', images: [] }) }, onSessionActivated: (session) => {
-        activeSession = session
-      }, onSessionStartupTimeout: () => {}, run, signal: controller.signal, timestamp: now })
+      const completion = executor.executeTurn({
+        continuation,
+        identity: toBuddySessionIdentity(blueprint),
+        input: { runId: run.id, session: blueprint, userInput: createBuddyInputReference({ messageId: 'initial', prompt: 'Initial input', images: [] }) },
+        markCleanupDegraded: () => { cleanup = 'degraded' },
+        onSessionActivated: (session) => { activeSession = session },
+        onSessionStartupTimeout: () => {},
+        run,
+        signal: controller.signal,
+        timestamp: now,
+      })
       active.add(completion)
       void completion.finally(() => active.delete(completion)).catch(() => {})
       return completion

@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,8 @@ import { MutationCoordinator } from '../../changes/MutationCoordinator'
 import { createMutationRepository } from '../../changes/mutationRepository'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { openBuddyDatabase } from '../../storage/database'
+import { SessionToolResults } from '../../toolResults/SessionToolResults'
+import { createDesktopCapability } from '../desktopCapability'
 import { SandboxDirectoryPermissions } from '../SandboxDirectoryPermissions'
 import { createShellCapability } from '../shellCapability'
 import { resolveShellExecution } from '../shellExecution'
@@ -40,13 +42,26 @@ async function fixture() {
       getGrants: () => [],
     }),
   })
-  await capability.extension!.factory({ registerTool: (tool: ToolDefinition) => {
-    tools.set(tool.name, tool)
-  } } as unknown as Parameters<typeof capability.extension.factory>[0])
+  const desktop = createDesktopCapability({
+    cwd: directory,
+    getProfile: () => 'full_access',
+    getRunContext: () => run,
+    toolResults: new SessionToolResults({ signal: run.signal, getOwner: () => ({ ...run, branchId: 'branch' }) }),
+    mutations,
+    assertExecutionAllowed: () => {},
+    assertPermit: () => { throw new Error('Unexpected file access') },
+  })
+  for (const registered of [capability, desktop]) {
+    await registered.extension.factory({ registerTool: (tool: ToolDefinition) => {
+      tools.set(tool.name, tool)
+    } } as unknown as Parameters<typeof capability.extension.factory>[0])
+  }
+  const invokeDesktop = (command: string, timeout?: number) => mutations.withInvocation(lease, () =>
+    tools.get('lexora_desktop_shell')!.execute('desktop-call', { command, timeout }, run.signal, undefined, {} as ExtensionToolContext))
   const invokeWithoutContext = (command: string) => tools.get('bash')!.execute('shell-call', { command }, controller.signal, undefined, undefined!)
   const invoke = (command: string) => mutations.withInvocation(lease, () => invokeWithoutContext(command))
   const processes = () => database.prepare('SELECT process_id, settlement FROM run_mutation_processes').all() as { process_id: string, settlement: string }[]
-  return { database, directory, repository, mutations, controller, lease, invoke, invokeWithoutContext, processes, async dispose() {
+  return { database, directory, repository, mutations, controller, lease, invoke, invokeDesktop, invokeWithoutContext, processes, async dispose() {
     await mutations.dispose()
     database.close()
     await rm(directory, { recursive: true, force: true })
@@ -81,12 +96,24 @@ describe.skipIf(process.platform !== 'linux')('real shell process ownership', ()
     finally { await f.dispose() }
   })
 
-  it('keeps a durable hazard when the supervisor dies without a tree exit receipt', async () => {
+  it('keeps ordinary timeout semantics when a desktop process tree is confirmed released', async () => {
+    const f = await fixture()
+    try {
+      await expect(f.invokeDesktop('sleep 60', 0.5)).rejects.toThrow('timed out')
+      expect(f.mutations.getInvocationSettlement('invocation')).toBe('released')
+      await f.lease.release()
+      expect(f.mutations.getRunState('owner').hazards).toEqual([])
+    }
+    finally { await f.dispose() }
+  })
+
+  it.each(['local', 'desktop'])('keeps a durable hazard for %s when the supervisor dies without a tree exit receipt', async (mode) => {
     const f = await fixture()
     const pids: number[] = []
     try {
-      const pending = f.invoke('sleep 60 & printf "%s %s" "$$" "$!" > child-pids; wait')
-      const rejected = expect(pending).rejects.toThrow('SHELL_SUPERVISION_FAILED')
+      const command = 'printf once >> proof; sleep 60 & printf "%s %s" "$$" "$!" > child-pids; wait'
+      const pending = mode === 'desktop' ? f.invokeDesktop(command) : f.invoke(command)
+      const rejected = expect(pending).rejects.toThrow(mode === 'desktop' ? /DESKTOP_COMMAND_OUTCOME_UNKNOWN: .*do not replay/ : /SHELL_SUPERVISION_FAILED/)
       for (let attempt = 0; attempt < 200; attempt++) {
         try {
           pids.push(...(await readFile(join(f.directory, 'child-pids'), 'utf8')).trim().split(' ').map(Number))
@@ -98,6 +125,7 @@ describe.skipIf(process.platform !== 'linux')('real shell process ownership', ()
       const identity = f.processes().map(record => JSON.parse(record.process_id)).find(identity => identity.kind === 'native-shell')
       process.kill(identity.pid, 'SIGKILL')
       await rejected
+      expect(await readFile(join(f.directory, 'proof'), 'utf8')).toBe('once')
       expect(f.processes()[0]?.settlement).toBe('unknown')
       f.lease.markHazard('SHELL_PROCESS_TREE_UNKNOWN')
       const restored = new MutationCoordinator({ repository: f.repository })

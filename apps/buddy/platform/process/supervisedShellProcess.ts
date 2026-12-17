@@ -30,12 +30,20 @@ const diagnosticSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('failed'), code: z.literal('SHELL_SUPERVISION_FAILED'), nativeCode: z.number().nullable() }).strict(),
 ])
 
+function sshBootstrapDiagnostic(line: string) {
+  if (line === 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE' || line === 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE')
+    return 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE'
+  if (line === 'WSL_WORKSPACE_USER_CHANGED')
+    return 'SSH_IDENTITY_CHANGED'
+  return 'SSH_RUNTIME_EXECUTION'
+}
+
 function parseDiagnostic(line: string) {
   try {
     return diagnosticSchema.parse(JSON.parse(line))
   }
   catch {
-    throw new Error('SHELL_SUPERVISION_FAILED')
+    return null
   }
 }
 
@@ -90,6 +98,7 @@ export async function runSupervisedShellProcess(input: {
     let closed = false
     let cancelled = false
     let launchError: Error | undefined
+    let sshDiagnostic: ReturnType<typeof sshBootstrapDiagnostic> | undefined
     let forceKill: ReturnType<typeof setTimeout> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
     let exited = false
@@ -113,17 +122,21 @@ export async function runSupervisedShellProcess(input: {
       protocol = protocol.then(async () => {
         if (failed)
           return
-        if (linux && !processId && !line.startsWith('{')) {
-          if (ssh) {
-            if (line === 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE' || line === 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE')
-              throw new Error('SSH_WORKSPACE_DIRECTORY_UNAVAILABLE')
-            throw new Error('SSH_RUNTIME_EXECUTION')
+        const preamble = linux && !processId && !line.startsWith('{')
+        const diagnostic = preamble ? null : parseDiagnostic(line)
+        if (!diagnostic) {
+          if (ssh && !processId) {
+            sshDiagnostic = sshBootstrapDiagnostic(line)
+            failed = true
+            return cancel()
           }
-          if (line.startsWith('wsl:'))
-            return
-          throw new Error(/^WSL_[A-Z_]+$/.test(line) ? line : 'WSL_RUNTIME_EXECUTION')
+          if (preamble) {
+            if (line.startsWith('wsl:'))
+              return
+            throw new Error(/^WSL_[A-Z_]+$/.test(line) ? line : 'WSL_RUNTIME_EXECUTION')
+          }
+          throw new Error('SHELL_SUPERVISION_FAILED')
         }
-        const diagnostic = parseDiagnostic(line)
         if (diagnostic.type === 'ready') {
           const { identity } = diagnostic
           if (processId || !('executionId' in identity) || identity.executionId !== executionId || identity.dispatchId !== dispatchId
@@ -191,6 +204,16 @@ export async function runSupervisedShellProcess(input: {
           throw new Error(`timeout:${options.timeout}`)
         if (launchError)
           throw launchError
+        if (ssh && !processId && !commandDispatched) {
+          if (exitCode === 255)
+            throw new Error('SSH_CONNECTION_FAILED')
+          if (exitCode === 7)
+            throw new Error('SSH_IDENTITY_CHANGED')
+          if (exitCode === 9)
+            throw new Error('SSH_TARGET_UNSUPPORTED')
+          if (sshDiagnostic)
+            throw new Error(sshDiagnostic)
+        }
         if (!commandDispatched || failed || !released)
           throw new Error('SHELL_SUPERVISION_FAILED')
         return linux ? { exitCode, childrenReaped } : { exitCode }

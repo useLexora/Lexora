@@ -1,4 +1,5 @@
 import type { ExecutionMailboxDraft, ExecutionMailboxReceipt } from '../../../../shared/executions/executionApi'
+import type { ToolExecutionTarget } from '../../approvals/toolClassification'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { RunEventAvailability, RunEventObservation, RunEventWriter } from '../../events/RunEventPorts'
 import type { RunLifecycleService } from '../../runs/RunLifecycleService'
@@ -165,10 +166,10 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       this.#changed(current.run.rootRunId)
   }
 
-  assertShellExecutionAllowed(runId: string): void {
+  assertShellExecutionAllowed(runId: string, target: ToolExecutionTarget = 'desktop'): void {
     this.#options.assertRunAdmission?.(runId)
     this.#options.availability?.assertRunExecutable(runId)
-    if (this.#options.hostShellSupervision !== false)
+    if (target === 'workspace' || this.#options.hostShellSupervision !== false)
       return
     const current = this.#require(runId)
     this.#options.executions.assertCurrent(this.#fence(current))

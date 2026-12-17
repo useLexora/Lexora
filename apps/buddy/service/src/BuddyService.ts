@@ -1115,7 +1115,7 @@ export async function startBuddyService(
       getImagePreferences,
       fileResources,
       questions: { ask: (...args) => questions.ask(...args), wait: (...args) => questions.wait(...args) },
-      delegation: { pending: (...arguments_) => delegation.pending(...arguments_), execute: (...arguments_) => delegation.execute(...arguments_), assertShellExecutionAllowed: runId => delegation.assertShellExecutionAllowed(runId) },
+      delegation: { pending: (...arguments_) => delegation.pending(...arguments_), execute: (...arguments_) => delegation.execute(...arguments_), assertShellExecutionAllowed: (...arguments_) => delegation.assertShellExecutionAllowed(...arguments_) },
       followUp: async (runId, signal) => { await chatQueueService?.followUp(runId, signal) },
       prepareForRun: (signal, scope) => connectorService.prepareForRun(signal, scope),
       shellSandbox: await host.start('runtime.shell_sandbox', ({ defer }) => {
@@ -1307,7 +1307,7 @@ export async function startBuddyService(
     })
     delegation = new ExecutionDelegationService({
       readResult: runId => readExecutionResult(options.eventLog, runId),
-      readToolOptions: signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal, sessionExtensionServices.shells),
+      readToolOptions: signal => readBuddyToolOptions(sessionExtensionServices.createCapabilities, agentDirectory, signal, sessionExtensionServices.shells, 'local'),
       actorTargets: (rootRunId) => {
         const run = runs.findById(rootRunId)
         const content = run ? buddyUserMessageContentV1Schema.safeParse(conversationHistory.repository.findMessageById(run.triggeringMessageId)?.content) : null

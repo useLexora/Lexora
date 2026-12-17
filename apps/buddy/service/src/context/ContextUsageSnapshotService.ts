@@ -191,6 +191,7 @@ export class ContextUsageSnapshotService implements ContextUsageSnapshotReader {
       executionProfile: blueprint.executionProfile,
       grants: blueprint.grants,
       skillReadRoots: blueprint.resources.skillReadRoots,
+      desktopSkills: blueprint.resources.desktopSkills,
       toolScope: actor.settings.tools,
       fileAccessLimit: actor.settings.limits.fileAccess,
       sessionMode: blueprint.sessionMode,
