@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const BROWSER_NOTICE_KINDS = ['popup-blocked', 'download-blocked', 'tab-limit', 'unsupported-link'] as const
+
 export const BROWSER_ERROR_CODES = [
   'BROWSER_CERTIFICATE_ERROR',
   'BROWSER_CONTROL_REQUIRED',

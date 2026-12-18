@@ -15,7 +15,8 @@ export function presentContextTab(tab: TaskContextTab, state: DesktopBrowserStat
     case 'terminal': return { ...common, title: t('desktop.context.terminal'), tooltip: tab.cwd ? t('desktop.terminal.startDirectory', { path: tab.cwd }) : undefined, icon: 'terminal' }
     case 'browser': {
       const title = !state || state.url === 'about:blank' ? t('desktop.context.browserNewTab') : state.title.trim() || t('desktop.context.browser')
-      return { ...common, title: detached ? t('desktop.context.browserWindowTab', { title }) : title, icon: 'browser' }
+      const favicon = state && !state.error && state.status !== 'error' && /^https?:\/\//.test(state.url) ? state.favicon : undefined
+      return { ...common, title: detached ? t('desktop.context.browserWindowTab', { title }) : title, icon: 'browser', favicon }
     }
   }
 }

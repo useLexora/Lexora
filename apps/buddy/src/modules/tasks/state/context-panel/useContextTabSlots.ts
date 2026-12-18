@@ -136,6 +136,25 @@ export function useContextTabSlots(resources: ShallowRef<readonly TaskContextTab
     return true
   }
 
+  function insertAfter(source: TaskContextTab, tab: TaskContextTab) {
+    function index(group: string) {
+      const order = orderOf(group)
+      if (source.pinned && !tab.pinned) {
+        const first = order.findIndex(id => samePartition(id, tab, group))
+        if (first !== -1)
+          return first
+      }
+      return order.indexOf(source.id) + 1
+    }
+    const route = routes.get(source.id)
+    if (route) {
+      for (const group of route)
+        windows.set(group, orderOf(group).toSpliced(index(group), 0, tab.id))
+      routes.set(tab.id, route)
+    }
+    resources.value = resources.value.toSpliced(index('main'), 0, tab)
+  }
+
   function remove(id: string) {
     if (routes.delete(id))
       prune()
@@ -184,5 +203,5 @@ export function useContextTabSlots(resources: ShallowRef<readonly TaskContextTab
     }
   }
 
-  return { groupIds, groupOf, originOf, windowTabs, move, acceptsSlot, place, attach, openEmptyGroup, closeEmptyGroup, remove, restore, snapshot }
+  return { groupIds, groupOf, originOf, windowTabs, move, acceptsSlot, place, attach, insertAfter, openEmptyGroup, closeEmptyGroup, remove, restore, snapshot }
 }

@@ -1,5 +1,5 @@
 import type { BrowserClearDataInput } from '../../shared/browser/browserData'
-import type { BrowserScreenshotResult, DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../shared/browser/browserDesktopApi'
+import type { BrowserScreenshotResult, DesktopBrowserChildTab, DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../shared/browser/browserDesktopApi'
 import type { BrowserLocateElementInput } from '../../shared/browser/browserSelection'
 import type { TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserSetSurfaceInput, DesktopBrowserState, LexoraDesktopApi } from '../shared/desktopApi'
@@ -10,6 +10,10 @@ import { subscribe } from './subscribe'
 export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
   return {
     browser: Object.freeze({
+      onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => subscribe(DESKTOP_IPC_CHANNELS.browserChildTabOpened, listener),
+      listDownloads: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDownloads, { sessionId }),
+      onDownloadsChanged: (listener: () => void) => subscribe<void>(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, listener),
+      downloadAction: (sessionId: string, id: string, action: 'cancel' | 'reveal') => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDownloadAction, { sessionId, id, action }),
       acquirePresentation: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserAcquirePresentation),
       movePresentation: (input: DesktopBrowserMovePresentationInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserMovePresentation, input),
       listDetachedSessions: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDetachedSessions),

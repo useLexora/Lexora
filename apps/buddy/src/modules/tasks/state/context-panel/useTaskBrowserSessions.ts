@@ -1,4 +1,5 @@
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
+import type { DesktopBrowserPageIdentity } from '@buddy-shared/browser/browserDesktopApi'
 import type { TaskBrowserContextTab } from '../../model/context-panel/taskContextPanel'
 import type { useTaskContextPanel } from './useTaskContextPanel'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
@@ -7,9 +8,9 @@ import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { browserTabId, isAgentBrowserTab } from '../../model/context-panel/taskContextPanel'
 
 export function useTaskBrowserSessions(options: {
-  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'onStateChanged' | 'onDetachedPageClosed'>
+  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'onStateChanged' | 'onChildTabOpened' | 'onDetachedPageClosed'>
   guestCatalog: BrowserGuestCatalog
-  context: Pick<ReturnType<typeof useTaskContextPanel>, 'hasTab' | 'registerAgentBrowser' | 'closeTab' | 'allTabs'>
+  context: Pick<ReturnType<typeof useTaskContextPanel>, 'hasTab' | 'registerAgentBrowser' | 'registerChildBrowser' | 'closeTab' | 'allTabs'>
   closingTabs: ReadonlyMap<string, Promise<boolean>>
   onError: (error?: unknown) => void
 }) {
@@ -56,12 +57,24 @@ export function useTaskBrowserSessions(options: {
     }
     updateBrowserState(state)
   })
-  const stopDetachedClose = options.browser.onDetachedPageClosed(({ sessionId, pageId }) => {
-    pendingAgentStates.delete(sessionId)
-    const entry = Object.entries(browserStates.value).find(([, state]) => state.sessionId === sessionId && state.pageId === pageId)
-    if (!entry)
+  function findPageTab({ sessionId, pageId }: DesktopBrowserPageIdentity) {
+    return Object.entries(browserStates.value).find(([, state]) => state.sessionId === sessionId && state.pageId === pageId)?.[0]
+  }
+  const stopChildTab = options.browser.onChildTabOpened(({ source, state, browserKey, background }) => {
+    if (browserStates.value[browserTabId(null, browserKey)]?.sessionId === state.sessionId)
       return
-    const [id] = entry
+    const sourceId = findPageTab(source)
+    if (disposed || !sourceId || closingTabs.has(sourceId) || !taskContext.registerChildBrowser(sourceId, browserKey, background)) {
+      void options.browser.close(state.sessionId).catch(options.onError)
+      return
+    }
+    retainBrowserSession(state, browserKey)
+  })
+  const stopDetachedClose = options.browser.onDetachedPageClosed((page) => {
+    pendingAgentStates.delete(page.sessionId)
+    const id = findPageTab(page)
+    if (!id)
+      return
     taskContext.closeTab(id)
     browserStates.value = Object.fromEntries(Object.entries(browserStates.value).filter(([key]) => key !== id))
   })
@@ -69,6 +82,7 @@ export function useTaskBrowserSessions(options: {
   onScopeDispose(() => {
     stopBrowserState()
     stopBrowserGuests()
+    stopChildTab()
     stopDetachedClose()
     disposed = true
     pendingAgentStates.clear()

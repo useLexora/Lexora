@@ -48,7 +48,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   linkOpening: Readonly<Ref<BrowserPreferences['linkOpening']>>
   closeContextViews?: (tabIds: readonly string[], signal?: AbortSignal, windowId?: string) => Promise<boolean>
   prepareContextMove?: PrepareContextMove
-  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'onStateChanged' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
+  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'onStateChanged' | 'onChildTabOpened' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
 }
 
 export function useTaskResourcePanel(options: TaskResourcePanelOptions) {

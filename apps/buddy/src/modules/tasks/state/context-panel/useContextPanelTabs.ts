@@ -102,13 +102,31 @@ export function useContextPanelTabs(options: {
     resources.value = exists
       ? resources.value.map(item => item.id === tab.id ? { ...tab, pinned: item.pinned } : item)
       : [...resources.value, tab]
-    if (activate) {
-      const group = groupOf(tab.id)
-      if (group !== 'main')
-        windowSelections.set(group, tab.id)
-      else
-        selections.set(selectionFor(tab.scope), tab.id)
+    if (activate)
+      rememberSelection(tab)
+  }
+
+  function rememberSelection(tab: TaskContextTab, selectedId = tab.id) {
+    const group = groupOf(tab.id)
+    if (group !== 'main')
+      windowSelections.set(group, selectedId)
+    else
+      selections.set(selectionFor(tab.scope), selectedId)
+  }
+
+  function insertAfter(source: TaskContextTab, tab: TaskContextTab, activate: boolean) {
+    if (discardedScopes.has(tab.scope) || resources.value.some(item => item.id === tab.id))
+      return false
+    if (!activate) {
+      const group = groupOf(source.id)
+      const current = group === 'main' ? selectedTab(selectionFor(source.scope)) : groupActiveTab(group)
+      if (current)
+        rememberSelection(source, current.id)
     }
+    slots.insertAfter(source, tab)
+    if (activate)
+      rememberSelection(tab)
+    return true
   }
 
   function closeEmptyGroup(id: string) {
@@ -233,5 +251,5 @@ export function useContextPanelTabs(options: {
     }
   }
 
-  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
+  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, insertAfter, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
 }

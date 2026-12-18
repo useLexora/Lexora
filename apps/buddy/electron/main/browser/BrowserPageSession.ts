@@ -1,21 +1,24 @@
 import type { Input, MouseInputEvent, WebContents, WebContentsConsoleMessageEventParams } from 'electron'
 import type { EventEmitter } from 'node:events'
 import type { BrowserErrorCode } from '../../../shared/browser'
-import type { DesktopBrowserError, DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
+import type { DesktopBrowserError, DesktopBrowserGuestDescriptor, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserPageOwner } from '../../../shared/browser/session'
 import type { BrowserOperationGuard } from './BrowserOperationGuard'
+import type { BrowserInteractionHandlers } from './BrowserPageInteractions'
 import type { BrowserSecurityPage, BrowserSecuritySession } from './BrowserSecurityPolicy'
 import { randomUUID } from 'node:crypto'
 import { DESKTOP_BROWSER_ERROR_CODES } from '../../../shared/browser/browserDesktopApi'
 import { browserZoomFactorSchema, stepBrowserZoom } from '../../../shared/browser/browserPreferences'
 import { BrowserDebugger } from './BrowserDebugger'
 import { BrowserElementPicker } from './BrowserElementPicker'
+import { BrowserFavicon } from './BrowserFavicon'
 import { BrowserHostError } from './BrowserHostError'
 import { BrowserNetworkAuthorization } from './BrowserNetworkAuthorization'
 import { BrowserPageActivity } from './BrowserPageActivity'
 import { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { BrowserPageFeedback } from './BrowserPageFeedback'
+import { BrowserPageInteractions } from './BrowserPageInteractions'
 import { browserNavigationTarget, BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
@@ -60,27 +63,7 @@ export interface BrowserPage extends BrowserSecurityPage {
   stop: () => void
 }
 
-export interface BrowserSessionState {
-  owner?: BrowserPageOwner
-  documentVersion?: number
-  devToolsOpen?: boolean
-  pendingUrl?: string
-  zoomFactor: number
-  canGoBack: boolean
-  canGoForward: boolean
-  workState?: 'working' | 'user_controlled'
-  controller: 'human' | 'agent'
-  controlEpoch: number
-  conversationId: string | null
-  error: DesktopBrowserError | null
-  pageId: string
-  profileMode: DesktopBrowserProfileMode
-  sessionId: string
-  status: 'error' | 'idle' | 'loading' | 'ready'
-  title: string
-  url: string
-  visible: boolean
-}
+export type BrowserSessionState = Omit<DesktopBrowserState, 'security'>
 
 interface BrowserPageDeferred {
   promise: Promise<BrowserPage>
@@ -89,6 +72,7 @@ interface BrowserPageDeferred {
 }
 
 interface BrowserPageSessionOptions {
+  interactions?: BrowserInteractionHandlers
   operationTimeoutMs?: number
   cleanupTimeoutMs?: number
   getFreezeDelay: (visible: boolean) => number | null
@@ -124,6 +108,9 @@ export class BrowserPageSession {
   readonly tabId: string
   readonly pendingRequests = new Set<Promise<void>>()
   readonly networkAuthorization = new BrowserNetworkAuthorization()
+  readonly interactions: BrowserPageInteractions
+  #favicon?: BrowserFavicon
+  #provisional?: { sequence: number, url: string, previousUrl: string, download?: string[] }
   readonly diagnostics = new BrowserPageDiagnostics()
   actionTail = Promise.resolve()
   activeNavigationSequence: number | null = null
@@ -158,6 +145,7 @@ export class BrowserPageSession {
   constructor(options: BrowserPageSessionOptions) {
     this.#options = options
     this.state = options.state
+    this.interactions = new BrowserPageInteractions(this.state, options.interactions ?? {}, () => this.publish())
     this.tabId = this.state.owner?.tabId ?? `t${randomUUID().replaceAll('-', '').slice(0, 12)}`
     this.descriptor = options.descriptor
   }
@@ -281,7 +269,7 @@ export class BrowserPageSession {
       page.setBackgroundThrottling(allowed)
   }
 
-  attach(page: BrowserPage): void {
+  attach(page: BrowserPage, closeChild?: () => void): void {
     if (this.page)
       throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser guest has not been released')
     if (!this.#options.isCurrent() || page.isDestroyed())
@@ -330,7 +318,22 @@ export class BrowserPageSession {
       createId: this.#options.createId,
       page,
     })
+    this.#favicon = new BrowserFavicon(page, (favicon) => {
+      if (this.page !== page || this.#connection?.disposed || this.state.favicon === favicon)
+        return
+      this.state.favicon = favicon
+      this.publish()
+    })
     this.securityPolicy = new BrowserSecurityPolicy({
+      adopted: !!closeChild,
+      onWindowOpen: details => this.interactions.open(details),
+      onDownload: (item) => {
+        if (this.page !== page || this.#connection?.disposed)
+          return false
+        const accepted = this.interactions.download(item)
+        this.#settleDownloadNavigation(item.getURLChain())
+        return accepted
+      },
       authorizeNetwork: this.networkAuthorization.authorize,
       diagnostics: this.diagnostics,
       connection: this.#connection,
@@ -368,8 +371,8 @@ export class BrowserPageSession {
       page,
       session: page.session,
     })
-    this.#configureSession(page)
-    if (!this.owner && !page.getURL())
+    this.#configureSession(page, closeChild)
+    if (!closeChild && !this.owner && !page.getURL())
       void this.securityPolicy.prepareNavigation().catch(() => {})
     this.pageReady.resolve(page)
     this.refreshPageState()
@@ -377,12 +380,38 @@ export class BrowserPageSession {
     this.#options.onGuestChanged('attached')
   }
 
+  #settleDownloadNavigation(urls: string[]) {
+    const attempt = this.#provisional
+    if (!attempt || attempt.sequence !== this.navigationSequence || !urls.includes(attempt.url))
+      return
+    if (this.state.error && this.state.error.code !== 'BROWSER_PAGE_FAILED')
+      return
+    attempt.download = urls
+    this.activeNavigationSequence = null
+    this.state.url = attempt.previousUrl
+    this.refreshPageState()
+    this.state.error = null
+    this.state.status = this.state.url === 'about:blank' ? 'idle' : 'ready'
+    this.publish()
+  }
+
+  isDownloadNavigation(sequence: number) {
+    return this.#provisional?.sequence === sequence && !!this.#provisional.download
+  }
+
   #onHumanInput(): void {
     this.markActive()
     this.#options.onHumanInput()
   }
 
-  #configureSession(page: BrowserPage): void {
+  #configureSession(page: BrowserPage, closeChild?: () => void): void {
+    let inputReady = !closeChild
+    if (closeChild) {
+      this.#listen(page, 'close', closeChild)
+      void this.securityPolicy!.prepareNavigation().then(() => {
+        inputReady = true
+      }, closeChild)
+    }
     const syncDevTools = () => {
       this.state.devToolsOpen = !page.isDestroyed() && page.isDevToolsOpened()
       this.publish()
@@ -403,6 +432,8 @@ export class BrowserPageSession {
       page,
       'before-input-event',
       (event: { preventDefault: () => void }, input: Input) => {
+        if (!inputReady)
+          return event.preventDefault()
         if (this.elementPicker?.handleKey(input)) {
           event.preventDefault()
           this.markActive()
@@ -417,14 +448,19 @@ export class BrowserPageSession {
           void this.setZoomFactor(factor).catch(() => {})
           return
         }
-        if (input.type === 'keyDown' || input.type === 'rawKeyDown')
+        if (input.type === 'keyDown' || input.type === 'rawKeyDown') {
           this.#onHumanInput()
+          if (!input.isAutoRepeat && (input.key === 'Enter' || input.key === ' '))
+            this.interactions.activate()
+        }
       },
     )
     this.#listen(
       page,
       'before-mouse-event',
       (event: { preventDefault: () => void }, input: MouseInputEvent) => {
+        if (!inputReady)
+          return event.preventDefault()
         if (this.elementPicker?.handleMouse(input, () => ({ kind: 'browser', title: this.state.title.trim() || new URL(this.state.url).hostname || this.state.url, url: this.state.url, sessionId: this.state.sessionId, pageId: this.state.pageId, documentVersion: this.documentVersion }))) {
           event.preventDefault()
           this.markActive()
@@ -437,6 +473,8 @@ export class BrowserPageSession {
           && ['contextMenu', 'mouseDown', 'mouseWheel'].includes(input.type)
         ) {
           this.#onHumanInput()
+          if (input.type === 'mouseDown' && (input.button === 'left' || input.button === 'middle'))
+            this.interactions.activate()
         }
       },
     )
@@ -465,6 +503,10 @@ export class BrowserPageSession {
       if (!this.state.error) {
         this.state.status = 'loading'
         this.state.pendingUrl = browserNavigationTarget(url)
+        // Chromium 可能先发 did-stop-loading，再把这次未提交的导航转为下载。
+        this.#provisional = this.state.pendingUrl
+          ? { sequence: this.navigationSequence, url: this.state.pendingUrl, previousUrl: this.state.url }
+          : undefined
       }
       this.refreshPageState()
       this.publish()
@@ -497,6 +539,10 @@ export class BrowserPageSession {
       this.refreshPageState()
       this.publish()
     })
+    this.#listen(page, 'page-favicon-updated', (_event, urls: string[]) => {
+      const manual = this.state.controller === 'human' && this.state.workState !== 'working'
+      this.#favicon?.update(manual ? urls : urls.filter(url => url.startsWith('data:')))
+    })
     this.#listen(page, 'page-title-updated', (_event, title: string) => {
       this.state.title = title.slice(0, 512)
       this.publish()
@@ -515,7 +561,14 @@ export class BrowserPageSession {
       }
       this.publish()
     }
-    this.#listen(page, 'did-navigate', updateNavigation)
+    this.#listen(page, 'did-navigate', (event, url: string) => {
+      if (normalizeBrowserUrl(url)) {
+        this.#provisional = undefined
+        this.interactions.committed()
+        this.#favicon?.reset()
+      }
+      updateNavigation(event, url)
+    })
     this.#listen(
       page,
       'did-frame-navigate',
@@ -568,7 +621,13 @@ export class BrowserPageSession {
       this.state.status = 'error'
       this.publish()
     }
-    this.#listen(page, 'will-navigate', blockUnsafeNavigation, true)
+    this.#listen(page, 'will-navigate', (event: { preventDefault: () => void }, url: string) => {
+      if (!this.#connection?.disposed && this.interactions.external(url)) {
+        event.preventDefault()
+        return
+      }
+      blockUnsafeNavigation(event, url)
+    }, true)
     this.#listen(page, 'will-redirect', blockUnsafeNavigation, true)
     this.#listen(
       page,
@@ -581,6 +640,8 @@ export class BrowserPageSession {
         isMainFrame: boolean,
       ) => {
         if (!isMainFrame || errorCode === -3)
+          return
+        if (this.isDownloadNavigation(this.navigationSequence) && this.#provisional?.download?.includes(validatedUrl))
           return
         if (this.state.error?.code === 'BROWSER_CERTIFICATE_ERROR')
           return
@@ -626,6 +687,8 @@ export class BrowserPageSession {
     })
     this.#listen(page, 'destroyed', () => {
       this.#destroyedPages.add(page)
+      if (closeChild)
+        return closeChild()
       if (this.page === page)
         this.releasePage(new BrowserHostError('BROWSER_PAGE_CRASHED', 'Browser guest was detached from the Desktop renderer'))
     })
@@ -766,6 +829,11 @@ export class BrowserPageSession {
     delete this.state.devToolsOpen
     this.diagnostics.setRecording(false)
     this.networkAuthorization.dispose()
+    this.#provisional = undefined
+    this.interactions.committed()
+    this.#favicon?.dispose()
+    this.#favicon = undefined
+    delete this.state.favicon
     this.invalidateElementReferences()
     this.elementPicker?.dispose()
     this.elementPicker = null

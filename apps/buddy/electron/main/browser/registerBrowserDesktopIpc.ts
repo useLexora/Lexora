@@ -25,6 +25,7 @@ import {
   desktopBrowserGuestDescriptorsSchema,
   desktopBrowserStateSchema,
 } from '../../../shared/browser/browserDesktopSchemas'
+import { browserDownloadActionSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
 import { browserLocateElementInputSchema, browserPickInputSchema, browserPickResultSchema } from '../../../shared/browser/browserSelection'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
@@ -166,13 +167,21 @@ export function registerBrowserDesktopIpc(
     takeHumanControl(host, sessionId)
     host.goForward(sessionId)
   })
+  handle(DESKTOP_IPC_CHANNELS.browserListDownloads, (host, input) => {
+    const { sessionId } = browserSessionInputSchema.parse(input)
+    return browserDownloadsSchema.parse(host.downloads.list(sessionId))
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDownloadAction, (host, input) => {
+    const { sessionId, id, action } = browserDownloadActionSchema.parse(input)
+    return host.downloads.act(sessionId, id, action, path => shell.showItemInFolder(path))
+  })
   handle(DESKTOP_IPC_CHANNELS.browserListGuests, host => (
     desktopBrowserGuestDescriptorsSchema.parse(host.listGuests())
   ))
   handle(DESKTOP_IPC_CHANNELS.browserNavigate, async (host, input) => {
     const { sessionId, url } = browserNavigateInputSchema.parse(input)
     takeHumanControl(host, sessionId)
-    return desktopBrowserStateSchema.parse(await host.navigate(sessionId, url, 'document-ready'))
+    return desktopBrowserStateSchema.parse(await host.navigateFromAddress(sessionId, url))
   })
   handle(DESKTOP_IPC_CHANNELS.browserOpenArtifact, async (host, input) => {
     const { artifactId, sessionId } = browserOpenArtifactInputSchema.parse(input)

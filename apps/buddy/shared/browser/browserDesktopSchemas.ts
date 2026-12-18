@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
 import { browserZoomFactorSchema } from './browserPreferences'
-import { BROWSER_FAILURE_REASONS } from './primitives'
+import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
 import { browserPageOwnerSchema } from './session'
 
 const browserConversationIdSchema = z.string().trim().min(1).max(128)
@@ -125,7 +125,14 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
     }).strict(),
   ])
 
+export const browserFaviconSchema = z.string().max(32_768).regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/)
+
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
+  favicon: browserFaviconSchema.optional(),
+  notice: z.object({
+    id: z.uuid(),
+    kind: z.enum(BROWSER_NOTICE_KINDS),
+  }).strict().optional(),
   owner: browserPageOwnerSchema.optional(),
   documentVersion: z.number().int().nonnegative().optional(),
   devToolsOpen: z.boolean().optional(),
