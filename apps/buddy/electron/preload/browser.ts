@@ -115,6 +115,10 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         DESKTOP_IPC_CHANNELS.browserShowFileInFolder,
         { sessionId },
       ),
+      respondToPassword: (sessionId: string, requestId: string, password: string | null) => ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserRespondToPassword,
+        { sessionId, requestId, password },
+      ),
       returnToAgent: (sessionId: string, controlEpoch: number): Promise<DesktopBrowserState> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserReturnControl,
         { sessionId, controlEpoch },

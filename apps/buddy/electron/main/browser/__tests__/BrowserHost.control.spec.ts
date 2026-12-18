@@ -502,7 +502,7 @@ describe('browserHost control and semantic actions', () => {
     })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
   })
 
-  it('hands sensitive input back to the human before any page input is dispatched', async () => {
+  it('rejects direct sensitive input without transferring control of the entire tab', async () => {
     const fixture = createFixture()
     const session = fixture.host.ensureSession('conversation-1')
     configureSensitiveSemanticObservation(fixture.webContents)
@@ -530,21 +530,11 @@ describe('browserHost control and semantic actions', () => {
 
     expect(fixture.webContents.debugger.sendCommand).not.toHaveBeenCalled()
     expect(fixture.host.getState(session.sessionId)).toMatchObject({
-      controller: 'human',
-      controlEpoch: lease.controlEpoch + 1,
+      controller: 'agent',
+      controlEpoch: lease.controlEpoch,
     })
-    const nextLease = fixture.host.acquireControl({
-      pageId: session.pageId,
-      sessionId: session.sessionId,
-    })
-    await expect(fixture.host.act({
-      action: { condition: 'page-ready', kind: 'wait', timeoutMs: 100 },
-      controlEpoch: nextLease.controlEpoch,
-      documentRevision: observation.documentRevision,
-      observationId: observation.observationId,
-      pageId: session.pageId,
-      sessionId: session.sessionId,
-    })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
+    fixture.host.releaseControl(lease)
+    expect((await fixture.host.observe(session)).pageId).toBe(session.pageId)
   })
 
   it('invalidates approved targets by scope across SPA path changes, query updates, and child-frame navigation', async () => {

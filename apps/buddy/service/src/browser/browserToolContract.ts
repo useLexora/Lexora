@@ -186,7 +186,7 @@ export const browserActToolParameters = Type.Object({
     timeoutMs: Type.Optional(browserWaitTimeoutMs),
     pattern: Type.Optional(Type.String({ ...browserWaitText, description: 'Required only for wait with url-matches.' })),
     quietMs: Type.Optional(Type.Integer({ maximum: BROWSER_WAIT_MAX_QUIET_MS, minimum: 50, description: 'Optional only for wait with dom-stable.' })),
-  }, { additionalProperties: false, description: 'One action; include only fields for that kind. click/dblclick/hover/fill/type/select require ref. clickAt requires viewport x and y. press requires key and optionally ref. scroll optionally takes ref. Example: {"kind":"click","ref":"e1"}.' }),
+  }, { additionalProperties: false, description: 'One action; include only fields for that kind. click/dblclick/hover/fill/fillPassword/type/select require ref. fillPassword takes only kind and ref; never include a password. clickAt requires viewport x and y. press requires key and optionally ref. scroll optionally takes ref. Example: {"kind":"click","ref":"e1"}.' }),
 }, { additionalProperties: false })
 
 export type BrowserOpenToolInput = Static<typeof browserOpenToolParameters>

@@ -66,7 +66,7 @@ export const browserObservedElementSchema = z.object({
   actions: observedStringListSchema,
   description: z.string().max(1_024).optional(),
   frameId: observedStringSchema,
-  inputMode: z.literal('human').optional(),
+  inputMode: z.enum(['human', 'password']).optional(),
   level: z.number().int().positive().max(128).optional(),
   name: z.string().max(1_024),
   ref: browserElementRefSchema,
@@ -75,11 +75,14 @@ export const browserObservedElementSchema = z.object({
   value: z.string().max(4_096).optional(),
   valueState: z.enum(['empty', 'present', 'redacted']).optional(),
 }).strict().superRefine((element, context) => {
-  if (element.inputMode === 'human') {
-    if (element.actions.length > 0) {
+  if (element.inputMode) {
+    const validActions = element.inputMode === 'password'
+      ? element.role === 'textbox' && element.valueState === 'empty' && element.actions.length === 1 && element.actions[0] === 'fillPassword'
+      : element.actions.length === 0
+    if (!validActions) {
       context.addIssue({
         code: 'custom',
-        message: 'Human-only browser inputs cannot expose agent actions',
+        message: 'Protected browser inputs cannot expose ordinary actions',
         path: ['actions'],
       })
     }
@@ -91,7 +94,9 @@ export const browserObservedElementSchema = z.object({
       })
     }
   }
-  if (element.valueState === 'redacted' && element.inputMode !== 'human') {
+  if (element.actions.includes('fillPassword') && element.inputMode !== 'password')
+    context.addIssue({ code: 'custom', message: 'Password requests require a protected password field', path: ['actions'] })
+  if (element.valueState === 'redacted' && !element.inputMode) {
     context.addIssue({
       code: 'custom',
       message: 'Redacted browser inputs must require human input',

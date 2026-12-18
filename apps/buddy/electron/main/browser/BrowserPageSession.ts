@@ -129,6 +129,7 @@ export class BrowserPageSession {
   locationRevision = 0
   elementPicker: BrowserElementPicker | null = null
   #pickRequest: string | null = null
+  #passwordReply?: (password: string | null) => void
   navigationSequence = 0
   page: BrowserPage | null = null
   #connection: BrowserDebugger | null = null
@@ -178,7 +179,39 @@ export class BrowserPageSession {
     this.elementPicker?.cancel(requestId)
   }
 
+  async requestPassword(origin: string): Promise<string | null> {
+    const reply = Promise.withResolvers<string | null>()
+    const id = randomUUID()
+    this.#passwordReply = reply.resolve
+    this.state.passwordRequest = { id, origin }
+    const expiry = setTimeout(() => this.respondToPassword(id, null), 90_000)
+    try {
+      this.publish()
+      return await reply.promise
+    }
+    finally {
+      clearTimeout(expiry)
+      this.cancelPasswordRequest()
+      this.publish()
+    }
+  }
+
+  respondToPassword(id: string, password: string | null): boolean {
+    if (this.state.passwordRequest?.id !== id || !this.#passwordReply)
+      return false
+    this.#passwordReply(password)
+    this.#passwordReply = undefined
+    delete this.state.passwordRequest
+    return true
+  }
+
+  cancelPasswordRequest(): void {
+    if (this.state.passwordRequest)
+      this.respondToPassword(this.state.passwordRequest.id, null)
+  }
+
   invalidateElementReferences(): void {
+    this.cancelPasswordRequest()
     void this.feedback?.clear()
     this.documentVersion += 1
     this.state.documentVersion = this.documentVersion
@@ -418,7 +451,10 @@ export class BrowserPageSession {
     }
     this.#listen(page, 'devtools-opened', syncDevTools)
     this.#listen(page, 'devtools-closed', syncDevTools)
-    this.#listen(page, 'console-message', (event: WebContentsConsoleMessageEventParams) => this.diagnostics.log(event))
+    this.#listen(page, 'console-message', (event: WebContentsConsoleMessageEventParams) => {
+      if (!this.semanticDriver?.hasProtectedPassword)
+        this.diagnostics.log(event)
+    })
     this.#listen(page, 'audio-state-changed', () => {
       void this.updateActivity().catch(this.#options.onActivityError)
     })
@@ -466,12 +502,17 @@ export class BrowserPageSession {
           this.markActive()
           return
         }
-        if (this.agentActionDepth === 0 && input.type === 'mouseMove')
+        if (this.agentActionDepth > 0)
+          return
+        if (input.type === 'mouseMove')
+          return this.markActive()
+        if (input.type === 'mouseWheel' && (this.state.workState === 'working' || this.state.controller === 'agent')) {
           this.markActive()
-        if (
-          this.agentActionDepth === 0
-          && ['contextMenu', 'mouseDown', 'mouseWheel'].includes(input.type)
-        ) {
+          if (!this.state.passwordRequest)
+            this.semanticDriver?.invalidateDocument()
+          return
+        }
+        if (input.type === 'contextMenu' || input.type === 'mouseDown' || input.type === 'mouseWheel') {
           this.#onHumanInput()
           if (input.type === 'mouseDown' && (input.button === 'left' || input.button === 'middle'))
             this.interactions.activate()
@@ -565,6 +606,7 @@ export class BrowserPageSession {
       if (normalizeBrowserUrl(url)) {
         this.#provisional = undefined
         this.interactions.committed()
+        this.semanticDriver?.didCommitNavigation()
         this.#favicon?.reset()
       }
       updateNavigation(event, url)
@@ -596,8 +638,10 @@ export class BrowserPageSession {
         }
         const previousUrl = this.state.url
         const nextUrl = normalizeBrowserUrl(url)
-        if (previousUrl !== nextUrl)
+        if (previousUrl !== nextUrl) {
+          this.cancelPasswordRequest()
           this.locationRevision += 1
+        }
         if (!nextUrl || !sameDocumentPath(previousUrl, nextUrl)) {
           this.invalidateElementReferences()
           this.semanticDriver?.invalidateDocument()
@@ -739,6 +783,7 @@ export class BrowserPageSession {
   }
 
   releasePage(reason: Error = new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser guest was released')): void {
+    this.cancelPasswordRequest()
     this.#connection?.dispose(reason)
   }
 

@@ -27,6 +27,8 @@ export const BROWSER_ADAPTER_RECOVERY_ACTIONS = [
   'open_again',
   'request_buddy_approval',
   'request_human_control',
+  'request_human_input',
+  'wait_for_handback',
   'request_new_adapter_lease',
 ] as const
 
