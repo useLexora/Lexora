@@ -322,8 +322,8 @@ watch(() => resources.activeTab.value?.id, () => {
   else
     workbench.controller.focusContext()
 }, { flush: 'sync' })
-watch(() => JSON.stringify(resources.snapshot()), (snapshot) => {
-  if (workbench.initialized)
+watch(() => workbench.initialized ? JSON.stringify(resources.snapshot()) : undefined, (snapshot) => {
+  if (snapshot !== undefined)
     workbench.controller.setAuxiliary('context', JSON.parse(snapshot))
 })
 function getResources() {

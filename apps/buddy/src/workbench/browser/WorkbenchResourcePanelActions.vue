@@ -5,7 +5,7 @@ import { Dismiss20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
 import { NTooltip } from 'naive-ui'
 import { computed, h, nextTick, shallowRef, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
+import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { panelResizeIcon } from '@/shared/ui/icon/panelResizeIcon'
 import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
@@ -20,14 +20,23 @@ const options = computed<DropdownOption[]>(() => [
   ...(props.detachGroup
     ? [{
         key: 'detach-group',
-        label: t(props.detachGroup.empty ? 'desktop.context.detachPanel' : 'desktop.context.detachGroup'),
+        label: () => {
+          const label = t(props.detachGroup?.empty ? 'desktop.context.detachPanel' : 'desktop.context.detachGroup')
+          const reason = props.detachGroup?.disabledReason
+          return reason
+            ? h(ContentWindowTooltip, { delay: 350 }, {
+                trigger: () => h('span', { class: 'block pointer-events-auto' }, label),
+                default: () => h('span', { role: 'tooltip' }, reason),
+              })
+            : label
+        },
         icon: () => h(DesktopIcon, {
           'aria-hidden': true,
           'class': props.detachGroup?.disabledReason ? undefined : 'text-accent-text',
           'component': DetachWindowIcon,
         }),
         disabled: !!props.detachGroup.disabledReason,
-        props: { 'role': 'menuitem', 'data-testid': 'context-window-detach-group', 'aria-disabled': !!props.detachGroup.disabledReason, 'aria-description': props.detachGroup.disabledReason, 'title': props.detachGroup.disabledReason },
+        props: { 'role': 'menuitem', 'data-testid': 'context-window-detach-group', 'aria-disabled': !!props.detachGroup.disabledReason, 'aria-description': props.detachGroup.disabledReason },
       }]
     : []),
   ...(props.canSwap && !props.maximized

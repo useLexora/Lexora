@@ -1,6 +1,6 @@
 import type { DesktopContextPanelMode } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
-import type { ContextPanelScope, ContextPanelSelectionScope, TaskContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ContextPanelScope, ContextPanelSelectionScope, TaskBrowserContextTab, TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import { computed, readonly, shallowReactive, shallowRef, watch } from 'vue'
 import { contextPanelSelectionScope, isAgentBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextTabSlots } from './useContextTabSlots'
@@ -234,15 +234,21 @@ export function useContextPanelTabs(options: {
     return discard(draftScope)
   }
 
-  function snapshot() {
-    const tabs = resources.value.map(tab => tab.kind === 'terminal'
-      ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
-      : tab)
+  function snapshot(browser: (tab: TaskBrowserContextTab) => TaskBrowserContextTab | null = tab => tab) {
+    const tabs = resources.value.map((tab) => {
+      if (tab.kind === 'browser')
+        return browser(tab)
+      if (tab.kind === 'terminal')
+        return { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
+      return tab
+    }).filter(tab => tab !== null)
+    const kept = new Set(tabs.map(tab => tab.id))
     const groups = groupIds.value.flatMap((id) => {
-      const group = slots.snapshot(id)
-      return group.tabs.length ? [{ ...group, active: groupActiveTab(id)?.id }] : []
+      const group = slots.snapshot(id, kept)
+      const active = groupActiveTab(id)?.id
+      return group.tabs.length ? [{ ...group, active: active && kept.has(active) ? active : undefined }] : []
     })
-    return { tabs, selections: [...selections], ...(groups.length && { groups }) }
+    return { tabs, selections: [...selections].filter(([, id]) => kept.has(id)), ...(groups.length && { groups }) }
   }
   function restoreSelections(values: readonly (readonly [ContextPanelSelectionScope, string])[]) {
     for (const [scope, id] of values) {

@@ -84,6 +84,7 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         DESKTOP_IPC_CHANNELS.browserOpenExternal,
         { sessionId },
       ),
+      chooseHtml: (sessionId: string, path: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserChooseHtml, { sessionId, path }),
       openFile: (sessionId: string, target: TaskFileTarget): Promise<DesktopBrowserState> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserOpenFile,
         { sessionId, target: { conversationId: target.conversationId, path: target.path } },

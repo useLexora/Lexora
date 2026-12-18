@@ -53,6 +53,11 @@ export const browserOpenArtifactInputSchema: z.ZodType<DesktopBrowserOpenArtifac
     sessionId: browserSessionIdSchema,
   }).strict()
 
+export const browserChooseHtmlInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  path: taskFileTargetSchema.shape.path.refine(path => !path.includes('\0') && !/^[\\/]{2}/.test(path) && /\.html?$/i.test(path)),
+}).strict()
+
 export const browserOpenFileInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   target: taskFileTargetSchema,
