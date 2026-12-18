@@ -33,6 +33,7 @@ const props = defineProps<{
   language: BuddyLocale
   visible: boolean
   canMoveTab?: boolean
+  openLocalFile: (sessionId: string, path: string) => Promise<boolean>
 }>()
 const emit = defineEmits<{ presented: [tabId: string | null], detachTab: [] }>()
 const { t } = useBuddyI18n(() => props.language)
@@ -49,7 +50,7 @@ const browserView = useBrowserContextSurface({
   api: props.api,
   conversationId: computed(() => browserTab.value?.conversationId ?? null),
   tabId: computed(() => browserTab.value?.browserKey),
-  enabled: computed(() => Boolean(browserTab.value)),
+  enabled: computed(() => Boolean(browserTab.value && props.visible)),
   visible: mainVisible,
   state: toRef(() => props.state),
   updateState: state => props.updateState(state),
@@ -58,7 +59,20 @@ const browserView = useBrowserContextSurface({
   surfaceElement,
   controlBar,
 })
-const { address, openAddress, updateAddress } = useBrowserAddress(browserView.state, browserView.navigate)
+async function openHtml(sessionId: string, path: string) {
+  try {
+    return await props.openLocalFile(sessionId, path)
+  }
+  catch {
+    if (props.visible && props.state?.sessionId === sessionId)
+      message.error(t('desktop.context.browserHtmlFailed'))
+    return false
+  }
+}
+const { address, openAddress, updateAddress } = useBrowserAddress(browserView.state, browserView.navigate, {
+  open: openHtml,
+  invalid: () => message.warning(t('desktop.context.browserAddressInvalid')),
+})
 const browserState = browserView.state
 const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error')
 const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
@@ -271,7 +285,12 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         <DesktopBrowserErrorPage v-if="browserFailed" :state="browserState" :initialization-failed="browserView.failed.value" :language="language" @retry="browserView.retry" />
         <div v-else ref="surfaceElement" class="absolute inset-0" />
         <div v-if="browserBlank && !browserFailed" class="desktop-browser-context-surface__empty absolute z-2 inset-0 grid place-items-center bg-surface text-muted p-[24px] pointer-events-none text-[13px] text-center">
-          <p>{{ t('desktop.context.browserStartBrowsing') }}</p>
+          <button v-if="browserState && browserTab.restore?.kind === 'selection'" type="button" class="pointer-events-auto cursor-pointer border-0 bg-transparent text-accent-text ui-focus-ring" @click="openHtml(browserState.sessionId, browserTab.restore.path)">
+            {{ t('desktop.context.browserSelectHtml', { path: browserTab.restore.path }) }}
+          </button>
+          <p v-else>
+            {{ t('desktop.context.browserStartBrowsing') }}
+          </p>
         </div>
       </div>
     </section>

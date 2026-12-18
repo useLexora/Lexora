@@ -62,7 +62,7 @@ function fixture(open: (id: string, placement?: ContentWindowPlacement, options?
   return { task, branch, panel, windows, focused, loseHost, requestClose, ids }
 }
 
-const browser = (id: string, scope = 'task:first', pinned = false) => ({ kind: 'browser', id, conversationId: null, scope, pinned })
+const browser = (id: string, scope = 'task:first', pinned = false) => ({ kind: 'browser', id, conversationId: null, browserKey: id, scope, pinned })
 
 it.each(['return', 'unexpected host loss'])('detaches only the visible group; %s restores its selection, pinned and hidden slots', async (action) => {
   const f = fixture()

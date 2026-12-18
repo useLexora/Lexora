@@ -2,6 +2,7 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
+import type { BrowserLocalRestore } from '../../model/context-panel/browserTabRestore'
 import type { ArtifactViewMode, ContextPanelScope, TaskBrowserContextTab, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { absolutePathBasename } from '@buddy-shared/files/fileName'
@@ -262,6 +263,9 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     focusGroup: store.focusGroup,
     openPanel: control.open,
     snapshot: store.snapshot,
+    rememberBrowserFile(id: string, restore: BrowserLocalRestore) {
+      store.update(tab => tab.kind === 'browser' && tab.id === id ? { ...tab, restore } : tab)
+    },
     restoreSelections: store.restoreSelections,
     openView(viewId: string, label: string, source?: ContextPanelSource, dirty = false, targetGroup?: string, scope: ContextPanelScope = store.scope.value) {
       openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : scope, ...(source ? { source } : {}) }, targetGroup)

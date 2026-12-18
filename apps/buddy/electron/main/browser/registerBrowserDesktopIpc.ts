@@ -4,11 +4,13 @@ import type { BrowserDataService } from './BrowserDataService'
 import type { BrowserHost } from './BrowserHost'
 import type { BrowserIntegration } from './BrowserIntegration'
 import type { BrowserScreenshotService } from './BrowserScreenshotService'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ipcMain, session, shell, webContents } from 'electron'
+import { dialog, ipcMain, session, shell, webContents } from 'electron'
 import { browserClearDataInputSchema, browserClearDataResultSchema, browserDataSummarySchema } from '../../../shared/browser/browserData'
 import {
   browserAttachGuestInputSchema,
+  browserChooseHtmlInputSchema,
   browserEnsureSessionInputSchema,
   browserManualTabTaskInputSchema,
   browserMovePresentationInputSchema,
@@ -193,12 +195,43 @@ export function registerBrowserDesktopIpc(
     takeHumanControl(host, sessionId)
     return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
   })
+  handle(DESKTOP_IPC_CHANNELS.browserChooseHtml, async (host, input, event) => {
+    const { sessionId, path } = browserChooseHtmlInputSchema.parse(input)
+    const window = options.getWindow()
+    if (!window || event.senderFrame !== event.sender.mainFrame || !isAbsolute(path))
+      throw new Error('BROWSER_PERMISSION_DENIED')
+    const independentPage = () => {
+      requireWorkbenchSurface(sessionId)
+      const state = host.getState(sessionId)
+      if (state.conversationId || state.owner || state.workState || state.controller !== 'human' || host.manualTabTask(sessionId))
+        throw new Error('BROWSER_PERMISSION_DENIED')
+      return state
+    }
+    const state = independentPage()
+    const selection = await dialog.showOpenDialog(options.presentation?.getContextWindow(sessionId) ?? window, {
+      defaultPath: path,
+      properties: ['openFile'],
+      filters: [{ name: 'HTML', extensions: ['html', 'htm'] }],
+    })
+    if (selection.canceled)
+      return null
+    const [entryPath] = selection.filePaths
+    const current = independentPage()
+    if (!entryPath || resolve(path) !== entryPath || current.pageId !== state.pageId || current.documentVersion !== state.documentVersion || current.controlEpoch !== state.controlEpoch)
+      throw new Error('BROWSER_PERMISSION_DENIED')
+    takeHumanControl(host, sessionId)
+    return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, { entryPath, rootPath: dirname(entryPath), entryOnly: true }))
+  })
   handle(DESKTOP_IPC_CHANNELS.browserOpenFile, async (host, input) => {
     const { target, sessionId } = browserOpenFileInputSchema.parse(input)
-    const conversationId = host.getState(sessionId).conversationId
-    if (!conversationId || target.conversationId !== conversationId)
-      throw new Error('File links require their owning conversation browser session')
+    const checkFileOwner = () => {
+      const state = host.getState(sessionId)
+      if (state.owner || state.workState || state.controller !== 'human' || target.conversationId !== (state.conversationId ?? host.manualTabTask(sessionId)))
+        throw new Error('File links require their owning conversation browser session')
+    }
+    checkFileOwner()
     const entry = await options.resolveFileEntry(target)
+    checkFileOwner()
     takeHumanControl(host, sessionId)
     return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
   })

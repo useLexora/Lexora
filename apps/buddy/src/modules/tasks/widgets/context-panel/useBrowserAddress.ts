@@ -1,11 +1,12 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { DeepReadonly, Ref } from 'vue'
 import { readonly, shallowRef, watch } from 'vue'
-import { normalizeBrowserAddress } from './browserAddress'
+import { browserHtmlPath, isLocalBrowserAddress, normalizeBrowserAddress } from './browserAddress'
 
 export function useBrowserAddress(
   state: Readonly<Ref<DeepReadonly<DesktopBrowserState> | null>>,
   navigate: (url: string) => Promise<boolean>,
+  local?: { open: (sessionId: string, path: string) => Promise<boolean>, invalid: () => void },
 ) {
   const address = shallowRef('')
   let editing = false
@@ -22,9 +23,28 @@ export function useBrowserAddress(
   }
 
   async function openAddress() {
-    const url = normalizeBrowserAddress(address.value)
-    if (!url || !state.value)
+    if (!state.value)
       return false
+    if (local && isLocalBrowserAddress(address.value)) {
+      const path = browserHtmlPath(address.value)
+      if (!path) {
+        local.invalid()
+        return false
+      }
+      editing = false
+      const sessionId = state.value.sessionId
+      const opened = await local.open(sessionId, path)
+      if (!editing && state.value?.sessionId === sessionId) {
+        const url = state.value.pendingUrl ?? state.value.url
+        address.value = url === 'about:blank' ? '' : url
+      }
+      return opened
+    }
+    const url = normalizeBrowserAddress(address.value)
+    if (!url) {
+      local?.invalid()
+      return false
+    }
     editing = false
     address.value = url
     return navigate(url)

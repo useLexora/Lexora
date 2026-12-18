@@ -1,4 +1,5 @@
 import type { BrowserObservedElement } from '../../../shared/browser'
+import { isSensitiveBrowserParameter } from '../../../shared/browser/browserUrlPrivacy'
 
 type BrowserObservedValue = Pick<
   BrowserObservedElement,
@@ -62,9 +63,6 @@ export function isBrowserValueRole(role: string): boolean {
   return VALUE_ROLES.has(role)
 }
 
-const SENSITIVE_QUERY_PARAM_PATTERN = /(?:^|[_-])(?:token|key|secret|auth|authorization|pass|password|passwd|pwd|otp|code|session|sess|sid|cookie|sig|signature|sign|ticket|jwt|bearer|credential|nonce|state|csrf|xsrf|oauth|sso|email|phone|mobile|apikey|api_key|access_token|refresh_token|id_token|client_secret)(?:$|[_-])/i
-const SENSITIVE_QUERY_VALUE_PATTERN = /^eyJ[\w-]+\.[\w-]+|^(?:sk|pk|ghp|gho|glpat|xox[baprs])[-_][\w-]{8,}/
-
 export function redactBrowserRuntimeUrl(rawUrl: string): string {
   if (rawUrl === 'about:blank')
     return rawUrl
@@ -79,12 +77,8 @@ export function redactBrowserRuntimeUrl(rawUrl: string): string {
   if (url.search) {
     const kept = new URLSearchParams()
     for (const [key, value] of url.searchParams.entries()) {
-      if (
-        SENSITIVE_QUERY_PARAM_PATTERN.test(key)
-        || SENSITIVE_QUERY_VALUE_PATTERN.test(value)
-      ) {
+      if (isSensitiveBrowserParameter(key, value))
         continue
-      }
       kept.append(key, value)
     }
     const serialized = kept.toString()

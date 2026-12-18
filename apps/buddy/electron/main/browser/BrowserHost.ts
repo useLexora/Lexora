@@ -249,6 +249,10 @@ export class BrowserHost {
     return this.#ensureSession(conversationId, 'default', tabId)
   }
 
+  manualTabTask(sessionId: string) {
+    return this.#requireSession(sessionId).manualTaskId
+  }
+
   setManualTabTask(sessionId: string, conversationId: string) {
     const session = this.#sessions.get(sessionId)
     if (!session)

@@ -37,6 +37,7 @@ function fixture(spaces: readonly LocalSpace[] = []) {
     onGuestsChanged: () => () => {},
     listGuests: async () => [],
     listDetachedSessions: async () => [],
+    chooseHtml: async () => null,
     setManualTabTask: async () => {},
     ensureSession: () => gate.promise,
     close: async () => { sessionOpen = false },
@@ -92,6 +93,52 @@ function childTab(source: DesktopBrowserState, browserKey: string, background = 
     background,
   }
 }
+
+describe('browser recovery', () => {
+  it('saves a sanitized destination without saving private tabs or their selection and slots', () => {
+    const f = fixture()
+    f.panel.addBrowser()
+    const normal = f.panel.activeTab.value!
+    if (normal.kind !== 'browser')
+      throw new Error('Expected browser')
+    f.panel.retainBrowserSession({ ...browserPage('normal'), title: 'Sensitive title', url: 'https://example.org/a?page=2&access_token=private&clientSecret=private#token=private' }, normal.browserKey)
+    f.panel.addBrowser()
+    const other = f.panel.activeTab.value!
+    if (other.kind !== 'browser')
+      throw new Error('Expected browser')
+    f.panel.retainBrowserSession({ ...browserPage('private'), profileMode: 'incognito' }, other.browserKey)
+    f.panel.place([normal.id, other.id], 'window', undefined, other.id)
+    const saved = f.panel.snapshot()
+    expect(saved.tabs).toMatchObject([{ id: normal.id, restore: { kind: 'web', url: 'https://example.org/a?page=2' } }])
+    expect(saved.groups).toMatchObject([{ tabs: [normal.id] }])
+    const text = JSON.stringify(saved)
+    expect(text).not.toContain(other.id)
+    expect(text).not.toContain('private')
+    expect(text).not.toContain('Sensitive title')
+  })
+
+  it('rejects cross-task local restores and never replays credentials, raw file URLs or active content from disk', () => {
+    const f = fixture()
+    const tab = { id: 'browser:conversation', kind: 'browser', scope: 'task:conversation', conversationId: 'conversation' }
+    f.panel.restoreTab({ ...tab, restore: { kind: 'file', target: { conversationId: 'other', path: '/tmp/other.html' } } })
+    expect(f.panel.allTabs.value).toEqual([])
+    for (const [i, url] of ['https://user:secret@example.org/', 'https://example.org/?code=private', 'file:///tmp/a.html', 'javascript:alert(1)'].entries()) {
+      f.panel.restoreTab({ ...tab, id: `browser:conversation:${i}`, browserKey: String(i), restore: { kind: 'web', url } })
+    }
+    const saved = f.panel.snapshot()
+    expect(saved.tabs).toHaveLength(4)
+    expect(JSON.stringify(saved)).not.toContain('restore')
+  })
+
+  it('does not replay a saved destination over an already live guest', async () => {
+    const f = fixture()
+    const old = { id: 'browser:manual:live', kind: 'browser', scope: 'task:conversation', conversationId: null, browserKey: 'live', restore: { kind: 'web', url: 'https://example.org/old' } }
+    f.panel.restoreTab(old)
+    const current = browserPage('live')
+    f.browser.ensureSession = async () => current
+    expect(await f.panel.ensureBrowserSession(null, 'live')).toEqual(current)
+  })
+})
 
 describe('browser child tabs', () => {
   it('adopts the attached page to the right of its opener and routes later states by session', () => {
