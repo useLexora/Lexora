@@ -27,6 +27,7 @@ export interface ServiceRuntimeOptions {
   buddyHome: string
   serviceInstanceId?: string
   builtinSkillsDirectories: readonly string[]
+  workspaceRuntimeDevelopmentDirectory?: string
   proxy: RuntimeProxy
   forceEventRecovery?: boolean
   storageAuthority?: 'legacy_jsonl' | 'sqlite'
@@ -136,6 +137,7 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
         serviceInstanceId,
         ...(options.storageAuthority === 'sqlite' ? { productIdentity: await readOrCreateProductIdentity(dirname(buddyHome)) } : {}),
         builtinSkillsDirectories: options.builtinSkillsDirectories,
+        workspaceRuntimeDevelopmentDirectory: options.workspaceRuntimeDevelopmentDirectory,
         database: openedDatabase,
         eventLog: eventLog!,
         platform: options.platform,

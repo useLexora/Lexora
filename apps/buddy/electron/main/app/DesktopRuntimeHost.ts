@@ -30,6 +30,7 @@ import { ocrRpc } from '../../../shared/images/ocrService'
 import { networkPermissionGrantSchema, networkPermissionsRpc } from '../../../shared/permissions/networkPermissionsRpc'
 import { BUDDY_BUILTIN_SKILLS } from '../../../shared/platform'
 import { isLinux } from '../../../shared/platform/identifiers'
+import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { runtimePreferencesRpc } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import { HOST_SPEECH_MODELS } from '../../../shared/speech/speechApi'
@@ -336,6 +337,7 @@ export class DesktopRuntimeHost {
           ...createBuddyNativeEnvironment(nativePaths),
           ...(this.#windowsPowerShell ? { PI_POWERSHELL_PATH: this.#windowsPowerShell } : {}),
           PI_TOOLS_DIR: resolveBuddySearchToolsDirectory(nativePaths),
+          ...(!app.isPackaged ? { LEXORA_DEV_WORKSPACE_RUNTIME_DIR: join(app.getAppPath(), workspaceRuntimeChecksumDirectory) } : {}),
           LEXORA_BUDDY_SKILLS_DIRS: JSON.stringify(BUDDY_BUILTIN_SKILLS.map(name => join(skillsRoot, name))),
         },
         onFatalError,

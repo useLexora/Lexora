@@ -7,6 +7,7 @@ import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { createReadStream } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
@@ -35,6 +36,10 @@ function localTransport(target: { home?: string, name?: string }, script: string
 
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 
+async function* chunks(...blocks: Uint8Array[]) {
+  yield* blocks
+}
+
 async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpload) => LinuxFileUpload | undefined) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'linux-file-write-')))
   const directory = join(home, 'project')
@@ -52,7 +57,7 @@ async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpl
   const publication = join(base, 'state', owner, 'files/publication')
   await mkdir(directory)
   await mkdir(join(version, 'search-tools'), { recursive: true })
-  await symlink(process.env.LEXORA_BUDDY_FILE_READER!, join(version, 'lexora-buddy-file-reader'))
+  await symlink(process.env.LEXORA_TEST_LINUX_FILE_READER ?? process.env.LEXORA_BUDDY_FILE_READER!, join(version, 'lexora-buddy-file-reader'))
   const names = ['lexora-buddy-process-control', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd']
   const manifest = names.map(name => `${digest('')}  ${name}\n`).join('')
   await Promise.all([
@@ -122,6 +127,169 @@ describe.skipIf(process.platform !== 'linux')('create-only Linux binary writes',
     expect(await engine.leases()).toEqual([])
     await expect(engine.withStagingDirectory(async () => {})).rejects.toThrow('FILE_INVALID_REQUEST')
     await expect(stat(join(home, 'forbidden-host'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('publishes a bounded stream only after writing each block and verifying its approval digest', { timeout: 300_000 }, async () => {
+    const { session, directory, publication, engine } = await fixture()
+    const block = randomBytes(1024 * 1024)
+    const count = process.env.LEXORA_TEST_LINUX_UPLOAD_2GIB === '1' ? 2048 : 2
+    const tail = randomBytes(17)
+    const size = count * block.length + tail.length
+    const expected = createHash('sha256')
+    for (let i = 0; i < count; i++)
+      expected.update(block)
+    const sha256 = expected.update(tail).digest('hex')
+    let progress = 0
+    async function* read() {
+      for (let i = 0; i < count; i++) {
+        yield block
+        expect(progress).toBe((i + 1) * block.length)
+      }
+      yield tail
+    }
+    const source = {
+      size,
+      sha256,
+      chunks: read(),
+      onProgress(sent: number) {
+        expect(sent).toBeGreaterThan(progress)
+        expect(sent).toBeLessThanOrEqual(size)
+        progress = sent
+      },
+    }
+    const path = 'nested/stream;$(date).bin'
+    const operation = session.writeStream(path, source)
+    source.sha256 = digest('different')
+    source.size = 1
+    await operation
+    expect(progress).toBe(size)
+    expect((await stat(join(directory, path))).size).toBe(size)
+    const result = createHash('sha256')
+    for await (const part of createReadStream(join(directory, path)))
+      result.update(part)
+    expect(result.digest('hex')).toBe(sha256)
+    const empty = { size: 0, sha256: digest(''), chunks: chunks() }
+    await expect(session.writeStream(path, empty)).rejects.toThrow('FILE_CONFLICT')
+    await session.writeStream('empty', { ...empty, chunks: chunks() })
+    expect((await stat(join(directory, 'empty'))).size).toBe(0)
+    expect(await readdir(publication)).toEqual([])
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it('refuses changed streams, invalid metadata and source errors before creating any parent', async () => {
+    const { session, directory, publication, engine } = await fixture('wsl')
+    const block = Buffer.of(1, 2, 3)
+    const approved = { size: block.length, sha256: digest(block) }
+    const path = 'nested/output.bin'
+    for (const size of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+      await expect(session.writeStream(path, { ...approved, size, chunks: chunks(block) })).rejects.toThrow('FILE_INVALID_REQUEST')
+    await expect(session.writeStream(path, { ...approved, sha256: 'invalid', chunks: chunks(block) })).rejects.toThrow('FILE_INVALID_REQUEST')
+    for (const source of [chunks(block.subarray(1)), chunks(Buffer.of(3, 2, 1)), chunks(block, block), chunks(Buffer.alloc(8))])
+      await expect(session.writeStream(path, { ...approved, chunks: source })).rejects.toThrow('FILE_CHANGED')
+    async function* broken() {
+      yield block
+      throw new Error('source failed')
+    }
+    await expect(session.writeStream(path, { ...approved, chunks: broken() })).rejects.toThrow('source failed')
+    expect(await readdir(directory)).toEqual([])
+    expect(await readdir(publication)).toEqual([])
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it('aborts a stalled source before or after the last byte and releases the private stage', async () => {
+    const { session, directory, publication, engine } = await fixture()
+    for (const size of [1, Number.MAX_SAFE_INTEGER]) {
+      const stop = new AbortController()
+      const waiting = Promise.withResolvers<void>()
+      const blocked = Promise.withResolvers<IteratorResult<Uint8Array>>()
+      const source = {
+        size,
+        sha256: digest('a'),
+        chunks: {
+          [Symbol.asyncIterator]() {
+            let first = true
+            return {
+              async next() {
+                if (first) {
+                  first = false
+                  return { value: Buffer.from('a'), done: false as const }
+                }
+                waiting.resolve()
+                return blocked.promise
+              },
+              async return() {
+                const end = { value: undefined, done: true as const }
+                blocked.resolve(end)
+                return end
+              },
+            }
+          },
+        },
+      }
+      const pending = session.writeStream('cancelled', source, stop.signal)
+      await waiting.promise
+      stop.abort()
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(blocked.promise).resolves.toMatchObject({ done: true })
+      expect(await readdir(publication)).toEqual([])
+    }
+    expect(await readdir(directory)).toEqual([])
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it.each(['transfer', 'parent', 'file'])('revalidates stream approval after %s and preserves any committed operation', async (step) => {
+    const { session, directory, publication, engine } = await fixture()
+    const mutate = engine.mutate.bind(engine)
+    let expired = false
+    let operationId: string | undefined
+    vi.spyOn(engine, 'mutate').mockImplementation(async (request) => {
+      const result = await mutate(request)
+      if (step === (request.action.kind === 'createDirectory' ? 'parent' : 'file')) {
+        expired = true
+        operationId = request.operationId
+      }
+      return result
+    })
+    const error = await session.writeStream('folder/file', {
+      size: 1,
+      sha256: digest('a'),
+      chunks: chunks(Buffer.from('a')),
+      onProgress() { expired = step === 'transfer' },
+      assertCurrent() {
+        if (expired)
+          throw new Error('APPROVAL_REVOKED')
+      },
+    }).catch(error => error)
+    if (step === 'file') {
+      expect(error).toMatchObject({ code: 'FILE_RECOVERY_REQUIRED', operationId })
+      expect(await readFile(join(directory, 'folder/file'), 'utf8')).toBe('a')
+    }
+    else {
+      expect(error.message).toBe('APPROVAL_REVOKED')
+      expect(await readdir(step === 'parent' ? join(directory, 'folder') : directory)).toEqual([])
+    }
+    expect(await readdir(publication)).toEqual([])
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it('times out only inactive transfers, not slow progress or publication', async () => {
+    const { session, directory, publication } = await fixture('ssh', upload => (source, publish, signal) => upload(source, (stage, active) => {
+      vi.advanceTimersByTime(300_000)
+      return publish(stage, active)
+    }, signal))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    async function* slow(delay: number) {
+      for (const value of ['a', 'b', 'c']) {
+        vi.advanceTimersByTime(delay)
+        yield Buffer.from(value)
+      }
+    }
+    const approved = { size: 3, sha256: digest('abc') }
+    await session.writeStream('slow', { ...approved, chunks: slow(120_000) })
+    await expect(session.writeStream('stalled', { ...approved, chunks: slow(181_000) })).rejects.toThrow('LINUX_FILE_UPLOAD_TIMEOUT')
+    expect(await readFile(join(directory, 'slow'), 'utf8')).toBe('abc')
+    expect(await readdir(directory)).toEqual(['slow'])
+    expect(await readdir(publication)).toEqual([])
   })
 
   it('rejects traversal, private paths, links and oversized data; exactly one racing writer can win', async () => {

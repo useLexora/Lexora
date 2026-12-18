@@ -274,6 +274,7 @@ export interface StartBuddyServiceOptions {
   automationClock?: AutomationClock
   buddyHome: string
   builtinSkillsDirectories?: readonly string[]
+  workspaceRuntimeDevelopmentDirectory?: string
   database: DatabaseSync
   platform: RuntimePlatform
   eventLog: RunEventLogPort
@@ -436,7 +437,9 @@ export async function startBuddyService(
     const personalDrafts = commandContext ? { findById: (id: string) => findPersonalComposerDraft(options.database, id) } : composerDrafts
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
-    const linuxRuntime = options.productIdentity ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId) : undefined
+    const linuxRuntime = options.productIdentity
+      ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId, options.workspaceRuntimeDevelopmentDirectory)
+      : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
       const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), linuxRuntime)
       const notices = service.onDidCommit(({ sourceId, revision, spaceId, kind }) => notify(spaceChanged.method, { sourceId, revision, spaceId, kind }))
@@ -1156,6 +1159,7 @@ export async function startBuddyService(
         references: extensionReferences,
         executions: executionRecords,
       }).resolveInputAttachment(id, messageId),
+      desktopReferences: { references: extensionReferences, executions: executionRecords, attachments: attachmentService },
       getInputProjection: (conversationId, messageId) => extensionReferences.inputProjection(conversationId, messageId),
       changeCaptureService,
       mutations,

@@ -37,25 +37,31 @@ function model(capabilities: readonly string[]): LocalRuntimeModelOption {
 }
 
 describe('composer model capability', () => {
-  it('rejects host paths only when referenced, while preserving managed artifacts and earlier snapshots', () => {
+  it('allows desktop file references and legacy copies in Linux, but not raw paths or desktop folders', () => {
     const resource = { resourceId: 'source', kind: 'text' as const, mimeType: 'text/plain', sourcePath: '/local/notes.txt' }
-    const input = { copyLocalFiles: true, model: model(['text']), resources: [{ resource }], resourceIds: ['source'] }
+    const input = { isLinuxWorkspace: true, model: model(['text']), resources: [{ resource }], resourceIds: ['source'] }
     expect(resolveChatComposerModelInputIssue(input)).toBe('local_file_reference')
     expect(resolveChatComposerModelInputIssue({ ...input, model: null })).toBe('local_file_reference')
     expect(resolveChatComposerModelInputIssue({ ...input, resourceIds: [] })).toBeNull()
-    expect(resolveChatComposerModelInputIssue({ ...input, copyLocalFiles: false })).toBeNull()
+    expect(resolveChatComposerModelInputIssue({ ...input, isLinuxWorkspace: false })).toBeNull()
     expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: { ...resource, attachmentId: 'snapshot' } }] })).toBeNull()
     const origin = { artifactId: 'artifact', branchId: 'branch', conversationId: 'chat' }
     const localReference = { path: '/managed/image.png', kind: 'file' as const, mimeType: 'image/png', name: 'image.png', sizeBytes: 3 }
     const artifact = { resourceId: 'source', kind: 'image' as const, mimeType: 'image/png', localReference, source: { localReference, origin } }
     expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: artifact }] })).toBeNull()
-    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: { ...artifact, source: { localReference } } }] })).toBe('local_file_reference')
+    const file = { ...artifact, source: { localReference } }
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: file }] })).toBeNull()
+    const directory = { ...file, kind: 'directory' as const, localReference: { ...localReference, kind: 'directory' as const } }
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: directory }] })).toBe('local_file_reference')
+    const workspaceReference = { ...directory.localReference, path: '/home/dev/code', target: { spaceId: 'space', directoryId: 'root', path: 'code', revision: 1 } }
+    const workspaceDirectory = { ...resource, kind: 'directory' as const, source: { workspaceReference } }
+    expect(resolveChatComposerModelInputIssue({ ...input, resources: [{ resource: workspaceDirectory }] })).toBeNull()
   })
 
   it('distinguishes unsupported conversation lookups from files that can still be attached as metadata', () => {
     const text = { ...model(['text']), toolCalling: false }
     const pdf = { resourceId: 'pdf', kind: 'pdf' as const, mimeType: 'application/pdf' }
-    const input = { copyLocalFiles: true, model: text, resources: [{ resource: pdf }], resourceIds: ['pdf'] }
+    const input = { isLinuxWorkspace: true, model: text, resources: [{ resource: pdf }], resourceIds: ['pdf'] }
     expect(resolveChatComposerModelInputIssue(input)).toBeNull()
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true })).toBe('reference_tools_unsupported')
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true, model: { ...text, toolCalling: true } })).toBeNull()

@@ -36,7 +36,7 @@ export interface BuddyCapabilityContext {
   toolResults?: SessionToolResults
   canUseImageReader?: () => boolean
   linuxWorkspace?: LinuxWorkspace
-  linuxSessionWorkspace?: Pick<LinuxSessionWorkspace, 'bytes' | 'classify' | 'writeBytes'>
+  linuxSessionWorkspace?: Pick<LinuxSessionWorkspace, 'bytes' | 'classify' | 'writeBytes'> & Partial<Pick<LinuxSessionWorkspace, 'writeStream'>>
   linuxImageReading?: Pick<ImageReadingExtensionOptions, 'store' | 'readImage'>
   assertExecutionPermit?: (toolCallId: string, toolName: string, input: unknown) => void
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter

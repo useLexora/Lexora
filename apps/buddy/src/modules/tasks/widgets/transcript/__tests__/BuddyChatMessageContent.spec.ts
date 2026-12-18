@@ -1,13 +1,15 @@
+import type { BuddyUserMessageContentV1 } from '@buddy-shared/conversation/buddyUserContent'
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { MaybeRefOrGetter } from 'vue'
 // @vitest-environment jsdom
 
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
-import { taskFileMediaUrl } from '@buddy-shared/files/mediaPreview'
+import { spaceFileMediaUrl, taskFileMediaUrl } from '@buddy-shared/files/mediaPreview'
 import { describe, expect, it, vi } from 'vitest'
 import { computed, createApp, createSSRApp, h, shallowRef, toValue } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { useProvideDesktopUi } from '@/shared/ui/desktopUiContext'
+import ChatMessageQueue from '../../composer/ChatMessageQueue.vue'
 import BuddyChatMessageContent from '../BuddyChatMessageContent.vue'
 import { provideChatBuddyIdentity } from '../chatBuddyIdentity'
 
@@ -54,8 +56,67 @@ describe('buddyChatMessageContent', () => {
     expect(source).toEqual({ conversationId: 'conversation-1', branchId: 'branch-1', messageId: `${role}-message`, role, runId, ...(author ? { author } : {}) })
   })
 
-  it('renders a photo-only local reference through its own task without a file caption or empty text bubble', async () => {
-    const photo = { kind: 'file', name: 'summer #1.jpg', mimeType: 'image/jpeg', path: '/photos/summer #1.jpg', sizeBytes: 2000 }
+  it.each([
+    ['history', 'desktop'],
+    ['queue', 'desktop'],
+    ['history', 'local'],
+    ['queue', 'local'],
+    ['history', 'workspace'],
+    ['queue', 'workspace'],
+  ] as const)('keeps %s cards and tooltips scoped to the %s file origin', async (surface, origin) => {
+    const desktop = origin === 'desktop'
+    const name = desktop ? 'photo.png' : 'notes.txt'
+    const path = origin === 'workspace' ? `/home/dev/${name}` : `/private/host/${name}`
+    const file = { kind: 'file' as const, name, mimeType: desktop ? 'image/png' : 'text/plain', path, sizeBytes: 2048 }
+    const reference = origin === 'workspace'
+      ? { workspaceReference: { ...file, target: { spaceId: 'space', directoryId: 'root', path: name, revision: 1 } } }
+      : { localReference: file, desktopVersion: desktop ? 'a'.repeat(64) : undefined }
+    const content: BuddyUserMessageContentV1 = {
+      userContent: { version: 1, body: [{ type: 'paragraph', content: [{ type: 'resource_ref', resourceId: 'file' }] }], panelResourceIds: ['file'] },
+      resourceSnapshots: [{ resourceId: 'file', ...reference }],
+    }
+    const message = { ...createMessage('user', ''), content }
+    const root = document.createElement('div')
+    document.body.append(root)
+    const queue = {
+      render: () => h(ChatMessageQueue, {
+        items: [{ id: 'pending', buddyId: 'actor', branchId: 'branch', conversationId: 'task', content, state: 'waiting', createdAt: message.createdAt, attachments: [] }],
+        pending: new Set<string>(),
+        language: 'zh-CN',
+      }),
+    }
+    const app = createApp(surface === 'history' ? messageComponent(message) : queue)
+    try {
+      app.mount(root)
+      const card = root.querySelector('[data-resource-card="file"]')!
+      expect(card.textContent).toContain(file.name)
+      expect(card.querySelector('img[src^="lexora-file:"]')).toBeNull()
+      if (surface === 'history')
+        expect(root.querySelector('[data-resource-id="file"]')?.textContent).toBe(`@${name}`)
+      card.querySelector<HTMLButtonElement>('.chat-input-material-card__trigger')!.click()
+      const tooltip = () => document.querySelector('.resource-quote-preview')?.textContent
+      await vi.waitFor(() => expect(tooltip()).toContain(name))
+      if (desktop) {
+        expect(tooltip()).not.toContain(path)
+        expect(card.innerHTML).not.toContain(encodeURIComponent(path))
+      }
+      else {
+        expect(tooltip()).toContain(path)
+      }
+    }
+    finally {
+      app.unmount()
+      root.remove()
+    }
+  })
+
+  it.each([false, true])('resolves a photo through its own task or workspace without a caption or empty text bubble (workspace: %s)', async (workspace) => {
+    const photo = { kind: 'file' as const, name: 'summer #1.jpg', mimeType: 'image/jpeg', path: '/photos/summer #1.jpg', sizeBytes: 2000 }
+    const target = { spaceId: 'space', directoryId: 'root', path: photo.name, revision: 1 }
+    const content: BuddyUserMessageContentV1 = {
+      userContent: { version: 1, body: [{ type: 'paragraph', content: [] }], panelResourceIds: ['photo'] },
+      resourceSnapshots: [workspace ? { resourceId: 'photo', workspaceReference: { ...photo, target } } : { resourceId: 'photo', localReference: photo }],
+    }
     const document = parseHtml(await renderContent({
       attachments: [],
       branchId: 'branch',
@@ -64,10 +125,10 @@ describe('buddyChatMessageContent', () => {
       runId: null,
       createdAt: '2026-08-28T00:00:00.000Z',
       role: 'user',
-      content: { userContent: { version: 1, body: [{ type: 'paragraph', content: [] }], panelResourceIds: ['photo'] }, resourceSnapshots: [{ resourceId: 'photo', localReference: photo }] },
+      content,
     }))
     const card = document.querySelector('[data-resource-card="photo"]')!
-    expect(card.querySelector('img')?.getAttribute('src')).toBe(taskFileMediaUrl({ conversationId: 'task', path: photo.path }))
+    expect(card.querySelector('img')?.getAttribute('src')).toBe(workspace ? spaceFileMediaUrl(target) : taskFileMediaUrl({ conversationId: 'task', path: photo.path }))
     expect(card.textContent).not.toContain(photo.name)
     expect(document.querySelector('.buddy-chat-user-bubble')).toBeNull()
   })

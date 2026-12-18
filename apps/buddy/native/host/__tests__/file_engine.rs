@@ -665,6 +665,42 @@ fn newly_created_files_and_directories_are_private() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "writes and verifies a full 2 GiB file; requires sufficient temporary disk space"]
+fn staged_creation_publishes_more_than_two_gib_with_a_partial_final_chunk() {
+    use sha2::{Digest, Sha256};
+    use std::io::{Seek, SeekFrom};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let staging = directory.path().join("staging");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    let mut file = std::fs::File::create(staging.join("upload")).unwrap();
+    file.seek(SeekFrom::Start(1 << 31)).unwrap();
+    file.write_all(b"lexora-upload-tail").unwrap();
+    let size = file.metadata().unwrap().len();
+    drop(file);
+    let sha256 = "577ba0c85222b34ec77adb5300369aa52ff44c9c561ca91bb050667735a0941e";
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+    engine.register("staging", &staging);
+    let published = engine.mutate(
+        &id(),
+        "root",
+        "output",
+        json!({"kind":"writeFile","stagingRoot":"staging","stagingPath":"upload","size":size,"sha256":sha256}),
+    );
+    assert_eq!(published["result"]["status"], "applied", "{published}");
+    assert_eq!(published["result"]["receipt"]["etag"], sha256);
+    let mut output = std::fs::File::open(root.join("output")).unwrap();
+    let mut hash = Sha256::new();
+    assert_eq!(std::io::copy(&mut output, &mut hash).unwrap(), size);
+    assert_eq!(format!("{:x}", hash.finalize()), sha256);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
 #[test]
 fn binary_save_checks_staged_bytes_versions_and_replays_receipts_without_writing() {
     use sha2::{Digest, Sha256};

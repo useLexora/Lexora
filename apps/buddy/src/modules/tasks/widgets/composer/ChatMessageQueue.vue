@@ -8,6 +8,7 @@ import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { messageReferenceView } from '../../model/composer/composerFileInput'
 import { getInputMaterialViews, inputMaterialText } from '../../model/materials/inputMaterialView'
 import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
 
@@ -27,16 +28,12 @@ const rows = computed(() => props.items.map((item) => {
   const materials = getInputMaterialViews(item.content.userContent, (id) => {
     const snapshot = snapshots.get(id)
     const attachment = snapshot?.attachmentId ? attachments.get(snapshot.attachmentId) : undefined
-    const reference = snapshot?.workspaceReference ?? snapshot?.localReference
-    const resource = attachment
-      ? { ...attachment, kind: attachment.mimeType.startsWith('image/') ? 'image' as const : 'binary' as const, state: 'ready' as const }
-      : reference ? { ...reference, state: 'ready' as const } : undefined
-    return resource
-      ? {
-          resource,
-          previewUrl: attachment?.mimeType.startsWith('image/') && attachment.mimeType !== 'image/svg+xml' ? `lexora-attachment://preview/${encodeURIComponent(attachment.id)}` : null,
-        }
-      : undefined
+    if (!attachment)
+      return snapshot && messageReferenceView(snapshot)
+    return {
+      resource: { ...attachment, kind: attachment.mimeType.startsWith('image/') ? 'image' : 'binary', state: 'ready' },
+      previewUrl: attachment.mimeType.startsWith('image/') && attachment.mimeType !== 'image/svg+xml' ? `lexora-attachment://preview/${encodeURIComponent(attachment.id)}` : null,
+    }
   })
   return {
     ...item,

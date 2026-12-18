@@ -160,7 +160,7 @@ function sourceIdentity(value: string): string {
   const source = buddyComposerSourceOriginSchema.parse(JSON.parse(value))
   if ('workspaceReference' in source)
     return JSON.stringify({ kind: source.workspaceReference.kind, target: source.workspaceReference.target })
-  return JSON.stringify('localReference' in source ? { kind: source.localReference.kind, path: source.localReference.path, origin: source.origin } : source)
+  return JSON.stringify('localReference' in source ? { kind: source.localReference.kind, path: source.localReference.path, desktopVersion: source.desktopVersion, origin: source.origin } : source)
 }
 
 function toResource(row: ComposerResourceRow): ComposerResourceRecord {

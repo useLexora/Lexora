@@ -13,7 +13,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatComposerTrigger } from '@/modules/prompt-input'
 
 export interface UseChatComposerOptions {
-  copyLocalFiles?: Readonly<Ref<boolean>>
+  isLinuxWorkspace?: Readonly<Ref<boolean>>
   restoreHistoryInput?: RestoreHistoryInput
   pasteTextAsAttachment: Readonly<Ref<boolean>>
   chineseInputTriggers: Readonly<Ref<boolean>>
@@ -71,7 +71,7 @@ export interface DesktopComposerInputDelivery {
 }
 
 export interface DesktopChatComposerProps {
-  copyLocalFiles?: boolean
+  isLinuxWorkspace?: boolean
   restoreHistoryInput?: RestoreHistoryInput
   inputDelivery?: DesktopComposerInputDelivery
   speechEnabled?: boolean

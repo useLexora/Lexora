@@ -199,6 +199,7 @@ async function prepareRuntime<T extends Host>(connection: T, identity: RuntimeId
 interface ReleaseOptions {
   bootstrap: string
   directory: string
+  developmentDirectory?: string
   version: string
   signal: AbortSignal
   settings?: DownloadSettings
@@ -208,7 +209,6 @@ interface ReleaseOptions {
 
 export async function prepareReleasedLinuxRuntime(options: ReleaseOptions & {
   workspace: LinuxWorkspace
-  developmentDirectory?: string
   confirmInstall?: (target: WorkspaceRuntimeTarget, size: number) => Promise<void>
 }): Promise<PreparedLinuxRuntime> {
   const { workspace, bootstrap, signal } = options

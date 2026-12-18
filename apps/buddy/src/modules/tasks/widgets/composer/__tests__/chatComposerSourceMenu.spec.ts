@@ -7,8 +7,7 @@ import ChatComposerSourceMenu from '../ChatComposerSourceMenu.vue'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
-async function mountMenu(copyLocalFiles = false) {
-  const copies: File[][] = []
+async function mountMenu() {
   const show = shallowRef(false)
   const queries: string[] = []
   const selections: ChatPromptContextOption[] = []
@@ -19,7 +18,6 @@ async function mountMenu(copyLocalFiles = false) {
   const app = createApp(defineComponent({
     setup() {
       return () => h(ChatComposerSourceMenu, {
-        copyLocalFiles,
         'disabled': false,
         'language': 'zh-CN',
         'loading': false,
@@ -27,7 +25,6 @@ async function mountMenu(copyLocalFiles = false) {
         'show': show.value,
         'onUpdate:show': (visible: boolean) => { show.value = visible },
         'onAttach': () => { attachmentRequests += 1 },
-        'onCopy': files => copies.push(files),
         'onQuery': query => queries.push(query),
         'onSelect': option => selections.push(option),
       })
@@ -50,8 +47,6 @@ async function mountMenu(copyLocalFiles = false) {
       return attachmentRequests
     },
     open,
-    root,
-    copies,
     options,
     queries,
     selections,
@@ -65,7 +60,9 @@ describe('chat composer source menu', () => {
     const menu = await mountMenu()
     await menu.open()
     expect(menu.trigger.getAttribute('aria-expanded')).toBe('true')
-    document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!.click()
+    const action = document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!
+    expect(action.textContent).toContain('从本机添加')
+    action.click()
     await nextTick()
     expect(menu.attachmentRequests).toBe(1)
     expect(menu.show.value).toBe(false)
@@ -89,24 +86,6 @@ describe('chat composer source menu', () => {
     expect(document.activeElement).toBe(menu.trigger)
     await menu.open()
     expect(document.querySelectorAll('.desktop-chat-composer__source-action')).toHaveLength(2)
-  })
-
-  it('offers an explicit multi-file copy without asking the host to select references', async () => {
-    const menu = await mountMenu(true)
-    await menu.open()
-    const action = document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!
-    expect(action.textContent).toContain('从本机添加')
-    expect(action.parentElement?.textContent).not.toContain('不共享本机路径或目录')
-    const input = menu.root.querySelector<HTMLInputElement>('input[type=file][multiple]')!
-    expect(input.accept).toBe('')
-    const files = [new File(['first'], 'README'), new File(['second'], 'example.unknown')]
-    Object.defineProperty(input, 'files', { value: files })
-    input.addEventListener('click', () => input.dispatchEvent(new Event('change')))
-    action.click()
-    await nextTick()
-    expect(menu.show.value).toBe(false)
-    expect(menu.copies).toEqual([files])
-    expect(menu.attachmentRequests).toBe(0)
   })
 
   it('emits the selected source and leaves asynchronous success or failure to its parent', async () => {

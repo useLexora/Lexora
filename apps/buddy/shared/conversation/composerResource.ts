@@ -5,7 +5,7 @@ import {
   BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT,
 } from './attachmentPolicy'
 import { buddyResourceIdSchema } from './buddyUserContent'
-import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema, localResourcePathSchema } from './localResource'
+import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema, desktopVersionSchema, localResourcePathSchema } from './localResource'
 
 export const buddyComposerResourceMetadataSchema = z.object({
   mimeType: z.string().trim().max(255),
@@ -58,8 +58,9 @@ export const buddyArtifactOriginSchema = buddyArtifactSourceSchema
 
 export const buddyLocalResourceOriginSchema = z.object({
   localReference: buddyLocalResourceSchema,
+  desktopVersion: desktopVersionSchema.optional(),
   origin: z.union([buddySpaceFileOriginSchema, buddyArtifactOriginSchema, buddyMessageResourceSourceSchema]).optional(),
-}).strict()
+}).strict().refine(source => !source.desktopVersion || source.localReference.kind === 'file')
 
 export const buddyComposerSourceOriginSchema = z.union([
   buddySpaceFileOriginSchema,
