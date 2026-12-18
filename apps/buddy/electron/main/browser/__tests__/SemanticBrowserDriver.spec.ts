@@ -464,7 +464,7 @@ describe('semanticBrowserDriver', () => {
       action: { key: 'Space', kind: 'press' },
       documentRevision: observation.documentRevision,
       observationId: observation.observationId,
-    })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    })).rejects.toMatchObject({ code: 'BROWSER_TARGET_REQUIRED' })
     expect(fixture.sendCommand).not.toHaveBeenCalled()
   })
 

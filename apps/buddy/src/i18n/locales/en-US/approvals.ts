@@ -49,6 +49,7 @@ export default {
   'desktop.approval.browser.action.reload': 'Reload',
   'desktop.approval.browser.action.navigate': 'Navigate',
   'desktop.approval.browser.action.fill': 'Fill',
+  'desktop.approval.browser.action.fillPassword': 'Ask you to fill in a password',
   'desktop.approval.browser.action.type': 'Type',
   'desktop.approval.browser.action.select': 'Select',
   'desktop.approval.browser.action.scroll': 'Scroll',

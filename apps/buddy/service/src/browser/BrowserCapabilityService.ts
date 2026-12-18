@@ -489,7 +489,13 @@ export class BrowserCapabilityService {
     ) {
       return null
     }
-    const ref = getBrowserActionRef(input.action)
+    let action = input.action
+    if (action.kind === 'press' && !action.ref && observation.observationContainsHumanInput) {
+      const focused = [...observation.elements.values()].filter(element => element.states.includes('focused'))
+      if (focused.length === 1 && !focused[0].inputMode && supportsBrowserTargetAction(focused[0], action))
+        action = { ...action, ref: focused[0].ref }
+    }
+    const ref = getBrowserActionRef(action)
     if (ref) {
       const target = observation.elements.get(ref) ?? null
       if (!target)
@@ -498,7 +504,7 @@ export class BrowserCapabilityService {
       if (target.frameId !== frameId)
         return null
       return {
-        action: input.action,
+        action,
         documentRevision,
         frameId,
         observationId,
@@ -724,7 +730,7 @@ function createPolicyObservation(
     documentRevision: captured.documentRevision,
     elements,
     observationContainsHumanInput: captured.elements.some(
-      element => element.inputMode === 'human',
+      element => !!element.inputMode,
     ),
     observationId: captured.observationId,
     pageId: captured.pageId,

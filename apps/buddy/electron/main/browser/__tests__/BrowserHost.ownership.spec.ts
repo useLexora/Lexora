@@ -43,7 +43,7 @@ describe('browser execution ownership', () => {
     expect(() => host.returnToAgent(sessionId, lease.controlEpoch)).toThrow('handoff')
     const denied = host.observe({ ...page, owner: next })
     host.returnToAgent(sessionId, paused.controlEpoch)
-    await expect(denied).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    await expect(denied).rejects.toMatchObject({ code: 'BROWSER_USER_CONTROLLED' })
     await expect(interrupted).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
     expect((await host.observe({ ...page, owner: next })).pageId).toBe(pageId)
     host.dispose()
@@ -111,7 +111,7 @@ describe('browser execution ownership', () => {
       expect(first.cursor).toBeDefined()
       const paused = host.takeControl(sessionId)
       entry('private while paused')
-      await expect(host.read({ ...input, mode: 'memory' })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+      await expect(host.read({ ...input, mode: 'memory' })).rejects.toMatchObject({ code: 'BROWSER_USER_CONTROLLED' })
       host.returnToAgent(sessionId, paused.controlEpoch)
       await expect(host.read({ ...input, cursor: first.cursor })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
       expect((await host.read({ ...input, mode: 'console' })).items).toEqual([])
@@ -126,6 +126,25 @@ describe('browser execution ownership', () => {
       host.dispose()
       await host.whenIdle()
     }
+  })
+
+  it('keeps a paused task tab under user control across private browsing until explicit handback', async () => {
+    const { host } = createFixture()
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    host.workspace({ ...scope, action: 'begin' })
+    const page = host.ensureAgentSession('task', owner)
+    await host.navigate(page.sessionId, 'https://example.com/draft')
+    host.takeControl(page.sessionId)
+    const incognito = await host.setProfileMode(page.sessionId, 'incognito')
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: false }])
+    const restored = await host.setProfileMode(incognito.sessionId, 'default')
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: false, reason: 'user_controlled' }])
+    expect(() => host.assertOwner(restored.sessionId, owner)).toThrow('Return control')
+    host.returnToAgent(restored.sessionId, restored.controlEpoch)
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: true }])
+    host.dispose()
+    await host.whenIdle()
   })
 
   it('rejects changed documents during approval and never offers incognito tabs', async () => {

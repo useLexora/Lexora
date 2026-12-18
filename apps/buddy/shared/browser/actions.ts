@@ -99,6 +99,10 @@ export const browserNonWaitActionSchema = z.discriminatedUnion('kind', [
     ref: browserElementRefSchema,
   }).strict(),
   z.object({
+    kind: z.literal('fillPassword'),
+    ref: browserElementRefSchema,
+  }).strict(),
+  z.object({
     kind: z.literal('fill'),
     ref: browserElementRefSchema,
     text: browserActionTextSchema,
@@ -218,9 +222,13 @@ export function browserActionDisplayKind(action: BrowserAction): BrowserAction['
 }
 
 export function supportsBrowserTargetAction(
-  target: { actions: readonly string[], role: string, inputMode?: 'human' },
+  target: { actions: readonly string[], role: string, inputMode?: 'human' | 'password' },
   action: BrowserAction,
 ): boolean {
+  if (target.inputMode) {
+    return action.kind === 'scroll' || action.kind === 'wait'
+      || (action.kind === 'fillPassword' && target.inputMode === 'password' && target.actions.includes('fillPassword'))
+  }
   switch (action.kind) {
     case 'click':
     case 'fill':
@@ -230,7 +238,7 @@ export function supportsBrowserTargetAction(
     case 'dblclick':
       return target.actions.includes('click') || target.role === 'text' || target.role === 'label-text'
     case 'hover':
-      return target.inputMode !== 'human'
+      return true
     case 'press':
       return target.actions.length > 0
     case 'scroll':
@@ -248,6 +256,7 @@ export function getBrowserActionRef(
     case 'click':
     case 'dblclick':
     case 'hover':
+    case 'fillPassword':
     case 'fill':
     case 'type':
     case 'select':

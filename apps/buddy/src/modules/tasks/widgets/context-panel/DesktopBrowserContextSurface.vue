@@ -16,6 +16,7 @@ import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue
 import DesktopBrowserDownloads from './DesktopBrowserDownloads.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
+import DesktopBrowserPasswordRequest from './DesktopBrowserPasswordRequest.vue'
 import DesktopBrowserPresentationAnchor from './DesktopBrowserPresentationAnchor.vue'
 import DesktopBrowserToolbar from './DesktopBrowserToolbar.vue'
 import { useBrowserAddress } from './useBrowserAddress'
@@ -117,8 +118,16 @@ const picker = useBrowserElementReference({
 watch(() => selectionReferences?.captureScope(browserViewId.value)?.sourceIdentity, () => picker.cancel(), { flush: 'sync' })
 const browserBlank = computed(() => browserState.value?.url === 'about:blank' && browserState.value.status === 'idle' && !browserView.isLoading.value)
 const controlAnnouncement = shallowRef('')
-const controlState = computed(() => browserState.value?.workState ?? (browserState.value?.controller === 'agent' ? 'working' : null))
+const controlState = computed(() => {
+  const state = browserState.value
+  if (!state || state.profileMode === 'incognito')
+    return null
+  return state.workState ?? (state.controller === 'agent' ? 'working' : null)
+})
 const paused = computed(() => controlState.value === 'user_controlled')
+const passwordRequest = computed(() => interactive.value && controlState.value === 'working' && !browserView.isTakingControl.value
+  ? browserState.value?.passwordRequest
+  : undefined)
 const controlLabel = computed(() => paused.value ? t('desktop.context.browserReturnControl') : browserView.isTakingControl.value ? t('desktop.context.browserTakingControl') : t('desktop.context.browserTakeControl'))
 watch(controlState, (state, previous) => {
   if (state === 'working')
@@ -215,7 +224,8 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
       <div
         v-if="controlState"
         ref="controlBar"
-        class="absolute inset-x-0 top-0 z-2 flex min-w-0 min-h-[2.375rem] flex-none items-center justify-between gap-3 border-b-1 border-b-solid border-b-accent-border bg-accent-subtle text-accent-on-surface pt-1 pr-2 pb-1 pl-3"
+        class="absolute inset-x-0 top-0 z-2 flex min-w-0 min-h-[2.375rem] flex-none items-center justify-between gap-x-3 gap-y-1 border-b-1 border-b-solid border-b-accent-border bg-accent-subtle text-accent-on-surface pt-1 pr-2 pb-1 pl-3"
+        :class="{ 'flex-wrap max-h-full overflow-y-auto': passwordRequest }"
         data-testid="browser-agent-control"
       >
         <span class="flex min-w-0 items-center gap-2 text-[0.75rem] font-600 whitespace-nowrap">
@@ -236,6 +246,11 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
             {{ controlLabel }}
           </span>
         </button>
+        <DesktopBrowserPasswordRequest
+          v-if="browserState && passwordRequest"
+          :key="JSON.stringify([browserState.sessionId, passwordRequest.id, passwordRequest.origin])"
+          :api="api" :session-id="browserState.sessionId" :request="passwordRequest" :language="language"
+        />
       </div>
       <span
         class="desktop-browser-context-surface__announcement absolute w-[1px] h-[1px] overflow-hidden whitespace-nowrap"
@@ -244,7 +259,7 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         aria-live="polite"
         role="status"
       >
-        {{ controlAnnouncement }}
+        {{ passwordRequest ? `${t('desktop.context.browserPasswordFor')} ${passwordRequest.origin}` : controlAnnouncement }}
       </span>
       <div
         class="relative min-w-0 min-h-0 flex-1 bg-surface"

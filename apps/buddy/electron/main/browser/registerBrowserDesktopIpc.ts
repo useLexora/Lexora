@@ -15,6 +15,7 @@ import {
   browserNavigateInputSchema,
   browserOpenArtifactInputSchema,
   browserOpenFileInputSchema,
+  browserPasswordResponseSchema,
   browserPresentationInputSchema,
   browserReturnControlInputSchema,
   browserSessionInputSchema,
@@ -244,6 +245,16 @@ export function registerBrowserDesktopIpc(
       return false
     shell.showItemInFolder(fileURLToPath(url))
     return true
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserRespondToPassword, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      return false
+    const response = browserPasswordResponseSchema.safeParse(input)
+    if (!response.success)
+      return false
+    const { sessionId, requestId, password } = response.data
+    requireWorkbenchSurface(sessionId)
+    return host.respondToPassword(sessionId, requestId, password)
   })
   handle(DESKTOP_IPC_CHANNELS.browserReturnControl, (host, input) => {
     const { sessionId, controlEpoch } = browserReturnControlInputSchema.parse(input)
