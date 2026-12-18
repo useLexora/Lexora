@@ -1,4 +1,4 @@
-import type { Input, MouseInputEvent, WebContents } from 'electron'
+import type { Input, MouseInputEvent, WebContents, WebContentsConsoleMessageEventParams } from 'electron'
 import type { EventEmitter } from 'node:events'
 import type { BrowserErrorCode } from '../../../shared/browser'
 import type { DesktopBrowserError, DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
@@ -14,8 +14,9 @@ import { BrowserElementPicker } from './BrowserElementPicker'
 import { BrowserHostError } from './BrowserHostError'
 import { BrowserNetworkAuthorization } from './BrowserNetworkAuthorization'
 import { BrowserPageActivity } from './BrowserPageActivity'
+import { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { BrowserPageFeedback } from './BrowserPageFeedback'
-import { BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
+import { browserNavigationTarget, BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
 export interface BrowserPage extends BrowserSecurityPage {
@@ -32,6 +33,9 @@ export interface BrowserPage extends BrowserSecurityPage {
     toPNG: () => Uint8Array
   }>
   close: WebContents['close']
+  openDevTools: WebContents['openDevTools']
+  closeDevTools: WebContents['closeDevTools']
+  isDevToolsOpened: WebContents['isDevToolsOpened']
   focus: () => void
   sendInputEvent: WebContents['sendInputEvent']
   insertText: WebContents['insertText']
@@ -59,6 +63,8 @@ export interface BrowserPage extends BrowserSecurityPage {
 export interface BrowserSessionState {
   owner?: BrowserPageOwner
   documentVersion?: number
+  devToolsOpen?: boolean
+  pendingUrl?: string
   zoomFactor: number
   canGoBack: boolean
   canGoForward: boolean
@@ -118,6 +124,7 @@ export class BrowserPageSession {
   readonly tabId: string
   readonly pendingRequests = new Set<Promise<void>>()
   readonly networkAuthorization = new BrowserNetworkAuthorization()
+  readonly diagnostics = new BrowserPageDiagnostics()
   actionTail = Promise.resolve()
   activeNavigationSequence: number | null = null
   agentActionDepth = 0
@@ -204,6 +211,12 @@ export class BrowserPageSession {
   publish(): void {
     if (!this.#options.isCurrent())
       return
+    if (this.state.status !== 'loading')
+      delete this.state.pendingUrl
+    const { profileMode, workState, controller, devToolsOpen } = this.state
+    const working = workState === 'working' || controller === 'agent' || (this.owner && !this.owner.turn)
+    this.diagnostics.setRecording(!!this.page && !this.#connection?.disposed
+      && profileMode === 'default' && workState !== 'user_controlled' && !!(devToolsOpen || working))
     void this.updateActivity().catch(this.#options.onActivityError)
     this.#options.onStateChanged({ ...snapshot(this.state), documentVersion: this.documentVersion })
   }
@@ -294,6 +307,7 @@ export class BrowserPageSession {
     this.#activity = new BrowserPageActivity({
       connection: this.#connection,
       getFreezeDelay: () => this.state.controller === 'human'
+        && !this.state.devToolsOpen
         && this.state.status !== 'loading'
         && this.agentActionDepth === 0
         && !page.isDestroyed()
@@ -318,6 +332,7 @@ export class BrowserPageSession {
     })
     this.securityPolicy = new BrowserSecurityPolicy({
       authorizeNetwork: this.networkAuthorization.authorize,
+      diagnostics: this.diagnostics,
       connection: this.#connection,
       onCertificateError: ({ error, url }) => {
         if (this.#connection?.disposed || this.page !== page)
@@ -354,6 +369,8 @@ export class BrowserPageSession {
       session: page.session,
     })
     this.#configureSession(page)
+    if (!this.owner && !page.getURL())
+      void this.securityPolicy.prepareNavigation().catch(() => {})
     this.pageReady.resolve(page)
     this.refreshPageState()
     this.publish()
@@ -366,6 +383,13 @@ export class BrowserPageSession {
   }
 
   #configureSession(page: BrowserPage): void {
+    const syncDevTools = () => {
+      this.state.devToolsOpen = !page.isDestroyed() && page.isDevToolsOpened()
+      this.publish()
+    }
+    this.#listen(page, 'devtools-opened', syncDevTools)
+    this.#listen(page, 'devtools-closed', syncDevTools)
+    this.#listen(page, 'console-message', (event: WebContentsConsoleMessageEventParams) => this.diagnostics.log(event))
     this.#listen(page, 'audio-state-changed', () => {
       void this.updateActivity().catch(this.#options.onActivityError)
     })
@@ -416,8 +440,8 @@ export class BrowserPageSession {
         }
       },
     )
-    this.#listen(page, 'did-start-navigation', (_event, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
-      if (!isMainFrame || isInPlace)
+    this.#listen(page, 'did-start-navigation', (_event, url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (!isMainFrame || isInPlace || (url === 'about:blank' && this.shouldClearBootstrapHistory))
         return
       if (
         this.shouldClearBootstrapHistory
@@ -427,6 +451,7 @@ export class BrowserPageSession {
       ) {
         return
       }
+      this.diagnostics.reset()
       this.invalidateElementReferences()
       const isIndependentNavigation = this.activeNavigationSequence === null
       if (isIndependentNavigation) {
@@ -437,10 +462,21 @@ export class BrowserPageSession {
       }
       if (isIndependentNavigation)
         this.state.error = null
-      if (!this.state.error)
+      if (!this.state.error) {
         this.state.status = 'loading'
+        this.state.pendingUrl = browserNavigationTarget(url)
+      }
       this.refreshPageState()
       this.publish()
+    })
+    this.#listen(page, 'did-redirect-navigation', (_event, url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (!isMainFrame || isInPlace || this.state.status !== 'loading')
+        return
+      const target = browserNavigationTarget(url)
+      if (target) {
+        this.state.pendingUrl = target
+        this.publish()
+      }
     })
     this.#listen(page, 'dom-ready', () => {
       if (this.mainFrameCommitSequence === this.navigationSequence)
@@ -470,6 +506,7 @@ export class BrowserPageSession {
       if (!normalizedUrl)
         return
       this.mainFrameCommitSequence = this.navigationSequence
+      delete this.state.pendingUrl
       this.refreshPageState()
       this.state.url = normalizedUrl
       if (this.state.error?.code === 'BROWSER_PAGE_FAILED') {
@@ -548,13 +585,9 @@ export class BrowserPageSession {
         if (this.state.error?.code === 'BROWSER_CERTIFICATE_ERROR')
           return
         const failedUrl = normalizeBrowserUrl(validatedUrl)
-        if (
-          failedUrl
-          && this.state.url !== 'about:blank'
-          && this.state.url !== failedUrl
-        ) {
+        const expectedUrl = this.state.pendingUrl ?? this.state.url
+        if (failedUrl && expectedUrl !== 'about:blank' && expectedUrl !== failedUrl)
           return
-        }
         this.state.error = {
           code: 'BROWSER_PAGE_FAILED',
           message: errorDescription.slice(0, 1_024),
@@ -565,6 +598,7 @@ export class BrowserPageSession {
       },
     )
     this.#listen(page, 'render-process-gone', () => {
+      this.diagnostics.reset()
       this.semanticDriver?.invalidateDocument()
       this.state.error = {
         code: 'BROWSER_PAGE_CRASHED',
@@ -729,6 +763,8 @@ export class BrowserPageSession {
   }
 
   #releaseResources(): void {
+    delete this.state.devToolsOpen
+    this.diagnostics.setRecording(false)
     this.networkAuthorization.dispose()
     this.invalidateElementReferences()
     this.elementPicker?.dispose()

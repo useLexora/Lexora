@@ -89,6 +89,45 @@ describe('browser execution ownership', () => {
     await host.whenIdle()
   })
 
+  it('isolates diagnostic records and cursors across user control, navigation and task release', async () => {
+    const f = createFixture()
+    const { host } = f
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    const { sessionId, pageId } = host.ensureSession(null, 'manual-diagnostics')
+    const entry = (message: string) => f.webContents.emit('console-message', { level: 'info', message, lineNumber: 1, sourceId: '' })
+    try {
+      await host.navigate(sessionId, 'https://example.test/')
+      entry('before claim')
+      await expect(host.read({ sessionId, pageId, mode: 'console' })).rejects.toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
+      const [tab] = host.workspace({ ...scope, action: 'begin', allowUserTabs: true })
+      if (!tab || !('target' in tab))
+        throw new Error('Missing user tab')
+      host.workspace({ ...scope, action: 'claim', tabId: tab.tabId, target: tab.target })
+      const input = { sessionId, pageId, owner: { ...scope.owner, tabId: tab.tabId } }
+      entry('first')
+      entry('second')
+      const first = await host.read({ ...input, mode: 'console', maxItems: 1 })
+      expect(first.items).toMatchObject([{ message: 'second' }])
+      expect(first.cursor).toBeDefined()
+      const paused = host.takeControl(sessionId)
+      entry('private while paused')
+      await expect(host.read({ ...input, mode: 'memory' })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+      host.returnToAgent(sessionId, paused.controlEpoch)
+      await expect(host.read({ ...input, cursor: first.cursor })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
+      expect((await host.read({ ...input, mode: 'console' })).items).toEqual([])
+      entry('resumed')
+      expect((await host.read({ ...input, mode: 'console' })).items).toMatchObject([{ message: 'resumed' }])
+      f.webContents.emit('did-start-navigation', {}, 'https://example.test/next', false, true)
+      expect((await host.read({ ...input, mode: 'console' })).items).toEqual([])
+      host.workspace({ ...scope, action: 'finish' })
+      await expect(host.read({ ...input, mode: 'network' })).rejects.toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
   it('rejects changed documents during approval and never offers incognito tabs', async () => {
     const fixture = createFixture()
     const { host } = fixture

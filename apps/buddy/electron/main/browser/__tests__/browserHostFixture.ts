@@ -343,6 +343,9 @@ class FakeBrowserSession extends EventEmitter {
   })
 
   readonly webRequest = {
+    onBeforeRedirect: vi.fn(),
+    onCompleted: vi.fn(),
+    onErrorOccurred: vi.fn(),
     onHeadersReceived: vi.fn(),
     onBeforeRequest: vi.fn(),
   }

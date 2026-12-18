@@ -35,10 +35,11 @@ import {
   browserCapabilityActToolInputSchema,
   browserReadOptionsSchema,
 } from '../../../shared/browser'
+import { browserReadModeSchema } from '../../../shared/browser/reading'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 
-export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List browser tabs, claim a user tab or resume a task tab by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
+export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List browser tabs, claim a user tab or resume a task tab by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages, inspect console, network, memory, performance, resource timings, DOM layout and CSS, and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
 
 export const BROWSER_TASK_TABS_TOOL_NAME = BROWSER_TOOLS.task_tabs.name
 const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Use the tabId returned by open or task_tabs.list. Required when multiple tabs are open.' })
@@ -140,10 +141,11 @@ const browserRevision = Type.Integer({
 })
 export const browserReadToolParameters = Type.Object({
   tabId: Type.Optional(browserTabId),
-  cursor: Type.Optional(Type.String({ maxLength: 128, pattern: '^[\\da-fA-F-]{36}:\\d{1,6}$', description: 'Continue the captured read using the returned cursor; omit mode, selector and target.' })),
+  cursor: Type.Optional(Type.String({ maxLength: 128, pattern: '^[\\da-fA-F-]{36}:\\d{1,6}$', description: 'Continue a captured read with only cursor, tabId and maxItems.' })),
+  filter: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Case-insensitive substring for console (level, message or source) or network (method, URL, resource type, state, status or error) or resources (URL or initiator), after redaction.' })),
   maxItems: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-  mode: Type.Optional(Type.Union(['text', 'links', 'tables'].map(mode => Type.Literal(mode)), { description: 'Content to extract; defaults to text. Tables return caption and indexed rows.' })),
-  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'CSS region in the main document; text defaults to article, main or body.' })),
+  mode: Type.Optional(Type.Union(browserReadModeSchema.options.map(mode => Type.Literal(mode)), { description: 'Defaults to text. Tables return indexed rows. Console, network, memory, performance and resources are tab-wide. Use dom or css with a simple selector or snapshot target; defaults to body.' })),
+  selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'CSS region in the main document. For dom/css use simple selectors such as #panel or .form button; no attribute selectors, escapes or :has().' })),
   target: Type.Optional(Type.Object({
     documentRevision: browserRevision,
     frameId: browserFrameId,

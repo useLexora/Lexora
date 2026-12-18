@@ -16,9 +16,14 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     if (request.method === 'GET') {
       const pathname = new URL(request.url, 'http://browser.example.test').pathname
       hits.push(pathname)
+      if (pathname === '/diagnostic') {
+        response.writeHead(418, { 'x-private': 'hidden-header' }).end('hidden-body')
+        return
+      }
       response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Draft ${pathname}</title><link rel="icon" href="data:,">
+        <script>console.warn("Fixture loaded", location.pathname)</script>
         <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}</style>
-        <div id="feedback" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484"></div>
+        <div id="feedback" data-token="hidden-attribute" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484;--debug:hidden-css"></div>
         <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>`)
       return
     }
@@ -117,6 +122,39 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     const surface = page.getByTestId('browser-guest-surface').last()
     expect((await surface.boundingBox()).y).toBe((await bar.boundingBox()).y)
     const original = await viewport()
+    const diagnostics = mode => call('read', { tabId: first.tabId, mode })
+    const logs = await diagnostics('console')
+    expect(logs.items).toContainEqual(expect.objectContaining({ kind: 'console', level: 'warning', message: 'Fixture loaded /first' }))
+    const target = { sessionId: first.sessionId, pageId: first.pageId }
+    await page.evaluate(input => window.lexoraDesktop.browser.setDevToolsOpen(input, true), target)
+    await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(contents => contents.getURL() === url).isDevToolsOpened(), url)).toBe(true)
+    await guest('fetch("/diagnostic?value=hidden-query", { headers: { "X-Secret": "hidden-request" } }).then(r => r.text())')
+    const network = await diagnostics('network')
+    expect(network.items).toContainEqual(expect.objectContaining({ kind: 'network', resourceType: 'mainFrame', url, status: 200 }))
+    expect(network.items).toContainEqual(expect.objectContaining({ kind: 'network', method: 'GET', url: 'http://browser.example.test/diagnostic', status: 418, state: 'completed' }))
+    expect(JSON.stringify(network)).not.toContain('hidden-')
+    const memory = await diagnostics('memory')
+    expect(memory.items[0]).toMatchObject({ kind: 'memory', documents: expect.any(Number), jsEventListeners: expect.any(Number) })
+    expect(memory.items[0].jsHeapUsedBytes).toBeGreaterThan(0)
+    expect(memory.items[0].jsHeapTotalBytes).toBeGreaterThanOrEqual(memory.items[0].jsHeapUsedBytes)
+    expect(memory.items[0].nodes).toBeGreaterThan(0)
+    const performance = await diagnostics('performance')
+    expect(performance.items[0]).toMatchObject({ kind: 'performance', readyState: 'complete', ttfbMs: expect.any(Number), domInteractiveMs: expect.any(Number), loadMs: expect.any(Number) })
+    expect(performance.items[0].domInteractiveMs).toBeLessThanOrEqual(performance.items[0].loadMs)
+    const resources = await call('read', { tabId: first.tabId, mode: 'resources', filter: '/DIAGNOSTIC' })
+    expect(resources.items).toMatchObject([{ kind: 'resources', initiatorType: 'fetch', url: 'http://browser.example.test/diagnostic', durationMs: expect.any(Number), decodedBytes: 11 }])
+    expect((await call('read', { tabId: first.tabId, mode: 'resources', filter: 'hidden-query' })).items).toEqual([])
+    const layout = await call('read', { tabId: first.tabId, mode: 'dom', selector: '#feedback' })
+    expect(layout.items).toMatchObject([{ tag: 'div', kind: 'dom', depth: 0, rect: { x: 16, y: 284, width: 168, height: 72 } }])
+    const css = await call('read', { tabId: first.tabId, mode: 'css', selector: '#feedback' })
+    expect(css.items).toMatchObject([{ tag: 'div', kind: 'css', computed: { backgroundColor: 'rgb(40, 100, 132)', position: 'absolute', width: '168px' } }])
+    expect(JSON.stringify({ resources, performance, layout, css })).not.toContain('hidden-')
+    const domPage = await call('read', { tabId: first.tabId, mode: 'dom', maxItems: 1 })
+    expect(domPage.items[0]).toMatchObject({ tag: 'body', depth: 0 })
+    expect((await call('read', { tabId: first.tabId, cursor: domPage.cursor })).items).toContainEqual(expect.objectContaining({ tag: 'input', depth: 1 }))
+    await page.evaluate(input => window.lexoraDesktop.browser.setDevToolsOpen(input, false), target)
+    await guest('document.activeElement.blur()')
+    expect(await viewport()).toEqual(original)
     const capture = clip => app.evaluate(async ({ webContents }, { url, clip }) => {
       const target = webContents.getAllWebContents().find(page => page.getURL() === url)
       return (await target.capturePage(clip)).toPNG().toString('base64')
@@ -221,14 +259,19 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     for (const action of ['show', 'close'])
       expect(await call('task_tabs', { action, tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
     expect(await call('read', { tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
+    for (const mode of ['console', 'dom', 'resources'])
+      expect(await call('read', { tabId: manual.tabId, mode })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
     expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(manual)
     const second = await call('open', { kind: 'url', url: 'http://browser.example.test/second' })
     expect(second.tabId).not.toBe(first.tabId)
     expect((await call('snapshot', {})).code).toBe('BROWSER_TAB_REQUIRED')
+    expect((await call('read', { tabId: second.tabId, mode: 'console', filter: 'fixture loaded' })).items).toMatchObject([{ message: 'Fixture loaded /second' }])
     await page.getByTestId('context-panel-toggle').click()
     await expect(bar).toBeHidden()
     expect((await call('task_tabs', { action: 'show', tabId: first.tabId })).tabId).toBe(first.tabId)
     const resumed = await call('snapshot', { tabId: first.tabId })
+    for (const mode of ['network', 'resources'])
+      expect(await call('read', { tabId: first.tabId, mode, filter: '/diagnostic' })).toMatchObject({ items: [] })
     expect(resumed.pageId).toBe(first.pageId)
     expect(await guest('document.querySelector("input").value')).toBe('pending draft')
     expect(hits.filter(hit => hit === '/first')).toHaveLength(1)
@@ -237,12 +280,14 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     const paused = await call('task_tabs', { action: 'list' })
     expect(paused.tabs.find(tab => tab.tabId === first.tabId)).toEqual({ tabId: first.tabId, visible: true, workState: 'user_controlled', canControl: false, reason: 'user_controlled' })
     expect((await call('read', { tabId: first.tabId })).code).toBe('BROWSER_HUMAN_INPUT_REQUIRED')
+    expect((await diagnostics('network')).code).toBe('BROWSER_HUMAN_INPUT_REQUIRED')
     await page.getByTestId('browser-return-control').click()
     expect((await call('snapshot', { tabId: first.tabId })).pageId).toBe(first.pageId)
     expect((await call('task_tabs', { action: 'close', tabId: second.tabId })).action).toBe('close')
     expect((await call('read', { tabId: second.tabId })).code).toBe('BROWSER_TAB_GONE')
     const claimed = await call('task_tabs', { action: 'claim', tabId: manual.tabId })
     expect(claimed).toMatchObject({ tabId: manual.tabId, canControl: true, userTab: true, visible: false })
+    expect(await call('read', { tabId: manual.tabId, mode: 'console', filter: 'fixture loaded' })).toMatchObject({ items: [] })
     expect((await call('task_tabs', { action: 'close', tabId: manual.tabId })).code).toBe('BROWSER_CONTROL_REQUIRED')
     expect((await call('snapshot', { tabId: manual.tabId })).elements).toContainEqual(expect.objectContaining({ name: 'Draft' }))
     expect((await call('task_tabs', { action: 'show', tabId: manual.tabId })).tabId).toBe(manual.tabId)

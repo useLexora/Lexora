@@ -63,7 +63,7 @@ describe('registerBrowserHostRpc', () => {
     const owner = { runId: 'run-a', buddyId: 'actor-a' }
     const state = fixture.host.ensureAgentSession('task', owner)
     const request = fixture.webContents.session.webRequest.onBeforeRequest.mock.calls.at(-1)!.at(-1) as unknown as (details: object, callback: (result: object) => void) => void
-    const access = () => new Promise(resolve => request({ resourceType: 'xhr', url: 'https://example.com/data', webContentsId: fixture.webContents.id }, resolve))
+    const access = () => new Promise(resolve => request({ id: 1, method: 'GET', resourceType: 'xhr', url: 'https://example.com/data', webContentsId: fixture.webContents.id }, resolve))
     const peer = createPeerFixture()
     registerHostRpc(peer.peer, { getHost: () => fixture.host })
     expect(await access()).toEqual({ cancel: false })

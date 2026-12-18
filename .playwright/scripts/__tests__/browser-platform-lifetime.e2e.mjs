@@ -1,6 +1,7 @@
+import { Buffer } from 'node:buffer'
 import { createServer } from 'node:http'
 import process from 'node:process'
-import { isolatedMouse, nativeClose } from '../fixtures/context-content-windows.mjs'
+import { isolatedMouse, nativeClose, popupDocument } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 test('platform browser survives workbench destruction, rejects stale presentation and reattaches the same interactive page', async ({ buddy }) => {
@@ -141,19 +142,106 @@ async function windowInput(app, id, text, save = false) {
   }, { id, text, save })
 }
 
-async function openWorkbenchPage(app, page, url) {
+async function openAddressBar(page) {
   await expect(page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()).toBeVisible()
   await page.keyboard.press('Control+Shift+P')
   const command = page.getByPlaceholder('输入命令名称')
   await command.fill('浏览器')
   await command.press('Enter')
   const address = page.getByTestId('browser-address')
+  await expect(address).toBeEnabled()
+  return address
+}
+
+async function openWorkbenchPage(app, page, url) {
+  const address = await openAddressBar(page)
   await address.fill(url)
   await address.press('Enter')
   const id = await nativePageId(app, url)
   const [guest] = await page.evaluate(() => window.lexoraDesktop.browser.listGuests())
   return { id, guest }
 }
+
+test('address bar follows the submitted URL and redirect before response and keeps newer edits during slow loads', async ({ buddy }, testInfo) => {
+  const arrivals = {}
+  const requests = new Map()
+  const server = createServer((request, response) => {
+    arrivals[request.url] = Date.now()
+    requests.set(request.url, response)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`
+    const instance = await buddy.createInstance('browser-address')
+    const { page, app } = await instance.launch()
+    const address = await openAddressBar(page)
+    const loading = page.getByTestId('browser-loading-bar')
+    await address.fill(`${origin.slice(7)}/start`)
+    await address.evaluate((input) => {
+      window.addressHistory = []
+      input.form.addEventListener('submit', () => {
+        window.submittedAt = Date.now()
+        function sample() {
+          const history = window.addressHistory
+          const busy = document.querySelector('[data-testid="browser-loading-bar"]').role === 'progressbar'
+          if (input.value !== history.at(-1)?.value || busy !== history.at(-1)?.busy)
+            history.push({ ms: Date.now() - window.submittedAt, value: input.value, busy })
+          if (history.length < 20 && Date.now() - window.submittedAt < 10000 && (busy || !history.some(entry => entry.busy)))
+            requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+      }, { once: true })
+    })
+    await address.press('Enter')
+    await expect.poll(() => requests.has('/start')).toBe(true)
+    await expect(loading).toHaveAttribute('role', 'progressbar')
+    await expect(address).toHaveValue(`${origin}/start`)
+    await expect(page.getByTestId('browser-security').locator('..')).toHaveAttribute('data-security-kind', 'pending')
+    requests.get('/start').writeHead(302, { location: '/landing' }).end()
+    await expect.poll(() => requests.has('/landing')).toBe(true)
+    await expect(address).toHaveValue(`${origin}/landing`)
+    requests.get('/landing').writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Ready</title><link rel="icon" href="data:,"><h1>Ready</h1><img src="/tail">')
+    await expect.poll(() => requests.has('/tail')).toBe(true)
+    const id = await nativePageId(app, `${origin}/landing`)
+    await expect.poll(() => app.evaluate(async ({ webContents }, id) => (await webContents.fromId(id).debugger.sendCommand('Runtime.evaluate', { expression: 'document.readyState' })).result.value, id)).toBe('interactive')
+    await expect(loading).toHaveAttribute('role', 'progressbar')
+    await expect(address).toHaveValue(`${origin}/landing`)
+    await address.fill('next.example')
+    requests.get('/tail').writeHead(204).end()
+    await expect(loading).not.toHaveAttribute('role', 'progressbar')
+    await expect(address).toHaveValue('next.example')
+    const { history, start } = await page.evaluate(() => ({ history: window.addressHistory, start: window.submittedAt }))
+    const timing = { history, requestsMs: Object.fromEntries(Object.entries(arrivals).map(([key, time]) => [key, time - start])) }
+    await testInfo.attach('address-feedback', { body: JSON.stringify(timing), contentType: 'application/json' })
+
+    await address.fill(`${origin}/pending`)
+    await address.press('Enter')
+    await expect.poll(() => requests.has('/pending')).toBe(true)
+    await expect(address).toHaveValue(`${origin}/pending`)
+    await page.getByTestId('browser-reload-stop').click()
+    await expect(address).toHaveValue(`${origin}/landing`)
+    await expect(loading).not.toHaveAttribute('role', 'progressbar')
+
+    await page.evaluate(async (url) => {
+      const browser = window.lexoraDesktop.browser
+      const [{ sessionId }] = await browser.listGuests()
+      void browser.navigate(sessionId, url).then(({ status, url }) => {
+        window.openedDocument = { status, url }
+      })
+    }, `${origin}/programmatic`)
+    await expect.poll(() => requests.has('/programmatic')).toBe(true)
+    await expect(address).toHaveValue(`${origin}/programmatic`)
+    requests.get('/programmatic').writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><link rel="icon" href="data:,"><img src="/delayed">')
+    await expect.poll(() => requests.has('/delayed')).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.openedDocument)).toEqual({ status: 'loading', url: `${origin}/programmatic` })
+    requests.get('/delayed').writeHead(204).end()
+    await expect(loading).not.toHaveAttribute('role', 'progressbar')
+  }
+  finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
 
 async function returnThroughMenu(app, page, guest, id) {
   if (process.platform !== 'linux') {
@@ -194,6 +282,43 @@ test.describe('native browser windows', () => {
   test.afterAll(async () => {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
+  })
+
+  test('page developer tools follow the target guest, including native close and stale page rejection', async ({ buddy }) => {
+    const instance = await buddy.createInstance('browser-devtools')
+    const { app, page } = await instance.launch()
+    const { id, guest } = await openWorkbenchPage(app, page, `${origin}/debug`)
+    const { sessionId, pageId } = guest
+    const current = await readDocument(app, id)
+    const open = () => app.evaluate(({ webContents }, id) => webContents.fromId(id)?.isDevToolsOpened(), id)
+    async function toggle(checked) {
+      await page.getByTestId('browser-more').click()
+      const popup = await popupDocument(page)
+      const item = popup.getByRole('menuitemcheckbox', { name: '开发者工具', exact: true, checked })
+      await expect(item).toBeVisible()
+      await popup.locator('.n-dropdown-menu').screenshot({ path: test.info().outputPath(checked ? 'browser-menu-active.png' : 'browser-menu.png') })
+      await item.click()
+      await expect(popup.locator('.n-dropdown-menu')).toBeHidden()
+    }
+    await expect(page.evaluate(async sessionId => window.lexoraDesktop.browser.setDevToolsOpen({ sessionId, pageId: crypto.randomUUID() }, true), sessionId)).rejects.toThrow()
+    expect(await open()).toBe(false)
+    await toggle(false)
+    await expect.poll(open).toBe(true)
+    await expect.poll(() => app.evaluate(({ webContents }, id) => webContents.fromId(id).devToolsWebContents?.getURL(), id)).toMatch(/^devtools:/)
+    expect(await (await app.browserWindow(page)).evaluate(window => window.webContents.isDevToolsOpened())).toBe(false)
+    expect(await app.evaluate(({ webContents }, id) => webContents.fromId(id).debugger.isAttached(), id)).toBe(true)
+    await test.info().attach('page-devtools', { contentType: 'image/png', body: Buffer.from(await app.evaluate(async ({ webContents }, id) => (await webContents.fromId(id).devToolsWebContents.capturePage()).toPNG().toString('base64'), id), 'base64') })
+    await toggle(true)
+    await expect.poll(open).toBe(false)
+    await page.evaluate(input => window.lexoraDesktop.browser.setDevToolsOpen(input, true), { sessionId, pageId })
+    await expect.poll(open).toBe(true)
+    await app.evaluate(({ webContents }, id) => webContents.fromId(id).closeDevTools(), id)
+    await expect.poll(open).toBe(false)
+    await toggle(false)
+    await expect.poll(open).toBe(true)
+    expect((await readDocument(app, id)).documentId).toBe(current.documentId)
+    await page.evaluate(sessionId => window.lexoraDesktop.browser.close(sessionId), sessionId)
+    await expect.poll(() => app.evaluate(({ webContents }, id) => !!webContents.fromId(id), id)).toBe(false)
   })
 
   test('returns a live page from the compatible single-page window with its form, DOM and history', async ({ buddy }) => {

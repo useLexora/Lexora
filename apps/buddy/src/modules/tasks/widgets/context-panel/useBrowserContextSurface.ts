@@ -7,7 +7,6 @@ import type { BrowserScreenshotResult } from '@buddy-shared/browser/browserDeskt
 import type { Ref } from 'vue'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { computed, onBeforeUnmount, onMounted, readonly, shallowRef, watch } from 'vue'
-import { normalizeBrowserAddress } from './browserAddress'
 import { useBrowserSurface } from './useBrowserSurface'
 
 interface UseBrowserContextSurfaceOptions {
@@ -108,11 +107,8 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
       await reload()
   }
 
-  async function navigate(rawAddress: string): Promise<boolean> {
+  async function navigate(url: string): Promise<boolean> {
     const sessionId = state.value?.sessionId
-    const url = normalizeBrowserAddress(rawAddress)
-    if (!url)
-      return false
     if (!sessionId)
       return false
     try {
@@ -221,6 +217,13 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
     }
   }
 
+  function setDevToolsOpen(open: boolean): Promise<boolean> {
+    const pageId = state.value?.pageId
+    if (!pageId)
+      return Promise.resolve(false)
+    return runSessionCommand(sessionId => options.api.setDevToolsOpen({ sessionId, pageId }, open))
+  }
+
   function goBack(): Promise<boolean> {
     return runSessionCommand(sessionId => options.api.goBack(sessionId))
   }
@@ -307,6 +310,7 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
     presented,
     reload,
     retry,
+    setDevToolsOpen,
     setProfileMode,
     setZoomFactor,
     showFileInFolder,

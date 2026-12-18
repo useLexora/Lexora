@@ -50,6 +50,8 @@ export type DesktopBrowserSecurityState = {
 export interface DesktopBrowserState {
   owner?: BrowserPageOwner
   documentVersion?: number
+  devToolsOpen?: boolean
+  pendingUrl?: string
   zoomFactor: number
   canGoBack: boolean
   canGoForward: boolean
@@ -158,6 +160,7 @@ export interface DesktopBrowserApi {
   captureScreenshot: (sessionId: string) => Promise<BrowserScreenshotResult>
   clearData: (input: BrowserClearDataInput) => Promise<BrowserClearDataResult>
   getDataSummary: () => Promise<BrowserDataSummary>
+  setDevToolsOpen: (page: DesktopBrowserPageIdentity, open: boolean) => Promise<void>
   setZoomFactor: (sessionId: string, zoomFactor: number | null) => Promise<DesktopBrowserState>
   close: (sessionId: string) => Promise<void>
   ensureSession: (conversationId: string | null, tabId?: string) => Promise<DesktopBrowserState>

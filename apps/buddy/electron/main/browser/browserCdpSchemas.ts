@@ -1,5 +1,16 @@
 import { z } from 'zod'
 
+export const cdpHeapUsageSchema = z.object({
+  usedSize: z.number().nonnegative(),
+  totalSize: z.number().nonnegative(),
+})
+
+export const cdpDomCountersSchema = z.object({
+  documents: z.number().int().nonnegative(),
+  nodes: z.number().int().nonnegative(),
+  jsEventListeners: z.number().int().nonnegative(),
+})
+
 export const cdpAxValueSchema = z.object({
   value: z.unknown().optional(),
 }).passthrough()

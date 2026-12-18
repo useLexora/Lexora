@@ -31,6 +31,7 @@ import type { BrowserSessionTeardownReason } from './BrowserSessionRegistry'
 import type { SemanticBrowserDriver, SemanticBrowserScreenshot, SemanticBrowserScreenshotReference } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
 import { BROWSER_WAIT_DEFAULT_QUIET_MS, browserAgentTabId } from '../../../shared/browser'
+import { isBrowserDiagnosticMode } from '../../../shared/browser/reading'
 import { sameBrowserExecution } from '../../../shared/browser/session'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
@@ -171,6 +172,22 @@ export class BrowserHost {
 
   async updateActivity(): Promise<void> {
     await Promise.all(this.#sessions.values().map(session => session.updateActivity()))
+  }
+
+  setDevToolsOpen(sessionId: string, pageId: string, open: boolean): void {
+    this.#operations.assertCanMutate()
+    const session = this.#requireSession(sessionId)
+    this.#assertCurrentPage(session, pageId, 'before toggling developer tools')
+    const page = session.requirePage()
+    if (page.isDevToolsOpened() === open)
+      return
+    if (!open) {
+      page.closeDevTools()
+      return
+    }
+    if (!session.state.visible || this.#isDetachedSurface(sessionId))
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Developer tools require a visible workbench page')
+    page.openDevTools({ mode: 'detach' })
   }
 
   async setZoomFactor(sessionId: string, factor: number | null): Promise<DesktopBrowserState> {
@@ -318,6 +335,7 @@ export class BrowserHost {
   }
 
   #endWork(session: BrowserPageSession) {
+    session.diagnostics.setRecording(false)
     session.networkAuthorization.endTurn()
     delete session.manualClaim
     void session.feedback?.clear('cursor')
@@ -701,14 +719,19 @@ export class BrowserHost {
     this.assertOwner(input.sessionId, input.owner)
     const session = this.#requireSession(input.sessionId)
     this.#assertCurrentPage(session, input.pageId, 'before reading content')
+    const diagnostic = isBrowserDiagnosticMode(input.mode)
+    if (diagnostic && (!input.owner || session.state.profileMode !== 'default'))
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Tab diagnostics require an owned browser page')
     const controlEpoch = session.state.controlEpoch
     this.#markWorking(session)
     await this.#waitForPage(session)
     this.#sessions.touch(input.sessionId)
     const content = await session.runWhileActive(async () => {
-      await this.#waitForPostActionSettlement(session, false)
       const driver = this.#requireSemanticDriver(session)
-      await driver.waitForObservationReady()
+      if (!diagnostic && !input.cursor) {
+        await this.#waitForPostActionSettlement(session, false)
+        await driver.waitForObservationReady()
+      }
       this.#assertReadingControl(session, input, controlEpoch)
       this.#assertCurrentPage(session, input.pageId, 'before reading settled content')
       session.refreshPageState()
@@ -717,7 +740,7 @@ export class BrowserHost {
         status: session.state.status === 'loading' ? 'loading' : 'ready',
         title: session.state.title,
         url: session.state.url,
-      })
+      }, session.diagnostics)
     })
     this.#assertReadingControl(session, input, controlEpoch)
     this.#assertCurrentPage(session, input.pageId, 'after reading content')
@@ -1155,6 +1178,7 @@ export class BrowserHost {
         : `buddy-browser-incognito:${sessionId}`,
       sessionId,
     }
+    let devToolsOpen = false
     const session: BrowserPageSession = new BrowserPageSession({
       getFreezeDelay: this.#getFreezeDelay,
       onActivityError: this.#onActivityError,
@@ -1162,7 +1186,13 @@ export class BrowserHost {
       createId: this.#createId,
       getDefaultZoomFactor: this.#getDefaultZoomFactor,
       operations: this.#operations,
-      onStateChanged: state => this.#emit({ kind: 'state', state }),
+      onStateChanged: (state) => {
+        if (devToolsOpen !== !!state.devToolsOpen) {
+          devToolsOpen = !!state.devToolsOpen
+          this.#sessions.setProtected(sessionId, 'devtools', devToolsOpen)
+        }
+        this.#emit({ kind: 'state', state })
+      },
       onGuestChanged: status => this.#emit({ kind: 'guest', status, sessionId, pageId: session.state.pageId }),
       onHumanInput: () => this.#acceptHumanPageInput(session),
       isCurrent: () => this.#sessions.get(sessionId) === session,

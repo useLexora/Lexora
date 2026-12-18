@@ -109,6 +109,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserCaptureScreenshot: 'lexora:browser:capture-screenshot',
   browserClearData: 'lexora:browser:clear-data',
   browserGetDataSummary: 'lexora:browser:get-data-summary',
+  browserSetDevToolsOpen: 'lexora:browser:set-devtools-open',
   browserSetZoomFactor: 'lexora:browser:set-zoom-factor',
   browserClose: 'lexora:browser:close',
   browserEnsureSession: 'lexora:browser:ensure-session',
