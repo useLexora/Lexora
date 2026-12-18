@@ -145,7 +145,7 @@ function createPolicy() {
     on: () => {},
     setPermissionCheckHandler: () => {},
     setPermissionRequestHandler: () => {},
-    webRequest: { onBeforeRequest: () => {}, onHeadersReceived: () => {} },
+    webRequest: { onBeforeRequest: () => {}, onHeadersReceived: () => {}, onBeforeRedirect: () => {}, onCompleted: () => {}, onErrorOccurred: () => {} },
   }
   return new BrowserSecurityPolicy({
     page: {

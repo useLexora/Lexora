@@ -10,6 +10,7 @@ import type {
   BrowserToolbarMenuActionKey,
 } from './browserToolbarMenu'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { DesktopIconName } from '@/shared/ui/icon/desktopIcons'
 import {
   ArrowClockwise16Regular,
   ArrowLeft16Regular,
@@ -58,8 +59,9 @@ const addressId = useId()
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
 
+const securityKind = computed(() => props.state?.pendingUrl ? 'pending' : props.state?.security.kind ?? 'blank')
 const securityIcon = computed(() => {
-  const kind = props.state?.security.kind ?? 'blank'
+  const kind = securityKind.value
   if (kind === 'certificate-error' || kind === 'insecure')
     return Warning16Regular
   if (kind === 'secure')
@@ -67,6 +69,8 @@ const securityIcon = computed(() => {
   return Globe16Regular
 })
 const securityLabel = computed(() => {
+  if (securityKind.value === 'pending')
+    return t('desktop.context.browserLoading')
   const security = props.state?.security
   if (!security || security.kind === 'blank')
     return t('desktop.context.browserSecurityBlank')
@@ -83,18 +87,21 @@ const securityLabel = computed(() => {
 })
 const isLoading = computed(() => props.state?.status === 'loading')
 const isIncognito = computed(() => props.state?.profileMode === 'incognito')
-const menuIconByAction: Record<BrowserToolbarMenuActionKey, Component> = {
-  'capture-screenshot': Camera20Regular,
-  'enter-incognito': TabInPrivate20Regular,
-  'exit-incognito': TabInPrivate20Regular,
-  'move-to-window': DetachWindowIcon,
-  'open-external': Open20Regular,
-  'show-file-in-folder': FolderOpen20Regular,
-}
+const menuIconByAction = {
+  'capture-screenshot': { component: Camera20Regular },
+  'close-devtools': { name: 'browserDevToolsActive' },
+  'enter-incognito': { component: TabInPrivate20Regular },
+  'exit-incognito': { component: TabInPrivate20Regular },
+  'move-to-window': { component: DetachWindowIcon },
+  'open-devtools': { name: 'browserDevTools' },
+  'open-external': { component: Open20Regular },
+  'show-file-in-folder': { component: FolderOpen20Regular },
+} satisfies Record<BrowserToolbarMenuActionKey, { name: DesktopIconName } | { component: Component }>
 const actions = computed(() => getBrowserToolbarMenuActions({
   canDetach: props.canDetach,
   busyAction: props.busyAction,
   controller: props.state?.controller ?? 'human',
+  devToolsOpen: props.state?.devToolsOpen ?? false,
   profileMode: props.state?.profileMode ?? 'default',
   url: props.state?.url ?? 'about:blank',
 }))
@@ -114,9 +121,16 @@ const menuOptions = computed<DropdownOption[]>(() => {
       : []),
     {
       disabled: action.disabled,
-      icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': menuIconByAction[action.key] }),
+      icon: () => h(DesktopIcon, { 'aria-hidden': true, ...menuIconByAction[action.key] }),
       key: action.key,
       label: t(action.labelKey),
+      props: action.checked === undefined
+        ? undefined
+        : {
+            'role': 'menuitemcheckbox',
+            'aria-checked': action.checked,
+            'aria-disabled': action.disabled,
+          },
     },
   ])]
 })
@@ -191,7 +205,7 @@ function selectAddress(event: FocusEvent): void {
     </label>
     <div
       class="desktop-browser-toolbar__address-shell flex min-w-0 h-9 flex-1 items-center border-1 border-solid border-transparent rounded-[0.625rem] bg-subtle focus-within:outline-solid focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-[-2px] hover:border-border focus-within:border-transparent focus-within:bg-surface"
-      :data-security-kind="state?.security.kind ?? 'blank'"
+      :data-security-kind="securityKind"
     >
       <ContentWindowTooltip placement="top">
         <template #trigger>

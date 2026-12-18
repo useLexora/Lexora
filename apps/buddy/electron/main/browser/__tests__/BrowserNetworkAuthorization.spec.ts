@@ -2,7 +2,7 @@ import type { NetworkAuthorizer } from '../../../../shared/network/networkAuthor
 import { describe, expect, it } from 'vitest'
 import { createFixture } from './browserHostFixture'
 
-interface Request { webContentsId?: number, resourceType: string, url: string, uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>, responseHeaders?: Record<string, string[]> }
+interface Request { id?: number, method?: string, webContentsId?: number, resourceType: string, url: string, uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>, responseHeaders?: Record<string, string[]> }
 
 function fixture() {
   const fixture = createFixture()
@@ -10,13 +10,46 @@ function fixture() {
   const requests = fixture.webContents.session.webRequest
   const before = requests.onBeforeRequest.mock.calls[0]![1] as (details: Request, callback: (result: { cancel: boolean }) => void) => void
   const headers = requests.onHeadersReceived.mock.calls[0]![0] as typeof before
-  const request = (url: string, extra: Partial<Request> = {}) => new Promise<{ cancel: boolean }>(resolve => before({ resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, ...extra }, resolve))
+  const request = (url: string, extra: Partial<Request> = {}) => new Promise<{ cancel: boolean }>(resolve => before({ id: 1, method: 'GET', resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, ...extra }, resolve))
   const response = (url: string, responseHeaders: Record<string, string[]>) => new Promise<{ cancel: boolean }>(resolve => headers({ resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, responseHeaders }, resolve))
   const run = <T>(authorize: NetworkAuthorizer, operation: () => Promise<T>, signal?: AbortSignal) => fixture.host.withNetworkAuthorization(state.sessionId, authorize, signal, operation)
   return { ...fixture, state, request, response, run }
 }
 
 describe('browser actual request authorization', () => {
+  it('only exempts bundled resources of the native DevTools frontend from unregistered page rejection', async () => {
+    const f = fixture()
+    const headers = f.webContents.session.webRequest.onHeadersReceived.mock.calls[0]![0] as (details: object, callback: (result: { cancel: boolean }) => void) => void
+    const receive = (url: string, type: string) => new Promise(resolve => headers({ webContentsId: 42, webContents: { getType: () => type }, resourceType: 'mainFrame', url }, resolve))
+    try {
+      const bundled = 'devtools://devtools/bundled/devtools_app.html'
+      expect(await receive(bundled, 'remote')).toEqual({ cancel: false })
+      expect(await receive(bundled, 'browserView')).toEqual({ cancel: true })
+      expect(await receive('https://example.test/', 'remote')).toEqual({ cancel: true })
+      expect(await receive('devtools://devtools/remote/test', 'remote')).toEqual({ cancel: true })
+    }
+    finally { f.host.dispose() }
+  })
+
+  it('does not release buffered diagnostics when access to the current page is denied', async () => {
+    const f = createFixture()
+    const { host } = f
+    const owner = { runId: 'run', buddyId: 'actor' }
+    const { sessionId, pageId } = host.ensureAgentSession('task', owner)
+    const url = 'https://example.test/diagnostics'
+    try {
+      await host.navigate(sessionId, url)
+      f.webContents.emit('console-message', { level: 'info', message: 'sample', lineNumber: 1, sourceId: url })
+      const read = () => host.read({ sessionId, pageId, owner, mode: 'console' })
+      await expect(host.withNetworkAuthorization(sessionId, async (target) => {
+        if (target === url)
+          throw new Error('access denied')
+      }, undefined, read)).rejects.toThrow('access denied')
+      await expect(host.withNetworkAuthorization(sessionId, async () => {}, undefined, read)).resolves.toMatchObject({ items: [{ message: 'sample' }] })
+    }
+    finally { host.dispose() }
+  })
+
   it('authorizes each redirected or subresource target before allowing Chromium to connect', async () => {
     const f = fixture()
     const targets: string[] = []

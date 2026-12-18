@@ -136,6 +136,11 @@ async function setZoom(factor: number | null) {
   if (!await browserView.setZoomFactor(factor))
     message.error(t('desktop.browser.zoomFailed'))
 }
+async function setDevToolsOpen(open: boolean) {
+  const pageId = browserState.value?.pageId
+  if (!await browserView.setDevToolsOpen(open) && interactive.value && browserState.value?.pageId === pageId)
+    message.error(t('desktop.context.browserDevToolsFailed'))
+}
 async function focusWindow() {
   const state = browserState.value
   if (!props.visible || !state?.pageId)
@@ -155,6 +160,8 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
     emit('detachTab')
   else if (action === 'capture-screenshot')
     void captureScreenshot()
+  else if (action === 'open-devtools' || action === 'close-devtools')
+    void setDevToolsOpen(action === 'open-devtools')
   else if (action === 'enter-incognito')
     void browserView.setProfileMode('incognito')
   else if (action === 'exit-incognito')

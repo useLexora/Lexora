@@ -96,6 +96,12 @@ export const browserSessionInputSchema: z.ZodType<DesktopBrowserSessionInput> = 
   sessionId: browserSessionIdSchema,
 }).strict()
 
+export const browserSetDevToolsOpenInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  open: z.boolean(),
+}).strict()
+
 export const browserSetZoomFactorInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   zoomFactor: browserZoomFactorSchema.nullable(),
@@ -122,6 +128,8 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
   owner: browserPageOwnerSchema.optional(),
   documentVersion: z.number().int().nonnegative().optional(),
+  devToolsOpen: z.boolean().optional(),
+  pendingUrl: browserPageUrlSchema.optional(),
   zoomFactor: browserZoomFactorSchema,
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),

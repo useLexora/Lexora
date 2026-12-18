@@ -497,7 +497,7 @@ export default {
   'desktop.settings.conversationAppearance': '对话外观',
   'desktop.settings.autostartDescription': '在登录系统后启动 Desktop 与本地 Runtime。',
   'desktop.settings.developerTools': '调试控制台',
-  'desktop.settings.developerToolsDescription': '允许使用开发者工具。',
+  'desktop.settings.developerToolsDescription': '允许在 Lexora 主窗口使用开发者工具。',
   'desktop.settings.notifications': '系统通知',
   'desktop.settings.notificationsDescription': '在等待审批、任务完成或任务失败时发送系统通知。',
   'desktop.settings.subtaskNotifications': '子任务通知',

@@ -11,6 +11,7 @@ import type {
   BrowserScreenshotRef,
 } from '../../../shared/browser'
 import type { BrowserObservationHeader, SemanticBrowserTarget } from './browserObservationProjection'
+import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import type { BrowserCursorPoint, BrowserPageFeedback } from './BrowserPageFeedback'
 import { randomUUID } from 'node:crypto'
 import {
@@ -528,7 +529,7 @@ export class SemanticBrowserDriver {
     }
   }
 
-  async read(input: BrowserReadOptions & Omit<SemanticBrowserObservationInput, 'mode'>): Promise<BrowserReadContent> {
+  async read(input: BrowserReadOptions & Omit<SemanticBrowserObservationInput, 'mode'>, diagnostics: BrowserPageDiagnostics): Promise<BrowserReadContent> {
     this.#assertActive()
     this.#ensureDebugger()
     const revision = this.#documentRevision
@@ -539,6 +540,7 @@ export class SemanticBrowserDriver {
           throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
       },
       connection: this.#connection,
+      diagnostics,
       documentRevision: revision,
       resolveTarget: target => this.resolveTarget(target),
     })

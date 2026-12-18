@@ -18,6 +18,7 @@ import {
   browserPresentationInputSchema,
   browserReturnControlInputSchema,
   browserSessionInputSchema,
+  browserSetDevToolsOpenInputSchema,
   browserSetProfileModeInputSchema,
   browserSetSurfaceInputSchema,
   browserSetZoomFactorInputSchema,
@@ -139,6 +140,13 @@ export function registerBrowserDesktopIpc(
   handle(DESKTOP_IPC_CHANNELS.browserClearData, async (_host, input) => (
     browserClearDataResultSchema.parse(await options.data.clear(browserClearDataInputSchema.parse(input)))
   ))
+  handle(DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      throw new Error('Developer tools require the trusted main frame')
+    const { sessionId, pageId, open } = browserSetDevToolsOpenInputSchema.parse(input)
+    requireWorkbenchSurface(sessionId)
+    host.setDevToolsOpen(sessionId, pageId, open)
+  })
   handle(DESKTOP_IPC_CHANNELS.browserSetZoomFactor, async (host, input) => {
     const { sessionId, zoomFactor } = browserSetZoomFactorInputSchema.parse(input)
     takeHumanControl(host, sessionId)
@@ -164,7 +172,7 @@ export function registerBrowserDesktopIpc(
   handle(DESKTOP_IPC_CHANNELS.browserNavigate, async (host, input) => {
     const { sessionId, url } = browserNavigateInputSchema.parse(input)
     takeHumanControl(host, sessionId)
-    return desktopBrowserStateSchema.parse(await host.navigate(sessionId, url))
+    return desktopBrowserStateSchema.parse(await host.navigate(sessionId, url, 'document-ready'))
   })
   handle(DESKTOP_IPC_CHANNELS.browserOpenArtifact, async (host, input) => {
     const { artifactId, sessionId } = browserOpenArtifactInputSchema.parse(input)

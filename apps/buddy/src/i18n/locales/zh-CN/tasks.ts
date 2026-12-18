@@ -215,6 +215,8 @@ export default {
   'desktop.context.browserAgentControlling': 'AI 正在控制',
   'desktop.context.browserAgentPaused': 'AI 已暂停，你已接管',
   'desktop.context.browserBack': '后退',
+  'desktop.context.browserDevTools': '开发者工具',
+  'desktop.context.browserDevToolsFailed': '无法切换当前网页的开发者工具',
   'desktop.context.browserCaptureScreenshot': '截图',
   'desktop.context.browserMoveToWindow': '移到独立窗口',
   'desktop.context.browserWindowTab': '独立窗口：{title}',
