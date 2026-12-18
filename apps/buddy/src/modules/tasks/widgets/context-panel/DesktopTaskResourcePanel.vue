@@ -86,10 +86,15 @@ function present(tab: TaskContextTab) {
 const groups = computed(() => [null, ...entries.value].map((entry, index) => {
   const id = entry?.id ?? 'main'
   const tabs = props.panel.groupTabs(id).map(present)
-  const title = entries.value.length > 1 ? t('desktop.context.windowNumber', { number: index }) : t('desktop.context.windowTitle')
-  return { entry, id, title, tabs }
+  return { entry, id, index, tabs }
 }))
-const windows = computed(() => groups.value.filter(group => group.entry && props.panel.groupIds.value.includes(group.id)).map(({ id, title }) => ({ id, title })))
+const windows = computed(() => groups.value
+  .filter(group => group.entry && props.panel.groupIds.value.includes(group.id))
+  .map(({ id, index }) => ({
+    id,
+    title: t('desktop.context.destinationWindow', { number: index }),
+    windowTitle: entries.value.length > 1 ? t('desktop.context.windowNumber', { number: index }) : t('desktop.context.windowTitle'),
+  })))
 const fileSpacePickerOverlay = computed(() => {
   const groupId = props.panel.fileSpacePickerGroup.value
   if (groupId === 'main')
@@ -98,7 +103,7 @@ const fileSpacePickerOverlay = computed(() => {
 })
 watchEffect(() => {
   for (const group of windows.value)
-    contentWindows.setTitle(group.id, group.title)
+    contentWindows.setTitle(group.id, group.windowTitle)
 })
 </script>
 

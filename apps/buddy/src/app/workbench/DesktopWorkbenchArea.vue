@@ -72,8 +72,8 @@ function focusContext(tab: TaskContextTab | null) {
     <template #context>
       <div class="flex flex-1 min-w-0 min-h-0" data-workbench-context>
         <DesktopTaskResourcePanel :panel="bindings.resources" :context="bindings.resourceContext" :language="language" :visible="contextVisible" @focus-tab="focusContext">
-          <template #header-actions="{ detachGroup }">
-            <WorkbenchResourcePanelActions :detach-group="detachGroup" :language="language" :maximized="panels.contextMaximized.value" :on-left="panels.contextOnLeft.value" :can-swap="tasksVisible" @swap="panels.swap" @toggle-maximize="panels.toggleMaximize" @close="bindings.resources.closePanel()" />
+          <template #header-actions="menuBindings">
+            <WorkbenchResourcePanelActions v-bind="menuBindings" :language="language" :maximized="panels.contextMaximized.value" :on-left="panels.contextOnLeft.value" :can-swap="tasksVisible" @swap="panels.swap" @toggle-maximize="panels.toggleMaximize" @close="bindings.resources.closePanel()" />
           </template>
           <template #view="{ viewId, visible }">
             <WorkbenchSurface :view-id="viewId" :visible="visible" />

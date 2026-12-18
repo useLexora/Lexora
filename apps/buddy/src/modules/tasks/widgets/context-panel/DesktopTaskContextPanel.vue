@@ -3,6 +3,7 @@ import type { ContentWindowPlacement } from '@buddy-electron/shared/desktopApi'
 import type { ContextPanelGroupTarget, ContextPanelTab } from '../../model/context-panel/taskContextPanel'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
+import type { ResourceGroupMenu } from '@/workbench/browser/useResourcePanelMenu'
 import type { WorkbenchLauncherAction } from '@/workbench/browser/useWorkbenchLaunchers'
 import { browserFaviconSchema } from '@buddy-shared/browser/browserDesktopSchemas'
 import { Code16Regular, Globe16Regular, WindowConsole20Regular } from '@vicons/fluent'
@@ -32,7 +33,7 @@ const emit = defineEmits<{
   pinTab: [tabId: string, pinned: boolean]
   selectTab: [tabId: string]
 }>()
-defineSlots<{ 'default'?: () => unknown, 'header-actions'?: () => unknown, 'toolbar'?: () => unknown }>()
+defineSlots<{ 'default'?: () => unknown, 'header-actions'?: (props: { groupMenu: ResourceGroupMenu }) => unknown, 'toolbar'?: () => unknown }>()
 
 const failedFavicons = reactive(new WeakSet<ContextPanelTab>())
 function canDisplayFavicon(tab: ContextPanelTab) {
@@ -51,8 +52,8 @@ function canDisplayFavicon(tab: ContextPanelTab) {
     <template v-if="$slots.toolbar" #toolbar>
       <slot name="toolbar" />
     </template>
-    <template v-if="$slots['header-actions']" #header-actions>
-      <slot name="header-actions" />
+    <template v-if="$slots['header-actions']" #header-actions="bindings">
+      <slot name="header-actions" v-bind="bindings" />
     </template>
     <slot />
   </WorkbenchResourcePanel>

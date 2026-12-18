@@ -39,9 +39,9 @@ test('two context windows keep different live pages across task changes; merging
     await expect.poll(() => members(second.child)).toEqual([b.id, changesB])
     await expect.poll(() => owners(app, pair)).toEqual([[first.windowId], [second.windowId]])
   }
-  await tab(first.child, a.id).click({ button: 'right' })
   const merge = `context-group-to-${second.group}`
-  await expect((await popupDocument(first.child)).getByTestId(merge)).toBeVisible()
+  await panel(first.child).getByTestId('context-panel-more').click()
+  await expect((await popupDocument(first.child, `[data-testid="${merge}"]`)).getByTestId(merge)).toBeVisible()
   await expect(page.getByTestId(merge)).toHaveCount(0)
   await expect.poll(() => owners(app, pair)).toEqual([[first.windowId], [second.windowId]])
   await chooseClosingAction(first.child, merge)
@@ -53,7 +53,8 @@ test('two context windows keep different live pages across task changes; merging
   await menu(second.child, changesB, 'context-tab-main')
   await expect.poll(() => members(page)).toEqual([changesB])
   await expect.poll(() => members(second.child)).toEqual([b.id, a.id, changes])
-  await menu(second.child, a.id, 'context-group-main', { closesWindow: true })
+  await panel(second.child).getByTestId('context-panel-more').click()
+  await chooseClosingAction(second.child, 'context-group-main')
   await expect.poll(() => members(page)).toEqual([b.id, changesB])
   await tab(page, b.id).click()
   await expect.poll(() => owners(app, pair)).toEqual([[], [main]])
