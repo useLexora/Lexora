@@ -76,6 +76,8 @@ export class InputMaterialProjector {
             if (resource?.workspaceReference)
               return { kind: 'workspace', name: resource.workspaceReference.name, workspaceReference: resource.workspaceReference }
             const localReference = resource?.localReference
+            if (localReference && resource.desktopVersion)
+              return { kind: 'desktop', name: localReference.name, mimeType: localReference.mimeType, sizeBytes: localReference.sizeBytes }
             if (localReference && !resource.attachmentId)
               return { kind: 'local', name: localReference.name, localReference }
             const index = resource?.attachmentId ? ids.indexOf(resource.attachmentId) : composer.resourceIds.indexOf(resourceId)

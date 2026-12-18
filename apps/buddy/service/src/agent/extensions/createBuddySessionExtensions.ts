@@ -15,6 +15,7 @@ import type { ImageBlobStore } from '../../attachments/ImageBlobStore'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { McpToolScope } from '../../connectors/mcp/McpConnectorService'
+import type { ReferenceSnapshotAccessOptions } from '../../conversations/ReferenceSnapshotAccess'
 import type { DirectoryGrantService } from '../../directories/DirectoryGrantService'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
@@ -39,6 +40,7 @@ import type { BuddyToolExposureResolver } from './discovery/toolDiscoveryContrac
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
+import { ReferenceSnapshotAccess } from '../../conversations/ReferenceSnapshotAccess'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
 import { createImageReadingCapability } from '../../images/imageReadingExtension'
 import { classifyPath } from '../../permissions/classifyPath'
@@ -73,6 +75,7 @@ import { createToolPolicyExtension } from './toolPolicyExtension'
 export interface BuddySessionExtensionServices {
   codemodeWorkers: CodemodeWorkerPool
   resolveInputAttachment?: (conversationId: string, runId: string, attachmentId: string, sourceMessageId: string, signal: AbortSignal) => { sourceMessageId: string, referenceId: string } | undefined
+  desktopReferences?: Pick<ReferenceSnapshotAccessOptions, 'references' | 'executions' | 'attachments'>
   getInputProjection?: ExtensionReferenceRepository['inputProjection']
   networkPermissions?: NetworkPermissionsStore
   imageReading?: Pick<ImageReadingService, 'read' | 'allowsNativeInput'>
@@ -358,8 +361,21 @@ export async function createBuddySessionExtensions(
           getProfile: getFileExecutionProfile,
           signal: lifetime.signal,
         })
+        const references = services.desktopReferences && new ReferenceSnapshotAccess({
+          ...services.desktopReferences,
+          conversationId: options.conversationId,
+          getRunId: () => runContext.current?.runId,
+          signal: lifetime.signal,
+          linuxWorkspace: linux.environment,
+          linuxSessionWorkspace: linux,
+        })
         capabilities.push(preview, createDesktopCapability({
           cwd: options.canonicalRoot,
+          bindDesktop: references && ((input, signal) => {
+            if (toolScope?.denial('lexora_reference_read') !== null)
+              throw new Error('REFERENCE_NOT_AUTHORIZED')
+            return references.bindDesktop(input, signal)
+          }),
           getRunContext: () => runContext.current,
           getProfile: getFileExecutionProfile,
           toolResults,

@@ -1,7 +1,10 @@
 import { Buffer } from 'node:buffer'
+import { mkdtemp, open, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { strToU8, Zip, ZipDeflate, zipSync } from 'fflate'
-import { describe, expect, it } from 'vitest'
-import { withAttachmentZip } from '../attachmentZip'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { withAttachmentZip, withAttachmentZipFile } from '../attachmentZip'
 
 const signal = new AbortController().signal
 function sample(name = 'file.md', text = 'x'.repeat(3000)) {
@@ -112,5 +115,112 @@ describe('bounded ZIP snapshots', () => {
       controller.abort(new Error('aborted'))
       return pending
     })).rejects.toThrow('aborted')
+  })
+})
+
+async function archiveHandle(bytes?: Buffer) {
+  const root = await mkdtemp(join(tmpdir(), 'buddy-zip-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const handle = await open(join(root, 'archive.zip'), 'wx+')
+  onTestFinished(() => handle.close())
+  if (bytes)
+    await handle.write(bytes, 0, bytes.length, 0)
+  return handle
+}
+
+describe('range-based ZIP files', () => {
+  it.skipIf(process.platform === 'win32').each([
+    { mib: 1920, zeroCrc: 0xA78F4DCA },
+    { mib: 3072, zeroCrc: 0x480BBE37 },
+  ])('reads text past a $mib MiB sparse member without consuming or closing the borrowed handle', async ({ mib, zeroCrc }) => {
+    const gap = mib * 1024 * 1024
+    const text = '范围🌱'.repeat(16000)
+    const bytes = Buffer.from(zipSync({ 'huge.txt': new Uint8Array(), 'note.txt': strToU8(text) }, { level: 0 }))
+    const split = 30 + bytes.readUInt16LE(26)
+    const central = bytes.readUInt32LE(bytes.length - 6)
+    const second = central + 46 + bytes.readUInt16LE(central + 28)
+    for (const offset of [14, central + 16]) {
+      bytes.writeUInt32LE(zeroCrc, offset)
+      bytes.writeUInt32LE(gap, offset + 4)
+      bytes.writeUInt32LE(gap, offset + 8)
+    }
+    bytes.writeUInt32LE(split + gap, second + 42)
+    bytes.writeUInt32LE(central + gap, bytes.length - 6)
+    const handle = await archiveHandle()
+    await handle.write(bytes, 0, split, 0)
+    await handle.write(bytes, split, bytes.length - split, split + gap)
+    const { size } = await handle.stat()
+    expect(size).toBe(gap + bytes.length)
+    const cursor = Buffer.alloc(1)
+    await handle.read(cursor, 0, 1, null)
+    const reads = vi.spyOn(handle, 'read')
+    const result = await withAttachmentZipFile(handle, size, signal, async (zip) => {
+      expect(zip.members[0]).toMatchObject({ name: 'huge.txt', sizeBytes: gap, skip: 'size_limit' })
+      await expect(zip.read(zip.members[0]!)).rejects.toThrow('ZIP_MEMBER_SIZE_LIMIT')
+      return zip.read(zip.members[1]!)
+    })
+    expect(result).toBe(text)
+    const ranges = await Promise.all(reads.mock.results.map(result => result.value))
+    expect(ranges.reduce((total, range) => total + range.bytesRead, 0)).toBeLessThan(256 * 1024)
+    reads.mockRestore()
+    await handle.read(cursor, 0, 1, null)
+    expect(cursor.toString()).toBe('K')
+    const payload = split + gap + 30 + bytes.readUInt16LE(split + 26)
+    await handle.write(Buffer.from('!'), 0, 1, payload)
+    await expect(withAttachmentZipFile(handle, size, signal, async zip => zip.read(zip.members[1]!))).rejects.toThrow('ZIP_SIZE_OR_CRC_MISMATCH')
+    await handle.write(Buffer.from('!'), 0, 1, 30)
+    await expect(withAttachmentZipFile(handle, size, signal, async zip => zip.members)).rejects.toThrow('ZIP_INVALID_LOCAL_RECORD')
+  })
+
+  it('batches dense metadata reads and keeps central-directory IDs beyond the snapshot limits', async () => {
+    const many = Object.fromEntries(Array.from({ length: 10001 }, (_, i) => [`${'x'.repeat(68)}/${i}.txt`, strToU8(String(i))]))
+    const bytes = Buffer.from(zipSync(many, { level: 0 }))
+    const handle = await archiveHandle(bytes)
+    const reads = vi.spyOn(handle, 'read')
+    const result = await withAttachmentZipFile(handle, bytes.length, signal, async (zip) => {
+      expect(zip.members).toHaveLength(10001)
+      expect(zip.members[10000]?.memberId).toBe('entry-10000')
+      return zip.read(zip.members[10000]!)
+    })
+    expect(result).toBe('10000')
+    expect(reads.mock.results.length).toBeLessThan(2000)
+    reads.mockRestore()
+  })
+
+  it('rejects excessive directory declarations and ZIP64 markers on skipped entries', async () => {
+    const bytes = sample('asset.bin')
+    const end = bytes.length - 22
+    const central = bytes.readUInt32LE(end + 16)
+    const handle = await archiveHandle()
+    async function listBytes() {
+      await handle.write(bytes, 0, bytes.length, 0)
+      return withAttachmentZipFile(handle, bytes.length, signal, async zip => zip.members)
+    }
+    bytes.writeUInt32LE(0xFFFFFFFF, 22)
+    bytes.writeUInt32LE(0xFFFFFFFF, central + 24)
+    await expect(listBytes()).rejects.toThrow('ZIP64_UNSUPPORTED')
+    bytes.writeUInt16LE(32769, end + 8)
+    bytes.writeUInt16LE(32769, end + 10)
+    await expect(listBytes()).rejects.toThrow('ZIP_INDEX_LIMIT')
+  })
+
+  it('checks streaming descriptors and preserves the caller handle on abort, truncation and rejection', async () => {
+    const bytes = descriptorZip()
+    const handle = await archiveHandle(bytes)
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    await expect(withAttachmentZipFile(handle, bytes.length, controller.signal, async (zip) => {
+      const pending = zip.read(zip.members[0]!)
+      controller.abort(reason)
+      return pending
+    })).rejects.toBe(reason)
+    expect(await withAttachmentZipFile(handle, bytes.length, signal, async zip => zip.read(zip.members[0]!))).toBe('<ok/>')
+    const listFile = (size: number) => withAttachmentZipFile(handle, size, signal, async zip => zip.members)
+    await expect(listFile(0xFFFFFFFF)).rejects.toThrow('ZIP_SIZE_LIMIT')
+    await expect(listFile(bytes.length + 1)).rejects.toThrow('ZIP_INVALID_RANGE')
+    const central = bytes.readUInt32LE(bytes.length - 6)
+    await handle.write(Buffer.alloc(4), 0, 4, central - 4)
+    await expect(listFile(bytes.length)).rejects.toThrow('ZIP_INVALID_DESCRIPTOR')
+    expect((await handle.stat()).size).toBe(bytes.length)
   })
 })

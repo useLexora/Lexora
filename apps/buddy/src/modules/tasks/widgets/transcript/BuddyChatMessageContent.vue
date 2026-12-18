@@ -12,7 +12,8 @@ import { buddyPromptDirectiveToText } from '@buddy-shared/conversation/buddyUser
 import { computed, useTemplateRef } from 'vue'
 import { useBuddyIdentity } from '@/modules/buddies'
 import BuddyChatMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
-import { resolveBuddyAttachmentPreviewUrl, resolveMessageResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
+import { resolveBuddyAttachmentPreviewUrl } from '../../model/attachments/chatAttachmentView'
+import { messageReferenceView } from '../../model/composer/composerFileInput'
 import { getInputMaterialViews, inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { getChatMessageDisplayText, getChatMessageImageLabels, getChatMessageUserContent } from '../../model/transcript/chatMessageContent'
 import { useArtifactActions } from '../artifacts/artifactActionsContext'
@@ -67,13 +68,16 @@ const text = computed(() => getChatMessageDisplayText(
 const hasText = computed(() => text.value.trim().length > 0)
 const structuredUserContent = computed(() => getChatMessageUserContent(props.message))
 const imageLabels = computed(() => getChatMessageImageLabels(props.message))
-const attachmentByResourceId = computed(() => {
+const resourceViews = computed(() => {
   const attachmentsById = new Map(
     props.message.attachments.map(attachment => [attachment.attachmentId, attachment]),
   )
   return new Map(structuredUserContent.value?.resourceSnapshots.flatMap((snapshot) => {
-    const attachment = attachmentsById.get(snapshot.attachmentId ?? '') ?? snapshot.workspaceReference ?? snapshot.localReference
-    return attachment ? [[snapshot.resourceId, attachment] as const] : []
+    const attachment = attachmentsById.get(snapshot.attachmentId ?? '')
+    const view = attachment
+      ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveBuddyAttachmentPreviewUrl(attachment) }
+      : messageReferenceView(snapshot, props.message.conversationId)
+    return view ? [[snapshot.resourceId, view] as const] : []
   }) ?? [])
 })
 const materials = computed(() => {
@@ -81,8 +85,8 @@ const materials = computed(() => {
   if (!structured)
     return props.message.attachments.map(attachment => ({ kind: 'resource' as const, id: attachment.attachmentId, resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveBuddyAttachmentPreviewUrl(attachment), imageLabel: imageLabels.value.get(attachment.attachmentId) }))
   return getInputMaterialViews(structured.userContent, (id) => {
-    const attachment = attachmentByResourceId.value.get(id)
-    return attachment ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveMessageResourcePreviewUrl(attachment, props.message.conversationId), imageLabel: imageLabels.value.get(id) } : undefined
+    const view = resourceViews.value.get(id)
+    return view && { ...view, imageLabel: imageLabels.value.get(id) }
   })
 })
 const hasStructuredBody = computed(() => hasText.value || structuredUserContent.value?.userContent.body.some(paragraph => paragraph.content.some(node => node.type === 'quote_ref' || node.type === 'session_ref')))
@@ -170,8 +174,8 @@ function handleMarkdownLink(href: string) {
             :data-actor-id="node.actorId"
           >@{{ node.name }}</span>
           <BuddyChatResourceReference
-            v-else-if="node.type === 'resource_ref' && attachmentByResourceId.get(node.resourceId)"
-            :attachment="attachmentByResourceId.get(node.resourceId)!"
+            v-else-if="node.type === 'resource_ref' && resourceViews.has(node.resourceId)"
+            :attachment="resourceViews.get(node.resourceId)!.resource"
             :image-label="imageLabels.get(node.resourceId)"
             :language="language"
             :resource-id="node.resourceId"

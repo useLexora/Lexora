@@ -162,7 +162,7 @@ describe('createBuddySession', () => {
       expect(request.prompt).not.toMatch(/Windows|PowerShell|win32/i)
       expect(request.prompt.includes('/bin/bash')).toBe(executionProfile !== 'read_only')
       expect(request.prompt).not.toContain(root)
-      expect(request.prompt.includes('Use lexora_host_shell')).toBe(executionProfile !== 'read_only')
+      expect(request.prompt.includes('lexora_host_shell')).toBe(names.includes('lexora_host_shell'))
       expect(snapshot?.systemPromptTokens).toBe(request.usage.systemPromptTokens)
       const reader = result.session.agent.state.tools.find(tool => tool.name === 'read')!
       const reply = await reader.execute('wsl-read', { path: 'note.txt' })

@@ -76,8 +76,16 @@ describe('non-isolated Linux workspace shell', () => {
       expect((await classify(workspace)).approval?.reuse?.source).not.toEqual(approval?.reuse?.source)
     for (const changed of [{ ...input, command: 'ls' }, { ...input, workdir: '.' }])
       expect((await classify(ssh, changed)).approval?.reuse?.operation).not.toEqual(approval?.reuse?.operation)
-    const { capability, signal } = fixture(ssh)
-    expect(await capability.classify({ ...event, input: { ...input, workdir: '../other' } }, signal)).toEqual({ blocked: true, reason: 'INVALID_PATH' })
+  })
+
+  it.each([ssh, wsl])('binds arbitrary initial directories to the actual shell approval without guessing access', async (workspace) => {
+    const sibling = await classify(workspace, { ...input, workdir: '../other' })
+    const absolute = await classify(workspace, { ...input, workdir: '/media/arbitrary path' })
+    expect(sibling.executionCwd).toBe('/home/tester/other')
+    expect(absolute.executionCwd).toBe('/media/arbitrary path')
+    expect(absolute.approval?.reuse?.source).not.toEqual(sibling.approval?.reuse?.source)
+    const { capability, signal } = fixture(workspace)
+    expect(await capability.classify({ ...event, input: { ...input, workdir: '/bad\0path' } }, signal)).toEqual({ blocked: true, reason: 'INVALID_PATH' })
   })
 
   it.each([ssh, wsl])('rejects reusing shell approval for the same path after changing space or directory grants', async (workspace) => {

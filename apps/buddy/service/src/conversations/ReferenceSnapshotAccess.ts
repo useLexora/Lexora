@@ -9,7 +9,10 @@ import { isTextAttachmentMimeType } from '../../../shared/conversation/attachmen
 import { resourceQuoteSnapshot } from '../../../shared/conversation/buddyResourceQuoteText'
 import { readTextMaterialPage, TEXT_MATERIAL_READ_MAX_BYTES } from '../../../shared/conversation/textMaterialRead'
 
-export interface ReferenceSnapshotAccessOptions extends Pick<BuddyCapabilityContext, 'linuxWorkspace'> {
+import { readDesktopRange, withDesktopFile } from '../attachments/desktopReference'
+import { LinuxTextPageReader } from '../spaces/linuxTextPage'
+
+export interface ReferenceSnapshotAccessOptions extends Pick<BuddyCapabilityContext, 'linuxWorkspace' | 'linuxSessionWorkspace'> {
   conversationId: string
   getRunId: () => string | undefined
   references: ExtensionReferenceRepository
@@ -20,6 +23,7 @@ export interface ReferenceSnapshotAccessOptions extends Pick<BuddyCapabilityCont
 
 export class ReferenceSnapshotAccess {
   readonly options: ReferenceSnapshotAccessOptions
+  readonly #desktopText = new LinuxTextPageReader()
 
   constructor(options: ReferenceSnapshotAccessOptions) {
     this.options = options
@@ -51,7 +55,7 @@ export class ReferenceSnapshotAccess {
           referenceId: snapshot.referenceId,
           sourceMessageId: snapshot.sourceMessageId,
           kind: 'attachment' as const,
-          sourceKind: 'attachment',
+          sourceKind: snapshot.desktop ? 'desktop' : 'attachment',
           title: snapshot.record.name,
           sizeBytes: snapshot.record.sizeBytes,
           ...this.options.linuxWorkspace || !isTextAttachmentMimeType(snapshot.record.mimeType) ? { mimeType: snapshot.record.mimeType, textReadable: isTextAttachmentMimeType(snapshot.record.mimeType) } : {},
@@ -103,6 +107,13 @@ export class ReferenceSnapshotAccess {
     this.bindAttachment(input, signal, 'text')
   }
 
+  bindDesktop(input: { sourceMessageId: string, referenceId: string }, signal?: AbortSignal) {
+    const { desktop, assertCurrent } = this.bindAttachment(input, signal)
+    if (!desktop)
+      throw new Error('REFERENCE_NOT_AUTHORIZED')
+    return { desktop, assertCurrent }
+  }
+
   bindAttachment(input: { sourceMessageId: string, referenceId: string }, signal?: AbortSignal, format?: 'text' | 'archive') {
     const captured = this.#capture(signal)
     const identity = { sourceMessageId: input.sourceMessageId, referenceId: input.referenceId, archiveOnly: format === 'archive' }
@@ -114,13 +125,16 @@ export class ReferenceSnapshotAccess {
       sourceMessageId: identity.sourceMessageId,
       referenceId: identity.referenceId,
       attachmentId: snapshot.attachmentId,
+      desktop: snapshot.desktop,
       name: snapshot.record.name,
       sizeBytes: snapshot.record.sizeBytes,
       assertCurrent: (signal?: AbortSignal) => {
         this.#assertCurrent(captured, signal)
         const current = this.#requireAttachment(captured.scope, identity)
-        if (current.attachmentId !== snapshot.attachmentId || current.record.storedPath !== snapshot.record.storedPath || current.record.sizeBytes !== snapshot.record.sizeBytes)
+        if (current.attachmentId !== snapshot.attachmentId || current.desktop?.desktopVersion !== snapshot.desktop?.desktopVersion
+          || current.location !== snapshot.location || current.record.sizeBytes !== snapshot.record.sizeBytes) {
           throw new Error('REFERENCE_SCOPE_CHANGED')
+        }
       },
     }
   }
@@ -129,9 +143,34 @@ export class ReferenceSnapshotAccess {
     if (input.kind !== 'attachment')
       return this.read(input, signal)
     const snapshot = this.bindAttachment(input, signal, 'text')
-    const text = await this.options.attachments!.readText(snapshot.attachmentId, null, this.options.conversationId, {
+    const active = signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal
+    if (snapshot.desktop) {
+      const { desktopVersion, localReference: file } = snapshot.desktop
+      const page = await withDesktopFile(snapshot.desktop, active, handle => this.#desktopText.readUnits({
+        identity: desktopVersion,
+        path: file.path,
+        size: file.sizeBytes,
+        read: (start, length) => readDesktopRange(handle, start, length, active),
+      }, input.offset, input.limit, active)).catch((error: unknown) => {
+        active.throwIfAborted()
+        if (error instanceof Error && !('code' in error))
+          throw error
+        throw new Error('REFERENCE_FILE_UNAVAILABLE')
+      })
+      snapshot.assertCurrent(active)
+      return {
+        sourceMessageId: snapshot.sourceMessageId,
+        referenceId: snapshot.referenceId,
+        kind: 'attachment' as const,
+        sourceKind: 'desktop',
+        title: snapshot.name,
+        state: 'current' as const,
+        ...page,
+      }
+    }
+    const text = await this.options.attachments!.readText(snapshot.attachmentId!, null, this.options.conversationId, {
       runId: snapshot.runId,
-      signal: signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal,
+      signal: active,
     })
     snapshot.assertCurrent(signal)
     return {
@@ -170,11 +209,19 @@ export class ReferenceSnapshotAccess {
       return { items: [], total: 0 }
     const includeBinary = !!this.options.linuxWorkspace
     const selection = this.#attachmentSelection(scope)
-    const page = this.options.references.attachmentSnapshots(scope, { ...input, includeBinary, selection })
-    const items = page.items.flatMap((snapshot) => {
+    const includeDesktop = includeBinary && !!this.options.linuxSessionWorkspace
+    const page = this.options.references.attachmentSnapshots(scope, { ...input, includeBinary, includeDesktop, selection })
+    const items = page.items.flatMap((snapshot): Array<typeof snapshot & {
+      record: { name: string, sizeBytes: number, mimeType: string }
+      location: string
+    }> => {
+      if (snapshot.desktop) {
+        const record = snapshot.desktop.localReference
+        return [{ ...snapshot, record, location: record.path }]
+      }
       try {
         const record = this.options.attachments!.getInputMetadata([snapshot.attachmentId], scope.conversationId)[0]
-        return record ? [{ ...snapshot, record }] : []
+        return record ? [{ ...snapshot, record, location: record.storedPath }] : []
       }
       catch { return [] }
     })

@@ -12,6 +12,7 @@ const resourceSchema = z.object({
   sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 }).strict()
 
+export const desktopVersionSchema = z.string().regex(/^[a-f0-9]{64}$/)
 export const buddyLocalResourceSchema = resourceSchema.readonly()
 export const buddyWorkspaceResourceSchema = resourceSchema.extend({
   path: localResourcePathSchema.refine(path => path.startsWith('/') && !path.includes('\\')),

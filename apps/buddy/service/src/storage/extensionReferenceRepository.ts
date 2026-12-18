@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { BuddyMessageQuote, BuddyResourceQuote, BuddyViewQuote } from '../../../shared/conversation/buddyUserContent'
+import type { DesktopReference } from '../attachments/desktopReference'
 import type { ConversationBranchLineage } from './conversationHistoryRepository'
 import type { SessionReferenceScope } from './sessionReferenceRepository'
 import { isDeepStrictEqual } from 'node:util'
@@ -19,6 +20,10 @@ const inputProjectionSchema = z.object({
 })
 
 interface ReferenceRow { value: string, message_id: string }
+type AttachmentIdentity = { sourceMessageId: string, referenceId: string, sequence: number } & (
+  | { attachmentId: string, desktop?: never }
+  | { desktop: DesktopReference, attachmentId?: never }
+)
 export interface ExtensionReferenceSnapshot { sourceMessageId: string, quote: BuddyViewQuote }
 export type ReferenceSnapshot = { sourceMessageId: string } & (
   | { kind: 'message', quote: BuddyMessageQuote }
@@ -84,6 +89,7 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
       attachmentId?: string
       archiveOnly?: boolean
       includeBinary?: boolean
+      includeDesktop?: boolean
       selection?: { attachmentIds: readonly string[], messageIds: readonly string[] }
     } = {}) {
       const { parameters, sql } = inputs(scope)
@@ -95,11 +101,14 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
         parameters.push(JSON.stringify(input.selection.attachmentIds), JSON.stringify(input.selection.messageIds))
       if (input.attachmentId)
         parameters.push(input.attachmentId)
+      const desktop = input.includeDesktop && !input.attachmentId
+      if (desktop && input.selection)
+        parameters.push(JSON.stringify(input.selection.messageIds))
       if (input.sourceMessageId)
         parameters.push(input.sourceMessageId)
       if (input.referenceId)
         parameters.push(input.referenceId)
-      const selection = `WITH inputs AS (${sql})
+      const selection = `WITH inputs AS (${sql}), files AS (
         SELECT resource.value, inputs.message_id, sequence FROM inputs,
           json_each(inputs.content_json, '$.resourceSnapshots') AS resource
         JOIN attachments ON attachments.id = json_extract(resource.value, '$.attachmentId')
@@ -116,14 +125,34 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
               OR inputs.message_id IN (SELECT value FROM json_each(?)))`
             : ''}
           ${input.attachmentId ? 'AND attachments.id = ?' : ''}
-          ${input.sourceMessageId ? 'AND inputs.message_id = ?' : ''}
-          ${input.referenceId ? 'AND json_extract(resource.value, \'$.resourceId\') = ?' : ''}`
+          ${desktop
+            ? `UNION ALL
+            SELECT resource.value, inputs.message_id, sequence FROM inputs,
+              json_each(inputs.content_json, '$.resourceSnapshots') AS resource
+            WHERE json_type(resource.value, '$.desktopVersion') = 'text'
+              AND json_extract(resource.value, '$.localReference.kind') = 'file'
+              AND json_type(resource.value, '$.attachmentId') IS NULL
+              ${input.selection ? 'AND inputs.message_id IN (SELECT value FROM json_each(?))' : ''}
+              ${input.archiveOnly
+                ? `AND (json_extract(resource.value, '$.localReference.name') LIKE '%.zip'
+                OR json_extract(resource.value, '$.localReference.mimeType') IN ('application/zip', 'application/x-zip-compressed', 'application/octet-stream'))`
+                : ''}`
+            : ''}
+        ) SELECT * FROM files WHERE 1
+          ${input.sourceMessageId ? 'AND message_id = ?' : ''}
+          ${input.referenceId ? 'AND json_extract(value, \'$.resourceId\') = ?' : ''}`
       const total = Number((database.prepare(`SELECT COUNT(*) AS total FROM (${selection})`).get(...parameters) as { total: number }).total)
       const rows = database.prepare(`${selection} ORDER BY sequence DESC, json_extract(value, '$.resourceId') LIMIT ? OFFSET ?`)
         .all(...parameters, input.limit ?? 20, input.offset ?? 0) as { value: string, message_id: string, sequence: number }[]
-      const items = rows.flatMap((row) => {
+      const items = rows.flatMap((row): AttachmentIdentity[] => {
         const parsed = buddyUserMessageResourceSnapshotSchema.safeParse(JSON.parse(row.value))
-        return parsed.success && parsed.data.attachmentId ? [{ sourceMessageId: row.message_id, referenceId: parsed.data.resourceId, attachmentId: parsed.data.attachmentId, sequence: row.sequence }] : []
+        if (!parsed.success)
+          return []
+        const { resourceId, attachmentId, localReference, desktopVersion } = parsed.data
+        const id = { sourceMessageId: row.message_id, referenceId: resourceId, sequence: row.sequence }
+        if (desktop && localReference && desktopVersion)
+          return [{ ...id, desktop: { localReference, desktopVersion } }]
+        return attachmentId ? [{ ...id, attachmentId }] : []
       })
       return { items, total }
     },

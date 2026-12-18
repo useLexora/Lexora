@@ -1,6 +1,10 @@
+import type { BuddyUserMessageResourceSnapshot } from '@buddy-shared/conversation/buddyUserContent'
 import type { BuddyComposerResource, BuddyComposerSourceOrigin } from '@buddy-shared/conversation/composerResource'
+import type { InputResourceView } from '../materials/inputMaterialView'
 import { BUDDY_MEDIA_EXTENSIONS, BUDDY_MEDIA_FILE_BYTES_LIMIT, normalizeAttachmentMimeType } from '@buddy-shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_EXTENSIONS, getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
+import { localResourcePathSchema } from '@buddy-shared/conversation/localResource'
+import { resolveMessageResourcePreviewUrl } from '../attachments/chatAttachmentView'
 
 const textExtensions = new Set<string>(BUDDY_TEXT_ATTACHMENT_EXTENSIONS)
 
@@ -15,7 +19,7 @@ export function composerFileKind(file: File) {
   return getAttachmentKind(mediaType ?? normalizeAttachmentMimeType(file.type))
 }
 
-export function exceedsFileCopyLimit(file: File): boolean {
+export function exceedsSnapshotLimit(file: File): boolean {
   const kind = composerFileKind(file)
   if (kind === 'text')
     return file.size > BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT
@@ -27,22 +31,36 @@ export function exceedsFileCopyLimit(file: File): boolean {
 export type ComposerInputResource = Pick<BuddyComposerResource, 'kind' | 'mimeType' | 'resourceId' | 'localReference' | 'sourcePath'> & {
   attachmentId?: string
   source?: BuddyComposerSourceOrigin
+  state?: BuddyComposerResource['state']
 }
 
 export function workspaceReferenceOf(resource: ComposerInputResource) {
   return resource.source && 'workspaceReference' in resource.source ? resource.source.workspaceReference : undefined
 }
 
-export function requiresLocalFileAccess(resource: ComposerInputResource): boolean {
+export function localReferenceOf(resource: ComposerInputResource) {
+  return resource.localReference ?? (resource.source && 'localReference' in resource.source ? resource.source.localReference : undefined)
+}
+
+export function isInvalidDesktopReference(resource: ComposerInputResource): boolean {
   if (workspaceReferenceOf(resource))
     return false
   if (resource.kind === 'directory')
     return true
-  if (resource.attachmentId || (resource.source && 'attachmentId' in resource.source))
+  const reference = localReferenceOf(resource)
+  if (reference)
+    return reference.kind !== 'file' || !localResourcePathSchema.safeParse(reference.path).success
+  if (!resource.sourcePath || resource.attachmentId || (resource.source && 'attachmentId' in resource.source))
     return false
-  if (resource.source && 'localReference' in resource.source) {
-    const { origin, localReference } = resource.source
-    return !(localReference.kind === 'file' && origin && 'artifactId' in origin)
+  return resource.state !== 'importing' && resource.state !== 'failed'
+}
+
+export function messageReferenceView(snapshot: BuddyUserMessageResourceSnapshot, conversationId?: string): InputResourceView | undefined {
+  const reference = snapshot.workspaceReference ?? snapshot.localReference
+  if (!reference)
+    return undefined
+  return {
+    resource: { ...reference, path: snapshot.desktopVersion ? undefined : reference.path, state: 'ready' },
+    previewUrl: conversationId && !snapshot.desktopVersion ? resolveMessageResourcePreviewUrl(reference, conversationId) : null,
   }
-  return Boolean(resource.localReference || resource.sourcePath)
 }

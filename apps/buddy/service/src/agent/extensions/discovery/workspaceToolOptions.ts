@@ -13,7 +13,7 @@ const groups: Pick<BuddyToolDisclosurePolicy, 'source' | 'tools'>[] = [
   DESKTOP_SKILL_DISCLOSURE,
   {
     source: REFERENCE_TOOL_SOURCE,
-    tools: [{ ...REFERENCE_TOOLS.materialize, title: 'Copy saved attachment to Linux workspace' }],
+    tools: [{ ...REFERENCE_TOOLS.materialize, title: 'Copy attached file to Linux workspace' }],
   },
   {
     source: { kind: 'builtin', id: 'workspace', title: 'Linux workspace preview' },

@@ -1,5 +1,6 @@
 import type { AssistantMessage, ImageContent, ToolCall } from '@earendil-works/pi-ai'
 import type { BuddySettings } from '../../../../../shared/buddies/buddySettings'
+import type { DesktopReference } from '../../../attachments/desktopReference'
 import type { BuddyCapabilityServices } from '../../../createBuddyCapabilityFactory'
 import type { SpaceFileService } from '../../../spaces/SpaceFileService'
 import type { SpaceRecord } from '../../../storage/spaceRepository'
@@ -9,7 +10,7 @@ import type { BuddySessionExtensionServices } from '../../extensions/createBuddy
 import type { BuddySessionFactoryOptions } from '../BuddySessionFactory'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { link, mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai'
@@ -18,8 +19,10 @@ import { strToU8, zipSync } from 'fflate'
 import { afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { currentPlatform } from '../../../../../platform/currentPlatform'
 import { AttachmentInputMaterializer } from '../../../attachments/AttachmentInputMaterializer'
+import { bindDesktopReference } from '../../../attachments/desktopReference'
 import { ImageBlobStore } from '../../../attachments/ImageBlobStore'
 import { InputMaterialProjector } from '../../../attachments/InputMaterialProjector'
+import { inspectLocalResource } from '../../../attachments/localResource'
 import { readBuddyToolOptions } from '../../../buddies/readBuddyToolOptions'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { assertInputReferencesReadable } from '../../../chat/ChatInputPreparation'
@@ -58,14 +61,14 @@ describe('linux product sessions in Pi', () => {
     expect(f.extensions.toolCapabilities.canUse(referenceTools, { model: f.model })).toBe(true)
     const discovered = await f.call('lexora_tool_search', { toolNames: [...referenceTools, 'bash'] })
     expect(JSON.parse(discovered)).toMatchObject({ notFound: ['bash'] })
-    expect(f.requests.at(-1)?.names).toEqual(expect.arrayContaining(referenceTools))
+    expect(f.requests.at(-1)?.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(referenceTools))
     expect(f.requests[0]?.prompt).toContain(transport === 'ssh' ? ssh.alias : wsl.distributionName)
     expect(f.requests[0]?.prompt).toContain(`<cwd>\n${cwd}\n</cwd>`)
     expect(f.requests[0]?.prompt).toContain('Project instructions from Linux')
     expect(f.requests[0]?.prompt).not.toContain(f.root)
     expect(f.requests[0]?.prompt).not.toContain(ssh.identity)
     await f.call('lexora_tool_search', { toolNames: [f.mcpName, 'lexora_browser_open'] })
-    expect(f.requests.at(-1)?.names).toContain(f.mcpName)
+    expect(f.requests.at(-1)?.tools.map(tool => tool.name)).toContain(f.mcpName)
     expect(await f.call(f.mcpName, {})).toContain('service-only')
     expect(f.lastResult()?.isError).toBe(false)
     await f.call('lexora_browser_open', { path: 'note.txt' })
@@ -238,6 +241,100 @@ describe('linux product sessions in Pi', () => {
     expect(failed).not.toContain('result:')
   })
 
+  it('uses ordinary desktop files and a single bound original outside the project after an unsupported reference copy', async () => {
+    if (!currentPlatform.hostShellSupervision)
+      return
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'desktop files-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const source = join(dir, '原件 $(false) [1].zip')
+    const target = join(dir, 'separate target', 'new.zip')
+    const ordinary = join(dir, 'ordinary.zip')
+    await mkdir(join(dir, 'separate target'))
+    const bytes = zipSync({ 'manifest.txt': strToU8('test content') })
+    await writeFile(source, bytes)
+    const bound = await bindDesktopReference(await inspectLocalResource(source))
+    const f = await fixture({
+      transport: 'wsl',
+      desktop: bound,
+      async writeLinuxStream() {
+        throw new Error('FILE_UNSUPPORTED')
+      },
+    })
+    f.services.delegation!.assertShellExecutionAllowed = () => {}
+    f.extensions.updatePermissionSettings({ executionProfile: 'full_access', approvalPolicy: 'policy' })
+    const desktopReference = { sourceMessageId: 'user-message', referenceId: 'original' }
+    await f.call('lexora_tool_search', { toolNames: ['lexora_reference_materialize'] })
+    expect(await f.call('lexora_reference_materialize', { ...desktopReference, path: 'requested.zip' })).toContain('FILE_UNSUPPORTED')
+    expect(f.lastResult()?.isError).toBe(true)
+    const shell = 'lexora_desktop_shell'
+    const ps = currentPlatform.shell === 'powershell'
+    const quote = (path: string) => `'${path.replaceAll('\'', ps ? '\'\'' : '\'\\\'\'')}'`
+    const command = ps
+      ? `[IO.File]::Copy($env:LEXORA_INPUT_FILE, ${quote(target)}, $false)`
+      : `cp -- "$LEXORA_INPUT_FILE" ${quote(target)}`
+    await f.call(shell, { command, desktopReference })
+    expect(f.lastResult()).toMatchObject({ isError: false })
+    expect(await readFile(target)).toEqual(Buffer.from(bytes))
+    expect(JSON.stringify(f.lastResult())).not.toContain(source)
+    const request = f.requests.at(-1)!
+    expect(request.tools.find(tool => tool.name === shell)?.parameters).toMatchObject({
+      properties: {
+        desktopReference: {
+          required: expect.arrayContaining(['sourceMessageId', 'referenceId']),
+          description: expect.stringContaining(ps ? '$env:LEXORA_INPUT_FILE' : '"$LEXORA_INPUT_FILE"'),
+        },
+      },
+    })
+    expect(request.prompt).not.toContain('LEXORA_INPUT_FILE')
+    expect(request.prompt).not.toContain(source)
+    expect(f.approvals).toEqual([])
+    await f.call(shell, {
+      command: ps
+        ? `if ($env:LEXORA_INPUT_FILE) { exit 1 }; [IO.File]::Copy(${quote(source)}, ${quote(ordinary)}, $false)`
+        : `test -z "$LEXORA_INPUT_FILE" && cp -- ${quote(source)} ${quote(ordinary)}`,
+    })
+    expect(await readFile(ordinary)).toEqual(Buffer.from(bytes))
+    await rm(target)
+    await f.call(shell, { command, desktopReference: { ...desktopReference, referenceId: 'unrelated' } })
+    expect(f.lastResult()?.isError).toBe(true)
+    await writeFile(source, Buffer.alloc(bytes.length))
+    await f.call(shell, { command, desktopReference })
+    expect(f.lastResult()?.isError).toBe(true)
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('uses a selected original without reference tool discovery, but never reinterprets a snapshot or a role exclusion', async () => {
+    if (!currentPlatform.hostShellSupervision)
+      return
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'desktop-original-')))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const source = join(directory, 'selected.txt')
+    await writeFile(source, 'selected content')
+    const desktop = await bindDesktopReference(await inspectLocalResource(source))
+    const shell = 'lexora_desktop_shell'
+    const catalog = await readBuddyToolOptions(async () => [], cwd)
+    const ids = catalog.filter(tool => tool.name === shell).map(tool => tool.id)
+    const command = currentPlatform.shell === 'powershell' ? 'Get-Content -LiteralPath $env:LEXORA_INPUT_FILE' : 'cat -- "$LEXORA_INPUT_FILE"'
+    const args = { command, desktopReference: { sourceMessageId: 'user-message', referenceId: 'original' } }
+    const allowed = await fixture({ transport: 'ssh', desktop })
+    allowed.services.delegation!.assertShellExecutionAllowed = () => {}
+    allowed.extensions.updatePermissionSettings({ executionProfile: 'workspace_write', approvalPolicy: 'policy' })
+    expect(await allowed.call(shell, { ...args, timeout: 50 })).toContain('selected content')
+    expect(allowed.approvals).toHaveLength(1)
+    expect(JSON.stringify(allowed.approvals)).not.toContain(source)
+    const excluded = await fixture({ transport: 'wsl', desktop, tools: { mode: 'selected', ids } })
+    const saved = await fixture({ transport: 'ssh' })
+    for (const f of [excluded, saved]) {
+      f.services.delegation!.assertShellExecutionAllowed = () => {}
+      f.extensions.updatePermissionSettings({ executionProfile: 'full_access', approvalPolicy: 'policy' })
+      const referenceId = f === saved ? 'guide' : 'original'
+      await f.call(shell, { command, desktopReference: { ...args.desktopReference, referenceId } })
+      expect(f.lastResult()?.isError).toBe(true)
+      expect(f.captures).toEqual([])
+      expect(await f.call(shell, { command: 'echo ordinary' })).toContain('ordinary')
+    }
+  })
+
   it('keeps desktop commands in the desktop scratch directory with a separate untracked change boundary', async () => {
     if (!currentPlatform.hostShellSupervision)
       return
@@ -322,7 +419,7 @@ describe('linux product sessions in Pi', () => {
       expect(await f.call('codemode', { code: 'text({archive:"lexora_reference_archive" in tools})' })).toContain('"archive":false')
     }
     else {
-      expect(f.requests.at(-1)?.names).toContain(archive)
+      expect(f.requests.at(-1)?.tools.map(tool => tool.name)).toContain(archive)
       expect(await f.call(archive, { ...args, operation: 'search', query: 'SNAPSHOT' })).toContain('SNAPSHOT_ONLY')
       expect(await f.call(archive, args)).toContain('SNAPSHOT_ONLY')
       expect(await f.call('codemode', { code: `text(await tools.lexora_reference_archive(${JSON.stringify(args)}))` })).toContain('SNAPSHOT_ONLY')
@@ -413,6 +510,7 @@ describe('linux product sessions in Pi', () => {
         expect(request.content).toContain('notes-resource')
         expect(request.content).toContain('file_only')
         expect(request.content).not.toContain(f.root)
+        expect(request.prompt).not.toContain('lexora_reference_read')
         expect(request.content).not.toContain('lexora_reference_read')
         expect(request.content.includes('lexora_reference_archive')).toBe(kind === 'archive')
       }
@@ -453,7 +551,7 @@ describe('linux product sessions in Pi', () => {
     const selected = ['read', 'lexora_browser_task_tabs']
     const result = JSON.parse(await f.call('lexora_tool_search', { toolNames: [...unavailable, 'lexora_browser_task_tabs'] }))
     expect(result.notFound).toEqual(read ? unavailable : [...unavailable, 'lexora_browser_task_tabs'])
-    expect(f.requests.at(-1)?.names.filter(name => selected.includes(name)).sort()).toEqual(read ? selected.sort() : [])
+    expect(f.requests.at(-1)?.tools.map(tool => tool.name).filter(name => selected.includes(name)).sort()).toEqual(read ? selected.sort() : [])
     expect(await f.call('codemode', { code: 'text({read:"read" in tools,write:"write" in tools,shell:"lexora_host_shell" in tools})' })).toContain(`"read":${read},"write":false,"shell":false`)
   })
 })
@@ -467,6 +565,8 @@ async function fixture(options: {
   background?: boolean
   failure?: string
   fileAccessLimit?: 'read_only'
+  desktop?: DesktopReference
+  writeLinuxStream?: SpaceFileService['writeLinuxStream']
   writeLinuxBytes?: SpaceFileService['writeLinuxBytes']
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'linux-product-session-')))
@@ -482,8 +582,9 @@ async function fixture(options: {
   } as unknown as SpaceRecord
   const files = {
     writeLinuxBytes: options.writeLinuxBytes,
+    writeLinuxStream: options.writeLinuxStream,
     locate: async ({ path }: { path: string }) => {
-      if (options.writeLinuxBytes && path && !remote.has(path))
+      if ((options.writeLinuxBytes || options.writeLinuxStream) && path && !remote.has(path))
         throw new Error('FILE_NOT_FOUND')
       if (options.failure)
         throw new Error(options.failure)
@@ -549,7 +650,13 @@ async function fixture(options: {
     referenceSnapshots: {
       activeScope: () => scope,
       snapshots: () => ({ total: 1, items: [{ sourceMessageId: 'user-message', kind: 'message', quote: { id: 'quote-id', text: `${'x'.repeat(3000)}snapshot-tail`, source: {} } }] }),
-      attachmentSnapshots: () => ({ total: 1, items: [{ sourceMessageId: 'user-message', referenceId: 'guide', attachmentId: 'zip' }] }),
+      attachmentSnapshots: (_scope: unknown, input: { referenceId?: string }) => {
+        if (!options.desktop)
+          return { total: 1, items: [{ sourceMessageId: 'user-message', referenceId: 'guide', attachmentId: 'zip' }] }
+        if (input.referenceId && input.referenceId !== 'original')
+          return { total: 0, items: [] }
+        return { total: 1, items: [{ sourceMessageId: 'user-message', referenceId: 'original', desktop: options.desktop }] }
+      },
     },
     webService: {
       fetch: async ({ url, pages }: { url: string, pages: WebContentPages }) => {
@@ -588,6 +695,7 @@ async function fixture(options: {
     imageReading: { allowsNativeInput: async () => true, read: async ({ images }) => ({ kind: 'native', images }) },
     mutations: new MutationCoordinator(),
     createCapabilities: createBuddyCapabilityFactory(currentPlatform, product),
+    desktopReferences: { references: product.referenceSnapshots, executions: product.executions, attachments: product.attachmentService },
     approvalService: { request: async (request) => {
       approvals.push(request)
       return { approvalId: 'approval', decision: 'approved_once' }
@@ -622,11 +730,11 @@ async function fixture(options: {
   const created = await createIsolatedBuddySession({ ...blueprint, cwd: root, agentDir: join(root, 'agent'), conversationsDirectory: join(root, 'conversations'), model, modelRuntime: runtime, getPermissionSettings: extensions.getPermissionSettings, inProcessExtensions: extensions.inProcessExtensions })
   cleanups.push(() => created.shutdown('quit'))
   extensions.runContext.current = { runId: 'run', branchId: 'branch', signal, flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {} }
-  const requests: { prompt: string, names: string[], content: string, images: ImageContent[] }[] = []
+  const requests: { prompt: string, tools: ReturnType<typeof getCurrentTools>, content: string, images: ImageContent[] }[] = []
   let next: ToolCall | undefined
   vi.spyOn(runtime, 'streamSimple').mockImplementation((target, context) => {
     const images = context.messages.flatMap(message => message.role === 'toolResult' ? message.content.filter(block => block.type === 'image') : [])
-    requests.push({ content: JSON.stringify(context.messages.filter(item => item.role === 'user')), prompt: getCurrentSystemPrompt(context.messages), names: getCurrentTools(context.messages).map(tool => tool.name), images })
+    requests.push({ content: JSON.stringify(context.messages.filter(item => item.role === 'user')), prompt: getCurrentSystemPrompt(context.messages), tools: getCurrentTools(context.messages), images })
     const call = next
     next = undefined
     const message: AssistantMessage = {

@@ -255,7 +255,7 @@ case "$action" in
     size=$9
     case "$upload" in ''|*[!0-9a-f-]*) fail WORKSPACE_REQUEST_INVALID ;; esac
     case "$size" in ''|*[!0-9]*) fail WORKSPACE_REQUEST_INVALID ;; esac
-    [ "${#upload}" = 36 ] && [ "${#size}" -le 8 ] && [ "$size" -le 67108864 ] || fail WORKSPACE_REQUEST_INVALID
+    [ "${#upload}" = 36 ] && [ "${#size}" -le 16 ] && [ "$size" -le 9007199254740991 ] || fail WORKSPACE_REQUEST_INVALID
     cd -P -- "$journal" && [ "$PWD" = "$journal" ] || storage_failed
     mkdir -p -- publication || storage_failed
     cd -P -- publication && [ "$PWD" = "$journal/publication" ] && [ "$(stat -c '%u:%a' .)" = "$uid:700" ] || storage_failed
@@ -266,11 +266,11 @@ case "$action" in
     (
       cd -P -- "$stage" && [ "$PWD" = "$journal/publication/$stage" ] || exit 5
       printf '\001'
-      timeout 120 dd bs=65536 iflag=fullblock,count_bytes count="$size" conv=excl oflag=nofollow of=bytes status=none
+      dd bs=65536 iflag=fullblock,count_bytes count="$size" conv=excl oflag=nofollow of=bytes status=none
       [ "$(stat -c %s bytes)" = "$size" ] || exit 5
     )
     printf '\002'
-    timeout 180 head -c 1 >/dev/null
+    head -c 1 >/dev/null
     exit 0
     ;;
   *) fail WORKSPACE_REQUEST_INVALID ;;

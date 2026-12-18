@@ -75,7 +75,7 @@ interface ChatInputMaterializerOptions {
 
 export function assertInputResourceTargets(space: SpaceRecord | null, resources: readonly BuddyUserMessageResourceSnapshot[] = []) {
   for (const resource of resources) {
-    if (resource.localReference && linuxWorkspaceOf(space))
+    if (resource.localReference && Boolean(resource.desktopVersion) !== Boolean(linuxWorkspaceOf(space)))
       throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
     if (resource.workspaceReference)
       requireWorkspaceResource(space, resource.workspaceReference.target, resource.workspaceReference)

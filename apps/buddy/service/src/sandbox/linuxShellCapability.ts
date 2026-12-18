@@ -9,8 +9,6 @@ import { Type } from 'typebox'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
 import { linuxWorkspaceKey, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { linuxToolOutputBytes } from '../agent/extensions/linuxFileExtension'
-import { parseBashCommandList } from '../approvals/shell/bash/parseBashCommandList'
-
 import { ShellOutput, shellOutputSchema } from './ShellOutput'
 import { createWorkspaceShellDispatch } from './workspaceShellDispatch'
 
@@ -22,15 +20,6 @@ export const LINUX_SHELL_DISCLOSURE = {
   keywords: 'SSH WSL Linux shell terminal command 终端 命令',
   tools: [{ name: 'lexora_host_shell', title: 'WSL / SSH Bash' }],
 } as const satisfies BuddyToolDisclosurePolicy
-
-function splitsWorkspacePath(command: string, cwd: string) {
-  const index = command.indexOf(cwd)
-  if (index < 0 || !cwd.includes(' '))
-    return false
-  const prefix = command.slice(0, index + cwd.length)
-  const words = parseBashCommandList(prefix)?.at(-1)
-  return words?.slice(-cwd.split(' ').length).join(' ') === cwd
-}
 
 export function createLinuxShellCapability(options: WorkspaceShellContext & {
   workspace: Pick<LinuxSessionWorkspace, 'environment' | 'binding' | 'shellTarget'>
@@ -45,7 +34,7 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
   const host = ssh ? environment.alias : environment.distributionName
   const source = [name, linuxWorkspaceKey(environment), workspace.binding, cwd]
   const lastResult = new WeakMap<BuddyExtensionRunContext, string>()
-  function repeated(run: BuddyExtensionRunContext, path: string, command: string, exitCode?: number | null, output?: string) {
+  function repeated(run: BuddyExtensionRunContext, path: string, command: string, exitCode: number | null, output: string) {
     const current = JSON.stringify([path, command, exitCode, output])
     const previous = lastResult.get(run)
     lastResult.set(run, current)
@@ -54,8 +43,7 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
   function directory(workdir: unknown) {
     if (typeof workdir !== 'string' || !workdir || workdir.includes('\0') || workdir.length > 4096)
       return null
-    const path = posix.resolve(cwd, workdir)
-    return path === cwd || path.startsWith(posix.join(cwd, '/')) ? path : null
+    return posix.resolve(cwd, workdir)
   }
   return {
     disclosure: [{
@@ -76,7 +64,7 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
         shellDialect: 'bash',
         approval: {
           summary: `Run Bash ${ssh ? 'over SSH' : 'in WSL 2'} (${user}@${host}, UID ${uid}) outside the sandbox`,
-          reuse: { operation: [...source, event.input], source },
+          reuse: { operation: [...source, shellCwd, event.input], source: [...source, shellCwd] },
         },
       }
     },
@@ -87,11 +75,11 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
         pi.registerTool({
           name,
           label,
-          description: 'Run Bash in workdir outside the sandbox. Set workdir instead of using cd. Quote paths containing spaces inside Bash. Background processes end at return. Output includes the tail of stdout and stderr.',
+          description: 'Run noninteractive Bash as the selected Linux user outside the sandbox. Each call starts in workdir. Background processes end at return. Output includes the tail of stdout and stderr.',
           outputSchema: shellOutputSchema,
           parameters: Type.Object({
-            workdir: Type.String({ minLength: 1, maxLength: 4096, description: 'Directory relative to the workspace root. Pass the project subfolder name including spaces, or "." for the root.' }),
-            command: Type.String({ minLength: 1, description: 'Bash script relative to workdir. Run service checks as ONE script, e.g. server & pid=$!\ntrap \'kill "$pid"\' EXIT\nsleep 1\ncurl -fsS http://127.0.0.1:8080/ . A separate call cannot connect to that server.' }),
+            workdir: Type.String({ minLength: 1, maxLength: 4096, description: 'Initial Linux directory, absolute or relative to the workspace. Use "." for the workspace root.' }),
+            command: Type.String({ minLength: 1, description: 'Bash script. Quote paths containing spaces.' }),
             timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_SECONDS}). Increase it for long installs and builds.` })),
           }, { additionalProperties: false }),
           async execute(toolCallId, { command, workdir, timeout = DEFAULT_TIMEOUT_SECONDS }, signal, onUpdate, context) {
@@ -100,11 +88,6 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
               throw new Error('INVALID_PATH')
             const dispatch = createWorkspaceShellDispatch(options, toolCallId, name, signal)
             const { run } = dispatch
-            if (splitsWorkspacePath(command, cwd)) {
-              throw new Error(repeated(run, path, command)
-                ? 'This identical command failed again before execution. Stop repeating it. Call ls with path "." to find the correct project folder. Use its exact name as workdir and pass only the command to run inside it.'
-                : `No command ran. Bash split the unquoted workspace path ${JSON.stringify(cwd)} into multiple arguments. You are already in that directory. Replace the whole path with "." or set workdir to a relative project folder.`)
-            }
             const linux = await workspace.shellTarget()
             dispatch.assertCurrent()
             if (!sameLinuxWorkspace(environment, linux.workspace))
@@ -146,12 +129,12 @@ export function createLinuxShellCapability(options: WorkspaceShellContext & {
             }).catch((error: unknown) => {
               dispatch.checkOutcome(error)
               if (error instanceof Error && error.message === (ssh ? 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE' : 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE'))
-                throw new Error(`WORKSPACE_DIRECTORY_UNAVAILABLE: ${JSON.stringify(path)} must exist and be accessible. Check ls from the workspace root before retrying.`, { cause: error })
+                throw new Error(`WORKSPACE_DIRECTORY_UNAVAILABLE: ${JSON.stringify(path)} was not accessible as the initial directory. Check it from a known working directory.`, { cause: error })
               if (error instanceof Error && error.message.startsWith('timeout:'))
                 throw new Error(output.finish('bash', null, `Command timed out after ${Number(timeout.toFixed(2))} seconds in ${JSON.stringify(path)}.`).content[0]!.text)
               throw error
             })
-            const location = JSON.stringify(posix.relative(cwd, path) || '.')
+            const location = JSON.stringify(posix.isAbsolute(workdir) ? path : posix.relative(cwd, path) || '.')
             const status = [`Exit code ${exitCode}. Initial workdir ${location}.`]
             if (childrenReaped)
               status.push('Background processes were reaped at command exit. Any server started here is now stopped. To test it, restart it and send every request before the SAME script exits.')

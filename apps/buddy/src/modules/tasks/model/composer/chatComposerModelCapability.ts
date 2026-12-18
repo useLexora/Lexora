@@ -1,21 +1,21 @@
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
-import type { ComposerInputResource } from './composerFileCopy'
+import type { ComposerInputResource } from './composerFileInput'
 import { resolveModelConfigurationIssue } from '@/modules/models'
-import { requiresLocalFileAccess } from './composerFileCopy'
+import { isInvalidDesktopReference } from './composerFileInput'
 
 export type ChatComposerModelInputIssue = 'reasoning_unsupported' | 'service_tier_unsupported' | 'local_file_reference' | 'reference_tools_unsupported' | null
 
 export function resolveChatComposerModelInputIssue(input: {
   model: LocalRuntimeModelOption | null
-  copyLocalFiles?: boolean
+  isLinuxWorkspace?: boolean
   hasSessionReferences?: boolean
   modelSelection?: { reasoning: BuddyThinkingLevel | null, serviceTier: BuddyServiceTier | null } | null
   resourceIds: readonly string[]
   resources: readonly { resource: ComposerInputResource }[]
 }): ChatComposerModelInputIssue {
-  if (input.copyLocalFiles) {
-    if (input.resources.some(({ resource }) => input.resourceIds.includes(resource.resourceId) && requiresLocalFileAccess(resource)))
+  if (input.isLinuxWorkspace) {
+    if (input.resources.some(({ resource }) => input.resourceIds.includes(resource.resourceId) && isInvalidDesktopReference(resource)))
       return 'local_file_reference'
     if (input.hasSessionReferences && input.model?.toolCalling === false)
       return 'reference_tools_unsupported'
