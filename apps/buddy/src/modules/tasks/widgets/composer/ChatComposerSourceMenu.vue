@@ -13,7 +13,6 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import ChatComposerSourcePicker from './ChatComposerSourcePicker.vue'
 
 const props = defineProps<{
-  copyLocalFiles?: boolean
   disabled: boolean
   language: BuddyLocale
   loading: boolean
@@ -21,7 +20,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   attach: []
-  copy: [files: File[]]
   query: [value: string]
   select: [option: ChatPromptContextOption]
 }>()
@@ -31,7 +29,6 @@ const sourceMenuView = shallowRef<'menu' | 'files'>('menu')
 const sourcePickerQuery = shallowRef('')
 const sourcePopoverThemeOverrides = { padding: '8px' } as const
 const sourceTrigger = useTemplateRef<ComponentPublicInstance>('sourceTrigger')
-const copyInput = useTemplateRef<HTMLInputElement>('copyInput')
 
 watch(show, (visible) => {
   sourceMenuView.value = 'menu'
@@ -44,20 +41,7 @@ function chooseLocalFiles() {
   if (props.disabled)
     return
   show.value = false
-  if (props.copyLocalFiles)
-    copyInput.value?.click()
-  else
-    emit('attach')
-}
-
-function attachCopies() {
-  const input = copyInput.value
-  if (!input)
-    return
-  const files = Array.from(input.files ?? [])
-  input.value = ''
-  if (props.copyLocalFiles && !props.disabled && files.length)
-    emit('copy', files)
+  emit('attach')
 }
 
 function openConversationFilePicker() {
@@ -86,10 +70,6 @@ function handleDocumentKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <input
-    v-if="copyLocalFiles" ref="copyInput" type="file" hidden multiple
-    data-testid="composer-local-file-copy" :disabled="disabled" @change="attachCopies"
-  >
   <ContentWindowPopover
     placement="top-start"
     :show="show"

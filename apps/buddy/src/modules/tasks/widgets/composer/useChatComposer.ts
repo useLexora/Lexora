@@ -14,7 +14,7 @@ import { useConversationMcpPanel } from '@/modules/tasks/state/runs/conversation
 import { useConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
 import { resolveComposerResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { resolveChatComposerModelInputIssue } from '../../model/composer/chatComposerModelCapability'
-import { workspaceReferenceOf } from '../../model/composer/composerFileCopy'
+import { workspaceReferenceOf } from '../../model/composer/composerFileInput'
 import { isPastedTextResource } from '../../model/composer/pastedText'
 import { getInputMaterialViews } from '../../model/materials/inputMaterialView'
 import { composerParentDirectory } from './chatComposerSourcePresentation'
@@ -97,7 +97,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
   const resourceQuotes = computed(() => serializedContent.value.userContent?.resourceQuotes ?? [])
   const sessionReferences = computed(() => serializedContent.value.userContent?.sessionReferences ?? [])
   const modelInputIssue = computed(() => resolveChatComposerModelInputIssue({
-    copyLocalFiles: options.copyLocalFiles?.value,
+    isLinuxWorkspace: options.isLinuxWorkspace?.value,
     hasSessionReferences: sessionReferences.value.length > 0,
     model: options.selectedModel.value,
     modelSelection: {
@@ -122,7 +122,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
         const entry = resourceById.value.get(id)
         return entry
           ? {
-              resource: { ...entry.resource, path: workspaceReferenceOf(entry.resource)?.path ?? (options.copyLocalFiles?.value ? undefined : entry.resource.localReference?.path ?? entry.resource.sourcePath) },
+              resource: { ...entry.resource, path: workspaceReferenceOf(entry.resource)?.path ?? (options.isLinuxWorkspace?.value ? undefined : entry.resource.localReference?.path ?? entry.resource.sourcePath) },
               canRetry: entry.canRetry,
               imageLabel: imageLabels.value.get(id),
               previewUrl: resolveComposerResourcePreviewUrl(entry.resource),
@@ -266,7 +266,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   function attachFiles(files: readonly File[], placement: 'panel' | 'both', origin: 'file' | 'clipboard' = 'file') {
     const current = editor.value
-    if (!current || !current.isEditable || options.isSending.value)
+    if (!current?.isEditable || options.isSending.value || historyPastePending.value)
       return
     insertChatComposerResources(current, options.beginImport(files, origin), placement)
   }

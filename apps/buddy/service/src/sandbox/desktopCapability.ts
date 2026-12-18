@@ -1,8 +1,10 @@
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
+import type { ReferenceSnapshotAccess } from '../conversations/ReferenceSnapshotAccess'
 import type { SessionToolResults } from '../toolResults/SessionToolResults'
 import type { WorkspaceShellContext } from './workspaceShellDispatch'
 import { dirname } from 'node:path'
+import process from 'node:process'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
@@ -13,6 +15,8 @@ import { resolveFilePath } from '../../../platform/filesystem/resolveFilePath'
 import { linuxToolOutputBytes } from '../agent/extensions/linuxFileExtension'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
+import { bindDesktopReference } from '../attachments/desktopReference'
+import { referenceIdentityFields } from '../conversations/referenceSnapshotToolContract'
 import { MAX_TOOL_RESULT_BYTES, toolResultNotice } from '../toolResults/SessionToolResults'
 import { desktopReadOutput } from '../toolResults/toolResultContract'
 import { runNativeShell } from './runNativeShell'
@@ -31,6 +35,10 @@ const readParameters = Type.Object({
 }, { additionalProperties: false })
 const shellParameters = Type.Object({
   command: Type.String({ minLength: 1 }),
+  desktopReference: Type.Optional(Type.Object(referenceIdentityFields, {
+    additionalProperties: false,
+    description: `Binds the selected original’s verified path to ${dialect === 'powershell' ? '$env:LEXORA_INPUT_FILE' : '"$LEXORA_INPUT_FILE"'} for this command only. Accepts a desktopReference, not a snapshot.`,
+  })),
   timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 2147483, description: 'Timeout in seconds, default 120.' })),
 }, { additionalProperties: false })
 
@@ -49,6 +57,7 @@ function desktopPath(path: string) {
 
 export function createDesktopCapability(options: WorkspaceShellContext & {
   cwd: string
+  bindDesktop?: ReferenceSnapshotAccess['bindDesktop']
   toolResults: SessionToolResults
   receiptDirectory?: string
   assertPermit: (toolCallId: string, toolName: string, input: unknown) => void
@@ -57,18 +66,32 @@ export function createDesktopCapability(options: WorkspaceShellContext & {
   const source = [shell.name, dialect, cwd]
   return {
     disclosure: [{ ...DESKTOP_DISCLOSURE, available: (_, name) => name !== shell.name || options.getProfile() !== 'read_only' }],
-    async classify(event) {
+    async classify(event, signal) {
       if (event.toolName === shell.name) {
         if (!currentPlatform.hostShellSupervision || !Check(shellParameters, event.input) || event.input.command.includes('\0'))
           return createToolClassificationFailure('VALIDATION_FAILED')
+        const reference = event.input.desktopReference
+        let binding: ReturnType<ReferenceSnapshotAccess['bindDesktop']> | undefined
+        if (reference) {
+          try {
+            binding = options.bindDesktop?.(reference, signal)
+            if (!binding)
+              return createToolClassificationFailure('REFERENCE_NOT_AUTHORIZED')
+          }
+          catch {
+            signal.throwIfAborted()
+            return createToolClassificationFailure('REFERENCE_NOT_AUTHORIZED')
+          }
+        }
+        const identity = binding ? [...source, reference, binding.desktop.desktopVersion] : source
         return {
           executionTarget: 'desktop',
           access: 'execute',
           shellDialect: dialect,
           executionCwd: cwd,
           approval: {
-            summary: `Run ${label} outside the sandbox`,
-            reuse: { operation: [...source, event.input], source },
+            summary: `Run ${label} outside the sandbox${binding ? ` with ${binding.desktop.localReference.name}` : ''}`,
+            reuse: { operation: [...identity, event.input], source: identity },
           },
         }
       }
@@ -134,13 +157,18 @@ export function createDesktopCapability(options: WorkspaceShellContext & {
         pi.registerTool({
           ...shell,
           label,
-          description: `Run noninteractive ${label} as the desktop user outside the sandbox, not in WSL or SSH. Starts in a managed local scratch directory; use absolute desktop paths. No persistent background processes. Never use this as a fallback for a failed Linux command.`,
+          description: `Run noninteractive ${label} as the desktop user outside the sandbox. Each call starts in a local scratch directory. Background processes end at return.`,
           parameters: shellParameters,
           outputSchema: shellOutputSchema,
-          async execute(toolCallId, { command, timeout = 120 }, signal, onUpdate, context) {
+          async execute(toolCallId, input, signal, onUpdate, context) {
+            const { command, timeout = 120, desktopReference } = input
             const dispatch = createWorkspaceShellDispatch(options, toolCallId, shell.name, signal)
+            const binding = desktopReference && options.bindDesktop?.(desktopReference, dispatch.signal)
+            if (desktopReference && !binding)
+              throw new Error('REFERENCE_NOT_AUTHORIZED')
             const output = new ShellOutput(linuxToolOutputBytes(context.model?.contextWindow), options.toolResults.writer())
             const { exitCode } = await runNativeShell(command, cwd, {
+              env: binding ? { ...process.env, LEXORA_INPUT_FILE: binding.desktop.localReference.path } : undefined,
               signal: dispatch.signal,
               timeout,
               onData(data) {
@@ -150,7 +178,14 @@ export function createDesktopCapability(options: WorkspaceShellContext & {
               defaultDialect: dialect,
               receiptDirectory: options.receiptDirectory,
               onDispatched: dispatch.onDispatched,
-              onSettlement: dispatch.onSettlement,
+              async onSettlement(settlement) {
+                if (binding && settlement.launchState === 'authorized') {
+                  const { localReference, desktopVersion } = binding.desktop
+                  await bindDesktopReference(localReference, desktopVersion)
+                  binding.assertCurrent(dispatch.signal)
+                }
+                dispatch.onSettlement(settlement)
+              },
             }).catch((error: unknown) => {
               dispatch.checkOutcome(error)
               if (error instanceof Error && error.message.startsWith('timeout:'))

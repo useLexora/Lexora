@@ -1,4 +1,4 @@
-import type { LinuxStagedFile } from '../../../platform/linuxWorkspace/fileUpload'
+import type { LinuxStagedFile, LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import type { NativeFileEngine, NativeFileMutation, NativeFileOperation } from '../files/NativeFileEngine'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
@@ -10,7 +10,7 @@ interface LinuxBinaryWrite {
   root: string
   directory: string
   path: string
-  bytes: Uint8Array
+  source: Uint8Array | LinuxUploadSource
   signal?: AbortSignal
   authorize: () => Promise<void>
   changed: (operationId: string) => void
@@ -31,26 +31,36 @@ export class LinuxWriteRecoveryError extends Error {
   }
 }
 
-export function validateLinuxBinaryWrite(path: string, bytes: Uint8Array) {
-  if (!(bytes instanceof Uint8Array) || !path || Buffer.byteLength(path) > 4096 || path.includes('\\') || path.includes('\0') || /^[a-z]:/i.test(path))
+export function validateLinuxBinaryWrite(path: string, source: Uint8Array | LinuxUploadSource) {
+  if (!path || Buffer.byteLength(path) > 4096 || path.includes('\\') || path.includes('\0') || /^[a-z]:/i.test(path))
     throw new Error('FILE_INVALID_REQUEST')
   const parts = path.split('/')
   if (parts.length > 127 || parts.some(part => !part || part === '.' || part === '..'))
     throw new Error('FILE_INVALID_REQUEST')
-  if (bytes.byteLength > linuxUploadMaxBytes)
+  if (source instanceof Uint8Array && source.byteLength > linuxUploadMaxBytes)
     throw new Error('FILE_TOO_LARGE')
 }
 
-export async function createLinuxBinaryFile(options: LinuxBinaryWrite) {
-  const { engine, bytes, path, signal } = options
-  signal?.throwIfAborted()
-  validateLinuxBinaryWrite(path, bytes)
+async function authorize(options: LinuxBinaryWrite) {
+  const { source } = options
+  const assertCurrent = source instanceof Uint8Array ? undefined : source.assertCurrent
+  assertCurrent?.()
   await options.authorize()
+  assertCurrent?.()
+}
+
+export async function createLinuxBinaryFile(options: LinuxBinaryWrite) {
+  const { engine, source, path, signal } = options
+  signal?.throwIfAborted()
+  validateLinuxBinaryWrite(path, source)
+  await authorize(options)
   let published: string | undefined
   try {
-    await engine.withLinuxUpload(bytes, async (stage, active) => {
+    await engine.withLinuxUpload(source, async (stage, active) => {
+      if (!(source instanceof Uint8Array) && (stage.size !== source.size || stage.sha256 !== source.sha256))
+        throw new Error('FILE_CHANGED')
       published = await publish(options, stage, active)
-      await options.authorize()
+      await authorize(options)
     }, signal)
   }
   catch (error) {
@@ -64,7 +74,7 @@ async function publish(options: LinuxBinaryWrite, stage: LinuxStagedFile, signal
   const { engine, root, path, directory } = options
   const check = async () => {
     signal.throwIfAborted()
-    await options.authorize()
+    await authorize(options)
     signal.throwIfAborted()
   }
   await check()

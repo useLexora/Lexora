@@ -32,7 +32,7 @@ export function historicalComposerSources(messages: ReturnType<ConversationRepos
         label: metadata.name,
         nameSource: attachment?.nameSource,
         history: { messageNumber: index + 1, createdAt: message.createdAt },
-        path: reference?.path ?? null,
+        path: snapshot?.desktopVersion ? null : reference?.path ?? null,
         kind: reference?.kind ?? 'file',
         source: snapshot ? { branchId, conversationId, messageId: message.id, resourceId: id } : { branchId, conversationId, messageId: message.id, attachmentId: attachment!.id },
       } }]

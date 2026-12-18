@@ -2,7 +2,7 @@ use super::{
     protocol::{Error, MAX_TEXT, Result},
     resources::{Root, identity, relative},
 };
-use cap_std::fs::{Dir, DirBuilder, OpenOptions};
+use cap_std::fs::{Dir, DirBuilder, File, Metadata, OpenOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -119,7 +119,13 @@ pub fn sync_dir(_dir: &Dir) -> Result<()> {
 }
 
 pub fn create_text(root: &Root, path: &str, text: &str, id: &str) -> Result<()> {
-    create_bytes(root, path, text.as_bytes(), id)
+    create_file(
+        root,
+        path,
+        id,
+        |file| Ok(file.write_all(text.as_bytes())?),
+        |_| Ok(()),
+    )
 }
 
 pub fn read_bytes(root: &Root, path: &str) -> Result<Vec<u8>> {
@@ -140,21 +146,131 @@ pub fn read_bytes(root: &Root, path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn create_bytes(root: &Root, path: &str, bytes: &[u8], id: &str) -> Result<()> {
-    let path = relative(path)?;
+pub struct StagedFile<'a> {
+    root: &'a Root,
+    path: &'a str,
+    file: File,
+    metadata: Metadata,
+    sha256: &'a str,
+}
+
+impl<'a> StagedFile<'a> {
+    pub fn open(
+        root: &'a Root,
+        path: &'a str,
+        size: u64,
+        sha256: &'a str,
+        claimed_identity: Option<&str>,
+    ) -> Result<Self> {
+        root.resolve(path)?;
+        if !root.dir.symlink_metadata(path)?.is_file() {
+            return Err(Error::Unsupported);
+        }
+        let file = open_regular(&root.dir, &relative(path)?)?;
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        if cap_std::fs::MetadataExt::nlink(&metadata) != 1 {
+            return Err(Error::Unsupported);
+        }
+        if claimed_identity != Some(identity(&metadata)?.as_str()) {
+            return Err(Error::Conflict);
+        }
+        if metadata.len() != size
+            || sha256.len() != 64
+            || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            root,
+            path,
+            file,
+            metadata,
+            sha256,
+        })
+    }
+
+    pub fn create(
+        mut self,
+        target: &Root,
+        path: &str,
+        id: &str,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(u64),
+    ) -> Result<()> {
+        let check_access = || {
+            check(target, cancelled)?;
+            self.root.check()
+        };
+        create_file(
+            target,
+            path,
+            id,
+            |output| {
+                let mut remaining = self.metadata.len();
+                let mut buffer = vec![0; remaining.clamp(1, 1024 * 1024) as usize];
+                let mut hash = Sha256::new();
+                loop {
+                    check_access()?;
+                    let limit = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+                    let count = self.file.read(&mut buffer[..limit])?;
+                    if count == 0 {
+                        break;
+                    }
+                    remaining = remaining.checked_sub(count as u64).ok_or(Error::Invalid)?;
+                    hash.update(&buffer[..count]);
+                    output.write_all(&buffer[..count])?;
+                    progress(count as u64);
+                }
+                if remaining != 0 || format!("{:x}", hash.finalize()) != self.sha256 {
+                    return Err(Error::Invalid);
+                }
+                Ok(())
+            },
+            |output| {
+                self.root.resolve(self.path)?;
+                let current = self.root.dir.symlink_metadata(self.path)?;
+                if identity(&current)? != identity(&self.metadata)?
+                    || current.len() != self.metadata.len()
+                    || current.modified()? != self.metadata.modified()?
+                    || output.metadata()?.len() != self.metadata.len()
+                {
+                    return Err(Error::Conflict);
+                }
+                check_access()
+            },
+        )
+    }
+}
+
+pub fn not_applied(error: Error) -> Error {
+    Error::NotApplied(Box::new(error))
+}
+
+fn create_file(
+    root: &Root,
+    path: &str,
+    id: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+    verify: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
+    let relative = relative(path)?;
     #[cfg(windows)]
-    let _parents = crate::windows_fs::ParentGuard::new(&root.path.join(&path))
-        .map_err(|error| Error::NotApplied(Box::new(error.into())))?;
+    let _parents = crate::windows_fs::ParentGuard::new(&root.path.join(&relative))
+        .map_err(|error| not_applied(error.into()))?;
     let temporary = format!(".lexora-{id}.stage");
-    let parent = (|| -> Result<_> {
-        let parent_path = path.parent().ok_or(Error::Invalid)?;
-        Ok(root.dir.open_dir(if parent_path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent_path
-        })?)
-    })()
-    .map_err(|error| Error::NotApplied(Box::new(error)))?;
+    let name = relative.file_name().ok_or(Error::Invalid)?;
+    if name.eq_ignore_ascii_case(&temporary) {
+        return Err(not_applied(Error::Invalid));
+    }
+    let parent_path = relative
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = root
+        .dir
+        .open_dir(parent_path)
+        .map_err(|error| not_applied(error.into()))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -165,15 +281,48 @@ pub fn create_bytes(root: &Root, path: &str, bytes: &[u8], id: &str) -> Result<(
     let mut file = parent
         .open_with(&temporary, &options)
         .map_err(creation_error)?;
-    (|| {
-        let name = path.file_name().ok_or(Error::Invalid)?;
-        file.write_all(bytes)?;
+    let owned =
+        identity(&file.metadata().map_err(|_| Error::Recovery)?).map_err(|_| Error::Recovery)?;
+    let publish = (|| {
+        write(&mut file)?;
         file.sync_all()?;
-        root.check()?;
-        rename_new(&parent, Path::new(&temporary), &parent, Path::new(name))?;
-        sync_dir(&parent)
-    })()
-    .map_err(|_: Error| Error::Recovery)
+        root.resolve(path)?;
+        if identity(&parent.dir_metadata()?)?
+            != identity(&root.dir.open_dir(parent_path)?.dir_metadata()?)?
+        {
+            return Err(Error::Revoked);
+        }
+        verify(&file)?;
+        rename_new(
+            &parent,
+            Path::new(&temporary),
+            &parent,
+            Path::new(name),
+            Some(&owned),
+        )
+        .map_err(|error| match error {
+            Error::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Error::Conflict
+            }
+            Error::Conflict => Error::Conflict,
+            _ => Error::Recovery,
+        })
+    })();
+    if let Err(error) = publish {
+        let cleanup = (|| {
+            if identity(&parent.symlink_metadata(&temporary)?)? != owned {
+                return Err(Error::Recovery);
+            }
+            parent.remove_file(&temporary)?;
+            sync_dir(&parent)
+        })();
+        return Err(if cleanup.is_err() || matches!(error, Error::Recovery) {
+            Error::Recovery
+        } else {
+            not_applied(error)
+        });
+    }
+    sync_dir(&parent).map_err(|_| Error::Recovery)
 }
 
 pub fn entry_names(
@@ -228,9 +377,20 @@ pub fn creation_error(error: std::io::Error) -> Error {
     }
 }
 
-pub fn rename_new(from: &Dir, source: &Path, to: &Dir, destination: &Path) -> Result<()> {
+pub fn rename_new(
+    from: &Dir,
+    source: &Path,
+    to: &Dir,
+    destination: &Path,
+    expected: Option<&str>,
+) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        if let Some(expected) = expected
+            && identity(&from.symlink_metadata(source)?)? != expected
+        {
+            return Err(Error::Conflict);
+        }
         rustix::fs::renameat_with(
             from,
             source,
@@ -243,7 +403,7 @@ pub fn rename_new(from: &Dir, source: &Path, to: &Dir, destination: &Path) -> Re
     }
     #[cfg(windows)]
     {
-        super::windows::rename_new(from, source, to, destination, None)
+        super::windows::rename_new(from, source, to, destination, expected)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -274,23 +434,7 @@ pub fn move_entry(
     )?;
     root.check()?;
     target.check()?;
-    #[cfg(not(windows))]
-    {
-        if let Some(expected) = expected
-            && identity(&from.symlink_metadata(source.file_name().ok_or(Error::Invalid)?)?)?
-                != expected
-        {
-            return Err(Error::Conflict);
-        }
-        rename_new(
-            &from,
-            Path::new(source.file_name().ok_or(Error::Invalid)?),
-            &to,
-            Path::new(destination.file_name().ok_or(Error::Invalid)?),
-        )?;
-    }
-    #[cfg(windows)]
-    super::windows::rename_new(
+    rename_new(
         &from,
         Path::new(source.file_name().ok_or(Error::Invalid)?),
         &to,

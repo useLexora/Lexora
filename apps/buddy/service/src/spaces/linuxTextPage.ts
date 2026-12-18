@@ -1,6 +1,6 @@
 import type { LinuxFileSource } from './SpaceFileService'
 import { Buffer } from 'node:buffer'
-import { isTextMaterialBoundary, readTextMaterialPage } from '../../../shared/conversation/textMaterialRead'
+import { isTextMaterialBoundary, readTextMaterialPage, TEXT_MATERIAL_READ_DEFAULT_UNITS, TEXT_MATERIAL_READ_MAX_BYTES, TEXT_MATERIAL_READ_MAX_UNITS } from '../../../shared/conversation/textMaterialRead'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { detectBinaryReadFormat } from '../agent/files/readFileContent'
 
@@ -26,7 +26,18 @@ export class LinuxTextPageReader {
     if (!Number.isSafeInteger(cursor) || cursor < 0)
       throw new Error('READ_CURSOR_OUT_OF_RANGE')
 
-    const target = { offset, cursor }
+    return this.page(file, { offset, cursor }, limit, maxBytes, signal)
+  }
+
+  async readUnits(file: LinuxFileSource, offset = 0, limit = TEXT_MATERIAL_READ_DEFAULT_UNITS, signal?: AbortSignal) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > TEXT_MATERIAL_READ_MAX_UNITS)
+      throw new Error('FILE_INVALID_REQUEST')
+    const { body, metadata } = await this.page(file, offset, limit, TEXT_MATERIAL_READ_MAX_BYTES, signal)
+    const { complete, range } = metadata
+    return { text: body, offset, range, complete, nextOffset: complete ? null : range.end, totalLength: complete ? range.end : null }
+  }
+
+  private async page(file: LinuxFileSource, target: Cursor | number, limit: number, maxBytes: number, signal?: AbortSignal) {
     const checkpoint = this.resume(file, target)
     const from = checkpoint?.at.byte ?? 0
     let byte = from
@@ -58,8 +69,10 @@ export class LinuxTextPageReader {
     while (index === undefined) {
       at = advance(at, text, encoding)
       if (byte === file.size) {
-        if (at.offset < offset)
-          throw new Error(`Offset ${offset} is beyond end of file`)
+        if (typeof target === 'number')
+          throw new Error('TEXT_READ_OFFSET_OUT_OF_RANGE')
+        if (at.offset < target.offset)
+          throw new Error(`Offset ${target.offset} is beyond end of file`)
         throw new Error('READ_CURSOR_OUT_OF_RANGE')
       }
       const remaining = MAX_SEEK_BYTES - (byte - from)
@@ -73,11 +86,12 @@ export class LinuxTextPageReader {
 
     const start = advance(at, text.slice(0, index), encoding)
     let candidate = text.slice(index)
-    if (byte < file.size && Buffer.byteLength(candidate) < maxBytes && lineBreaks(candidate, limit).count < limit)
+    const byUnits = typeof target === 'number'
+    if (byte < file.size && Buffer.byteLength(candidate) < maxBytes && (byUnits ? candidate.length < limit : lineBreaks(candidate, limit).count < limit))
       candidate += decode(await read(maxBytes * (encoding === 'utf-8' ? 1 : 2) + 4))
-    const page = readTextMaterialPage(candidate, { limit: maxBytes, maxBytes })
-    const lines = lineBreaks(page.text, limit)
-    const body = lines.count === limit ? page.text.slice(0, lines.start) : page.text
+    const page = readTextMaterialPage(candidate, byUnits ? { limit, maxBytes, maxJsonBytes: maxBytes } : { limit: maxBytes, maxBytes })
+    const lines = byUnits ? null : lineBreaks(page.text, limit)
+    const body = lines?.count === limit ? page.text.slice(0, lines.start) : page.text
     const end = advance(start, body, encoding)
     const complete = end.byte === file.size
     if (!complete)
@@ -87,7 +101,7 @@ export class LinuxTextPageReader {
     return { body, metadata: { state: 'current' as const, range, complete, next } }
   }
 
-  private resume(file: LinuxFileSource, target: Cursor) {
+  private resume(file: LinuxFileSource, target: Cursor | number) {
     let result: Checkpoint | undefined
     let stale = false
     this.#checkpoints = this.#checkpoints.filter((checkpoint) => {
@@ -95,10 +109,11 @@ export class LinuxTextPageReader {
         return true
       const { at } = checkpoint
       if (checkpoint.identity !== file.identity || checkpoint.size !== file.size) {
-        stale ||= at.offset === target.offset && at.cursor === target.cursor
+        stale ||= typeof target === 'number' ? at.position === target : at.offset === target.offset && at.cursor === target.cursor
         return false
       }
-      if ((at.offset < target.offset || (at.offset === target.offset && at.cursor <= target.cursor)) && (!result || at.byte > result.at.byte))
+      const before = typeof target === 'number' ? at.position <= target : at.offset < target.offset || (at.offset === target.offset && at.cursor <= target.cursor)
+      if (before && (!result || at.byte > result.at.byte))
         result = checkpoint
       return true
     })
@@ -138,7 +153,13 @@ function lineBreaks(text: string, limit: number) {
   return { count, start }
 }
 
-function findStart(text: string, from: Cursor, target: Cursor) {
+function findStart(text: string, from: Position, target: Cursor | number) {
+  if (typeof target === 'number') {
+    const index = target - from.position
+    if (!isTextMaterialBoundary(text, index))
+      throw new Error('TEXT_READ_OFFSET_INSIDE_SURROGATE_PAIR')
+    return index <= text.length ? index : undefined
+  }
   const lines = target.offset - from.offset
   const { count, start } = lineBreaks(text, lines)
   if (count < lines)

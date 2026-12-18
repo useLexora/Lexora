@@ -57,6 +57,7 @@ import { readTransactionFailure } from '../storage/transaction'
 import { storedAttachmentMetadata } from './attachmentMetadata'
 import { AttachmentError, DRAFT_ATTACHMENT_RETENTION_MS, normalizeAttachmentMetadata } from './AttachmentService'
 import { ComposerDirectorySources } from './ComposerDirectorySources'
+import { bindDesktopReference, readDesktopRange, withDesktopFile } from './desktopReference'
 import { historicalComposerSources } from './historicalComposerSources'
 import { inspectLocalResource } from './localResource'
 import { validateResourceBytes } from './validateResourceBytes'
@@ -126,19 +127,32 @@ export class ComposerResourceService {
     return this.#operations.track(() => this.#accept(input))
   }
 
+  #linuxDraft(draftId: string) {
+    const scope = this.#drafts?.findById(draftId)?.scope
+    if (!scope)
+      return false
+    const spaceId = 'spaceId' in scope ? scope.spaceId : 'conversationId' in scope ? this.#conversations?.findById(scope.conversationId)?.spaceId : null
+    return Boolean(spaceId && linuxWorkspaceOf(this.#spaces?.findById(spaceId)))
+  }
+
   async #accept(input: BuddyComposerResourceAccept): Promise<BuddyComposerResource[]> {
     const parsed = buddyComposerResourceAcceptSchema.parse(input)
+    const linux = this.#linuxDraft(parsed.draftId)
     const incoming = await Promise.all(parsed.resources.map(async (resource) => {
-      if (resource.storage === 'reference') {
-        const localReference = await inspectLocalResource(resource.sourcePath!)
-        return { resource, localReference }
+      if (resource.storage !== 'reference')
+        return { metadata: { ...resource, ...normalizeAttachmentMetadata(resource) } }
+      const localReference = await inspectLocalResource(resource.sourcePath!)
+      if (linux && localReference.kind !== 'file')
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      return {
+        metadata: { ...localReference, sourcePath: localReference.path, resourceId: resource.resourceId },
+        source: linux ? await bindDesktopReference(localReference) : { localReference },
       }
-      return { resource: { ...resource, ...normalizeAttachmentMetadata(resource) }, localReference: null }
     }))
+    if (linux !== this.#linuxDraft(parsed.draftId))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     try {
-      return this.#commit(parsed.draftId, 'import', () => this.#repository.acceptBatch(parsed.draftId, incoming.map(({ resource, localReference }) => localReference
-        ? { metadata: { ...localReference, sourcePath: localReference.path, resourceId: resource.resourceId }, source: { localReference } }
-        : { metadata: resource }), new Date().toISOString())).map(toPublicResource)
+      return this.#commit(parsed.draftId, 'import', () => this.#repository.acceptBatch(parsed.draftId, incoming, new Date().toISOString())).map(toPublicResource)
     }
     catch (error) {
       if (error instanceof ComposerResourceConflictError)
@@ -213,7 +227,11 @@ export class ComposerResourceService {
 
   async #selectSource(input: BuddyComposerSourceSelect, referencedResourceIds: readonly string[], reason: ComposerResourceChangeReason): Promise<BuddyComposerResource> {
     const parsed = buddyComposerSourceSelectSchema.parse(input)
+    if ('localPath' in parsed.source && this.#linuxDraft(parsed.draftId))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const resolved = await this.#resolveSource(parsed.source)
+    if ('localReference' in resolved.source && this.#linuxDraft(parsed.draftId) && !resolved.source.desktopVersion)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     this.#assertCapacity(parsed.draftId, referencedResourceIds, [{ sizeBytes: isLiveReference(resolved.source) ? 0 : resolved.metadata.sizeBytes }])
     return toPublicResource(this.#commit(parsed.draftId, reason, () => this.#repository.selectSource(parsed.draftId, {
       ...resolved.metadata,
@@ -310,10 +328,9 @@ export class ComposerResourceService {
             continue
           }
           if (resource.source && 'localReference' in resource.source) {
-            const snapshot = await this.#resolveLocalInput(resource, resource.source, scope, model, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT - totalBytes, uploads)
-            if (linux && !snapshot.input.attachmentId)
-              throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
-            result.push(linux ? { resourceId: resource.resourceId, attachmentId: snapshot.input.attachmentId } : snapshot.input)
+            const snapshot = await this.#resolveLocalInput(resource, resource.source, scope, model, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT - totalBytes, uploads, !!linux)
+            const { attachmentId } = snapshot.input
+            result.push(linux && attachmentId ? { resourceId: resource.resourceId, attachmentId } : snapshot.input)
             totalBytes += snapshot.bytes
             continue
           }
@@ -426,8 +443,12 @@ export class ComposerResourceService {
         const workspaceReference = await this.#inspectWorkspace(target, snapshot.workspaceReference)
         return { metadata: workspaceReference, source: { workspaceReference } }
       }
-      if (snapshot.localReference)
-        return { metadata: { ...snapshot.localReference, sourcePath: snapshot.localReference.path }, source: { localReference: snapshot.localReference, origin: source } }
+      if (snapshot.localReference) {
+        const { localReference, desktopVersion } = snapshot
+        if (desktopVersion)
+          await bindDesktopReference(localReference, desktopVersion)
+        return { metadata: { ...localReference, sourcePath: localReference.path }, source: { localReference, desktopVersion, origin: source } }
+      }
       return this.#resolveSource({ branchId: source.branchId, conversationId: source.conversationId, messageId: source.messageId, attachmentId: snapshot.attachmentId! })
     }
     if ('artifactId' in source) {
@@ -515,12 +536,22 @@ export class ComposerResourceService {
     return snapshot
   }
 
-  async #resolveLocalInput(resource: ComposerResourceRecord, source: BuddyLocalResourceOrigin, scope: ComposerSourceScope, model: Pick<ResolvedInteractiveModelSelection, 'input' | 'fileInputMimeTypes' | 'api'> | undefined, remainingBytes: number, uploads?: PreparedAttachmentUploads[]): Promise<{ bytes: number, input: BuddyUserMessageResourceSnapshot }> {
+  async #resolveLocalInput(
+    resource: ComposerResourceRecord,
+    source: BuddyLocalResourceOrigin,
+    scope: ComposerSourceScope,
+    model: Pick<ResolvedInteractiveModelSelection, 'input' | 'fileInputMimeTypes' | 'api'> | undefined,
+    remainingBytes: number,
+    uploads?: PreparedAttachmentUploads[],
+    linux = this.#linuxDraft(resource.draftId),
+  ): Promise<{ bytes: number, input: BuddyUserMessageResourceSnapshot }> {
     const origin = source.origin
     if (origin && 'conversationId' in origin && (origin.conversationId !== scope.conversationId || origin.branchId !== scope.branchId))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     if (origin && 'resourceId' in origin) {
       const snapshot = this.#resolveMessageResource(origin)
+      if (snapshot.localReference && snapshot.desktopVersion)
+        await bindDesktopReference(snapshot.localReference, snapshot.desktopVersion)
       const attachment = snapshot.attachmentId ? this.#resolveMessageInput({ ...origin, attachmentId: snapshot.attachmentId }) : null
       return { bytes: attachment?.sizeBytes ?? 0, input: { ...snapshot, resourceId: resource.resourceId } }
     }
@@ -539,7 +570,10 @@ export class ComposerResourceService {
     const localReference = await inspectLocalResource(source.localReference.path)
     if (localReference.path !== source.localReference.path || localReference.kind !== source.localReference.kind)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const input: BuddyUserMessageResourceSnapshot = { localReference, resourceId: resource.resourceId }
+    if (linux && (localReference.kind !== 'file' || origin))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const desktop = linux ? await bindDesktopReference(localReference, source.desktopVersion) : null
+    const input: BuddyUserMessageResourceSnapshot = { resourceId: resource.resourceId, localReference, ...desktop }
     const nativeSupported = model && (isAttachmentImageMimeType(localReference.mimeType)
       ? model.input.includes('image')
       : isDocumentMimeType(localReference.mimeType) && model.fileInputMimeTypes.includes(localReference.mimeType))
@@ -553,7 +587,10 @@ export class ComposerResourceService {
         return { bytes: 0, input }
       throw error
     }
-    const bytes = await readBoundedFile(dirname(localReference.path), localReference.path, localReference.sizeBytes + 1)
+    const signal = new AbortController().signal
+    const bytes = desktop
+      ? await withDesktopFile(desktop, signal, handle => readDesktopRange(handle, 0, localReference.sizeBytes, signal))
+      : await readBoundedFile(dirname(localReference.path), localReference.path, localReference.sizeBytes + 1)
     try {
       await validateResourceBytes(localReference, bytes)
     }
@@ -567,7 +604,7 @@ export class ComposerResourceService {
     const [attachment] = upload.records
     if (!attachment)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
-    return { bytes: localReference.sizeBytes, input: { ...input, attachmentId: attachment.id } }
+    return { bytes: localReference.sizeBytes, input: { resourceId: resource.resourceId, localReference, attachmentId: attachment.id } }
   }
 
   #requireHistoryInput(source: Pick<BuddyMessageInputSource, 'conversationId' | 'branchId' | 'messageId'>) {

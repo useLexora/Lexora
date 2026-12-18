@@ -26,8 +26,7 @@ const reading = [
 ].join('\n')
 
 export const LINUX_ATTACHMENT_GUIDELINES = [
-  'Attachment resources are saved snapshots outside the Linux workspace. Names and labels are not paths. Do not guess desktop paths, upload files automatically or fall back to shell extraction.',
-  'Only use a copy tool when the user explicitly requests delivery to a new workspace path. Reading, comparing and editing a project do not imply permission to transfer files. Copies are independent and require write permission.',
+  'Saved attachments are snapshots. A desktopReference identifies the selected desktop original at its recorded version. Neither is a Linux path or permission to transfer files.',
   reading,
 ].join('\n')
 

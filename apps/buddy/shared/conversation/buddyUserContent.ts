@@ -3,7 +3,7 @@ import { browserElementSnapshotSchema, browserSelectionSourceSchema } from '../b
 import { idSchema, timestampSchema } from '../runtime/apiValidation'
 import { skillReferenceSchema } from '../skills/skillApi'
 import { spaceFileTargetSchema } from '../spaces/spaceFileApi'
-import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema } from './localResource'
+import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema, desktopVersionSchema } from './localResource'
 import { referenceLocatorSchema, referenceViewSourceSchema, sameReferenceJson } from './referenceMaterial'
 
 export const buddyResourceIdSchema = z.string().regex(/^[A-Z0-9][\w-]{0,127}$/i)
@@ -175,11 +175,16 @@ export type BuddyPromptDirective = z.infer<typeof buddyPromptDirectiveSchema>
 export const buddyUserMessageResourceSnapshotSchema = z.object({
   attachmentId: buddyResourceIdSchema.optional(),
   localReference: buddyLocalResourceSchema.optional(),
+  desktopVersion: desktopVersionSchema.optional(),
   resourceId: buddyResourceIdSchema,
   workspaceReference: buddyWorkspaceResourceSchema.optional(),
-}).strict().refine(value => value.workspaceReference
-  ? !value.attachmentId && !value.localReference
-  : value.attachmentId !== undefined || value.localReference !== undefined).readonly()
+}).strict().refine((value) => {
+  if (value.workspaceReference)
+    return !value.attachmentId && !value.localReference && !value.desktopVersion
+  if (value.desktopVersion)
+    return value.localReference?.kind === 'file' && !value.attachmentId
+  return value.attachmentId !== undefined || value.localReference !== undefined
+}).readonly()
 
 export function getResourceAttachmentIds(resources: readonly BuddyUserMessageResourceSnapshot[]): string[] {
   return resources.flatMap(resource => resource.attachmentId ? [resource.attachmentId] : [])

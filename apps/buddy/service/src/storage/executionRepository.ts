@@ -212,6 +212,10 @@ export function createExecutionRepository(database: DatabaseSync) {
       WHERE work.work_id = ? AND queue.state = 'sent'`).all(record.work.workId, record.work.workId) as { id: string }[]).map(row => row.id)
   }
 
+  const hasInputFiles = `EXISTS (SELECT 1 FROM attachments WHERE attachments.message_id = messages.id)
+    OR EXISTS (SELECT 1 FROM json_each(messages.content_json, '$.resourceSnapshots') resource
+      WHERE json_type(resource.value, '$.desktopVersion') = 'text')`
+
   function attachmentMessages(record: ExecutionStateRecord) {
     const selected = new Set<string>()
     const visited = new Set<string>()
@@ -227,7 +231,7 @@ export function createExecutionRepository(database: DatabaseSync) {
         const rows = database.prepare(`SELECT message_id FROM conversation_publications
           WHERE conversation_id = ? AND sequence <= ? AND message_id IS NOT NULL
             AND (? IS NULL OR source_id IN (SELECT value FROM json_each(?)))
-            AND EXISTS (SELECT 1 FROM attachments WHERE message_id = conversation_publications.message_id)`)
+            AND EXISTS (SELECT 1 FROM messages WHERE messages.id = conversation_publications.message_id AND (${hasInputFiles}))`)
           .all(record.run.conversationId, publications.getPublicSnapshot(attempt.run.id), sources ? 1 : null, JSON.stringify(sources))
         for (const row of rows)
           selected.add(String(row.message_id))
@@ -243,7 +247,7 @@ export function createExecutionRepository(database: DatabaseSync) {
     if (caller.run.executionKind === 'root' || caller.work.contextMode !== 'isolated')
       return { materials, restricted: false }
     const selected = attachmentMessages(caller)
-    const hasAttachment = database.prepare('SELECT 1 FROM attachments WHERE message_id = ? LIMIT 1')
+    const hasAttachment = database.prepare(`SELECT 1 FROM messages WHERE id = ? AND (${hasInputFiles})`)
     const visible = materials.filter(item => item.kind !== 'message' || item.role !== 'user' || selected.has(item.messageId) || !hasAttachment.get(item.messageId))
     return { materials: visible, restricted: visible.length !== materials.length }
   }
