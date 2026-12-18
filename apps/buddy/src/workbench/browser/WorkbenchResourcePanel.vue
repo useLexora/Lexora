@@ -1,13 +1,14 @@
 <script setup lang="ts" generic="Tab extends { id: string, title: string, icon?: string, tooltip?: string, dirty?: boolean, pinned?: boolean, movable?: boolean }">
 import type { ContentWindowPlacement } from '@buddy-electron/shared/desktopApi'
 import type { DragEndEvent, DragMoveEvent, DragStartEvent } from '@dnd-kit/vue'
+import type { ResourceGroupMenu } from './useResourcePanelMenu'
 import type { WorkbenchLauncherAction } from './useWorkbenchLaunchers'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { LiveDetachHandle, TabDragSource } from '@/platform/desktop/chromeTabDrag'
 import { configure } from '@dnd-kit/abstract'
 import { AutoScroller, Cursor, Feedback, PointerActivationConstraints, PreventSelection } from '@dnd-kit/dom'
 import { DragDropProvider } from '@dnd-kit/vue'
-import { Add20Regular, Dismiss16Regular, Pin16Regular } from '@vicons/fluent'
+import { Add20Regular, Dismiss16Regular } from '@vicons/fluent'
 import { useResizeObserver } from '@vueuse/core'
 import { NDropdown } from 'naive-ui'
 import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
@@ -22,7 +23,9 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { ContentWindowPointerSensor } from './contentWindowPointerSensor'
 import { useResourcePanelMenu } from './useResourcePanelMenu'
 import WorkbenchLauncherIcon from './WorkbenchLauncherIcon.vue'
+import WorkbenchResourcePanelActions from './WorkbenchResourcePanelActions.vue'
 import WorkbenchResourcePanelTab from './WorkbenchResourcePanelTab.vue'
+import './resourcePanelMenu.scss'
 
 const props = defineProps<{
   activeTabId: string | null
@@ -45,7 +48,7 @@ const emit = defineEmits<{
   pinTab: [tabId: string, pinned: boolean]
   selectTab: [tabId: string]
 }>()
-defineSlots<{ 'default'?: () => unknown, 'header-actions'?: () => unknown, 'toolbar'?: () => unknown, 'icon'?: (props: { tab: Tab }) => unknown }>()
+defineSlots<{ 'default'?: () => unknown, 'header-actions'?: (props: { groupMenu: ResourceGroupMenu }) => unknown, 'toolbar'?: () => unknown, 'icon'?: (props: { tab: Tab }) => unknown }>()
 const { t } = useBuddyI18n(() => props.language)
 const selectedTabId = computed(() => props.presentationPending ? null : props.activeTabId)
 const panelId = `context-${useId()}`
@@ -66,6 +69,7 @@ const tabMenu = useResourcePanelMenu({
     void nextTick(() => tabsScrollRoot.value?.ownerDocument.getElementById(`${panelId}-${id}`)?.focus())
   },
 })
+const { preview, groupMenu } = tabMenu
 const { overlayTarget, marker } = useContentWindowPopup(tabMenu.show, tabMenu.dismiss, undefined, true)
 const tabMenuPlacement = computed(() => {
   const host = tabsScrollRoot.value?.ownerDocument.defaultView
@@ -204,12 +208,12 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
 
 <template>
   <section class="desktop-task-context-panel flex w-full min-w-0 min-h-0 flex-col bg-surface" :class="groupId && groupId !== 'main' ? 'flex-1' : 'flex-none'" data-testid="task-context-panel" :data-context-group="groupId ?? 'main'" data-theme-surface="layout">
-    <NDropdown :to="overlayTarget" :menu-props="() => marker" class="min-w-36" trigger="manual" :placement="tabMenuPlacement" :flip="!overlayTarget" :show="tabMenu.show.value" :x="tabMenu.position.value.x" :y="tabMenu.position.value.y" :options="tabMenu.entries.value" @clickoutside="tabMenu.clickOutside" @select="tabMenu.select" @update:show="show => !show && tabMenu.dismiss()" />
+    <NDropdown :to="overlayTarget" :menu-props="() => marker" class="resource-panel-menu" role="menu" trigger="manual" :placement="tabMenuPlacement" :flip="!overlayTarget" :show="tabMenu.show.value" :x="tabMenu.position.value.x" :y="tabMenu.position.value.y" :options="tabMenu.entries.value" @clickoutside="tabMenu.clickOutside" @select="tabMenu.select" @update:show="show => !show && tabMenu.dismiss()" />
     <header v-content-window-drop="{ kind: 'context', acceptsTab }" data-content-tab-strip="context" class="desktop-task-context-panel__header flex min-w-0 flex-none items-stretch border-b-1 border-b-solid border-b-border bg-surface h-region-header" :style="{ '--tab-count': tabs.length }" data-theme-surface="header">
       <div v-if="tabs.length" ref="tabsScrollRoot" class="desktop-task-context-panel__tabs-scroll min-w-0 overflow-x-auto" @wheel="scrollWheelHorizontally">
         <DragDropProvider :sensors="sensors" :plugins="plugins" @drag-start="dragStart" @drag-move="dragMove" @drag-end="dragEnd">
           <div class="desktop-task-context-panel__tabs flex w-full min-w-[calc(var(--tab-count)_*_5.5rem)] h-full items-center gap-1 py-0 px-[0.375rem]" role="tablist" :aria-label="t('desktop.context.tabCount', { count: tabs.length })">
-            <WorkbenchResourcePanelTab v-for="(tab, index) in tabs" :key="tab.id" v-content-window-drop="{ kind: 'context', beforeId: tab.id }" :tab-id="tab.id" :movable="!useNativeTabDrag && (!!tab.movable || (tab.pinned ? pinnedCount : tabs.length - pinnedCount) > 1)" :data-pinned="!!tab.pinned" class="desktop-task-context-panel__tab relative h-8 min-w-22 max-w-56" :data-tab-index="index" :style="{ '--tab-index': index }" :class="{ 'is-active': tab.id === selectedTabId }" @contextmenu.prevent="tabMenu.open(tab.id, $event)">
+            <WorkbenchResourcePanelTab v-for="(tab, index) in tabs" :key="tab.id" v-content-window-drop="{ kind: 'context', beforeId: tab.id }" :tab-id="tab.id" :movable="!useNativeTabDrag && (!!tab.movable || (tab.pinned ? pinnedCount : tabs.length - pinnedCount) > 1)" :data-pinned="!!tab.pinned" :data-preview-edge="preview?.move?.id === tab.id ? preview.move.edge : undefined" :data-preview-close="preview?.closing?.has(tab.id) || undefined" class="desktop-task-context-panel__tab relative h-8 min-w-22 max-w-56" :data-tab-index="index" :style="{ '--tab-index': index }" :class="{ 'is-active': tab.id === selectedTabId }" @contextmenu.prevent="tabMenu.open(tab.id, $event)">
               <div data-tab-face class="absolute inset-y-0 left-0 flex w-full items-center overflow-hidden rounded-icon" :class="tab.id === selectedTabId ? 'bg-nav-selected text-nav-foreground hover:bg-nav-selected-hover' : 'bg-transparent text-muted hover:(bg-hover text-strong)'">
                 <ContentWindowTooltip :disabled="!tab.tooltip || tab.tooltip === tab.title" :delay="650" placement="bottom-start">
                   <template #trigger>
@@ -222,7 +226,8 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
                   <span class="block max-w-[min(26rem,80vw)] break-all">{{ tab.tooltip }}</span>
                 </ContentWindowTooltip>
                 <button class="desktop-task-context-panel__tab-close grid flex-none place-items-center border-0 rounded-icon bg-transparent cursor-pointer w-6 h-6 mr-1 ui-focus-ring" :class="tab.id === selectedTabId ? 'text-inherit hover:bg-nav-selected-hover' : 'text-muted hover:(bg-hover text-strong)'" type="button" :aria-label="tab.pinned ? t('desktop.context.unpin') : t('desktop.context.closeTab', { name: tab.title })" @click="tab.pinned ? emit('pinTab', tab.id, false) : emit('closeTab', tab.id)">
-                  <DesktopIcon :component="tab.pinned ? Pin16Regular : Dismiss16Regular" />
+                  <DesktopIcon v-if="tab.pinned" name="windowPin" />
+                  <DesktopIcon v-else :component="Dismiss16Regular" />
                 </button>
               </div>
             </WorkbenchResourcePanelTab>
@@ -242,8 +247,10 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
           </button>
         </div>
       </ContentWindowPopover>
-      <div v-if="$slots['header-actions']" class="flex flex-none items-center mt-0 mr-[0.375rem] mb-0 ml-auto">
-        <slot name="header-actions" />
+      <div v-if="$slots['header-actions'] || (groupId && groupId !== 'main' && groupMenu.entries.length)" class="flex flex-none items-center mt-0 mr-[0.375rem] mb-0 ml-auto">
+        <slot name="header-actions" :group-menu="groupMenu">
+          <WorkbenchResourcePanelActions independent :language="language" :group-menu="groupMenu" />
+        </slot>
       </div>
     </header>
     <div v-if="$slots.toolbar" class="flex min-w-0 flex-none min-h-[var(--buddy-context-toolbar-height)] items-center border-b-1 border-b-solid border-b-border">
@@ -278,6 +285,21 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
   flex: 0 1 11rem;
 }
 
+.desktop-task-context-panel__tab[data-preview-edge]::after {
+  content: '';
+  position: absolute;
+  inset-block: 5px;
+  width: 2px;
+  background: var(--buddy-accent-solid);
+  border-radius: var(--buddy-radius-micro);
+  pointer-events: none;
+}
+.desktop-task-context-panel__tab[data-preview-edge='left']::after { left: 0; }
+.desktop-task-context-panel__tab[data-preview-edge='right']::after { right: 0; }
+.desktop-task-context-panel__tab[data-preview-close] [data-tab-face],
+.desktop-task-context-panel__tab[data-preview-close] .desktop-task-context-panel__tab-close {
+  color: var(--buddy-status-warning-text);
+}
 .desktop-task-context-panel__tab [data-tab-face] {
   transition: background-color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing);
 }
@@ -287,7 +309,7 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
   touch-action: pan-x;
 }
 @media (hover: hover) {
-  .desktop-task-context-panel__tab:not(:hover, :focus-within, .is-active, [data-pinned='true']) .desktop-task-context-panel__tab-close {
+  .desktop-task-context-panel__tab:not(:hover, :focus-within, .is-active, [data-pinned='true'], [data-preview-close]) .desktop-task-context-panel__tab-close {
     opacity: 0;
   }
 }
