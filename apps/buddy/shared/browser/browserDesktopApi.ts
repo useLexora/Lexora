@@ -51,6 +51,7 @@ export type DesktopBrowserSecurityState = {
 export type BrowserNoticeKind = typeof BROWSER_NOTICE_KINDS[number]
 
 export interface DesktopBrowserState {
+  passwordRequest?: { id: string, origin: string }
   favicon?: string
   notice?: { id: string, kind: BrowserNoticeKind }
   owner?: BrowserPageOwner
@@ -198,6 +199,7 @@ export interface DesktopBrowserApi {
   setSurface: (input: DesktopBrowserSetSurfaceInput) => Promise<void>
   showFileInFolder: (sessionId: string) => Promise<boolean>
   stop: (sessionId: string) => Promise<void>
+  respondToPassword: (sessionId: string, requestId: string, password: string | null) => Promise<boolean>
   returnToAgent: (sessionId: string, controlEpoch: number) => Promise<DesktopBrowserState>
   takeControl: (sessionId: string) => Promise<DesktopBrowserState>
 }

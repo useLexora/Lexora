@@ -61,7 +61,7 @@ export class BrowserNavigation {
     }
     catch (error) {
       this.#options.requireSession(sessionId)
-      if (error instanceof BrowserHostError && error.code === 'BROWSER_CONTROL_REQUIRED')
+      if (error instanceof BrowserHostError && (error.code === 'BROWSER_CONTROL_REQUIRED' || error.code === 'BROWSER_USER_CONTROLLED'))
         throw error
       if (session.state.error?.code === 'BROWSER_PAGE_UNRESPONSIVE')
         throw new BrowserHostError('BROWSER_PAGE_UNRESPONSIVE', session.state.error.message)

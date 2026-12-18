@@ -44,7 +44,9 @@ const browserUsageGuideline = [
   'Link URLs redact credentials, sensitive query parameters and fragments and mark urlRedacted; do not reconstruct missing URL data or treat a redacted link as an exact navigation target.',
 ].join(' ')
 const browserFailureRecoveryGuideline = [
-  'Treat a failed browser action as an intermediate observation, not proof that the requested outcome is impossible.',
+  'Check the current result before retrying. For stale, covered or missing targets, refresh the snapshot and use the current ref. BROWSER_TARGET_REQUIRED calls for a specific ref, not user intervention. Never repeat a submission whose effect is uncertain.',
+  'Reuse signed-in tabs. For an authorized login, show the tab and use fillPassword on an empty field offering it; the user fills it privately in the browser panel. Do not request credentials in chat or send them in tool arguments. Respect cancellation. BROWSER_HUMAN_INPUT_REQUIRED applies to the protected field, not other controls on the page.',
+  'If a popup, link or download is blocked, check the fresh snapshot and tabs for the intended result. Try a supported, authorized alternative without bypassing controls. Ask for the specific missing step only if needed; never resume a user-paused tab without explicit handback.',
   'Before diagnosing browser, DNS, proxy, certificate, or target-service failures, use lexora_browser_snapshot to confirm the visible page has not already recovered.',
   'If the task remains incomplete, inspect the returned reason and recovery, then use available read-only tools to diagnose browser, DNS, proxy, certificate, or target-service failures; do not repeat an unchanged failing action.',
   'Finish only after recovery succeeds, safe alternatives are exhausted, or user action is required.',
@@ -216,7 +218,7 @@ function createBrowserTabsTool(workspace: CreateBrowserExtensionOptions['workspa
 
 function createBrowserActTool(options: CreateBrowserExtensionOptions) {
   return defineTool<TSchema, BrowserToolDetails>({
-    description: `Perform one bounded action against the latest semantic browser snapshot. Pass action directly (for example {"action":{"kind":"click","ref":"e1"}}); pageId, observationId, documentRevision and frameId default to the latest observation unless explicitly provided. Supports click, dblclick (also on visible text refs), hover, clickAt (viewport x and y for custom controls, clickCount:2 for double-click), fill, type, press, select, scroll, wait and navigation. An opened-tab outcome identifies a new background tab; use a fresh snapshot on its tabId. A blocked outcome means the requested popup or file save did not occur. When requiresUser is true, ask the user to take over instead of repeating the action. A successful action returns a fresh snapshot of the original tab; use only refs from that returned snapshot. ${browserUntrustedDataNotice}`,
+    description: `Perform one bounded action against the latest semantic browser snapshot. Pass action directly (for example {"action":{"kind":"click","ref":"e1"}}); pageId, observationId, documentRevision and frameId default to the latest observation unless explicitly provided. Supports click, dblclick (also on visible text refs), hover, clickAt (viewport x and y for custom controls, clickCount:2 for double-click), fill, fillPassword (ref only, user enters the password privately), type, press, select, scroll, wait and navigation. For opened-tab take a fresh snapshot on its tabId. A blocked outcome describes the popup, link or download, not the whole action. requiresUser refers only to that blocked step. A successful action returns a fresh snapshot of the original tab; use only refs from that returned snapshot. ${browserUntrustedDataNotice}`,
     async execute(_toolCallId, input, signal) {
       if (!isBrowserActToolInput(input))
         return failureResult('act', 'VALIDATION_FAILED', null)
@@ -473,8 +475,12 @@ function failureResult(
     || (code === 'BROWSER_TARGET_STALE' && operation === 'tabs')) {
     recovery = 'list_tabs'
   }
+  if (code === 'BROWSER_USER_CONTROLLED')
+    recovery = 'wait_for_handback'
   if (code === 'BROWSER_HUMAN_INPUT_REQUIRED')
-    recovery = 'request_human_control'
+    recovery = 'request_human_input'
+  if (code === 'BROWSER_TARGET_REQUIRED')
+    recovery = 'read_again'
   return {
     content: textContent({ code, reason, recovery }),
     details: { code, operation, reason, recovery },

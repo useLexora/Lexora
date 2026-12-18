@@ -5,13 +5,13 @@ import { BrowserHostError } from './BrowserHostError'
 interface BrowserObservationEntry {
   documentRevision: number
   mainFrameId?: string
+  containsSensitiveInputs: boolean
   screenshot?: { bytes: Uint8Array, ref: BrowserScreenshotRef }
   targets: ReadonlyMap<string, SemanticBrowserTarget>
 }
 
 interface StoredObservation extends BrowserObservationEntry {
   expiresAt: number
-  requiresHumanInput: boolean
 }
 
 interface Options {
@@ -45,7 +45,6 @@ export class BrowserObservationStore {
     this.#observations.set(id, {
       ...observation,
       expiresAt: this.#options.now() + this.#options.ttlMs,
-      requiresHumanInput: [...observation.targets.values()].some(target => target.inputMode === 'human'),
     })
     let bytes = [...this.#observations.values()].reduce((total, entry) => total + (entry.screenshot?.bytes.byteLength ?? 0), 0)
     while (this.#observations.size > (this.#options.maxObservations ?? 8) || bytes > MAX_SCREENSHOT_CACHE_BYTES) {
@@ -74,7 +73,6 @@ export class BrowserObservationStore {
       if (removed) {
         this.#observations.set(id, {
           ...entry,
-          requiresHumanInput: [...retained.values()].some(target => target.inputMode === 'human'),
           targets: retained,
         })
       }

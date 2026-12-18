@@ -29,6 +29,7 @@ import { collectBrowserRegionNodes, resolveBrowserRegion } from './browserDomReg
 import { BrowserHostError } from './BrowserHostError'
 import { collectDomFieldEntries, collectFrameIds, collectViewportNodeIds, containsVisibleSensitiveFieldMetadata, createScreenshotRef, createTruncation, deduplicateAccessibilityNodes, hasPngSignature, MAX_OBSERVED_FRAMES, normalizeElementLimit, projectElements, scopeAccessibilityNodes } from './browserObservationProjection'
 import { BrowserObservationStore } from './BrowserObservationStore'
+import { fillBrowserPassword } from './browserPassword'
 import {
   projectBrowserObservedValue,
   redactBrowserRuntimeUrl,
@@ -105,6 +106,7 @@ export type { SemanticBrowserTarget } from './browserObservationProjection'
 type SemanticBrowserDriverErrorCode = Extract<
   BrowserErrorCode,
   | 'BROWSER_HUMAN_INPUT_REQUIRED'
+  | 'BROWSER_TARGET_REQUIRED'
   | 'BROWSER_PAGE_FAILED'
   | 'BROWSER_TARGET_STALE'
 >
@@ -293,6 +295,7 @@ export class SemanticBrowserDriver {
   readonly #createScreenshotId: () => string
   readonly #now: () => number
   readonly #observations: BrowserObservationStore
+  readonly #passwordFields = new Set<number>()
   readonly #observationTtlMs: number
   readonly #contentReader: BrowserContentReader
   readonly #page: SemanticBrowserPage
@@ -437,7 +440,7 @@ export class SemanticBrowserDriver {
         observationHeader,
         viewportNodeIds,
         fieldMetadata,
-        { query: input.query, ...(region ? { region: { frameId: mainFrameId, nodes: region } } : {}) },
+        { query: input.query, passwordFields: this.#passwordFields, ...(region ? { region: { frameId: mainFrameId, nodes: region } } : {}) },
       )
       const truncationReasons = new Set<BrowserObservationTruncation['reasons'][number]>()
       if (
@@ -460,7 +463,8 @@ export class SemanticBrowserDriver {
         if (!domSnapshot || !domSnapshot.documents.some(document => domSnapshot.strings[document.frameId] === mainFrameId)) {
           screenshotIssue = 'privacy-unavailable'
         }
-        else if (projected.containsVisibleSensitiveValues || containsVisibleSensitiveFieldMetadata(fieldEntries, viewportNodeIds, region)) {
+        else if (projected.containsVisibleSensitiveValues || containsVisibleSensitiveFieldMetadata(fieldEntries, viewportNodeIds, region)
+          || [...this.#passwordFields].some(id => viewportNodeIds.has(id) && (!region || region.has(id)))) {
           screenshotIssue = 'sensitive-input'
         }
         else {
@@ -515,6 +519,7 @@ export class SemanticBrowserDriver {
       this.#observations.store(observation.observationId, {
         documentRevision: revision,
         mainFrameId,
+        containsSensitiveInputs: projected.containsSensitiveInputs,
         targets: input.mode === 'screenshot' ? new Map() : projected.targets,
         screenshot: screenshot && observation.screenshot
           ? { bytes: screenshot.bytes, ref: observation.screenshot }
@@ -544,6 +549,34 @@ export class SemanticBrowserDriver {
       documentRevision: revision,
       resolveTarget: target => this.resolveTarget(target),
     })
+  }
+
+  async fillPassword(
+    input: SemanticBrowserActionInput,
+    origin: string,
+    request: () => Promise<string | null>,
+    assertControl: () => void,
+  ): Promise<void> {
+    const target = this.validateAction(input)
+    if (input.action.kind !== 'fillPassword' || !target || target.frameId !== this.#observations.get(input.observationId)?.mainFrameId)
+      throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+    this.#ensureDebugger()
+    try {
+      await fillBrowserPassword(this.#connection, target, origin, async () => {
+        const password = await request()
+        if (password !== null)
+          this.#passwordFields.add(target.backendDOMNodeId)
+        return password
+      }, () => {
+        assertControl()
+        this.assertObservation(input)
+      })
+    }
+    catch (error) {
+      if (error instanceof BrowserHostError || error instanceof SemanticBrowserDriverError)
+        throw error
+      throw new SemanticBrowserDriverError()
+    }
   }
 
   async executeAction(input: SemanticBrowserActionInput, assertControl: () => void = () => {}): Promise<void> {
@@ -635,9 +668,9 @@ export class SemanticBrowserDriver {
         throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
       if (
         input.action.kind === 'press'
-        && this.#observations.get(input.observationId)?.requiresHumanInput
+        && this.#observations.get(input.observationId)?.containsSensitiveInputs
       ) {
-        throw new SemanticBrowserDriverError('BROWSER_HUMAN_INPUT_REQUIRED')
+        throw new SemanticBrowserDriverError('BROWSER_TARGET_REQUIRED')
       }
       return null
     }
@@ -646,9 +679,10 @@ export class SemanticBrowserDriver {
     if (target.frameId !== input.frameId)
       throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
     if (
-      target.inputMode === 'human'
+      target.inputMode
       && input.action.kind !== 'scroll'
       && input.action.kind !== 'wait'
+      && !(input.action.kind === 'fillPassword' && target.inputMode === 'password')
     ) {
       throw new SemanticBrowserDriverError('BROWSER_HUMAN_INPUT_REQUIRED')
     }
@@ -700,6 +734,14 @@ export class SemanticBrowserDriver {
       bytes: screenshot.bytes.slice(),
       mimeType: 'image/png',
     }
+  }
+
+  get hasProtectedPassword(): boolean {
+    return this.#passwordFields.size > 0
+  }
+
+  didCommitNavigation(): void {
+    this.#passwordFields.clear()
   }
 
   invalidateDocument(): void {

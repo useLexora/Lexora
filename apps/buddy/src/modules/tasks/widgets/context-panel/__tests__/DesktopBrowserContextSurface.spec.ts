@@ -127,6 +127,7 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
       return () => listeners.delete(listener)
     },
     downloadAction: vi.fn<DesktopBrowserApi['downloadAction']>().mockResolvedValue(true),
+    respondToPassword: vi.fn<DesktopBrowserApi['respondToPassword']>().mockResolvedValue(true),
   }
   const root = document.body.appendChild(document.createElement('main'))
   const app = createApp({ setup() {
@@ -153,8 +154,112 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
     root.remove()
   })
   const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="browser-${id}"]`)
-  return { state, visible, surfaceKey, listeners, button, downloadAction: api.downloadAction }
+  return { state, visible, surfaceKey, listeners, button, downloadAction: api.downloadAction, respondToPassword: api.respondToPassword }
 }
+
+function passwordInput() {
+  return document.querySelector<HTMLInputElement>('[data-testid="browser-password-input"]')!
+}
+
+it('asks for one masked fill in the measured control bar without stealing focus or replacing the page', async () => {
+  const { button, respondToPassword, state } = mountSurface()
+  const response = deferred<boolean>()
+  respondToPassword.mockReturnValueOnce(response.promise)
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const guest = button('guest-surface')
+  const address = button('address')!
+  address.focus()
+  expect(button('password-request')).toBeNull()
+  const passwordRequest = { id: 'once', origin: 'http://login.example.test:8080' }
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest }
+  await nextTick()
+  const panel = button('password-request')!
+  expect(button('agent-control')!.contains(panel)).toBe(true)
+  expect(button('take-control')!.disabled).toBe(false)
+  expect(panel.textContent).toContain(passwordRequest.origin)
+  expect(panel.textContent).toContain('unencrypted')
+  expect(document.activeElement).toBe(address)
+  const input = passwordInput()
+  expect(input.type).toBe('password')
+  expect(button('password-submit')!.disabled).toBe(true)
+  input.value = '  test value  '
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(button('password-submit')!.disabled).toBe(false)
+  expect(panel.textContent).not.toContain(input.value)
+  const enter = (options: KeyboardEventInit) => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }))
+  enter({ isComposing: true })
+  enter({ repeat: true })
+  enter({ ctrlKey: true })
+  expect(input.value).toBe('  test value  ')
+  enter({})
+  expect(input.value).toBe('')
+  button('password-submit')!.click()
+  expect(respondToPassword.mock.calls).toEqual([['session', 'once', '  test value  ']])
+  response.resolve(true)
+  await response.promise
+  await nextTick()
+  expect(button('password-request')).toBeNull()
+  expect(button('guest-surface')).toBe(guest)
+})
+
+it('clears local input on replacement or hide and cancels only the current password request', async () => {
+  const { button, respondToPassword, state, visible } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://login.example.test'
+  state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'first', origin } }
+  await nextTick()
+  expect(button('password-request')!.textContent).not.toContain('unencrypted')
+  const first = passwordInput()
+  first.value = 'discard'
+  first.dispatchEvent(new Event('input', { bubbles: true }))
+  state.value = { ...state.value, passwordRequest: { id: 'second', origin } }
+  await nextTick()
+  expect(first.value).toBe('')
+  expect(passwordInput().value).toBe('')
+  const second = passwordInput()
+  second.value = 'discard'
+  second.dispatchEvent(new Event('input', { bubbles: true }))
+  visible.value = false
+  await nextTick()
+  expect(second.value).toBe('')
+  expect(button('password-request')).toBeNull()
+  visible.value = true
+  await nextTick()
+  expect(passwordInput().value).toBe('')
+  respondToPassword.mockResolvedValueOnce(false)
+  passwordInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(respondToPassword.mock.calls).toEqual([['session', 'second', null]])
+  expect(document.querySelector('.n-message')?.textContent).toContain('expired')
+})
+
+it('ignores a late password response and leaves the new request available to cancel', async () => {
+  const { button, respondToPassword, state } = mountSurface()
+  const response = deferred<boolean>()
+  respondToPassword.mockReturnValueOnce(response.promise)
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://login.example.test'
+  state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'old', origin } }
+  await nextTick()
+  passwordInput().value = 'example'
+  passwordInput().dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('password-submit')!.click()
+  state.value = { ...state.value, passwordRequest: { id: 'new', origin } }
+  await nextTick()
+  const current = passwordInput()
+  current.value = 'discard'
+  current.dispatchEvent(new Event('input', { bubbles: true }))
+  response.resolve(false)
+  await response.promise
+  await nextTick()
+  expect(document.querySelector('.n-message')).toBeNull()
+  expect(passwordInput().value).toBe('discard')
+  button('password-cancel')!.click()
+  expect(current.value).toBe('')
+  expect(respondToPassword.mock.calls).toEqual([['session', 'old', 'example'], ['session', 'new', null]])
+})
 
 it('keeps download order, unknown sizes and actions in sync without replacing the page', async () => {
   const download: BrowserDownload = { id: 'new', filename: 'new.zip', receivedBytes: 1024, totalBytes: 4096, status: 'progressing' }

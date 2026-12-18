@@ -139,6 +139,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserStateChanged: 'lexora:browser:state-changed',
   browserStop: 'lexora:browser:stop',
   browserReturnControl: 'lexora:browser:return-control',
+  browserRespondToPassword: 'lexora:browser:respond-to-password',
   browserTakeControl: 'lexora:browser:take-control',
   clipboardWriteText: 'lexora:clipboard:write-text',
   clipboardWriteImage: 'lexora:clipboard:write-image',

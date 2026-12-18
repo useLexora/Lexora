@@ -178,7 +178,7 @@ export class BrowserWorkspace {
       if (!target.canControl) {
         const code = target.reason === 'busy'
           ? 'BROWSER_IN_USE'
-          : target.reason === 'user_controlled' ? 'BROWSER_HUMAN_INPUT_REQUIRED' : 'BROWSER_CONTROL_REQUIRED'
+          : target.reason === 'user_controlled' ? 'BROWSER_USER_CONTROLLED' : 'BROWSER_CONTROL_REQUIRED'
         throw Object.assign(new Error('Task tab is not controllable'), { code })
       }
       if (callId && kind === 'classify')

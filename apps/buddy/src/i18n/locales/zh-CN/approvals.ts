@@ -43,6 +43,7 @@ export default {
   'desktop.approval.browser.action.reload': '重新加载',
   'desktop.approval.browser.action.navigate': '前往网页',
   'desktop.approval.browser.action.fill': '填写',
+  'desktop.approval.browser.action.fillPassword': '请求你填写密码',
   'desktop.approval.browser.action.type': '输入',
   'desktop.approval.browser.action.select': '选择',
   'desktop.approval.browser.action.scroll': '滚动',

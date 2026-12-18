@@ -16,7 +16,7 @@ export interface SemanticBrowserTarget {
   readonly backendDOMNodeId: number
   readonly description?: string
   readonly frameId: string
-  readonly inputMode?: 'human'
+  readonly inputMode?: BrowserObservedElement['inputMode']
   readonly name: string
   readonly role: string
 }
@@ -259,7 +259,7 @@ export function projectElements(
   observationHeader: BrowserObservationHeader,
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: ReadonlyMap<number, DomFieldMetadata>,
-  filter: { query?: string, region?: { frameId: string, nodes: ReadonlySet<number> } } = {},
+  filter: { query?: string, region?: { frameId: string, nodes: ReadonlySet<number> }, passwordFields?: ReadonlySet<number> } = {},
 ): {
   containsSensitiveInputs: boolean
   containsVisibleSensitiveValues: boolean
@@ -280,13 +280,14 @@ export function projectElements(
       mainFrameId,
       viewportNodeIds,
       fieldMetadata.get(node.backendDOMNodeId ?? 0),
+      filter.passwordFields?.has(node.backendDOMNodeId ?? 0),
     ))
     .filter((node): node is ProjectedNode => node !== null)
   const containsSensitiveInputs = projectedNodes.some(
-    node => node.element.inputMode === 'human',
+    node => !!node.element.inputMode,
   )
   const containsVisibleSensitiveValues = projectedNodes.some((node) => {
-    if (node.element.inputMode !== 'human' || node.element.valueState !== 'redacted')
+    if (node.element.valueState !== 'redacted')
       return false
     if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
       return false
@@ -366,6 +367,7 @@ export function projectElement(
   mainFrameId: string,
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: DomFieldMetadata | undefined,
+  passwordField = false,
 ): ProjectedNode | null {
   if (node.ignored || !node.backendDOMNodeId)
     return null
@@ -384,13 +386,17 @@ export function projectElement(
     description,
     hasValue: node.value !== undefined,
     name,
-    protectedField: readAxBooleanish(properties.get('protected')),
+    protectedField: passwordField || readAxBooleanish(properties.get('protected')),
     role,
     value: node.value?.value,
   })
-  const actions = observedValue.inputMode === 'human'
-    ? []
-    : projectActions(role, properties)
+  if (observedValue.inputMode && observedValue.valueState === 'empty' && role === 'textbox'
+    && (node.frameId ?? mainFrameId) === mainFrameId && fieldMetadata?.get('type')?.toLowerCase() === 'password'
+    && !/\b(?:new-password|one-time-code|cc-\w+)\b/i.test(fieldMetadata.get('autocomplete') ?? '')
+    && !states.includes('disabled') && !states.includes('readonly')) {
+    observedValue.inputMode = 'password'
+  }
+  const actions = observedValue.inputMode === 'password' ? ['fillPassword'] : observedValue.inputMode ? [] : projectActions(role, properties)
   if (
     !name
     && !description

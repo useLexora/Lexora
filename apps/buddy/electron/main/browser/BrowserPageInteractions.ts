@@ -78,7 +78,7 @@ export class BrowserPageInteractions {
   blocked(reason: BrowserNoticeKind) {
     const action = this.#action
     if (action && action.epoch === this.#state.controlEpoch) {
-      action.outcome ??= { kind: 'blocked', reason, requiresUser: reason !== 'tab-limit' }
+      action.outcome ??= { kind: 'blocked', reason, requiresUser: reason === 'download-blocked' }
     }
     if (this.#state.visible && (this.#state.notice?.kind !== reason || Date.now() - this.#lastNotice > 3_000)) {
       this.#lastNotice = Date.now()

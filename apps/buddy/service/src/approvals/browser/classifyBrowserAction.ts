@@ -2,7 +2,7 @@ import type { BrowserAction, BrowserObservedElement } from '../../../../shared/b
 
 export type BrowserActionClassification
   = { access: 'read' | 'interaction' }
-    | { blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' }
+    | { blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' | 'BROWSER_TARGET_REQUIRED' }
 
 export interface ClassifyBrowserActionInput {
   action: BrowserAction
@@ -14,10 +14,10 @@ export function classifyBrowserAction(
   input: ClassifyBrowserActionInput,
 ): BrowserActionClassification {
   const { action, target } = input
-  if (
-    (target?.inputMode === 'human' && action.kind !== 'scroll' && action.kind !== 'wait')
-    || (action.kind === 'press' && !action.ref && input.observationContainsHumanInput)
-  ) {
+  if (action.kind === 'press' && !action.ref && input.observationContainsHumanInput)
+    return { blocked: true, reason: 'BROWSER_TARGET_REQUIRED' }
+  if (target?.inputMode && action.kind !== 'scroll' && action.kind !== 'wait'
+    && !(action.kind === 'fillPassword' && target.inputMode === 'password')) {
     return { blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' }
   }
 
@@ -31,6 +31,7 @@ export function classifyBrowserAction(
     case 'reload':
     case 'navigate':
     case 'fill':
+    case 'fillPassword':
     case 'select':
     case 'type':
     case 'click':

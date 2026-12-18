@@ -87,6 +87,12 @@ export const browserManualTabTaskInputSchema = z.object({
   conversationId: browserConversationIdSchema,
 }).strict()
 
+export const browserPasswordResponseSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  requestId: z.uuid(),
+  password: z.string().min(1).max(4_096).nullable(),
+}).strict()
+
 export const browserReturnControlInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   controlEpoch: z.number().int().nonnegative(),
@@ -128,6 +134,7 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
 export const browserFaviconSchema = z.string().max(32_768).regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/)
 
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
+  passwordRequest: z.object({ id: z.uuid(), origin: browserOriginSchema }).strict().optional(),
   favicon: browserFaviconSchema.optional(),
   notice: z.object({
     id: z.uuid(),
