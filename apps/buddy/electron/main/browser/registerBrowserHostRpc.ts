@@ -168,6 +168,7 @@ export function registerBrowserHostRpc(
         },
         result => ({
           actionKind: result.actionKind,
+          ...(result.outcome && { outcome: result.outcome }),
           observation: projectBrowserObservation(result.observation),
           ok: true,
           state: projectBrowserState(result.state),

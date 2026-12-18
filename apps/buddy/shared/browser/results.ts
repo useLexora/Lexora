@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { browserWaitOutcomeSchema } from './actions'
 import { browserObservationSchema, browserScreenshotImageSchema } from './observation'
-import { browserActionKindSchema, browserErrorSchema } from './primitives'
+import { BROWSER_NOTICE_KINDS, browserActionKindSchema, browserErrorSchema } from './primitives'
 import { browserReadContentSchema } from './reading'
 import { browserClaimTargetSchema, browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
 
@@ -66,9 +66,16 @@ export const browserReadResultSchema = z.discriminatedUnion('ok', [
 
 export type BrowserReadResult = z.infer<typeof browserReadResultSchema>
 
+export const browserActionOutcomeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('opened-tab'), tabId: browserTabIdSchema }).strict(),
+  z.object({ kind: z.literal('blocked'), reason: z.enum(BROWSER_NOTICE_KINDS), requiresUser: z.boolean() }).strict(),
+])
+export type BrowserActionOutcome = z.infer<typeof browserActionOutcomeSchema>
+
 export const browserActResultSchema = z.discriminatedUnion('ok', [
   z.object({
     actionKind: browserActionKindSchema,
+    outcome: browserActionOutcomeSchema.optional(),
     observation: browserObservationSchema,
     ok: z.literal(true),
     state: browserStateSnapshotSchema,

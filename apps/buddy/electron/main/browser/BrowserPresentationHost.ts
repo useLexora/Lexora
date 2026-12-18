@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { BrowserWindow, View, WebContentsView } from 'electron'
 import { canDetachBrowserPage, canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { ContentOverlay } from '../ContentOverlay'
+import { browserPagePreferences } from './BrowserSecurityPolicy'
 import { DetachedBrowserWindow } from './DetachedBrowserWindow'
 
 type PagePresentation
@@ -44,11 +45,11 @@ export class BrowserPresentationHost {
     this.#options = options
   }
 
-  createPage(descriptor: DesktopBrowserGuestDescriptor): WebContents {
+  createPage(descriptor: DesktopBrowserGuestDescriptor, webContents?: WebContents): WebContents {
     if (this.#pages.has(descriptor.sessionId))
       throw new Error('Browser page already exists')
     this.#parking ??= new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-    const view = new WebContentsView({ webPreferences: { partition: descriptor.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, devTools: true, backgroundThrottling: false } })
+    const view = new WebContentsView({ ...(webContents && { webContents }), webPreferences: browserPagePreferences(descriptor.partition) })
     const clip = new View()
     clip.addChildView(view)
     clip.setBounds({ x: 0, y: 0, width: 1280, height: 800 })
@@ -248,7 +249,7 @@ export class BrowserPresentationHost {
         !snapshot.isEmpty() && this.#token === input.presentationId && this.#pages.get(input.sessionId) === page && page.generation === generation && page.revision === revision
           ? snapshot.toDataURL()
           : null,
-      )
+      ).catch(() => null)
     }
     if (target !== window && (input.visible || input.occluded))
       this.#bindContext(page, target)

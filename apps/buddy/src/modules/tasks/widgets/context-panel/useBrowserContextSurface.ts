@@ -9,6 +9,8 @@ import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserG
 import { computed, onBeforeUnmount, onMounted, readonly, shallowRef, watch } from 'vue'
 import { useBrowserSurface } from './useBrowserSurface'
 
+const shownNotices = new WeakMap<DesktopBrowserApi, Set<string>>()
+
 interface UseBrowserContextSurfaceOptions {
   sessionReady: (state: DesktopBrowserState, tabId?: string) => void
   state: Readonly<Ref<DesktopBrowserState | null>>
@@ -98,6 +100,23 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
       if (mounted && lifecycle === currentLifecycle)
         initializing.value = false
     }
+  }
+
+  function consumeNotice() {
+    const notice = state.value?.notice
+    if (!notice)
+      return
+    let seen = shownNotices.get(options.api)
+    if (!seen) {
+      seen = new Set()
+      shownNotices.set(options.api, seen)
+    }
+    if (seen.has(notice.id))
+      return
+    seen.add(notice.id)
+    if (seen.size > 128)
+      seen.delete(seen.values().next().value!)
+    return notice.kind
   }
 
   async function retry(): Promise<void> {
@@ -295,6 +314,7 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
 
   return {
     captureScreenshot,
+    consumeNotice,
     failed: readonly(failed),
     goBack,
     goForward,

@@ -167,7 +167,7 @@ function selectAddress(event: FocusEvent): void {
     @submit.prevent="emit('navigate')"
   >
     <span v-if="picking" class="flex flex-none items-center gap-1 px-1 text-[12px] text-accent-text" role="status">
-      {{ t('desktop.context.browserPickHint') }}
+      <span class="desktop-browser-toolbar__pick-label">{{ t('desktop.context.browserPickHint') }}</span>
       <kbd class="border border-solid border-accent-border rounded-[3px] px-1 text-[10px] leading-[16px] font-sans">Esc</kbd>
     </span>
     <ContentWindowTooltip v-if="!picking" placement="top">
@@ -278,6 +278,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement') }}</span>
     </ContentWindowTooltip>
+    <slot name="downloads" />
     <ContentWindowDropdown
       v-slot="triggerProps"
       v-model:show="menuOpen"
@@ -332,6 +333,29 @@ function selectAddress(event: FocusEvent): void {
 
 .desktop-browser-toolbar__address {
   outline: 0;
+}
+
+@container (max-width: 26rem) {
+  .desktop-browser-toolbar {
+    gap: 0.125rem;
+    padding-inline: 0.25rem;
+  }
+
+  .desktop-browser-toolbar :deep(.desktop-browser-toolbar__action) {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .desktop-browser-toolbar__incognito span {
+    display: none;
+  }
+}
+
+@container (max-width: 22rem) {
+  .desktop-browser-toolbar__pick-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 
 @media (max-width: 1180px) {

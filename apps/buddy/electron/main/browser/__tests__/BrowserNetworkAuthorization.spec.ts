@@ -228,7 +228,7 @@ describe('browser actual request authorization', () => {
     finally { f.host.dispose() }
   })
 
-  it('keeps native file selection and browser download saving disabled', async () => {
+  it('keeps file selection and downloads without a user activation disabled', async () => {
     const f = fixture()
     try {
       await f.host.navigate(f.state.sessionId, 'https://example.com')
@@ -236,8 +236,9 @@ describe('browser actual request authorization', () => {
       let prevented = false
       f.webContents.session.emit('will-download', { preventDefault() {
         prevented = true
-      } }, {}, f.webContents)
+      } }, { getURLChain: () => ['https://example.com/file'] }, f.webContents)
       expect(prevented).toBe(true)
+      expect(f.host.downloads.list(f.state.sessionId)).toEqual([])
     }
     finally { f.host.dispose() }
   })

@@ -2,7 +2,7 @@
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { TaskBrowserContextTab } from '../../model/context-panel/taskContextPanel'
 import type { BrowserToolbarBusyAction, BrowserToolbarMenuActionKey } from './browserToolbarMenu'
-import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { Pause16Regular, Play16Regular } from '@vicons/fluent'
 import { useMessage } from 'naive-ui'
@@ -13,6 +13,7 @@ import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQ
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
+import DesktopBrowserDownloads from './DesktopBrowserDownloads.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
 import DesktopBrowserPresentationAnchor from './DesktopBrowserPresentationAnchor.vue'
@@ -62,6 +63,19 @@ const browserFailed = computed(() => browserView.failed.value || browserState.va
 const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
 const displayReady = computed(() => location.value === 'window' || location.value === 'error' || browserView.presented.value || browserFailed.value)
 watch(() => displayReady.value ? browserTab.value?.id ?? null : null, id => emit('presented', id), { immediate: true, flush: 'sync' })
+const noticeLabels = {
+  'popup-blocked': 'desktop.context.browserPopupBlocked',
+  'download-blocked': 'desktop.context.browserDownloadBlocked',
+  'tab-limit': 'desktop.context.browserTabLimit',
+  'unsupported-link': 'desktop.context.browserUnsupportedLink',
+} satisfies Record<NonNullable<DesktopBrowserState['notice']>['kind'], BuddyI18nKey>
+watch(() => interactive.value && displayReady.value ? browserState.value?.notice?.id : undefined, (id, _, onCleanup) => {
+  const kind = id && browserView.consumeNotice()
+  if (!kind)
+    return
+  const warning = message.warning(t(noticeLabels[kind]))
+  onCleanup(() => warning.destroy())
+}, { immediate: true })
 const selectionReferences = useSelectionReferences()
 const browserViewId = computed(() => `browser:${browserTab.value?.id ?? ''}`)
 const pickerOwner = computed(() => JSON.stringify([browserTab.value?.scope, browserState.value?.sessionId, browserState.value?.pageId, browserState.value?.documentVersion, browserState.value?.url]))
@@ -181,8 +195,18 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
   />
   <WorkbenchPanelContent v-else-if="browserTab">
     <template #toolbar>
-      <div v-if="displayReady" class="relative min-w-0 flex-1" :inert="moving">
-        <DesktopBrowserToolbar :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')" :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || busyAction !== null" :address="address" :busy-action="busyAction" :language="language" :state="browserState" @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload" @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle" />
+      <div v-if="displayReady" class="relative min-w-0 flex-1 [container-type:inline-size]" :inert="moving">
+        <DesktopBrowserToolbar
+          :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')"
+          :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || busyAction !== null"
+          :address="address" :busy-action="busyAction" :language="language" :state="browserState"
+          @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload"
+          @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle"
+        >
+          <template #downloads>
+            <DesktopBrowserDownloads v-if="interactive && browserState" :key="browserState.sessionId" :api="api" :session-id="browserState.sessionId" :language="language" />
+          </template>
+        </DesktopBrowserToolbar>
         <DesktopBrowserLoadingBar :key="browserTab.id" :loading="browserView.isLoading.value" :failed="browserFailed" :language="language" />
       </div>
     </template>

@@ -1,4 +1,4 @@
-import type { WebContents, WebRequest } from 'electron'
+import type { DownloadItem, HandlerDetails, WebContents, WebPreferences, WebRequest, WindowOpenHandlerResponse } from 'electron'
 import type { BrowserFailureReason } from '../../../shared/browser'
 import type { DesktopBrowserErrorCode } from '../../../shared/browser/browserDesktopApi'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
@@ -10,6 +10,24 @@ import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
 import { resolveFilePath } from '../../../platform/filesystem/resolveFilePath'
 import { isFileDownload } from '../../../shared/network/networkAuthorization'
 import { BrowserDebugger } from './BrowserDebugger'
+
+export function browserPagePreferences(partition: string): WebPreferences {
+  return {
+    partition,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    devTools: true,
+    backgroundThrottling: false,
+  }
+}
+
+export type BrowserWindowRequest = (details: HandlerDetails) => WindowOpenHandlerResponse
 
 export interface BrowserSecurityPage {
   id: number
@@ -24,7 +42,7 @@ export interface BrowserSecurityPage {
   }
   getURL: () => string
   loadURL: (url: string) => Promise<unknown>
-  setWindowOpenHandler: (handler: () => { action: 'deny' }) => void
+  setWindowOpenHandler: (handler: BrowserWindowRequest) => void
   on: (event: 'certificate-error', listener: CertificateErrorListener) => unknown
   off: (event: 'certificate-error', listener: CertificateErrorListener) => unknown
 }
@@ -56,6 +74,9 @@ interface BrowserSecurityPolicyOptions {
   connection?: BrowserDebugger
   diagnostics?: BrowserPageDiagnostics
   onCertificateError?: (details: BrowserCertificateErrorDetails) => void
+  adopted?: boolean
+  onWindowOpen?: BrowserWindowRequest
+  onDownload?: (item: DownloadItem) => boolean
   onPermissionDenied?: () => void
   onRequestBlocked?: (details: BrowserRequestDetails) => void
   page: BrowserSecurityPage
@@ -80,7 +101,7 @@ interface DownloadEvent {
 
 type DownloadListener = (
   event: DownloadEvent,
-  item: unknown,
+  item: DownloadItem,
   webContents: unknown,
 ) => void
 
@@ -107,6 +128,7 @@ interface BrowserSecurityRoute {
   diagnostics?: BrowserPageDiagnostics
   isActive: () => boolean
   authorizeDownload: (url: string) => Promise<void>
+  download: (item: DownloadItem, source: unknown) => boolean
   isRequestAllowed: (details: BrowserRequestDetails) => Promise<boolean>
   onPermissionDenied: () => void
   onRequestBlocked: (details: BrowserRequestDetails) => void
@@ -177,7 +199,17 @@ class BrowserSecuritySessionCoordinator {
     session.webRequest.onErrorOccurred(({ webContentsId, id, error }) => {
       diagnostics(webContentsId)?.finishRequest(id, 'failed', { error: error.slice(0, 128) })
     })
-    this.#downloadListener = event => event.preventDefault()
+    this.#downloadListener = (event, item, source) => {
+      const route = this.#routes.get(readWebContentsId(source))
+      let accepted = false
+      try {
+        accepted = !!route?.isActive() && route.download(item, source)
+      }
+      finally {
+        if (!accepted)
+          event.preventDefault()
+      }
+    }
     this.#session.setPermissionCheckHandler(() => false)
     this.#session.setPermissionRequestHandler((webContents, _permission, callback) => {
       callback(false)
@@ -262,6 +294,7 @@ export class BrowserSecurityPolicy {
   #quarantined = false
   #fileChooserGuardPromise: Promise<void> | null = null
   #localFileRoot: string | null = null
+  readonly #adopted: boolean
   readonly #connection: BrowserDebugger
   readonly #ownsConnection: boolean
 
@@ -271,6 +304,7 @@ export class BrowserSecurityPolicy {
     this.#onPermissionDenied = options.onPermissionDenied ?? (() => {})
     this.#onRequestBlocked = options.onRequestBlocked ?? (() => {})
     this.#page = options.page
+    this.#adopted = !!options.adopted
     this.#connection = options.connection ?? new BrowserDebugger(options.page.debugger)
     this.#ownsConnection = !options.connection
     this.#session = options.session
@@ -282,6 +316,7 @@ export class BrowserSecurityPolicy {
         isActive: () => !this.#disposed && !this.#quarantined,
         isRequestAllowed: details => this.#isRequestAllowed(details),
         authorizeDownload: async (url) => { await this.#authorizeNetwork?.(url, 'download') },
+        download: (item, source) => source === this.#page && !!options.onDownload?.(item),
         onPermissionDenied: () => this.#onPermissionDenied(),
         onRequestBlocked: details => this.#onRequestBlocked(details),
       },
@@ -292,7 +327,11 @@ export class BrowserSecurityPolicy {
         this.#onCertificateError({ error: error.slice(0, 1_024), url })
     }
     this.#page.on('certificate-error', this.#certificateErrorListener)
-    this.#page.setWindowOpenHandler(() => ({ action: 'deny' }))
+    this.#page.setWindowOpenHandler((details) => {
+      if (this.#disposed || this.#quarantined || !options.onWindowOpen)
+        return { action: 'deny' }
+      return options.onWindowOpen(details)
+    })
   }
 
   async authorizeNavigation(rawUrl: string): Promise<string> {
@@ -380,14 +419,14 @@ export class BrowserSecurityPolicy {
   }
 
   async #installFileChooserGuard(): Promise<void> {
-    if (!this.#page.getURL())
+    if (!this.#adopted && !this.#page.getURL())
       await this.#page.loadURL('about:blank')
     this.#connection.ensureAttached()
-    await this.#connection.sendCommand('Page.enable')
-    await this.#connection.sendCommand(
-      'Page.setInterceptFileChooserDialog',
-      { cancel: true, enabled: true },
-    )
+    // 子页可能在首次提交后才响应 CDP，不能在 onBeforeRequest 中等待。
+    await Promise.all([
+      this.#connection.sendCommand('Page.enable'),
+      this.#connection.sendCommand('Page.setInterceptFileChooserDialog', { cancel: true, enabled: true }),
+    ])
   }
 
   async #isRequestAllowed(details: BrowserRequestDetails): Promise<boolean> {

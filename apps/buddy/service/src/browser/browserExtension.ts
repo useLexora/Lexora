@@ -216,7 +216,7 @@ function createBrowserTabsTool(workspace: CreateBrowserExtensionOptions['workspa
 
 function createBrowserActTool(options: CreateBrowserExtensionOptions) {
   return defineTool<TSchema, BrowserToolDetails>({
-    description: `Perform one bounded action against the latest semantic browser snapshot. Pass action directly (for example {"action":{"kind":"click","ref":"e1"}}); pageId, observationId, documentRevision and frameId default to the latest observation unless explicitly provided. Supports click, dblclick (also on visible text refs), hover, clickAt (viewport x and y for custom controls, clickCount:2 for double-click), fill, type, press, select, scroll, wait and navigation. A successful action returns a fresh snapshot; use only refs from that returned snapshot. ${browserUntrustedDataNotice}`,
+    description: `Perform one bounded action against the latest semantic browser snapshot. Pass action directly (for example {"action":{"kind":"click","ref":"e1"}}); pageId, observationId, documentRevision and frameId default to the latest observation unless explicitly provided. Supports click, dblclick (also on visible text refs), hover, clickAt (viewport x and y for custom controls, clickCount:2 for double-click), fill, type, press, select, scroll, wait and navigation. An opened-tab outcome identifies a new background tab; use a fresh snapshot on its tabId. A blocked outcome means the requested popup or file save did not occur. When requiresUser is true, ask the user to take over instead of repeating the action. A successful action returns a fresh snapshot of the original tab; use only refs from that returned snapshot. ${browserUntrustedDataNotice}`,
     async execute(_toolCallId, input, signal) {
       if (!isBrowserActToolInput(input))
         return failureResult('act', 'VALIDATION_FAILED', null)
@@ -443,6 +443,7 @@ function actSuccessResult(result: Extract<BrowserActResult, { ok: true }>, tabId
     content: textContent({
       tabId,
       actionKind: result.actionKind,
+      ...(result.outcome && { outcome: result.outcome }),
       observation: result.observation,
     }),
     details: {

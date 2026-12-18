@@ -16,15 +16,20 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     if (request.method === 'GET') {
       const pathname = new URL(request.url, 'http://browser.example.test').pathname
       hits.push(pathname)
+      if (pathname === '/report') {
+        response.writeHead(200, { 'content-disposition': 'attachment; filename="report.txt"' }).end('report')
+        return
+      }
       if (pathname === '/diagnostic') {
         response.writeHead(418, { 'x-private': 'hidden-header' }).end('hidden-body')
         return
       }
       response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Draft ${pathname}</title><link rel="icon" href="data:,">
         <script>console.warn("Fixture loaded", location.pathname)</script>
-        <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}</style>
+        <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}a{display:block;width:140px;padding:4px}</style>
         <div id="feedback" data-token="hidden-attribute" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484;--debug:hidden-css"></div>
-        <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>`)
+        <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>
+        <a href="/child" target="_blank">Open child</a><a href="/report">Download report</a>`)
       return
     }
     const chunks = []
@@ -237,6 +242,21 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     const point = await guest('(() => { const r = document.querySelector("label").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()')
     await call('act', { action: { kind: 'clickAt', clickCount: 2, ...point } })
     expect(await guest('document.querySelector("label").textContent')).toBe('Rename draft!!')
+    const clickLink = async (name) => {
+      const snapshot = await call('snapshot', { tabId: first.tabId })
+      const link = snapshot.elements.find(element => element.role === 'link' && element.name === name)
+      return call('act', { tabId: first.tabId, action: { kind: 'click', ref: link.ref } })
+    }
+    const opened = await clickLink('Open child')
+    expect(opened).toMatchObject({ tabId: first.tabId, outcome: { kind: 'opened-tab', tabId: expect.stringMatching(/^t[0-9a-f]{12}$/) } })
+    const child = opened.outcome.tabId
+    await expect.poll(() => hits.includes('/child')).toBe(true)
+    expect((await call('snapshot', { tabId: child })).url).toBe('http://browser.example.test/child')
+    expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(expect.objectContaining({ tabId: child, visible: false, canControl: true }))
+    expect((await call('task_tabs', { action: 'close', tabId: child })).action).toBe('close')
+    expect(await clickLink('Download report')).toMatchObject({ tabId: first.tabId, outcome: { kind: 'blocked', reason: 'download-blocked', requiresUser: true } })
+    expect(await page.evaluate(id => window.lexoraDesktop.browser.listDownloads(id), first.sessionId)).toEqual([])
+    expect(await guest('document.querySelector("input").value')).toBe('pending draft')
     await finish(1)
     await expect(bar).toBeHidden()
     expect(await viewport()).toEqual(original)
