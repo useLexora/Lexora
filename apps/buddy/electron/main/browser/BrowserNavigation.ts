@@ -429,7 +429,7 @@ export class BrowserNavigation {
   }
 
   #isCurrentPageAction(session: BrowserPageSession, navigationSequence: number): boolean {
-    return session.navigationSequence === navigationSequence
+    return session.navigationSequence === navigationSequence && !session.isDownloadNavigation(navigationSequence)
   }
 
   #finishPageAction(session: BrowserPageSession, navigationSequence: number): void {

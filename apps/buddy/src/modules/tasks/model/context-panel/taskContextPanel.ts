@@ -82,6 +82,7 @@ export interface ContextPanelTab {
   title: string
   tooltip?: string
   icon: 'file' | 'folder' | 'changes' | 'browser' | 'terminal'
+  favicon?: string
   fileName?: string
 }
 

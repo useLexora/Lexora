@@ -353,6 +353,7 @@ export class BrowserAdapterServer {
       }
       return {
         actionKind: result.actionKind,
+        ...(result.outcome && { outcome: result.outcome }),
         kind: 'action',
         observation,
         state: projectBrowserState(state),

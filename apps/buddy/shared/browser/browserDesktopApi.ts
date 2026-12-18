@@ -1,7 +1,8 @@
 import type { TaskFileTarget } from '../files/taskFileApi'
 import type { BrowserClearDataInput, BrowserClearDataResult, BrowserDataSummary } from './browserData'
+import type { BrowserDownload } from './browserDownloads'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
-import type { BrowserFailureReason } from './primitives'
+import type { BROWSER_NOTICE_KINDS, BrowserFailureReason } from './primitives'
 import type { BrowserPageOwner } from './session'
 
 export type BrowserScreenshotResult = 'saved' | 'copied' | 'canceled'
@@ -47,7 +48,11 @@ export type DesktopBrowserSecurityState = {
   origin: string
 }
 
+export type BrowserNoticeKind = typeof BROWSER_NOTICE_KINDS[number]
+
 export interface DesktopBrowserState {
+  favicon?: string
+  notice?: { id: string, kind: BrowserNoticeKind }
   owner?: BrowserPageOwner
   documentVersion?: number
   devToolsOpen?: boolean
@@ -91,6 +96,13 @@ export interface DesktopBrowserGuestDescriptor {
 export interface DesktopBrowserPageIdentity {
   sessionId: string
   pageId: string
+}
+
+export interface DesktopBrowserChildTab {
+  source: DesktopBrowserPageIdentity
+  state: DesktopBrowserState
+  browserKey: string
+  background: boolean
 }
 
 export interface DesktopBrowserMovePresentationInput extends DesktopBrowserPageIdentity {
@@ -147,6 +159,10 @@ export interface DesktopBrowserSetSurfaceInput {
 }
 
 export interface DesktopBrowserApi {
+  onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => () => void
+  listDownloads: (sessionId: string) => Promise<BrowserDownload[]>
+  onDownloadsChanged: (listener: () => void) => () => void
+  downloadAction: (sessionId: string, id: string, action: 'cancel' | 'reveal') => Promise<boolean>
   acquirePresentation: () => Promise<string>
   movePresentation: (input: DesktopBrowserMovePresentationInput) => Promise<void>
   listDetachedSessions: () => Promise<string[]>

@@ -51,6 +51,10 @@ export class BrowserSessionRegistry<Session> {
       throw new RangeError('Browser session limit must be a positive integer')
   }
 
+  get hasCapacity(): boolean {
+    return !this.#disposed && this.#bySessionId.size + this.#retiring.size < this.#maxSessions
+  }
+
   ensure(
     conversationId: string | null,
     createSession: (

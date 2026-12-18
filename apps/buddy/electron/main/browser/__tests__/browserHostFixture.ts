@@ -6,7 +6,7 @@ import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { vi } from 'vitest'
 import { BrowserHost } from '../BrowserHost'
 
-export function createFixture(options: Pick<ConstructorParameters<typeof BrowserHost>[0], 'operations' | 'getDefaultZoomFactor' | 'getFreezeDelay' | 'isDetachedSurface' | 'isContextSurface'> = {}) {
+export function createFixture(options: Pick<ConstructorParameters<typeof BrowserHost>[0], 'operations' | 'getDefaultZoomFactor' | 'getFreezeDelay' | 'isDetachedSurface' | 'isContextSurface' | 'onChildTabOpened' | 'onChildTabClosed' | 'openExternal'> = {}) {
   const ids = Array.from({ length: 16 }, (_, index) => (
     `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
   ))

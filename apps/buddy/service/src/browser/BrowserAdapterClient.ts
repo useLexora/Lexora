@@ -79,6 +79,7 @@ export class BrowserAdapterClient {
       throw invalidResponse()
     return {
       actionKind: result.actionKind,
+      ...(result.outcome && { outcome: result.outcome }),
       observation: result.observation,
       state: result.state,
     }
