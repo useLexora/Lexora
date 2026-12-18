@@ -19,6 +19,7 @@ import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, onScopeDispose, readonly, shallowRef, watch, watchEffect } from 'vue'
 import { fileOpeningHandler } from '@/modules/files'
+import { browserTaskId, snapshotBrowserTab } from '../../model/context-panel/browserTabRestore'
 import { browserTabId, contextTabSource, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { resolveChatArtifactTarget, resolveChatToolFileTarget } from '../../model/transcript/chatToolFileTarget'
 import { useContextPanelWindows } from './useContextPanelWindows'
@@ -48,7 +49,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   linkOpening: Readonly<Ref<BrowserPreferences['linkOpening']>>
   closeContextViews?: (tabIds: readonly string[], signal?: AbortSignal, windowId?: string) => Promise<boolean>
   prepareContextMove?: PrepareContextMove
-  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'onStateChanged' | 'onChildTabOpened' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
+  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'chooseHtml' | 'onStateChanged' | 'onChildTabOpened' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
 }
 
 export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
@@ -316,9 +317,9 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
             throw new Error('FILE_OPENER_UNAVAILABLE')
           const source = resource.source
           if (source.kind === 'artifact')
-            await openInTaskBrowser(conversationId, resource.context, id => options.browser.openArtifact(id, source.artifactId))
+            await openInTaskBrowser(conversationId, resource.context, id => browserSessions.openLocal(id, { kind: 'artifact', artifactId: source.artifactId }))
           else if (source.kind === 'task')
-            await openInTaskBrowser(conversationId, resource.context, id => options.browser.openFile(id, source.target))
+            await openInTaskBrowser(conversationId, resource.context, id => browserSessions.openLocal(id, { kind: 'file', target: source.target }))
         },
         extension: async () => {
           if (!provider || !options.fileOpening)
@@ -340,6 +341,28 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     }
   }
 
+  async function openBrowserAddressFile(sessionId: string, path: string) {
+    const id = findBrowserTab(sessionId)
+    const tab = taskContext.allTabs.value.find(tab => tab.id === id)
+    if (tab?.kind !== 'browser' || browserStates.value[tab.id]?.owner)
+      throw new Error('BROWSER_PERMISSION_DENIED')
+    const conversationId = browserTaskId(tab)
+    if (!conversationId) {
+      const state = await options.browser.chooseHtml(sessionId, path)
+      if (state)
+        browserSessions.rememberLocal(state, { kind: 'selection', path })
+      return !!state
+    }
+    const href = path.split('/').map(part => encodeURIComponent(part)).join('/')
+    const file = await options.files.resolve({ conversationId, href })
+    if (disposed || closingTabs.has(tab.id) || browserStates.value[tab.id]?.sessionId !== sessionId)
+      return false
+    if (!tab.conversationId)
+      await options.browser.setManualTabTask(sessionId, conversationId)
+    await browserSessions.openLocal(sessionId, { kind: 'file', target: file.target })
+    return true
+  }
+
   async function openInTaskBrowser(conversationId: string, source: ContextPanelSource | undefined, navigate: (sessionId: string) => Promise<DesktopBrowserState>) {
     operation.value += 1
     let isCurrent = currentOperation()
@@ -351,7 +374,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       const existing = taskContext.hasTab(browserTabId(conversationId))
       if (!existing)
         select()
-      let state = await ensureBrowserSession(conversationId)
+      let state = await ensureBrowserSession(conversationId, undefined, false)
       retainBrowserSession(state)
       if (!isCurrent())
         return
@@ -361,7 +384,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       if (detached.includes(state.sessionId) || taskContext.groupOf(browserTabId(conversationId)) !== 'main') {
         const key = crypto.randomUUID()
         select(key)
-        state = await ensureBrowserSession(conversationId, key)
+        state = await ensureBrowserSession(conversationId, key, false)
         retainBrowserSession(state, key)
         if (!isCurrent())
           return
@@ -446,6 +469,8 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
   return {
     ...taskContext,
     ...groupWindows,
+    snapshot: () => taskContext.snapshot(tab => snapshotBrowserTab(tab, browserStates.value[tab.id])),
+    openBrowserAddressFile,
     resolveContextTarget({ groupId, scope }: WorkbenchContextTarget) {
       const current = taskContext.resolveScope(scope)
       return !disposed && current && groupWindows.isGroupAvailable(groupId) ? { groupId, scope: current } : null

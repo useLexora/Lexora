@@ -1,6 +1,7 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import type { BrowserHost } from '../BrowserHost'
 import type { RegisterBrowserDesktopIpcOptions } from '../registerBrowserDesktopIpc'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DESKTOP_IPC_CHANNELS } from '../../../shared/desktopApi'
 import { registerBrowserDesktopIpc } from '../registerBrowserDesktopIpc'
@@ -8,11 +9,13 @@ import { registerBrowserDesktopIpc } from '../registerBrowserDesktopIpc'
 const electron = vi.hoisted(() => ({
   fromId: vi.fn(),
   fromPartition: vi.fn(),
+  showOpenDialog: vi.fn(),
   handlers: new Map<string, (event: IpcMainInvokeEvent, input: unknown) => unknown>(),
 }))
 vi.mock('electron', () => ({
   app: { getVersion: () => '0.1.0' },
   clipboard: { writeText: vi.fn() },
+  dialog: { showOpenDialog: electron.showOpenDialog },
   ipcMain: {
     handle: vi.fn((channel, handler) => electron.handlers.set(channel, handler)),
     removeHandler: vi.fn((channel: string) => electron.handlers.delete(channel)),
@@ -76,6 +79,7 @@ describe('registerBrowserDesktopIpc', () => {
     }
     const { webContents, event } = fixture(host)
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserNavigate, event, { sessionId, url: 'javascript:alert(1)' })).rejects.toThrow()
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserNavigate, event, { sessionId, url: 'file:///page.html' })).rejects.toThrow()
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserReload, event, { sessionId, extra: true })).rejects.toThrow()
     const input = { sessionId, requestId: '00000000-0000-4000-8000-000000000001' }
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserPickElement, event, { ...input, script: 'alert(1)' })).rejects.toThrow()
@@ -154,6 +158,40 @@ describe('registerBrowserDesktopIpc', () => {
     })
     await invoke(DESKTOP_IPC_CHANNELS.browserGoBack, event, { sessionId })
     expect(navigationControllers).toEqual(['human'])
+  })
+
+  it('rejects changed, mismatched and task-bound file selections without granting local navigation', async () => {
+    const path = resolve('page.html')
+    const input = { sessionId, path }
+    const channel = DESKTOP_IPC_CHANNELS.browserChooseHtml
+    const page = { ...state, conversationId: null, documentVersion: 1 }
+    const opened: unknown[] = []
+    let task: string | undefined
+    const { event } = fixture({
+      getState: () => ({ ...page }),
+      manualTabTask: () => task,
+      openLocalFile: async (_id: string, grant: unknown) => {
+        opened.push(grant)
+        return page
+      },
+    })
+    electron.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await invoke(channel, event, input)).toBeNull()
+    electron.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [resolve('other.html')] })
+    await expect(invoke(channel, event, input)).rejects.toThrow('BROWSER_PERMISSION_DENIED')
+    electron.showOpenDialog.mockImplementationOnce(async () => {
+      page.documentVersion++
+      return { canceled: false, filePaths: [path] }
+    })
+    await expect(invoke(channel, event, input)).rejects.toThrow('BROWSER_PERMISSION_DENIED')
+    task = 'task'
+    electron.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [path] })
+    await expect(invoke(channel, event, input)).rejects.toThrow('BROWSER_PERMISSION_DENIED')
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserOpenFile, event, { sessionId, target: { conversationId: 'other', path } })).rejects.toThrow('owning conversation')
+    expect(opened).toEqual([])
+    task = undefined
+    await invoke(channel, event, input)
+    expect(opened).toMatchObject([{ entryPath: path, entryOnly: true }])
   })
 
   it('opens a resolved file only in its owning conversation browser', async () => {

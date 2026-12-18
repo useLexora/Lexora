@@ -57,8 +57,10 @@ function canMove(tab: TaskContextTab) {
   if (tab.kind !== 'browser')
     return canPresent(tab)
   const state = props.panel.browserStates.value[tab.id]
+  if (!state)
+    return !tab.browserKey?.startsWith('agent:')
   const presentation = browserGuests.presentations
-  return state?.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
+  return state.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
     && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
 }
 onScopeDispose(props.panel.connectGroupWindows({

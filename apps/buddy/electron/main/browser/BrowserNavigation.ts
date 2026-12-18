@@ -15,6 +15,7 @@ const BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS = 15_000
 export interface BrowserLocalFileGrant {
   entryPath: string
   rootPath: string
+  entryOnly?: boolean
 }
 
 interface BrowserNavigationOptions {
@@ -388,6 +389,7 @@ export class BrowserNavigation {
       url = await session.securityPolicy?.authorizeLocalFile(
         grant.entryPath,
         grant.rootPath,
+        grant.entryOnly,
       ) ?? ''
       this.#options.recordTiming(session, 'authorized', authorizationStartedAt)
     }

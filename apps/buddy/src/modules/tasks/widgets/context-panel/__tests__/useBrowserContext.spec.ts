@@ -5,6 +5,7 @@ import { browserAgentTabId } from '@buddy-shared/browser/session'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, effectScope, h, nextTick, shallowRef } from 'vue'
 import { deferred } from '../../../../../../__tests__/deferred'
+import { browserHtmlPath, normalizeBrowserAddress } from '../browserAddress'
 import { useBrowserAddress } from '../useBrowserAddress'
 import { useBrowserContextSurface } from '../useBrowserContextSurface'
 import { useBrowserSurface } from '../useBrowserSurface'
@@ -57,6 +58,23 @@ function mountBrowser(ensureSession: DesktopBrowserApi['ensureSession'] = async 
     state.value = next
   } }
 }
+
+describe('local browser addresses', () => {
+  it.each([
+    ['file:///tmp/%E9%A1%B5%20%231%25.HTML', '/tmp/页 #1%.HTML'],
+    ['/tmp/页 #1%.html', '/tmp/页 #1%.html'],
+    ['file:///C:/docs/demo.htm', 'C:/docs/demo.htm'],
+    ['C:\\docs\\demo.htm', 'C:\\docs\\demo.htm'],
+    ['file://example.com/demo.html', null],
+    ['file:///tmp/file%00.html', null],
+    ['file:///tmp/code.js', null],
+    ['//server/share/index.html', null],
+    ['/tmp/a.txt', null],
+  ])('routes %s separately from web navigation', (value, expected) => {
+    expect(browserHtmlPath(value)).toBe(expected)
+    expect(normalizeBrowserAddress(value)).toBeNull()
+  })
+})
 
 describe('browser context ownership', () => {
   it('shows initialization work, exposes failure and can retry without replacing the tab', async () => {

@@ -349,7 +349,7 @@ export class BrowserSecurityPolicy {
     return url
   }
 
-  async authorizeLocalFile(entryPath: string, rootPath: string): Promise<string> {
+  async authorizeLocalFile(entryPath: string, rootPath: string, entryOnly = false): Promise<string> {
     this.#assertActive()
     await this.prepareNavigation()
     let entry: string
@@ -377,7 +377,7 @@ export class BrowserSecurityPolicy {
         'Browser local file target is invalid',
       )
     }
-    this.#localFileRoot = root
+    this.#localFileRoot = entryOnly ? entry : root
     return pathToFileURL(entry).toString()
   }
 

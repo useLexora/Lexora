@@ -160,8 +160,8 @@ export function useContextTabSlots(resources: ShallowRef<readonly TaskContextTab
       prune()
   }
 
-  function snapshot(group: string) {
-    const slots = orderOf(group)
+  function snapshot(group: string, kept: ReadonlySet<string>) {
+    const slots = orderOf(group).filter(id => kept.has(id))
     const tabs = slots.filter(id => groupOf(id) === group)
     const origins = tabs.flatMap((id) => {
       const previous = routes.get(id)!.slice(0, -1)
