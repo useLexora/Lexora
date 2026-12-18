@@ -1,21 +1,32 @@
 import type { BrowserErrorCode } from '../../../shared/browser'
-import type { BrowserReadContent, BrowserReadOptions, BrowserReadSource } from '../../../shared/browser/reading'
+import type { BrowserReadContent, BrowserReadItem, BrowserReadOptions } from '../../../shared/browser/reading'
 import type { BrowserDebugger } from './BrowserDebugger'
 import type { SemanticBrowserTarget } from './browserObservationProjection'
+import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import type { SemanticBrowserObservationInput } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
 import { BROWSER_MAX_OBSERVATION_TEXT_BYTES } from '../../../shared/browser'
-import { browserReadContentSchema, browserReadSourceSchema } from '../../../shared/browser/reading'
+import { browserInspectionSourceSchema, browserReadContentSchema, browserReadSourceSchema, isBrowserDiagnosticMode, isBrowserInspectionMode } from '../../../shared/browser/reading'
 import { cdpDocumentSchema, cdpIsolatedWorldSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
 import { BrowserHostError } from './BrowserHostError'
+import { BROWSER_INSPECTION_FUNCTION } from './browserInspectionScript'
 import { collectFrameIds } from './browserObservationProjection'
-import { redactBrowserRuntimeUrl } from './browserPrivacy'
+import { redactBrowserDiagnosticText, redactBrowserDiagnosticUrl, redactBrowserRuntimeUrl } from './browserPrivacy'
 import { BROWSER_READ_FUNCTION } from './browserReadScript'
+
+type ReadInput = BrowserReadOptions & Omit<SemanticBrowserObservationInput, 'mode'>
+interface ReadContext {
+  assertCurrent: () => void
+  connection: BrowserDebugger
+  diagnostics: BrowserPageDiagnostics
+  documentRevision: number
+  resolveTarget: (target: NonNullable<BrowserReadOptions['target']>) => SemanticBrowserTarget
+}
 
 interface StoredRead {
   content: Omit<BrowserReadContent, 'cursor' | 'items' | 'truncated'>
   expiresAt: number
-  items: BrowserReadSource['items']
+  items: BrowserReadItem[]
 }
 
 export class BrowserContentReader {
@@ -29,12 +40,7 @@ export class BrowserContentReader {
     this.#ttlMs = ttlMs
   }
 
-  async read(input: BrowserReadOptions & Omit<SemanticBrowserObservationInput, 'mode'>, context: {
-    assertCurrent: () => void
-    connection: BrowserDebugger
-    documentRevision: number
-    resolveTarget: (target: NonNullable<BrowserReadOptions['target']>) => SemanticBrowserTarget
-  }): Promise<BrowserReadContent> {
+  async read(input: ReadInput, context: ReadContext): Promise<BrowserReadContent> {
     this.#prune()
     let readId: string
     let offset = 0
@@ -45,72 +51,33 @@ export class BrowserContentReader {
     }
     else {
       readId = randomUUID()
-      const { connection } = context
-      const objectGroup = `lexora-browser-read-${readId}`
-      try {
-        const target = input.target ? context.resolveTarget(input.target) : null
-        if (target && target.frameId !== input.target?.frameId)
-          throw readFailure('BROWSER_TARGET_STALE')
-        const [documentResult, frameResult] = await Promise.all([
-          connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true }),
-          connection.sendCommand('Page.getFrameTree'),
-        ])
-        const document = cdpDocumentSchema.parse(documentResult)
-        const frameId = target?.frameId ?? document.root.frameId ?? collectFrameIds(frameResult).frameIds[0]
-        if (!frameId)
-          throw readFailure('BROWSER_PAGE_FAILED')
-        const world = cdpIsolatedWorldSchema.parse(await connection.sendCommand('Page.createIsolatedWorld', { frameId, worldName: 'lexora-browser-read' }))
-        const resolved = cdpResolveNodeSchema.parse(await connection.sendCommand('DOM.resolveNode', {
-          backendNodeId: target?.backendDOMNodeId ?? document.root.backendNodeId,
-          executionContextId: world.executionContextId,
-          objectGroup,
-        }))
-        const result = cdpRuntimeResultSchema.parse(await connection.sendCommand('Runtime.callFunctionOn', {
-          arguments: [{ value: input.mode ?? 'text' }, { value: input.selector ?? null }],
-          functionDeclaration: BROWSER_READ_FUNCTION,
-          objectId: resolved.object.objectId,
-          returnByValue: true,
-        }))
-        if (result.exceptionDetails)
-          throw readFailure('BROWSER_PAGE_FAILED')
-        const value = result.result.value
-        if (value && typeof value === 'object' && 'error' in value)
-          throw readFailure(value.error === 'invalid-selector' ? 'BROWSER_READ_INVALID_SELECTOR' : 'BROWSER_TARGET_STALE')
-        const source = browserReadSourceSchema.parse(value)
-        context.assertCurrent()
-        const items = source.items.map((item) => {
-          if (item.kind !== 'link')
-            return item
-          const url = redactBrowserRuntimeUrl(item.url)
-          return { ...item, url, ...(url !== item.url ? { urlRedacted: true } : {}) }
-        })
-        this.#reads.set(readId, {
-          content: {
-            documentRevision: context.documentRevision,
-            frameId,
-            mode: input.mode ?? 'text',
-            pageId: input.pageId,
-            sessionId: input.sessionId,
-            sourceTruncated: source.sourceTruncated,
-            title: input.title.slice(0, 512),
-            url: redactBrowserRuntimeUrl(source.url),
-          },
-          expiresAt: this.#now() + this.#ttlMs,
-          items,
-        })
-        while (this.#reads.size > 4)
-          this.#reads.delete(this.#reads.keys().next().value!)
-        this.#scheduleExpiry()
-      }
-      finally {
-        await connection.sendCommand('Runtime.releaseObjectGroup', { objectGroup }).catch(() => {})
-      }
+      const { mode } = input
+      const diagnostic = isBrowserDiagnosticMode(mode)
+      const { items, ...source } = diagnostic && !isBrowserInspectionMode(mode)
+        ? { ...await context.diagnostics.capture(mode, input.filter, context.connection), url: redactBrowserDiagnosticUrl(input.url) }
+        : await readDocument(input, context, readId)
+      context.assertCurrent()
+      this.#reads.set(readId, {
+        content: {
+          ...source,
+          documentRevision: context.documentRevision,
+          mode: mode ?? 'text',
+          pageId: input.pageId,
+          sessionId: input.sessionId,
+          title: (diagnostic ? redactBrowserDiagnosticText(input.title) : input.title).slice(0, 512),
+        },
+        expiresAt: this.#now() + this.#ttlMs,
+        items,
+      })
+      while (this.#reads.size > 4)
+        this.#reads.delete(this.#reads.keys().next().value!)
+      this.#scheduleExpiry()
     }
     context.assertCurrent()
     const stored = this.#reads.get(readId)
     if (!stored || stored.content.pageId !== input.pageId || stored.content.sessionId !== input.sessionId || stored.content.documentRevision !== context.documentRevision || offset > stored.items.length)
       throw readFailure('BROWSER_TARGET_STALE')
-    const items: BrowserReadSource['items'] = []
+    const items: BrowserReadItem[] = []
     let next = offset
     while (next < stored.items.length && items.length < (input.maxItems ?? 40)) {
       const candidate = { ...stored.content, items: [...items, stored.items[next]], cursor: `${readId}:${next + 1}`, truncated: true }
@@ -151,6 +118,70 @@ export class BrowserContentReader {
       this.#scheduleExpiry()
     }, Math.max(1, expiresAt - this.#now()))
     this.#timer.unref()
+  }
+}
+
+async function readDocument(input: ReadInput, context: ReadContext, readId: string) {
+  const { connection } = context
+  const inspection = isBrowserInspectionMode(input.mode)
+  const recordingSince = inspection ? context.diagnostics.recordingSince : undefined
+  const objectGroup = `lexora-browser-read-${readId}`
+  try {
+    const target = input.target ? context.resolveTarget(input.target) : null
+    if (target && target.frameId !== input.target?.frameId)
+      throw readFailure('BROWSER_TARGET_STALE')
+    const [documentResult, frameResult] = await Promise.all([
+      connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true }),
+      connection.sendCommand('Page.getFrameTree'),
+    ])
+    const document = cdpDocumentSchema.parse(documentResult)
+    const frameId = target?.frameId ?? document.root.frameId ?? collectFrameIds(frameResult).frameIds[0]
+    if (!frameId)
+      throw readFailure('BROWSER_PAGE_FAILED')
+    const world = cdpIsolatedWorldSchema.parse(await connection.sendCommand('Page.createIsolatedWorld', { frameId, worldName: 'lexora-browser-read' }))
+    const resolved = cdpResolveNodeSchema.parse(await connection.sendCommand('DOM.resolveNode', {
+      backendNodeId: target?.backendDOMNodeId ?? document.root.backendNodeId,
+      executionContextId: world.executionContextId,
+      objectGroup,
+    }))
+    const result = cdpRuntimeResultSchema.parse(await connection.sendCommand('Runtime.callFunctionOn', {
+      arguments: [{ value: input.mode ?? 'text' }, { value: input.selector ?? null }, ...inspection ? [{ value: recordingSince }] : []],
+      functionDeclaration: inspection ? BROWSER_INSPECTION_FUNCTION : BROWSER_READ_FUNCTION,
+      objectId: resolved.object.objectId,
+      returnByValue: true,
+    }))
+    if (result.exceptionDetails)
+      throw readFailure('BROWSER_PAGE_FAILED')
+    const value = result.result.value
+    if (value && typeof value === 'object' && 'error' in value)
+      throw readFailure(value.error === 'invalid-selector' ? 'BROWSER_READ_INVALID_SELECTOR' : 'BROWSER_TARGET_STALE')
+    if (inspection) {
+      const source = browserInspectionSourceSchema.parse(value)
+      const needle = input.filter?.trim().toLowerCase()
+      const items = source.items.map((item) => {
+        if (item.kind !== input.mode)
+          throw readFailure('BROWSER_PAGE_FAILED')
+        return item.kind === 'resources' ? { ...item, url: redactBrowserDiagnosticUrl(item.url) } : item
+      }).filter(item => !needle || (item.kind === 'resources' && [item.url, item.initiatorType].some(field => field.toLowerCase().includes(needle))))
+      return {
+        frameId,
+        items,
+        ...input.mode === 'resources' ? { recordingSince } : {},
+        sourceTruncated: source.sourceTruncated,
+        url: redactBrowserDiagnosticUrl(input.url),
+      }
+    }
+    const source = browserReadSourceSchema.parse(value)
+    const items = source.items.map((item) => {
+      if (item.kind !== 'link')
+        return item
+      const url = redactBrowserRuntimeUrl(item.url)
+      return { ...item, url, ...(url !== item.url ? { urlRedacted: true } : {}) }
+    })
+    return { frameId, items, sourceTruncated: source.sourceTruncated, url: redactBrowserRuntimeUrl(source.url) }
+  }
+  finally {
+    await connection.sendCommand('Runtime.releaseObjectGroup', { objectGroup }).catch(() => {})
   }
 }
 

@@ -1,6 +1,8 @@
+import type { WebContents, WebRequest } from 'electron'
 import type { BrowserFailureReason } from '../../../shared/browser'
 import type { DesktopBrowserErrorCode } from '../../../shared/browser/browserDesktopApi'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
+import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { isIP } from 'node:net'
 import { extname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -40,7 +42,7 @@ export interface BrowserSecuritySession {
       callback: (allowed: boolean) => void,
     ) => void),
   ) => void
-  webRequest: {
+  webRequest: Pick<WebRequest, 'onBeforeRedirect' | 'onCompleted' | 'onErrorOccurred'> & {
     onHeadersReceived: (listener: HeadersReceivedListener | null) => void
     onBeforeRequest: {
       (listener: BeforeRequestListener | null): void
@@ -52,6 +54,7 @@ export interface BrowserSecuritySession {
 interface BrowserSecurityPolicyOptions {
   authorizeNetwork?: NetworkAuthorizer
   connection?: BrowserDebugger
+  diagnostics?: BrowserPageDiagnostics
   onCertificateError?: (details: BrowserCertificateErrorDetails) => void
   onPermissionDenied?: () => void
   onRequestBlocked?: (details: BrowserRequestDetails) => void
@@ -91,16 +94,17 @@ type CertificateErrorListener = (
 ) => void
 
 type BeforeRequestListener = (
-  details: BrowserRequestDetails,
+  details: BrowserRequestDetails & { id: number, method: string },
   callback: (response: { cancel: boolean }) => void,
 ) => void
 
 type HeadersReceivedListener = (
-  details: BrowserRequestDetails & { responseHeaders?: Record<string, string[]> },
+  details: BrowserRequestDetails & { responseHeaders?: Record<string, string[]>, webContents?: Pick<WebContents, 'getType'> },
   callback: (response: { cancel: boolean }) => void,
 ) => void
 
 interface BrowserSecurityRoute {
+  diagnostics?: BrowserPageDiagnostics
   isActive: () => boolean
   authorizeDownload: (url: string) => Promise<void>
   isRequestAllowed: (details: BrowserRequestDetails) => Promise<boolean>
@@ -127,6 +131,7 @@ class BrowserSecuritySessionCoordinator {
         callback({ cancel: true })
         return
       }
+      route.diagnostics?.startRequest(details)
       void route.isRequestAllowed(details).then((allowed) => {
         const cancel = !allowed || !route.isActive()
         if (cancel)
@@ -138,6 +143,10 @@ class BrowserSecuritySessionCoordinator {
       })
     }
     this.#session.webRequest.onHeadersReceived((details, callback) => {
+      if (details.url.startsWith('devtools://devtools/bundled/') && details.webContents?.getType() === 'remote') {
+        callback({ cancel: false })
+        return
+      }
       const route = details.webContentsId === undefined ? undefined : this.#routes.get(details.webContentsId)
       if (!route?.isActive()) {
         callback({ cancel: true })
@@ -157,6 +166,16 @@ class BrowserSecuritySessionCoordinator {
           callback({ cancel: true })
         },
       )
+    })
+    const diagnostics = (id?: number) => id === undefined ? undefined : this.#routes.get(id)?.diagnostics
+    session.webRequest.onBeforeRedirect(({ webContentsId, id, statusCode, fromCache }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'redirected', { status: statusCode, fromCache })
+    })
+    session.webRequest.onCompleted(({ webContentsId, id, statusCode, fromCache }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'completed', { status: statusCode, fromCache })
+    })
+    session.webRequest.onErrorOccurred(({ webContentsId, id, error }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'failed', { error: error.slice(0, 128) })
     })
     this.#downloadListener = event => event.preventDefault()
     this.#session.setPermissionCheckHandler(() => false)
@@ -183,6 +202,9 @@ class BrowserSecuritySessionCoordinator {
       this.#session.setPermissionRequestHandler(null)
       this.#session.webRequest.onBeforeRequest(null)
       this.#session.webRequest.onHeadersReceived(null)
+      this.#session.webRequest.onBeforeRedirect(null)
+      this.#session.webRequest.onCompleted(null)
+      this.#session.webRequest.onErrorOccurred(null)
       this.#session.off('will-download', this.#downloadListener)
       return true
     }
@@ -256,6 +278,7 @@ export class BrowserSecurityPolicy {
       this.#session,
       this.#page.id,
       {
+        diagnostics: options.diagnostics,
         isActive: () => !this.#disposed && !this.#quarantined,
         isRequestAllowed: details => this.#isRequestAllowed(details),
         authorizeDownload: async (url) => { await this.#authorizeNetwork?.(url, 'download') },
@@ -274,9 +297,9 @@ export class BrowserSecurityPolicy {
 
   async authorizeNavigation(rawUrl: string): Promise<string> {
     this.#assertActive()
-    await this.#ensureFileChooserGuard()
-    const url = parseBrowserUrl(rawUrl)
-    if (!url || url.username || url.password) {
+    await this.prepareNavigation()
+    const url = browserNavigationTarget(rawUrl)
+    if (!url) {
       throw new BrowserSecurityPolicyError(
         'INVALID_TARGET',
         'Browser navigation target is invalid',
@@ -284,12 +307,12 @@ export class BrowserSecurityPolicy {
     }
 
     this.#localFileRoot = null
-    return url.toString()
+    return url
   }
 
   async authorizeLocalFile(entryPath: string, rootPath: string): Promise<string> {
     this.#assertActive()
-    await this.#ensureFileChooserGuard()
+    await this.prepareNavigation()
     let entry: string
     let root: string
     try {
@@ -340,7 +363,7 @@ export class BrowserSecurityPolicy {
       throw new Error('Browser security policy is not active')
   }
 
-  async #ensureFileChooserGuard(): Promise<void> {
+  async prepareNavigation(): Promise<void> {
     if (!this.#fileChooserGuardPromise)
       this.#fileChooserGuardPromise = this.#installFileChooserGuard()
     try {
@@ -441,6 +464,11 @@ function isLoopbackIpAddress(rawAddress: string): boolean {
 
 function normalizeHostname(hostname: string): string {
   return hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+}
+
+export function browserNavigationTarget(rawUrl: string): string | undefined {
+  const url = parseBrowserUrl(rawUrl)
+  return url && !url.username && !url.password ? url.href : undefined
 }
 
 function parseBrowserUrl(rawUrl: string, allowSubresourceSchemes = false): URL | null {

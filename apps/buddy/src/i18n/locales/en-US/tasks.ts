@@ -217,6 +217,8 @@ export default {
   'desktop.context.browserAgentControlling': 'AI is controlling the browser',
   'desktop.context.browserAgentPaused': 'AI paused; you took control',
   'desktop.context.browserBack': 'Back',
+  'desktop.context.browserDevTools': 'Developer tools',
+  'desktop.context.browserDevToolsFailed': 'Could not toggle developer tools for this page',
   'desktop.context.browserCaptureScreenshot': 'Take screenshot',
   'desktop.context.browserMoveToWindow': 'Move to separate window',
   'desktop.context.browserWindowTab': 'Separate window: {title}',

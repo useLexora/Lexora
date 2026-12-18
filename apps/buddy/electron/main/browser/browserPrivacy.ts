@@ -93,6 +93,31 @@ export function redactBrowserRuntimeUrl(rawUrl: string): string {
   return url.toString()
 }
 
+const DIAGNOSTIC_SECRET = /\b(?:bearer|basic)\s+\S+|(?:authorization|cookie|credential|pass(?:word|wd|phrase)|\bpwd|secret|token|(?:api|private)[-_]?key|session(?:[-_]?id)?|otp|\bcode)["'\\\s]*[:=]|\beyJ[\w-]+\.[\w-]+\.|(?:sk|ghp|gho|glpat|xox[baprs])[-_][\w-]{8,}/i
+
+function containsDiagnosticSecret(value: string): boolean {
+  return DIAGNOSTIC_SECRET.test(value.replace(/%([\da-f]{2})/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16))))
+}
+
+export function redactBrowserDiagnosticUrl(value: string): string {
+  if (value === 'about:blank')
+    return value
+  const url = URL.parse(value)
+  if (url?.protocol === 'file:')
+    return 'file:///[redacted]'
+  if (!url || !['https:', 'http:', 'ws:', 'wss:'].includes(url.protocol))
+    return '[redacted]'
+  const path = url.pathname.slice(0, 1_024)
+  return (url.origin + (containsDiagnosticSecret(path) ? '/[redacted]' : path)).slice(0, 1_024)
+}
+
+export function redactBrowserDiagnosticText(value: string): string {
+  const message = value.length > 2_048 ? `${value.slice(0, 2_047)}…` : value
+  if (containsDiagnosticSecret(message))
+    return '[redacted]'
+  return message.replace(/(?:https?|wss?|file):\/\/[^\s"'<>]+/gi, redactBrowserDiagnosticUrl).slice(0, 2_048)
+}
+
 function isSensitiveBrowserField(input: BrowserFieldObservationInput): boolean {
   if (input.protectedField)
     return true

@@ -5,13 +5,16 @@ export type BrowserToolbarBusyAction = 'external' | 'folder' | 'profile' | 'scre
 
 export type BrowserToolbarMenuActionKey
   = | 'capture-screenshot'
+    | 'close-devtools'
     | 'enter-incognito'
     | 'exit-incognito'
     | 'move-to-window'
+    | 'open-devtools'
     | 'open-external'
     | 'show-file-in-folder'
 
 export interface BrowserToolbarMenuAction {
+  checked?: boolean
   disabled: boolean
   key: BrowserToolbarMenuActionKey
   labelKey: BuddyI18nKey
@@ -21,6 +24,7 @@ interface BrowserToolbarMenuContext {
   canDetach: boolean
   busyAction: BrowserToolbarBusyAction | null
   controller: 'agent' | 'human'
+  devToolsOpen: boolean
   profileMode: DesktopBrowserProfileMode
   url: string
 }
@@ -44,6 +48,11 @@ export function getBrowserToolbarMenuActions(
     disabled: isBusy || !hasPage,
     key: 'capture-screenshot',
     labelKey: 'desktop.context.browserCaptureScreenshot',
+  }, {
+    checked: context.devToolsOpen,
+    disabled: isBusy || (!hasPage && !context.devToolsOpen),
+    key: context.devToolsOpen ? 'close-devtools' : 'open-devtools',
+    labelKey: 'desktop.context.browserDevTools',
   }]
 
   if (context.canDetach) {

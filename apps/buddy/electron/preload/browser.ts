@@ -32,6 +32,10 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         { cache: input.cache, siteData: input.siteData },
       ),
       getDataSummary: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserGetDataSummary),
+      setDevToolsOpen: ({ sessionId, pageId }: DesktopBrowserPageIdentity, open: boolean) => ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen,
+        { sessionId, pageId, open },
+      ),
       setZoomFactor: (sessionId: string, zoomFactor: number | null) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserSetZoomFactor,
         { sessionId, zoomFactor },

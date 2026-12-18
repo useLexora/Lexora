@@ -155,6 +155,9 @@ describe('browser context ownership', () => {
     const address = scope.run(() => useBrowserAddress(state, () => pending.promise))!
     address.updateAddress('a.example')
     const opening = address.openAddress()
+    expect(address.address.value).toBe('https://a.example/')
+    state.value = { ...browserState(), status: 'loading', pendingUrl: 'https://redirected.example/' }
+    expect(address.address.value).toBe('https://redirected.example/')
     address.updateAddress('b.example')
     address.updateAddress('a.example')
     state.value = browserState('https://navigated.example/')

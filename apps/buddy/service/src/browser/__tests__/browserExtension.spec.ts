@@ -350,6 +350,23 @@ describe('browserExtension', () => {
     expect(Check(snapshot.parameters, { mode: 'auto' })).toBe(false)
     expect(Check(read.parameters, { mode: 'tables', selector: '#report', maxItems: 50 })).toBe(true)
     expect(Check(read.parameters, { mode: 'text', evaluate: 'document.cookie' })).toBe(false)
+    expect(Check(read.parameters, { mode: 'console', filter: 'error', maxItems: 5 })).toBe(true)
+    for (const input of [{ mode: 'performance' }, { mode: 'resources', filter: '.js' }, { mode: 'dom', selector: '#main' }, { mode: 'css', selector: '.panel > button' }])
+      expect(classifyBrowserTool({ input, toolName: 'lexora_browser_read' })).toEqual({ access: 'read' })
+    for (const input of [
+      { mode: 'console', selector: 'body' },
+      { mode: 'network', headers: true },
+      { mode: 'memory', filter: 'heap' },
+      { mode: 'memory', command: 'Runtime.evaluate' },
+      { mode: 'text', filter: 'error' },
+      { mode: 'dom', selector: 'input[value^="a"]' },
+      { mode: 'css', properties: ['content'] },
+      { mode: 'dom', evaluate: 'document.cookie' },
+      { mode: 'css', filter: 'password' },
+      { mode: 'resources', selector: 'script' },
+      { mode: 'performance', command: 'Page.reload' },
+    ])
+      expect(classifyBrowserTool({ input, toolName: 'lexora_browser_read' })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
     expect(Check(open.parameters, {
       kind: 'url',
       url: 'https://example.com/docs',

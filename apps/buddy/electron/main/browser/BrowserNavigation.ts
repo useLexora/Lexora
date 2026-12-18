@@ -6,7 +6,7 @@ import type { BrowserPage, BrowserPageSession } from './BrowserPageSession'
 import type { BrowserSessionRegistry } from './BrowserSessionRegistry'
 import { BrowserHostError } from './BrowserHostError'
 import { snapshot } from './BrowserPageSession'
-import { BrowserSecurityPolicyError } from './BrowserSecurityPolicy'
+import { browserNavigationTarget, BrowserSecurityPolicyError } from './BrowserSecurityPolicy'
 
 const BROWSER_NAVIGATION_WAIT_TIMEOUT_MS = 30_000
 const BROWSER_FAILED_NAVIGATION_SETTLE_MS = 200
@@ -45,7 +45,7 @@ export class BrowserNavigation {
     this.#options.operations.assertCanMutate()
     const session = this.#options.requireSession(sessionId)
     const startedAt = performance.now()
-    const navigationSequence = this.#beginPageAction(session)
+    const navigationSequence = this.#beginPageAction(session, browserNavigationTarget(rawUrl))
     let url: string
     try {
       await this.#options.waitForPage(session)
@@ -188,8 +188,10 @@ export class BrowserNavigation {
     assertControl: () => void,
   ): Promise<DesktopBrowserState> {
     const startedAt = performance.now()
-    session.state.url = url
-    session.publish()
+    if (url.startsWith('file:')) {
+      session.state.url = url
+      session.publish()
+    }
     try {
       const page = await this.#options.waitForPage(session)
       if (!this.#shouldContinuePageAction(session, navigationSequence))
@@ -412,7 +414,7 @@ export class BrowserNavigation {
     return this.#loadPage(sessionId, session, navigationSequence, url, readiness, assertControl)
   }
 
-  #beginPageAction(session: BrowserPageSession): number {
+  #beginPageAction(session: BrowserPageSession, pendingUrl?: string): number {
     this.#failedNavigationTargets.delete(session)
     this.#options.sessions.touch(session.state.sessionId)
     session.navigationSequence += 1
@@ -420,6 +422,7 @@ export class BrowserNavigation {
     session.semanticDriver?.invalidateDocument()
     session.stoppedNavigationSequence = null
     session.state.error = null
+    session.state.pendingUrl = pendingUrl
     session.state.status = 'loading'
     session.publish()
     return session.navigationSequence
