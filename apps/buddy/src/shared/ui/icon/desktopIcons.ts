@@ -24,6 +24,7 @@ import navigationTaskUrl from './assets/navigation-task.svg'
 import notificationMarkAllReadUrl from './assets/notification-mark-all-read.svg'
 import pinOffUrl from './assets/pin-off.svg'
 import spaceNoneUrl from './assets/space-none.svg'
+import tabMoveLeftUrl from './assets/tab-move-left.svg'
 import toolCreateFileUrl from './assets/tool-create-file.svg'
 import toolEditFileUrl from './assets/tool-edit-file.svg'
 import toolSearchUrl from './assets/tool-search.svg'
@@ -61,6 +62,7 @@ export const DESKTOP_ICON_URLS = {
   notificationMarkAllRead: notificationMarkAllReadUrl,
   pinOff: pinOffUrl,
   spaceNone: spaceNoneUrl,
+  tabMoveLeft: tabMoveLeftUrl,
   toolCreateFile: toolCreateFileUrl,
   toolEditFile: toolEditFileUrl,
   toolSearch: toolSearchUrl,

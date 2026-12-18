@@ -15,7 +15,7 @@ test('native close removes the whole detached group including its pin and browse
   const more = panel(page).getByTestId('context-panel-more')
   await more.focus()
   await page.keyboard.press('Enter')
-  const action = (await popupDocument(page, '[data-testid="context-window-detach-group"]')).getByRole('menuitem', { name: '在新窗口打开整组标签' })
+  const action = (await popupDocument(page, '[data-testid="context-window-detach-group"]')).getByRole('menuitem', { name: '整组移至新窗口' })
   await expect(action).toBeVisible()
   await expect(action).toBeEnabled()
   await page.keyboard.press('ArrowDown')
@@ -48,7 +48,7 @@ test('an inactive private tab disables detaching the entire group without moving
   await expect(panel(page).getByTestId('browser-incognito-indicator')).toBeVisible()
   const changes = await add(page, '变更')
   await panel(page).getByTestId('context-panel-more').click()
-  const action = (await popupDocument(page, '[data-testid="context-window-detach-group"]')).getByRole('menuitem', { name: '在新窗口打开整组标签' })
+  const action = (await popupDocument(page, '[data-testid="context-window-detach-group"]')).getByRole('menuitem', { name: '整组移至新窗口' })
   await expect(action).toBeDisabled()
   await expect(action).toHaveAccessibleDescription(/无痕/)
   const count = app.windows().length

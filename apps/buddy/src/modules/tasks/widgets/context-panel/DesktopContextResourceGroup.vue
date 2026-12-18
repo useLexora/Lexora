@@ -99,8 +99,8 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
 
 <template>
   <DesktopTaskContextPanel :class="{ 'flex-1 min-h-0': groupId !== 'main' }" :active-tab-id="activeTab?.id ?? null" :presentation-pending="presentationPending" :group-id="groupId" :accepts-tab="(id, before) => panel.canInsertTab(id, groupId, before)" :detach-tab-live="detachTabLive" :windows="windows" :tabs="tabs" :language="language" :actions="actions" @focusin.capture="focus" @pointerdown.capture="focus" @add="add" @close-tab="panel.closeTab" @close-tabs="panel.closeTabs($event, groupId)" @move-tab="panel.moveTab" @transfer-tab="panel.transferTab" @transfer-group="panel.transferGroup(groupId, $event)" @pin-tab="panel.setTabPinned" @select-tab="panel.selectTab">
-    <template v-if="main && $slots['header-actions']" #header-actions>
-      <slot name="header-actions" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
+    <template v-if="main && $slots['header-actions']" #header-actions="bindings">
+      <slot name="header-actions" v-bind="bindings" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
     </template>
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
