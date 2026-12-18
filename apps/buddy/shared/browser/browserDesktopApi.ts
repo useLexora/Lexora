@@ -188,6 +188,7 @@ export interface DesktopBrowserApi {
   onGuestsChanged: (listener: () => void) => () => void
   onStateChanged: (listener: (state: DesktopBrowserState) => void) => () => void
   openArtifact: (sessionId: string, artifactId: string) => Promise<DesktopBrowserState>
+  chooseHtml: (sessionId: string, path: string) => Promise<DesktopBrowserState | null>
   openFile: (sessionId: string, target: TaskFileTarget) => Promise<DesktopBrowserState>
   openExternal: (sessionId: string) => Promise<boolean>
   reload: (sessionId: string) => Promise<void>

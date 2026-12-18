@@ -4,6 +4,7 @@ import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
+import type { BrowserRestore } from './browserTabRestore'
 import type { WorkbenchContextScope } from '@/workbench/common/workbench'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 
@@ -54,6 +55,7 @@ export interface TaskBrowserContextTab extends ContextTabSource {
   id: string
   kind: 'browser'
   browserKey?: string
+  restore?: BrowserRestore
 }
 
 export interface TaskFilesContextTab extends ContextTabSource {

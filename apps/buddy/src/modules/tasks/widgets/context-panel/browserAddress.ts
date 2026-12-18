@@ -1,6 +1,20 @@
+import { localFileLinkPath } from '@buddy-shared/files/fileLink'
+
+export function isLocalBrowserAddress(value: string) {
+  return /^(?:file:|[\\/]|[a-z]:[\\/])/i.test(value.trim())
+}
+
+export function browserHtmlPath(value: string): string | null {
+  const text = value.trim()
+  const path = /^file:/i.test(text) ? localFileLinkPath(text) : text
+  if (!path || path.includes('\0') || !/^(?:\/(?![\\/])|[a-z]:[\\/])/i.test(path) || !/\.html?$/i.test(path))
+    return null
+  return path
+}
+
 export function normalizeBrowserAddress(rawAddress: string): string | null {
   const value = rawAddress.trim()
-  if (!value)
+  if (!value || isLocalBrowserAddress(value))
     return null
   const hasExplicitProtocol = /^[a-z][a-z\d+.-]*:\/\//i.test(value)
   try {

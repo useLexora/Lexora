@@ -124,6 +124,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserNavigate: 'lexora:browser:navigate',
   browserOpenArtifact: 'lexora:browser:open-artifact',
   browserOpenFile: 'lexora:browser:open-file',
+  browserChooseHtml: 'lexora:browser:choose-html',
   browserOpenExternal: 'lexora:browser:open-external',
   browserReload: 'lexora:browser:reload',
   browserSetProfileMode: 'lexora:browser:set-profile-mode',
