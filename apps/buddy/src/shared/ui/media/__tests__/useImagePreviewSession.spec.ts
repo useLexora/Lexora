@@ -10,7 +10,7 @@ vi.mock('@/platform/desktop/desktopApi', () => ({ requireDesktopApi: () => ({ im
 it('distinguishes resources with duplicate URLs, rejects stale window actions and releases on close', async () => {
   const src = 'lexora-attachment://preview/photo'
   const items = ['a', 'b'].map(id => imagePreviewItem(src, { id })!)
-  const referenceImage = vi.fn().mockResolvedValue(true)
+  const referenceImage = async (index: number) => items[index]?.id === 'b'
   const slow = Promise.withResolvers<OpenedImage>()
   const photo = { name: 'photo.gif', mimeType: 'image/gif' }
   api.open.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ ...photo, src: 'current', token: 'second' })
@@ -29,7 +29,6 @@ it('distinguishes resources with duplicate URLs, rejects stale window actions an
   expect(await perform('save', 'current')).toBe('cancelled')
   expect(await perform('save', 'current')).toBe('failed')
   expect(await perform('reference', 'current')).toBe('success')
-  expect(referenceImage).toHaveBeenCalledWith(1)
   show.value = false
   expect(api.release).toHaveBeenCalledTimes(2)
   expect(await perform('reference', 'current')).toBe('failed')

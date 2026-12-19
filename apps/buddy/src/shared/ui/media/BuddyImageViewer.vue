@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { ImagePreviewView, PerformAction } from './imagePreviewChannel'
+import type { ImagePreviewAction, ImagePreviewView, PerformAction } from './imagePreviewChannel'
+import { canExportPreviewPng } from '@buddy-electron/shared/imagePreview'
 import { Add24Regular, ArrowClockwise24Regular, ArrowCounterclockwise24Regular, ArrowDownload24Regular, ChevronLeft24Regular, ChevronRight24Regular, Copy24Regular, Dismiss24Regular, FullScreenMaximize24Regular, Subtract24Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSpin, NTooltip } from 'naive-ui'
 import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
@@ -16,9 +17,14 @@ const stage = useTemplateRef<HTMLElement>('stage')
 const index = computed(() => props.view.current)
 const source = computed(() => props.view.image?.src ?? '')
 const { ready, failed, ratio, dimensions, fit, originalSize, toggleSize, zoomIn, zoomOut, rotateLeft, rotateRight } = useImageViewer(stage, () => source.value, () => props.view.alt || props.view.name)
-const { busy, action, feedback, run } = useImagePreviewActions(() => source.value, props.perform)
+const { busy, action, feedback, run: runAction } = useImagePreviewActions(() => source.value, props.perform)
 const referencedIds = shallowRef<ReadonlySet<string>>(new Set())
 const alreadyReferenced = computed(() => props.view.referenced || referencedIds.value.has(props.view.id))
+
+function run(kind: ImagePreviewAction) {
+  root.value?.focus({ preventScroll: true })
+  return runAction(kind)
+}
 
 async function referenceImage() {
   const id = props.view.id
@@ -45,11 +51,6 @@ const actionTheme = {
   iconSizeMedium: '16px',
   iconMarginMedium: '5px',
   paddingMedium: '0 10px',
-}
-const saveTheme = {
-  ...actionTheme,
-  textColor: 'var(--buddy-media-overlay-accent)',
-  colorQuaternary: 'color-mix(in srgb, var(--buddy-media-overlay-accent) 8%, transparent)',
 }
 const navigationTheme = {
   ...buttonTheme,
@@ -142,13 +143,13 @@ function onKeydown(event: KeyboardEvent) {
           </template>
           <span class="max-sm:sr-only">{{ t('desktop.imagePreview.copy') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="saveTheme" :aria-label="t('desktop.imagePreview.saveOriginal')" :disabled="!view.image || busy" @click="run('save')">
+        <NButton quaternary :theme-overrides="actionTheme" :aria-label="t('desktop.imagePreview.saveOriginal')" :disabled="!view.image || busy" @click="run('save')">
           <template #icon>
             <DesktopIcon :component="ArrowDownload24Regular" />
           </template>
           <span class="max-sm:sr-only">{{ t('desktop.imagePreview.save') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="actionTheme" :disabled="!ready || busy" @click="run('export')">
+        <NButton v-if="canExportPreviewPng(view.image)" quaternary :theme-overrides="actionTheme" :disabled="!ready || busy" @click="run('export')">
           {{ t('desktop.imagePreview.savePng') }}
         </NButton>
         <span class="buddy-image-viewer__divider mx-1 h-4 w-px" aria-hidden="true" />

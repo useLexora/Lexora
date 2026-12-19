@@ -26,6 +26,7 @@ import {
 } from '../../model/transcript/chatMessageTime'
 import { createChatTranscriptBindingProjector } from '../../model/transcript/chatTranscriptPresentation'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
+import { useArtifactActions } from '../artifacts/artifactActionsContext'
 import BuddyExecutionGroup from '../executions/BuddyExecutionGroup.vue'
 import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
 import BuddyChatAgentTurn from './BuddyChatAgentTurn.vue'
@@ -87,6 +88,10 @@ defineSlots<{ tail?: () => unknown }>()
 
 const { t } = useBuddyI18n(() => props.language)
 const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
+const artifactActions = useArtifactActions()
+const referenceImage = computed(() => preview.value
+  ? artifactActions?.chatImageReference(preview.value, props.conversationId, props.activeBranchId)
+  : undefined)
 provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
 const projected = inject(projectedTranscriptKey, null)
 const presentation = provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key), projected?.presentation)
@@ -249,7 +254,7 @@ onBeforeUnmount(clearOutlineHighlight)
     @keydown="openImage"
   >
     <BuddyImagePreview
-      v-if="preview" show click-to-inspect :language="language" :items="[preview]"
+      v-if="preview" show click-to-inspect :language="language" :items="[preview]" :reference-image="referenceImage"
       @update:show="show => { if (!show) preview = null }"
     />
     <div

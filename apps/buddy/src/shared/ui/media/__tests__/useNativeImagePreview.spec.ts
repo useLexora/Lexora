@@ -22,7 +22,7 @@ it('delegates Windows preview commands to the owner and correlates out-of-order 
   const scope = effectScope()
   const show = ref(true)
   const current = ref(0)
-  const image = { src: 'lexora-attachment://opened-image/first', mimeType: 'image/jpeg', name: 'photo.jpg' }
+  const image = { src: 'lexora-attachment://opened-image/first', mimeType: 'image/svg+xml', name: 'diagram.svg' }
   const view = shallowRef<ImagePreviewView>({ image, name: image.name, language: 'zh-CN', id: 'first', count: 2, current: 0, canReference: true, remote: false, unavailable: false })
   const saving = Promise.withResolvers<'cancelled'>()
   const perform = vi.fn().mockReturnValueOnce(saving.promise).mockResolvedValue('success')
@@ -42,6 +42,7 @@ it('delegates Windows preview commands to the owner and correlates out-of-order 
     saving.resolve('cancelled')
     await vi.waitFor(() => expect(results[2]).toEqual({ type: 'result', id: 1, result: 'cancelled' }))
     send({ type: 'action', id: 3, action: 'export', src: image.src })
+    await vi.waitFor(() => expect(results[3]).toEqual({ type: 'result', id: 3, result: 'success' }))
     send({ type: 'action', id: 4, action: 'reference', src: image.src })
     send({ type: 'select', index: 1 })
     await vi.waitFor(() => expect(current.value).toBe(1))

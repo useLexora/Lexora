@@ -413,7 +413,6 @@ export function createBuddyColorVariables(theme: BuddyColorTheme): Record<string
     '--buddy-media-overlay-muted': dark ? '#b3bbc9' : '#586475',
     '--buddy-media-overlay-divider': 'color-mix(in srgb, var(--buddy-media-overlay-muted) 35%, transparent)',
     '--buddy-media-overlay-action': dark ? '#e0e6ee' : '#354253',
-    '--buddy-media-overlay-accent': dark ? '#d5e6ff' : '#244b7a',
     '--buddy-media-overlay-hover': `color-mix(in srgb, ${theme.accent.onOverlay} 18%, transparent)`,
     '--buddy-media-overlay-focus': theme.accent.onOverlay,
     '--buddy-media-overlay-danger-hover': 'rgb(185 71 71 / 72%)',

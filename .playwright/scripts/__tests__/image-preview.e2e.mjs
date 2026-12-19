@@ -8,6 +8,16 @@ import { expect, test } from '../fixtures/electron.mjs'
 const original = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAVklEQVR4nO3PgQnAIADAMAVv9GTPkn2xQZdc0M579viT9XXA2wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1husM1xmuM1xnuM5wneE6w3UP69UC2Ffb+dkAAAAASUVORK5CYII=', 'base64')
 const recovered = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAHgAAABICAIAAACyfKYoAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAvElEQVR4nO3QQQ3AIADAQEjwN1eIQ9VUrDx2p6DpfPYZfG/dDvgLoyNGR4yOGB0xOmJ0xOiI0RGjI0ZHjI4YHTE6YnTE6IjREaMjRkeMjhgdMTpidMToiNERoyNGR4yOGB0xOmJ0xOiI0RGjI0ZHjI4YHTE6YnTE6IjREaMjRkeMjhgdMTpidMToiNERoyNGR4yOGB0xOmJ0xOiI0RGjI0ZHjI4YHTE6YnTE6IjREaMjRkeMjhgdMTpidOQFvTICvdnwlzoAAAAASUVORK5CYII=', 'base64')
 
+async function clipboardImageSize(app) {
+  return app.evaluate(async ({ clipboard }) => {
+    const item = (await clipboard.read()).find(item => item.types.includes('image/png'))
+    if (!item)
+      throw new Error('Expected an image on the clipboard')
+    const view = new DataView(await (await item.getType('image/png')).arrayBuffer())
+    return [view.getUint32(16), view.getUint32(20)]
+  })
+}
+
 async function inspect(app, url) {
   return app.evaluate(async ({ net }, url) => {
     const response = await net.fetch(url)
@@ -150,14 +160,7 @@ test('the viewer copies and saves the displayed snapshot even after a file is re
     }, target)
     await button('复制图片').click()
     await expect(status).toHaveText('图片已复制')
-    const size = await app.evaluate(async ({ clipboard }) => {
-      const item = (await clipboard.read()).find(item => item.types.includes('image/png'))
-      if (!item)
-        return null
-      const view = new DataView(await (await item.getType('image/png')).arrayBuffer())
-      return [view.getUint32(16), view.getUint32(20)]
-    })
-    expect(size).toEqual([80, 48])
+    expect(await clipboardImageSize(app)).toEqual([80, 48])
     await button('保存原图').click()
     await expect(button('保存原图')).toBeEnabled()
     await expect(status).toBeEmpty()
@@ -231,6 +234,15 @@ test('unbinding a directory preserves the open image and published replies witho
         })
         expect(await inspect(app, url)).toMatchObject({ status: 403, bytes: [] })
       }
+      await button('引用').click()
+      if (alt === 'Task') {
+        await expect(status).toHaveText(/引用失败/)
+        await expect(page.locator('.desktop-chat-composer-wrap [data-resource-card]')).toHaveCount(0)
+      }
+      else {
+        await expect(button('已引用')).toBeDisabled()
+        await expect(page.locator('.desktop-chat-composer-wrap [data-resource-card]')).toContainText('cover.png')
+      }
       await page.keyboard.press('ControlOrMeta+c')
       await expect(status).toHaveText('图片已复制')
       await button('保存原图').click()
@@ -256,7 +268,7 @@ test('unbinding a directory preserves the open image and published replies witho
   })
 })
 
-test('detached and main image viewers keep independent snapshots and export a viewBox-only SVG', async ({ buddy }, testInfo) => {
+test('detached and main viewers keep independent snapshots and offer PNG export only for SVG', async ({ buddy }, testInfo) => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="red"/></svg>'
   await withArtifactPreview(buddy, {
     label: 'image-windows',
@@ -282,9 +294,14 @@ test('detached and main image viewers keep independent snapshots and export a vi
     const src = await detached.locator('.viewer-canvas img').getAttribute('src')
     await page.locator('img[alt="Main"]').first().click()
     await expect(copy(main)).toBeEnabled()
+    await expect(main.getByRole('button', { name: '导出 PNG' })).toHaveCount(0)
+    await expect(detached.getByRole('button', { name: '导出 PNG' })).toBeEnabled()
+    await testInfo.attach('main-png-toolbar', { body: await main.locator('header').screenshot(), contentType: 'image/png' })
     await testInfo.attach('detached-svg', { body: await child.screenshot(), contentType: 'image/png' })
     await copy(detached).click()
     await expect(detached.locator('[role=status]')).toHaveText('图片已复制')
+    const [width, height] = await clipboardImageSize(app)
+    expect(width).toBe(2 * height)
     await app.evaluate(({ dialog }, { windowId, directory }) => {
       const { join } = process.getBuiltinModule('node:path')
       dialog.showSaveDialog = async (parent, options) => ({ canceled: parent.id !== windowId, filePath: join(directory, `saved-${options.defaultPath}`) })
@@ -295,15 +312,19 @@ test('detached and main image viewers keep independent snapshots and export a vi
     await detached.getByRole('button', { name: '导出 PNG' }).click()
     await expect(detached.locator('[role=status]')).toHaveText('已导出 PNG')
     const png = await fs.readFile(path.join(directory, 'saved-detached.png'))
-    expect(png.readUInt32BE(16)).toBe(2 * png.readUInt32BE(20))
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([width, height])
     await detached.getByRole('button', { name: '关闭大图' }).click()
     await expect.poll(async () => (await inspect(app, src)).status).toBe(404)
     await copy(main).click()
     await expect(main.locator('[role=status]')).toHaveText('图片已复制')
+    await main.getByRole('button', { name: '引用', exact: true }).click()
+    await expect(main.getByRole('button', { name: '已引用' })).toBeDisabled()
+    await expect(page.locator('.desktop-chat-composer-wrap [data-resource-card]')).toContainText('other.png')
   })
 })
 
-test('chat loads an external image only on request and keeps GIF originals separate from PNG export', async ({ buddy }) => {
+test('chat loads external images on request and preserves the original GIF when saving and referencing', async ({ buddy }) => {
   const gif = Buffer.from('474946383961010001008000000080e9e84b2521ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex')
   const url = 'https://93.184.216.34/cover.gif'
   await withArtifactPreview(buddy, {
@@ -340,16 +361,20 @@ test('chat loads an external image only on request and keeps GIF originals separ
     for (const [index, alt] of ['Motion', 'HTML'].entries()) {
       await triggers.nth(index).click()
       await expect(button('复制图片')).toBeEnabled()
+      await expect(button('导出 PNG')).toHaveCount(0)
       await expect(viewer.locator('header')).toContainText(alt)
       await button('复制图片').click()
       await expect(viewer.locator('[role=status]')).toHaveText('图片已复制')
       await button('保存原图').click()
       await expect(viewer.locator('[role=status]')).toHaveText('已保存原图')
       expect(await fs.readFile(path.join(directory, 'cover.gif'))).toEqual(gif)
-      await button('导出 PNG').click()
-      await expect(viewer.locator('[role=status]')).toHaveText('已导出 PNG')
-      const exported = await fs.readFile(path.join(directory, 'cover.png'))
-      expect(exported.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+      if (index === 0) {
+        await button('引用').click()
+        await expect(button('已引用')).toBeDisabled()
+        const snapshot = page.locator('.desktop-chat-composer-wrap [data-resource-card] img[alt="cover.gif"]')
+        await expect(snapshot).toHaveAttribute('src', /^lexora-attachment:\/\/preview\//)
+        expect((await inspect(app, await snapshot.getAttribute('src'))).bytes).toEqual([...gif])
+      }
       await button('关闭大图').click()
       await expect(viewer).toBeHidden()
     }
