@@ -21,7 +21,6 @@ interface UseBrowserContextSurfaceOptions {
   api: DesktopBrowserApi
   conversationId: Readonly<Ref<string | null>>
   guestHost: Pick<DesktopBrowserGuestSurfaceHost, 'show' | 'hide'>
-  controlBar?: Readonly<Ref<HTMLElement | null>>
   surfaceElement: Readonly<Ref<HTMLElement | null>>
 }
 
@@ -58,7 +57,6 @@ export function useBrowserContextSurface(options: UseBrowserContextSurfaceOption
   const presented = useBrowserSurface({
     pageId: computed(() => state.value?.pageId ?? null),
     element: options.surfaceElement,
-    controlBar: options.controlBar,
     visible: options.visible,
     guestHost: options.guestHost,
     sessionId: computed(() => state.value?.sessionId ?? null),

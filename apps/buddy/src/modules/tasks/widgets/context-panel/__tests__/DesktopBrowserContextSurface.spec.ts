@@ -128,6 +128,8 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    takeControl: vi.fn<DesktopBrowserApi['takeControl']>(),
+    returnToAgent: vi.fn<DesktopBrowserApi['returnToAgent']>(),
     downloadAction: vi.fn<DesktopBrowserApi['downloadAction']>().mockResolvedValue(true),
     respondToPassword: vi.fn<DesktopBrowserApi['respondToPassword']>().mockResolvedValue(true),
   }
@@ -147,7 +149,7 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
       openLocalFile: async () => false,
       language: 'en-US',
       visible: visible.value,
-      updateState() {},
+      updateState(next) { state.value = next },
       sessionReady() {},
     }) })
   } })
@@ -166,14 +168,49 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
     button('downloads-menu')!.click()
     await nextTick()
   }
-  return { state, visible, surfaceKey, listeners, button, openDownloadHistory, downloadAction: api.downloadAction, respondToPassword: api.respondToPassword }
+  return { state, visible, surfaceKey, listeners, button, openDownloadHistory, ...api }
 }
 
 function passwordInput() {
   return document.querySelector<HTMLInputElement>('[data-testid="browser-password-input"]')!
 }
 
-it('asks for one masked fill in the measured control bar without stealing focus or replacing the page', async () => {
+it('keeps failed page handoffs retryable and stops showing permission feedback when work resumes', async () => {
+  const { button, state, takeControl, returnToAgent } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const working = { ...browserState(), workState: 'working' as const }
+  const manual = { ...browserState(), workState: 'user_controlled' as const, controlEpoch: 1 }
+  state.value = working
+  await nextTick()
+  const pending = deferred<DesktopBrowserState>()
+  takeControl.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(manual)
+  button('take-control')!.click()
+  await nextTick()
+  expect(button('take-control')!.disabled).toBe(true)
+  expect(button('control-announcement')!.textContent).toContain('Taking control')
+  pending.reject(new Error('internal detail'))
+  await vi.waitFor(() => expect(document.querySelector('.n-message')?.textContent).toContain('Could not take over'))
+  expect(button('take-control')!.disabled).toBe(false)
+  button('take-control')!.click()
+  await vi.waitFor(() => expect(button('return-control')).not.toBeNull())
+  returnToAgent.mockRejectedValueOnce(new Error('internal detail')).mockResolvedValueOnce({ ...browserState(), controlEpoch: 2 })
+  button('return-control')!.click()
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Still in manual mode'))
+  expect(document.body.textContent).not.toContain('internal detail')
+  expect(document.querySelectorAll('.n-message')).toHaveLength(2)
+  expect(button('return-control')!.disabled).toBe(false)
+  button('return-control')!.click()
+  await vi.waitFor(() => expect(button('agent-control')?.textContent).toContain('Lexora can use this page again'))
+  expect(button('return-control')).toBeNull()
+  state.value = { ...working, controlEpoch: 3 }
+  await nextTick()
+  expect(button('take-control')).not.toBeNull()
+  state.value = browserState()
+  await nextTick()
+  expect(button('agent-control')).toBeNull()
+})
+
+it('asks for one masked fill without stealing focus or replacing the page', async () => {
   const { button, respondToPassword, state } = mountSurface()
   const response = deferred<boolean>()
   respondToPassword.mockReturnValueOnce(response.promise)

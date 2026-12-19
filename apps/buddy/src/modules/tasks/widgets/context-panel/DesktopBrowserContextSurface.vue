@@ -4,15 +4,16 @@ import type { TaskBrowserContextTab } from '../../model/context-panel/taskContex
 import type { BrowserToolbarBusyAction, BrowserToolbarMenuActionKey } from './browserToolbarMenu'
 import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
-import { Pause16Regular, Play16Regular } from '@vicons/fluent'
+import { useTimeoutFn } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
-import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
+import DesktopBrowserControlBar from './DesktopBrowserControlBar.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
 import DesktopBrowserPasswordRequest from './DesktopBrowserPasswordRequest.vue'
@@ -38,7 +39,6 @@ const emit = defineEmits<{ presented: [tabId: string | null], detachTab: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const browserTab = toRef(() => props.tab)
-const controlBar = useTemplateRef<HTMLElement>('controlBar')
 const surfaceElement = useTemplateRef<HTMLElement>('surfaceElement')
 const presentations = computed(() => props.guestHost.presentations)
 const location = computed(() => props.state ? presentations.value?.location(props.state.sessionId) ?? 'loading' : 'main')
@@ -56,7 +56,6 @@ const browserView = useBrowserContextSurface({
   sessionReady: (state, key) => props.sessionReady(state, key),
   guestHost: props.guestHost,
   surfaceElement,
-  controlBar,
 })
 async function openHtml(sessionId: string, path: string) {
   try {
@@ -133,26 +132,75 @@ const picker = useBrowserElementReference({
 })
 watch(() => selectionReferences?.captureScope(browserViewId.value)?.sourceIdentity, () => picker.cancel(), { flush: 'sync' })
 const browserBlank = computed(() => browserState.value?.url === 'about:blank' && browserState.value.status === 'idle' && !browserView.isLoading.value)
-const controlAnnouncement = shallowRef('')
 const controlState = computed(() => {
   const state = browserState.value
   if (!state || state.profileMode === 'incognito')
     return null
   return state.workState ?? (state.controller === 'agent' ? 'working' : null)
 })
-const paused = computed(() => controlState.value === 'user_controlled')
+const controlCollapsed = shallowRef(false)
+const controlBar = useTemplateRef<InstanceType<typeof DesktopBrowserControlBar>>('controlBar')
+const controlEntry = useTemplateRef<HTMLButtonElement>('controlEntry')
+const controlAllowed = shallowRef(false)
+const dismissAllowed = useTimeoutFn(() => controlAllowed.value = false, 1500, { immediate: false })
+watch([interactive, controlState, () => browserState.value?.sessionId, () => browserState.value?.pageId], () => {
+  dismissAllowed.stop()
+  controlAllowed.value = false
+})
 const passwordRequest = computed(() => interactive.value && controlState.value === 'working' && !browserView.isTakingControl.value
   ? browserState.value?.passwordRequest
   : undefined)
-const controlLabel = computed(() => paused.value ? t('desktop.context.browserReturnControl') : browserView.isTakingControl.value ? t('desktop.context.browserTakingControl') : t('desktop.context.browserTakeControl'))
-watch(controlState, (state, previous) => {
-  if (state === 'working')
-    controlAnnouncement.value = t('desktop.context.browserAgentControlling')
-  else if (state === 'user_controlled' || (previous === 'working' && !browserState.value?.owner?.turn))
-    controlAnnouncement.value = t('desktop.context.browserAgentPaused')
-  else
-    controlAnnouncement.value = ''
+const controlMode = computed(() => {
+  if (passwordRequest.value)
+    return 'password'
+  return controlState.value ?? (controlAllowed.value ? 'allowed' : null)
 })
+const compact = computed(() => controlCollapsed.value && !!controlState.value && !passwordRequest.value && !browserView.isTakingControl.value)
+const controlLabel = computed(() => {
+  switch (controlMode.value) {
+    case 'working': return t('desktop.context.browserAgentControlling')
+    case 'user_controlled': return t('desktop.context.browserManualMode')
+    case 'password': return t('desktop.context.browserPasswordRequired')
+    case 'allowed': return t('desktop.context.browserControlAllowed')
+    default: return ''
+  }
+})
+const expandLabel = computed(() => t('desktop.context.browserExpandControl', { status: controlLabel.value }))
+const pendingControl = computed(() => browserView.isTakingControl.value
+  ? t(controlState.value === 'user_controlled' ? 'desktop.context.browserReturningControl' : 'desktop.context.browserTakingControl')
+  : '')
+
+async function setControlCollapsed(collapsed: boolean) {
+  controlCollapsed.value = collapsed
+  await nextTick()
+  if (collapsed)
+    controlEntry.value?.focus({ preventScroll: true })
+  else
+    controlBar.value?.focus()
+}
+
+async function changeControl() {
+  const before = browserState.value
+  const bar = controlBar.value
+  if (!bar || !before || !interactive.value || browserView.isTakingControl.value)
+    return
+  const manual = controlState.value === 'user_controlled'
+  const success = await browserView.takeControl()
+  await nextTick()
+  const current = browserState.value
+  if (!interactive.value || !current || current.sessionId !== before.sessionId || current.pageId !== before.pageId)
+    return
+  if (!success) {
+    if (bar === controlBar.value && current.controlEpoch === before.controlEpoch)
+      message.error(t(manual ? 'desktop.context.browserReturnControlFailed' : 'desktop.context.browserTakeControlFailed'))
+    return
+  }
+  if (manual && !controlState.value) {
+    controlAllowed.value = true
+    dismissAllowed.start()
+  }
+}
+
 const busyAction = computed<BrowserToolbarBusyAction | null>(() => {
   if (browserView.isSwitchingProfile.value)
     return 'profile'
@@ -223,47 +271,42 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
       <div v-if="displayReady" class="relative min-w-0 flex-1 [container-type:inline-size]" :inert="moving">
         <DesktopBrowserToolbar
           :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')"
-          :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || busyAction !== null"
+          :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || browserView.isTakingControl.value || busyAction !== null"
           :address="address" :busy-action="busyAction" :language="language" :state="browserState" :downloads="downloadSession"
           @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload"
           @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle"
-        />
+        >
+          <template v-if="compact" #control>
+            <ContentWindowTooltip placement="top">
+              <template #trigger>
+                <button
+                  ref="controlEntry" type="button" class="desktop-browser-control-entry flex h-[1.875rem] flex-none items-center gap-1.5 rounded-icon border-0 px-2 cursor-pointer text-[12px] font-500 whitespace-nowrap hover:bg-hover ui-focus-ring"
+                  :class="controlState === 'working' ? 'bg-accent-subtle text-accent-on-surface' : 'bg-subtle text-fg'"
+                  data-testid="browser-expand-control" aria-expanded="false" :aria-label="expandLabel" @click="setControlCollapsed(false)"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full" :class="controlState === 'working' ? 'bg-accent' : 'bg-muted'" aria-hidden="true" />
+                  {{ controlState === 'working' ? 'Lexora' : controlLabel }}
+                </button>
+              </template>
+              <span role="tooltip">{{ expandLabel }}</span>
+            </ContentWindowTooltip>
+          </template>
+        </DesktopBrowserToolbar>
         <DesktopBrowserLoadingBar :key="browserTab.id" :loading="browserView.isLoading.value" :failed="browserFailed" :language="language" />
       </div>
     </template>
     <ResourceSelectionQuoteMenu :selection="selection" :language="language" />
     <section class="desktop-browser-context-surface relative flex min-w-0 min-h-0 flex-1 flex-col bg-surface" data-testid="browser-context-surface">
-      <div
-        v-if="controlState"
-        ref="controlBar"
-        class="absolute inset-x-0 top-0 z-2 flex min-w-0 min-h-[2.375rem] flex-none items-center justify-between gap-x-3 gap-y-1 border-b-1 border-b-solid border-b-accent-border bg-accent-subtle text-accent-on-surface pt-1 pr-2 pb-1 pl-3"
-        :class="{ 'flex-wrap max-h-full overflow-y-auto': passwordRequest }"
-        data-testid="browser-agent-control"
+      <DesktopBrowserControlBar
+        v-if="controlMode && !compact" ref="controlBar" :mode="controlMode" :label="controlLabel" :language="language"
+        :pending="pendingControl" :inert="!interactive" @collapse="setControlCollapsed(true)" @change="changeControl"
       >
-        <span class="flex min-w-0 items-center gap-2 text-[0.75rem] font-600 whitespace-nowrap">
-          <span class="w-2 h-2 flex-none rounded-full bg-accent" aria-hidden="true" />
-          {{ paused ? t('desktop.context.browserAgentPaused') : t('desktop.context.browserAgentControlling') }}
-        </span>
-        <button
-          class="desktop-browser-context-surface__take-control flex min-h-[1.875rem] flex-none items-center gap-[0.375rem] border-0 rounded-[0.375rem] bg-accent text-on-accent cursor-pointer text-[0.75rem] font-600 py-1 px-[0.625rem] focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[2px]"
-          :data-testid="paused ? 'browser-return-control' : 'browser-take-control'"
-          type="button"
-          :aria-label="controlLabel"
-          :aria-busy="browserView.isTakingControl.value"
-          :disabled="browserView.isTakingControl.value"
-          @click="browserView.takeControl"
-        >
-          <DesktopIcon aria-hidden="true" :component="paused ? Play16Regular : Pause16Regular" />
-          <span>
-            {{ controlLabel }}
-          </span>
-        </button>
         <DesktopBrowserPasswordRequest
           v-if="browserState && passwordRequest"
           :key="JSON.stringify([browserState.sessionId, passwordRequest.id, passwordRequest.origin])"
           :api="api" :session-id="browserState.sessionId" :request="passwordRequest" :language="language"
         />
-      </div>
+      </DesktopBrowserControlBar>
       <span
         class="desktop-browser-context-surface__announcement absolute w-[1px] h-[1px] overflow-hidden whitespace-nowrap"
         data-testid="browser-control-announcement"
@@ -271,7 +314,7 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         aria-live="polite"
         role="status"
       >
-        {{ passwordRequest ? `${t('desktop.context.browserPasswordFor')} ${passwordRequest.origin}` : controlAnnouncement }}
+        {{ passwordRequest ? `${controlLabel} · ${passwordRequest.origin}` : pendingControl || controlLabel }}
       </span>
       <div
         class="relative min-w-0 min-h-0 flex-1 bg-surface"
@@ -296,17 +339,18 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
 </template>
 
 <style scoped lang="scss">
-.desktop-browser-context-surface__take-control:not(:disabled):hover {
-  background: var(--buddy-accent-solid-hover);
+@container (max-width: 23rem) {
+  .desktop-browser-control-entry {
+    height: 1.75rem;
+    padding-inline: 0.375rem;
+    font-size: 0.71875rem;
+  }
 }
 
-.desktop-browser-context-surface__take-control:not(:disabled):active {
-  background: var(--buddy-accent-solid-pressed);
-}
-
-.desktop-browser-context-surface__take-control:disabled {
-  cursor: wait;
-  opacity: 0.72;
+@container (max-width: 21.5rem) {
+  .desktop-browser-control-entry span {
+    display: none;
+  }
 }
 
 .desktop-browser-context-surface__announcement {
