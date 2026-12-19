@@ -319,20 +319,22 @@ export function useChatTranscriptViewport(
     if (!body || !element.offsetParent)
       return
     const inset = body.getBoundingClientRect().top - element.getBoundingClientRect().top
-    const previous = contentInsets.get(key)
-    contentInsets.set(key, inset)
     const index = Number(element.dataset.index)
     const anchor = requestedAnchor.value
-    if (anchor && anchorIndex(anchor) === index && anchor.contentOffsetTop !== undefined && anchor.contentOffsetTop !== inset) {
-      const offset = anchor.messageOffsetTop + anchor.contentOffsetTop - inset
-      restoreScrollAnchor({ ...anchor, messageOffsetTop: offset, contentOffsetTop: inset })
+    const rowAnchor = anchor && anchorIndex(anchor) === index ? anchor : null
+    const previous = rowAnchor?.contentOffsetTop ?? contentInsets.get(key)
+    contentInsets.set(key, inset)
+    if (previous === undefined || Math.abs(inset - previous) <= 0.5)
+      return
+    if (rowAnchor?.contentOffsetTop !== undefined) {
+      restoreScrollAnchor(rowAnchor)
     }
-    else if (!anchor && previous !== undefined && previous !== inset && !options.following()) {
+    else if (!anchor && !options.following()) {
       const item = instance.measurementsCache[index]
       const offset = instance.scrollOffset ?? 0
       const metrics = readScrollMetrics()
       if (item && metrics && item.start <= offset && item.end > offset) {
-        restoreScrollAnchor({ rowKey: key, rowSize: item.size, contentOffsetTop: inset, messageId: rows.value[index]?.messageId ?? '', messageOffsetTop: item.start - offset + previous - inset, metrics })
+        restoreScrollAnchor({ rowKey: key, rowSize: item.size, contentOffsetTop: previous, messageId: rows.value[index]?.messageId ?? '', messageOffsetTop: item.start - offset, metrics })
       }
     }
   }
@@ -380,11 +382,14 @@ export function useChatTranscriptViewport(
       return null
     if (requestedAnchor.value)
       return { ...requestedAnchor.value, metrics }
+    const scrollTop = programmaticTop !== null && Math.abs(programmaticTop - metrics.scrollTop) <= 0.5
+      ? programmaticTop
+      : metrics.scrollTop
     const items = virtualizer.value.getVirtualItems()
-    const item = items.find(item => item.end > metrics.scrollTop && !rows.value[item.index]?.spacer)
-      ?? items.findLast(item => item.start <= metrics.scrollTop && !rows.value[item.index]?.spacer)
+    const item = items.find(item => item.end > scrollTop && !rows.value[item.index]?.spacer)
+      ?? items.findLast(item => item.start <= scrollTop && !rows.value[item.index]?.spacer)
     const row = item && rows.value[item.index]
-    return item && row ? { rowKey: row.key, rowSize: item.size, ...(contentInsets.has(row.key) ? { contentOffsetTop: contentInsets.get(row.key)! } : {}), messageId: row.messageId ?? '', messageOffsetTop: item.start - metrics.scrollTop, metrics } : null
+    return item && row ? { rowKey: row.key, rowSize: item.size, ...(contentInsets.has(row.key) ? { contentOffsetTop: contentInsets.get(row.key)! } : {}), messageId: row.messageId ?? '', messageOffsetTop: item.start - scrollTop, metrics } : null
   }
 
   function anchorIndex(anchor: ChatMessageScrollAnchor): number | undefined {
@@ -468,6 +473,7 @@ export function useChatTranscriptViewport(
   function readerIntent() {
     resultPosition = null
     generation++
+    programmaticTop = null
     requestedAnchor.value = null
     layoutAnchor = null
     virtualizer.value.cancelScroll()
