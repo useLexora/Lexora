@@ -52,6 +52,7 @@ const emit = defineEmits<{
   stop: []
   zoom: [factor: number | null]
 }>()
+defineSlots<{ control?: () => unknown }>()
 const address = defineModel<string>('address', { required: true })
 const addressId = useId()
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
@@ -159,7 +160,7 @@ function selectAddress(event: FocusEvent): void {
 <template>
   <form
     class="desktop-browser-toolbar relative z-2 flex min-w-0 w-full h-13 flex-none items-center gap-[0.375rem] bg-surface p-2"
-    :class="{ 'desktop-browser-toolbar--incognito': isIncognito }"
+    :class="{ 'desktop-browser-toolbar--incognito': isIncognito, 'desktop-browser-toolbar--control': $slots.control }"
     :aria-label="t('desktop.context.browserToolbar')"
     novalidate
     @submit.prevent="emit('navigate')"
@@ -276,6 +277,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement') }}</span>
     </ContentWindowTooltip>
+    <slot name="control" />
     <DesktopBrowserToolbarMenu :key="downloads?.sessionId" :language="language" :options="menuOptions" :downloads="downloads" @select="handleMenuAction" />
   </form>
 </template>
@@ -311,6 +313,18 @@ function selectAddress(event: FocusEvent): void {
   outline: 0;
 }
 
+@container (min-width: 26rem) and (max-width: 30rem) {
+  .desktop-browser-toolbar--control {
+    gap: 0.1875rem;
+    padding-inline: 0.3125rem;
+
+    :deep(.desktop-browser-toolbar__action) {
+      width: 1.875rem;
+      height: 1.875rem;
+    }
+  }
+}
+
 @container (max-width: 26rem) {
   .desktop-browser-toolbar {
     gap: 0.125rem;
@@ -331,6 +345,29 @@ function selectAddress(event: FocusEvent): void {
   .desktop-browser-toolbar__pick-label {
     position: absolute;
     clip-path: inset(50%);
+  }
+}
+
+@container (max-width: 23rem) {
+  .desktop-browser-toolbar--control {
+    gap: 0;
+    padding-inline: 0.125rem;
+
+    .desktop-browser-toolbar__security {
+      width: 1.375rem;
+    }
+
+    .desktop-browser-toolbar__address {
+      padding-right: 0.25rem;
+      font-size: 0.71875rem;
+    }
+  }
+}
+
+@container (max-width: 20rem) {
+  .desktop-browser-toolbar--control :deep(.desktop-browser-toolbar__action) {
+    width: 1.5rem;
+    height: 1.5rem;
   }
 }
 

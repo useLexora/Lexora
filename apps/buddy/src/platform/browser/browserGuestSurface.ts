@@ -1,7 +1,6 @@
 import type { BrowserPresentationLocations } from './useBrowserPresentationLocations'
 
 export interface BrowserGuestSurface {
-  controlBar?: HTMLElement | null
   element: HTMLElement
   pageId: string
   onPresented: () => void
