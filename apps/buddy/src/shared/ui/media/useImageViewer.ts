@@ -43,6 +43,13 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
     const image = document.createElement('img')
     image.hidden = true
     image.alt = name()
+    const fail = () => {
+      if (source() === src) {
+        failed.value = true
+        ready.value = false
+      }
+    }
+    image.addEventListener('error', fail, { once: true })
     image.src = src
     element.append(image)
     const instance = new Viewer(image, {
@@ -69,10 +76,7 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
       minZoomRatio: 0.01,
       maxZoomRatio: 16,
       view(event) {
-        event.detail.image.addEventListener('error', () => {
-          failed.value = true
-          ready.value = false
-        }, { once: true })
+        event.detail.image.addEventListener('error', fail, { once: true })
       },
       viewed(event) {
         dimensions.value = { width: event.detail.image.naturalWidth, height: event.detail.image.naturalHeight }
@@ -88,6 +92,7 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
     })
     viewer = instance
     onCleanup(() => {
+      image.removeEventListener('error', fail)
       instance.destroy()
       image.remove()
       if (viewer === instance)

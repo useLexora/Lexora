@@ -24,7 +24,7 @@ import { subscribe } from './subscribe'
 // eslint-disable-next-line node/prefer-global/process -- sandboxed preloads expose process but cannot require node:process
 const platform = process.platform
 
-export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
+export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview' | 'clipboard' | 'commands' | 'contentWindows' | 'contextPanel' | 'notifications' | 'notificationSounds' | 'settings' | 'storage' | 'sync' | 'window' | 'workbench'> {
   const quitListeners = new Set<(requestId: string) => Promise<boolean>>()
   async function prepareQuit(_event: Electron.IpcRendererEvent, input: { requestId?: unknown }) {
     const requestId = input?.requestId
@@ -210,6 +210,11 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
         { url },
       ),
     }),
+    imagePreview: Object.freeze({
+      open: (token: string, src: string, name?: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewOpen, { token, src, name, windowName }),
+      release: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewRelease, token),
+      save: (token: string, png?: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewSave, { token, png }),
+    }),
     clipboard: Object.freeze({
       writeImage: (png: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardWriteImage, { png }),
       getFilePath: (file: File) => webUtils.getPathForFile(file),
@@ -228,12 +233,12 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'clipboard' |
     }),
     window: Object.freeze({
       controls: resolveDesktopWindowControls(platform),
-      closeImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId),
+      closeImagePreview: (sessionId: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId, windowName),
       getState: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowGetState),
       minimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),
       onStateChanged: (listener: (state: DesktopWindowState) => void) =>
         subscribe(DESKTOP_IPC_CHANNELS.windowStateChanged, listener),
-      openImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowOpenImagePreview, sessionId),
+      openImagePreview: (sessionId: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowOpenImagePreview, sessionId, windowName),
       toggleMaximize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowToggleMaximize),
     }),
   }

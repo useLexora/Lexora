@@ -89,7 +89,7 @@ describe('imageGenerationExtension', () => {
       prompt: 'Turn the reference into Q-style pixel art',
       referenceIds: ['reference-1'],
     }, new AbortController().signal, undefined, { model: openAiModel() })).resolves.toMatchObject({
-      content: [{ type: 'text' }],
+      content: [{ type: 'text', text: expect.stringContaining('"inlineRef":"artifact-image:generated-1"') }],
       details: {
         artifactIds: ['generated-1'],
         responseId: 'response-1',

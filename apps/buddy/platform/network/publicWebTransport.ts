@@ -25,7 +25,7 @@ blocked.addSubnet('2001:db8::', 32, 'ipv6')
 blocked.addSubnet('2002::', 16, 'ipv6')
 blocked.addSubnet('3fff::', 20, 'ipv6')
 
-function isPublicWebAddress(address: string): boolean {
+export function isPublicWebAddress(address: string): boolean {
   if (isIP(address) === 4)
     return !blocked.check(address, 'ipv4')
   if (isIP(address) !== 6)
