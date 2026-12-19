@@ -158,9 +158,13 @@ pnpm dev
 
 [Open an issue](https://github.com/useLexora/Lexora/issues) if you find a problem. If you have already put an idea into practice, we welcome a PR following the [contribution guide](CONTRIBUTING.md)—share what you have built with everyone.
 
-## License
+## License and commercial use
 
-[AGPL-3.0-only](LICENSE)
+Lexora is open source under [AGPL-3.0-only](LICENSE). **You can use it commercially without a separate license if you comply with the AGPL.** You can run it at home or at work, charge for customization and deployment, sell copies or offer paid hosting.
+
+When distributing Lexora, retain the copyright and license notices and provide corresponding source as the AGPL requires. If you modify Lexora and let users interact with it over a network, prominently offer all those users free access to the corresponding source for that version.
+
+To distribute a closed-source derivative or seek an exception to the AGPL’s source requirements, contact the Lexora developers at [heylexora@gmail.com](mailto:heylexora@gmail.com) for prior written permission. See [commercial use and closed-source distribution](LICENSING.md#english).
 
 ## Friendly links
 

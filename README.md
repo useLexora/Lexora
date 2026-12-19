@@ -164,9 +164,13 @@ pnpm dev
   <a href="apps/website/src/public/community/wechat-group.png"><img src="apps/website/src/public/community/wechat-group.png" width="320" alt="Lexora 微信交流群二维码，有效期见图片" /></a>
 </p>
 
-## 许可证
+## 许可与商业使用
 
-[AGPL-3.0-only](LICENSE)
+Lexora 以 [AGPL-3.0-only](LICENSE) 开源。**遵守协议即可商用，无需另购授权。** 你可以个人使用、在企业内部部署，也可以收费为客户修改和部署 Lexora、销售软件副本或运营付费服务。
+
+分发 Lexora 时，请保留版权和许可声明，并按协议提供对应源码。若用户通过网络使用你修改的版本，请在显著位置提供链接，供这些用户免费获取该版本的对应源码。
+
+如需闭源分发修改版或豁免 AGPL 规定的源码提供义务，请通过 [heylexora@gmail.com](mailto:heylexora@gmail.com) 联系 Lexora 开发者，事先取得书面授权。详见[商用与闭源说明](LICENSING.md)。
 
 ## 友情链接
 
