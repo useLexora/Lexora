@@ -6,6 +6,7 @@ import type { useTaskContextPanel } from './useTaskContextPanel'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
+import { browserTaskId } from '../../model/context-panel/browserTabRestore'
 import { browserTabId, isAgentBrowserTab } from '../../model/context-panel/taskContextPanel'
 
 export function useTaskBrowserSessions(options: {
@@ -237,16 +238,19 @@ export function useTaskBrowserSessions(options: {
     const tab = taskContext.allTabs.value.find(tab => tab.id === id)
     if (disposed || tab?.kind !== 'browser')
       return Promise.reject(new Error('BROWSER_TAB_CLOSED'))
-    return requestBrowserSession(conversationId, key, restore && !browserStates.value[id] ? tab : undefined)
+    return requestBrowserSession(conversationId, key, tab, restore && !browserStates.value[id])
   }
 
-  function requestBrowserSession(conversationId: string | null, key?: string, tab?: TaskBrowserContextTab): Promise<DesktopBrowserState> {
+  function requestBrowserSession(conversationId: string | null, key?: string, tab?: TaskBrowserContextTab, restore = false): Promise<DesktopBrowserState> {
     const id = browserTabId(conversationId, key)
     const pending = pendingSessions.get(id)
     if (pending)
       return pending
-    const session = options.browser.ensureSession(conversationId, key)
-    const ready = tab?.restore ? session.then(state => restorePage(tab, state)) : session
+    const taskId = tab && !conversationId ? browserTaskId(tab) ?? undefined : undefined
+    const session = taskId
+      ? options.browser.ensureSession(conversationId, key, taskId)
+      : options.browser.ensureSession(conversationId, key)
+    const ready = restore && tab?.restore ? session.then(state => restorePage(tab, state)) : session
     const request = ready.finally(() => {
       if (pendingSessions.get(id) === request)
         pendingSessions.delete(id)

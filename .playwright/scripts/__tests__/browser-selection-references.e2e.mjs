@@ -213,7 +213,8 @@ test('native element identity survives scrolling and shadow roots, rejects repla
     }, file)
     await page.getByTestId('browser-more').click()
     const popup = await popupDocument(page)
-    await popup.getByText('截图', { exact: true }).click()
+    await popup.getByText('截图', { exact: true }).hover()
+    await popup.getByText('保存为文件…', { exact: true }).click()
     await expect.poll(() => readFile(file).then(bytes => bytes.toString('base64') === base, () => false)).toBe(true)
     await expect.poll(async () => (await raw()) !== base).toBe(true)
     await guestEval('window.scrollTo(0, 400)')
@@ -234,7 +235,7 @@ test('native element identity survives scrolling and shadow roots, rejects repla
     }, hoverFile)
     await page.evaluate(async () => {
       const [guest] = await window.lexoraDesktop.browser.listGuests()
-      await window.lexoraDesktop.browser.captureScreenshot(guest.sessionId)
+      await window.lexoraDesktop.browser.captureScreenshot(guest.sessionId, 'file')
     })
     expect((await readFile(hoverFile)).toString('base64') === cleanFrame).toBe(true)
     await page.evaluate(async () => {

@@ -3,7 +3,7 @@ import type { BrowserDownload, BrowserDownloadAction } from '@buddy-shared/brows
 import type { DropdownOption } from 'naive-ui'
 import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
 import { isUnfinishedDownload } from '@buddy-shared/browser/browserDownloads'
-import { ArrowClockwise20Regular, Copy20Regular, Dismiss16Regular, FolderOpen20Regular, Link20Regular, MoreHorizontal20Regular, Pause16Regular, Play16Regular, SubtractCircle20Regular } from '@vicons/fluent'
+import { ArrowClockwise20Regular, CommentAdd20Regular, Copy20Regular, Dismiss16Regular, FolderOpen20Regular, Link20Regular, MoreHorizontal20Regular, Pause16Regular, Play16Regular, SubtractCircle20Regular } from '@vicons/fluent'
 import { NButton, NEllipsis } from 'naive-ui'
 import { computed, h } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -17,8 +17,14 @@ const props = defineProps<{
   item: BrowserDownload
   pending: boolean
   language: BuddyLocale
+  canAddToDraft?: boolean
+  taskTitle?: string | null
 }>()
-const emit = defineEmits<{ action: [action: BrowserDownloadAction] }>()
+const emit = defineEmits<{
+  action: [action: BrowserDownloadAction]
+  addToDraft: []
+  openTask: [conversationId: string]
+}>()
 const { t } = useBuddyI18n(() => props.language)
 const { overlayTarget } = useContentWindowScope()
 const labels = {
@@ -43,6 +49,7 @@ const actions = computed<(keyof typeof buttons)[]>(() => {
     default: return props.item.hasLink ? ['retry'] : []
   }
 })
+const showAddToDraft = computed(() => Boolean(props.canAddToDraft && props.item.status === 'completed'))
 const options = computed<DropdownOption[]>(() => {
   const result: DropdownOption[] = []
   if (props.item.hasLink)
@@ -65,6 +72,7 @@ const remaining = computed(() => {
   const time = new Intl.NumberFormat(props.language, { style: 'unit', unit }).format(Math.ceil(seconds / scale))
   return t('desktop.context.browserDownloadRemaining', { time })
 })
+const showMeta = computed(() => Boolean(props.item.sourceOrigin || (props.item.conversationId && props.taskTitle)))
 </script>
 
 <template>
@@ -83,15 +91,46 @@ const remaining = computed(() => {
           </template>
         </NEllipsis>
       </component>
-      <div v-if="!isUnfinishedDownload(item)" class="flex items-center gap-1.5 text-[12px] tabular-nums leading-[18px] text-muted">
+      <div v-if="!isUnfinishedDownload(item)" class="flex flex-wrap items-center gap-x-1.5 text-[12px] tabular-nums leading-[18px] text-muted">
         <span :class="{ 'text-danger': item.status === 'interrupted' }">{{ t(labels[item.status]) }}</span>
         <template v-if="item.receivedBytes || item.status === 'completed'">
           <span aria-hidden="true">·</span>
           <span>{{ formatFileSize(item.receivedBytes) }}</span>
         </template>
+        <template v-if="item.sessionClosed">
+          <span aria-hidden="true">·</span>
+          <span>{{ t('desktop.context.browserDownloadTabClosed') }}</span>
+        </template>
+      </div>
+      <div v-if="showMeta" class="flex min-w-0 items-center gap-1.5 text-[11px] leading-[16px] text-muted">
+        <bdi v-if="item.sourceOrigin" class="min-w-0 truncate">{{ item.sourceOrigin }}</bdi>
+        <span v-if="item.sourceOrigin && item.conversationId && taskTitle" aria-hidden="true">·</span>
+        <button
+          v-if="item.conversationId && taskTitle"
+          type="button"
+          class="min-w-0 truncate border-0 bg-transparent p-0 text-left text-[11px] leading-[16px] text-accent-text cursor-pointer hover:underline ui-focus-ring"
+          data-testid="browser-download-task"
+          :aria-label="t('desktop.context.browserDownloadOpenTask', { title: taskTitle })"
+          @click="emit('openTask', item.conversationId)"
+        >
+          <bdi>{{ taskTitle }}</bdi>
+        </button>
       </div>
     </div>
     <div class="flex items-center">
+      <ContentWindowTooltip v-if="showAddToDraft" placement="top">
+        <template #trigger>
+          <NButton
+            class="buddy-icon-button" size="small" quaternary :disabled="pending" data-testid="browser-download-add-to-draft"
+            :aria-label="t('desktop.context.browserDownloadAddToDraft')" :aria-description="item.filename" @click="emit('addToDraft')"
+          >
+            <template #icon>
+              <DesktopIcon aria-hidden="true" class="text-muted" :component="CommentAdd20Regular" :size="17" />
+            </template>
+          </NButton>
+        </template>
+        {{ t('desktop.context.browserDownloadAddToDraft') }}
+      </ContentWindowTooltip>
       <ContentWindowTooltip v-for="action in actions" :key="action" placement="top">
         <template #trigger>
           <NButton

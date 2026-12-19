@@ -8,7 +8,7 @@ import { useMessage } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { useFileOpening } from '@/modules/files'
-import { createFileLinkMenu, useProvideArtifactActions, useProvideChatContent, useTaskEnvironment } from '@/modules/tasks'
+import { createFileLinkMenu, createWebLinkMenu, useProvideArtifactActions, useProvideChatContent, useTaskEnvironment } from '@/modules/tasks'
 import { DesktopExecutionDetail } from '@/modules/tasks/ui'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import { useDesktopWorkbenchContext } from './desktopWorkbenchContext'
@@ -54,10 +54,11 @@ const artifactActions = useProvideArtifactActions({
   language: () => workbench.language.value,
 })
 const fileLinkMenu = createFileLinkMenu({ resources, task: () => props.visible && target.value?.conversationId === workbench.activeTaskId.value ? workbench.activeTask.value : null, artifacts: artifactActions, files: workbench.api.localChat.taskFiles, opening: useFileOpening()!, language: () => workbench.language.value, writeClipboardText: clipboard.writeText })
+const webLinkMenu = createWebLinkMenu({ resources, conversationId: () => target.value?.conversationId ?? null, language: () => workbench.language.value, writeClipboardText: clipboard.writeText })
 useProvideChatContent({
-  openWebLink: (url) => {
+  openWebLink: (url, mode, source) => {
     if (target.value)
-      void resources.openWebLink(url, { conversationId: target.value.conversationId, runId: target.value.runId })
+      void resources.openWebLink(url, source ?? { conversationId: target.value.conversationId, runId: target.value.runId }, mode)
   },
   writeClipboardText: clipboard.writeText,
   canPreviewFile: path => target.value?.conversationId === workbench.activeTaskId.value && resources.canPreviewFile(path),
@@ -66,6 +67,7 @@ useProvideChatContent({
       void resources.previewFile(path, source ?? { conversationId: target.value.conversationId, runId: target.value.runId })
   },
   fileLinkMenu: (href, source) => target.value ? fileLinkMenu(href, source ?? { conversationId: target.value.conversationId, runId: target.value.runId }) : Promise.resolve([]),
+  webLinkMenu: (href, source) => target.value ? webLinkMenu(href, source ?? { conversationId: target.value.conversationId, runId: target.value.runId }) : Promise.resolve([]),
   onLinkError: resources.onFileError,
 })
 async function returnToTask() {

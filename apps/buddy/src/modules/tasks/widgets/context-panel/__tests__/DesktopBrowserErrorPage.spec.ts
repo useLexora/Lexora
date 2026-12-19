@@ -27,7 +27,7 @@ it('explains network and security failures without exposing raw URLs or offering
   })
   const initializationFailed = shallowRef(false)
   const root = document.createElement('div')
-  const app = createApp({ setup: () => () => h(DesktopBrowserErrorPage, { state: state.value, initializationFailed: initializationFailed.value, language: 'zh-CN' }) })
+  const app = createApp({ setup: () => () => h(DesktopBrowserErrorPage, { state: state.value, initializationFailed: initializationFailed.value, tabLimitReached: false, language: 'zh-CN' }) })
   app.mount(root)
   cleanups.push(() => app.unmount())
   expect(root.querySelector('[role="alert"]')?.textContent).toContain('ERR_EMPTY_RESPONSE')
@@ -40,5 +40,6 @@ it('explains network and security failures without exposing raw URLs or offering
   initializationFailed.value = true
   await nextTick()
   expect(root.textContent).toContain('无法打开浏览器')
+  expect(root.querySelector('[data-testid="browser-error-manage-tabs"]')).toBeNull()
   expect(root.textContent).not.toContain('BROWSER_CERTIFICATE_ERROR')
 })

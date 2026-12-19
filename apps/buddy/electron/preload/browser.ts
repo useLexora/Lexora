@@ -1,6 +1,8 @@
-import type { BrowserClearDataInput } from '../../shared/browser/browserData'
+import type { BrowserClearDataInput, BrowserClearSiteDataInput, BrowserSiteDataQuery } from '../../shared/browser/browserData'
 import type { BrowserScreenshotResult, DesktopBrowserChildTab, DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../shared/browser/browserDesktopApi'
 import type { BrowserDownloadAction, BrowserDownloadDirectoryAction } from '../../shared/browser/browserDownloads'
+import type { BrowserPasswordsApi, PasswordCommand } from '../../shared/browser/browserPasswords'
+import type { ScreenshotDestination } from '../../shared/browser/browserPreferences'
 import type { BrowserLocateElementInput } from '../../shared/browser/browserSelection'
 import type { TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserSetSurfaceInput, DesktopBrowserState, LexoraDesktopApi } from '../shared/desktopApi'
@@ -8,14 +10,27 @@ import { ipcRenderer } from 'electron'
 import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
 import { subscribe } from './subscribe'
 
+function createPasswordsApi(): BrowserPasswordsApi {
+  const passwords = (command: PasswordCommand) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserPasswords, command)
+  return {
+    list: origin => passwords({ action: 'list', origin }),
+    settings: () => passwords({ action: 'settings' }),
+    change: passwords,
+    reveal: (id, passphrase) => passwords({ action: 'reveal', id, passphrase }),
+    respond: reply => passwords({ action: 'respond', reply }),
+  }
+}
+
 export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
   return {
     browser: Object.freeze({
+      passwords: createPasswordsApi(),
       onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => subscribe(DESKTOP_IPC_CHANNELS.browserChildTabOpened, listener),
-      listDownloads: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDownloads, { sessionId }),
+      listDownloads: (sessionId?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDownloads, sessionId ? { sessionId } : {}),
       onDownloadsChanged: (listener: (completedFilename?: string) => void) => subscribe(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, listener),
-      downloadAction: (sessionId: string, id: string, action: BrowserDownloadAction) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDownloadAction, { sessionId, id, action }),
-      clearDownloads: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserClearDownloads, { sessionId }),
+      downloadAction: (sessionId: string | undefined, id: string, action: BrowserDownloadAction) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDownloadAction, { ...(sessionId ? { sessionId } : {}), id, action }),
+      readDownloadAttachment: (id: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserReadDownloadAttachment, { id }),
+      clearDownloads: (sessionId?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserClearDownloads, sessionId ? { sessionId } : {}),
       downloadDirectory: (action: BrowserDownloadDirectoryAction) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDownloadDirectory, action),
       acquirePresentation: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserAcquirePresentation),
       movePresentation: (input: DesktopBrowserMovePresentationInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserMovePresentation, input),
@@ -30,8 +45,12 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         DESKTOP_IPC_CHANNELS.browserAttachGuest,
         { sessionId, webContentsId },
       ),
-      captureScreenshot: (sessionId: string): Promise<BrowserScreenshotResult> => ipcRenderer.invoke(
+      captureScreenshot: (sessionId: string, destination: ScreenshotDestination): Promise<BrowserScreenshotResult> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserCaptureScreenshot,
+        { sessionId, destination },
+      ),
+      captureScreenshotImage: (sessionId: string) => ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserCaptureScreenshotImage,
         { sessionId },
       ),
       clearData: (input: BrowserClearDataInput) => ipcRenderer.invoke(
@@ -39,6 +58,10 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         { cache: input.cache, siteData: input.siteData },
       ),
       getDataSummary: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserGetDataSummary),
+      listSiteData: (input: BrowserSiteDataQuery) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListSiteData, input),
+      clearSiteData: (input: BrowserClearSiteDataInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserClearSiteData, input),
+      findInPage: (input: Parameters<LexoraDesktopApi['browser']['findInPage']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserFindInPage, input),
+      onPageShortcut: (listener: Parameters<LexoraDesktopApi['browser']['onPageShortcut']>[0]) => subscribe(DESKTOP_IPC_CHANNELS.browserPageShortcut, listener),
       setDevToolsOpen: ({ sessionId, pageId }: DesktopBrowserPageIdentity, open: boolean) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen,
         { sessionId, pageId, open },
@@ -51,9 +74,9 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
         DESKTOP_IPC_CHANNELS.browserClose,
         { sessionId },
       ),
-      ensureSession: (conversationId: string | null, tabId?: string): Promise<DesktopBrowserState> => ipcRenderer.invoke(
+      ensureSession: (conversationId: string | null, tabId?: string, manualTaskId?: string): Promise<DesktopBrowserState> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserEnsureSession,
-        { conversationId, ...(tabId ? { tabId } : {}) },
+        { conversationId, ...(tabId ? { tabId } : {}), ...(manualTaskId && { manualTaskId }) },
       ),
       goBack: (sessionId: string) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserGoBack,

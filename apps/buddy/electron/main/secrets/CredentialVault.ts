@@ -18,7 +18,7 @@ import { assertLocalProviderDirectory, providerMetadata, readLocalProviderFile, 
 export type { CredentialVaultPhase, SecretCipher } from './credentialFile'
 export { CredentialStoreUnavailableError, CredentialVaultError } from './credentialFile'
 
-type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images'
+type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images' | 'browser'
 
 export interface CredentialVault {
   delete: (namespace: LocalCredentialNamespace, id: string) => Promise<void>

@@ -5,25 +5,35 @@ import { DocumentDismiss20Regular } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
   state: DesktopBrowserState | null
   initializationFailed: boolean
+  tabLimitReached: boolean
   language: BuddyLocale
 }>()
-const emit = defineEmits<{ retry: [] }>()
+const emit = defineEmits<{ retry: [], manageTabs: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const error = computed(() => props.initializationFailed ? null : props.state?.error)
+const networkBlocked = computed(() => error.value?.reason === 'NETWORK_POLICY_BLOCKED')
 const description = computed(() => {
+  if (props.tabLimitReached)
+    return t('desktop.context.browserTabLimit')
   if (props.initializationFailed)
     return t('desktop.context.browserLoadFailed')
   switch (error.value?.code) {
+    case 'BROWSER_SESSION_LIMIT_REACHED':
+      return t('desktop.context.browserTabLimit')
     case 'BROWSER_CERTIFICATE_ERROR':
       return t('desktop.context.browserCertificateFailed')
     case 'BROWSER_NAVIGATION_BLOCKED':
+      if (error.value.reason === 'UNSUPPORTED_PROTOCOL')
+        return t('desktop.context.browserUnsupportedLink')
+      return t(networkBlocked.value ? 'desktop.context.browserNetworkBlocked' : 'desktop.context.browserNavigationBlocked')
     case 'BROWSER_PERMISSION_DENIED':
-      return t('desktop.context.browserNavigationBlocked')
+      return t('desktop.context.browserPermissionDenied')
     case 'BROWSER_PAGE_CRASHED':
     case 'BROWSER_PAGE_UNRESPONSIVE':
       return t('desktop.context.browserPageUnavailable')
@@ -48,10 +58,17 @@ const failureCode = computed(() => error.value?.message.match(/^ERR_[A-Z_]+\b/)?
       <p class="m-0 text-[13px] leading-relaxed text-muted">
         {{ description }}
       </p>
+      <bdi v-if="networkBlocked && error?.blockedHost" dir="ltr" class="mt-2 block break-all font-mono text-[13px]">{{ error.blockedHost }}</bdi>
       <p v-if="failureCode" class="m-0 mt-3 break-all text-[12px] font-mono text-muted">
         {{ failureCode }}
       </p>
-      <div class="mt-8 flex justify-end">
+      <div class="mt-8 flex flex-wrap justify-end gap-2">
+        <NButton v-if="networkBlocked && state?.controller === 'agent'" @click="$router.push(desktopRouteLocations.settings('browser'))">
+          {{ t('desktop.context.browserReviewPermissions') }}
+        </NButton>
+        <NButton v-if="tabLimitReached || error?.code === 'BROWSER_SESSION_LIMIT_REACHED'" data-testid="browser-error-manage-tabs" @click="emit('manageTabs')">
+          {{ t('desktop.context.manageBrowserTabs') }}
+        </NButton>
         <NButton type="primary" @click="emit('retry')">
           {{ t('desktop.context.browserReload') }}
         </NButton>

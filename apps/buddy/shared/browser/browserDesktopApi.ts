@@ -1,11 +1,21 @@
 import type { TaskFileTarget } from '../files/taskFileApi'
-import type { BrowserClearDataInput, BrowserClearDataResult, BrowserDataSummary } from './browserData'
-import type { BrowserDownload, BrowserDownloadAction, BrowserDownloadDirectoryAction } from './browserDownloads'
+import type { BrowserClearDataInput, BrowserClearDataResult, BrowserClearSiteDataInput, BrowserDataSummary, BrowserSiteData, BrowserSiteDataQuery } from './browserData'
+import type { BrowserDownload, BrowserDownloadAction, BrowserDownloadAttachment, BrowserDownloadDirectoryAction } from './browserDownloads'
+import type { BrowserPasswordsApi } from './browserPasswords'
+import type { ScreenshotDestination } from './browserPreferences'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
 import type { BROWSER_NOTICE_KINDS, BrowserFailureReason } from './primitives'
 import type { BrowserPageOwner } from './session'
 
+export const INCOGNITO_TAB_PREFIX = 'incognito:'
+
 export type BrowserScreenshotResult = 'saved' | 'copied' | 'canceled'
+
+export interface BrowserScreenshotImage {
+  name: string
+  mimeType: 'image/png'
+  bytes: Uint8Array
+}
 
 export const DESKTOP_BROWSER_ERROR_CODES = [
   'BROWSER_CERTIFICATE_ERROR',
@@ -38,6 +48,7 @@ export interface DesktopBrowserError {
   code: DesktopBrowserErrorCode
   message: string
   reason?: BrowserFailureReason
+  blockedHost?: string
 }
 
 export type DesktopBrowserSecurityState = {
@@ -131,6 +142,7 @@ export interface DesktopBrowserAttachGuestInput {
 }
 
 export interface DesktopBrowserEnsureSessionInput {
+  manualTaskId?: string
   conversationId: string | null
   tabId?: string
 }
@@ -160,11 +172,13 @@ export interface DesktopBrowserSetSurfaceInput {
 }
 
 export interface DesktopBrowserApi {
+  passwords: BrowserPasswordsApi
   onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => () => void
-  listDownloads: (sessionId: string) => Promise<BrowserDownload[]>
+  listDownloads: (sessionId?: string) => Promise<BrowserDownload[]>
   onDownloadsChanged: (listener: (completedFilename?: string) => void) => () => void
-  downloadAction: (sessionId: string, id: string, action: BrowserDownloadAction) => Promise<boolean>
-  clearDownloads: (sessionId: string) => Promise<void>
+  downloadAction: (sessionId: string | undefined, id: string, action: BrowserDownloadAction) => Promise<boolean>
+  readDownloadAttachment: (id: string) => Promise<BrowserDownloadAttachment>
+  clearDownloads: (sessionId?: string) => Promise<void>
   downloadDirectory: (action: BrowserDownloadDirectoryAction) => Promise<string | null>
   acquirePresentation: () => Promise<string>
   movePresentation: (input: DesktopBrowserMovePresentationInput) => Promise<void>
@@ -176,13 +190,18 @@ export interface DesktopBrowserApi {
   cancelElementPick: (sessionId: string, requestId: string) => Promise<void>
   locateElement: (input: BrowserLocateElementInput) => Promise<boolean>
   attachGuest: (sessionId: string, webContentsId: number) => Promise<void>
-  captureScreenshot: (sessionId: string) => Promise<BrowserScreenshotResult>
+  captureScreenshot: (sessionId: string, destination: ScreenshotDestination) => Promise<BrowserScreenshotResult>
+  captureScreenshotImage: (sessionId: string) => Promise<BrowserScreenshotImage>
   clearData: (input: BrowserClearDataInput) => Promise<BrowserClearDataResult>
   getDataSummary: () => Promise<BrowserDataSummary>
+  listSiteData: (input: BrowserSiteDataQuery) => Promise<BrowserSiteData[]>
+  clearSiteData: (input: BrowserClearSiteDataInput) => Promise<BrowserClearDataResult>
   setDevToolsOpen: (page: DesktopBrowserPageIdentity, open: boolean) => Promise<void>
+  findInPage: (input: import('./browserPageTools').BrowserFindInput) => Promise<import('./browserPageTools').BrowserFindResult | null>
+  onPageShortcut: (listener: (input: import('./browserPageTools').BrowserPageShortcut) => void) => () => void
   setZoomFactor: (sessionId: string, zoomFactor: number | null) => Promise<DesktopBrowserState>
   close: (sessionId: string) => Promise<void>
-  ensureSession: (conversationId: string | null, tabId?: string) => Promise<DesktopBrowserState>
+  ensureSession: (conversationId: string | null, tabId?: string, manualTaskId?: string) => Promise<DesktopBrowserState>
   goBack: (sessionId: string) => Promise<void>
   goForward: (sessionId: string) => Promise<void>
   listGuests: () => Promise<DesktopBrowserGuestDescriptor[]>

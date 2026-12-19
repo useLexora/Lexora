@@ -1,7 +1,8 @@
-import type { Input, MouseInputEvent, WebContents, WebContentsConsoleMessageEventParams } from 'electron'
+import type { ContextMenuParams, Input, MouseInputEvent, Result, WebContents, WebContentsConsoleMessageEventParams } from 'electron'
 import type { EventEmitter } from 'node:events'
 import type { BrowserErrorCode } from '../../../shared/browser'
 import type { DesktopBrowserError, DesktopBrowserGuestDescriptor, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
+import type { BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserPageOwner } from '../../../shared/browser/session'
 import type { BrowserOperationGuard } from './BrowserOperationGuard'
@@ -9,6 +10,7 @@ import type { BrowserInteractionHandlers } from './BrowserPageInteractions'
 import type { BrowserSecurityPage, BrowserSecuritySession } from './BrowserSecurityPolicy'
 import { randomUUID } from 'node:crypto'
 import { DESKTOP_BROWSER_ERROR_CODES } from '../../../shared/browser/browserDesktopApi'
+import { browserPageCommand } from '../../../shared/browser/browserPageTools'
 import { browserZoomFactorSchema, stepBrowserZoom } from '../../../shared/browser/browserPreferences'
 import { BrowserDebugger } from './BrowserDebugger'
 import { BrowserElementPicker } from './BrowserElementPicker'
@@ -18,6 +20,7 @@ import { BrowserNetworkAuthorization } from './BrowserNetworkAuthorization'
 import { BrowserPageActivity } from './BrowserPageActivity'
 import { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { BrowserPageFeedback } from './BrowserPageFeedback'
+import { BrowserPageFind } from './BrowserPageFind'
 import { BrowserPageInteractions } from './BrowserPageInteractions'
 import { browserNavigationTarget, BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
@@ -37,6 +40,8 @@ export interface BrowserPage extends BrowserSecurityPage {
     toPNG: () => Uint8Array
   }>
   close: WebContents['close']
+  findInPage: WebContents['findInPage']
+  stopFindInPage: WebContents['stopFindInPage']
   openDevTools: WebContents['openDevTools']
   closeDevTools: WebContents['closeDevTools']
   isDevToolsOpened: WebContents['isDevToolsOpened']
@@ -83,6 +88,8 @@ interface BrowserPageSessionOptions {
   getDefaultZoomFactor: () => number
   onGuestChanged: (status: 'attached' | 'detached' | 'crashed') => void
   onHumanInput: () => void
+  onPageShortcut?: (state: DesktopBrowserState, command: BrowserPageCommand) => void
+  onPageMenu?: (state: DesktopBrowserState, params: ContextMenuParams) => void
   onStateChanged: (state: DesktopBrowserState) => void
   isCurrent: () => boolean
   operations: BrowserOperationGuard
@@ -394,8 +401,11 @@ export class BrowserPageSession {
       onRequestBlocked: (details) => {
         if (details.resourceType !== 'mainFrame' || this.#connection?.disposed || this.page !== page)
           return
+        const url = URL.parse(details.url)
+        const host = url && (url.protocol === 'https:' || url.protocol === 'http:') ? url.hostname : ''
         this.state.error = {
           code: 'BROWSER_NAVIGATION_BLOCKED',
+          ...(host && host.length <= 253 && { blockedHost: host }),
           message: 'Browser navigation was blocked by network policy',
           reason: 'NETWORK_POLICY_BLOCKED',
         }
@@ -433,6 +443,8 @@ export class BrowserPageSession {
     return this.#provisional?.sequence === sequence && !!this.#provisional.download
   }
 
+  readonly pageFind = new BrowserPageFind()
+
   #onHumanInput(): void {
     this.markActive()
     this.#options.onHumanInput()
@@ -452,6 +464,13 @@ export class BrowserPageSession {
     }
     this.#listen(page, 'devtools-opened', syncDevTools)
     this.#listen(page, 'devtools-closed', syncDevTools)
+    this.#listen(page, 'found-in-page', (_event, result: Result) => this.pageFind.found(result))
+    this.#listeners.push(() => this.pageFind.stop(page))
+    this.#listen(page, 'context-menu', (_event, params: ContextMenuParams) => {
+      if (!inputReady || this.agentActionDepth > 0 || this.#pickRequest || !this.state.visible || this.state.controller !== 'human' || this.state.workState === 'working')
+        return
+      this.#options.onPageMenu?.(snapshot(this.state), params)
+    })
     this.#listen(page, 'console-message', (event: WebContentsConsoleMessageEventParams) => {
       if (!this.semanticDriver?.hasProtectedPassword)
         this.diagnostics.log(event)
@@ -478,6 +497,17 @@ export class BrowserPageSession {
         }
         if (this.agentActionDepth > 0)
           return
+        if (this.state.visible && this.#options.onPageShortcut && (input.type === 'keyDown' || input.type === 'rawKeyDown')) {
+          const command = browserPageCommand(input.key, input, this.pageFind.active)
+          if (command) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.#onHumanInput()
+              this.#options.onPageShortcut(snapshot(this.state), command)
+            }
+            return
+          }
+        }
         if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && (input.control || input.meta) && !input.alt && ['+', '=', '-', '0'].includes(input.key)) {
           event.preventDefault()
           this.#onHumanInput()
@@ -531,6 +561,7 @@ export class BrowserPageSession {
       ) {
         return
       }
+      this.pageFind.stop(page)
       this.diagnostics.reset()
       this.invalidateElementReferences()
       const isIndependentNavigation = this.activeNavigationSequence === null

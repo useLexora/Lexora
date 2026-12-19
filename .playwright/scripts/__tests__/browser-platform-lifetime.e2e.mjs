@@ -644,6 +644,72 @@ test.describe('native browser windows', () => {
     await expect.poll(() => app.evaluate(({ webContents }, id) => !!webContents.fromId(id), id)).toBe(false)
   })
 
+  test('detached toolbar serves address details, local find and return without workspace privileges', async ({ buddy }, testInfo) => {
+    const instance = await buddy.createInstance('detached-actions')
+    const { app, page } = await instance.launch()
+    const mainId = await (await app.browserWindow(page)).evaluate(win => win.id)
+    const url = `${origin}/tools`
+    const { id, guest } = await openWorkbenchPage(app, page, url)
+    await moveSession(page, guest, 'window')
+    const detached = await detachedOwner(app, id, mainId)
+    const shell = () => app.evaluate(({ BrowserWindow }, winId) => {
+      const win = BrowserWindow.fromId(winId)
+      return win && decodeURIComponent(win.webContents.getURL())
+    }, detached)
+    await expect.poll(shell).toContain('about:blank?address')
+    await app.evaluate(({ dialog, webContents }, id) => {
+      dialog.showMessageBox = async (_, options) => {
+        globalThis.testAddress = options.detail
+        return { response: 1 }
+      }
+      const page = webContents.fromId(id)
+      page.on('found-in-page', (_, result) => {
+        if (result.finalUpdate)
+          globalThis.browserMatches = result.matches
+      })
+      page.focus()
+    }, id)
+    const shortcut = keyCode => app.evaluate(({ webContents }, { id, keyCode }) => {
+      const guest = webContents.fromId(id)
+      for (const type of ['keyDown', 'keyUp'])
+        guest.sendInputEvent({ type, keyCode, modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] })
+    }, { id, keyCode })
+    await shortcut('L')
+    await expect.poll(() => app.evaluate(() => globalThis.testAddress)).toBe(url)
+    await shortcut('F')
+    await expect.poll(shell).toContain('name="q"')
+    await expect.poll(() => app.evaluate(({ BrowserWindow }, id) => {
+      const shell = BrowserWindow.fromId(id).webContents
+      return shell.isFocused() && !shell.isLoading()
+    }, detached)).toBe(true)
+    await app.evaluate(async ({ BrowserWindow }, id) => {
+      const contents = BrowserWindow.fromId(id).webContents
+      await contents.insertText('Draft')
+    }, detached)
+    await app.evaluate(({ BrowserWindow }, id) => {
+      const contents = BrowserWindow.fromId(id).webContents
+      for (const type of ['keyDown', 'char', 'keyUp'])
+        contents.sendInputEvent({ type, keyCode: 'Enter' })
+    }, detached)
+    await expect.poll(() => app.evaluate(() => globalThis.browserMatches)).toBe(1)
+    await writeFile(testInfo.outputPath('find.png'), Buffer.from(await app.evaluate(async ({ BrowserWindow }, id) => {
+      const win = BrowserWindow.fromId(id)
+      return (await win.webContents.capturePage({ x: 0, y: 0, width: win.getContentBounds().width, height: 44 })).toPNG()
+    }, detached)))
+    await app.evaluate(({ BrowserWindow }, id) => {
+      const contents = BrowserWindow.fromId(id).webContents
+      for (const type of ['keyDown', 'keyUp'])
+        contents.sendInputEvent({ type, keyCode: 'Escape' })
+    }, detached)
+    await expect.poll(shell).toContain('about:blank?return')
+    await app.evaluate(({ BrowserWindow }, id) => {
+      const win = BrowserWindow.fromId(id)
+      for (const type of ['mouseDown', 'mouseUp'])
+        win.webContents.sendInputEvent({ type, x: win.getContentBounds().width - 35, y: 22, button: 'left', clickCount: 1 })
+    }, detached)
+    await expect.poll(() => visibleOwners(app, id)).toEqual([mainId])
+  })
+
   test('returns a live page from the compatible single-page window with its form, DOM and history', async ({ buddy }) => {
     const instance = await buddy.createInstance('browser-round-trip')
     const { app, page } = await instance.launch()

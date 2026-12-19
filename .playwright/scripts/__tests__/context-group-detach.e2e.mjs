@@ -42,10 +42,11 @@ test('native close removes the whole detached group including its pin and browse
 
 test('an inactive private tab disables detaching the entire group without moving its other tabs', async ({ buddy }) => {
   const { app, page } = await prepareTasks(buddy, 'context-group-private')
-  const privateId = await add(page, '浏览器')
+  const original = await add(page, '浏览器')
   await panel(page).getByTestId('browser-more').click()
-  await (await popupDocument(page)).locator('.n-dropdown-menu:visible').getByText('开启无痕浏览', { exact: true }).click()
+  await (await popupDocument(page)).locator('.n-dropdown-menu:visible').getByText('新建无痕标签页', { exact: true }).click()
   await expect(panel(page).getByTestId('browser-incognito-indicator')).toBeVisible()
+  const [, privateId] = await members(page)
   const changes = await add(page, '变更')
   await panel(page).getByTestId('context-panel-more').click()
   const action = (await popupDocument(page, '[data-testid="context-window-detach-group"]')).getByRole('menuitem', { name: '整组移至新窗口' })
@@ -53,7 +54,7 @@ test('an inactive private tab disables detaching the entire group without moving
   await expect(action).toHaveAccessibleDescription(/无痕/)
   const count = app.windows().length
   await page.keyboard.press('Escape')
-  expect(await members(page)).toEqual([privateId, changes])
+  expect(await members(page)).toEqual([original, privateId, changes])
   expect(app.windows()).toHaveLength(count)
   await tab(page, privateId).click()
   await expect(panel(page).getByTestId('browser-incognito-indicator')).toBeVisible()

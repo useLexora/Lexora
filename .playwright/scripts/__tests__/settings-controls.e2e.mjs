@@ -1,4 +1,4 @@
-import { expect, test } from '../fixtures/electron.mjs'
+import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 
 test('browser controls block concurrent saves until the current change is committed', async ({ buddy }) => {
   const instance = await buddy.createInstance('settings-controls')
@@ -32,6 +32,117 @@ test('browser controls block concurrent saves until the current change is commit
   await expect(freeze).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true')
   await expect(freeze).toBeEnabled()
   expect(await page.evaluate(async () => (await window.lexoraDesktop.settings.get()).browser.freezeBackground)).toBe(before !== 'true')
+})
+
+test('browser password management requires verification and restores only account metadata after restart', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('browser-credentials')
+  const launch = async () => {
+    const desktop = await instance.launch()
+    await useSyntheticCredentialStorage(desktop)
+    const { page } = desktop
+    await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+    await page.getByRole('link', { name: '浏览器', exact: true }).click()
+    await page.getByTestId('browser-password-manage').click()
+    return page
+  }
+  const page = await launch()
+  await page.getByTestId('browser-password-add').click()
+  const input = (page, id) => page.getByTestId(`password-${id}`).locator('input')
+  const apply = page => page.getByTestId('password-confirm-action').click()
+  const pass = 'test-management-only'
+  const url = 'https://login.example.test'
+  await input(page, 'origin').fill(url)
+  await input(page, 'username').fill('fixture')
+  await input(page, 'value').fill('test-only')
+  await input(page, 'new-auth').fill(pass)
+  await input(page, 'confirm').fill(pass)
+  await apply(page)
+  await expect(page.getByText(url, { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('password-list.png') })
+  await instance.stop()
+  const cold = await launch()
+  const list = () => cold.evaluate(() => window.lexoraDesktop.browser.passwords.list())
+  const items = await list()
+  expect(items).toEqual([{ id: expect.any(String), origin: url, username: 'fixture' }])
+  await cold.getByText('查看或编辑', { exact: true }).click()
+  await input(cold, 'auth').fill('incorrect-pass')
+  await apply(cold)
+  await expect(cold.getByText('管理口令不正确。')).toBeVisible()
+  await expect(input(cold, 'value')).toHaveCount(0)
+  await input(cold, 'auth').fill(pass)
+  await apply(cold)
+  await expect(input(cold, 'value')).toHaveValue('test-only')
+  await expect(input(cold, 'value')).toHaveAttribute('type', 'password')
+  await input(cold, 'value').fill('changed-fixture')
+  await input(cold, 'username').fill('updated')
+  await apply(cold)
+  await expect.poll(list).toMatchObject([{ username: 'updated' }])
+  await cold.getByRole('button', { name: '删除', exact: true }).click()
+  await input(cold, 'auth').fill(pass)
+  await apply(cold)
+  await expect.poll(list).toEqual([])
+})
+
+test('site search clears an exact origin and preserves parent and sibling cookies', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('browser-sites')
+  const { page, app } = await instance.launch()
+  await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('link', { name: '浏览器', exact: true }).click()
+  const host = 'sub.example.test'
+  const url = `https://${host}`
+  const partition = 'persist:buddy-browser-default-v1'
+  await app.evaluate(async ({ session }, { partition, url }) => {
+    const cookies = session.fromPartition(partition).cookies
+    const base = { name: 'sample', url, secure: true, path: '/', value: 'site' }
+    await cookies.set(base)
+    await cookies.set({ ...base, value: 'path', path: '/second' })
+    await cookies.set({ ...base, value: 'parent', domain: '.example.test' })
+    await cookies.set({ ...base, value: 'sibling', url: 'https://sibling.example.test' })
+    for (let i = 0; i < 18; i++)
+      await cookies.set({ ...base, url: `https://site-${i}.test`, name: 'another' })
+  }, { partition, url })
+  await page.getByRole('button', { name: '管理网站数据', exact: true }).click()
+  const list = page.getByTestId('browser-site-list')
+  await expect(list).toContainText(host)
+  await expect(list.locator('li')).toHaveCount(21)
+  await expect.poll(() => list.evaluate((node) => {
+    const scroll = node.closest('.n-scrollbar-container')
+    return !!scroll && scroll.scrollHeight > scroll.clientHeight
+  })).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('site-list.png') })
+  await page.getByPlaceholder('搜索域名或输入网址').fill(url)
+  await expect(list.locator('li')).toHaveCount(1)
+  await list.getByRole('button', { name: '清除网站数据' }).click()
+  const confirm = page.getByTestId('browser-site-confirm')
+  await expect(confirm).toContainText(url)
+  await confirm.getByRole('button', { name: '清除数据' }).click()
+  await expect(confirm).toBeHidden()
+  expect(await app.evaluate(async ({ session }, partition) => (await session.fromPartition(partition).cookies.get({ name: 'sample' })).map(item => item.value).sort(), partition)).toEqual(['parent', 'sibling'])
+})
+
+test('browser data usage is visible before clearing and refreshes after cookies are removed', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('browser-data-usage')
+  const { page, app } = await instance.launch()
+  await app.evaluate(({ session }) => session.fromPartition('persist:buddy-browser-default-v1').cookies.set({
+    url: 'https://browser-data.example.test',
+    name: 'sample',
+    value: 'fixture',
+  }))
+  await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('link', { name: '浏览器', exact: true }).click()
+  const summary = page.locator('.desktop-settings-row').filter({ hasText: 'Cookie、网站数据与缓存' })
+  await expect(summary).toContainText('网页缓存约')
+  await expect(summary).toContainText('存储 Cookie 的网站：1 个')
+  await summary.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('browser-settings.png') })
+  await summary.getByRole('button', { name: '清除浏览数据' }).click()
+  const dialog = page.locator('.desktop-browser-clear-dialog')
+  await expect(dialog.getByRole('checkbox').first()).not.toBeChecked()
+  await dialog.getByText('Cookie 和站点数据', { exact: true }).click()
+  await expect(dialog.getByText(/清除站点数据会退出网站登录/)).toBeVisible()
+  await dialog.getByRole('button', { name: '清除数据' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(summary).toContainText('存储 Cookie 的网站：0 个')
 })
 
 test('domain permission rows keep long hosts accessible and save changes without affecting other rules', async ({ buddy }) => {

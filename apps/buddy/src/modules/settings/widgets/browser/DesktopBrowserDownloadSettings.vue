@@ -21,6 +21,7 @@ const message = useMessage()
 const defaultFolder = shallowRef<string | null>(null)
 const busy = shallowRef<'open' | 'select'>()
 const disabled = computed(() => props.pending || !!busy.value)
+
 onMounted(async () => {
   defaultFolder.value = await props.browser.downloadDirectory('default').catch(() => null)
 })

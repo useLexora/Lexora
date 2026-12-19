@@ -24,6 +24,7 @@ function handleMarkdownLink(href: string) {
     :write-clipboard-text="actions.writeClipboardText"
     :open-web-link="actions.openWebLink"
     :file-link-menu="actions.fileLinkMenu"
+    :web-link-menu="actions.webLinkMenu"
     :resolve-image="resolveImage"
     :on-link-error="actions.onLinkError"
     @open-link="handleMarkdownLink"

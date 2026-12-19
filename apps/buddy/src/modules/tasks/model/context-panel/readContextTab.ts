@@ -1,5 +1,6 @@
 import type { ContextPanelSelectionScope, TaskContextTab } from './taskContextPanel'
 import { artifactSchema } from '@buddy-shared/artifacts/artifactApi'
+import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { browserEnsureSessionInputSchema } from '@buddy-shared/browser/browserDesktopSchemas'
 import { changeSetSummarySchema } from '@buddy-shared/changes/changeApi'
 import { contextPanelSourceSchema } from '@buddy-shared/context-panel/contextPanel'
@@ -29,8 +30,10 @@ export function readContextTab(value: unknown): TaskContextTab | null {
     return null
   const tab = parsed.data
   if (tab.kind === 'browser') {
+    if (typeof value === 'object' && value && 'profileId' in value && value.profileId != null)
+      return null
     const session = browserEnsureSessionInputSchema.safeParse({ conversationId: tab.conversationId, tabId: tab.browserKey })
-    if (!session.success || session.data.tabId?.startsWith('agent:') || session.data.tabId !== tab.browserKey || session.data.conversationId !== tab.conversationId)
+    if (!session.success || session.data.tabId?.startsWith('agent:') || session.data.tabId?.startsWith(INCOGNITO_TAB_PREFIX) || session.data.tabId !== tab.browserKey || session.data.conversationId !== tab.conversationId)
       return null
     if (tab.restore && (tab.id !== browserTabId(tab.conversationId, tab.browserKey)
       || (tab.restore.kind === 'file' && tab.restore.target.conversationId !== browserTaskId(tab))

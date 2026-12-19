@@ -1,25 +1,25 @@
 import type { MenuItemConstructorOptions, Rectangle, WebContents } from 'electron'
 import type { DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
+import type { BrowserFindInput, BrowserFindResult, BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import process from 'node:process'
-import { BrowserWindow, Menu } from 'electron'
+import { BrowserWindow, clipboard, dialog, Menu } from 'electron'
+import { browserPageCommand } from '../../../shared/browser/browserPageTools'
+import { browserMenuLabels } from './browserPageMenu'
+import { browserNavigationTarget } from './BrowserSecurityPolicy'
+import { DETACHED_TOOLBAR_HEIGHT, detachedBrowserToolbar } from './detachedBrowserToolbar'
 
-export type DetachedNavigation = 'back' | 'forward' | 'reload'
-type Language = 'en-US' | 'zh-CN'
+export type DetachedNavigation = 'back' | 'forward' | 'reload' | 'stop'
 
 interface DetachedWindowOptions {
   contents: WebContents
-  language: () => Language
+  language: () => keyof typeof browserMenuLabels
   layout: (bounds: Rectangle) => void
   navigate: (action: DetachedNavigation) => void
+  find?: (input: BrowserFindInput) => Promise<BrowserFindResult | null>
   visibilityChanged: (visible: boolean) => void
   returnToMain: () => void
   closePage: () => void
 }
-
-const labels = {
-  'en-US': { browser: 'Browser', back: 'Back', forward: 'Forward', reload: 'Reload', return: 'Return to main window' },
-  'zh-CN': { browser: '浏览器', back: '后退', forward: '前进', reload: '刷新', return: '收回主窗口' },
-} as const
 
 export class DetachedBrowserWindow {
   readonly window = new BrowserWindow({
@@ -39,6 +39,12 @@ export class DetachedBrowserWindow {
   #menuKey = ''
   #visible: boolean | null = null
   #disposed = false
+  #toolbarHeight = 0
+  #toolbarUrl = ''
+  #finding = false
+  #query = ''
+  #revision = 0
+  #countStyle?: string
 
   constructor(state: DesktopBrowserState, options: DetachedWindowOptions) {
     this.#options = options
@@ -46,8 +52,28 @@ export class DetachedBrowserWindow {
     this.#state = state
     const window = this.window
     try {
-      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      window.webContents.on('will-frame-navigate', event => event.preventDefault())
+      const shell = window.webContents
+      shell.setWindowOpenHandler(({ url }) => {
+        if (url.startsWith('about:blank?') && shell.getURL() === this.#toolbarUrl) {
+          queueMicrotask(() => {
+            if (!this.#disposed)
+              this.#toolbarAction(url)
+          })
+        }
+        return { action: 'deny' }
+      })
+      shell.on('will-frame-navigate', event => event.preventDefault())
+      shell.on('will-redirect', event => event.preventDefault())
+      shell.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown' && input.type !== 'rawKeyDown')
+          return
+        const action = browserPageCommand(input.key, input, this.#finding)
+        if (action) {
+          event.preventDefault()
+          if (!input.isAutoRepeat)
+            this.shortcut(action)
+        }
+      })
       window.on('page-title-updated', event => event.preventDefault())
       window.on('resize', this.#layout)
       window.on('focus', this.#updateMenu)
@@ -60,8 +86,7 @@ export class DetachedBrowserWindow {
         options.closePage()
       })
       window.once('closed', options.returnToMain)
-      window.webContents.once('render-process-gone', options.returnToMain)
-      options.contents.on('context-menu', this.#popup)
+      shell.once('render-process-gone', options.returnToMain)
       window.on('app-command', (event, command) => {
         if (command !== 'browser-backward' && command !== 'browser-forward')
           return
@@ -69,6 +94,7 @@ export class DetachedBrowserWindow {
         this.#navigate(command === 'browser-backward' ? 'back' : 'forward')
       })
       this.update(state)
+      this.#renderToolbar()
     }
     catch (error) {
       this.dispose()
@@ -76,7 +102,112 @@ export class DetachedBrowserWindow {
     }
   }
 
+  #renderToolbar(): void {
+    const finding = this.#finding
+    const url = detachedBrowserToolbar(this.#options.language(), finding)
+    this.#toolbarUrl = url
+    void this.window.loadURL?.(url).then(() => {
+      if (this.#disposed || finding !== this.#finding)
+        return
+      this.#toolbarHeight = DETACHED_TOOLBAR_HEIGHT
+      this.#layout()
+      if (finding)
+        this.window.webContents.focus()
+      else if (this.window.isFocused())
+        this.#options.contents.focus()
+    }).catch(() => {
+      if (!this.#disposed && finding && this.#finding)
+        this.#closeFind()
+    })
+  }
+
+  #toolbarAction(url: string): void {
+    switch (url) {
+      case 'about:blank?back': return this.#navigate('back')
+      case 'about:blank?forward': return this.#navigate('forward')
+      case 'about:blank?reload': return this.#navigate('reload')
+      case 'about:blank?address': return this.shortcut('address')
+      case 'about:blank?return': return this.#options.returnToMain()
+      case 'about:blank?close': return this.#closeFind()
+    }
+    if (this.#finding && url.startsWith('about:blank?q=')) {
+      const params = new URL(url).searchParams
+      const value = params.get('q') ?? ''
+      if (value.length <= 2048)
+        void this.#search(value, params.get('direction') === 'previous')
+    }
+  }
+
+  shortcut(command: BrowserPageCommand): void {
+    if (this.#disposed)
+      return
+    switch (command) {
+      case 'reload': return this.#navigate('reload')
+      case 'address': return void this.#showAddress().catch(() => {})
+      case 'find':
+        if (this.#finding) {
+          this.window.webContents.focus()
+          this.window.webContents.selectAll()
+        }
+        else if (this.#state.status === 'ready' && this.#options.find) {
+          this.#finding = true
+          void this.#options.find({ ...this.#identity(), action: 'open' }).catch(() => this.#closeFind())
+          this.#renderToolbar()
+        }
+        return
+      case 'close-find': return this.#closeFind()
+      case 'find-next':
+      case 'find-previous': return void this.#search(this.#query, command === 'find-previous')
+    }
+  }
+
+  #identity() {
+    return { sessionId: this.#state.sessionId, pageId: this.pageId, documentVersion: this.#state.documentVersion ?? 0 }
+  }
+
+  async #search(text: string, previous: boolean) {
+    if (!this.#finding || !this.#options.find)
+      return
+    const revision = ++this.#revision
+    const action = text !== this.#query ? 'search' : previous ? 'previous' : 'next'
+    this.#query = text
+    try {
+      const page = this.#identity()
+      const result = await this.#options.find(text ? { ...page, action, text } : { ...page, action: 'clear' })
+      if (revision !== this.#revision)
+        return
+      const shell = this.window.webContents
+      const count = result ? `${result.active}/${result.matches}` : ''
+      const key = await shell.insertCSS(`output::after { content: "${count}" }`)
+      if (this.#disposed)
+        return
+      if (revision !== this.#revision)
+        return void shell.removeInsertedCSS(key).catch(() => {})
+      const old = this.#countStyle
+      this.#countStyle = key
+      if (old)
+        await shell.removeInsertedCSS(old)
+    }
+    catch {
+      if (revision === this.#revision)
+        this.#closeFind()
+    }
+  }
+
+  #closeFind(): void {
+    if (this.#disposed || !this.#finding)
+      return
+    this.#revision++
+    this.#finding = false
+    this.#query = ''
+    this.#countStyle = undefined
+    void this.#options.find?.({ ...this.#identity(), action: 'close' }).catch(() => {})
+    this.#renderToolbar()
+  }
+
   update(state: DesktopBrowserState): void {
+    if (!state.visible || state.status !== 'ready' || state.documentVersion !== this.#state.documentVersion)
+      this.#closeFind()
     this.#state = state
     const title = `Lexora — ${new URL(state.url).origin}`
     if (this.window.getTitle() !== title)
@@ -89,13 +220,26 @@ export class DetachedBrowserWindow {
       this.#options.navigate(action)
   }
 
-  #items(): MenuItemConstructorOptions[] {
-    const text = labels[this.#options.language()]
+  async #showAddress(): Promise<void> {
+    const text = browserMenuLabels[this.#options.language()]
+    const url = browserNavigationTarget(this.#state.url)
+    if (!url)
+      return
+    const { response } = await dialog.showMessageBox(this.window, {
+      message: text.address,
+      detail: url,
+      buttons: [text.copyAddress, text.close],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (!this.#disposed && response === 0 && this.#state.url === url)
+      clipboard.writeText(url)
+  }
+
+  windowItems(): MenuItemConstructorOptions[] {
+    const text = browserMenuLabels[this.#options.language()]
     return [
-      { label: text.back, enabled: this.#state.canGoBack, click: () => this.#navigate('back') },
-      { label: text.forward, enabled: this.#state.canGoForward, click: () => this.#navigate('forward') },
-      { label: text.reload, click: () => this.#navigate('reload') },
-      { type: 'separator' },
+      { label: text.address, click: () => this.shortcut('address') },
       { label: text.return, click: () => !this.#disposed && this.#options.returnToMain() },
     ]
   }
@@ -104,21 +248,24 @@ export class DetachedBrowserWindow {
     if (process.platform === 'darwin' || this.#disposed)
       return
     const language = this.#options.language()
-    const key = `${language}:${this.#state.canGoBack}:${this.#state.canGoForward}`
+    const key = `${language}:${this.#state.canGoBack}:${this.#state.canGoForward}:${this.#state.status}`
     if (this.#menuKey === key)
       return
     this.#menuKey = key
-    this.window.setMenu(Menu.buildFromTemplate([{ label: labels[language].browser, submenu: this.#items() }]))
-  }
-
-  readonly #popup = (): void => {
-    if (!this.#disposed)
-      Menu.buildFromTemplate(this.#items()).popup({ window: this.window })
+    const text = browserMenuLabels[language]
+    this.window.setMenu(Menu.buildFromTemplate([{ label: text.browser, submenu: [
+      { label: text.back, enabled: this.#state.canGoBack, click: () => this.#navigate('back') },
+      { label: text.forward, enabled: this.#state.canGoForward, click: () => this.#navigate('forward') },
+      this.#state.status === 'loading' ? { label: text.stop, click: () => this.#navigate('stop') } : { label: text.reload, click: () => this.#navigate('reload') },
+      { label: text.find, enabled: this.#state.status === 'ready', click: () => this.shortcut('find') },
+      { type: 'separator' },
+      ...this.windowItems(),
+    ] }]))
   }
 
   readonly #layout = (): void => {
     const { width, height } = this.window.getContentBounds()
-    this.#options.layout({ x: 0, y: 0, width, height })
+    this.#options.layout({ x: 0, y: this.#toolbarHeight, width, height: Math.max(1, height - this.#toolbarHeight) })
   }
 
   #setVisible(visible: boolean): void {
@@ -145,7 +292,7 @@ export class DetachedBrowserWindow {
 
   dispose(): void {
     this.#disposed = true
-    this.#options.contents.off('context-menu', this.#popup)
+    this.#revision++
     if (!this.window.isDestroyed()) {
       this.window.off('closed', this.#options.returnToMain)
       this.window.webContents.off('render-process-gone', this.#options.returnToMain)

@@ -4,15 +4,17 @@ import type { BrowserDataService } from './BrowserDataService'
 import type { BrowserHost } from './BrowserHost'
 import type { BrowserIntegration } from './BrowserIntegration'
 import type { BrowserScreenshotService } from './BrowserScreenshotService'
-import { lstat, stat } from 'node:fs/promises'
+import { lstat, open, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, clipboard, dialog, ipcMain, session, shell, webContents } from 'electron'
-import { browserClearDataInputSchema, browserClearDataResultSchema, browserDataSummarySchema } from '../../../shared/browser/browserData'
+import { browserClearDataInputSchema, browserClearDataResultSchema, browserClearSiteDataInputSchema, browserDataSummarySchema, browserSiteDataQuerySchema, browserSiteDataSchema } from '../../../shared/browser/browserData'
 import {
   browserAttachGuestInputSchema,
+  browserCaptureScreenshotInputSchema,
   browserChooseHtmlInputSchema,
   browserEnsureSessionInputSchema,
+  browserFindInputSchema,
   browserManualTabTaskInputSchema,
   browserMovePresentationInputSchema,
   browserNavigateInputSchema,
@@ -29,16 +31,20 @@ import {
   desktopBrowserGuestDescriptorsSchema,
   desktopBrowserStateSchema,
 } from '../../../shared/browser/browserDesktopSchemas'
-import { browserDownloadActionSchema, browserDownloadDirectoryActionSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
+import { browserDownloadActionSchema, browserDownloadAttachmentInputSchema, browserDownloadDirectoryActionSchema, browserDownloadListInputSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
+import { passwordCommandSchema } from '../../../shared/browser/browserPasswords'
 import { browserLocateElementInputSchema, browserPickInputSchema, browserPickResultSchema } from '../../../shared/browser/browserSelection'
+import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../../shared/conversation/attachmentPolicy'
+import { inferFileMimeType } from '../../../shared/files/fileMimeTypes'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { writableDownloadDirectory } from './browserDownloadDestination'
 
 export interface RegisterBrowserDesktopIpcOptions {
+  passwords?: BrowserIntegration['passwords']
   presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present' | 'movePresentation' | 'getDetachedSessions' | 'getContextWindow'>
-  data: Pick<BrowserDataService, 'clear' | 'getSummary'>
-  screenshots: Pick<BrowserScreenshotService, 'capture'>
+  data: Pick<BrowserDataService, 'clear' | 'getSummary' | 'listSiteData' | 'clearSiteData'>
+  screenshots: Pick<BrowserScreenshotService, 'capture'> & Partial<Pick<BrowserScreenshotService, 'captureImage'>>
   getHost: () => BrowserHost | null
   getWindow: () => BrowserWindow | null
   resolveArtifactEntry: (input: {
@@ -128,13 +134,30 @@ export function registerBrowserDesktopIpc(
     host.attachGuest(sessionId, guest)
   })
   handle(DESKTOP_IPC_CHANNELS.browserCaptureScreenshot, async (host, input) => {
-    const { sessionId } = browserSessionInputSchema.parse(input)
+    const { sessionId, destination } = browserCaptureScreenshotInputSchema.parse(input)
     requireWorkbenchSurface(sessionId)
     const owner = () => options.presentation?.getContextWindow(sessionId) ?? options.getWindow()
     const window = owner()
     if (!window)
       throw new Error('Browser window is unavailable')
-    return options.screenshots.capture(window, async () => {
+    return options.screenshots.capture(window, destination, async () => {
+      const screenshot = await host.captureScreenshot(sessionId)
+      requireWorkbenchSurface(sessionId)
+      if (owner() !== window || window.isDestroyed())
+        throw new Error('BROWSER_PRESENTATION_EXPIRED')
+      return screenshot
+    })
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserCaptureScreenshotImage, async (host, input) => {
+    const { sessionId } = browserSessionInputSchema.parse(input)
+    requireWorkbenchSurface(sessionId)
+    if (!options.screenshots.captureImage)
+      throw new Error('Screenshot image capture is unavailable')
+    const owner = () => options.presentation?.getContextWindow(sessionId) ?? options.getWindow()
+    const window = owner()
+    if (!window)
+      throw new Error('Browser window is unavailable')
+    return options.screenshots.captureImage(async () => {
       const screenshot = await host.captureScreenshot(sessionId)
       requireWorkbenchSurface(sessionId)
       if (owner() !== window || window.isDestroyed())
@@ -143,9 +166,22 @@ export function registerBrowserDesktopIpc(
     })
   })
   handle(DESKTOP_IPC_CHANNELS.browserGetDataSummary, async () => browserDataSummarySchema.parse(await options.data.getSummary()))
+  handle(DESKTOP_IPC_CHANNELS.browserListSiteData, async (_host, input) => (
+    browserSiteDataSchema.array().parse(await options.data.listSiteData(browserSiteDataQuerySchema.parse(input)))
+  ))
+  handle(DESKTOP_IPC_CHANNELS.browserClearSiteData, async (_host, input) => (
+    browserClearDataResultSchema.parse(await options.data.clearSiteData(browserClearSiteDataInputSchema.parse(input)))
+  ))
   handle(DESKTOP_IPC_CHANNELS.browserClearData, async (_host, input) => (
     browserClearDataResultSchema.parse(await options.data.clear(browserClearDataInputSchema.parse(input)))
   ))
+  handle(DESKTOP_IPC_CHANNELS.browserFindInPage, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      throw new Error('DESKTOP_REQUIRED')
+    const request = browserFindInputSchema.parse(input)
+    requireWorkbenchSurface(request.sessionId)
+    return host.findInPage(request)
+  })
   handle(DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen, (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
       throw new Error('Developer tools require the trusted main frame')
@@ -159,8 +195,8 @@ export function registerBrowserDesktopIpc(
     return desktopBrowserStateSchema.parse(await host.setZoomFactor(sessionId, zoomFactor))
   })
   handle(DESKTOP_IPC_CHANNELS.browserEnsureSession, (host, input) => {
-    const { conversationId, tabId } = browserEnsureSessionInputSchema.parse(input)
-    return desktopBrowserStateSchema.parse(host.ensureSession(conversationId, tabId))
+    const { conversationId, tabId, manualTaskId } = browserEnsureSessionInputSchema.parse(input)
+    return desktopBrowserStateSchema.parse(host.ensureSession(conversationId, tabId, manualTaskId))
   })
   handle(DESKTOP_IPC_CHANNELS.browserGoBack, (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
@@ -173,15 +209,16 @@ export function registerBrowserDesktopIpc(
     host.goForward(sessionId)
   })
   handle(DESKTOP_IPC_CHANNELS.browserListDownloads, (host, input) => {
-    const { sessionId } = browserSessionInputSchema.parse(input)
-    return browserDownloadsSchema.parse(host.downloads.list(sessionId))
+    const { sessionId } = browserDownloadListInputSchema.parse(input ?? {})
+    return browserDownloadsSchema.parse(host.listDownloads(sessionId))
   })
   handle(DESKTOP_IPC_CHANNELS.browserDownloadAction, (host, input) => {
     const { sessionId, id, action } = browserDownloadActionSchema.parse(input)
-    return host.downloads.act(sessionId, id, action, async (target) => {
+    return host.actDownload(sessionId, id, action, async (target, record) => {
       if (action === 'retry') {
-        requireWorkbenchSurface(sessionId)
-        return host.retryDownload(sessionId, target)
+        if (sessionId)
+          requireWorkbenchSurface(sessionId)
+        return host.retryDownloadForTarget(sessionId, target, record)
       }
       if (action === 'copy-link' || action === 'copy-path') {
         clipboard.writeText(target)
@@ -195,8 +232,40 @@ export function registerBrowserDesktopIpc(
       return true
     })
   })
+  handle(DESKTOP_IPC_CHANNELS.browserReadDownloadAttachment, async (host, input) => {
+    const { id } = browserDownloadAttachmentInputSchema.parse(input)
+    const entry = host.readDownloadAttachment(id)
+    if (!entry)
+      throw new Error('BROWSER_DOWNLOAD_UNAVAILABLE')
+    const info = await lstat(entry.path)
+    if (!info.isFile())
+      throw new Error('BROWSER_DOWNLOAD_UNAVAILABLE')
+    if (info.size > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
+      throw new Error('ATTACHMENT_TOO_LARGE')
+    const file = await open(entry.path, 'r')
+    try {
+      const opened = await file.stat()
+      if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== info.size)
+        throw new Error('BROWSER_DOWNLOAD_UNAVAILABLE')
+      const bytes = new Uint8Array(info.size)
+      let offset = 0
+      while (offset < bytes.byteLength) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
+        if (!bytesRead)
+          throw new Error('BROWSER_DOWNLOAD_UNAVAILABLE')
+        offset += bytesRead
+      }
+      const after = await file.stat()
+      if (after.size !== info.size || after.mtimeMs !== info.mtimeMs || host.readDownloadAttachment(id)?.path !== entry.path)
+        throw new Error('BROWSER_DOWNLOAD_UNAVAILABLE')
+      return { name: entry.filename, mimeType: inferFileMimeType(entry.filename), bytes }
+    }
+    finally {
+      await file.close()
+    }
+  })
   handle(DESKTOP_IPC_CHANNELS.browserClearDownloads, (host, input) => {
-    host.downloads.clear(browserSessionInputSchema.parse(input).sessionId)
+    host.clearDownloads(browserDownloadListInputSchema.parse(input ?? {}).sessionId)
   })
   handle(DESKTOP_IPC_CHANNELS.browserDownloadDirectory, async (host, input) => {
     const action = browserDownloadDirectoryActionSchema.parse(input)
@@ -281,8 +350,8 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserOpenExternal, async (host, input) => {
     const { sessionId } = browserSessionInputSchema.parse(input)
-    const { url } = host.getState(sessionId)
-    if (url === 'about:blank')
+    const { url, profileMode } = host.getState(sessionId)
+    if (profileMode === 'incognito' || url === 'about:blank')
       return false
     if (url.startsWith('file:')) {
       const error = await shell.openPath(fileURLToPath(url))
@@ -322,6 +391,20 @@ export function registerBrowserDesktopIpc(
       return false
     shell.showItemInFolder(fileURLToPath(url))
     return true
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserPasswords, async (host, input, event) => {
+    const passwords = options.passwords
+    const result = passwordCommandSchema.safeParse(input)
+    if (!passwords || event.senderFrame !== event.sender.mainFrame || !result.success)
+      throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
+    if (result.data.action === 'respond')
+      requireWorkbenchSurface(result.data.reply.sessionId)
+    try {
+      return await passwords.execute(host, result.data)
+    }
+    catch {
+      throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
+    }
   })
   handle(DESKTOP_IPC_CHANNELS.browserRespondToPassword, (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
