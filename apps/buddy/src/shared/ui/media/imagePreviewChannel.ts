@@ -7,7 +7,7 @@ export interface ImagePreviewProps {
   language: BuddyLocale
   items: readonly ImagePreviewItem[]
   clickToInspect?: boolean
-  referenceImage?: (index: number) => Promise<boolean>
+  referenceImage?: (index: number, readSnapshot: () => Promise<File>) => Promise<boolean>
   referenced?: boolean
 }
 

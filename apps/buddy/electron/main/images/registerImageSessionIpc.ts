@@ -8,6 +8,7 @@ import { dialog, ipcMain } from 'electron'
 import { z } from 'zod'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { clipboardWriteImageInputSchema } from '../../shared/desktopClipboard'
+import { canExportPreviewPng } from '../../shared/imagePreview'
 import { resolveContentWindow } from '../contentWindows'
 import { assertTrustedSender } from '../ipc'
 import { imageFileName, ImagePreviewSession } from './ImagePreviewSession'
@@ -79,6 +80,8 @@ export function registerImageSessionIpc(getWindow: () => BrowserWindow | null, s
       throw new Error('Image preview expired')
     const { window, session } = active
     const snapshot = session.current(token)
+    if (png && !canExportPreviewPng(snapshot))
+      throw new Error('Only SVG previews support PNG export')
     const defaultPath = png ? imageFileName(snapshot.name, 'image/png') : snapshot.name
     const result = await dialog.showSaveDialog(window, { defaultPath, properties: ['showOverwriteConfirmation', 'createDirectory'] })
     if (result.canceled || !result.filePath)

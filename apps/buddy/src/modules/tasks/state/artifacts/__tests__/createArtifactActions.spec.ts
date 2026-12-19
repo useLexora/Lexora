@@ -2,6 +2,7 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { JSONContent } from '@tiptap/core'
 import type { TaskCapability } from '../../../contracts'
 import type { TaskContextTab } from '../../../model/context-panel/taskContextPanel'
+import { imagePreviewItem } from '@buddy-shared/files/imagePreview'
 import { describe, expect, it } from 'vitest'
 import { shallowRef } from 'vue'
 import { createArtifactActions } from '../createArtifactActions'
@@ -89,6 +90,31 @@ describe('artifact card actions', () => {
     expect(f.content.value).toEqual({ ...before, attrs: { ...before.attrs, panelResourceIds: ['existing', 'resource'] } })
     await expect(f.actions.referenceSource('other', { ...source, conversationId: 'other' })).rejects.toThrow('ARTIFACT_REFERENCE_UNAVAILABLE')
     expect(f.content.value.attrs?.panelResourceIds).toEqual(['existing', 'resource'])
+  })
+
+  it('only references inline images from the viewed task and branch', async () => {
+    const f = fixture()
+    const reference = (conversationId: string, branchId: string) => f.actions.chatImageReference(
+      imagePreviewItem(`lexora-artifact://inline-image/?conversationId=${conversationId}&branchId=${branchId}&artifactId=photo`)!,
+      'conversation',
+      'branch',
+    )
+    expect(reference('other', 'branch')).toBeUndefined()
+    expect(reference('conversation', 'other')).toBeUndefined()
+    const select = reference('conversation', 'branch')!
+    expect(await select(0, () => Promise.reject(new Error('Expected an artifact reference')))).toBe(true)
+    expect(f.selected).toEqual([{ draftId: 'draft', source: { artifactId: 'photo', conversationId: 'conversation', branchId: 'branch' } }])
+  })
+
+  it('does not import a remote preview into a draft opened while reading the snapshot', async () => {
+    const f = fixture()
+    const select = f.actions.chatImageReference(imagePreviewItem('https://example.test/photo.png')!, 'conversation', 'branch')!
+    const snapshot = Promise.withResolvers<File>()
+    const pending = select(0, () => snapshot.promise)
+    f.draftId.value = 'next'
+    snapshot.resolve(new File([], 'photo.png'))
+    expect(await pending).toBe(false)
+    expect(f.content.value.attrs?.panelResourceIds).toEqual(['existing'])
   })
 
   it('locates only the bound target without changing selection on failure', async () => {

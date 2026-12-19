@@ -24,12 +24,11 @@ export async function previewPng(src: string, signal: AbortSignal) {
   if (png.size > CLIPBOARD_IMAGE_MAX_BYTES)
     throw new Error('Image is too large to copy')
   signal.throwIfAborted()
-  return png
+  return new Uint8Array(await png.arrayBuffer())
 }
 
 export async function copyPreviewSource(src: string, signal: AbortSignal) {
-  const png = await previewPng(src, signal)
-  const bytes = new Uint8Array(await png.arrayBuffer())
+  const bytes = await previewPng(src, signal)
   signal.throwIfAborted()
   await requireDesktopApi().clipboard.writeImage(bytes)
 }

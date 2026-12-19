@@ -1,9 +1,19 @@
 import type { OpenedImage } from '@buddy-electron/shared/imagePreview'
 import type { Ref } from 'vue'
 import type { ImagePreviewProps, ImagePreviewView, PerformAction } from './imagePreviewChannel'
+import { canExportPreviewPng } from '@buddy-electron/shared/imagePreview'
 import { computed, shallowRef, watch } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { copyPreviewSource, previewPng } from './useImagePreviewActions'
+
+async function readSnapshot(image: OpenedImage, signal: AbortSignal) {
+  const response = await fetch(image.src, { signal })
+  if (!response.ok)
+    throw new Error('Image preview expired')
+  const blob = await response.blob()
+  signal.throwIfAborted()
+  return new File([blob], image.name, { type: image.mimeType })
+}
 
 export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<number>, show: Ref<boolean>, windowName?: Readonly<Ref<string | undefined>>) {
   const index = computed(() => Math.max(0, Math.min(current.value, props.items.length - 1)))
@@ -65,13 +75,15 @@ export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<nu
     try {
       switch (action) {
         case 'reference':
-          return !props.referenced && await props.referenceImage?.(index.value) ? 'success' : 'failed'
+          return !props.referenced && await props.referenceImage?.(index.value, () => readSnapshot(image, controller.signal)) ? 'success' : 'failed'
         case 'copy':
           await copyPreviewSource(src, controller.signal)
           return 'success'
         case 'save':
         case 'export': {
-          const png = action === 'export' ? new Uint8Array(await (await previewPng(src, controller.signal)).arrayBuffer()) : undefined
+          if (action === 'export' && !canExportPreviewPng(image))
+            return 'failed'
+          const png = action === 'export' ? await previewPng(src, controller.signal) : undefined
           controller.signal.throwIfAborted()
           return await requireDesktopApi().imagePreview.save(image.token, png) === 'saved' ? 'success' : 'cancelled'
         }
