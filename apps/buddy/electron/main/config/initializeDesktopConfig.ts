@@ -24,7 +24,7 @@ export async function initializeDesktopConfig(store: LexoraConfigStore, options:
   ])
   if (config || data?.length)
     return store.initializeExitBehavior()
-  return store.update({ desktop: { onboardingCompleted: false, language: resolveSystemLanguage(options.languages) } })
+  return store.update({ desktop: { onboardingCompleted: false, language: resolveSystemLanguage(options.languages), contextPanelMode: 'space' } })
 }
 
 function missing(error: NodeJS.ErrnoException): undefined {
