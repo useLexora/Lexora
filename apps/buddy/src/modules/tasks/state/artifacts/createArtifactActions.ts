@@ -1,7 +1,10 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
-import type { TaskCapability, TaskResourcePanel } from '../../contracts'
+import type { ImagePreviewItem } from '@buddy-shared/files/imagePreview'
+import type { TaskCapability, TaskChatWorkspace, TaskResourcePanel } from '../../contracts'
+import type { ImagePreviewProps } from '@/shared/ui/media/imagePreviewChannel'
+import { isImageMimeType } from '@buddy-shared/files/fileMimeTypes'
 import { artifactFileTarget } from '../../model/artifacts/artifactFileTarget'
 
 export interface ArtifactActionsOptions {
@@ -37,7 +40,7 @@ export function createArtifactActions(options: ArtifactActionsOptions) {
       ? artifactFileTarget(task.workspace.session.activeSpace.value, artifact.path)
       : null
   }
-  async function reference(conversationId: string, source: BuddyComposerSource) {
+  async function addReference(conversationId: string, select: (workspace: TaskChatWorkspace, current: () => boolean) => Promise<string | null>) {
     const task = referenceTask(conversationId)
     if (!task)
       throw new Error('ARTIFACT_REFERENCE_UNAVAILABLE')
@@ -45,17 +48,45 @@ export function createArtifactActions(options: ArtifactActionsOptions) {
     const draftId = composer.draftId.value
     const editorKey = composer.editorKey.value
     const branchId = session.activeBranchId.value!
-    const resourceId = await composer.selectSource(source, draftId)
-    if (!resourceId || options.task() !== task || referenceTask(conversationId) !== task
-      || composer.draftId.value !== draftId || composer.editorKey.value !== editorKey || session.activeBranchId.value !== branchId) {
+    const current = () => referenceTask(conversationId) === task && composer.draftId.value === draftId
+      && composer.editorKey.value === editorKey && session.activeBranchId.value === branchId
+    const resourceId = await select(task.workspace, current)
+    if (!resourceId || !current())
       return false
-    }
     const content = composer.composerContent.value
     composer.updateComposerContent(composer.draft.value, {
       ...content,
       attrs: { ...content.attrs, panelResourceIds: [...new Set([...content.attrs?.panelResourceIds ?? [], resourceId])] },
     })
     return true
+  }
+  function reference(conversationId: string, source: BuddyComposerSource) {
+    return addReference(conversationId, ({ composer }) => composer.selectSource(source, composer.draftId.value))
+  }
+  function chatImageReference(item: ImagePreviewItem, conversationId: string, branchId: string): ImagePreviewProps['referenceImage'] {
+    if (options.task()?.workspace.session.activeBranchId.value !== branchId)
+      return
+    if (item.origin === 'remote') {
+      return (_, readSnapshot) => addReference(conversationId, async ({ composer }, current) => {
+        const file = await readSnapshot()
+        return current() ? composer.importFileSnapshot(file) : null
+      })
+    }
+    const params = new URL(item.src).searchParams
+    if (params.get('conversationId') !== conversationId)
+      return
+    const artifactId = params.get('artifactId')
+    if (item.origin === 'inline' && params.get('branchId') === branchId && artifactId)
+      return () => reference(conversationId, { conversationId, branchId, artifactId })
+    const path = params.get('path')
+    if (item.origin === 'task' && path) {
+      return () => addReference(conversationId, async ({ context, composer }, current) => {
+        const file = await context.resolveTaskFile?.({ conversationId, href: encodeURIComponent(path) })
+        if (!current() || file?.kind !== 'file' || !isImageMimeType(file.mimeType) || file.target.path !== path)
+          return null
+        return composer.selectSource({ localPath: path }, composer.draftId.value)
+      })
+    }
   }
   async function referenceArtifact(artifact: LocalArtifact) {
     const task = referenceTask(artifact.conversationId)
@@ -66,6 +97,7 @@ export function createArtifactActions(options: ArtifactActionsOptions) {
   return {
     referenceSource: reference,
     referenceArtifact,
+    chatImageReference,
     canReference: (artifact: LocalArtifact) => !!referenceTask(artifact.conversationId),
     canReferenceFile: (conversationId: string) => !!referenceTask(conversationId),
     referenceFile: (conversationId: string, path: string) => reference(conversationId, { localPath: path }),

@@ -45,8 +45,8 @@ it('copies the current snapshot as PNG', async () => {
   expect(writeImage).toHaveBeenCalledWith(new Uint8Array([1, 2]))
 })
 
-it('shares the PNG conversion with explicit export', async () => {
-  expect(await previewPng(opened, new AbortController().signal)).toBe(png)
+it('produces PNG bytes for export without replacing the clipboard', async () => {
+  expect(await previewPng(opened, new AbortController().signal)).toEqual(new Uint8Array([1, 2]))
   expect(writeImage).not.toHaveBeenCalled()
 })
 
