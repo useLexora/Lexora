@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import type { DesktopPageContribution, DesktopPageDefinition } from '@/shared/navigation/desktopPages'
 import { VehicleShip20Regular } from '@vicons/fluent'
 import { DESKTOP_ROUTE_NAMES, desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
+import { extensionNavigationTitle } from './extensionDisplay'
 
 export const extensionsRoutes: RouteRecordRaw[] = [
   { path: '/extensions', name: DESKTOP_ROUTE_NAMES.extensions, component: () => import('./pages/DesktopExtensionsView.vue') },
@@ -20,6 +21,6 @@ export const extensionsPage: DesktopPageContribution = {
 export function extensionPageDefinitions(installed: readonly ExtensionStatus[]): DesktopPageDefinition[] {
   return installed.filter(item => item.enabled && item.compatible && item.manifest.contributes.navigation).map((item) => {
     const navigation = item.manifest.contributes.navigation!
-    return { id: `extension:${item.manifest.id}`, extensionId: item.manifest.id, title: () => navigation.title, icon: { kind: 'plugin', url: item.iconUrl }, order: 30, location: desktopRouteLocations.extensionPage(item.manifest.id), when: navigation.when }
+    return { id: `extension:${item.manifest.id}`, extensionId: item.manifest.id, title: language => extensionNavigationTitle(item.manifest, language), icon: { kind: 'plugin', url: item.iconUrl }, order: 30, location: desktopRouteLocations.extensionPage(item.manifest.id), when: navigation.when }
   })
 }

@@ -39,3 +39,23 @@ type 支持 boolean、string（最长 8192 字符）、number（可声明 min/ma
 宿主自动保存设置，插件用 `context.configuration.get()` 读取，使用 `configuration.onChange` 注册可等待的热应用处理器；`context.events.on('configuration:changed', listener)` 仅观察已经保存的配置；订阅与失败回退见 [作用域事件](events.md)。修改设置取消当前插件调用，Agent 贡献变化从下一轮生效；关闭功能后旧工具也被拒绝。配置与 storage 私有业务数据独立，不维护第二份持久设置真源。已发布 key 保持类型和含义稳定，新增 key 使用 default。升级后不符合新选项或范围的旧值会被保留并在设置中标记，用户可以逐项修改或恢复默认值；修复前 Agent 贡献不可用。禁用和普通卸载保留配置；用户选择“卸载并清理”时删除配置、私有数据和视图状态。
 
 设置项的 `enabledWhen: {condition,params?}` 引用插件注册的[条件函数](conditions.md)。关闭条件仅禁用输入并保留原值；控制开关自身保持可编辑。
+
+## 设置译文
+
+在[清单顶层的语言条目](protocol.md#多语言文案)里添加 `settings`。键是本插件已声明的模块、分组或设置项的完整 `id`，不是配置 `key`。例如，以下是 `localizations["en-US"]` 的内容：
+
+```json
+{
+  "settings": {
+    "example.local.models": { "title": "Local Models" },
+    "example.local.inference": { "title": "Inference" },
+    "example.local.mode": {
+      "title": "Mode",
+      "description": "Choose an inference mode.",
+      "optionLabels": { "auto": "Automatic", "fast": "Fast" }
+    }
+  }
+}
+```
+
+模块和分组仅支持 `title`（分别最多 40、100 字符）。设置项支持 `title`（最多 100 字符）和 `description`（最多 500 字符）；仅 `select` 可加 `optionLabels`，键为已声明的选项 `value`，标签最多 100 字符。未翻译的选项沿用原标签，顺序和保存值不变。自定义设置页用 `context.environment.language` 初次渲染，通过 `context.onEnvironmentChange` 更新内容和标题动作，释放视图时取消订阅。

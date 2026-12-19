@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import type { ExtensionUnavailableInstallation } from '@buddy-shared/extensions/extensionApi'
 import { NButton, NEllipsis, NTag } from 'naive-ui'
+import { computed } from 'vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
+import { extensionDisplay } from '../extensionDisplay'
 import DesktopExtensionCompatibilityHint from './DesktopExtensionCompatibilityHint.vue'
 import DesktopExtensionTags from './DesktopExtensionTags.vue'
 
-defineProps<{ item: ExtensionUnavailableInstallation, language: string }>()
+const props = defineProps<{ item: ExtensionUnavailableInstallation, language: string }>()
+const display = computed(() => extensionDisplay(props.item.manifest, props.language))
 </script>
 
 <template>
@@ -14,7 +17,7 @@ defineProps<{ item: ExtensionUnavailableInstallation, language: string }>()
       <DesktopPluginIcon :size="28" />
       <div class="min-w-0 flex-1">
         <h2 class="m-0 min-w-0 text-strong text-[14px] font-600 leading-[1.5]">
-          <NEllipsis>{{ item.manifest.name }}</NEllipsis>
+          <NEllipsis>{{ display.name }}</NEllipsis>
         </h2>
         <p class="flex min-w-0 items-center gap-2 mt-1 mr-0 mb-0 ml-0 text-muted text-[11px]">
           <span class="flex-none">{{ item.manifest.version }}</span>
@@ -31,15 +34,15 @@ defineProps<{ item: ExtensionUnavailableInstallation, language: string }>()
       </div>
     </header>
     <div class="grid min-w-0 flex-none gap-[6px]">
-      <NEllipsis v-if="item.manifest.description" :line-clamp="1" class="text-muted text-[13px] leading-[1.6]">
-        {{ item.manifest.description }}
+      <NEllipsis v-if="display.description" :line-clamp="1" class="text-muted text-[13px] leading-[1.6]">
+        {{ display.description }}
       </NEllipsis>
       <NEllipsis :line-clamp="1" class="text-muted text-[11px] leading-[1.6]">
         {{ language === 'en-US' ? 'Your plugin settings and private data are retained.' : '插件设置与私有数据已保留。' }}
       </NEllipsis>
     </div>
     <footer class="mt-auto flex min-w-0 flex-none flex-col gap-2">
-      <DesktopExtensionTags :tags="item.manifest.tags" />
+      <DesktopExtensionTags :tags="display.tags" />
       <div class="flex items-center gap-1">
         <NButton type="primary" size="small" disabled>
           {{ language === 'en-US' ? 'Enable' : '启用' }}

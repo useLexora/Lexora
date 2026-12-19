@@ -34,6 +34,7 @@ import { seedBundledThemes } from '../../../platform/themes/bundledThemes'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { EXTENSION_IPC, extensionError, extensionManagementSchema } from '../../../shared/extensions/extensionApi'
 import { ExtensionCompatibilityError } from '../../../shared/extensions/extensionCompatibility'
+import { extensionDisplay } from '../../../shared/extensions/extensionDisplay'
 import { extensionReferenceCaptureSchema } from '../../../shared/extensions/extensionReferences'
 import { bindExtensionViewNavigation } from '../contentWindows'
 import { assertTrustedSender } from '../ipc'
@@ -65,6 +66,7 @@ export function registerExtensionIpc(options: {
   get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
   getDownloadSettings?: () => import('../../../shared/network/downloadSettings').DownloadSettings | undefined
   developmentDirectory?: string
+  getLanguage: () => string
   notificationsEnabled?: () => boolean
   taskActions: () => Promise<ExtensionTaskAction[]>
   invokeTaskAction: (input: ExtensionTaskActionInput) => Promise<ExtensionTaskActionResult>
@@ -153,6 +155,7 @@ export function registerExtensionIpc(options: {
     conditionRuntime: options.conditionRuntime,
     get: options.get,
     getDownloadSettings: options.getDownloadSettings,
+    getLanguage: options.getLanguage,
     compile: compileExtension,
     notify: (id, notification) => {
       if (!Notification.isSupported() || options.notificationsEnabled?.() === false)
@@ -160,7 +163,8 @@ export function registerExtensionIpc(options: {
       const record = store.installed[id]
       if (!record?.enabled)
         return false
-      const native = new Notification({ title: `${record.current.manifest.name} · ${notification.title}`, body: notification.body })
+      const { name } = extensionDisplay(record.current.manifest, options.getLanguage())
+      const native = new Notification({ title: `${name} · ${notification.title}`, body: notification.body })
       native.show()
       return true
     },

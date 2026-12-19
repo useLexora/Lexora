@@ -15,6 +15,63 @@ API 3 的 `contributes.settings` 包含 `modules`、`groups` 和 `items`。模�
 
 需要配置保存后立即生效时，注册 `configuration.onChange` 并返回应用完成的 Promise。普通 `configuration:changed` 事件仅观察保存事实。没有热应用处理器、处理失败或超时时，宿主可以重启插件来应用已保存配置。
 
+## 插件中心与设置的中英文文案
+
+在 `extension.json` 顶层添加 `localizations`，按 `zh-CN` 或 `en-US` 提供译文。保留原字段，没提供译文的字段仍显示原文。例如，品牌名不变时可以只翻译描述和标签。插件市场同时搜索原文和译文，发布时让目录与插件包使用相同的清单。
+
+下面的示例只演示设置界面，不会实际发送提醒。中文是原文，因此只提供英文译文。
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "example.reminder",
+  "name": "喝水提醒",
+  "description": "定时提醒你喝水。",
+  "tags": ["健康", "提醒"],
+  "version": "1.0.0",
+  "apiVersion": 3,
+  "engines": { "lexora": ">=0.16.2" },
+  "contributes": {
+    "settings": {
+      "modules": [{ "id": "example.reminder.page", "title": "喝水提醒", "section": "integrations" }],
+      "groups": [{ "id": "example.reminder.schedule", "module": "example.reminder.page", "title": "时间" }],
+      "items": [{
+        "id": "example.reminder.interval",
+        "group": "example.reminder.schedule",
+        "key": "interval",
+        "type": "select",
+        "title": "间隔",
+        "description": "多久提醒一次？",
+        "default": "30m",
+        "options": [{ "value": "30m", "label": "半小时" }, { "value": "1h", "label": "一小时" }]
+      }]
+    }
+  },
+  "localizations": {
+    "en-US": {
+      "name": "Water Reminder",
+      "description": "Get regular reminders to drink water.",
+      "tags": ["Health", "Reminders"],
+      "settings": {
+        "example.reminder.page": { "title": "Water Reminder" },
+        "example.reminder.schedule": { "title": "Schedule" },
+        "example.reminder.interval": {
+          "title": "Interval",
+          "description": "How often should you be reminded?",
+          "optionLabels": { "30m": "Half an hour", "1h": "One hour" }
+        }
+      }
+    }
+  }
+}
+```
+
+`tags` 整组替换。设置译文按本插件的完整 `id` 匹配：模块和分组翻译 `title`，设置项还可以翻译 `description`。下拉选项按 `value` 匹配，缺译的选项仍用原标签。切换语言后，“半小时”显示为 “Half an hour”，配置中仍是 `30m`。
+
+配色主题插件还可以在语言条目中加上 `"themeLabels": { "example.ocean.light": "Sea Salt" }`，按 `contributes.themes` 中的完整 ID 翻译外观设置中的主题名称。
+
+自绘页面从 `context.environment.language` 读取初始语言，用 `context.onEnvironmentChange` 更新页面文案和标题动作。
+
 ## 自定义设置页标题动作
 
 模块的 `view` 可引用本插件无资源的 page 视图。支持标题动作的宿主提供 `ViewContext.setSettingsHeaderActions([{id,title,icon?,disabled?,progress?}])` 和 `onSettingsHeaderAction(id => ...)`，按钮由宿主呈现在设置标题右侧，点击返回原视图，由插件自行导航。

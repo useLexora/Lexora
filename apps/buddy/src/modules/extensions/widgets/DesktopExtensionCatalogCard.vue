@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import type { ExtensionMetadata } from '@buddy-shared/extensions/extensionManifest'
 import { NEllipsis, NTag, NTooltip } from 'naive-ui'
+import { computed } from 'vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
+import { extensionDisplay } from '../extensionDisplay'
 
-defineProps<{ manifest: ExtensionMetadata, iconUrl?: string, repository?: string, language: string }>()
+const props = defineProps<{ manifest: ExtensionMetadata, iconUrl?: string, repository?: string, language: string }>()
+const display = computed(() => extensionDisplay(props.manifest, props.language))
 </script>
 
 <template>
@@ -11,7 +14,7 @@ defineProps<{ manifest: ExtensionMetadata, iconUrl?: string, repository?: string
     <header class="extension-catalog-card__header flex min-w-0 items-center gap-[10px]">
       <DesktopPluginIcon :src="iconUrl" :size="28" />
       <h2 class="m-0 min-w-0 flex-1 text-strong text-[14px] font-600 leading-[1.5] [overflow-wrap:anywhere]">
-        {{ manifest.name }}
+        {{ display.name }}
       </h2>
       <span class="flex-none text-muted text-[11px]">{{ manifest.version }}</span>
     </header>
@@ -40,11 +43,11 @@ defineProps<{ manifest: ExtensionMetadata, iconUrl?: string, repository?: string
         </NTooltip>
       </template>
     </div>
-    <NEllipsis v-if="manifest.description" :line-clamp="2" class="text-muted text-[13px] leading-[1.7]">
-      {{ manifest.description }}
+    <NEllipsis v-if="display.description" :line-clamp="2" class="text-muted text-[13px] leading-[1.7]">
+      {{ display.description }}
     </NEllipsis>
-    <div v-if="manifest.tags.length" class="flex flex-wrap gap-[6px]">
-      <NTag v-for="tag in manifest.tags" :key="tag" size="small" :bordered="false">
+    <div v-if="display.tags.length" class="flex flex-wrap gap-[6px]">
+      <NTag v-for="tag in display.tags" :key="tag" size="small" :bordered="false">
         {{ tag }}
       </NTag>
     </div>

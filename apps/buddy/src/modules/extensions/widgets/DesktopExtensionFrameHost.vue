@@ -11,6 +11,7 @@ import { onMounted, onScopeDispose, useTemplateRef, watch } from 'vue'
 import { SurfaceHitRegions } from '@/workbench/browser/surfaces/SurfaceHitRegions'
 import { createExtensionDataClient, extensionDataGrants } from '../data/createExtensionDataClient'
 import { useExtensionContext } from '../extensionContext'
+import { extensionDisplay } from '../extensionDisplay'
 import { extensionErrorCode } from '../state/useExtensionState'
 import { ExtensionCloseRequests } from './ExtensionCloseRequests'
 import { ExtensionReferenceRequests } from './ExtensionReferenceRequests'
@@ -36,6 +37,10 @@ const context = useExtensionContext()
 const { state, views, endInteraction, focusView, language, isDark, themeColors, workbench } = context
 const root = useTemplateRef<HTMLElement>('root')
 const frames = new Map<string, Frame>()
+function frameTitle(id: string) {
+  const manifest = state.installed.value.find(item => item.manifest.id === id)?.manifest
+  return manifest ? extensionDisplay(manifest, language.value).name : id
+}
 const closeRequests = new ExtensionCloseRequests((session, message) => {
   const frame = frames.get(session.token)
   if (frame?.surface.session === session)
@@ -188,7 +193,7 @@ function sync() {
     element.setAttribute('sandbox', 'allow-scripts allow-forms')
     element.setAttribute('referrerpolicy', 'no-referrer')
     element.setAttribute('allow', 'camera \'none\'; microphone \'none\'; geolocation \'none\'; clipboard-read \'none\'; clipboard-write \'none\'; fullscreen \'none\'')
-    element.title = state.installed.value.find(item => item.manifest.id === session.extensionId)?.manifest.name ?? session.extensionId
+    element.title = frameTitle(session.extensionId)
     element.dataset.extensionView = session.id
     if (overlay)
       element.dataset.extensionOverlay = session.extensionId
@@ -403,6 +408,10 @@ function checkHealth() {
     }
   }
 }
+watch(language, () => {
+  for (const frame of frames.values())
+    frame.element.title = frameTitle(frame.surface.input.extensionId)
+})
 watch(() => [...views.surfaces.values()].map(surface => [surface.session, surface.element, surface.visible, surface.eligible, surface.anchor, surface.mount, props.resolveDocument(surface.input.viewId)]), sync, { flush: 'post' })
 onMounted(() => {
   views.setLayout(sync)

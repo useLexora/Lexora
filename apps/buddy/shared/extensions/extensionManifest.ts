@@ -11,6 +11,7 @@ import { extensionConditionDefinitionSchema } from './extensionConditions.ts'
 import { extensionDataSourceSchema } from './extensionData.ts'
 import { extensionAuthorSchema } from './extensionIdentity.ts'
 import { inferenceContributionSchema, inferenceOriginSchema } from './extensionInference.ts'
+import { extensionLocalizationsSchema, extensionMetadataLocalizationsSchema, validateExtensionLocalizations } from './extensionLocalization.ts'
 import { extensionMcpConnectorContributionSchema } from './extensionMcpConnectors.ts'
 import { extensionPathSchema } from './extensionPath.ts'
 import { extensionSettingsGroups, extensionSettingsModules, extensionSettingsSchema, validateExtensionSetting } from './extensionSettings.ts'
@@ -121,6 +122,7 @@ export const extensionMetadataSchema = z.object({
   icon: extensionPathSchema.refine(value => /\.(?:svg|png|jpe?g|webp)$/i.test(value), 'Expected an SVG, PNG, JPEG or WebP icon').optional(),
   categories: z.array(z.string().min(1).max(40)).max(8).default([]),
   tags: z.array(z.string().min(1).max(40)).max(16).default([]),
+  localizations: extensionMetadataLocalizationsSchema,
   version: extensionVersionSchema,
   apiVersion: z.number().int().positive(),
   executionScope: extensionExecutionScopeSchema.optional(),
@@ -130,6 +132,7 @@ export type ExtensionMetadata = z.infer<typeof extensionMetadataSchema>
 
 export const extensionManifestSchema = extensionMetadataSchema.extend({
   schemaVersion: z.literal(1),
+  localizations: extensionLocalizationsSchema,
   format: z.enum(['compiled', 'source']).default('compiled'),
   apiVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(EXTENSION_API_VERSION)]),
   executionScope: extensionExecutionScopeSchema.default('desktop'),
@@ -273,6 +276,7 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     if (condition.inputs.includes('runtime.task') && manifest.permissions.tasks === 'none')
       issue('Task conditions require task permission')
   }
+  validateExtensionLocalizations(manifest.localizations, manifest.contributes, issue)
   const keys = new Set<string>()
   for (const module of settings.modules) {
     if (module.view && !manifest.contributes.views.some(view => view.id === module.view && view.resource === 'none' && view.location === 'page'))

@@ -19,6 +19,20 @@ export interface EventSubscriber<Events> {
   on: <const Pattern extends EventPattern<Events>>(patterns: Pattern | readonly Pattern[], listener: (event: EventMessage<Events, Pattern>) => unknown, options?: EventSubscriptionOptions) => EventSubscription
 }
 export type EventSnapshot<Value> = Value extends object ? { readonly [Key in keyof Value]: EventSnapshot<Value[Key]> } : Value
+export type ExtensionLocale = 'zh-CN' | 'en-US'
+export interface ExtensionSettingTranslation {
+  title?: string
+  description?: string
+  optionLabels?: Record<string, string>
+}
+export interface ExtensionTranslation {
+  name?: string
+  description?: string
+  tags?: string[]
+  settings?: Record<string, ExtensionSettingTranslation>
+  themeLabels?: Record<string, string>
+}
+export type ExtensionLocalizations = Partial<Record<ExtensionLocale, ExtensionTranslation>>
 export type FileOpeningLocation = 'inline' | 'standalone'
 export type FileViewResource = 'selected-file' | 'optional-file' | 'none'
 export interface FileHandlerView {
@@ -275,7 +289,7 @@ export interface ExtensionContext {
     registerAction: (id: string, execute: (context: AgentActionContext) => AgentActionResult | Promise<AgentActionResult>) => Disposable
   }
   readonly subscriptions: { add: <T extends Disposable>(disposable: T) => T }
-  readonly commands: { register: (id: string, execute: (context: { signal: AbortSignal, capabilities: InvocationCapabilities, resource: Resource | null, arguments: Json, invocation: CommandInvocation | null, taskCleanup?: LegacyTaskCleanupCommandApi }) => Json | void | Promise<Json | void>) => Disposable }
+  readonly commands: { register: (id: string, execute: (context: { signal: AbortSignal, language?: ExtensionLocale, capabilities: InvocationCapabilities, resource: Resource | null, arguments: Json, invocation: CommandInvocation | null, taskCleanup?: LegacyTaskCleanupCommandApi }) => Json | void | Promise<Json | void>) => Disposable }
   readonly placements: { show: (id: string, options?: string | PlacementOptions) => Promise<string>, hide: (id: string, options?: string | PlacementOptions) => Promise<string | null> }
   readonly window: { readonly styles: { set: (id: string, css: string) => Promise<void>, remove: (id: string) => Promise<void> } }
   readonly workbench: { readonly panes: readonly PaneSnapshot[], onPanesChange: (listener: (panes: readonly PaneSnapshot[]) => void) => Disposable }

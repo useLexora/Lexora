@@ -319,7 +319,7 @@ bridge.subscribe(async ({ id, method, params }) => {
         throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
       const controller = new AbortController()
       try {
-        result = await commands.get(params.command)(Object.freeze({ signal: controller.signal, capabilities: executionCapabilities(params.scopeId, controller.signal), resource: params.resource, arguments: params.arguments ?? null, invocation: params.invocation ?? null, taskCleanup: params.cleanupToken ? cleanupCommand(params.cleanupToken, controller.signal) : undefined })) ?? null
+        result = await commands.get(params.command)(Object.freeze({ signal: controller.signal, language: params.language, capabilities: executionCapabilities(params.scopeId, controller.signal), resource: params.resource, arguments: params.arguments ?? null, invocation: params.invocation ?? null, taskCleanup: params.cleanupToken ? cleanupCommand(params.cleanupToken, controller.signal) : undefined })) ?? null
       }
       finally { controller.abort() }
     }

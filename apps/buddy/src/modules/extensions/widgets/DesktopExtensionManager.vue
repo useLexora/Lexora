@@ -11,6 +11,7 @@ import { useRouter } from 'vue-router'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useExtensionContext } from '../extensionContext'
+import { extensionDisplay } from '../extensionDisplay'
 import { extensionLabels, extensionVerificationError } from '../extensionLabels'
 import DesktopExtensionWorkbench from '../layouts/DesktopExtensionWorkbench.vue'
 import { useExtensionCatalog } from '../state/useExtensionCatalog'
@@ -263,10 +264,10 @@ onScopeDispose(() => {
   </NModal>
   <DesktopExtensionInstallReview v-if="review" :key="review.token" :review="review" :language="language" :busy="state.busyIds.has(review.manifest.id)" @cancel="cancel" @install="install" />
   <DesktopExtensionIncompatibleReview v-if="incompatibleReview" :review="incompatibleReview" :language="language" @close="cancel" />
-  <DesktopExtensionUninstallDialog v-if="removing && removalImpact" :name="removing.manifest.name" :impact="removalImpact" :language="language" :busy="state.busyIds.has(removing.manifest.id)" @cancel="cancelRemoval" @remove="remove" />
+  <DesktopExtensionUninstallDialog v-if="removing && removalImpact" :name="extensionDisplay(removing.manifest, language).name" :impact="removalImpact" :language="language" :busy="state.busyIds.has(removing.manifest.id)" @cancel="cancelRemoval" @remove="remove" />
   <NModal :show="!!selected" preset="card" :title="labels.diagnostics" class="extension-dialog" @update:show="value => { if (!value) diagnostics = null }">
     <template v-if="selected">
-      <h2>{{ selected.manifest.name }}</h2>
+      <h2>{{ extensionDisplay(selected.manifest, language).name }}</h2>
       <p>{{ selected.manifest.author || (language === 'en-US' ? 'Unsigned' : '未署名') }}</p>
       <p><code>{{ selected.manifest.id }}</code></p>
       <p>{{ selected.source ? (language === 'en-US' ? 'Marketplace' : '插件市场') : (language === 'en-US' ? 'Local installation' : '本地安装') }}</p>

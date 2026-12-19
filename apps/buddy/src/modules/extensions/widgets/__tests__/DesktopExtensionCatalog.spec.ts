@@ -22,6 +22,60 @@ afterEach(() => {
   for (const action of cleanup.splice(0).reverse()) action()
 })
 
+it('switches card language without losing the current search or replacing the original metadata', async () => {
+  const language = shallowRef('zh-CN')
+  const manifest = extensionManifestSchema.parse({
+    schemaVersion: 1,
+    id: 'tests.local',
+    name: 'Model Studio',
+    description: 'Run on device',
+    tags: ['offline'],
+    version: '1.0.0',
+    apiVersion: 4,
+    engines: { lexora: '*' },
+    contributes: {},
+    localizations: { 'zh-CN': { description: '在设备上运行', tags: ['离线'] }, 'en-US': { name: 'Local Studio' } },
+  })
+  const snapshot: ExtensionCatalogSnapshot = {
+    plugins: [{ manifest, repository: 'https://example.test', artifact: { url: 'https://example.test/plugin.zip', sha256: '1'.repeat(64), size: 100 }, compatible: true, incompatibility: null }],
+    invalidEntries: 0,
+    error: null,
+    stale: false,
+    cachedAt: null,
+  }
+  context.read = () => ({ language, state: { installed: shallowRef([]), unavailable: shallowRef([]), busyIds: new Set<string>() } })
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp(DesktopExtensionCatalog, { snapshot, loading: false, error: false })
+  cleanup.push(() => {
+    app.unmount()
+    root.remove()
+  })
+  app.mount(root)
+  const input = root.querySelector('input')!
+  const card = () => root.querySelector('[data-catalog-id="tests.local"]')?.textContent
+  async function search(value: string) {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+  await search('LOCAL STUDIO')
+  expect(card()).toContain('Model Studio')
+  expect(card()).toContain('在设备上运行')
+  expect(card()).toContain('离线')
+  language.value = 'en-US'
+  await nextTick()
+  expect(input.value).toBe('LOCAL STUDIO')
+  expect(card()).toContain('Local Studio')
+  expect(card()).toContain('Run on device')
+  expect(card()).toContain('offline')
+  await search('missing')
+  expect(card()).toBeUndefined()
+  await search('离线')
+  expect(card()).toContain('Local Studio')
+  expect(manifest.name).toBe('Model Studio')
+})
+
 it('shows only the loading spinner without an empty placeholder while loading the catalog', async () => {
   let resolveFirst!: (value: ExtensionCatalogSnapshot) => void
   let resolveSecond!: (value: ExtensionCatalogSnapshot) => void
