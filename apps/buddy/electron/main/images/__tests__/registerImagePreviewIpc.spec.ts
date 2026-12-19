@@ -89,7 +89,7 @@ describe('windows native image preview', () => {
     })
     const child = f.child()
     const options = native.create.mock.calls[0]![0]
-    expect(options).toMatchObject({ ...f.owner.getContentBounds(), parent: f.owner, frame: false, thickFrame: false, modal: true, roundedCorners: false, fullscreenable: false, show: false, skipTaskbar: true })
+    expect(options).toMatchObject({ ...f.owner.getContentBounds(), parent: f.owner, frame: false, thickFrame: false, modal: true, movable: true, roundedCorners: false, fullscreenable: false, show: false, skipTaskbar: true })
     expect(options.backgroundColor).toBe('#17181b')
     expect(options.webPreferences).toMatchObject({ session: f.owner.webContents.session, nodeIntegration: false, webviewTag: false, contextIsolation: true, sandbox: true, devTools: false, webSecurity: true, disableHtmlFullscreenWindowResize: true })
     expect(options.webPreferences?.preload).toBeUndefined()
