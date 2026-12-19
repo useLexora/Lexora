@@ -18,6 +18,8 @@ interface GeometryOptions {
   scrollPaddingStart: number
   getScrollElement: () => HTMLElement
   getItemKey: (index: number) => string
+  measureElement: (element: HTMLElement, entry: undefined, instance: GeometryVirtualizer) => number
+  scrollToFn: (offset: number, options: { adjustments?: number }, instance: GeometryVirtualizer) => void
   observeElementRect: (instance: GeometryVirtualizer, callback: (rect: Rect) => void) => () => void
 }
 
@@ -42,6 +44,18 @@ class GeometryVirtualizer {
     return this.options.getScrollElement()
   }
 
+  get scrollOffset() {
+    return this.scrollElement.scrollTop
+  }
+
+  get measurementsCache() {
+    return this.getVirtualItems()
+  }
+
+  indexFromElement(element: HTMLElement) {
+    return Number(element.dataset.index)
+  }
+
   setOptions(options: GeometryOptions) {
     this.options = options
   }
@@ -64,6 +78,8 @@ class GeometryVirtualizer {
   getOffsetForIndex(index: number) {
     return [this.options.paddingStart + index * geometry.rowHeight - this.options.scrollPaddingStart, 'start'] as const
   }
+
+  cancelScroll() {}
 
   scrollToIndex(index: number) {
     const element = this.options.getScrollElement()
@@ -378,6 +394,48 @@ function expectTarget(fixture: Awaited<ReturnType<typeof mountViewport>>, target
 }
 
 describe('transcript resize and explicit navigation ordering', () => {
+  it('keeps the unrounded scroll target for the next resize until the reader takes over', async () => {
+    const f = await mountViewport()
+    f.instance.options.scrollToFn(235, {}, f.instance)
+    f.scrollport.scrollTop = 235 + 1 / 3
+    expect(f.handle.captureScrollAnchor()).toMatchObject({
+      messageOffsetTop: -11,
+      metrics: { scrollTop: f.scrollport.scrollTop },
+    })
+    f.scrollport.dispatchEvent(new WheelEvent('wheel'))
+    expect(f.handle.captureScrollAnchor()?.messageOffsetTop).toBeCloseTo(-11 - 1 / 3)
+  })
+
+  it.each(['reading', 'restoring'])('ignores fractional zoom jitter but compensates a real header change while %s', async (state) => {
+    const f = await mountViewport()
+    const row = f.measured(2)
+    row.dataset.index = '2'
+    row.dataset.virtualRowKey = 'row-2'
+    row.innerHTML = '<div data-message-id="message-2"><div class="buddy-chat-message__body"></div></div>'
+    const body = row.querySelector('.buddy-chat-message__body')!
+    function measure(inset: number) {
+      body.getBoundingClientRect = () => DOMRect.fromRect({ y: inset })
+      f.instance.options.measureElement(row, undefined, f.instance)
+    }
+
+    const inset = 43.989013671875
+    const jitter = 43.9888916015625
+    if (state === 'restoring')
+      f.handle.restoreScrollAnchor({ ...f.handle.captureScrollAnchor()!, contentOffsetTop: inset })
+    else
+      measure(inset)
+    measure(jitter)
+    expect(f.scrollport.scrollTop).toBe(234)
+    measure(inset)
+    measure(inset + 32)
+    expect(f.scrollport.scrollTop).toBe(266)
+    measure(jitter + 32)
+    expect(f.scrollport.scrollTop).toBe(266)
+    f.report()
+    expect(f.observations.at(-1)?.scrollTop).toBe(266)
+    expect(f.handle.captureScrollAnchor()?.contentOffsetTop).toBe(jitter + 32)
+  })
+
   it('restores the reading anchor after a resize when no newer navigation supersedes it', async () => {
     const fixture = await mountViewport()
     expect(fixture.handle.captureScrollAnchor()).toMatchObject({ rowKey: 'row-2', messageOffsetTop: -10 })
