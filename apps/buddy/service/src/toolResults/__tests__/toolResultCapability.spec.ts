@@ -82,7 +82,7 @@ async function fixture(linuxWorkspace: LinuxWorkspace = ssh, profile: BuddyExecu
       writeBytes: workspace.writeBytes.bind(workspace),
     },
     canUseImageReader: () => state.allowImage,
-    linuxImageReading: {
+    imageReading: {
       store: {} as never,
       async readImage({ images, question, signal }) {
         signal.throwIfAborted()

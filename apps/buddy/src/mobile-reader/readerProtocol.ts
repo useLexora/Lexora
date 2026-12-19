@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import { z as schema } from 'zod'
-import { productReadActivityStepDetailResultSchema } from '../../shared/productProtocol/activityStepDetail'
+import { productActivityImageSchema, productReadActivityStepDetailResultSchema } from '../../shared/productProtocol/activityStepDetail'
 import { productReadLiveTextResultSchema, productTextRangeSchema } from '../../shared/productProtocol/messageText'
 import { productBranchSchema, productRunSchema } from '../../shared/productProtocol/queries'
 import { productActivityGroupSchema, productActivityStepSchema, productTurnMessageSchema } from '../../shared/productProtocol/turns'
@@ -61,7 +61,7 @@ export const readerMessageSchema = schema.object({
     }).strict().optional(),
   }).strict()),
 }).strict()
-const stepDetail = schema.object({ loading: schema.boolean(), text: schema.string().optional(), error: schema.string().optional(), notice: schema.string().optional(), resourceId: id.optional() }).strict()
+const stepDetail = schema.object({ image: productActivityImageSchema.optional(), loading: schema.boolean(), text: schema.string().optional(), error: schema.string().optional(), notice: schema.string().optional(), resourceId: id.optional() }).strict()
 const steps = schema.object({ items: schema.array(productActivityStepSchema.extend({ detail: stepDetail.optional() })), nextCursor: schema.string().nullable(), loading: schema.boolean(), failed: schema.boolean(), stale: schema.boolean().optional() }).strict()
 export const readerEntrySchema = schema.object({ id, continuation: schema.boolean(), messages: schema.array(readerMessageSchema), activityGroup: productActivityGroupSchema.optional(), steps: steps.optional() }).strict()
 export const readerTranscriptSchema = schema.object({ events: schema.array(publicRunEventSchema), loaded: schema.boolean().optional(), error: schema.string().nullable().optional(), append: schema.boolean().optional() }).strict()

@@ -1,5 +1,5 @@
 import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
-import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
+import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { ImageBlobStore } from '../attachments/ImageBlobStore'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
@@ -10,20 +10,17 @@ import { Buffer } from 'node:buffer'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
-import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
-import { filePaths } from '../../../platform/filesystem/filePaths'
 import { imageReadingLimits } from '../../../shared/images/ocrService'
 import { readToolMediaReference } from '../agent/context/ToolMediaReference'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
-import { resolveGrantedPath } from '../directories/resolveGrantedPath'
-import { detectReadingImageMime } from './detectReadingImageMime'
 import { imageReadingRequest } from './imageReadingRequest'
 import { imageReadingToolResult } from './imageReadingToolResult'
+import { imageContent, imageFilePaths, parseImageSource, readImageFile } from './imageSources'
 import { IMAGE_TOOLS } from './imageToolGroup'
 
 export const IMAGE_READING_TOOL_NAME = IMAGE_TOOLS.read.name
 export const imageReadingParameters = Type.Object({
-  images: Type.Array(Type.String({ minLength: 1, maxLength: 8192 }), { minItems: 1, maxItems: imageReadingLimits.maxImages, uniqueItems: true, description: 'Image paths from attachment resources or generated outputs, or exact image:<sha256> references returned by tools. Order defines image numbers. Include all images needed for a comparison in one call.' }),
+  images: Type.Array(Type.String({ minLength: 1, maxLength: 8192 }), { minItems: 1, maxItems: imageReadingLimits.maxImages, uniqueItems: true, description: 'Workspace-relative or absolute paths, attachment:<attachmentId>, artifact:<artifactId>, or inspection-only image:<sha256> handles from tools. Order defines image numbers. Include all images needed for a comparison in one call.' }),
   question: Type.String({ minLength: 1, maxLength: 8192, description: 'The specific visual question to resolve, including what to compare or verify. The host also supplies the current user request.' }),
   operation: Type.Optional(Type.Union([Type.Literal('understand'), Type.Literal('extract'), Type.Literal('document')], { description: 'understand (default): visual questions and comparisons. extract: verbatim visible text only. document: headings, reading order and tables.' })),
 })
@@ -35,10 +32,11 @@ export const IMAGE_READING_DISCLOSURE: BuddyToolDisclosurePolicy = {
   tools: [IMAGE_TOOLS.read],
 }
 
-interface ImageReadingOptions {
+interface ImageReadingOptions extends Pick<BuddyCapabilityContext, 'getExecutionInputFiles'> {
   cwd: string
   store: ImageBlobStore
   readImage: ImageReader
+  readSnapshot?: (reference: string, maxBytes: number, signal: AbortSignal) => Promise<Buffer>
 }
 
 export type ImageReadingExtensionOptions = ImageReadingOptions & ({
@@ -49,28 +47,18 @@ export type ImageReadingExtensionOptions = ImageReadingOptions & ({
   linux: Pick<LinuxSessionWorkspace, 'bytes'> & {
     signal: AbortSignal
     assertCurrent: (toolCallId: string, input: unknown) => void
-    readSnapshot: (reference: string, maxBytes: number, signal: AbortSignal) => Promise<Buffer>
   }
   writeMaterial?: never
 })
-
-function isLinuxSnapshot(reference: string): boolean {
-  return /^(?:attachment|artifact):[\w.-]{1,256}$/.test(reference)
-}
-
-function invalidReference(value: string, linux: boolean): boolean {
-  return (value.startsWith('image:') && !isImageReference(value))
-    || (linux && /^(?:attachment|artifact):/.test(value) && !isLinuxSnapshot(value))
-}
 
 export function createImageReadingCapability(options: ImageReadingExtensionOptions): BuddyCapability {
   return {
     classify(event) {
       if (event.toolName !== IMAGE_READING_TOOL_NAME)
         return null
-      if (!Check(imageReadingParameters, event.input) || event.input.images.some(value => invalidReference(value, !!options.linux)))
+      if (!Check(imageReadingParameters, event.input) || event.input.images.some(value => !parseImageSource(value)))
         return createToolClassificationFailure('VALIDATION_FAILED')
-      const paths = event.input.images.filter(value => !isImageReference(value) && !(options.linux && isLinuxSnapshot(value)))
+      const paths = imageFilePaths(event.input.images)
       return { access: 'read', paths: paths.map(path => ({ mode: 'existing', path })) }
     },
     disclosure: [IMAGE_READING_DISCLOSURE],
@@ -89,9 +77,7 @@ export function createImageReadingTool(options: ImageReadingExtensionOptions) {
     label: 'Inspect images',
     description: [
       'Answer visual questions about one or more images using the configured image reader.',
-      options.linux
-        ? 'Use authorized Linux paths, attachment:<attachmentId> or artifact:<artifactId> for visible task snapshots, or image:<sha256> from tools on this branch. Snapshot handles are not filesystem paths.'
-        : 'Accepts local paths and saved tool-image references.',
+      'Use paths in the current environment, attachment:<attachmentId> or artifact:<artifactId> from this task, or inspection-only image:<sha256> from tools on this branch.',
       'Returns images for native vision or sourced observations from the independent vision model; a text-only chat model can use this tool. This inspects images, it does not generate or deliver them.',
     ].join(' '),
     parameters: imageReadingParameters,
@@ -100,24 +86,32 @@ export function createImageReadingTool(options: ImageReadingExtensionOptions) {
       'Use understand for visual states, colors, positions, charts and image comparisons. extract transcribes text and cannot establish selected controls or switch states. To verify a generated or edited image, inspect its returned output path against the user requirements; successful generation alone does not establish visual correctness.',
     ],
     async execute(toolCallId, input, signal, _onUpdate, context) {
-      if (!Check(imageReadingParameters, input) || input.images.some(value => invalidReference(value, !!options.linux)) || !context.model)
+      if (!Check(imageReadingParameters, input) || input.images.some(value => !parseImageSource(value)) || !context.model)
         throw new Error('VALIDATION_FAILED')
       const toolSignal = signal ?? context.signal ?? new AbortController().signal
       const executionSignal = options.linux ? AbortSignal.any([options.linux.signal, toolSignal]) : toolSignal
       executionSignal.throwIfAborted()
-      options.linux?.assertCurrent(toolCallId, input)
+      const checkInputs = () => {
+        if (options.getExecutionInputFiles)
+          return options.getExecutionInputFiles(toolCallId, IMAGE_READING_TOOL_NAME, input)
+        options.linux?.assertCurrent(toolCallId, input)
+      }
+      const approved = checkInputs()
+      if (approved && approved.length !== imageFilePaths(input.images).length)
+        throw new Error('TOOL_AUTHORIZATION_UNAVAILABLE')
+      const files = approved?.values()
       const images: ImageReadingImage[] = []
       let remainingBytes: number = imageReadingLimits.inputBytes
       for (const reference of input.images) {
         executionSignal.throwIfAborted()
         if (remainingBytes <= 0)
           throw new Error('IMAGE_READING_UNSUPPORTED')
-        const image = await readSource(reference, toolCallId, context, options, executionSignal, remainingBytes)
+        const image = await readSource(reference, toolCallId, context, options, executionSignal, remainingBytes, files)
         remainingBytes -= Buffer.byteLength(image.image.data, 'base64')
         images.push(image)
       }
       executionSignal.throwIfAborted()
-      options.linux?.assertCurrent(toolCallId, input)
+      checkInputs()
       const result = await options.readImage({
         images,
         request: imageReadingRequest(context),
@@ -131,9 +125,10 @@ export function createImageReadingTool(options: ImageReadingExtensionOptions) {
   })
 }
 
-async function readSource(reference: string, toolCallId: string, context: ExtensionToolContext, options: ImageReadingExtensionOptions, signal: AbortSignal, remainingBytes: number): Promise<ImageReadingImage> {
-  if (isImageReference(reference)) {
-    const hash = reference.slice('image:'.length)
+async function readSource(reference: string, toolCallId: string, context: ExtensionToolContext, options: ImageReadingExtensionOptions, signal: AbortSignal, remainingBytes: number, approvedFiles?: Iterator<string>): Promise<ImageReadingImage> {
+  const source = parseImageSource(reference)!
+  if (source.kind === 'inspection') {
+    const { hash } = source
     for (const entry of context.sessionManager.getBranch()) {
       const media = entry.type === 'message' ? readToolMediaReference(entry.message) : null
       const image = media?.images.find(image => image.sha256 === hash)
@@ -146,23 +141,19 @@ async function readSource(reference: string, toolCallId: string, context: Extens
     throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
   }
   let bytes: Buffer
-  if (options.linux) {
-    bytes = isLinuxSnapshot(reference)
-      ? await options.linux.readSnapshot(reference, remainingBytes, signal)
-      : await options.linux.bytes(reference, remainingBytes, signal)
+  if (source.kind === 'file') {
+    bytes = await readImageFile(source.path, {
+      cwd: context.cwd || options.cwd,
+      workspace: options.linux,
+      approvedPath: approvedFiles?.next().value,
+      grants: options.linux ? [] : options.getGrants(toolCallId),
+    }, remainingBytes, signal)
   }
   else {
-    const path = filePaths.resolveInput(reference, context.cwd || options.cwd)
-    const resolved = await resolveGrantedPath(options.getGrants(toolCallId), path, 'existing')
-    bytes = await readBoundedFile(resolved.root, resolved.canonicalPath, remainingBytes, signal)
+    if (!options.readSnapshot)
+      throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
+    bytes = await options.readSnapshot(reference, remainingBytes, signal)
   }
-  const mimeType = detectReadingImageMime(bytes)
-  if (!mimeType || bytes.byteLength > remainingBytes)
-    throw new Error('IMAGE_READING_UNSUPPORTED')
   signal.throwIfAborted()
-  return { reference, image: { type: 'image', mimeType, data: bytes.toString('base64') } }
-}
-
-function isImageReference(value: string): boolean {
-  return /^image:[\da-f]{64}$/.test(value)
+  return { reference, image: imageContent(bytes, remainingBytes) }
 }

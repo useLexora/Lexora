@@ -5,7 +5,7 @@ import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageGenerationGateway } from './ImageGenerationGateway'
 import type { ImageGenerationMaterialWriter } from './ImageGenerationMaterialStore'
-import type { ImageReferenceAccess } from './ImageReferenceAccess'
+import type { ImageReferenceItem } from './ImageReferenceAccess'
 import type { ImageRequestStore } from './ImageRequestStore'
 import type { LinuxImageBridge, LinuxImageTarget } from './LinuxImageBridge'
 import { Buffer } from 'node:buffer'
@@ -15,17 +15,21 @@ import { diagnosticTransportCode } from '../../../shared/diagnostics/providerReq
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { readImageFileErrorCode } from '../../../shared/images/imageGeneration'
 import { imageOutputOptionsSchema } from '../../../shared/images/imagePreferences'
+import { imageReadingLimits } from '../../../shared/images/ocrService'
 import { ArtifactPublicationError, preflightGeneratedImageOutput } from '../artifacts/ArtifactService'
 import { ImageGenerationError, readImageGenerationError } from './ImageGenerationGateway'
 import { ImageGenerationMaterialError } from './ImageGenerationMaterialStore'
 import { ImageOperationLifecycle } from './ImageOperationLifecycle'
 import { validateGeneratedImages } from './imageResponseBody'
+import { imageContent, parseGenerationSources, readImageFile } from './imageSources'
 import { IMAGE_TOOLS } from './imageToolGroup'
+import { runNativeImage } from './runNativeImage'
 
 export interface GenerateConversationImageInput {
   output?: Partial<ImageOutputOptions>
   outputPath: string
   prompt: string
+  images?: readonly string[]
   referenceIds?: readonly string[]
 }
 
@@ -52,7 +56,8 @@ export interface ImageGenerationServiceOptions {
     }, writeFiles?: CapturedFileWriter) => Promise<Array<{ id: string, currentPath: string, mimeType: string }>>
   }
   attachmentService: ConversationImageSource
-  referenceAccess: Pick<ImageReferenceAccess, 'authorize'>
+  referenceAccess: { resolve: (ids: readonly string[], signal: AbortSignal) => Pick<ImageReferenceItem, 'sourceKind' | 'referenceId' | 'sizeBytes'>[] }
+  getExecutionInputFiles?: (toolCallId: string, toolName: string, input: unknown) => readonly string[]
   conversationId: string
   cwd: string
   grants: readonly DirectoryGrant[]
@@ -73,12 +78,18 @@ export class ImageGenerationService {
       artifactService: options.artifactService,
       attachmentService: options.attachmentService,
       referenceAccess: options.referenceAccess,
+      getExecutionInputFiles: options.getExecutionInputFiles,
       conversationId: options.conversationId,
       cwd: options.cwd,
       get grants() { return options.grants },
       imageGenerationGateway: options.imageGenerationGateway,
       getImagePreferences: options.getImagePreferences,
     }
+  }
+
+  resolveReferenceIds(ids: readonly string[]) {
+    return this.#options.referenceAccess.resolve(ids, new AbortController().signal)
+      .map(item => `${item.sourceKind}:${item.referenceId}`)
   }
 
   supports(model: Model<Api>): boolean {
@@ -108,19 +119,14 @@ export class ImageGenerationService {
         return { value: { ...completed.result, request: completed.request }, artifactIds: completed.result.artifactIds }
       if (!this.supports(model))
         throw new ImageGenerationError('IMAGE_GENERATION_UNSUPPORTED', { outcome: 'failed' })
-      let references: { artifactIds: string[], images: ImageContent[] } = { artifactIds: [], images: [] }
+      const assertInputs = () => {
+        if (!this.#options.getExecutionInputFiles || !invocation)
+          return
+        return this.#options.getExecutionInputFiles(invocation.toolCallId, IMAGE_TOOLS.generate.name, request)
+      }
+      let references
       try {
-        if (request.referenceIds) {
-          if (!request.referenceIds.length || new Set(request.referenceIds).size !== request.referenceIds.length)
-            throw new Error('INVALID_IMAGE_REFERENCES')
-          if (this.#options.linux) {
-            references = await this.#options.linux.materializeReferences(request.referenceIds, signal)
-          }
-          else {
-            await this.#options.referenceAccess.authorize(request.referenceIds, signal)
-            references = await this.#materializeReferences(request.referenceIds, directories, signal)
-          }
-        }
+        references = await this.#materializeReferences(request, directories, signal, assertInputs())
       }
       catch (cause) {
         signal.throwIfAborted()
@@ -136,7 +142,7 @@ export class ImageGenerationService {
             fingerprint: hash(JSON.stringify({ prompt: request.prompt.trim(), output, references: references.images.map(image => ({ mimeType: image.mimeType, digest: hash(image.data) })) })),
             destination: hash(paths.extname(destination) ? destination : `${destination}.png`),
           }, references.images.map((image, index) => ({
-            referenceId: request.referenceIds![index]!,
+            ...(references.ids[index] ? { referenceId: references.ids[index] } : {}),
             mimeType: image.mimeType,
             sha256: createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex'),
           })))
@@ -166,12 +172,14 @@ export class ImageGenerationService {
         if (!target && (!writeMaterial || !writeFiles))
           throw new ImageGenerationError('IMAGE_GENERATION_FAILED', { outcome: 'failed', diagnostic: { fileErrorCode: 'IMAGE_MATERIAL_UNAVAILABLE' } })
         linux?.assertCurrent()
+        assertInputs()
         progress('processing')
         const generated = await this.#options.imageGenerationGateway.generate({
           requestId: receipt?.request.requestId ?? randomUUID(),
           onSubmitting: async () => {
             await receipt?.submitting()
             linux?.assertCurrent()
+            assertInputs()
             submitted = true
             stage = 'submitting'
           },
@@ -213,7 +221,7 @@ export class ImageGenerationService {
               grants: directories,
               images: generated.images,
               outputPath: request.outputPath.trim(),
-              sourceArtifactId: references.artifactIds.at(-1) ?? null,
+              sourceArtifactId: references.sourceArtifactId,
             }, writeFiles)
         artifactIds = artifacts.map(artifact => artifact.id)
         const outputs = artifacts.map(artifact => ({ artifactId: artifact.id, path: target?.path ?? artifact.currentPath, mimeType: artifact.mimeType }))
@@ -242,29 +250,71 @@ export class ImageGenerationService {
   }
 
   async #materializeReferences(
-    referenceIds: readonly string[],
+    request: GenerateConversationImageInput,
     grants: readonly DirectoryGrant[],
     signal: AbortSignal,
-  ): Promise<{ artifactIds: string[], images: ImageContent[] }> {
-    const { artifactService, attachmentService, conversationId } = this.#options
-    const artifactIds: string[] = []
+    approved?: readonly string[],
+  ) {
+    const sources = parseGenerationSources(request)
+    if (!sources)
+      throw new Error('INVALID_IMAGE_REFERENCES')
+    const { cwd, linux, referenceAccess } = this.#options
+    if (approved && approved.length !== sources.filter(source => source.kind === 'file').length)
+      throw new Error('TOOL_AUTHORIZATION_UNAVAILABLE')
+    const ids = sources.map(source => 'id' in source ? source.id : undefined)
+    const selected = ids.filter(id => id !== undefined)
+    const items = selected.length ? referenceAccess.resolve(selected, signal) : []
     const images: ImageContent[] = []
-    for (const referenceId of referenceIds) {
+    let sourceArtifactId: string | null = null
+    let remaining: number = imageReadingLimits.inputBytes
+    let fileIndex = 0
+    let itemIndex = 0
+    for (const source of sources) {
       signal.throwIfAborted()
-      let materialized: Awaited<ReturnType<ConversationImageSource['materializeConversationImages']>>
-      try {
-        materialized = await artifactService.materializeConversationImages(conversationId, [referenceId], { cwd: this.#options.cwd, grants, signal })
-        artifactIds.push(referenceId)
+      if (remaining <= 0)
+        throw new Error('IMAGE_READING_UNSUPPORTED')
+      let image: ImageContent
+      if (source.kind === 'file') {
+        const bytes = await readImageFile(source.path, { cwd, grants, workspace: linux?.workspace, approvedPath: approved?.[fileIndex++] }, remaining, signal)
+        image = imageContent(bytes, remaining)
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType))
+          throw new Error('IMAGE_READING_UNSUPPORTED')
+        await runNativeImage(bytes, { operation: 'validate', options: { mimeType: image.mimeType } }, signal)
       }
-      catch (error) {
-        if ((error as { code?: unknown }).code !== 'ARTIFACT_NOT_FOUND')
-          throw error
-        materialized = await attachmentService.materializeConversationImages(conversationId, [referenceId])
+      else {
+        const item = items[itemIndex++]
+        if (!item || item.referenceId !== source.id || (source.kind !== 'legacy' && item.sourceKind !== source.kind) || item.sizeBytes > remaining)
+          throw new Error('IMAGE_REFERENCE_MISMATCH')
+        if (item.sourceKind === 'artifact')
+          sourceArtifactId = item.referenceId
+        image = await this.#readResource(item, grants, remaining, signal)
       }
-      if (materialized.images.length !== 1 || materialized.records.length !== 1 || materialized.records[0]!.id !== referenceId)
-        throw new Error('IMAGE_REFERENCE_MISMATCH')
-      images.push(materialized.images[0]!)
+      remaining -= Buffer.byteLength(image.data, 'base64')
+      if (remaining < 0)
+        throw new Error('IMAGE_READING_UNSUPPORTED')
+      images.push(image)
     }
-    return { artifactIds, images }
+    return { ids, images, sourceArtifactId }
+  }
+
+  async #readResource(
+    { sourceKind, referenceId }: Pick<ImageReferenceItem, 'sourceKind' | 'referenceId'>,
+    grants: readonly DirectoryGrant[],
+    remaining: number,
+    signal: AbortSignal,
+  ): Promise<ImageContent> {
+    const { linux, artifactService, attachmentService, conversationId, cwd } = this.#options
+    if (linux) {
+      const bytes = await linux.readSnapshot(`${sourceKind}:${referenceId}`, remaining, signal, 'generation')
+      const image = imageContent(bytes, remaining)
+      await runNativeImage(bytes, { operation: 'validate', options: { mimeType: image.mimeType } }, signal)
+      return image
+    }
+    const { images, records } = sourceKind === 'artifact'
+      ? await artifactService.materializeConversationImages(conversationId, [referenceId], { cwd, grants, signal })
+      : await attachmentService.materializeConversationImages(conversationId, [referenceId])
+    if (images.length !== 1 || records.length !== 1 || records[0]!.id !== referenceId)
+      throw new Error('IMAGE_REFERENCE_MISMATCH')
+    return images[0]!
   }
 }

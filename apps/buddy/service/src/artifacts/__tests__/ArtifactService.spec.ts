@@ -177,7 +177,7 @@ describe('artifactService', () => {
       grants: f.grants,
       artifactService: f.service,
       attachmentService: { materializeConversationImages: async () => ({ images: [], records: [] }) },
-      referenceAccess: { authorize: () => {} },
+      referenceAccess: { resolve: () => [] },
       imageGenerationGateway: { supports: () => true, generate: async (input) => {
         await expect(readFile(join(f.workspace, 'output'))).rejects.toMatchObject({ code: 'ENOENT' })
         await input.onSubmitting?.()

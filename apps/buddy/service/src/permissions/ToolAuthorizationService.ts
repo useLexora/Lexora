@@ -48,6 +48,7 @@ export interface ToolExecutionPermit {
   readonly classification: BuddyToolClassification
   readonly executionProfile: BuddyExecutionProfile
   readonly grants: readonly DirectoryGrant[]
+  readonly inputFiles?: readonly string[]
   readonly lifetime: AbortSignal
 }
 
@@ -169,30 +170,68 @@ export class ToolAuthorizationService {
         return null
       await run.flushProjectedEvents()
       const cwd = declared.executionCwd ?? options.cwd
-      const decision = await this.#engine.decide({
-        access: declared.access,
-        networkPermission,
+      const request = {
         approvalAvailable: options.approvalAvailable,
-        approvalPolicy: declared.networkManaged && declared.access === 'network' ? 'policy' : settings.approvalPolicy,
-        approval: declared.approval,
+        approvalPolicy: settings.approvalPolicy,
         arguments: event.input,
         cwd,
+        grants: options.getGrants(),
+        owner: options.owner,
+        profile: settings.executionProfile,
+        fileAccessLimit: options.fileAccessLimit,
+        toolName: event.toolName,
+      }
+      const { decision, paths: targets } = await this.#engine.decideWithPaths({
+        ...request,
+        access: declared.access,
+        networkPermission,
+        approvalPolicy: declared.networkManaged && declared.access === 'network' ? 'policy' : settings.approvalPolicy,
+        approval: declared.approval,
         forceAsk: declared.forceAsk,
         requireApproval: declared.requireApproval,
         shellBoundary: declared.shellBoundary,
         shellDialect: declared.shellDialect,
-        grants: options.getGrants(),
         sandboxDirectories: options.getSandboxDirectories?.(run),
-        owner: options.owner,
         paths: declared.paths,
-        profile: settings.executionProfile,
-        fileAccessLimit: options.fileAccessLimit,
-        toolName: event.toolName,
       })
       signal.throwIfAborted()
       if (decision.type === 'deny')
         return decision.code
 
+      let inputFiles = declared.access === 'read' && declared.paths?.length ? targets.map(target => target.canonicalPath) : undefined
+      if (!resource.network && declared.readPaths?.length) {
+        const { decision: read, paths } = await this.#engine.decideWithPaths({
+          ...request,
+          access: 'read',
+          paths: declared.readPaths.map(path => ({ mode: 'existing', path })),
+        })
+        signal.throwIfAborted()
+        if (read.type === 'deny')
+          return read.code
+        if (paths.length !== declared.readPaths.length || paths.some(path => !path.isFile))
+          return 'INVALID_PATH'
+        inputFiles = paths.map(path => path.canonicalPath)
+        if (new Set(inputFiles).size !== inputFiles.length)
+          return 'VALIDATION_FAILED'
+        if (read.type === 'ask') {
+          const approval = await options.approvalService.request({
+            linuxTarget: declared.executionTarget === 'desktop' ? undefined : options.linuxTarget,
+            arguments: event.input,
+            cwd,
+            kind: read.kind,
+            paths: toPathReview(read),
+            runId: run.runId,
+            runSignal: AbortSignal.any([run.signal, lifetime]),
+            signal,
+            summary: read.summary,
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+          })
+          signal.throwIfAborted()
+          if (approval.decision === 'denied')
+            return 'APPROVAL_DENIED'
+        }
+      }
       if (decision.type === 'ask') {
         const persistentDirectory = decision.grant ?? (decision.sandboxDirectory?.access === 'write'
           ? { owner: options.owner, root: decision.sandboxDirectory.path }
@@ -305,6 +344,7 @@ export class ToolAuthorizationService {
           classification: { ...declared, paths: declared.paths ? copyEventSnapshot(declared.paths) : undefined },
           executionProfile: options.fileAccessLimit === 'read_only' ? 'read_only' : settings.executionProfile,
           grants: copyEventSnapshot(options.getGrants()),
+          inputFiles,
           lifetime,
         })
         this.#permits.set(run, permits)

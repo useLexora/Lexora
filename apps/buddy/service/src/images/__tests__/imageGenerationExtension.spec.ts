@@ -77,6 +77,7 @@ describe('imageGenerationExtension', () => {
     } as never)
 
     expect(tool).toBeDefined()
+    expect(tool!.prepareArguments!({ prompt: 'Edit', outputPath: 'out.png', referenceIds: ['reference-1'] })).toEqual({ prompt: 'Edit', outputPath: 'out.png', images: ['artifact:reference-1'] })
     const execute = (tool as ToolDefinition).execute as unknown as (
       toolCallId: string,
       input: unknown,
@@ -179,7 +180,7 @@ describe('imageGenerationExtension', () => {
 
   it.each([
     ['IMAGE_GENERATION_REFERENCE_UNAVAILABLE', 'failed', 'No image request was submitted'],
-    ['IMAGE_GENERATION_OUTPUT_UNAVAILABLE', 'failed', 'preserve the intended referenceIds'],
+    ['IMAGE_GENERATION_OUTPUT_UNAVAILABLE', 'failed', 'preserve the intended images'],
     ['IMAGE_GENERATION_INVALID_RESPONSE', 'unknown', 'do not automatically repeat'],
     ['IMAGE_GENERATION_BLOCKED', 'unknown', 'No new image request was submitted'],
   ] as const)('distinguishes preparation failure from an unknown provider result: %s', async (code, outcome, recovery) => {
@@ -322,5 +323,5 @@ function openAiModel(): Model<'openai-responses'> {
 
 function createTestImageExtension(options: Omit<ImageGenerationServiceOptions, 'referenceAccess'> & { getRunId: () => string | undefined }) {
   const materials = new ImageGenerationMaterialStore(options.cwd, options.conversationId)
-  return createImageGenerationExtension({ createFileWriter: () => publication.writeFiles, getRunId: options.getRunId, service: new ImageGenerationService({ ...options, writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => materials.write(image, grants, writeFiles, signal), referenceAccess: { authorize: () => {} } }) })
+  return createImageGenerationExtension({ createFileWriter: () => publication.writeFiles, getRunId: options.getRunId, service: new ImageGenerationService({ ...options, writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => materials.write(image, grants, writeFiles, signal), referenceAccess: { resolve: ids => ids.map(referenceId => ({ referenceId, sourceKind: 'artifact', sizeBytes: png.length })) } }) })
 }

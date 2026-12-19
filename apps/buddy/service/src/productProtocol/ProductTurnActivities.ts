@@ -46,7 +46,7 @@ export interface ActivityIndex {
   settled: (messageId: string) => ProductActivityGroup[]
   steps: (groupId: string, format: 'legacy' | 'ordered') => readonly ProductActivityStep[] | null
   withSummaries: (page: ProductActivityStep[]) => ProductActivityStep[]
-  resolveStep: (groupId: string, stepId: string) => { step: ProductActivityStep, toolCallId: string, fromSequence: number, toSequence: number | null } | null
+  resolveStep: (groupId: string, stepId: string) => { step: ProductActivityStep, toolCallId: string, fromSequence: number, toSequence: number | null, observationSequence: number | null } | null
 }
 export const visibleNarration = `(json_type(m.content_json) = 'text' AND length(trim(json_extract(m.content_json,'$'))) > 0
   OR coalesce(length(trim(json_extract(m.content_json,'$.text'))),0) > 0
@@ -304,8 +304,8 @@ export class ProductTurnActivities {
         const entry = ix.byStepId.get(stepId)
         if (fork || !entry?.fromSequence || entry.bucket.summary.id !== groupId)
           return null
-        const { step, toolCallId, fromSequence, toSequence } = entry
-        return { step: { ...step, status: !live && step.status === 'running' ? 'interrupted' : step.status }, toolCallId, fromSequence, toSequence: toSequence ?? (live && step.status === 'running' ? null : ix.sequence) }
+        const { step, toolCallId, fromSequence, toSequence, observationSequence } = entry
+        return { step: { ...step, status: !live && step.status === 'running' ? 'interrupted' : step.status }, toolCallId, fromSequence, observationSequence, toSequence: toSequence ?? (live && step.status === 'running' ? null : ix.sequence) }
       },
     }
   }

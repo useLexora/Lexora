@@ -147,7 +147,7 @@ async function fixture(environment: LinuxWorkspace = ssh) {
     signal,
     getRunId: () => runId,
     linuxWorkspace: environment,
-    linuxImageReading: {
+    imageReading: {
       store: new ImageBlobStore(join(paths.root, 'images')),
       readImage: async (input) => {
         inspections.push(input)
@@ -195,7 +195,7 @@ async function fixture(environment: LinuxWorkspace = ssh) {
 describe('linux image capabilities', () => {
   it.each([['SSH', ssh], ['WSL', wsl]] as const)('reads %s bytes instead of a same-name host file and orders distinct Core snapshots in one request', async (_, environment) => {
     const f = await fixture(environment)
-    const blob = await f.context.linuxImageReading!.store.put(localPng.toString('base64'))
+    const blob = await f.context.imageReading!.store.put(localPng.toString('base64'))
     const media = { version: 1, images: [{ ...blob, contentIndex: 0, mimeType: 'image/png' }] }
     f.sessionManager.appendMessage({ role: 'toolResult', toolCallId: 'source', toolName: 'fixture', timestamp: 1, isError: false, content: [{ type: 'image', data: '', mimeType: 'image/png' }], buddyToolMedia: media } as never)
     const absolute = posix.join(f.cwd, 'same.png')
@@ -239,6 +239,19 @@ describe('linux image capabilities', () => {
     expect(f.inspections).toEqual([])
     expect(f.inputs).toEqual([])
     expect([...f.files.keys()]).toEqual(['same.png'])
+  })
+
+  it.each([['SSH', ssh], ['WSL', wsl]] as const)('edits ordered %s paths and snapshots without reading or writing a same-name host file', async (_, environment) => {
+    const f = await fixture(environment)
+    const input = { outputPath: 'result', prompt: 'Edit', images: ['same.png', 'attachment:attached', `artifact:${f.snapshot.id}`] }
+    expect(await f.classify(generate, input)).toEqual({ access: 'write', paths: [{ mode: 'create', path: 'result.png' }], readPaths: ['same.png'] })
+    await f.execute(generate, input)
+    expect(f.inputs[0]!.inputImages.map(image => image.data)).toEqual([remotePng, localPng, remotePng].map(bytes => bytes.toString('base64')))
+    expect(f.files.get('result.png')).toEqual(remotePng)
+    expect(await readFile(join(f.root, 'result.png'))).toEqual(localPng)
+    const denied = await f.execute(generate, { ...input, outputPath: 'denied', images: ['host-only.png'] })
+    expect(denied.details).toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE' })
+    expect(f.inputs).toHaveLength(1)
   })
 
   it('uses ordered visible references, writes the approved Linux destination once and returns a verified Core snapshot without a host path', async () => {
@@ -290,7 +303,7 @@ describe('linux image capabilities', () => {
 
   it('declines unavailable tools, refuses overwrite before submission and rechecks permissions after generation', async () => {
     const f = await fixture()
-    const restricted = createLinuxImageCapabilities({ ...f.context, assertExecutionPermit: undefined, linuxImageReading: undefined }, f.services)
+    const restricted = createLinuxImageCapabilities({ ...f.context, assertExecutionPermit: undefined, imageReading: undefined }, f.services)
     expect(restricted.flatMap(capability => capability.disclosure?.flatMap(entry => entry.tools.map(tool => tool.name)))).toEqual(['lexora_image_list'])
     for (const outputPath of ['same.png', '../outside', '/outside/result.png', 'bad.jpg']) {
       const result = await f.execute(generate, { outputPath, prompt: 'Create' })

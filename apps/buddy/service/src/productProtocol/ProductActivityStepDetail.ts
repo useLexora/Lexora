@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { redactSensitiveText, redactShellCommand } from '../../../shared/permissions/approvalReviewPayload'
 import { STEP_DETAIL_TEXT_LIMIT } from '../../../shared/productProtocol/activityStepDetail'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
-import { buddyToolPresentationDeltaSchema, buddyToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
+import { buddyToolPresentationDeltaSchema, buddyToolPresentationSchema, imageToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
 
 const recentSequences = 128
 const maxDeltas = 24
@@ -29,6 +29,22 @@ function display(p: BuddyToolPresentation, output: string | null) {
   if (output)
     fields.push(redactSensitiveText(output))
   return fields.join('\n\n')
+}
+
+export function readActivityImage(db: DatabaseSync, turns: ProductTurnWindow, input: ProductReadActivityStepDetailInput) {
+  const match = turns.resolveStep(input)
+  if (!match || match.step.toolName !== 'lexora_image_generate' || !match.observationSequence)
+    return null
+  const row = db.prepare(`SELECT json_extract(payload_json,'$.presentation') AS card FROM run_events
+    WHERE run_id = ? AND sequence = ? AND event_type = 'tool.completed'
+    AND json_extract(payload_json,'$.toolCallId') = ? AND json_extract(payload_json,'$.toolName') = ?
+    AND json_type(payload_json,'$.presentation') = 'object' AND octet_length(payload_json) <= 1048576`)
+    .get(input.runId, match.observationSequence, match.toolCallId, match.step.toolName)
+  const image = imageToolPresentationSchema.safeParse(typeof row?.card === 'string' ? JSON.parse(row.card) : null)
+  if (!image.success)
+    return null
+  const { artifactIds, generatedCount, status, reference, prompt } = image.data
+  return { card: 'image' as const, artifactIds, generatedCount, status, reference, description: null, prompt: prompt ? redactSensitiveText(prompt) : null }
 }
 
 export function readActivityStepDetail(db: DatabaseSync, turns: ProductTurnWindow, input: ProductReadActivityStepDetailInput) {
