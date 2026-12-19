@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ChatAgentActivityGroup, ChatAgentActivitySummary } from '../../model/transcript/chatAgentActivities'
+import type { ChatAgentToolNode } from '../../model/transcript/chatAgentTurn'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ChevronRight20Regular, ChevronUp20Regular, Thinking20Regular } from '@vicons/fluent'
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
@@ -20,6 +21,7 @@ import { tryUseChatContent } from './chatContentContext'
 import { useChatTranscriptValue } from './chatTranscriptPresentation'
 
 const props = defineProps<{
+  awaitingOutput?: boolean
   group: ChatAgentActivitySummary & { nodes?: ChatAgentActivityGroup['nodes'] }
   language: BuddyLocale
   openEntries?: ReadonlyMap<string, boolean>
@@ -53,16 +55,30 @@ const stateLabel = computed(() => {
 const nodes = computed(() => props.group.nodes ?? [])
 const reasoningSummaryOnly = computed(() => !props.group.nodes && !props.group.toolCount && props.group.reasoningCount > 0)
 const singleTool = computed(() => nodes.value.length === 1 && nodes.value[0]?.kind === 'tool')
-const layout = computed(() => presentChatActivityLayout(nodes.value))
-const singleReasoning = computed(() => layout.value.entries.length === 1 && layout.value.entries[0]?.kind === 'reasoning')
+const singleReasoning = computed(() => nodes.value.length > 0 && nodes.value.every(node => node.kind === 'reasoning'))
 const showAll = computed(() => open.value || singleTool.value || singleReasoning.value)
-const visibleEntries = computed(() => showAll.value ? layout.value.entries : layout.value.entries.filter(entry => entry.kind === 'tool' && entry.toolCallId && entry.progressPlacement === 'inline' && isChatToolActive(entry)))
+const layout = computed(() => {
+  if (showAll.value)
+    return presentChatActivityLayout(nodes.value)
+  const entries: ChatAgentToolNode[] = []
+  let last: ChatAgentToolNode | undefined
+  for (const node of nodes.value) {
+    if (node.kind !== 'tool' || !node.toolCallId || node.progressPlacement !== 'inline')
+      continue
+    last = node
+    if (isChatToolActive(node))
+      entries.push(node)
+  }
+  if (props.awaitingOutput && !entries.length && last?.status === 'completed')
+    entries.push(last)
+  return { entries, compact: null }
+})
 const showBottomCollapse = computed(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details').length > 8)
 const issues = computed(() => nodes.value.filter(node => node.kind === 'tool' && isChatToolIssue(node)))
 const fullSummary = computed(() => summarizeChatActivityCounts(props.group, props.language, Infinity))
 const summary = computed(() => summarizeChatActivity(props.group, props.language))
 
-watch(() => visibleEntries.value.filter(entry => entry.kind !== 'tool-details' && props.openEntries?.get(entry.id)), (entries, _, onCleanup) => {
+watch(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details' && props.openEntries?.get(entry.id)), (entries, _, onCleanup) => {
   let current = true
   onCleanup(() => current = false)
   for (const entry of entries) {
@@ -148,17 +164,18 @@ function collapseFromBottom() {
       <span v-else-if="group.issueCount" class="buddy-chat-activity-group__issues text-warning text-[length:var(--buddy-chat-tool-font-size)]">{{ t('desktop.chat.activityIssueCount', { count: group.issueCount }) }}</span>
     </div>
     <BuddyChatDisclosure>
-      <div v-if="!reasoningSummaryOnly && (showAll || visibleEntries.length)" :id="bodyId" ref="content" class="buddy-chat-activity-group__content min-w-0">
+      <div v-if="!reasoningSummaryOnly && (showAll || layout.entries.length)" :id="bodyId" ref="content" class="buddy-chat-activity-group__content min-w-0" :class="{ 'is-automatic': !open && !hideLiveStatus }">
         <slot v-if="showAll" name="steps" />
-        <template v-for="entry in visibleEntries" :key="entry.id">
+        <template v-for="entry in layout.entries" :key="entry.id">
           <BuddyChatToolRow
             v-if="entry.kind === 'tool'"
             :node="entry" :language="language" :open="openEntries?.get(entry.id) === true"
-            :compact="layout.compact.get(entry.id)?.position"
-            :compact-target="layout.compact.get(entry.id)?.target"
-            :has-next="layout.compact.get(entry.id)?.hasNext"
+            :compact="layout.compact?.get(entry.id)?.position"
+            :compact-target="layout.compact?.get(entry.id)?.target"
+            :has-next="layout.compact?.get(entry.id)?.hasNext"
             :highlighted="highlightedIssue === entry.id"
             :shimmer="singleTool || !open"
+            :show-completed="!showAll"
             @toggle="toggleEntry(entry.id)"
           />
           <BuddyChatDisclosure v-else-if="entry.kind === 'tool-details'">
@@ -228,6 +245,10 @@ function collapseFromBottom() {
   cursor: default;
 
   &:not(:disabled):hover { background: transparent; }
+}
+
+.buddy-chat-activity-group__content.is-automatic[inert] {
+  display: none;
 }
 
 .is-grouped > .buddy-chat-activity-group__content {

@@ -569,7 +569,7 @@ export function createChatAgentTurnReducer(
       pendingInputs.delete(toolCallId)
       tools.set(toolCallId, {
         ...(deferred ? { deferred } : {}),
-        ...((draft || current?.progressPlacement) && event.type !== 'tool.completed' ? { progressPlacement: 'inline' } : {}),
+        ...(draft || current?.progressPlacement ? { progressPlacement: 'inline' } : {}),
         ...(current?.approvalId ? { approvalId: current.approvalId } : {}),
         ...(current?.denialCode ? { denialCode: current.denialCode } : {}),
         ...(current?.errorCode ? { errorCode: current.errorCode } : {}),

@@ -160,11 +160,23 @@ async function copyMessage() {
 <style scoped lang="scss">
 .buddy-chat-message.is-assistant-continuation {
   row-gap: var(--buddy-chat-gap-tight);
+
+  &:first-child {
+    grid-template-rows: minmax(calc(var(--buddy-chat-activity-row-height) + var(--buddy-chat-gap-block)), auto);
+  }
 }
 
 .buddy-chat-message.is-intermediate,
 .buddy-chat-message.is-streaming.is-assistant {
   padding-bottom: var(--buddy-chat-gap-block);
+}
+
+.buddy-chat-message.is-assistant:has(+ .buddy-chat-run-activity) {
+  padding-bottom: var(--buddy-chat-gap-tight);
+
+  &.is-assistant-continuation:first-child {
+    padding-bottom: 0;
+  }
 }
 
 .buddy-chat-message {
