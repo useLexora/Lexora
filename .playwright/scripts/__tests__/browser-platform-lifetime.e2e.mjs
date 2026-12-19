@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import process from 'node:process'
 import { isolatedMouse, nativeClose, popupDocument } from '../fixtures/context-content-windows.mjs'
@@ -429,6 +429,76 @@ test.describe('browser page actions', () => {
     }
   })
 
+  test('saves to the selected directory, keeps files when clearing history and retries from a human action', async ({ buddy }, testInfo) => {
+    const { page, app, click, guest, sourceUrl, url } = await openSource(buddy, 'downloads')
+    const folder = testInfo.outputPath('downloads')
+    const original = testInfo.outputPath('downloads', 'report.txt')
+    const saved = testInfo.outputPath('downloads', 'report (1).txt')
+    await mkdir(folder)
+    await writeFile(original, 'existing')
+    await app.evaluate(({ clipboard, shell }) => {
+      clipboard.writeText = (text) => {
+        globalThis.downloadCopy = text
+      }
+      shell.openPath = async (path) => {
+        globalThis.downloadOpened = path
+        return ''
+      }
+    })
+    await page.evaluate(directory => window.lexoraDesktop.settings.update({ browser: { downloadDirectory: directory, askDownloadLocation: false } }), folder)
+    const records = () => page.evaluate(id => window.lexoraDesktop.browser.listDownloads(id), guest.sessionId)
+    await click('attachment')
+    await expect.poll(records).toMatchObject([{ filename: 'report (1).txt', status: 'completed', hasLink: true }])
+    expect(await readFile(original, 'utf8')).toBe('existing')
+    expect(await readFile(saved, 'utf8')).toBe('downloaded report')
+    await click('slow')
+    await page.getByTestId('browser-downloads').click()
+    const popup = await popupDocument(page, '[data-testid="browser-downloads-panel"]')
+    const panel = popup.getByTestId('browser-downloads-panel')
+    await panel.getByTestId('browser-download-pause').click()
+    await expect(panel.locator('[data-download-status="paused"]')).toContainText('slow.txt')
+    await panel.getByTestId('browser-download-resume').click()
+    await expect(panel.getByTestId('browser-download-pause')).toBeVisible()
+    const completed = panel.locator('[data-download-status="completed"]')
+    await completed.getByRole('button', { name: /report \(1\).txt/ }).click()
+    await expect.poll(() => app.evaluate(() => globalThis.downloadOpened)).toBe(saved)
+    await completed.getByTestId('browser-download-more').click()
+    await popup.getByRole('menuitem', { name: '复制下载链接' }).click()
+    await expect.poll(() => app.evaluate(() => globalThis.downloadCopy)).toBe(`${origin}/report`)
+    await completed.getByTestId('browser-download-more').click()
+    await popup.getByRole('menuitem', { name: '复制文件路径' }).click()
+    await expect.poll(() => app.evaluate(() => globalThis.downloadCopy)).toBe(saved)
+    await completed.getByTestId('browser-download-more').click()
+    const remove = popup.getByRole('menuitem', { name: '移除记录' })
+    await expect(remove).toBeVisible()
+    await panel.getByTestId('browser-downloads-more').click()
+    await expect(remove).toBeHidden()
+    await popup.getByRole('menuitem', { name: '清除已结束的记录' }).click()
+    await expect.poll(records).toMatchObject([{ filename: 'slow.txt', status: 'progressing' }])
+    expect(await readFile(saved, 'utf8')).toBe('downloaded report')
+    await panel.getByTestId('browser-download-cancel').click()
+    await panel.getByTestId('browser-download-retry').click()
+    await expect.poll(records).toMatchObject([{ filename: 'slow.txt', status: 'progressing' }, { status: 'cancelled' }])
+    await panel.getByTestId('browser-download-cancel').click()
+    await expect(panel.locator('[data-download-status="cancelled"]')).toHaveCount(2)
+    expect(await sourceUrl()).toBe(url)
+    await panel.getByTestId('browser-downloads-more').click()
+    await popup.getByRole('menuitem', { name: '下载设置' }).click()
+    const settings = page.getByTestId('browser-download-settings')
+    await expect(settings).toContainText(folder)
+    await settings.getByRole('button', { name: '打开', exact: true }).click()
+    await expect.poll(() => app.evaluate(() => globalThis.downloadOpened)).toBe(folder)
+    await settings.getByRole('switch', { name: '每次下载前询问保存位置' }).click()
+    await settings.getByRole('switch', { name: '下载完成时显示通知' }).click()
+    await settings.getByRole('button', { name: '恢复默认位置' }).click()
+    await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).browser)).toMatchObject({ downloadDirectory: '', askDownloadLocation: true, notifyDownloadComplete: false })
+    await app.evaluate(({ dialog }, selected) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] })
+    }, folder)
+    await settings.getByRole('button', { name: '更改', exact: true }).click()
+    await expect(settings).toContainText(folder)
+  })
+
   test('completes attachment and Blob downloads without navigating the source', async ({ buddy }, testInfo) => {
     const { app, page, id, guest, url, address, sourceUrl, click } = await openSource(buddy, 'downloads')
     const attachment = testInfo.outputPath('report.txt')
@@ -460,7 +530,7 @@ test.describe('browser page actions', () => {
         expect(await sourceUrl()).toBe(url)
         await expect(address).toHaveValue(url)
       }
-      expect(await downloads()).toHaveLength(2)
+      expect(await downloads()).toMatchObject([{ filename: 'generated.txt', hasLink: false }, { filename: 'report.txt', hasLink: true }])
       await click('slow')
       await expect.poll(downloads).toContainEqual(expect.objectContaining({ filename: 'slow.txt', status: 'progressing' }))
       await page.getByTestId('browser-downloads').click()
@@ -472,7 +542,14 @@ test.describe('browser page actions', () => {
       await panel.screenshot({ path: testInfo.outputPath('browser-downloads.png') })
       await panel.getByTestId('browser-download-cancel').click()
       await expect(panel.locator('[data-download-status="cancelled"]')).toContainText('slow.txt')
+      await expect(page.getByTestId('browser-downloads')).toBeHidden()
       await expect(address).toHaveValue(url)
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden()
+      await page.getByTestId('browser-more').click()
+      await popup.getByRole('menuitem', { name: '下载', exact: true }).click()
+      await expect(panel.getByTestId('browser-download-reveal')).toHaveCount(2)
+      await expect(panel.locator('[data-download-status="cancelled"]')).toContainText('slow.txt')
       await page.keyboard.press('Escape')
       await expect(panel).toBeHidden()
       const restored = await page.evaluate(({ sessionId, target }) => window.lexoraDesktop.browser.navigate(sessionId, target), { sessionId: guest.sessionId, target: `${origin}/direct` })

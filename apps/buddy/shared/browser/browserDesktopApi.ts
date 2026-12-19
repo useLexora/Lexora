@@ -1,6 +1,6 @@
 import type { TaskFileTarget } from '../files/taskFileApi'
 import type { BrowserClearDataInput, BrowserClearDataResult, BrowserDataSummary } from './browserData'
-import type { BrowserDownload } from './browserDownloads'
+import type { BrowserDownload, BrowserDownloadAction, BrowserDownloadDirectoryAction } from './browserDownloads'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
 import type { BROWSER_NOTICE_KINDS, BrowserFailureReason } from './primitives'
 import type { BrowserPageOwner } from './session'
@@ -162,8 +162,10 @@ export interface DesktopBrowserSetSurfaceInput {
 export interface DesktopBrowserApi {
   onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => () => void
   listDownloads: (sessionId: string) => Promise<BrowserDownload[]>
-  onDownloadsChanged: (listener: () => void) => () => void
-  downloadAction: (sessionId: string, id: string, action: 'cancel' | 'reveal') => Promise<boolean>
+  onDownloadsChanged: (listener: (completedFilename?: string) => void) => () => void
+  downloadAction: (sessionId: string, id: string, action: BrowserDownloadAction) => Promise<boolean>
+  clearDownloads: (sessionId: string) => Promise<void>
+  downloadDirectory: (action: BrowserDownloadDirectoryAction) => Promise<string | null>
   acquirePresentation: () => Promise<string>
   movePresentation: (input: DesktopBrowserMovePresentationInput) => Promise<void>
   listDetachedSessions: () => Promise<string[]>

@@ -4,9 +4,10 @@ import type { BrowserDataService } from './BrowserDataService'
 import type { BrowserHost } from './BrowserHost'
 import type { BrowserIntegration } from './BrowserIntegration'
 import type { BrowserScreenshotService } from './BrowserScreenshotService'
+import { lstat, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { dialog, ipcMain, session, shell, webContents } from 'electron'
+import { app, clipboard, dialog, ipcMain, session, shell, webContents } from 'electron'
 import { browserClearDataInputSchema, browserClearDataResultSchema, browserDataSummarySchema } from '../../../shared/browser/browserData'
 import {
   browserAttachGuestInputSchema,
@@ -28,10 +29,11 @@ import {
   desktopBrowserGuestDescriptorsSchema,
   desktopBrowserStateSchema,
 } from '../../../shared/browser/browserDesktopSchemas'
-import { browserDownloadActionSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
+import { browserDownloadActionSchema, browserDownloadDirectoryActionSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
 import { browserLocateElementInputSchema, browserPickInputSchema, browserPickResultSchema } from '../../../shared/browser/browserSelection'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
+import { writableDownloadDirectory } from './browserDownloadDestination'
 
 export interface RegisterBrowserDesktopIpcOptions {
   presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present' | 'movePresentation' | 'getDetachedSessions' | 'getContextWindow'>
@@ -176,7 +178,49 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserDownloadAction, (host, input) => {
     const { sessionId, id, action } = browserDownloadActionSchema.parse(input)
-    return host.downloads.act(sessionId, id, action, path => shell.showItemInFolder(path))
+    return host.downloads.act(sessionId, id, action, async (target) => {
+      if (action === 'retry') {
+        requireWorkbenchSurface(sessionId)
+        return host.retryDownload(sessionId, target)
+      }
+      if (action === 'copy-link' || action === 'copy-path') {
+        clipboard.writeText(target)
+        return true
+      }
+      if (!(await lstat(target)).isFile())
+        return false
+      if (action === 'open')
+        return !(await shell.openPath(target))
+      shell.showItemInFolder(target)
+      return true
+    })
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserClearDownloads, (host, input) => {
+    host.downloads.clear(browserSessionInputSchema.parse(input).sessionId)
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDownloadDirectory, async (host, input) => {
+    const action = browserDownloadDirectoryActionSchema.parse(input)
+    if (action === 'default')
+      return app.getPath('downloads')
+    const directory = host.downloads.directory
+    if (action === 'open') {
+      if (!isAbsolute(directory) || !(await stat(directory)).isDirectory() || await shell.openPath(directory))
+        throw new Error('BROWSER_DOWNLOAD_DIRECTORY_UNAVAILABLE')
+      return directory
+    }
+    const window = options.getWindow()
+    if (!window)
+      throw new Error('DESKTOP_REQUIRED')
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openDirectory', 'createDirectory'],
+      ...(isAbsolute(directory) ? { defaultPath: directory } : {}),
+    })
+    if (result.canceled)
+      return null
+    const selected = result.filePaths[0]
+    if (!selected || !writableDownloadDirectory(selected))
+      throw new Error('BROWSER_DOWNLOAD_DIRECTORY_UNAVAILABLE')
+    return selected
   })
   handle(DESKTOP_IPC_CHANNELS.browserListGuests, host => (
     desktopBrowserGuestDescriptorsSchema.parse(host.listGuests())

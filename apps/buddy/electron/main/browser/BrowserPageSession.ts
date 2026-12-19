@@ -23,6 +23,7 @@ import { browserNavigationTarget, BrowserSecurityPolicy, isLoopbackBrowserUrl } 
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
 export interface BrowserPage extends BrowserSecurityPage {
+  downloadURL?: WebContents['downloadURL']
   executeJavaScriptInIsolatedWorld?: WebContents['executeJavaScriptInIsolatedWorld']
   debugger: BrowserSecurityPage['debugger'] & Pick<WebContents['debugger'], 'on' | 'off'>
   isCurrentlyAudible: () => boolean

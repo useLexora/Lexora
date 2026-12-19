@@ -148,11 +148,14 @@ describe('browser page actions', () => {
       const { id } = host.downloads.list(sessionId)[0]!
       const other = host.ensureSession('other').sessionId
       const paths: string[] = []
-      const reveal = (path: string) => paths.push(path)
+      const reveal = (path: string) => {
+        paths.push(path)
+        return true
+      }
       expect(host.downloads.act(other, id, 'cancel', reveal)).toBe(false)
       expect(host.downloads.act(sessionId, id, 'reveal', reveal)).toBe(false)
       item.emit('done', {}, 'completed')
-      expect(host.downloads.list(sessionId)).toEqual([{ id, filename: 'saved.txt', status: 'completed', receivedBytes: 12, totalBytes: 12 }])
+      expect(host.downloads.list(sessionId)).toEqual([{ id, filename: 'saved.txt', status: 'completed', receivedBytes: 12, totalBytes: 12, hasLink: true }])
       expect(host.downloads.list(other)).toEqual([])
       expect(host.downloads.act(other, id, 'reveal', reveal)).toBe(false)
       expect(host.downloads.act(sessionId, id, 'reveal', reveal)).toBe(true)
