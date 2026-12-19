@@ -35,6 +35,7 @@ export type PerformAction = (action: ImagePreviewAction, src: string) => Promise
 export type ImagePreviewRequest
   = | { type: 'ready' | 'close' }
     | { type: 'select', index: number }
+    | { type: 'retry', id: string }
     | { type: 'action', action: ImagePreviewAction, src: string, id: number }
 
 export type ImagePreviewResponse

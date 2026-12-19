@@ -9,16 +9,16 @@ it('keeps the exact opened bytes until release and invalidates the previous URL 
   const load = vi.fn().mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response('second'))
   const first = await session.open('a', src, 'photo.jpeg', load)
   expect(first).toMatchObject({ name: 'photo.jpeg', mimeType: 'image/jpeg' })
-  expect(await (await session.response(first.src)).text()).toBe('first')
+  expect(await session.response(first.src)!.text()).toBe('first')
   expect(await session.current('a').image.text()).toBe('first')
   expect(load).toHaveBeenCalledTimes(1)
   const second = await session.open('b', src, undefined, load)
   session.release('a')
-  expect((await session.response(first.src)).status).toBe(404)
+  expect(session.response(first.src)).toBeUndefined()
   expect(() => session.current('a')).toThrow()
-  expect(await (await session.response(second.src)).text()).toBe('second')
+  expect(await session.response(second.src)!.text()).toBe('second')
   session.release('b')
-  expect((await session.response(second.src)).status).toBe(404)
+  expect(session.response(second.src)).toBeUndefined()
 })
 
 it('aborts a slow selection without letting it replace the latest result', async () => {
@@ -37,7 +37,7 @@ it.each(['file:///tmp/image', 'lexora-attachment://opened-image/a', 'lexora-arti
   expect(load).not.toHaveBeenCalled()
 })
 
-it.each([['text/html', '1'], ['audio/wav', '1'], ['image/png', '33554433'], ['image/png', '67108865']])('rejects %s with length %s', async (type, length) => {
+it.each([['text/html', '1'], ['audio/wav', '1'], ['image/png', '2']])('rejects %s with length %s', async (type, length) => {
   const session = new ImagePreviewSession()
   await expect(session.open('a', src, 'photo.jpg', async () => new Response('a', { headers: { 'content-type': type, 'content-length': length } }))).rejects.toThrow()
   expect(() => session.current('a')).toThrow()
@@ -50,10 +50,14 @@ it('uses a safe leaf and the actual image type for save suggestions', () => {
   expect(imageFileName('', 'image/jpeg')).toBe('image.jpg')
 })
 
-it('rechecks access for file exports without reading the image body again', async () => {
+it('keeps the loaded file usable after revocation until the preview is closed', async () => {
   const session = new ImagePreviewSession()
-  const load = vi.fn().mockResolvedValueOnce(response('first')).mockResolvedValueOnce(new Response(null, { status: 403 }))
-  const first = await session.open('a', 'lexora-file://task-media/?path=photo.jpg', undefined, load)
-  expect((await session.response(first.src, true)).status).toBe(403)
-  expect(load.mock.calls[1]?.[2]).toBe('HEAD')
+  const load = vi.fn().mockResolvedValueOnce(response('first')).mockResolvedValue(new Response(null, { status: 403 }))
+  const url = 'lexora-file://task-media/?path=photo.jpg'
+  const first = await session.open('a', url, undefined, load)
+  expect(await session.response(first.src)!.text()).toBe('first')
+  expect(await session.current('a').image.text()).toBe('first')
+  session.release('a')
+  await expect(session.open('b', url, undefined, load)).rejects.toThrow()
+  expect(session.response(first.src)).toBeUndefined()
 })

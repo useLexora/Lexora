@@ -1,6 +1,6 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import type { ComputedRef, InjectionKey } from 'vue'
-import type { MarkdownRemoteImagePolicy, RemoteImagePrompt } from './markdownImage'
+import type { MarkdownImageReference, MarkdownRemoteImagePolicy, RemoteImagePrompt } from './markdownImage'
 import { readInlineArtifactImageId } from '@buddy-shared/artifacts/inlineArtifactImage'
 import DOMPurify from 'dompurify'
 
@@ -442,7 +442,7 @@ export function sanitizeMarkdownHtmlAttrs(
 
 export function sanitizeMarkdownHtmlFragment(
   rawHtml: string,
-  options: { allowImages: boolean, remoteImages?: MarkdownRemoteImagePolicy, language?: 'zh-CN' | 'en-US', prompt?: RemoteImagePrompt },
+  options: { allowImages: boolean, remoteImages?: MarkdownRemoteImagePolicy, language?: 'zh-CN' | 'en-US', prompt?: RemoteImagePrompt, reference?: MarkdownImageReference },
 ): SanitizedMarkdownHtmlResult {
   const empty = document.createDocumentFragment()
   if (!rawHtml)
@@ -506,7 +506,8 @@ export function sanitizeMarkdownHtmlFragment(
       image.remove()
       continue
     }
-    const rawSrc = image.getAttribute('src')?.trim() ?? ''
+    const src = image.getAttribute('src')?.trim() ?? ''
+    const rawSrc = options.reference?.(src) ?? src
     const alt = image.getAttribute('alt') ?? ''
     const kind = classifyMarkdownImageSrc(rawSrc)
     if (kind === 'blocked') {

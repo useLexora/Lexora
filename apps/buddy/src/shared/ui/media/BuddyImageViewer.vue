@@ -9,7 +9,7 @@ import { useImagePreviewActions } from './useImagePreviewActions'
 import { useImageViewer } from './useImageViewer'
 
 const props = defineProps<{ view: ImagePreviewView, perform: PerformAction }>()
-const emit = defineEmits<{ close: [], select: [index: number] }>()
+const emit = defineEmits<{ close: [], select: [index: number], retry: [] }>()
 const { t } = useBuddyI18n(() => props.view.language)
 const root = useTemplateRef<HTMLElement>('root')
 const stage = useTemplateRef<HTMLElement>('stage')
@@ -155,8 +155,11 @@ function onKeydown(event: KeyboardEvent) {
         @pointerdown="startStagePress" @pointermove="trackStagePress" @pointercancel="press = null"
         @click="clickStage" @dblclick="!view.clickToInspect && toggleSize()"
       />
-      <div v-if="failed || view.unavailable" class="absolute inset-0 flex items-center justify-center pointer-events-none" role="alert">
+      <div v-if="failed || view.unavailable" class="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none" role="alert">
         {{ t(view.unavailable && view.remote ? 'desktop.imagePreview.remoteFailed' : 'desktop.imagePreview.loadFailed') }}
+        <NButton class="pointer-events-auto" quaternary :theme-overrides="buttonTheme" @click="emit('retry')">
+          {{ t('desktop.loading.retry') }}
+        </NButton>
       </div>
       <div v-else-if="!ready" class="absolute inset-0 grid place-items-center pointer-events-none">
         <NSpin size="small" :theme-overrides="{ color: 'var(--buddy-media-overlay-text)' }" />

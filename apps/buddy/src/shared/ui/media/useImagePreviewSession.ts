@@ -5,14 +5,15 @@ import { computed, shallowRef, watch } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { copyPreviewSource, previewPng } from './useImagePreviewActions'
 
-export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<number>, show: Ref<boolean>) {
+export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<number>, show: Ref<boolean>, windowName?: Readonly<Ref<string | undefined>>) {
   const index = computed(() => Math.max(0, Math.min(current.value, props.items.length - 1)))
   const selected = computed(() => show.value ? props.items[index.value] : undefined)
   const opened = shallowRef<OpenedImage>()
   const unavailable = shallowRef(false)
+  const attempt = shallowRef(0)
   let pending: AbortController | undefined
 
-  watch([() => selected.value?.id, () => selected.value?.src], async ([, src], _, onCleanup) => {
+  watch([() => selected.value?.id, () => selected.value?.src, attempt], async ([, src], _, onCleanup) => {
     opened.value = undefined
     unavailable.value = false
     if (!src)
@@ -27,7 +28,7 @@ export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<nu
       void api.release(token).catch(() => {})
     })
     try {
-      const image = await api.open(token, src, selected.value?.name)
+      const image = await api.open(token, src, selected.value?.name, windowName?.value)
       if (active)
         opened.value = image
     }
@@ -86,5 +87,8 @@ export function useImagePreviewSession(props: ImagePreviewProps, current: Ref<nu
         pending = undefined
     }
   }
-  return { view, perform }
+  function retry() {
+    attempt.value++
+  }
+  return { view, perform, retry }
 }

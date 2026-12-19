@@ -73,14 +73,15 @@ const nestedProps = computed(() => ({
 }))
 
 watch(
-  [host, isStructured, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value],
-  ([element, structured, raw, images, remotePolicy, resolve, loading, language], _, onCleanup) => {
+  [host, isStructured, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value, () => imageContext?.reference.value],
+  ([element, structured, raw, images, remotePolicy, resolve, loading, language, reference], _, onCleanup) => {
     if (!element || structured)
       return
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
       prompt: loading ? undefined : prompt,
+      reference,
       language,
     })
     empty.value = !result.hasContent
@@ -95,14 +96,15 @@ watch(
 )
 
 watch(
-  [summaryHost, summaryInnerHtml, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value],
-  ([element, raw, images, remotePolicy, resolve, loading, language], _, onCleanup) => {
+  [summaryHost, summaryInnerHtml, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value, () => imageContext?.reference.value],
+  ([element, raw, images, remotePolicy, resolve, loading, language, reference], _, onCleanup) => {
     if (!element)
       return
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
       prompt: loading ? undefined : prompt,
+      reference,
       language,
     })
     element.replaceChildren(result.fragment)

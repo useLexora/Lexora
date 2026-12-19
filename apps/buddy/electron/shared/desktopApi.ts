@@ -407,11 +407,11 @@ export interface LexoraDesktopApi {
   }
   window: {
     readonly controls: DesktopWindowControls
-    closeImagePreview: (sessionId: string) => Promise<void>
+    closeImagePreview: (sessionId: string, windowName?: string) => Promise<void>
     getState: () => Promise<DesktopWindowState>
     minimize: () => Promise<void>
     onStateChanged: (listener: (state: DesktopWindowState) => void) => () => void
-    openImagePreview: (sessionId: string) => Promise<void>
+    openImagePreview: (sessionId: string, windowName?: string) => Promise<void>
     toggleMaximize: () => Promise<DesktopWindowState>
   }
   localChat: LocalChatApi

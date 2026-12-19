@@ -5,7 +5,7 @@ import { inferFileMimeType, isImageMimeType } from '../../../shared/files/fileMi
 import { imageOrigin } from '../../../shared/files/imagePreview'
 import { detectSupportedImageMime } from '../../../shared/images/imageSignature'
 
-const maxBytes = 64 * 1024 * 1024
+const remoteImageLimit = 32 * 1024 * 1024
 const extensions: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/svg+xml': 'svg',
@@ -23,31 +23,39 @@ export function imageFileName(input: string, mimeType: string) {
 }
 
 async function readImage(response: Response, signal: AbortSignal, remote: boolean) {
-  const limit = remote ? 32 * 1024 * 1024 : maxBytes
   const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
-  if (response.status !== 200 || !mimeType || !isImageMimeType(mimeType) || Number(response.headers.get('content-length')) > limit || !response.body) {
+  if (response.status !== 200 || !mimeType || !isImageMimeType(mimeType) || (remote && Number(response.headers.get('content-length')) > remoteImageLimit) || !response.body) {
     await response.body?.cancel()
     throw new Error('Invalid image response')
   }
-  const bytes = await readResponseBytes(response, limit, signal)
-  if (!bytes.length || (response.headers.has('content-length') && Number(response.headers.get('content-length')) !== bytes.length))
+  let image: Blob
+  if (remote) {
+    const bytes = await readResponseBytes(response, remoteImageLimit, signal)
+    if (detectSupportedImageMime(bytes) !== mimeType)
+      throw new Error('Invalid remote image format')
+    image = new Blob([Uint8Array.from(bytes)], { type: mimeType })
+  }
+  else {
+    const blob = await response.blob()
+    image = blob.slice(0, blob.size, mimeType)
+  }
+  if (!image.size || (response.headers.has('content-length') && Number(response.headers.get('content-length')) !== image.size))
     throw new Error('Incomplete image')
-  if (remote && detectSupportedImageMime(bytes) !== mimeType)
-    throw new Error('Invalid remote image format')
-  return new Blob([Uint8Array.from(bytes)], { type: mimeType })
+  return image
 }
 
-export type PreviewReader = (url: URL, signal: AbortSignal, method?: 'GET' | 'HEAD') => Promise<Response>
+export type PreviewReader = (url: URL, signal: AbortSignal) => Promise<Response>
 
 interface Snapshot extends OpenedImage {
-  authorize: () => Promise<void>
   image: Blob
 }
 
-// Only the trusted owner can prepare/release an image. The viewer receives a
-// separate, unguessable, read-only URL with the lifetime of the current selection.
 export class ImagePreviewSession {
   #active?: { token: string, controller: AbortController, snapshot?: Snapshot }
+
+  get token() {
+    return this.#active?.token
+  }
 
   async open(token: string, src: string, name: string | undefined, load: PreviewReader): Promise<OpenedImage> {
     this.release()
@@ -68,17 +76,7 @@ export class ImagePreviewSession {
         name: imageFileName((filename && decodeURIComponent(filename)) || name || 'image', image.type),
         mimeType: image.type,
       }
-      const authorize = async () => {
-        controller.signal.throwIfAborted()
-        if (url.protocol === 'lexora-file:' || url.protocol === 'lexora-artifact:') {
-          // Recheck the service's current grant, never use a second GET for export.
-          const check = await load(url, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), 'HEAD')
-          if (!check.ok || check.headers.get('content-type') !== image.type)
-            throw new Error('Image access revoked')
-        }
-        controller.signal.throwIfAborted()
-      }
-      this.#active.snapshot = { ...opened, image, authorize }
+      this.#active.snapshot = { ...opened, image }
       return opened
     }
     catch (error) {
@@ -89,18 +87,10 @@ export class ImagePreviewSession {
     }
   }
 
-  async response(src: string, checkAccess = false) {
+  response(src: string) {
     const current = this.#active?.snapshot
     if (!current || current.src !== src)
-      return new Response(null, { status: 404 })
-    if (checkAccess) {
-      try {
-        await current.authorize()
-      }
-      catch {
-        return new Response(null, { status: 403 })
-      }
-    }
+      return
     return new Response(current.image, { headers: {
       'cache-control': 'private, no-store',
       'content-security-policy': 'default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; sandbox',

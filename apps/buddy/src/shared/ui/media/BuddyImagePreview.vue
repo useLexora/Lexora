@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { ImagePreviewProps } from './imagePreviewChannel'
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
+import { contentWindows } from '@/platform/desktop/contentWindows'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import BuddyImageViewer from './BuddyImageViewer.vue'
 import { useImagePreviewSession } from './useImagePreviewSession'
 import { useNativeImagePreview } from './useNativeImagePreview'
@@ -10,9 +12,11 @@ const props = defineProps<ImagePreviewProps>()
 const native = window.lexoraDesktop?.window?.controls === 'windows-overlay'
 const current = defineModel<number>('current', { default: 0 })
 const show = defineModel<boolean>('show', { default: false })
-const { view, perform } = useImagePreviewSession(props, current, show)
+const { ownerWindow } = useContentWindowScope()
+const windowName = computed(() => contentWindows.windows.value.find(entry => entry.window === ownerWindow.value)?.nativeName)
+const preview = useImagePreviewSession(props, current, show, windowName)
 if (native)
-  useNativeImagePreview(view, perform, current, show)
+  useNativeImagePreview(preview, current, show, windowName)
 watch(() => props.items.length, (length) => {
   if (!length)
     show.value = false
@@ -25,7 +29,8 @@ watch(() => props.items.length, (length) => {
   <ContentWindowModal v-if="!native" v-model:show="show" :close-on-esc="true" :mask-closable="false">
     <BuddyImageViewer
       v-if="show && items.length"
-      :view="view" :perform="perform"
+      :view="preview.view.value" :perform="preview.perform"
+      @retry="preview.retry"
       @select="current = $event"
       @close="show = false"
     />

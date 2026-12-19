@@ -31,6 +31,10 @@ watch([blocked, () => props.node.src, () => props.node.alt, () => context?.langu
   }
 }, { flush: 'post' })
 const attempt = shallowRef(0)
+const source = computed(() => {
+  const src = props.node.src?.trim() ?? ''
+  return context?.reference.value?.(src) ?? src
+})
 
 const labels = computed(() => context?.language.value === 'zh-CN'
   ? { loading: '正在加载图片…', failed: '图片加载失败', retry: '重试' }
@@ -40,14 +44,13 @@ const blockedLabel = computed(() => formatBlockedRemoteImageLabel(props.node.alt
 const unavailableLabel = computed(() => props.node.alt?.trim() || labels.value.failed)
 
 watch(
-  [() => props.node.src, () => props.node.loading, () => context?.resolve.value, () => context?.remoteImages.value, () => attempt.value],
-  async ([rawSrc, loading, resolve, remotePolicy], _, onCleanup) => {
+  [source, () => props.node.loading, () => context?.resolve.value, () => context?.remoteImages.value, () => attempt.value],
+  async ([src, loading, resolve, remotePolicy], _, onCleanup) => {
     let active = true
     onCleanup(() => {
       active = false
     })
 
-    const src = rawSrc?.trim() ?? ''
     if (loading) {
       state.value = { kind: 'loading' }
       return

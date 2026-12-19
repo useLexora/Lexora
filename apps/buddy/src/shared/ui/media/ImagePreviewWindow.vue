@@ -54,6 +54,7 @@ onScopeDispose(() => {
   <NConfigProvider v-if="state" :theme="state.dark ? darkTheme : null" :theme-overrides="state.themeOverrides">
     <BuddyImageViewer
       :view="state" :perform="requestAction"
+      @retry="send({ type: 'retry', id: state.id })"
       @select="index => send({ type: 'select', index })"
       @close="send({ type: 'close' })"
     />

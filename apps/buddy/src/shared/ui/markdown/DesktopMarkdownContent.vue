@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DropdownOption } from 'naive-ui'
 import type { FileLinkMenuAction, FileLinkMenuProvider } from './fileLinkMenu'
-import type { MarkdownImageResolver, MarkdownRemoteImagePolicy } from './markdownImage'
+import type { MarkdownImageReference, MarkdownImageResolver, MarkdownRemoteImagePolicy } from './markdownImage'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { useEventListener } from '@vueuse/core'
@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
   allowImages?: boolean
   remoteImages?: MarkdownRemoteImagePolicy
   resolveImage?: MarkdownImageResolver
+  imageReference?: MarkdownImageReference
   codeOverflow?: 'wrap' | 'scroll'
   final?: boolean
   language: BuddyLocale
@@ -41,6 +42,7 @@ const emit = defineEmits<{
 const { isDark } = useDesktopUi()
 provide(markdownImageContextKey, {
   resolve: computed(() => props.resolveImage),
+  reference: computed(() => props.imageReference),
   remoteImages: computed(() => props.remoteImages),
   language: computed(() => props.language),
 })

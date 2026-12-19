@@ -31,14 +31,15 @@ const streamingTextFallback = computed(() => (
 ))
 
 watch(
-  [host, streamingTextFallback, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value],
-  ([element, fallback, raw, images, remotePolicy, resolve, loading, language], _, onCleanup) => {
+  [host, streamingTextFallback, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value, () => imageContext?.reference.value],
+  ([element, fallback, raw, images, remotePolicy, resolve, loading, language, reference], _, onCleanup) => {
     if (!element || fallback)
       return
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
       prompt: loading ? undefined : prompt,
+      reference,
       language,
     })
     empty.value = !result.hasContent

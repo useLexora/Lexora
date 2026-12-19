@@ -9,6 +9,7 @@ import type { ImageGenerationDescription, ImageGenerationErrorCode, ImageGenerat
 import type { ImageGenerationService } from './ImageGenerationService'
 import type { ImageGenerationToolDetails } from './imageGenerationToolContract'
 import { defineTool } from '@earendil-works/pi-coding-agent'
+import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { readImageGenerationError } from './ImageGenerationGateway'
 import { classifyImageGenerationTool, IMAGE_GENERATION_TOOL_NAME, readImageGenerationToolDetails } from './imageGenerationToolContract'
 import { createImageGenerationParameters, describeImageGeneration, isImageGenerationToolInput } from './imageGenerationToolParameters'
@@ -92,9 +93,10 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
       const executionSignal = signal ?? new AbortController().signal
       try {
         const result = await options.service.generate(parameters, model, executionSignal, options.getExecutionGrants?.(toolCallId), options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_GENERATION_TOOL_NAME, input: parameters as unknown as Record<string, unknown>, signal: executionSignal }), { runId: options.getRunId()!, toolCallId })
+        const outputs = result.outputs.map(output => ({ ...output, inlineRef: inlineArtifactImageRef(output.artifactId) }))
         return {
           content: [{
-            text: JSON.stringify({ artifactIds: result.artifactIds, generatedCount: result.artifactIds.length, outputs: result.outputs, ...(result.source ? { source: result.source } : {}) }),
+            text: JSON.stringify({ artifactIds: result.artifactIds, generatedCount: result.artifactIds.length, outputs, ...(result.source ? { source: result.source } : {}) }),
             type: 'text' as const,
           }],
           details: result,
@@ -123,6 +125,7 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
       options.linux
         ? 'Use one new PNG path in the authorized Linux workspace, for example output/edited.png. The .png extension is optional. Existing files cannot be overwritten. Successful outputs already include a delivered snapshot; do not present them again.'
         : 'For workspace output, use a relative outputPath such as output/edited.png. A leading / means the filesystem root: do not invent /workspace or /output paths. An absolute path must be the actual intended, writable destination. The tool appends the image extension when omitted and numeric suffixes when multiple images are returned.',
+      'To show a generated image inline, use its returned `inlineRef` as the Markdown image destination instead of its file path.',
       'A successful image receipt proves file creation, not visual correctness. Compare the actual output with the relevant original references before claiming character, pose or style preservation. For unknown or partial outcomes, do not call image generation again or change prompt, path or references to evade the pending request.',
       options.linux
         ? 'On partial publication, retainedOutputs identify confirmed Linux writes. Check their contents before presenting them; never assume the snapshot was delivered.'

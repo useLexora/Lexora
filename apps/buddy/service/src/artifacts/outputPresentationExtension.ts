@@ -5,6 +5,7 @@ import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ArtifactRecord } from '../storage/artifactRepository'
 import type { PresentLinuxOutputsInput } from './ArtifactService'
 import { defineTool } from '@earendil-works/pi-coding-agent'
+import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { classifyOutputPresentTool, isOutputPresentToolInput, linuxOutputPresentParameters, OUTPUT_PRESENT_TOOL_NAME, OUTPUT_TOOLS, outputPresentParameters, readOutputPresentToolDetails } from './artifactToolContract'
 
 export function createOutputPresentationCapability(options: CreateOutputPresentationExtensionOptions): BuddyCapability {
@@ -69,7 +70,7 @@ export function createOutputPresentationExtension(
             }
             const artifactIds = artifacts.map(artifact => artifact.id)
             const images = artifacts.filter(artifact => artifact.kind === 'file' && artifact.mimeType.startsWith('image/'))
-              .map(artifact => ({ name: artifact.name, inlineRef: `artifact-image:${artifact.id}` }))
+              .map(artifact => ({ name: artifact.name, inlineRef: inlineArtifactImageRef(artifact.id) }))
             return {
               content: [{
                 text: JSON.stringify({ artifactIds, presentedCount: artifactIds.length, ...(images.length ? { images } : {}) }),

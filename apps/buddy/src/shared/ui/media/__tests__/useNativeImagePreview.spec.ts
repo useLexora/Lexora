@@ -5,7 +5,7 @@ import { effectScope, nextTick, ref, shallowRef } from 'vue'
 import { imagePreviewChannel } from '../imagePreviewChannel'
 import { useNativeImagePreview } from '../useNativeImagePreview'
 
-const windowApi = vi.hoisted(() => ({ openImagePreview: vi.fn(), closeImagePreview: vi.fn() }))
+const windowApi = vi.hoisted(() => ({ openImagePreview: vi.fn(), closeImagePreview: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('@/platform/desktop/desktopApi', () => ({ requireDesktopApi: () => ({ window: windowApi }) }))
 vi.mock('naive-ui', () => ({ useMessage: () => ({ error: vi.fn() }) }))
 vi.mock('@/i18n/buddyI18n', () => ({ useBuddyI18n: () => ({ t: vi.fn() }) }))
@@ -26,7 +26,8 @@ it('delegates Windows preview commands to the owner and correlates out-of-order 
   const view = shallowRef<ImagePreviewView>({ image, name: image.name, language: 'zh-CN', id: 'first', count: 2, current: 0, canReference: true, remote: false, unavailable: false })
   const saving = Promise.withResolvers<'cancelled'>()
   const perform = vi.fn().mockReturnValueOnce(saving.promise).mockResolvedValue('success')
-  scope.run(() => useNativeImagePreview(view, perform, current, show))
+  const retry = vi.fn()
+  scope.run(() => useNativeImagePreview({ view, perform, retry }, current, show, ref('other')))
   const session = windowApi.openImagePreview.mock.calls[0]![0]
   const child = imagePreviewChannel(session)
   const results: ImagePreviewResponse[] = []
@@ -48,7 +49,7 @@ it('delegates Windows preview commands to the owner and correlates out-of-order 
     send({ type: 'close' })
     await vi.waitFor(() => expect(show.value).toBe(false))
     await nextTick()
-    expect(windowApi.closeImagePreview).toHaveBeenCalledWith(session)
+    expect(windowApi.closeImagePreview).toHaveBeenCalledWith(session, 'other')
   }
   finally {
     child.close()

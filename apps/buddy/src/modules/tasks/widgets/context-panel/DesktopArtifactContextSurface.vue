@@ -110,6 +110,7 @@ watch(textPreview, selection.close, { flush: 'sync' })
       <button
         v-else-if="previewUrl && viewMode === 'preview'"
         class="desktop-artifact-context-surface__preview-trigger grid max-w-full max-h-full place-items-center border-0 bg-transparent p-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
+        :class="{ 'w-full': artifact.mimeType === 'image/svg+xml' }"
         type="button"
         :aria-label="t('desktop.imagePreview.open', { name: artifact.name })"
         @click="openPreview"

@@ -211,7 +211,7 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview
       ),
     }),
     imagePreview: Object.freeze({
-      open: (token: string, src: string, name?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewOpen, { token, src, name }),
+      open: (token: string, src: string, name?: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewOpen, { token, src, name, windowName }),
       release: (token: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewRelease, token),
       save: (token: string, png?: Uint8Array) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.imagePreviewSave, { token, png }),
     }),
@@ -233,12 +233,12 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview
     }),
     window: Object.freeze({
       controls: resolveDesktopWindowControls(platform),
-      closeImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId),
+      closeImagePreview: (sessionId: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowCloseImagePreview, sessionId, windowName),
       getState: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowGetState),
       minimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),
       onStateChanged: (listener: (state: DesktopWindowState) => void) =>
         subscribe(DESKTOP_IPC_CHANNELS.windowStateChanged, listener),
-      openImagePreview: (sessionId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowOpenImagePreview, sessionId),
+      openImagePreview: (sessionId: string, windowName?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowOpenImagePreview, sessionId, windowName),
       toggleMaximize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowToggleMaximize),
     }),
   }

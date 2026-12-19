@@ -4,12 +4,20 @@ import { useMessage } from 'naive-ui'
 import { computed, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { desktopTypography } from '@/theme/desktopTypography'
 import { useDesktopTheme } from '@/theme/useDesktopTheme'
 import { imagePreviewChannel } from './imagePreviewChannel'
 
-export function useNativeImagePreview(view: Readonly<Ref<ImagePreviewView>>, perform: PerformAction, current: Ref<number>, show: Ref<boolean>) {
+interface ImagePreviewController {
+  view: Readonly<Ref<ImagePreviewView>>
+  perform: PerformAction
+  retry: () => void
+}
+
+export function useNativeImagePreview({ view, perform, retry }: ImagePreviewController, current: Ref<number>, show: Ref<boolean>, windowName?: Readonly<Ref<string | undefined>>) {
   const windowApi = requireDesktopApi().window
+  const { ownerWindow } = useContentWindowScope()
   const theme = useDesktopTheme()
   const message = useMessage()
   const { t } = useBuddyI18n(() => view.value.language)
@@ -25,7 +33,9 @@ export function useNativeImagePreview(view: Readonly<Ref<ImagePreviewView>>, per
       return
     const session = crypto.randomUUID()
     const channel = imagePreviewChannel(session)
-    const trigger = document.activeElement
+    const owner = windowName?.value
+    const host = ownerWindow.value
+    const trigger = host.document.activeElement
     let disposed = false
     let closed = false
     let ready = false
@@ -47,6 +57,9 @@ export function useNativeImagePreview(view: Readonly<Ref<ImagePreviewView>>, per
       else if (data.type === 'close') {
         show.value = false
       }
+      else if (data.type === 'retry' && data.id === view.value.id) {
+        retry()
+      }
       else if (data.type === 'select') {
         if (Number.isInteger(data.index) && data.index >= 0 && data.index < view.value.count)
           current.value = data.index
@@ -62,16 +75,16 @@ export function useNativeImagePreview(view: Readonly<Ref<ImagePreviewView>>, per
       stop()
       channel.close()
       if (!closed)
-        void windowApi.closeImagePreview(session)
+        void windowApi.closeImagePreview(session, owner).catch(() => {})
     })
-    void windowApi.openImagePreview(session).catch(() => {
+    void windowApi.openImagePreview(session, owner).catch(() => {
       if (!disposed)
         message.error(t('desktop.imagePreview.openFailed'))
     }).finally(() => {
       closed = true
       if (!disposed)
         show.value = false
-      if (trigger instanceof HTMLElement && trigger.isConnected && (document.activeElement === trigger || document.activeElement === document.body))
+      if (!host.closed && trigger instanceof host.HTMLElement && trigger.isConnected && (host.document.activeElement === trigger || host.document.activeElement === host.document.body))
         trigger.focus({ preventScroll: true })
     })
   }, { immediate: true })

@@ -122,6 +122,24 @@ describe('windows native image preview', () => {
     expect(native.handlers.size).toBe(0)
   })
 
+  it('keeps previews from different owner windows open independently', async () => {
+    const f = setup()
+    const first = f.open(randomUUID())
+    const mainPreview = f.child()
+    const other = ownerWindow()
+    f.switchOwner(other)
+    const id = randomUUID()
+    const second = f.open(id, eventFor(other))
+    const otherPreview = f.child()
+    await f.close(id, eventFor(other))
+    await second
+    expect(otherPreview.destroyed).toBe(true)
+    expect(mainPreview.destroyed).toBe(false)
+    f.dispose()
+    await first
+    expect(mainPreview.destroyed).toBe(true)
+  })
+
   it('admits only the trusted owner document/main frame and UUIDv4 session, denying stale or foreign closes', async () => {
     const f = setup()
     const id = randomUUID()

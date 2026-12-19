@@ -265,6 +265,7 @@ describe('linux image capabilities', () => {
     expect(await f.classify(transform, input)).toEqual({ access: 'write', paths: [{ mode: 'create', path: 'result.png' }] })
     const result = await f.execute(transform, input)
     const id = readImageTransformToolDetails(result)!.artifactIds[0]!
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining(`"inlineRef":"artifact-image:${id}"`) }])
     const location = f.artifacts.resolveConversationArtifactLocation(f.context.conversationId, id)
     expect(location.linuxSnapshot).toBe(true)
     expect(await readFile(location.canonicalPath)).toEqual(f.files.get('result.png'))

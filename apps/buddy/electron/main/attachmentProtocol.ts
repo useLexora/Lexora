@@ -1,4 +1,4 @@
-import type { ImagePreviewSession } from './images/ImagePreviewSession'
+import type { ImagePreviewSessions } from './images/registerImageSessionIpc'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { dirname } from 'node:path'
 import process from 'node:process'
@@ -15,14 +15,14 @@ import { resolveDevelopmentRendererUrl } from './security/navigationPolicy'
 
 export function createLocalPreviewReader(runtime: Pick<BuddyServiceSupervisor, 'request'>) {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
-  return (url: URL, signal: AbortSignal, method: 'GET' | 'HEAD' = 'GET') => {
+  return (url: URL, signal: AbortSignal) => {
     if (url.protocol === 'lexora-attachment:')
       return net.fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })
-    return handleMediaRequest(new Request(url, { signal, method }), runtime, fileReader, true)
+    return handleMediaRequest(new Request(url, { signal }), runtime, fileReader, true)
   }
 }
 
-export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSession): () => void {
+export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSessions): () => void {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const developmentUrl = resolveDevelopmentRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
   const rendererOrigin = developmentUrl ? new URL(developmentUrl).origin : 'lexora-app://renderer'
@@ -45,8 +45,14 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
       return new Response(null, { status: 405 })
 
     const url = new URL(request.url)
-    if (url.hostname === 'opened-image')
-      return images.response(request.url, request.headers.has('origin'))
+    if (url.hostname === 'opened-image') {
+      for (const { session } of images.values()) {
+        const response = session.response(request.url)
+        if (response)
+          return response
+      }
+      return new Response(null, { status: 404 })
+    }
     if (url.hostname === 'local-preview') {
       try {
         const [draftId, resourceId, extra] = url.pathname.slice(1).split('/').map(decodeURIComponent)

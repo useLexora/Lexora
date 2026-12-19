@@ -12,7 +12,7 @@ interface ArtifactPreviewOptions {
 }
 
 export function useArtifactPreview(options: ArtifactPreviewOptions) {
-  const revision = shallowRef(0)
+  const revision = shallowRef(crypto.randomUUID())
   const previewError = shallowRef<FilePreviewErrorKey | null>(null)
   const previewFailed = computed(() => previewError.value !== null)
   let imageDiagnosis: AbortController | null = null
@@ -100,7 +100,9 @@ export function useArtifactPreview(options: ArtifactPreviewOptions) {
   }
 
   return {
-    refreshText: () => revision.value++,
+    refreshText() {
+      revision.value = crypto.randomUUID()
+    },
     previewFailed,
     previewError: readonly(previewError),
     failImage,
