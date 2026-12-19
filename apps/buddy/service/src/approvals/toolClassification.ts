@@ -30,6 +30,7 @@ export interface BuddyToolClassification {
   shellReadOnly?: boolean
   shellDialect?: import('../../../shared/shell/shellProgram').ShellDialect
   paths?: readonly PermissionPath[]
+  readPaths?: readonly string[]
   validateBeforeExecution?: () => Promise<BuddyToolClassificationFailure | null>
 }
 

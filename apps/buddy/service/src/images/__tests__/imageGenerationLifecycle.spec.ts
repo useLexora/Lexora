@@ -86,7 +86,7 @@ describe('image generation through the Pi session', () => {
       const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
       const published: string[] = []
       const materials = new ImageGenerationMaterialStore(root, 'conversation-1')
-      service = new ImageGenerationService({ writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => materials.write(image, grants, writeFiles, signal), referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: root, grants: [{ grantId: 'workspace', kind: 'workspace', root, canonicalRoot: root }], attachmentService: source, artifactService: {
+      service = new ImageGenerationService({ writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => materials.write(image, grants, writeFiles, signal), referenceAccess: { resolve: () => [] }, conversationId: 'conversation-1', cwd: root, grants: [{ grantId: 'workspace', kind: 'workspace', root, canonicalRoot: root }], attachmentService: source, artifactService: {
         ...source,
         async registerGeneratedImages(input) {
           expect(input.images).toEqual([{ bytes: new Uint8Array(png), mimeType: 'image/png' }])

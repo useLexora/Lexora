@@ -7,7 +7,7 @@ import type { ProductRequestHandler } from './ProductConnection'
 import { createHash } from 'node:crypto'
 import { hostname, platform } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { productReadActivityStepDetailInputSchema } from '../../../shared/productProtocol/activityStepDetail'
+import { productActivityStepTargetSchema, productReadActivityStepDetailInputSchema } from '../../../shared/productProtocol/activityStepDetail'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS, productByteLength } from '../../../shared/productProtocol/limits'
 import { productReadLiveTextInputSchema, productReadSavedTextInputSchema } from '../../../shared/productProtocol/messageText'
@@ -20,7 +20,7 @@ import { listBranchVersions } from '../storage/conversationHistoryRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
 import { assertCommittedRead, withTransaction } from '../storage/transaction'
-import { readActivityStepDetail } from './ProductActivityStepDetail'
+import { readActivityImage, readActivityStepDetail } from './ProductActivityStepDetail'
 import { ProductAttention } from './ProductAttention'
 import { ProductBuddyAvatars } from './ProductBuddyAvatars'
 import { ProductBuddyDirectory } from './ProductBuddyDirectory'
@@ -205,6 +205,7 @@ export class ProductQueries {
       case 'buddies.list': return new ProductBuddyDirectory(this.#database, this.#instance).list(input)
       case 'conversations.listMembers': return new ProductBuddyDirectory(this.#database, this.#instance).members(input)
       case 'conversations.search': return new ProductHistorySearch(this.#database, this.#instance, this.views).search(input)
+      case 'conversations.readActivityImage': return readActivityImage(this.#database, this.turns, productActivityStepTargetSchema.parse(input))
       case 'conversations.readActivityStepDetail': return readActivityStepDetail(this.#database, this.turns, productReadActivityStepDetailInputSchema.parse(input))
       case 'runs.getResultAnchor': return this.turns.resultAnchor({ conversationId: String(input.conversationId), branchId: String(input.branchId), runId: String(input.runId) })
       case 'conversations.getReplyTarget': return this.turns.replyTarget({ conversationId: String(input.conversationId), branchId: String(input.branchId), messageId: String(input.messageId) })

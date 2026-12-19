@@ -77,19 +77,22 @@ export class PermissionEngine {
   }
 
   async decide(request: PermissionRequest): Promise<PermissionDecision> {
+    return (await this.decideWithPaths(request)).decision
+  }
+
+  async decideWithPaths(request: PermissionRequest) {
+    const paths: PathClassification[] = []
     try {
-      return await this.#decide(request)
+      return { decision: await this.#decide(request, paths), paths }
     }
     catch (error) {
-      if (error instanceof PathClassificationError)
-        return deny(error.code, 'invalid')
-      if (error instanceof PermissionValidationError)
-        return deny('VALIDATION_FAILED', 'invalid')
+      if (error instanceof PathClassificationError || error instanceof PermissionValidationError)
+        return { decision: deny(error instanceof PathClassificationError ? error.code : 'VALIDATION_FAILED', 'invalid'), paths: [] }
       throw error
     }
   }
 
-  async #decide(request: PermissionRequest): Promise<PermissionDecision> {
+  async #decide(request: PermissionRequest, classifications: PathClassification[]): Promise<PermissionDecision> {
     const access = request.access ?? BUILTIN_TOOL_ACCESS[request.toolName] ?? null
     if (request.networkPermission === 'deny')
       return deny('NETWORK_PERMISSION_DENIED', 'profile')
@@ -120,10 +123,9 @@ export class PermissionEngine {
           ...request.paths ?? [],
           ...shell.paths.map(path => ({ mode: 'existing' as const, path })),
         ],
-      })
+      }, classifications)
     }
     const paths = resolveRequestPaths(request, access)
-    const classifications: PathClassification[] = []
     for (const path of paths) {
       classifications.push(await this.classify({
         cwd: request.cwd,

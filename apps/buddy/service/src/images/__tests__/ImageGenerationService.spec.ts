@@ -6,7 +6,7 @@ import type { ImageGenerationServiceOptions } from '../ImageGenerationService'
 import type { ImageOperationEvent } from '../ImageOperationLifecycle'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -24,6 +24,7 @@ import { createImagePublicationFixture } from './imagePublicationFixture'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
 const image = { type: 'image' as const, mimeType: 'image/png', data: 'fixture' }
+const referenceAccess: ImageGenerationServiceOptions['referenceAccess'] = { resolve: ids => ids.map(referenceId => ({ referenceId, sourceKind: referenceId.startsWith('attachment-') ? 'attachment' : 'artifact', sizeBytes: 1 })) }
 const model = { provider: 'fixture', id: 'fixture' } as Model<'openai-responses'>
 
 let workspace: string
@@ -182,7 +183,7 @@ describe('conversation image generation', () => {
       release = resolve
     })
     const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, async registerGeneratedImages() {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, async registerGeneratedImages() {
       started()
 
       await gate
@@ -212,7 +213,7 @@ describe('conversation image generation', () => {
 
   it('preserves publication partial effects in image settlement', async () => {
     const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, async registerGeneratedImages() {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, async registerGeneratedImages() {
       throw new ArtifactPublicationError(new Error('storage failed'), { operationId: 'publication-1', conversationId: 'conversation-1', cause: 'generated', requested: 2, written: 2, unconfirmedWrites: 0, artifactIds: ['generated-1'], stage: 'catalogue', outcome: 'partial' })
     } }, imageGenerationGateway: { supports: () => true, generate: async () => ({ images: [{ bytes: new Uint8Array(png), mimeType: 'image/png' }], responseId: 'private-response' }) } })
     const events: ImageOperationEvent[] = []
@@ -226,7 +227,7 @@ describe('conversation image generation', () => {
     const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
     const request = { conversationId: randomUUID(), runId: randomUUID(), requestId: randomUUID() }
     let saved: unknown
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: request.conversationId, cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => [{ id: 'generated-1', currentPath: '/workspace/result.png', mimeType: 'image/png' }] }, imageGenerationGateway: { supports: () => true, generate: async () => ({ images: [{ bytes: new Uint8Array(png), mimeType: 'image/png' }], responseId: 'response-1' }) }, requests: { completed: async () => null, begin: async () => ({ kind: 'started', receipt: {
+    const service = createService({ referenceAccess, conversationId: request.conversationId, cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => [{ id: 'generated-1', currentPath: '/workspace/result.png', mimeType: 'image/png' }] }, imageGenerationGateway: { supports: () => true, generate: async () => ({ images: [{ bytes: new Uint8Array(png), mimeType: 'image/png' }], responseId: 'response-1' }) }, requests: { completed: async () => null, begin: async () => ({ kind: 'started', receipt: {
       request,
       submitted: false,
       attempt: async () => {},
@@ -427,20 +428,60 @@ describe('conversation image generation', () => {
       throw new Error('The current provider or reference is unavailable')
     }
     const source = { materializeConversationImages: unavailable }
-    const service = createService({ referenceAccess: { authorize: () => {
+    const service = createService({ referenceAccess: { resolve: () => {
       throw new Error('Reference is no longer visible')
     } }, conversationId: request.conversationId, cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: unavailable }, imageGenerationGateway: { supports: () => false, generate: unavailable }, requests: { completed: async () => ({ request, result }), begin: unavailable } })
     await expect(service.generate({ outputPath: 'invalid.jpg', prompt: 'Edit', referenceIds: ['unavailable-reference'] }, model, new AbortController().signal, [], undefined, { runId: request.runId, toolCallId: 'fixture' })).resolves.toEqual({ ...result, request })
     await service.dispose()
   })
 
-  it('preserves reference order and uses the last artifact reference for lineage', async () => {
+  it('reads an approved external file without a write grant, records only its digest, and replays without the original', async () => {
+    const input = join(publicationRoot, '设计 稿.jpg')
+    await writeFile(input, png)
+    const paths = new BuddyDataPaths(join(workspace, 'receipts'))
+    const requests = new ImageRequestStore(paths)
+    const fixture = createGenerationFixture({ requests, getExecutionInputFiles: () => [input] })
+    const invocation = { runId: randomUUID(), toolCallId: 'mixed' }
+    const edit = () => generate(fixture.service, { outputPath: 'edited.png', prompt: 'Edit', images: [input] }, model, new AbortController().signal, grants, undefined, invocation)
+    const result = await edit()
+    const directory = join(paths.conversationDirectory('conversation-1'), 'image-requests', invocation.runId)
+    const receipt = await readFile(join(directory, (await readdir(directory))[0]!), 'utf8')
+    expect(JSON.parse(receipt).references).toEqual([{ sha256: createHash('sha256').update(png).digest('hex'), mimeType: 'image/png' }])
+    expect(receipt).not.toContain(input)
+    await unlink(input)
+    await expect(edit()).resolves.toEqual(result)
+    expect(fixture.submissions).toBe(1)
+    await fixture.service.dispose()
+  })
+
+  it('rejects a redirected path, invalid bytes, unsupported file format and mixed references over budget before submission', async () => {
+    const input = join(workspace, 'input.png')
+    const other = join(publicationRoot, 'replacement.png')
+    const fixture = createGenerationFixture({ getExecutionInputFiles: () => [input] })
+    const edit = (images = ['input.png']) => generate(fixture.service, { outputPath: 'edited.png', prompt: 'Edit', images }, model, new AbortController().signal, grants, undefined, { runId: randomUUID(), toolCallId: 'input' })
+    const failure = { code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE', outcome: 'failed' }
+    await writeFile(other, png)
+    await symlink(other, input)
+    await expect(edit()).rejects.toMatchObject(failure)
+    await unlink(input)
+    await writeFile(input, png.subarray(0, 24))
+    await expect(edit()).rejects.toMatchObject(failure)
+    await writeFile(input, Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'))
+    await expect(edit()).rejects.toMatchObject(failure)
+    await writeFile(input, png)
+    await writeFile(join(workspace, 'oversized.png'), png)
+    await truncate(join(workspace, 'oversized.png'), 32 * 1024 * 1024)
+    await expect(generate(fixture.service, { images: ['input.png', 'oversized.png'], prompt: 'Edit', outputPath: 'result.png' }, model, new AbortController().signal)).rejects.toMatchObject(failure)
+    expect(fixture.submissions).toBe(0)
+    await fixture.service.dispose()
+  })
+
+  it('preserves mixed reference order and uses the last artifact reference for lineage', async () => {
+    await writeFile(join(workspace, 'pose.png'), png)
     const references: string[] = []
     let saved: Parameters<ImageGenerationServiceOptions['artifactService']['registerGeneratedImages']>[0] | undefined
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, artifactService: {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, artifactService: {
       async materializeConversationImages(_conversationId, ids) {
-        if (ids?.[0] === 'attachment-1')
-          throw Object.assign(new Error('Not an artifact'), { code: 'ARTIFACT_NOT_FOUND' })
         return { images: [{ ...image, data: ids![0]! }], records: [{ id: ids![0]! }] }
       },
       async registerGeneratedImages(input) {
@@ -456,8 +497,9 @@ describe('conversation image generation', () => {
         return { images: [{ bytes: new Uint8Array(png), mimeType: 'image/png' }], responseId: 'response-1' }
       },
     } })
-    await expect(generate(service, { outputPath: ' result.png ', prompt: 'use references', referenceIds: ['artifact-1', 'attachment-1', 'artifact-2'] }, model, new AbortController().signal)).resolves.toEqual({ artifactIds: ['generated-1'], outputs: [{ artifactId: 'generated-1', path: '/workspace/result.png', mimeType: 'image/png' }], responseId: 'response-1' })
-    expect(references).toEqual(['artifact-1', 'attachment-1', 'artifact-2'])
+    await expect(generate(service, { outputPath: ' result.png ', prompt: 'use references', images: ['artifact:artifact-1', 'pose.png', 'attachment:attachment-1', 'artifact:artifact-2'] }, model, new AbortController().signal)).resolves.toEqual({ artifactIds: ['generated-1'], outputs: [{ artifactId: 'generated-1', path: '/workspace/result.png', mimeType: 'image/png' }], responseId: 'response-1' })
+    expect(references).toEqual(['artifact-1', png.toString('base64'), 'attachment-1', 'artifact-2'])
+    await expect(generate(service, { prompt: 'Edit', images: ['artifact:attachment-1'], outputPath: 'denied.png' }, model, new AbortController().signal)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_REFERENCE_UNAVAILABLE' })
     expect(saved).toMatchObject({ sourceArtifactId: 'artifact-2', outputPath: 'result.png', conversationId: 'conversation-1' })
   })
 
@@ -472,7 +514,7 @@ describe('conversation image generation', () => {
       conversationId: 'conversation-1',
       cwd: workspace,
       grants,
-      referenceAccess: { authorize: () => {} },
+      referenceAccess,
       attachmentService: source,
       artifactService: { ...source, registerGeneratedImages: async () => [] },
       imageGenerationGateway: { supports: () => true, generate: async () => {
@@ -490,7 +532,7 @@ describe('conversation image generation', () => {
       throw Object.assign(new Error('private path and provider body'), { code: 'DIRECTORY_NOT_AUTHORIZED' })
     } }
     let submitted = false
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => [] }, imageGenerationGateway: { supports: () => true, generate: async () => {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => [] }, imageGenerationGateway: { supports: () => true, generate: async () => {
       submitted = true
       return { images: [], responseId: null }
     } } })
@@ -506,7 +548,7 @@ describe('conversation image generation', () => {
       preferences: async () => ({ generate: { mode: 'native', target: null, fallbacks: [] } }),
     })
     let published: Uint8Array | undefined
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async ({ images }) => {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async ({ images }) => {
       published = images[0]!.bytes
       return [{ id: 'generated-1', currentPath: '/workspace/result.png', mimeType: 'image/png' }]
     } }, imageGenerationGateway: gateway })
@@ -519,7 +561,7 @@ describe('conversation image generation', () => {
   it('rejects a PNG signature without decodable pixels before publication with unknown outcome', async () => {
     const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
     let published = false
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, attachmentService: source, artifactService: { ...source, registerGeneratedImages: async () => {
       published = true
       return []
     } }, imageGenerationGateway: { supports: () => true, generate: async () => ({ images: [{ bytes: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]), mimeType: 'image/png' }], responseId: null }) } })
@@ -531,7 +573,7 @@ describe('conversation image generation', () => {
     const controller = new AbortController()
     let saved = false
     const source = { listConversationArtifacts: () => [], listForConversation: () => [], materializeConversationImages: async () => ({ images: [], records: [] }) }
-    const service = createService({ referenceAccess: { authorize: () => {} }, conversationId: 'conversation-1', cwd: workspace, grants, artifactService: {
+    const service = createService({ referenceAccess, conversationId: 'conversation-1', cwd: workspace, grants, artifactService: {
       ...source,
       async registerGeneratedImages() {
         saved = true
@@ -567,7 +609,7 @@ function createService(options: ImageGenerationServiceOptions) {
   return new ImageGenerationService({ writeGeneratedImageMaterial: (image, grants, writeFiles, signal) => materials.write(image, grants, writeFiles, signal), ...options })
 }
 
-function createGenerationFixture(options: { requests?: ImageGenerationServiceOptions['requests'], failure?: 'unknown' | 'partial', publicationError?: Error, writeGeneratedImageMaterial?: ImageGenerationServiceOptions['writeGeneratedImageMaterial'], imageCount?: number } = {}) {
+function createGenerationFixture(options: { getExecutionInputFiles?: ImageGenerationServiceOptions['getExecutionInputFiles'], requests?: ImageGenerationServiceOptions['requests'], failure?: 'unknown' | 'partial', publicationError?: Error, writeGeneratedImageMaterial?: ImageGenerationServiceOptions['writeGeneratedImageMaterial'], imageCount?: number } = {}) {
   let submissions = 0
   let publications = 0
   const events: ImageOperationEvent[] = []
@@ -577,8 +619,9 @@ function createGenerationFixture(options: { requests?: ImageGenerationServiceOpt
     cwd: workspace,
     grants,
     requests: options.requests,
+    getExecutionInputFiles: options.getExecutionInputFiles,
     ...('writeGeneratedImageMaterial' in options ? { writeGeneratedImageMaterial: options.writeGeneratedImageMaterial } : {}),
-    referenceAccess: { authorize: () => {} },
+    referenceAccess,
     attachmentService: source,
     artifactService: { ...source, registerGeneratedImages: async () => {
       publications++

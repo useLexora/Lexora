@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import type { ReaderSend, ReaderWireEntry } from './readerProtocol'
-import { watch } from 'vue'
-import { useChatTranscriptValue } from '../modules/tasks/reader'
+import { computed, provide, watch } from 'vue'
+import { BuddyChatImageToolDetails, useChatTranscriptValue } from '../modules/tasks/reader'
 import ReaderActivityStepHeading from './ReaderActivityStepHeading.vue'
 import ReaderLiveStepDetail from './ReaderLiveStepDetail.vue'
 import ReaderProgress from './ReaderProgress.vue'
 import { useReaderStrings } from './readerStrings'
+import { readerToolImageHostKey } from './readerToolImages'
+import ReaderToolImages from './ReaderToolImages.vue'
 
 type StepPage = NonNullable<ReaderWireEntry['steps']>
 const props = defineProps<{ runId: string, groupId: string, language: string, steps?: StepPage, send: ReaderSend }>()
+provide(readerToolImageHostKey, { runId: computed(() => props.runId), send: action => props.send(action) })
 const labels = useReaderStrings()
 const expanded = useChatTranscriptValue('activity:expanded-steps', new Set<string>())
 function load(cursor?: string | null) {
@@ -43,7 +46,11 @@ function toggle(step: StepPage['items'][number]) {
     <article v-for="step in steps?.items" :key="step.id" :data-step-id="step.id">
       <ReaderActivityStepHeading :step="step" :language="language" :open="expanded.has(step.id)" @toggle="toggle(step)" />
       <ReaderLiveStepDetail v-if="!step.messageId && expanded.has(step.id)" :run-id="runId" :group-id="groupId" :step-id="step.id" :send="send" />
-      <div v-if="step.messageId && expanded.has(step.id)" class="tool-call-detail">
+      <BuddyChatImageToolDetails
+        v-if="expanded.has(step.id) && step.detail?.image"
+        :language="language === 'en' ? 'en-US' : 'zh-CN'" :presentation="step.detail.image" :tool-call-id="step.id" :renderer="ReaderToolImages"
+      />
+      <div v-else-if="step.messageId && expanded.has(step.id)" class="tool-call-detail">
         <pre v-if="step.detail?.text" class="tool-output">{{ step.detail.text }}</pre>
         <ReaderProgress v-if="!step.detail || step.detail.loading" :label="labels.loadingOutput" />
         <p v-else-if="step.detail?.error" class="message-error">

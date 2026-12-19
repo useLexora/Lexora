@@ -19,6 +19,20 @@ describe('image generation presentation compatibility', () => {
     })
   })
 
+  it('projects typed sources in order without exposing path directories or treating files as resource IDs', () => {
+    const presentation = createImageGenerationToolPresentation({
+      toolName: 'lexora_image_generate',
+      arguments: { images: ['/private/art/角色.png', 'attachment:pose', 'C:\\private\\style.png', 'artifact:output'] },
+      result: output,
+    })
+    expect(presentation?.reference).toEqual({ mode: 'sources', sources: [
+      { kind: 'file', name: '角色.png' },
+      { kind: 'attachment', id: 'pose' },
+      { kind: 'file', name: 'style.png' },
+      { kind: 'artifact', id: 'output' },
+    ] })
+  })
+
   it('keeps retained result metadata in tool details while projecting only safe failure diagnostics', () => {
     const retainedOutputs = [{ path: '/owned-scratch/.image-generation/original.png', mimeType: 'image/png', sizeBytes: 100, sha256: 'a'.repeat(64) }]
     const result = { details: { artifactIds: [], code: 'IMAGE_GENERATION_FAILED', outcome: 'partial', diagnostic: { stage: 'publishing', fileErrorCode: 'EACCES' }, retainedOutputs } }

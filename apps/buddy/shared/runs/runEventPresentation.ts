@@ -20,6 +20,37 @@ const previewSchema = z.object({
 
 const pathSchema = z.string().min(1).max(4_096)
 
+const imageToolSourceSchema = z.union([
+  z.object({ kind: z.literal('file'), name: z.string().min(1).max(256) }).strict(),
+  z.object({ kind: z.enum(['attachment', 'artifact']), id: z.string().min(1).max(256) }).strict(),
+])
+export type ImageToolSource = z.infer<typeof imageToolSourceSchema>
+
+export const imageToolPresentationSchema = z.object({
+  artifactIds: z.array(z.string().min(1).max(256)).max(BUDDY_ATTACHMENT_COUNT_LIMIT),
+  card: z.literal('image'),
+  description: z.string().min(1).max(4 * 1024).nullable(),
+  generatedCount: z.number().int().nonnegative().nullable(),
+  source: imageSourceSchema.optional(),
+  prompt: z.string().min(1).max(32 * 1024).nullable(),
+  reference: z.discriminatedUnion('mode', [
+    z.object({
+      mode: z.literal('sources'),
+      sources: z.array(imageToolSourceSchema).min(1).max(4),
+    }).strict(),
+    z.object({
+      resourceIds: z.array(z.string().min(1).max(256)).max(4),
+      mode: z.literal('resources'),
+    }).strict(),
+    z.object({
+      mode: z.literal('latest'),
+    }).strict(),
+  ]).nullable(),
+  status: z.enum(['completed', 'failed', 'running', 'unknown', 'partial', 'blocked']),
+  failure: imageGenerationFailureSchema.optional(),
+  request: imageRequestRefSchema.optional(),
+}).strict()
+
 export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
   previewSchema.extend({
     card: z.literal('session'),
@@ -70,26 +101,7 @@ export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
     connector: z.string().min(1).max(256),
     tool: z.string().min(1).max(256),
   }).strict(),
-  z.object({
-    artifactIds: z.array(z.string().min(1).max(256)).max(BUDDY_ATTACHMENT_COUNT_LIMIT),
-    card: z.literal('image'),
-    description: z.string().min(1).max(4 * 1024).nullable(),
-    generatedCount: z.number().int().nonnegative().nullable(),
-    source: imageSourceSchema.optional(),
-    prompt: z.string().min(1).max(32 * 1024).nullable(),
-    reference: z.discriminatedUnion('mode', [
-      z.object({
-        resourceIds: z.array(z.string().min(1).max(256)).max(4),
-        mode: z.literal('resources'),
-      }).strict(),
-      z.object({
-        mode: z.literal('latest'),
-      }).strict(),
-    ]).nullable(),
-    status: z.enum(['completed', 'failed', 'running', 'unknown', 'partial', 'blocked']),
-    failure: imageGenerationFailureSchema.optional(),
-    request: imageRequestRefSchema.optional(),
-  }).strict(),
+  imageToolPresentationSchema,
   z.object({
     card: z.literal('pet'),
     description: z.string().min(1).max(4 * 1024).nullable(),

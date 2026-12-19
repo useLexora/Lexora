@@ -290,10 +290,10 @@ class ReaderView(context: Context) : FrameLayout(context) {
         if (artifactContext != null) {
             if (artifacts == null) {
                 artifacts = ReaderArtifacts(context) { toolImages?.invalidateImages(); schedulePublish() }
-                toolImages = ReaderToolImages(artifacts!!) { schedulePublish() }
+                toolImages = ReaderToolImages(artifacts!!, steps) { schedulePublish() }
             }
             artifacts?.update(topic, artifactContext, runs, turnRunIds)
-            toolImages?.update(topic, artifactContext, runs, transcripts)
+            toolImages?.update(topic, artifactContext, runs, turnRunIds, if (turn.enabled) null else transcripts)
         } else if (artifacts != null) {
             toolImages?.close(); toolImages = null; artifacts?.close(); artifacts = null; schedulePublish()
         }
@@ -420,7 +420,6 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 turn.onComposerActivity(ComposerActivity(topic, source, data.getString("label"), data.getBoolean("active"), data.getBoolean("warning")))
             return
         }
-        if (turn.enabled && data.optString("action") == "tool-image") return
         if (data.optString("action") == "branch") {
             branches.firstOrNull { it.optString("id") == data.optString("branchId") }?.let(selectBranch)
             return

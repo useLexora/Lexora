@@ -13,6 +13,7 @@ export { projectDesktopTerminalTranscript } from './model/transcript/terminalTra
 export { executionLabels } from './widgets/executions/executionLabels'
 export { default as BuddyChatActivityGroup } from './widgets/transcript/BuddyChatActivityGroup.vue'
 export { default as BuddyChatCompactionRow } from './widgets/transcript/BuddyChatCompactionRow.vue'
+export { default as BuddyChatImageToolDetails } from './widgets/transcript/BuddyChatImageToolDetails.vue'
 export { default as BuddyChatPanelGroup } from './widgets/transcript/BuddyChatPanelGroup.vue'
 export { default as BuddyChatRunActivity } from './widgets/transcript/BuddyChatRunActivity.vue'
 export { default as BuddyChatToolIcon } from './widgets/transcript/BuddyChatToolIcon.vue'
