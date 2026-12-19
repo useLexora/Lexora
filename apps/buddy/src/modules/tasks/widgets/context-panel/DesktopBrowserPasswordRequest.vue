@@ -5,6 +5,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NInput, useMessage } from 'naive-ui'
 import { onBeforeUnmount, shallowRef, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 
 const props = defineProps<{
   api: Pick<DesktopBrowserApi, 'respondToPassword'>
@@ -55,7 +56,7 @@ async function respond(choice: 'submit' | 'cancel') {
     if (!input.value)
       return
     action.value = undefined
-    message.error(t('desktop.context.browserPasswordFailed'))
+    message.error(t(choice === 'cancel' ? 'desktop.context.browserPasswordCancelFailed' : 'desktop.context.browserPasswordFailed'))
   }
 }
 
@@ -73,16 +74,17 @@ function handleKeydown(event: KeyboardEvent) {
 <template>
   <div
     v-if="action !== 'closed'"
-    class="desktop-browser-password-request grid w-full min-w-0 flex-none gap-1 text-fg text-[0.75rem] leading-normal pb-1"
+    class="desktop-browser-password-request grid w-full min-w-0 flex-none gap-1 text-fg text-[0.75rem] leading-normal px-3 pt-1 pb-3"
     data-testid="browser-password-request"
     role="group" :aria-labelledby="`${inputId}-label`" :aria-busy="!!action"
     @keydown.exact="handleKeydown"
   >
     <label :id="`${inputId}-label`" :for="inputId" class="min-w-0 font-600">
+      <span class="sr-only">{{ t('desktop.context.browserPasswordRequired') }} · </span>
       {{ t('desktop.context.browserPasswordFor') }}
       <bdi dir="ltr" class="font-mono [overflow-wrap:anywhere]">{{ request.origin }}</bdi>
     </label>
-    <span :id="`${inputId}-hint`">
+    <span :id="`${inputId}-hint`" class="text-muted">
       {{ t('desktop.context.browserPasswordHint') }}
       <span v-if="request.origin.startsWith('http:')" class="font-600 text-warning">{{ t('desktop.context.browserPasswordHttp') }}</span>
     </span>
@@ -93,12 +95,22 @@ function handleKeydown(event: KeyboardEvent) {
         @update:value="hasPassword = !!$event"
       />
       <div class="ml-auto flex flex-wrap justify-end gap-2">
-        <NButton size="small" data-testid="browser-password-cancel" :disabled="!!action" :loading="action === 'cancel'" @click="respond('cancel')">
-          {{ t('common.cancel') }}
-        </NButton>
-        <NButton size="small" type="primary" data-testid="browser-password-submit" :disabled="!!action || !hasPassword" :loading="action === 'submit'" @click="respond('submit')">
-          {{ t('desktop.context.browserPasswordSubmit') }}
-        </NButton>
+        <ContentWindowTooltip placement="top">
+          <template #trigger>
+            <NButton size="small" data-testid="browser-password-cancel" :disabled="!!action" :loading="action === 'cancel'" @click="respond('cancel')">
+              {{ t('common.cancel') }}
+            </NButton>
+          </template>
+          <span role="tooltip">{{ t('desktop.context.browserPasswordCancelHint') }}</span>
+        </ContentWindowTooltip>
+        <ContentWindowTooltip placement="top">
+          <template #trigger>
+            <NButton size="small" type="primary" data-testid="browser-password-submit" :disabled="!!action || !hasPassword" :loading="action === 'submit'" @click="respond('submit')">
+              {{ t('desktop.context.browserPasswordSubmit') }}
+            </NButton>
+          </template>
+          <span role="tooltip">{{ t('desktop.context.browserPasswordSubmitHint') }}</span>
+        </ContentWindowTooltip>
       </div>
     </div>
   </div>

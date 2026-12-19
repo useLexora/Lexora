@@ -36,10 +36,18 @@ async function verifyLoginAndDraft({ app, page, call, current }, testInfo) {
   const user = initial.elements.find(element => element.name === 'User')
   expect((await act({ kind: 'fill', ref: user.ref, text: 'demo' })).actionKind).toBe('fill')
   expect((await act({ kind: 'press', key: 'End' })).actionKind).toBe('press')
+  await page.getByTestId('browser-collapse-control').click()
+  const entry = page.getByTestId('browser-expand-control')
+  await expect(entry).toBeVisible()
   expect(await request(async () => {
-    await passwordRequest.screenshot({ path: testInfo.outputPath('browser-password-request.png') })
+    await expect(entry).toBeHidden()
+    await expect(page.getByTestId('browser-collapse-control')).toBeHidden()
+    await expect(page.getByTestId('browser-pick-element')).toBeDisabled()
+    await page.getByTestId('browser-agent-control').screenshot({ path: testInfo.outputPath('browser-password-request.png') })
     await page.getByTestId('browser-password-cancel').click()
   })).toMatchObject({ code: 'BROWSER_PASSWORD_CANCELLED', recovery: null })
+  await expect(entry).toBeVisible()
+  await entry.click()
   expect(await loginPage('document.querySelector("#login").value.length')).toBe(0)
   const secret = 'fixture-only-secret'
   expect(await request(async () => {
@@ -87,7 +95,7 @@ async function verifyLoginAndDraft({ app, page, call, current }, testInfo) {
   expect((await call('task_tabs', { action: 'close', tabId })).action).toBe('close')
 }
 
-test('browser follows explicit tabs across turns, preserves the viewport and respects handoff', async ({ buddy }, testInfo) => {
+test('browser follows explicit tabs across turns, fits the viewport below page controls and respects handoff', async ({ buddy }, testInfo) => {
   let count = 0
   const hits = []
   const calls = []
@@ -210,16 +218,36 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
       await expect.poll(completed).toBe(turn)
     }
     const url = 'http://browser.example.test/first'
-    const guest = expression => app.evaluate(({ webContents }, { url, expression }) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript(expression), { url, expression })
-    const viewport = () => guest('[innerWidth,innerHeight]')
+    const guest = (expression, targetUrl = url) => app.evaluate(({ webContents }, { url, expression }) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript(expression), { url: targetUrl, expression })
+    const viewport = targetUrl => guest('[innerWidth,innerHeight]', targetUrl)
     const bar = page.getByTestId('browser-agent-control')
     await send('Open the first browser tab in the context panel and enter a draft.')
     const first = await call('open', { kind: 'url', url, background: false })
     expect(first.tabId, JSON.stringify(first).slice(0, 180)).toMatch(/^t[0-9a-f]{12}$/)
     await expect(bar).toBeVisible()
     const surface = page.getByTestId('browser-guest-surface').last()
-    expect((await surface.boundingBox()).y).toBe((await bar.boundingBox()).y)
+    const controls = await bar.boundingBox()
+    const expanded = await surface.boundingBox()
+    expect(controls.height).toBe(32)
+    expect(expanded.y).toBe(controls.y + controls.height)
+    await expect.poll(async () => (await viewport())[1]).toBe(Math.round(expanded.height))
     const original = await viewport()
+    const full = [original[0], original[1] + controls.height]
+    await expect(bar).toContainText('Lexora 正在操作')
+    await expect(page.getByTestId('browser-pick-element')).toBeDisabled()
+    await bar.screenshot({ path: testInfo.outputPath('browser-working.png') })
+    await page.getByTestId('browser-collapse-control').press('Enter')
+    const entry = page.getByTestId('browser-expand-control')
+    await expect(entry).toBeFocused()
+    await expect(entry).toHaveText('Lexora')
+    await expect(bar).toBeHidden()
+    expect((await surface.boundingBox()).y).toBe(controls.y)
+    await expect.poll(viewport).toEqual(full)
+    await page.locator('.desktop-browser-toolbar').filter({ visible: true }).screenshot({ path: testInfo.outputPath('browser-collapsed.png') })
+    await entry.press('Enter')
+    await expect(page.getByTestId('browser-take-control')).toBeFocused()
+    await expect.poll(viewport).toEqual(original)
+    expect(hits.filter(hit => hit === '/first')).toHaveLength(1)
     const diagnostics = mode => call('read', { tabId: first.tabId, mode })
     const logs = await diagnostics('console')
     expect(logs.items).toContainEqual(expect.objectContaining({ kind: 'console', level: 'warning', message: 'Fixture loaded /first' }))
@@ -354,7 +382,7 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     expect((await call('task_tabs', { action: 'show', tabId: first.tabId })).tabId).toBe(first.tabId)
     await finish(1)
     await expect(bar).toBeHidden()
-    expect(await viewport()).toEqual(original)
+    await expect.poll(viewport).toEqual(full)
     await send('Continue on the same browser page. Open a second page in the background, then close it.')
     const list = await call('task_tabs', { action: 'list' })
     expect(list.tabs.map(tab => tab.tabId)).toEqual([first.tabId])
@@ -392,11 +420,21 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     expect(hits.filter(hit => hit === '/first')).toHaveLength(1)
     await page.getByTestId('browser-take-control').click()
     await expect(page.getByTestId('browser-return-control')).toBeVisible()
+    await expect(page.getByTestId('browser-pick-element')).toBeEnabled()
+    await expect(bar).toContainText('手动模式')
+    await bar.screenshot({ path: testInfo.outputPath('browser-manual.png') })
+    await page.getByTestId('browser-collapse-control').click()
+    await expect(entry).toHaveText('手动模式')
     const paused = await call('task_tabs', { action: 'list' })
     expect(paused.tabs.find(tab => tab.tabId === first.tabId)).toEqual({ tabId: first.tabId, visible: true, workState: 'user_controlled', canControl: false, reason: 'user_controlled' })
     expect(await call('read', { tabId: first.tabId })).toMatchObject({ code: 'BROWSER_USER_CONTROLLED', recovery: 'wait_for_handback' })
     expect((await diagnostics('network')).code).toBe('BROWSER_USER_CONTROLLED')
+    await entry.click()
     await page.getByTestId('browser-return-control').click()
+    await expect(bar).toHaveText('已允许 Lexora 再次操作此页')
+    await bar.screenshot({ path: testInfo.outputPath('browser-allowed.png') })
+    await expect(bar).toBeHidden()
+    await expect.poll(viewport).toEqual(full)
     expect((await call('snapshot', { tabId: first.tabId })).pageId).toBe(first.pageId)
     expect((await call('task_tabs', { action: 'close', tabId: second.tabId })).action).toBe('close')
     expect((await call('read', { tabId: second.tabId })).code).toBe('BROWSER_TAB_GONE')
@@ -412,7 +450,7 @@ test('browser follows explicit tabs across turns, preserves the viewport and res
     await page.getByTestId('browser-return-control').click()
     await finish(2)
     await expect(bar).toBeHidden()
-    expect(await viewport()).toEqual(original)
+    await expect.poll(() => viewport(manual.url)).toEqual(full)
 
     let turn = 2
     for (const mode of ['人工审批', '智能审批', '本机只读']) {

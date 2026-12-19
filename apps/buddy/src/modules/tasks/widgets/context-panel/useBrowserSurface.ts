@@ -6,7 +6,6 @@ export function useBrowserSurface(options: {
   guestHost: Pick<DesktopBrowserGuestSurfaceHost, 'show' | 'hide'>
   sessionId: Readonly<Ref<string | null>>
   pageId: Readonly<Ref<string | null>>
-  controlBar?: Readonly<Ref<HTMLElement | null>>
   element: Readonly<Ref<HTMLElement | null>>
   visible?: Readonly<Ref<boolean>>
 }) {
@@ -18,7 +17,6 @@ export function useBrowserSurface(options: {
     const surface: BrowserGuestSurface = {
       pageId,
       element,
-      get controlBar() { return options.controlBar?.value },
       onPresented: () => {
         if (current)
           presented.value = true
