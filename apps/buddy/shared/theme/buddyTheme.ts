@@ -336,6 +336,7 @@ export const buddyColorThemes = {
 } as const
 
 export function createBuddyColorVariables(theme: BuddyColorTheme): Record<string, string> {
+  const dark = theme.colorScheme === 'dark'
   return {
     ...Object.fromEntries(Object.entries(theme.spaceIcon).map(([color, value]) => [`--buddy-space-icon-${color}`, value])),
     '--buddy-surface-canvas': theme.surface.canvas,
@@ -404,13 +405,19 @@ export function createBuddyColorVariables(theme: BuddyColorTheme): Record<string
     '--buddy-shadow-overlay': theme.shadow.overlay,
     '--buddy-shadow-window': theme.shadow.window,
     '--buddy-shadow-illustration': theme.shadow.illustration,
-    '--buddy-media-overlay-background': 'rgb(29 33 31 / 88%)',
-    '--buddy-media-overlay-border': 'rgb(255 255 255 / 14%)',
-    '--buddy-media-overlay-divider': 'rgb(255 255 255 / 16%)',
-    '--buddy-media-overlay-text': 'rgb(255 255 255 / 82%)',
+    '--buddy-media-overlay-background': dark ? '#14171b' : '#dfe3e9',
+    '--buddy-media-overlay-header': dark ? '#292d34' : '#f7f8fa',
+    '--buddy-media-overlay-border': dark ? '#393e46' : '#cdd2da',
+    '--buddy-media-overlay-toolbar': dark ? '#2c3037f2' : '#ffffffed',
+    '--buddy-media-overlay-text': dark ? '#f2f5f9' : '#1d2734',
+    '--buddy-media-overlay-muted': dark ? '#b3bbc9' : '#586475',
+    '--buddy-media-overlay-divider': 'color-mix(in srgb, var(--buddy-media-overlay-muted) 35%, transparent)',
+    '--buddy-media-overlay-action': dark ? '#e0e6ee' : '#354253',
+    '--buddy-media-overlay-accent': dark ? '#d5e6ff' : '#244b7a',
     '--buddy-media-overlay-hover': `color-mix(in srgb, ${theme.accent.onOverlay} 18%, transparent)`,
     '--buddy-media-overlay-focus': theme.accent.onOverlay,
     '--buddy-media-overlay-danger-hover': 'rgb(185 71 71 / 72%)',
-    '--buddy-media-overlay-shadow': '0 8px 22px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 12%)',
+    '--buddy-media-overlay-shadow-color': dark ? '#00000055' : '#23375119',
+    '--buddy-media-overlay-shadow': '0 1px 3px var(--buddy-media-overlay-shadow-color), 0 4px 14px -3px var(--buddy-media-overlay-shadow-color)',
   }
 }
