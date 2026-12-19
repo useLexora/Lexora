@@ -168,6 +168,12 @@ const test = base.extend({
     const histories = [makeHistory(historyShape, historyMessageCount), makeHistory('other', 4)]
     const report = { shape: historyShape, messageCount: historyMessageCount, comparisons: [], geometry: [], unavailableAnchors: [] }
     try {
+      if (historyShape === 'images') {
+        const workspace = path.join(instance.home, 'buddy/conversations', histories[0].id, 'workspace')
+        await fs.mkdir(workspace, { recursive: true })
+        await fs.writeFile(path.join(workspace, 'figure.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="540" height="1340"><rect width="540" height="1340" fill="blue"/></svg>')
+        histories[0].messages.at(-1).text = '第一段\n\n![示意图](figure.svg)\n\n最后一段'
+      }
       await expect(page.locator('.desktop-shell')).toBeVisible()
       await page.evaluate(() => window.lexoraDesktop.localChat.conversations.list(1))
       await app.evaluate(({ BrowserWindow }, { databasePath, histories }) => {
@@ -352,13 +358,61 @@ async function prepend(history, owner, name) {
   return result
 }
 
+async function observeOpening(history, { anchor = null, bottomGap = 0 } = {}) {
+  const textId = !anchor && history.shape !== 'images' ? history.data.messages.at(-1).id : null
+  await history.page.evaluate(({ target, textId }) => {
+    const previous = document.querySelector('[data-chat-scroll-viewport]')
+    const samples = []
+    let frameId
+    function frame() {
+      const view = document.querySelector('[data-chat-scroll-viewport]')
+      if (view && view !== previous && view.clientHeight) {
+        const visible = view.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        const text = textId && view.querySelector(`[data-message-id="${textId}"] .buddy-chat-message__body`)
+        if (visible || text) {
+          const image = view.querySelector('img[alt="示意图"]')
+          samples.push({
+            visible,
+            gap: view.scrollHeight - view.clientHeight - view.scrollTop,
+            imageHeight: image?.getBoundingClientRect().height,
+            y: target ? window.__transcriptHistory.snapshot(view, target).anchor?.y : (text || image)?.getBoundingClientRect().top,
+          })
+        }
+      }
+      frameId = requestAnimationFrame(frame)
+    }
+    frame()
+    window.__transcriptHistory.stop = () => {
+      cancelAnimationFrame(frameId)
+      window.__transcriptHistory.stop = null
+      return samples
+    }
+  }, { target: anchor, textId })
+  const owner = await select(history)
+  const frames = await history.page.evaluate(() => window.__transcriptHistory.stop())
+  history.report.geometry.push({ name: 'opening', targetY: anchor?.y, samples: frames })
+  expect(frames.length).toBeGreaterThan(1)
+  for (const frame of frames) {
+    if (!anchor) {
+      expect(Math.abs(frame.gap - bottomGap)).toBeLessThanOrEqual(1)
+      if (textId)
+        expect(frame.visible, 'A settled text reply should be readable in its first mounted frame').toBe(true)
+      else
+        expect(frame.imageHeight).toBeGreaterThan(1000)
+    }
+    expect(frame.y, 'The opening frame must contain the expected text or illustration').toBeDefined()
+    expect(Math.abs(frame.y - (anchor?.y ?? frames.at(-1).y))).toBeLessThanOrEqual(contentTolerance)
+  }
+  return owner
+}
+
 async function restore(history, owner, name, whileAway = async () => {}) {
   const before = await snapshot(owner)
   const anchor = requireAnchor(history, name, before)
   await expect(owner.getByRole('button', { name: '回到最新', exact: true })).toBeVisible()
   await select(history, 'other')
   await whileAway()
-  owner = await select(history)
+  owner = await observeOpening(history, { anchor })
   const after = await snapshot(owner, anchor)
   compare(history, name, before, after)
   await expect(owner.getByRole('button', { name: '回到最新', exact: true })).toBeVisible()
@@ -374,6 +428,36 @@ async function latest(owner) {
   const state = await snapshot(owner)
   expect(state.height - state.viewport - state.top).toBeLessThan(5)
 }
+
+test.describe('opening long history', () => {
+  test.use({ historyShape: 'long', historyMessageCount: 1200 })
+
+  test('opens a long Markdown reply immediately with only the latest window mounted', async ({ history }) => {
+    await select(history, 'other')
+    const owner = await observeOpening(history)
+    const state = await snapshot(owner)
+    expect(state.rows).toBeLessThan(history.data.messages.length)
+    expect(await owner.locator('[data-virtual-row-key]').count()).toBeLessThan(state.rows)
+  })
+})
+
+test.describe('opening image history', () => {
+  test.use({ historyShape: 'images' })
+
+  test('shows the final illustration at its settled position from the first visible frame and restores reading inside it', async ({ history }) => {
+    await select(history, 'other')
+    const owner = await observeOpening(history)
+    await scrollport(owner).hover({ position: { x: 120, y: 150 } })
+    await history.page.mouse.wheel(0, -160)
+    await expect(owner.getByRole('button', { name: '回到最新', exact: true })).toBeVisible()
+    await settle(owner)
+    const state = await snapshot(owner)
+    const bottomGap = state.height - state.viewport - state.top
+    expect(bottomGap).toBeGreaterThan(100)
+    await select(history, 'other')
+    await observeOpening(history, { bottomGap })
+  })
+})
 
 for (const shape of ['short', 'long']) {
   test.describe(`${shape} transcript history`, () => {

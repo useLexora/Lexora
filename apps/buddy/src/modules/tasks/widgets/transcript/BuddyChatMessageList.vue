@@ -19,6 +19,7 @@ import { NButton, NSpin } from 'naive-ui'
 import { computed, inject, onBeforeUnmount, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
+import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
 import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import {
@@ -135,6 +136,7 @@ if (!projected) {
   }, { flush: 'post' })
 }
 const transcriptViewport = useTemplateRef<BuddyChatTranscriptViewportHandle>('transcriptViewport')
+const showRestoring = useDelayedLoading(() => !!props.isRestoringPosition, 180)
 const OUTLINE_HIGHLIGHT_DURATION_MS = 1_200
 const activeOutlineMessageId = shallowRef<string | null>(null)
 const highlightedOutlineMessageId = shallowRef<string | null>(null)
@@ -263,7 +265,7 @@ onBeforeUnmount(clearOutlineHighlight)
       @update:show="show => { if (!show) preview = null }"
     />
     <div
-      v-if="isRestoringPosition || isLoadingOlderMessages"
+      v-if="isRestoringPosition ? showRestoring : isLoadingOlderMessages"
       class="buddy-chat-message-list__history-status absolute z-2 top-[0.45rem] left-[50%] flex max-w-[calc(100%_-_1rem)] items-center gap-[0.4rem] border-1 border-solid border-border rounded-micro bg-raised text-muted text-[0.68rem] py-1 px-[0.6rem]"
       role="status"
     >
@@ -289,6 +291,7 @@ onBeforeUnmount(clearOutlineHighlight)
       :key="`${conversationId}:${activeBranchId}`"
       ref="transcriptViewport"
       :rows="displayRows"
+      :restoring="isRestoringPosition"
       :editing-message-id="editingMessageId"
       :has-older-messages="hasOlderMessages ?? false"
       :has-tail="!!$slots.tail"

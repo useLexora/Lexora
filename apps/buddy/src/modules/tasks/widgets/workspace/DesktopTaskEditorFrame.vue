@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useElementSize } from '@vueuse/core'
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 
 const pane = useTemplateRef<HTMLElement>('pane')
-const { height } = useElementSize(pane)
+const { height: measuredHeight } = useElementSize(pane)
+const height = computed(() => measuredHeight.value || pane.value?.clientHeight || 0)
 </script>
 
 <template>
