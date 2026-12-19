@@ -102,7 +102,7 @@ describe('activity disclosure', () => {
     const row = root.querySelector('[data-tool-call-id="draft"]')!
     expect(root.querySelector('.buddy-chat-activity-group__header')?.getAttribute('aria-expanded')).toBe('false')
     expect(root.querySelector('[data-tool-call-id="prior"]')).toBeNull()
-    const groupHeader = root.querySelector('.buddy-chat-activity-group__header')!
+    const groupHeader = root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!
     expect(groupHeader.textContent).toContain('1 项待调用')
     expect(groupHeader.textContent).not.toContain('创建')
     expect(row.textContent).toContain('写入文件')
@@ -127,6 +127,25 @@ describe('activity disclosure', () => {
     await update({ ...input, status: 'preparing', toolInput: undefined, presentation: { card: 'diff', operation: 'created', path: 'docs/new.md', firstChangedLine: null, diff: null, description: null, output: null, truncated: false } })
     expect(row.textContent).toContain('准备执行')
     expect(row.textContent).not.toContain('字符')
+
+    const next = { ...input, id: 'tool:next', toolCallId: 'next', toolInput: { toolCallId: 'next', argumentChars: 32 } }
+    turn.value = { ...turn.value, nodes: [history, ready, next] }
+    await nextTick()
+    expect(groupHeader.textContent).toContain('2 项待调用')
+    expect(root.querySelector('[data-tool-call-id="draft"]')).toBe(row)
+    const latest = root.querySelector('[data-tool-call-id="next"]')!
+    expect(latest.textContent).toContain('32 字符')
+    const done = { ...next, toolInput: undefined, status: 'completed' as const }
+    turn.value = { ...turn.value, nodes: [history, { ...ready, status: 'completed', toolInput: undefined }, done], progress: { phase: 'model_requesting', toolName: null } }
+    await nextTick()
+    expect(root.querySelector('[data-tool-call-id="next"]')).toBe(latest)
+    expect(latest.textContent).toContain('已完成')
+    expect(latest.textContent).not.toContain('32 字符')
+    expect(latest.querySelector('.buddy-chat-activity-spinner')).toBeNull()
+    groupHeader.click()
+    await nextTick()
+    expect(root.querySelectorAll('.buddy-chat-tool')).toHaveLength(3)
+    expect(root.querySelector('[data-tool-call-id="next"]')).toBe(latest)
   })
 
   it('keeps execution, approval, issues and stopping distinct through tool and model progress', async () => {
@@ -390,7 +409,7 @@ function mountTurn(nodes: ChatAgentTurnNode[], status: ChatAgentTurn['status'] =
       })
       useProvideChatContent({ openWebLink: () => {}, canPreviewFile: () => false, previewFile: () => {}, writeClipboardText: async () => {} })
       return () => h(NMessageProvider, null, { default: () => [
-        h(BuddyChatAgentTurn, { language: 'zh-CN', turn: turn.value }),
+        h(BuddyChatAgentTurn, { language: 'zh-CN', turn: turn.value, awaitingOutput: true }),
         h(BuddyChatRunActivity, { language: 'zh-CN', turn: turn.value, stopping: stopping.value }),
       ] })
     },

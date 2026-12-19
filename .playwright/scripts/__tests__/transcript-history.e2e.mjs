@@ -825,6 +825,93 @@ test('withdraws a reclassified answer while tool arguments are still generating'
   }
 })
 
+test('keeps text fixed while following successive tool calls and settling the reply', async ({ history }) => {
+  const stream = await localResponses(4)
+  try {
+    await configureProvider(history, stream.baseUrl, 'openai-responses')
+    const owner = await select(history)
+    const view = scrollport(owner)
+    const activity = view.locator('.buddy-chat-run-activity')
+    const group = view.locator('.buddy-chat-activity-group').last()
+    await owner.locator('.desktop-chat-composer__prosemirror').fill('分三步核对结果。')
+    await owner.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect.poll(() => stream.requests).toBe(1)
+
+    async function observe(name) {
+      await settle(owner)
+      const state = await snapshot(owner)
+      expect(state.detached).toBe(false)
+      await beginObservation(owner, requireAnchor(history, name, state))
+    }
+    async function expectStable(name) {
+      await settle(owner)
+      const { samples } = await endObservation(history, name)
+      expect(samples.every(sample => sample.anchor?.visible)).toBe(true)
+      expect(Math.max(...samples.map(sample => Math.abs(sample.drift)))).toBeLessThan(contentTolerance)
+      expect(Math.max(...samples.map(({ scrollbar }) => scrollbar.height - scrollbar.top - scrollbar.viewport))).toBeLessThan(contentTolerance)
+    }
+
+    const summary = '继续核对最后一项。'
+    const reasoning = { type: 'reasoning', id: 'rs_check', summary: [{ type: 'summary_text', text: summary }] }
+    for (let index = 1; index <= 3; index++) {
+      const outputIndex = index === 3 ? 1 : 0
+      if (outputIndex) {
+        stream.start(0, { ...reasoning, summary: [] })
+        stream.send('response.reasoning_summary_text.delta', { item_id: reasoning.id, output_index: 0, summary_index: 0, delta: summary })
+        await expect(activity).toContainText('正在思考')
+        await settle(owner)
+        stream.end(0, reasoning)
+      }
+      const tool = { type: 'function_call', id: `fc_${index}`, call_id: `call_${index}`, name: 'codemode', arguments: JSON.stringify({ code: `text(${index})` }) }
+      stream.start(outputIndex, { ...tool, arguments: '' })
+      const append = delta => stream.send('response.function_call_arguments.delta', { item_id: tool.id, output_index: outputIndex, delta })
+      append(tool.arguments.slice(0, -2))
+      await expect(activity).toContainText('正在生成参数')
+      const progress = group.locator('.buddy-chat-tool.is-tool_input_generating')
+      await expect(progress).toBeVisible()
+      if (index === 2) {
+        const header = group.locator('.buddy-chat-activity-group__header')
+        await expect(header).toHaveAttribute('aria-expanded', 'false')
+        const box = await header.boundingBox()
+        expect((await progress.boundingBox()).y).toBeGreaterThanOrEqual(box.y + box.height)
+        await observe('tool transitions')
+      }
+      append(tool.arguments.slice(-2))
+      stream.end(outputIndex, tool)
+      await expect(activity).toContainText('待执行')
+      stream.complete(outputIndex ? [reasoning, tool] : [tool])
+      await expect.poll(() => stream.requests).toBe(index + 1)
+      if (index > 1) {
+        await expect(group.locator('.buddy-chat-tool')).toHaveCount(1)
+        await expect(group.locator('.buddy-chat-tool.is-completed')).toContainText('已完成')
+        await settle(owner)
+      }
+    }
+    const chunks = ['核对', ' ', '完成', ' ', '🦊', ...Array.from({ length: 300 }, (_, i) => `${String(i).padStart(3, '0')}甲`)]
+    const result = responseText('msg_result', 'final_answer', chunks.join(''))
+    const reply = view.locator('.is-assistant .buddy-chat-message__body').last()
+    stream.start(0, { ...result, content: [] })
+    stream.append(0, result, chunks[0])
+    await expect(reply).toHaveText(chunks[0])
+    await expect(group.locator('.buddy-chat-tool')).toHaveCount(0)
+    await expectStable('tool transitions')
+    for (const chunk of chunks.slice(1))
+      stream.append(0, result, chunk)
+    await expect.poll(() => reply.textContent()).toBe(chunks.join(''))
+    await observe('reply completion')
+    stream.end(0, result)
+    stream.complete([result])
+    await expect(activity).toHaveCount(0)
+    await expectStable('reply completion')
+    expect(await reply.textContent()).toBe(chunks.join(''))
+    await group.locator('.buddy-chat-activity-group__header').click()
+    await expect(group.locator('.buddy-chat-tool.is-completed')).toHaveCount(3)
+  }
+  finally {
+    await stream.close()
+  }
+})
+
 test.describe('long transcript reading', () => {
   test.use({ historyShape: 'long' })
 

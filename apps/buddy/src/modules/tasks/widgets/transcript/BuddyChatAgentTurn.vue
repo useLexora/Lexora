@@ -19,6 +19,7 @@ import BuddyChatAgentTurnFlow from './BuddyChatAgentTurnFlow.vue'
 
 const props = defineProps<{
   actionsDisabled?: boolean
+  awaitingOutput?: boolean
   branchNavigationDisabled?: boolean
   branchNavigator?: ChatMessageBranchNavigator | null
   language: BuddyLocale
@@ -93,6 +94,7 @@ const actionCopyText = computed(() => resultNoticeText.value ?? statusLabel.valu
       :failure-detail-text="failureDetailText"
       :language="language"
       :nodes="turn.nodes"
+      :awaiting-output="isActive && awaitingOutput"
     />
     <p
       v-if="resultNoticeText"

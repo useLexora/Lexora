@@ -20,6 +20,7 @@ const props = defineProps<{
   hasNext?: boolean
   highlighted?: boolean
   shimmer?: boolean
+  showCompleted?: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()
 const actions = useChatContent()
@@ -29,6 +30,9 @@ const active = computed(() => isChatToolActive(props.node))
 const waiting = computed(() => getChatToolWaitPhase(props.node))
 const processing = computed(() => !waiting.value && (props.node.status === 'tool_input_generating' || props.node.status === 'running' || props.node.status === 'preparing'))
 const issue = computed(() => isChatToolIssue(props.node))
+const showStatus = computed(() => issue.value || active.value || (props.showCompleted && props.node.status === 'completed')
+  || props.node.status === 'cancelled' || props.node.status === 'skipped'
+  || props.node.presentation.card === 'directory-authorization' || props.node.presentation.card === 'system')
 </script>
 
 <template>
@@ -36,7 +40,7 @@ const issue = computed(() => isChatToolIssue(props.node))
     <button
       class="buddy-chat-tool__header buddy-chat-activity-row flex w-[calc(100%_+_8px)] items-baseline"
       :aria-expanded="canExpand ? open === true : undefined"
-      :aria-label="[display.label, display.fullTarget, issue || active ? display.status : ''].filter(Boolean).join(' · ')"
+      :aria-label="[display.label, display.fullTarget, showStatus ? display.status : ''].filter(Boolean).join(' · ')"
       :disabled="!canExpand"
       type="button"
       @click="emit('toggle')"
@@ -47,7 +51,7 @@ const issue = computed(() => isChatToolIssue(props.node))
       </BuddyChatShimmerText>
       <span v-if="display.target" class="buddy-chat-tool__summary min-w-0 overflow-hidden text-fg text-ellipsis whitespace-nowrap">{{ compactTarget ?? display.target }}<span v-if="hasNext" class="text-muted" aria-hidden="true">,</span></span>
       <span v-if="display.context && !compact" class="buddy-chat-tool__context min-w-0 overflow-hidden text-muted text-[11.5px] text-ellipsis whitespace-nowrap">{{ display.context }}</span>
-      <span v-if="issue || active || node.status === 'cancelled' || node.status === 'skipped' || node.presentation.card === 'directory-authorization' || node.presentation.card === 'system'" class="buddy-chat-tool__status flex items-center gap-[5px] max-w-[40%] text-muted text-[11px] whitespace-nowrap" :class="{ 'is-issue': issue }">
+      <span v-if="showStatus" class="buddy-chat-tool__status flex items-center gap-[5px] max-w-[40%] text-muted text-[11px] whitespace-nowrap" :class="{ 'is-issue': issue }">
         <BuddyChatToolResourceWait v-if="waiting === 'resource'" :language="language" :run-id="node.runId" :blocker="node.resourceWait" />
         <span v-else class="overflow-hidden text-ellipsis">{{ display.status }}</span>
         <BuddyChatActivitySpinner v-if="processing" />

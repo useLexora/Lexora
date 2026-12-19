@@ -45,6 +45,8 @@ export function createChatTranscriptEstimator() {
 function estimateRow(row: ChatTranscriptDisplayRow, layout: ChatTranscriptEstimateLayout, text: string, tokens: Token[]): number {
   if (row.kind === 'day-divider')
     return 52
+  if (row.kind === 'agent-turn' && row.turn.status === 'running' && !row.turn.nodes.length)
+    return row.showIdentity === false ? 8 : 44
   if (row.kind !== 'message')
     return row.kind === 'activity' || row.kind === 'compaction' ? 64 : 160
 
