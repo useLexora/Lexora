@@ -116,6 +116,8 @@ export const DESKTOP_IPC_CHANNELS = {
   browserListDownloads: 'lexora:browser:list-downloads',
   browserDownloadsChanged: 'lexora:browser:downloads-changed',
   browserDownloadAction: 'lexora:browser:download-action',
+  browserClearDownloads: 'lexora:browser:clear-downloads',
+  browserDownloadDirectory: 'lexora:browser:download-directory',
   browserEnsureSession: 'lexora:browser:ensure-session',
   browserGoBack: 'lexora:browser:go-back',
   browserGoForward: 'lexora:browser:go-forward',

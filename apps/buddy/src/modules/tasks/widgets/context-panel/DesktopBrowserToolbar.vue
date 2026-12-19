@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type {
-  DesktopBrowserState,
-} from '@buddy-electron/shared/desktopApi'
+import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { DropdownOption, TooltipInst } from 'naive-ui'
 
 import type { Component } from 'vue'
 import type {
+  BrowserDownloadSession,
   BrowserToolbarBusyAction,
   BrowserToolbarMenuActionKey,
 } from './browserToolbarMenu'
@@ -19,22 +18,23 @@ import {
   FolderOpen20Regular,
   Globe16Regular,
   LockClosed16Regular,
-  MoreHorizontal20Regular,
   Open20Regular,
   Stop16Regular,
   TabInPrivate20Regular,
   Warning16Regular,
 } from '@vicons/fluent'
-import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, h, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
 import { getBrowserToolbarMenuActions } from './browserToolbarMenu'
+import DesktopBrowserToolbarMenu from './DesktopBrowserToolbarMenu.vue'
 import DesktopBrowserZoomControls from './DesktopBrowserZoomControls.vue'
 
 const props = defineProps<{
   canDetach: boolean
+  downloads?: BrowserDownloadSession
   picking?: boolean
   pickLabel?: string
   pickDisabled?: boolean
@@ -53,8 +53,6 @@ const emit = defineEmits<{
   zoom: [factor: number | null]
 }>()
 const address = defineModel<string>('address', { required: true })
-const moreButton = useTemplateRef<HTMLButtonElement>('moreButton')
-const menuOpen = shallowRef(false)
 const addressId = useId()
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
@@ -278,29 +276,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement') }}</span>
     </ContentWindowTooltip>
-    <slot name="downloads" />
-    <ContentWindowDropdown
-      v-slot="triggerProps"
-      v-model:show="menuOpen"
-      over-browser
-      trigger="click"
-      placement="bottom-end"
-      size="small"
-      :options="menuOptions"
-      @escape.prevent.stop="moreButton?.focus({ preventScroll: true })"
-      @select="handleMenuAction"
-    >
-      <button
-        ref="moreButton" v-bind="triggerProps"
-        class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
-        data-testid="browser-more"
-        type="button"
-        :aria-label="t('desktop.context.browserMoreActions')"
-        aria-haspopup="menu"
-      >
-        <DesktopIcon aria-hidden="true" :component="MoreHorizontal20Regular" />
-      </button>
-    </ContentWindowDropdown>
+    <DesktopBrowserToolbarMenu :key="downloads?.sessionId" :language="language" :options="menuOptions" :downloads="downloads" @select="handleMenuAction" />
   </form>
 </template>
 

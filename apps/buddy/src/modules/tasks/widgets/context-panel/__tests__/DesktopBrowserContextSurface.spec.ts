@@ -9,6 +9,7 @@ import { deferred } from '@buddy-tests/deferred'
 import { NMessageProvider } from 'naive-ui'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, h, nextTick, provide, shallowRef } from 'vue'
+import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { useBrowserPresentationLocations } from '@/platform/browser/useBrowserPresentationLocations'
 import { WorkbenchSelectionReferences, workbenchSelectionReferencesKey } from '@/shared/ui/selection/workbenchSelectionReferences'
 import DesktopBrowserContextSurface from '../DesktopBrowserContextSurface.vue'
@@ -150,13 +151,22 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
       sessionReady() {},
     }) })
   } })
+  app.provide(routerKey, createRouter({ history: createMemoryHistory(), routes: [] }))
   app.mount(root)
   onTestFinished(() => {
     app.unmount()
     root.remove()
   })
   const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="browser-${id}"]`)
-  return { state, visible, surfaceKey, listeners, button, downloadAction: api.downloadAction, respondToPassword: api.respondToPassword }
+  async function openDownloadHistory() {
+    await vi.waitFor(() => expect(button('more')).not.toBeNull())
+    expect(button('downloads')).toBeNull()
+    button('more')!.click()
+    await vi.waitFor(() => expect(button('downloads-menu')).not.toBeNull())
+    button('downloads-menu')!.click()
+    await nextTick()
+  }
+  return { state, visible, surfaceKey, listeners, button, openDownloadHistory, downloadAction: api.downloadAction, respondToPassword: api.respondToPassword }
 }
 
 function passwordInput() {
@@ -264,10 +274,10 @@ it('ignores a late password response and leaves the new request available to can
 })
 
 it('keeps download order, unknown sizes and actions in sync without replacing the page', async () => {
-  const download: BrowserDownload = { id: 'new', filename: 'new.zip', receivedBytes: 1024, totalBytes: 4096, status: 'progressing' }
+  const download: BrowserDownload = { id: 'new', filename: 'new.zip', receivedBytes: 1024, totalBytes: 4096, status: 'progressing', bytesPerSecond: 1024, hasLink: true }
   const entries: BrowserDownload[] = [
     download,
-    { ...download, id: 'stream', filename: 'stream.bin', totalBytes: 0 },
+    { ...download, id: 'stream', filename: 'stream.bin', totalBytes: 0, hasLink: false },
     { ...download, id: 'saved', filename: 'saved.txt', status: 'completed' },
     { ...download, id: 'failed', filename: 'failed.txt', status: 'interrupted' },
     { ...download, id: 'cancelled', filename: 'cancelled.txt', status: 'cancelled' },
@@ -284,7 +294,16 @@ it('keeps download order, unknown sizes and actions in sync without replacing th
   expect(panel.textContent).toContain('1 KB / 4 KB')
   expect(panel.textContent).toContain('Download failed')
   expect(panel.textContent).toContain('Canceled')
-  expect(panel.querySelectorAll('button')).toHaveLength(3)
+  expect(panel.textContent).toContain('1 KB/s')
+  expect(panel.textContent).toContain('3 sec left')
+  expect(panel.querySelectorAll('[data-testid="browser-download-pause"]')).toHaveLength(2)
+  expect(panel.querySelectorAll('[data-testid="browser-download-retry"]')).toHaveLength(2)
+  expect(panel.querySelectorAll('[data-testid="browser-download-more"]')).toHaveLength(4)
+  entries[0] = { ...download, status: 'paused' }
+  listeners.forEach(listener => listener())
+  await vi.waitFor(() => expect(button('download-resume')).not.toBeNull())
+  expect(panel.querySelector('li')?.textContent).toContain('Paused')
+  expect(panel.querySelector('li')?.textContent).not.toContain('sec left')
   button('download-reveal')!.click()
   expect(downloadAction).toHaveBeenCalledWith('session', 'saved', 'reveal')
   entries[0] = { ...download, status: 'cancelled' }
@@ -294,6 +313,9 @@ it('keeps download order, unknown sizes and actions in sync without replacing th
   entries[1] = { ...entries[1]!, status: 'completed' }
   listeners.forEach(listener => listener())
   await vi.waitFor(() => expect(button('download-cancel')).toBeNull())
+  expect(button('downloads')).toBeNull()
+  expect(button('downloads-panel')).toBe(panel)
+  expect(panel.querySelectorAll('[data-download-status="completed"]')).toHaveLength(2)
   expect(button('guest-surface')).toBe(guest)
 })
 
@@ -302,11 +324,10 @@ it('distinguishes a failed list from an empty one and keeps action errors with t
   const list = vi.fn<DesktopBrowserApi['listDownloads']>()
     .mockRejectedValueOnce(new Error('unavailable'))
     .mockResolvedValue([{ id: 'saved', filename: 'saved.txt', receivedBytes: 1, totalBytes: 1, status: 'completed' }])
-  const { button, downloadAction, state } = mountSurface(list)
-  await vi.waitFor(() => expect(button('downloads')).not.toBeNull())
-  button('downloads')!.click()
+  const { button, downloadAction, state, openDownloadHistory } = mountSurface(list)
+  await openDownloadHistory()
   await vi.waitFor(() => expect(button('downloads-panel')?.textContent).toContain('Could not load downloads'))
-  button('downloads-panel')!.querySelector('button')!.click()
+  button('downloads-panel')!.querySelector<HTMLButtonElement>('[role="status"] button')!.click()
   await vi.waitFor(() => expect(button('download-reveal')).not.toBeNull())
   downloadAction.mockResolvedValueOnce(false).mockReturnValueOnce(request.promise)
   button('download-reveal')!.click()
@@ -322,10 +343,8 @@ it('distinguishes a failed list from an empty one and keeps action errors with t
 
 it('drops the old session’s pending downloads and failures without focusing or opening another tab', async () => {
   const old = deferred<BrowserDownload[]>()
-  const { button, state, visible, listeners } = mountSurface(async session => session === 'session' ? old.promise : [])
-  await vi.waitFor(() => expect(button('downloads')).not.toBeNull())
-  button('downloads')!.click()
-  await nextTick()
+  const { button, state, visible, listeners, openDownloadHistory } = mountSurface(async session => session === 'session' ? old.promise : [])
+  await openDownloadHistory()
   expect(button('downloads-panel')?.textContent).toContain('Loading downloads')
   const focus = document.body.appendChild(document.createElement('input'))
   onTestFinished(() => focus.remove())
@@ -333,10 +352,10 @@ it('drops the old session’s pending downloads and failures without focusing or
   state.value = { ...state.value, sessionId: 'next', pageId: 'next-page' }
   await nextTick()
   old.reject(new Error('old session closed'))
-  await vi.waitFor(() => expect(button('downloads')?.getAttribute('aria-expanded')).toBe('false'))
+  await vi.waitFor(() => expect(button('downloads-panel')).toBeNull())
   expect(listeners.size).toBe(1)
   expect(document.activeElement).toBe(focus)
-  button('downloads')!.click()
+  await openDownloadHistory()
   await vi.waitFor(() => expect(button('downloads-panel')?.textContent).toContain('No downloads yet'))
   visible.value = false
   await nextTick()
@@ -345,7 +364,7 @@ it('drops the old session’s pending downloads and failures without focusing or
 
 it('announces each visible blocking notice once across state refreshes and tab changes', async () => {
   const { state, visible, surfaceKey, button } = mountSurface()
-  await vi.waitFor(() => expect(button('downloads')).not.toBeNull())
+  await vi.waitFor(() => expect(button('more')).not.toBeNull())
   const initial = state.value
   visible.value = false
   state.value = { ...initial, notice: { id: 'notice-1', kind: 'popup-blocked' } }
@@ -362,7 +381,7 @@ it('announces each visible blocking notice once across state refreshes and tab c
   surfaceKey.value++
   state.value = first
   await nextTick()
-  await vi.waitFor(() => expect(button('downloads')).not.toBeNull())
+  await vi.waitFor(() => expect(button('more')).not.toBeNull())
   await nextTick()
   expect(document.querySelector('.n-message')).toBeNull()
   state.value = { ...first, notice: { id: 'notice-2', kind: 'download-blocked' } }

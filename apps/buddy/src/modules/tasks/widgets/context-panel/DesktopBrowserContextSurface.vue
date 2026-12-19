@@ -13,7 +13,6 @@ import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQ
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
-import DesktopBrowserDownloads from './DesktopBrowserDownloads.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
 import DesktopBrowserPasswordRequest from './DesktopBrowserPasswordRequest.vue'
@@ -74,6 +73,9 @@ const { address, openAddress, updateAddress } = useBrowserAddress(browserView.st
   invalid: () => message.warning(t('desktop.context.browserAddressInvalid')),
 })
 const browserState = browserView.state
+const downloadSession = computed(() => interactive.value && browserState.value
+  ? { api: props.api, sessionId: browserState.value.sessionId }
+  : undefined)
 const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error')
 const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
 const displayReady = computed(() => location.value === 'window' || location.value === 'error' || browserView.presented.value || browserFailed.value)
@@ -222,14 +224,10 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         <DesktopBrowserToolbar
           :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')"
           :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || busyAction !== null"
-          :address="address" :busy-action="busyAction" :language="language" :state="browserState"
+          :address="address" :busy-action="busyAction" :language="language" :state="browserState" :downloads="downloadSession"
           @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload"
           @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle"
-        >
-          <template #downloads>
-            <DesktopBrowserDownloads v-if="interactive && browserState" :key="browserState.sessionId" :api="api" :session-id="browserState.sessionId" :language="language" />
-          </template>
-        </DesktopBrowserToolbar>
+        />
         <DesktopBrowserLoadingBar :key="browserTab.id" :loading="browserView.isLoading.value" :failed="browserFailed" :language="language" />
       </div>
     </template>
