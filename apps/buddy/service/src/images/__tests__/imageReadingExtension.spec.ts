@@ -66,6 +66,19 @@ describe('image inspection contract', () => {
     expect(result).toMatchObject({ details: { imageReading: { source } } })
   })
 
+  it('reads only the authorized files in order, including when a tool handle precedes a path', async () => {
+    const fixture = setup()
+    const { reference } = await saveImage(fixture)
+    await writeFile(join(root, 'approved.png'), png)
+    await writeFile(join(root, 'other.png'), png)
+    const tool = createImageReadingTool({ ...fixture.options, getGrants: () => [], getExecutionInputFiles: () => [join(root, 'approved.png')] })
+    const inspect = (images: string[]) => tool.execute('inspect', { images, question: 'Compare' }, undefined, undefined, fixture.context)
+    await expect(inspect([reference, 'other.png'])).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+    await expect(inspect(['approved.png', 'other.png'])).rejects.toThrow('TOOL_AUTHORIZATION_UNAVAILABLE')
+    await inspect([reference, 'approved.png'])
+    expect(fixture.requests.map(request => request.images.map(image => image.reference))).toEqual([[reference, 'approved.png']])
+  })
+
   it('uses the latest consumed input after a follow-up and does not confuse assistant text with the task', () => {
     const fixture = setup()
     user(fixture.manager, 'first', 'Read the title.')

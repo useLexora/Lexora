@@ -1,4 +1,3 @@
-import type { ImageContent } from '@earendil-works/pi-ai'
 import type { ImageGenerationRetainedOutput } from '../../../shared/images/imageGeneration'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { ArtifactService } from '../artifacts/ArtifactService'
@@ -12,7 +11,6 @@ import { posix } from 'node:path'
 import { validFileName } from '../../../shared/files/fileName'
 import { imageReadingLimits } from '../../../shared/images/ocrService'
 import { detectReadingImageMime } from './detectReadingImageMime'
-import { runNativeImage } from './runNativeImage'
 
 interface LinuxImageBridgeOptions {
   workspace: NonNullable<BuddyCapabilityContext['linuxSessionWorkspace']>
@@ -46,28 +44,16 @@ export class LinuxImageBridge {
     this.#options = options
   }
 
-  async readSnapshot(reference: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
-    const id = reference.slice(reference.indexOf(':') + 1)
-    const [item] = this.#options.references.resolve([id], signal)
-    if (!item || item.path !== reference)
-      throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
-    return this.#materialize(item, maxBytes, signal, 'read')
+  get workspace() {
+    return this.#options.workspace
   }
 
-  async materializeReferences(ids: readonly string[], signal: AbortSignal) {
-    const images: ImageContent[] = []
-    const artifactIds: string[] = []
-    let remaining: number = imageReadingLimits.inputBytes
-    for (const id of ids) {
-      const item = this.#options.references.resolve([id], signal)[0]!
-      const bytes = await this.#materialize(item, remaining, signal, 'generation')
-      remaining -= bytes.byteLength
-      await runNativeImage(bytes, { operation: 'validate', options: { mimeType: item.mimeType } }, signal)
-      images.push({ type: 'image', data: bytes.toString('base64'), mimeType: item.mimeType })
-      if (item.sourceKind === 'artifact')
-        artifactIds.push(id)
-    }
-    return { images, artifactIds }
+  async readSnapshot(reference: string, maxBytes: number, signal: AbortSignal, intent: 'read' | 'generation' = 'read'): Promise<Buffer> {
+    const id = reference.slice(reference.indexOf(':') + 1)
+    const [item] = this.#options.references.resolve([id], signal)
+    if (!item || item.imageRef !== reference)
+      throw new Error('IMAGE_REFERENCE_UNAVAILABLE')
+    return this.#materialize(item, maxBytes, signal, intent)
   }
 
   async #materialize(item: ImageReferenceItem, maxBytes: number, signal: AbortSignal, intent: 'read' | 'generation') {

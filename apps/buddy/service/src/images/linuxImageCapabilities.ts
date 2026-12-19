@@ -13,7 +13,7 @@ import { LinuxImageBridge, linuxImageOutputPath } from './LinuxImageBridge'
 type LinuxImageServices = Pick<BuddyCapabilityServices, 'artifactService' | 'attachmentService' | 'conversations' | 'publications' | 'executions' | 'runInputs' | 'runEvents' | 'imageRequests' | 'imageGenerationGateway' | 'imageTransformService' | 'record'>
 
 export function createLinuxImageCapabilities(context: BuddyCapabilityContext, services: LinuxImageServices): BuddyCapability[] {
-  const { conversationId, getRunId, signal, cwd, linuxSessionWorkspace: workspace, linuxImageReading, assertExecutionPermit } = context
+  const { conversationId, getRunId, signal, cwd, linuxSessionWorkspace: workspace, imageReading, assertExecutionPermit } = context
   if (!context.linuxWorkspace || !workspace)
     return []
   const references = new ImageReferenceAccess({
@@ -31,15 +31,16 @@ export function createLinuxImageCapabilities(context: BuddyCapabilityContext, se
   })
   const linux = new LinuxImageBridge({ workspace, assertExecutionPermit, references, artifacts: services.artifactService, attachments: services.attachmentService })
   const capabilities = [createImageReferenceCapability(references, true)]
-  if (linuxImageReading) {
+  if (imageReading) {
     capabilities.push(createImageReadingCapability({
-      ...linuxImageReading,
+      ...imageReading,
+      getExecutionInputFiles: context.getExecutionInputFiles,
       cwd,
+      readSnapshot: (...args) => linux.readSnapshot(...args),
       linux: {
         signal,
         assertCurrent: (id, input) => assertExecutionPermit?.(id, IMAGE_READING_TOOL_NAME, input),
         bytes: (...args) => workspace.bytes(...args),
-        readSnapshot: (...args) => linux.readSnapshot(...args),
       },
     }))
   }
@@ -55,6 +56,7 @@ export function createLinuxImageCapabilities(context: BuddyCapabilityContext, se
     referenceAccess: references,
     requests: services.imageRequests,
     imageGenerationGateway: services.imageGenerationGateway,
+    getExecutionInputFiles: context.getExecutionInputFiles,
     getImagePreferences: context.getImagePreferences,
   })
   const diagnostics = services.record ? observeImageDiagnostics(service, services.record) : null

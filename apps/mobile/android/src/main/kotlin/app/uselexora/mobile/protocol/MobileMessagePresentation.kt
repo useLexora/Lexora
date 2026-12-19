@@ -14,6 +14,7 @@ data class MobileMessageDetail(
     val notice: String? = null,
     val sourceBody: String? = null,
     val canReturnToComposer: Boolean = false,
+    val image: JSONObject? = null,
 )
 
 data class MobileMessage(

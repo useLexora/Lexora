@@ -1,6 +1,7 @@
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { TSchema } from 'typebox'
 import type { ImageGenerationErrorDiagnostic, ImageGenerationOutcome, ImageGenerationRetainedOutput, ImageRequestRef } from '../../../shared/images/imageGeneration'
-import type { BuddyToolPresentation } from '../../../shared/runs/runEventPresentation'
+import type { BuddyToolPresentation, ImageToolSource } from '../../../shared/runs/runEventPresentation'
 import type { BuddyRunOutputPayload } from '../../../shared/runs/runOutput'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
@@ -12,7 +13,8 @@ import {
   readOptionalString,
   readRecord,
 } from '../events/toolPresentationSupport'
-import { hasValidImageGenerationText } from './imageGenerationToolParameters'
+import { createImageGenerationParameters, isImageGenerationToolInput } from './imageGenerationToolParameters'
+import { imageFilePaths, parseImageSource } from './imageSources'
 import { IMAGE_TOOLS } from './imageToolGroup'
 
 export const IMAGE_GENERATION_TOOL_NAME = IMAGE_TOOLS.generate.name
@@ -31,14 +33,17 @@ export interface ImageGenerationToolDetails {
 
 export function classifyImageGenerationTool(
   event: Pick<ToolCallEvent, 'input' | 'toolName'>,
+  schema: TSchema = createImageGenerationParameters(),
 ): BuddyToolClassificationResult | null {
   if (event.toolName !== IMAGE_GENERATION_TOOL_NAME)
     return null
-  if (!hasValidImageGenerationText(event.input))
+  if (!isImageGenerationToolInput(schema, event.input))
     return createToolClassificationFailure('VALIDATION_FAILED')
+  const readPaths = imageFilePaths(event.input.images ?? [])
   return {
     access: 'write',
-    paths: [{ mode: 'create', path: event.input.outputPath }],
+    ...(readPaths.length ? { readPaths } : {}),
+    paths: [{ mode: 'create', path: event.input.outputPath.trim() }],
   }
 }
 
@@ -117,6 +122,19 @@ export function readImageGenerationToolDetails(value: unknown): ImageGenerationT
 function readImageReference(
   arguments_: Record<string, unknown> | null,
 ): Extract<BuddyToolPresentation, { card: 'image' }>['reference'] {
+  if (Array.isArray(arguments_?.images)) {
+    const sources: ImageToolSource[] = []
+    for (const value of arguments_.images.slice(0, 4)) {
+      const source = typeof value === 'string' && parseImageSource(value)
+      if (!source || source.kind === 'inspection')
+        return null
+      if (source.kind === 'file')
+        sources.push({ kind: 'file', name: source.path.split(/[\\/]/).at(-1)!.slice(0, 256) || '…' })
+      else
+        sources.push(source)
+    }
+    return sources.length ? { mode: 'sources', sources } : null
+  }
   if (!Array.isArray(arguments_?.referenceIds))
     return null
   const resourceIds = [...new Set(arguments_.referenceIds.filter(

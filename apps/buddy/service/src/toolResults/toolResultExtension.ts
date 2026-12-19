@@ -22,7 +22,7 @@ export function createToolResultCapability(context: BuddyCapabilityContext, resu
     if (result.kind === 'image') {
       if (input.offset !== undefined || input.limit !== undefined)
         throw new Error('VALIDATION_FAILED')
-      if (!context.linuxImageReading)
+      if (!context.imageReading)
         throw new Error('IMAGE_READING_UNSUPPORTED')
       if (!context.canUseImageReader?.())
         throw new Error('TOOL_OUTSIDE_ROLE_SCOPE')
@@ -95,10 +95,10 @@ export function createToolResultCapability(context: BuddyCapabilityContext, resu
                 const page = results.readText(resultId, input.offset, input.limit)
                 return { content: [{ type: 'text', text: JSON.stringify(page) }], structuredContent: page, details: {} }
               }
-              if (!toolContext.model || !context.linuxImageReading)
+              if (!toolContext.model || !context.imageReading)
                 throw new Error('IMAGE_READING_UNSUPPORTED')
               const image = { type: 'image' as const, mimeType: reference.mimeType, data: results.bytes(resultId).toString('base64') }
-              const reading = await context.linuxImageReading.readImage({
+              const reading = await context.imageReading.readImage({
                 images: [{ reference: resultId, image }],
                 request: imageReadingRequest(toolContext),
                 question: input.question ?? 'Describe this tool result image for the current request.',

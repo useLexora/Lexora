@@ -44,7 +44,7 @@ internal data class ReaderStepPage(val items: List<JSONObject> = emptyList(), va
         .put("items", JSONArray(items.map { step ->
             val detail = (step.opt("messageId") as? String)?.let(details::get) ?: return@map step
             JSONObject(step.toString()).put("detail", JSONObject().put("loading", detail.loading).put("text", detail.text)
-                .put("error", detail.error).put("notice", detail.notice).put("resourceId", detail.resource?.optString("resourceId")))
+                .put("image", detail.image).put("error", detail.error).put("notice", detail.notice).put("resourceId", detail.resource?.optString("resourceId")))
         })).put("nextCursor", cursor ?: JSONObject.NULL).put("loading", loading).put("failed", failed).apply { if (stale) put("stale", true) }
 }
 
@@ -131,8 +131,19 @@ internal class ReaderActivitySteps(private val changed: () -> Unit) {
     }
     private fun groupForMessage(id: String) = pages.entries.firstOrNull { (_, page) -> page.items.any { it.opt("messageId") == id } }?.key
     fun resource(id: String, resourceId: String): JSONObject? = if (groupForMessage(id) == null) null else details[id]?.resource?.takeIf { it.optString("resourceId") == resourceId }
+    fun image(runId: String, stepId: String): JSONObject? {
+        for ((groupId, page) in pages) {
+            if (groups[groupId]?.optString("runId") != runId) continue
+            val step = page.items.firstOrNull { it.optString("id") == stepId } ?: continue
+            return details[step.optString("messageId")]?.image
+        }
+        return null
+    }
     fun detail(id: String) {
         val groupId = groupForMessage(id) ?: return
+        val step = pages[groupId]?.items?.firstOrNull { it.opt("messageId") == id } ?: return
+        val target = context.target
+        val runId = groups[groupId]?.optString("runId") ?: return
         val prior = details[id]
         if (prior != null && prior.error == null) return
         val host = source ?: return
@@ -144,6 +155,11 @@ internal class ReaderActivitySteps(private val changed: () -> Unit) {
             if (captured != generation) return@execute
             val result = runCatching {
                 if (client?.isConnected != true || client.identity?.partition != host.partition) throw ProtocolFailure("NOT_CONNECTED")
+                if (step.optString("toolName") == "lexora_image_generate" && target != null && client.supports("conversations.readActivityImage")) {
+                    val params = target.params().put("runId", runId).put("groupId", groupId).put("stepId", step.getString("id"))
+                    val image = client.callValue("conversations.readActivityImage", params) as? JSONObject
+                    if (image != null) return@runCatching MobileMessageDetail(image = image)
+                }
                 val resourceId = "message:$id"
                 val resource = client.callValue("resources.get", JSONObject().put("resourceId", resourceId)) as? JSONObject ?: throw ProtocolFailure("RESOURCE_UNAVAILABLE")
                 if (resource.optString("resourceId") != resourceId || resource.optString("availability") != "ready") throw ProtocolFailure("RESOURCE_UNAVAILABLE")

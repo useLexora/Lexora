@@ -42,7 +42,6 @@ import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
 import { ReferenceSnapshotAccess } from '../../conversations/ReferenceSnapshotAccess'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
-import { createImageReadingCapability } from '../../images/imageReadingExtension'
 import { classifyPath } from '../../permissions/classifyPath'
 import { observeSessionPermissions } from '../../permissions/observeSessionPermissions'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
@@ -253,6 +252,7 @@ export async function createBuddySessionExtensions(
       const permit = authorization.getExecutionPermit({ toolCallId, toolName, input }, run)
       if (!permit || !authorization.isPermitCurrent(permit, run))
         throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+      return permit
     }
     capabilities.push(codemode, ...await services.createCapabilities({
       toolResults: linux ? toolResults : undefined,
@@ -260,7 +260,9 @@ export async function createBuddySessionExtensions(
       assertExecutionPermit,
       linuxWorkspace: linux?.environment,
       linuxSessionWorkspace: linux,
-      linuxImageReading: linux && services.imageReading && options.imageStore
+      getExecutionInputFiles: (id, name, input) => assertExecutionPermit(id, name, input).inputFiles ?? [],
+      writeImageMaterial: linux ? undefined : options.writeImageMaterial,
+      imageReading: services.imageReading && options.imageStore
         ? {
             store: options.imageStore,
             readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
@@ -317,15 +319,6 @@ export async function createBuddySessionExtensions(
       sessionMode: options.sessionMode,
       signal: lifetime.signal,
     }))
-    if (!linux && services.imageReading && options.imageStore && options.writeImageMaterial) {
-      capabilities.push(createImageReadingCapability({
-        cwd: options.canonicalRoot,
-        store: options.imageStore,
-        writeMaterial: options.writeImageMaterial,
-        readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
-        getGrants: toolCallId => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
-      }))
-    }
     let refreshShell: (() => void) | undefined
     let preview: ReturnType<typeof createWorkspacePreviewCapability> | undefined
     if (linux) {

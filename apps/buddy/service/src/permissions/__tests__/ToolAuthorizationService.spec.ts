@@ -10,6 +10,7 @@ import { DEFAULT_NETWORK_PERMISSIONS, upsertNetworkPermission } from '../../../.
 import { SessionToolScope } from '../../agent/extensions/discovery/SessionToolScope'
 import { ApprovalService } from '../../approvals/ApprovalService'
 import { resolveGrantedPath } from '../../directories/resolveGrantedPath'
+import { classifyImageGenerationTool } from '../../images/imageGenerationToolContract'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
 import { PathClassificationError } from '../classifyPath'
 import { PermissionEngine } from '../PermissionEngine'
@@ -95,6 +96,50 @@ describe('harness tool authorization', () => {
     }
     return { failNextResolution, approvals, approve, authorization, call, controller, directories, events, executionPermissions, grants, options, records, repository, run }
   }
+
+  it('keeps multiple external image reads out of the output authorization and its reusable write scope', async () => {
+    const f = fixture()
+    const inputs = [join(outside, 'one.png'), join(root, 'two.png')]
+    await Promise.all(inputs.map(path => writeFile(path, 'fixture')))
+    const edit = (outputPath: string, images = inputs, authorization = f.authorization) => {
+      const call = f.call('lexora_image_generate', { images, outputPath, prompt: 'Edit' })
+      const declared = classifyImageGenerationTool({ toolName: call.toolName, input: { images, outputPath, prompt: 'Edit' } })
+      if (!declared || 'blocked' in declared)
+        throw new Error('Unexpected image tool classification')
+      return { call, authorized: authorization.authorize(call, f.run, declared) }
+    }
+    const local = edit('edited.png')
+    await expect(local.authorized).resolves.toBeNull()
+    expect(f.authorization.getExecutionPermit(local.call, f.run)?.inputFiles).toEqual(inputs)
+    expect(f.executionPermissions.get(f.run, local.call.toolCallId)).toEqual([])
+    expect(f.records.size).toBe(0)
+    const destination = join(root, 'exports')
+    await mkdir(destination)
+    const external = edit(join(destination, 'edited.png'))
+    const output = await f.approve('approved_for_source')
+    await expect(external.authorized).resolves.toBeNull()
+    expect(JSON.stringify(output.payload)).not.toContain('one.png')
+    expect(f.executionPermissions.get(f.run, external.call.toolCallId).map(item => item.root)).toEqual([destination])
+    const unrelated = f.authorization.authorize(f.call('write', { path: join(outside, 'other.txt'), content: 'other' }), f.run)
+    await f.approve('denied')
+    await expect(unrelated).resolves.toBe('APPROVAL_DENIED')
+    const sensitiveFile = join(outside, '.env')
+    const restricted = new ToolAuthorizationService({ ...f.options, engine: new PermissionEngine({ sensitive: { matches: path => path === sensitiveFile } }) })
+    const inspect = f.call('lexora_image_read', { images: [sensitiveFile], question: 'Inspect' })
+    const reading = restricted.authorize(inspect, f.run, { access: 'read', paths: [{ mode: 'existing', path: sensitiveFile }] })
+    await f.approve('approved')
+    await expect(reading).resolves.toBeNull()
+    expect(restricted.getExecutionPermit(inspect, f.run)?.inputFiles).toEqual([sensitiveFile])
+    expect(f.executionPermissions.get(f.run, inspect.toolCallId)).toEqual([])
+    const sensitive = edit('edited.png', [sensitiveFile], restricted)
+    const read = await f.approve('denied')
+    expect(read.kind).toBe('read')
+    await expect(sensitive.authorized).resolves.toBe('APPROVAL_DENIED')
+    expect(restricted.getExecutionPermit(sensitive.call, f.run)).toBeNull()
+    await expect(edit('result.png', [inputs[0]!, '../outside/one.png']).authorized).resolves.toBe('VALIDATION_FAILED')
+    f.authorization.updatePermissionSettings({ executionProfile: 'read_only', approvalPolicy: 'policy' })
+    await expect(edit('result.png').authorized).resolves.toBe('READ_ONLY_PROFILE')
+  })
 
   it('rechecks a Linux file in the bound workspace after review even when the Windows host has no such path', async () => {
     const f = fixture()

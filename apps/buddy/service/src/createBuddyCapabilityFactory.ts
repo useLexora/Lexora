@@ -33,8 +33,10 @@ import { createSessionReferenceCapability } from './conversations/sessionReferen
 import { createImageGenerationCapability } from './images/imageGenerationExtension'
 import { ImageGenerationService } from './images/ImageGenerationService'
 import { observeImageDiagnostics } from './images/ImageOperationLifecycle'
+import { createImageReadingCapability } from './images/imageReadingExtension'
 import { ImageReferenceAccess } from './images/ImageReferenceAccess'
 import { createImageReferenceCapability } from './images/imageReferenceExtension'
+import { readDesktopImageSnapshot } from './images/imageSources'
 import { createImageTransformCapability } from './images/imageTransformExtension'
 import { createLinuxImageCapabilities } from './images/linuxImageCapabilities'
 import { createPluginAuthoringCapability } from './plugins/pluginAuthoringCapability'
@@ -153,6 +155,16 @@ export function createBuddyCapabilityFactory(
           artifacts: services.artifactService,
         })
         supported ??= platform.features.map(id => platformFactories[id]())
+        if (context.imageReading && context.writeImageMaterial) {
+          capabilities.push(createImageReadingCapability({
+            ...context.imageReading,
+            getExecutionInputFiles: context.getExecutionInputFiles,
+            cwd: context.cwd,
+            writeMaterial: context.writeImageMaterial,
+            getGrants: context.getExecutionGrants ?? (() => context.grants),
+            readSnapshot: (reference, limit, signal) => readDesktopImageSnapshot(imageReferences, services.attachmentService, context.grants, reference, limit, signal),
+          }))
+        }
         capabilities.push(createImageCapability(context, services, imageReferences))
         capabilities.push(createImageReferenceCapability(imageReferences))
         capabilities.push(createImageTransformCapability({ ...context, service: services.imageTransformService }))
@@ -207,6 +219,7 @@ function createImageCapability(context: BuddyCapabilityContext, services: BuddyC
     get grants() { return context.grants },
     requests: services.imageRequests,
     imageGenerationGateway: services.imageGenerationGateway,
+    getExecutionInputFiles: context.getExecutionInputFiles,
     getImagePreferences: context.getImagePreferences,
   })
   const diagnostics = services.record ? observeImageDiagnostics(service, services.record) : null

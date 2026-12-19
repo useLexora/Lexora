@@ -10,7 +10,7 @@ import { userQuestionRequestSchema } from '../questions/userQuestionApi'
 import { publicRunEventSchema } from '../runs/publicRunEvent'
 import { runStatusSchema } from '../runs/runApi'
 import { timestampSchema } from '../runtime/apiValidation'
-import { productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema } from './activityStepDetail'
+import { productActivityImageSchema, productActivityStepTargetSchema, productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema } from './activityStepDetail'
 import { productAttentionSchema } from './attention'
 import { productBuddyAvatarSchema } from './avatars'
 import { productContentSchema } from './content'
@@ -81,6 +81,7 @@ export const PRODUCT_QUERY_METHODS = {
   'attention.list': query(productAttentionListInputSchema, productPageSchema(productAttentionSchema)),
   'conversations.readLiveText': query(productReadLiveTextInputSchema, productReadLiveTextResultSchema),
   'conversations.readSavedText': query(productReadSavedTextInputSchema, productReadLiveTextResultSchema),
+  'conversations.readActivityImage': query(productActivityStepTargetSchema, productActivityImageSchema.nullable()),
   'conversations.readActivityStepDetail': query(productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema),
   'conversations.getTurnWindow': query(productTurnWindowInputSchema, productTurnWindowSchema),
   'conversations.listActivitySteps': query(productActivityStepsInputSchema, productActivityStepsPageSchema),

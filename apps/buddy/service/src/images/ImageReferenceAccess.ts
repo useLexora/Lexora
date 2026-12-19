@@ -19,6 +19,7 @@ export interface ImageReferenceQuery {
 }
 
 export interface ImageReferenceItem {
+  imageRef: string
   referenceId: string
   sourceKind: 'attachment' | 'artifact'
   name: string
@@ -55,10 +56,6 @@ export class ImageReferenceAccess {
 
   constructor(options: ImageReferenceAccessOptions) {
     this.options = options
-  }
-
-  authorize(referenceIds: readonly string[], signal: AbortSignal): void {
-    this.resolve(referenceIds, signal)
   }
 
   resolve(referenceIds: readonly string[], signal: AbortSignal): ImageReferenceItem[] {
@@ -140,6 +137,7 @@ export class ImageReferenceAccess {
         const record = this.options.attachments.getInputMetadata([id], conversationId)[0]
         if (record?.id === id && isAttachmentImageMimeType(record.mimeType) && record.conversationId === conversationId && record.draftId === null) {
           items.set(id, {
+            imageRef: `attachment:${id}`,
             referenceId: id,
             sourceKind: 'attachment',
             name: record.name.slice(0, 256),
@@ -165,6 +163,7 @@ export class ImageReferenceAccess {
         if ((this.options.linuxSnapshotsOnly && !linuxSnapshot) || resource.id !== id || resource.kind !== 'file' || !resource.mimeType.startsWith('image/') || resource.conversationId !== conversationId)
           return
         const item: ImageReferenceItem = {
+          imageRef: `artifact:${id}`,
           referenceId: id,
           sourceKind: 'artifact',
           name: resource.name.slice(0, 256),
