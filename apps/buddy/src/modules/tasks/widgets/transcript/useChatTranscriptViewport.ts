@@ -6,10 +6,13 @@ import { defaultRangeExtractor, elementScroll, measureElement, observeElementOff
 import { useEventListener } from '@vueuse/core'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
+import { prepareMarkdownLayout } from '@/shared/ui/markdown/prepareMarkdownLayout'
 import { createChatFrameTask } from './chatMessageViewport'
 import { createChatTranscriptEstimator, readChatTranscriptEstimateLayout } from './chatTranscriptEstimates'
 import { chatProjectionViewportKey, projectedTranscriptKey } from './taskTranscriptProjection'
 import { useChatTranscriptRetention } from './useChatTranscriptRetention'
+
+const OPENING_LAYOUT_TIMEOUT_MS = 800
 
 interface TranscriptViewportEvents {
   onActiveMessageChange: (messageId: string | null) => void
@@ -23,6 +26,7 @@ interface TranscriptViewportOptions {
   hasTail: () => boolean
   hasOlderMessages: () => boolean
   following: () => boolean
+  restoring?: () => boolean
   editingMessageId: () => string | null
 }
 
@@ -229,6 +233,48 @@ export function useChatTranscriptViewport(
       instance.resizeItem(index, height)
   }, { flush: 'post' })
 
+  let pendingContentAnchor: ChatMessageScrollAnchor | null = null
+  const preparing = shallowRef(!projection && !options.following())
+  onMounted(async () => {
+    if (projection || preparing.value)
+      return
+    await nextTick()
+    if (viewport.value)
+      preparing.value = !options.following() || !!options.restoring?.() || !openingReady(viewport.value)
+  })
+
+  watch([viewport, preparing, () => options.restoring?.()], ([view, opening, restoring], _, onCleanup) => {
+    if (!opening || restoring || !view)
+      return
+    const deadline = performance.now() + OPENING_LAYOUT_TIMEOUT_MS
+    let ready = false
+    let frame: number
+    const check = () => {
+      const positioned = openingReady(view)
+      if ((ready && positioned) || performance.now() >= deadline) {
+        preparing.value = false
+        return
+      }
+      ready = positioned
+      frame = requestAnimationFrame(check)
+    }
+    frame = requestAnimationFrame(check)
+    onCleanup(() => cancelAnimationFrame(frame))
+  }, { flush: 'post' })
+
+  function openingReady(view: HTMLElement) {
+    const metrics = readScrollMetrics()
+    if (!metrics || layoutAnchor || requestedAnchor.value)
+      return false
+    const bottom = metrics.scrollTop + metrics.clientHeight
+    if (options.following() && metrics.scrollHeight - bottom > 1)
+      return false
+    const items = virtualizer.value.getVirtualItems()
+    return (!rows.value.length || items.length > 0)
+      && items.every(item => item.end <= metrics.scrollTop || item.start >= bottom || isMeasured(item))
+      && prepareMarkdownLayout(view)
+  }
+
   function prepareTurnReplacement(id: string, following: boolean) {
     finishTurnReplacement()
     const index = indexes.value.messages.get(id)
@@ -264,11 +310,22 @@ export function useChatTranscriptViewport(
       const items = instance.getVirtualItems()
       const item = items.find(item => item.index === index)
       if (item && isMeasured(item)) {
+        const row = instance.elementsCache.get(item.key)!
+        if (preparing.value && !prepareMarkdownLayout(viewport.value!, row)) {
+          pendingContentAnchor = anchor
+          report.schedule()
+          return
+        }
+        if (pendingContentAnchor === anchor) {
+          pendingContentAnchor = null
+          instance.scrollToIndex(item.index, { align: 'start' })
+          report.schedule()
+          return
+        }
         const position = resultPosition
         if (position?.key === item.key && position.current()) {
           // A failure notice or output can follow a long process trace inside
           // one virtual row. Refine the row-level seek after it has mounted.
-          const row = instance.elementsCache.get(item.key)!
           const marker = [...row.querySelectorAll<HTMLElement>('[data-task-result-run-id]')]
             .find(el => el.dataset.taskResultRunId === position.runId && el.getBoundingClientRect().height > 0)
           if (marker) {
@@ -547,7 +604,7 @@ export function useChatTranscriptViewport(
     report.cancel()
     clearTimeout(layoutTimer)
   })
-  return { handle, handleScroll, measureRow, virtualRows, totalHeight, tailOffset }
+  return { handle, handleScroll, preparing, measureRow, virtualRows, totalHeight, tailOffset }
 }
 
 function canGroupRunActivity(row: ChatTranscriptDisplayRow, runId: string) {

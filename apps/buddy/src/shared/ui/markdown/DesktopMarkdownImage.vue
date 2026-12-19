@@ -131,7 +131,7 @@ function imageFailed(event: Event) {
   <span v-else-if="state.kind === 'blocked'" ref="blocked" class="desktop-markdown-image-blocked" role="status">
     {{ blockedLabel }}
   </span>
-  <span v-else class="desktop-markdown-image-status inline-flex items-center gap-2 text-muted align-middle" role="status">
+  <span v-else class="desktop-markdown-image-status inline-flex items-center gap-2 text-muted align-middle" role="status" :aria-busy="state.kind === 'loading'">
     <span>{{ state.kind === 'loading' ? labels.loading : (state.retryable ? labels.failed : unavailableLabel) }}</span>
     <NButton v-if="state.kind === 'unavailable' && state.retryable" text type="primary" size="small" @click="attempt++">
       {{ labels.retry }}
