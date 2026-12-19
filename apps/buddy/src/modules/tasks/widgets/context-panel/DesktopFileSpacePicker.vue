@@ -2,7 +2,7 @@
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
-import { NModal } from 'naive-ui'
+import { NModal, NScrollbar } from 'naive-ui'
 import { computed, useId } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
@@ -40,13 +40,18 @@ function select(spaceId: string, directoryId: string) {
     :to="overlayTarget"
     preset="card"
     :aria-labelledby="pickerId"
-    :style="{ width: 'min(460px, calc(100vw - 2rem))' }"
-    :content-style="{ padding: '0 20px 20px' }"
+    :style="{ width: 'min(540px, calc(100vw - 2rem))' }"
+    :content-style="{ padding: '0 8px 20px 20px' }"
   >
     <template #header>
       <span :id="pickerId">{{ t('desktop.tasks.selectSpaceDirectory') }}</span>
     </template>
-    <div class="desktop-file-space-picker grid max-h-[min(560px,_72vh)] grid-cols-1 gap-3 overflow-y-auto overscroll-contain" data-testid="file-space-picker">
+    <NScrollbar
+      class="desktop-file-space-picker max-h-[min(560px,_72vh)]"
+      container-class="overscroll-contain"
+      content-class="grid grid-cols-1 gap-3 pr-3"
+      data-testid="file-space-picker"
+    >
       <fieldset v-for="{ id, space, sections } in groups" :key="space.id" class="m-0 min-w-0 border border-solid border-border-strong rounded-control px-2 pb-[7px] pt-[3px]">
         <legend :id="id" class="max-w-full px-2 text-[14px] font-600 leading-[22px] text-fg">
           <span class="flex items-center gap-[7px] [overflow-wrap:anywhere]">
@@ -86,6 +91,6 @@ function select(spaceId: string, directoryId: string) {
       <div v-if="!groups.length" class="py-4 px-3 text-muted">
         {{ t('desktop.context.noFileDirectories') }}
       </div>
-    </div>
+    </NScrollbar>
   </NModal>
 </template>
