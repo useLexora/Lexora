@@ -5,6 +5,7 @@ import type { SpeechProvider } from '../../../shared/speech/speechApi'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { BrowserIntegration } from '../browser/BrowserIntegration'
 import type { registerExtensionIpc } from '../extensions/registerExtensionIpc'
+import type { ImagePreviewSessions } from '../images/registerImageSessionIpc'
 import type { CredentialVault } from '../secrets/CredentialVault'
 import type { DesktopEnvironment } from './typing'
 import { join } from 'node:path'
@@ -71,6 +72,7 @@ export class DesktopRuntimeHost {
   extensionSkills: ReturnType<typeof registerExtensionIpc>['skills'] | null = null
   extensionCapabilities: ReturnType<typeof registerExtensionIpc>['capabilities'] | null = null
   extensionStorage: Pick<ReturnType<typeof registerExtensionIpc>, 'withStoppedStorage'> | null = null
+  readonly imagePreviews: ImagePreviewSessions = new Map()
   readonly contextPanel: ContextPanelHost
   readonly configStore: LexoraConfigStore
   readonly #environment: DesktopEnvironment
@@ -390,7 +392,7 @@ export class DesktopRuntimeHost {
     })
     service.start()
     this.performance.start()
-    this.#subscriptions.push(installAttachmentProtocol(service), installAvatarProtocol(service))
+    this.#subscriptions.push(installAttachmentProtocol(service, this.imagePreviews), installAvatarProtocol(service))
     this.#subscriptions.push(installRendererProtocol())
   }
 

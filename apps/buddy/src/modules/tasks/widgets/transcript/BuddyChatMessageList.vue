@@ -20,6 +20,7 @@ import { computed, inject, onBeforeUnmount, provide, shallowRef, useTemplateRef,
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import {
   formatChatDayDividerLabel,
 } from '../../model/transcript/chatMessageTime'
@@ -42,7 +43,6 @@ import { chatBuddyIdentitiesKey } from './chatBuddyIdentity'
 import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
 import { createMountedTranscriptResources, mountedTranscriptResourcesKey, projectedTranscriptKey, registerTaskTranscript } from './taskTranscriptProjection'
-import { useChatImagePreview } from './useChatImagePreview'
 
 const props = defineProps<{
   activeBranchId: string
@@ -86,7 +86,7 @@ const emit = defineEmits<{
 defineSlots<{ tail?: () => unknown }>()
 
 const { t } = useBuddyI18n(() => props.language)
-const { preview, prepareImage, openImage } = useChatImagePreview(() => props.language)
+const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
 provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
 const projected = inject(projectedTranscriptKey, null)
 const presentation = provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key), projected?.presentation)
@@ -249,7 +249,7 @@ onBeforeUnmount(clearOutlineHighlight)
     @keydown="openImage"
   >
     <BuddyImagePreview
-      v-if="preview" show click-to-inspect :language="language" :sources="[preview.src]" :names="[preview.name]"
+      v-if="preview" show click-to-inspect :language="language" :items="[preview]"
       @update:show="show => { if (!show) preview = null }"
     />
     <div

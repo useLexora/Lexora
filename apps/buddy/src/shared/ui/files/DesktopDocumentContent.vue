@@ -6,9 +6,13 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { MarkdownImageResolver } from '@/shared/ui/markdown/markdownImage'
 import type { MediaReadingPosition } from '@/shared/ui/media/DesktopMediaPreview.vue'
 import type { PrepareResourceQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
+import { imagePreviewItem } from '@buddy-shared/files/imagePreview'
 import { computed, useTemplateRef, watch } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
+import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
 import DesktopMediaPreview from '@/shared/ui/media/DesktopMediaPreview.vue'
+import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import { readResourceTextSelection } from '@/shared/ui/selection/resourceQuoteSelection'
 import { useQuoteHighlight } from '@/shared/ui/selection/useQuoteHighlight'
 import DesktopMonacoFile from './DesktopMonacoFile.vue'
@@ -23,6 +27,11 @@ export interface DocumentReadingPosition {
 const props = withDefaults(defineProps<{ position?: DocumentReadingPosition, mode: FileDocumentMode | null, name: string, text?: string | null, imageUrl?: string | null, mediaKind?: 'audio' | 'video' | null, mediaUrl?: string | null, resolveImage?: MarkdownImageResolver, visible?: boolean, language: BuddyLocale, writeClipboardText: (text: string) => Promise<void>, wrap?: boolean, sourceReady?: boolean, revealSource?: (quote: BuddyTextQuote) => boolean, quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>(), { wrap: true, visible: true })
 const emit = defineEmits<{ previewError: [], position: [change: Partial<DocumentReadingPosition>] }>()
 defineSlots<{ source?: () => unknown, preview?: () => unknown }>()
+const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
+const { t } = useBuddyI18n(() => props.language)
+watch([() => props.imageUrl, () => props.mode, () => props.visible, () => props.name], () => {
+  preview.value = null
+})
 const markdown = useTemplateRef<HTMLElement>('markdown')
 watch(markdown, (element) => {
   if (element && props.position) {
@@ -62,13 +71,16 @@ function quoteText(event: MouseEvent) {
 
 <template>
   <div class="desktop-document-content flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-surface">
+    <BuddyImagePreview v-if="preview" show click-to-inspect :language="language" :items="[preview]" @update:show="show => { if (!show) preview = null }" />
     <slot v-if="mode === 'preview' && $slots.preview" name="preview" />
     <DesktopMediaPreview v-else-if="mode === 'preview' && mediaKind && mediaUrl" :position="position?.media" :kind="mediaKind" :src="mediaUrl" :name="name" :language="language" :visible="visible" @position="media => emit('position', { media })" />
-    <article v-else-if="mode === 'preview' && text != null" ref="markdown" class="desktop-document-content__markdown flex-1 min-h-0 overflow-auto pt-[20px] pr-[24px] pb-[32px] pl-[24px] text-fg font-sans [overflow-wrap:anywhere]" @scroll.passive="rememberScroll" @contextmenu="quoteText">
+    <article v-else-if="mode === 'preview' && text != null" ref="markdown" class="desktop-document-content__markdown flex-1 min-h-0 overflow-auto pt-[20px] pr-[24px] pb-[32px] pl-[24px] text-fg font-sans [overflow-wrap:anywhere]" @scroll.passive="rememberScroll" @contextmenu="quoteText" @load.capture="prepareImage" @click="openImage" @keydown="openImage">
       <DesktopMarkdownContent :content="text" :resolve-image="resolveImage" remote-images="allow" code-overflow="scroll" :language="language" :write-clipboard-text="writeClipboardText" />
     </article>
     <div v-else-if="mode === 'preview' && imageUrl" class="desktop-document-content__image grid flex-1 min-h-0 overflow-auto p-[16px] place-items-center">
-      <img :key="imageUrl" :src="imageUrl" :alt="name" @error="$emit('previewError')">
+      <button type="button" class="grid w-full h-full min-h-0 place-items-center border-0 p-0 bg-transparent cursor-zoom-in" aria-haspopup="dialog" :aria-label="t('desktop.imagePreview.open', { name })" @click="preview = imagePreviewItem(imageUrl, { name }) ?? null">
+        <img :key="imageUrl" :src="imageUrl" :alt="name" @error="$emit('previewError')">
+      </button>
     </div>
     <template v-else-if="(mode === 'source' || mode === 'edit') && text != null">
       <slot name="source">

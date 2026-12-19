@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ImagePreviewAction, ImagePreviewRequest, ImagePreviewResponse, ImagePreviewSnapshot } from './imagePreviewChannel'
+import type { ActionResult, ImagePreviewRequest, ImagePreviewResponse, ImagePreviewSnapshot, PerformAction } from './imagePreviewChannel'
 import { darkTheme, NConfigProvider } from 'naive-ui'
 import { onScopeDispose, shallowRef } from 'vue'
 import BuddyImageViewer from './BuddyImageViewer.vue'
@@ -8,32 +8,24 @@ import { imagePreviewChannel } from './imagePreviewChannel'
 const props = defineProps<{ session: string }>()
 const channel = imagePreviewChannel(props.session)
 const state = shallowRef<ImagePreviewSnapshot>()
-const pending = new Map<number, (ok: boolean) => void>()
+const pending = new Map<number, (result: ActionResult) => void>()
 let nextId = 0
 
 function send(request: ImagePreviewRequest) {
   channel.postMessage(request)
 }
 
-function requestAction(action: ImagePreviewAction, index: number) {
-  const src = state.value?.sources[index]
-  if (!src)
-    return Promise.resolve(false)
+const requestAction: PerformAction = (action, src) => {
   const id = ++nextId
-  return new Promise<boolean>((resolve) => {
+  return new Promise<ActionResult>((resolve) => {
     pending.set(id, resolve)
-    send({ type: 'action', action, index, src, id })
+    send({ type: 'action', action, src, id })
   })
-}
-
-async function copySource() {
-  if (!await requestAction('copy', state.value!.current))
-    throw new Error('Image copy failed')
 }
 
 channel.onmessage = ({ data }: MessageEvent<ImagePreviewResponse>) => {
   if (data.type === 'result') {
-    pending.get(data.id)?.(data.ok)
+    pending.get(data.id)?.(data.result)
     pending.delete(data.id)
   }
   else if (data.type === 'state') {
@@ -53,7 +45,7 @@ send({ type: 'ready' })
 onScopeDispose(() => {
   channel.close()
   for (const resolve of pending.values())
-    resolve(false)
+    resolve('cancelled')
   pending.clear()
 })
 </script>
@@ -61,10 +53,9 @@ onScopeDispose(() => {
 <template>
   <NConfigProvider v-if="state" :theme="state.dark ? darkTheme : null" :theme-overrides="state.themeOverrides">
     <BuddyImageViewer
-      :current="state.current" :sources="state.sources" :names="state.names" :language="state.language"
-      :click-to-inspect="state.clickToInspect" :referenced="state.referenced" :copy-source="copySource"
-      :reference-image="state.canReference ? index => requestAction('reference', index) : undefined"
-      @update:current="index => send({ type: 'select', index })"
+      :view="state" :perform="requestAction"
+      @retry="send({ type: 'retry', id: state.id })"
+      @select="index => send({ type: 'select', index })"
       @close="send({ type: 'close' })"
     />
   </NConfigProvider>

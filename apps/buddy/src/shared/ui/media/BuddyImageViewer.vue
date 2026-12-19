@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ImagePreviewProps } from './imagePreviewChannel'
+import type { ImagePreviewView, PerformAction } from './imagePreviewChannel'
 import { Add24Regular, ArrowClockwise24Regular, ArrowCounterclockwise24Regular, ArrowDownload24Regular, ChevronLeft24Regular, ChevronRight24Regular, Copy24Regular, Dismiss24Regular, FullScreenMaximize24Regular, Subtract24Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSpin, NTooltip } from 'naive-ui'
 import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
@@ -8,43 +8,22 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useImagePreviewActions } from './useImagePreviewActions'
 import { useImageViewer } from './useImageViewer'
 
-const props = defineProps<ImagePreviewProps & {
-  copySource?: (src: string, signal: AbortSignal) => Promise<void>
-}>()
-const emit = defineEmits<{ close: [] }>()
-const current = defineModel<number>('current', { required: true })
-const { t } = useBuddyI18n(() => props.language)
+const props = defineProps<{ view: ImagePreviewView, perform: PerformAction }>()
+const emit = defineEmits<{ close: [], select: [index: number], retry: [] }>()
+const { t } = useBuddyI18n(() => props.view.language)
 const root = useTemplateRef<HTMLElement>('root')
 const stage = useTemplateRef<HTMLElement>('stage')
-const index = computed(() => Math.max(0, Math.min(current.value, props.sources.length - 1)))
-const source = computed(() => props.sources[index.value] ?? '')
-const name = computed(() => props.names?.[index.value] || 'image.png')
-const { ready, failed, ratio, dimensions, fit, originalSize, toggleSize, zoomIn, zoomOut, rotateLeft, rotateRight } = useImageViewer(stage, () => source.value, () => name.value)
-const { busy, feedback, copy, save } = useImagePreviewActions(() => source.value, () => name.value, props.copySource)
-const referencing = shallowRef(false)
-const referencedSources = shallowRef<ReadonlySet<string>>(new Set())
-const alreadyReferenced = computed(() => props.referenced || referencedSources.value.has(source.value))
+const index = computed(() => props.view.current)
+const source = computed(() => props.view.image?.src ?? '')
+const { ready, failed, ratio, dimensions, fit, originalSize, toggleSize, zoomIn, zoomOut, rotateLeft, rotateRight } = useImageViewer(stage, () => source.value, () => props.view.alt || props.view.name)
+const { busy, action, feedback, run } = useImagePreviewActions(() => source.value, props.perform)
+const referencedIds = shallowRef<ReadonlySet<string>>(new Set())
+const alreadyReferenced = computed(() => props.view.referenced || referencedIds.value.has(props.view.id))
 
 async function referenceImage() {
-  if (!props.referenceImage || referencing.value || alreadyReferenced.value)
-    return
-  const src = source.value
-  referencing.value = true
-  feedback.value = null
-  try {
-    if (!await props.referenceImage(index.value))
-      throw new Error('Image reference is unavailable')
-    referencedSources.value = new Set([...referencedSources.value, src])
-    if (source.value === src)
-      feedback.value = 'desktop.imagePreview.referenced'
-  }
-  catch {
-    if (source.value === src)
-      feedback.value = 'desktop.imagePreview.referenceFailed'
-  }
-  finally {
-    referencing.value = false
-  }
+  const id = props.view.id
+  if (!alreadyReferenced.value && await run('reference'))
+    referencedIds.value = new Set([...referencedIds.value, id])
 }
 const transformControls = [
   { key: 'desktop.imagePreview.fit', icon: FullScreenMaximize24Regular, action: fit },
@@ -83,14 +62,14 @@ const navigationTheme = {
 onMounted(() => root.value?.focus({ preventScroll: true }))
 
 function navigate(delta: number) {
-  current.value = Math.max(0, Math.min(index.value + delta, props.sources.length - 1))
+  emit('select', Math.max(0, Math.min(index.value + delta, props.view.count - 1)))
   root.value?.focus({ preventScroll: true })
 }
 
 let press: PointerEvent | null = null
 
 function startStagePress(event: PointerEvent) {
-  press = props.clickToInspect && event.isPrimary && event.button === 0 ? event : null
+  press = props.view.clickToInspect && event.isPrimary && event.button === 0 ? event : null
 }
 
 function trackStagePress(event: PointerEvent) {
@@ -117,7 +96,7 @@ function onKeydown(event: KeyboardEvent) {
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
     event.preventDefault()
     if (ready.value)
-      void copy()
+      void run('copy')
   }
   else if (!event.ctrlKey && !event.metaKey && !event.altKey) {
     const action = {
@@ -145,28 +124,32 @@ function onKeydown(event: KeyboardEvent) {
   >
     <header class="buddy-image-viewer__header flex h-[50px] min-w-0 items-center justify-between gap-4 pr-[14px] select-none font-sans">
       <div class="flex min-w-0 items-center gap-3 text-xs">
-        <span class="truncate text-[13px] leading-5 font-medium">{{ name }}</span>
-        <span v-if="sources.length > 1" class="shrink-0 tabular-nums" data-testid="image-preview-counter">{{ index + 1 }} / {{ sources.length }}</span>
+        <span class="truncate text-[13px] leading-5 font-medium" :title="view.name">{{ view.alt || view.name }}</span>
+        <span v-if="view.alt && view.alt !== view.name" class="truncate opacity-60">{{ view.name }}</span>
+        <span v-if="view.count > 1" class="shrink-0 tabular-nums" data-testid="image-preview-counter">{{ index + 1 }} / {{ view.count }}</span>
         <span v-if="ready" class="buddy-image-viewer__dimensions hidden sm:inline shrink-0 pl-3 leading-[13px] tabular-nums">{{ dimensions.width }} × {{ dimensions.height }}</span>
       </div>
       <div class="buddy-image-viewer__actions flex shrink-0 items-center gap-1">
-        <NButton v-if="props.referenceImage || referenced" quaternary :theme-overrides="actionTheme" :disabled="!ready || alreadyReferenced || referencing" :loading="referencing" @click="referenceImage">
+        <NButton v-if="view.canReference || view.referenced" quaternary :theme-overrides="actionTheme" :disabled="!ready || alreadyReferenced || busy" :loading="action === 'reference'" @click="referenceImage">
           <template #icon>
             <DesktopIcon :component="TextQuote20Regular" />
           </template>
           <span class="max-sm:sr-only">{{ t(alreadyReferenced ? 'desktop.imagePreview.referenced' : 'desktop.imagePreview.reference') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="actionTheme" :disabled="!ready || busy" @click="copy">
+        <NButton quaternary :theme-overrides="actionTheme" :aria-label="t('desktop.imagePreview.copyImage')" :disabled="!ready || busy" @click="run('copy')">
           <template #icon>
             <DesktopIcon :component="Copy24Regular" />
           </template>
           <span class="max-sm:sr-only">{{ t('desktop.imagePreview.copy') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="saveTheme" :disabled="busy" @click="save">
+        <NButton quaternary :theme-overrides="saveTheme" :aria-label="t('desktop.imagePreview.saveOriginal')" :disabled="!view.image || busy" @click="run('save')">
           <template #icon>
             <DesktopIcon :component="ArrowDownload24Regular" />
           </template>
           <span class="max-sm:sr-only">{{ t('desktop.imagePreview.save') }}</span>
+        </NButton>
+        <NButton quaternary :theme-overrides="actionTheme" :disabled="!ready || busy" @click="run('export')">
+          {{ t('desktop.imagePreview.savePng') }}
         </NButton>
         <span class="buddy-image-viewer__divider mx-1 h-4 w-px" aria-hidden="true" />
         <NTooltip>
@@ -185,17 +168,20 @@ function onKeydown(event: KeyboardEvent) {
     <div class="relative min-h-0 min-w-0">
       <div
         ref="stage" class="buddy-image-viewer__stage absolute inset-0 overflow-hidden"
-        :class="{ 'is-inspectable': clickToInspect, 'is-original-size': Math.abs(ratio - 1) < 0.001 }"
+        :class="{ 'is-inspectable': view.clickToInspect, 'is-original-size': Math.abs(ratio - 1) < 0.001 }"
         @pointerdown="startStagePress" @pointermove="trackStagePress" @pointercancel="press = null"
-        @click="clickStage" @dblclick="!clickToInspect && toggleSize()"
+        @click="clickStage" @dblclick="!view.clickToInspect && toggleSize()"
       />
-      <div v-if="failed" class="absolute inset-0 flex items-center justify-center pointer-events-none" role="alert">
-        {{ t('desktop.imagePreview.loadFailed') }}
+      <div v-if="failed || view.unavailable" class="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none" role="alert">
+        {{ t(view.unavailable && view.remote ? 'desktop.imagePreview.remoteFailed' : 'desktop.imagePreview.loadFailed') }}
+        <NButton class="pointer-events-auto" quaternary :theme-overrides="buttonTheme" @click="emit('retry')">
+          {{ t('desktop.loading.retry') }}
+        </NButton>
       </div>
       <div v-else-if="!ready" class="absolute inset-0 grid place-items-center pointer-events-none">
         <NSpin size="small" :theme-overrides="{ color: 'var(--buddy-media-overlay-text)' }" />
       </div>
-      <template v-if="sources.length > 1">
+      <template v-if="view.count > 1">
         <NButton
           v-if="index > 0"
           class="buddy-image-viewer__navigation absolute! left-4 top-1/2 -translate-y-1/2 buddy-icon-button"
@@ -206,7 +192,7 @@ function onKeydown(event: KeyboardEvent) {
           </template>
         </NButton>
         <NButton
-          v-if="index < sources.length - 1"
+          v-if="index < view.count - 1"
           class="buddy-image-viewer__navigation absolute! right-4 top-1/2 -translate-y-1/2 buddy-icon-button"
           quaternary :theme-overrides="navigationTheme" :aria-label="t('desktop.imagePreview.next')" @click="navigate(1)"
         >

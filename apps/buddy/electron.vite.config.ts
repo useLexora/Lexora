@@ -8,16 +8,12 @@ import UnoCSS from 'unocss/vite'
 import { extensionRuntimePlugin } from './electron/extensionRuntimePlugin.ts'
 import corePackage from './service/package.json'
 
-const PRODUCTION_CONNECT_SRC = 'connect-src \'self\' lexora-attachment://preview lexora-attachment://local-preview lexora-artifact://preview lexora-artifact://media;'
-const DEVELOPMENT_CONNECT_SRC
-  = 'connect-src \'self\' lexora-attachment://preview lexora-attachment://local-preview lexora-artifact://preview lexora-artifact://media ws://localhost:* ws://127.0.0.1:*;'
-
 function allowDevelopmentWebSockets(): Plugin {
   return {
     name: 'lexora-buddy-development-csp',
     apply: 'serve',
     transformIndexHtml(html) {
-      return html.replace(PRODUCTION_CONNECT_SRC, DEVELOPMENT_CONNECT_SRC)
+      return html.replace(/connect-src [^;]+;/, directive => directive.slice(0, -1).concat(' ws://localhost:* ws://127.0.0.1:*;'))
     },
   }
 }
