@@ -83,6 +83,10 @@ const message = useMessage()
 const showTaskError = useTaskErrorMessage()
 const appState = useDesktopAppState({ api })
 const { stores } = appState
+onScopeDispose(api.browser.onDownloadsChanged((filename) => {
+  if (filename)
+    message.success(translateBuddy(stores.applicationSettings.language.value, 'desktop.context.browserDownloadFinished', { filename }))
+}))
 const cloudBackup = useCloudBackupFeedback({ api: api.sync, language: stores.applicationSettings.language, notify: (type, content) => message[type](content) })
 
 useDesktopTypography(() => stores.applicationSettings.config.value?.desktop.typography)
@@ -322,8 +326,8 @@ watch(() => resources.activeTab.value?.id, () => {
   else
     workbench.controller.focusContext()
 }, { flush: 'sync' })
-watch(() => JSON.stringify(resources.snapshot()), (snapshot) => {
-  if (workbench.initialized)
+watch(() => workbench.initialized ? JSON.stringify(resources.snapshot()) : undefined, (snapshot) => {
+  if (snapshot !== undefined)
     workbench.controller.setAuxiliary('context', JSON.parse(snapshot))
 })
 function getResources() {

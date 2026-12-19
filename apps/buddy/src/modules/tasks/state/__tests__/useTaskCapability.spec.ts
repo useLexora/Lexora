@@ -439,7 +439,7 @@ describe('useTaskCapability', () => {
     expect(await chat.workspace.execution.send('saved input')).toBe(true)
   })
 
-  it.each(['wsl', 'ssh'] as const)('routes %s drafts through byte snapshots and refuses plain host path sources', async (kind) => {
+  it.each(['wsl', 'ssh'] as const)('uses the desktop picker for %s, keeps generated copies separate and rejects arbitrary host paths', async (kind) => {
     const api = createDesktopApi()
     const timestamp = '2026-09-08T00:00:00.000Z'
     const account = { uid: 1000, user: 'dev', home: '/home/dev' }
@@ -460,20 +460,39 @@ describe('useTaskCapability', () => {
       createdAt: timestamp,
       updatedAt: timestamp,
     }])
+    const path = kind === 'wsl' ? 'C:\\Host\\sample.zip' : '/host/sample.zip'
+    const localReference = { kind: 'file' as const, name: 'sample.zip', path, sizeBytes: Math.round(1.88 * 1024 ** 3), mimeType: 'application/zip' }
+    vi.mocked(api.localChat.composerResources.selectFiles).mockImplementation(async draftId => [{
+      name: localReference.name,
+      sizeBytes: localReference.sizeBytes,
+      mimeType: localReference.mimeType,
+      sourcePath: localReference.path,
+      kind: 'binary',
+      draftId,
+      localReference,
+      source: { localReference },
+      resourceId: 'selected-file',
+      previewUrl: null,
+      state: 'ready',
+    }])
     const received: string[] = []
     vi.mocked(api.localChat.composerResources.complete).mockImplementation(async ({ bytes, draftId, resourceId }) => {
       received.push(new TextDecoder().decode(bytes))
       return { draftId, resourceId, attachmentId: 'snapshot', kind: 'text', mimeType: 'text/plain', name: 'sample.txt', sizeBytes: bytes.length, state: 'ready', previewUrl: null }
     })
-    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: { ...api, clipboard: { getFilePath: () => '/host/sample.txt' } } }))
     const scope = effectScope()
-    const chat = scope.run(() => createTestTask(api, { draftKey: 'copy-files', conversationId: null, branchId: null, spaceId: 'remote' }))!
+    const chat = scope.run(() => createTestTask(api, { draftKey: 'desktop-files', conversationId: null, branchId: null, spaceId: 'remote' }))!
     try {
       await chat.index.refresh()
       await chat.initialize()
       const { composer, status } = chat.workspace
-      expect(composer.copyLocalFiles.value).toBe(true)
-      expect(await composer.selectSource({ localPath: '/host/only.txt' })).toBeNull()
+      expect(composer.isLinuxWorkspace.value).toBe(true)
+      await composer.selectAttachments()
+      expect(composer.content.value.panelResourceIds).toEqual(['selected-file'])
+      expect(composer.resources.value[0]?.resource.localReference).toEqual(localReference)
+      expect(chat.workspace.execution.canSend.value).toBe(true)
+      expect(await composer.selectSource({ localPath: '/home/dev/only.txt' })).toBeNull()
       expect(status.errorMessage.value).toBeTruthy()
       const id = await composer.importFileSnapshot(new File(['original'], 'sample.txt', { type: 'text/plain' }))
       expect(id).toBeTruthy()

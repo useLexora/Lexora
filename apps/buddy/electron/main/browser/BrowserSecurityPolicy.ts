@@ -1,6 +1,8 @@
+import type { DownloadItem, HandlerDetails, WebContents, WebPreferences, WebRequest, WindowOpenHandlerResponse } from 'electron'
 import type { BrowserFailureReason } from '../../../shared/browser'
 import type { DesktopBrowserErrorCode } from '../../../shared/browser/browserDesktopApi'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
+import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { isIP } from 'node:net'
 import { extname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -8,6 +10,24 @@ import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
 import { resolveFilePath } from '../../../platform/filesystem/resolveFilePath'
 import { isFileDownload } from '../../../shared/network/networkAuthorization'
 import { BrowserDebugger } from './BrowserDebugger'
+
+export function browserPagePreferences(partition: string): WebPreferences {
+  return {
+    partition,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    devTools: true,
+    backgroundThrottling: false,
+  }
+}
+
+export type BrowserWindowRequest = (details: HandlerDetails) => WindowOpenHandlerResponse
 
 export interface BrowserSecurityPage {
   id: number
@@ -22,7 +42,7 @@ export interface BrowserSecurityPage {
   }
   getURL: () => string
   loadURL: (url: string) => Promise<unknown>
-  setWindowOpenHandler: (handler: () => { action: 'deny' }) => void
+  setWindowOpenHandler: (handler: BrowserWindowRequest) => void
   on: (event: 'certificate-error', listener: CertificateErrorListener) => unknown
   off: (event: 'certificate-error', listener: CertificateErrorListener) => unknown
 }
@@ -40,7 +60,7 @@ export interface BrowserSecuritySession {
       callback: (allowed: boolean) => void,
     ) => void),
   ) => void
-  webRequest: {
+  webRequest: Pick<WebRequest, 'onBeforeRedirect' | 'onCompleted' | 'onErrorOccurred'> & {
     onHeadersReceived: (listener: HeadersReceivedListener | null) => void
     onBeforeRequest: {
       (listener: BeforeRequestListener | null): void
@@ -52,7 +72,11 @@ export interface BrowserSecuritySession {
 interface BrowserSecurityPolicyOptions {
   authorizeNetwork?: NetworkAuthorizer
   connection?: BrowserDebugger
+  diagnostics?: BrowserPageDiagnostics
   onCertificateError?: (details: BrowserCertificateErrorDetails) => void
+  adopted?: boolean
+  onWindowOpen?: BrowserWindowRequest
+  onDownload?: (item: DownloadItem) => boolean
   onPermissionDenied?: () => void
   onRequestBlocked?: (details: BrowserRequestDetails) => void
   page: BrowserSecurityPage
@@ -77,7 +101,7 @@ interface DownloadEvent {
 
 type DownloadListener = (
   event: DownloadEvent,
-  item: unknown,
+  item: DownloadItem,
   webContents: unknown,
 ) => void
 
@@ -91,18 +115,20 @@ type CertificateErrorListener = (
 ) => void
 
 type BeforeRequestListener = (
-  details: BrowserRequestDetails,
+  details: BrowserRequestDetails & { id: number, method: string },
   callback: (response: { cancel: boolean }) => void,
 ) => void
 
 type HeadersReceivedListener = (
-  details: BrowserRequestDetails & { responseHeaders?: Record<string, string[]> },
+  details: BrowserRequestDetails & { responseHeaders?: Record<string, string[]>, webContents?: Pick<WebContents, 'getType'> },
   callback: (response: { cancel: boolean }) => void,
 ) => void
 
 interface BrowserSecurityRoute {
+  diagnostics?: BrowserPageDiagnostics
   isActive: () => boolean
   authorizeDownload: (url: string) => Promise<void>
+  download: (item: DownloadItem, source: unknown) => boolean
   isRequestAllowed: (details: BrowserRequestDetails) => Promise<boolean>
   onPermissionDenied: () => void
   onRequestBlocked: (details: BrowserRequestDetails) => void
@@ -127,6 +153,7 @@ class BrowserSecuritySessionCoordinator {
         callback({ cancel: true })
         return
       }
+      route.diagnostics?.startRequest(details)
       void route.isRequestAllowed(details).then((allowed) => {
         const cancel = !allowed || !route.isActive()
         if (cancel)
@@ -138,6 +165,10 @@ class BrowserSecuritySessionCoordinator {
       })
     }
     this.#session.webRequest.onHeadersReceived((details, callback) => {
+      if (details.url.startsWith('devtools://devtools/bundled/') && details.webContents?.getType() === 'remote') {
+        callback({ cancel: false })
+        return
+      }
       const route = details.webContentsId === undefined ? undefined : this.#routes.get(details.webContentsId)
       if (!route?.isActive()) {
         callback({ cancel: true })
@@ -158,7 +189,27 @@ class BrowserSecuritySessionCoordinator {
         },
       )
     })
-    this.#downloadListener = event => event.preventDefault()
+    const diagnostics = (id?: number) => id === undefined ? undefined : this.#routes.get(id)?.diagnostics
+    session.webRequest.onBeforeRedirect(({ webContentsId, id, statusCode, fromCache }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'redirected', { status: statusCode, fromCache })
+    })
+    session.webRequest.onCompleted(({ webContentsId, id, statusCode, fromCache }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'completed', { status: statusCode, fromCache })
+    })
+    session.webRequest.onErrorOccurred(({ webContentsId, id, error }) => {
+      diagnostics(webContentsId)?.finishRequest(id, 'failed', { error: error.slice(0, 128) })
+    })
+    this.#downloadListener = (event, item, source) => {
+      const route = this.#routes.get(readWebContentsId(source))
+      let accepted = false
+      try {
+        accepted = !!route?.isActive() && route.download(item, source)
+      }
+      finally {
+        if (!accepted)
+          event.preventDefault()
+      }
+    }
     this.#session.setPermissionCheckHandler(() => false)
     this.#session.setPermissionRequestHandler((webContents, _permission, callback) => {
       callback(false)
@@ -183,6 +234,9 @@ class BrowserSecuritySessionCoordinator {
       this.#session.setPermissionRequestHandler(null)
       this.#session.webRequest.onBeforeRequest(null)
       this.#session.webRequest.onHeadersReceived(null)
+      this.#session.webRequest.onBeforeRedirect(null)
+      this.#session.webRequest.onCompleted(null)
+      this.#session.webRequest.onErrorOccurred(null)
       this.#session.off('will-download', this.#downloadListener)
       return true
     }
@@ -240,6 +294,7 @@ export class BrowserSecurityPolicy {
   #quarantined = false
   #fileChooserGuardPromise: Promise<void> | null = null
   #localFileRoot: string | null = null
+  readonly #adopted: boolean
   readonly #connection: BrowserDebugger
   readonly #ownsConnection: boolean
 
@@ -249,6 +304,7 @@ export class BrowserSecurityPolicy {
     this.#onPermissionDenied = options.onPermissionDenied ?? (() => {})
     this.#onRequestBlocked = options.onRequestBlocked ?? (() => {})
     this.#page = options.page
+    this.#adopted = !!options.adopted
     this.#connection = options.connection ?? new BrowserDebugger(options.page.debugger)
     this.#ownsConnection = !options.connection
     this.#session = options.session
@@ -256,9 +312,11 @@ export class BrowserSecurityPolicy {
       this.#session,
       this.#page.id,
       {
+        diagnostics: options.diagnostics,
         isActive: () => !this.#disposed && !this.#quarantined,
         isRequestAllowed: details => this.#isRequestAllowed(details),
         authorizeDownload: async (url) => { await this.#authorizeNetwork?.(url, 'download') },
+        download: (item, source) => source === this.#page && !!options.onDownload?.(item),
         onPermissionDenied: () => this.#onPermissionDenied(),
         onRequestBlocked: details => this.#onRequestBlocked(details),
       },
@@ -269,14 +327,18 @@ export class BrowserSecurityPolicy {
         this.#onCertificateError({ error: error.slice(0, 1_024), url })
     }
     this.#page.on('certificate-error', this.#certificateErrorListener)
-    this.#page.setWindowOpenHandler(() => ({ action: 'deny' }))
+    this.#page.setWindowOpenHandler((details) => {
+      if (this.#disposed || this.#quarantined || !options.onWindowOpen)
+        return { action: 'deny' }
+      return options.onWindowOpen(details)
+    })
   }
 
   async authorizeNavigation(rawUrl: string): Promise<string> {
     this.#assertActive()
-    await this.#ensureFileChooserGuard()
-    const url = parseBrowserUrl(rawUrl)
-    if (!url || url.username || url.password) {
+    await this.prepareNavigation()
+    const url = browserNavigationTarget(rawUrl)
+    if (!url) {
       throw new BrowserSecurityPolicyError(
         'INVALID_TARGET',
         'Browser navigation target is invalid',
@@ -284,12 +346,12 @@ export class BrowserSecurityPolicy {
     }
 
     this.#localFileRoot = null
-    return url.toString()
+    return url
   }
 
-  async authorizeLocalFile(entryPath: string, rootPath: string): Promise<string> {
+  async authorizeLocalFile(entryPath: string, rootPath: string, entryOnly = false): Promise<string> {
     this.#assertActive()
-    await this.#ensureFileChooserGuard()
+    await this.prepareNavigation()
     let entry: string
     let root: string
     try {
@@ -315,7 +377,7 @@ export class BrowserSecurityPolicy {
         'Browser local file target is invalid',
       )
     }
-    this.#localFileRoot = root
+    this.#localFileRoot = entryOnly ? entry : root
     return pathToFileURL(entry).toString()
   }
 
@@ -340,7 +402,7 @@ export class BrowserSecurityPolicy {
       throw new Error('Browser security policy is not active')
   }
 
-  async #ensureFileChooserGuard(): Promise<void> {
+  async prepareNavigation(): Promise<void> {
     if (!this.#fileChooserGuardPromise)
       this.#fileChooserGuardPromise = this.#installFileChooserGuard()
     try {
@@ -357,14 +419,14 @@ export class BrowserSecurityPolicy {
   }
 
   async #installFileChooserGuard(): Promise<void> {
-    if (!this.#page.getURL())
+    if (!this.#adopted && !this.#page.getURL())
       await this.#page.loadURL('about:blank')
     this.#connection.ensureAttached()
-    await this.#connection.sendCommand('Page.enable')
-    await this.#connection.sendCommand(
-      'Page.setInterceptFileChooserDialog',
-      { cancel: true, enabled: true },
-    )
+    // 子页可能在首次提交后才响应 CDP，不能在 onBeforeRequest 中等待。
+    await Promise.all([
+      this.#connection.sendCommand('Page.enable'),
+      this.#connection.sendCommand('Page.setInterceptFileChooserDialog', { cancel: true, enabled: true }),
+    ])
   }
 
   async #isRequestAllowed(details: BrowserRequestDetails): Promise<boolean> {
@@ -441,6 +503,11 @@ function isLoopbackIpAddress(rawAddress: string): boolean {
 
 function normalizeHostname(hostname: string): string {
   return hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+}
+
+export function browserNavigationTarget(rawUrl: string): string | undefined {
+  const url = parseBrowserUrl(rawUrl)
+  return url && !url.username && !url.password ? url.href : undefined
 }
 
 function parseBrowserUrl(rawUrl: string, allowSubresourceSchemes = false): URL | null {

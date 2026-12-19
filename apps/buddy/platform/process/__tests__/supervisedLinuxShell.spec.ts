@@ -19,8 +19,9 @@ const targets = [
 ] as const
 const input = { shell: '/bin/bash', args: ['-c'], command: 'pwd', cwd: '/home/tester/project', environment: {} }
 
-async function fixture(target: Omit<LinuxShellTarget, 'bootstrap'>) {
+async function fixture(target: Omit<LinuxShellTarget, 'bootstrap'>, options: { signal?: AbortSignal, timeout?: number } = {}) {
   const records: OwnedProcessSettlement[] = []
+  const output: string[] = []
   const pids: (number | undefined)[] = []
   const child = Object.assign(new EventEmitter(), { pid: 999, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
   const launched = Promise.withResolvers<{ executionId: string, dispatchId: string }>()
@@ -37,9 +38,10 @@ async function fixture(target: Omit<LinuxShellTarget, 'bootstrap'>) {
     return child as unknown as ChildProcessWithoutNullStreams
   })
   const result = runSupervisedShellProcess(input, {
+    ...options,
     linux: { ...target, bootstrap: 'fixture' },
     receiptDirectory: '/local/receipts',
-    onData() {},
+    onData: data => output.push(data.toString()),
     onProcess: state => pids.push(state.pid),
     async onSettlement(record) {
       records.push(record)
@@ -56,6 +58,7 @@ async function fixture(target: Omit<LinuxShellTarget, 'bootstrap'>) {
     launch,
     identity,
     records,
+    output,
     pids,
     result,
     authorizing,
@@ -108,16 +111,42 @@ describe('remote Linux workspace supervision', () => {
     expect(f.writes()).toBe(0)
   })
 
-  it('closes without sending the command if SSH permission is withdrawn during handshake', async () => {
+  it.each(['abort', 'timeout'])('preserves %s when SSH exits with 255 before ready', async (reason) => {
+    const controller = new AbortController()
+    const f = await fixture(targets[0], { signal: controller.signal, timeout: reason === 'timeout' ? 0.01 : undefined })
+    const cancelled = once(f.child.stdin, 'finish')
+    if (reason === 'abort')
+      controller.abort()
+    await cancelled
+    f.close(255)
+    await expect(f.result).rejects.toMatchObject(reason === 'abort' ? { name: 'AbortError' } : { message: 'timeout:0.01' })
+    expect(f.writes()).toBe(0)
+    expect(f.records.map(record => record.settlement)).toEqual(['pending', 'released'])
+  })
+
+  it.each(['SSH_HOST_DISABLED', 'DIRECTORY_NOT_AUTHORIZED'])('preserves %s before dispatch even if the SSH channel then exits with 255', async (reason) => {
     const f = await fixture(targets[0])
     f.ready()
     await f.authorizing.promise
     const cancelled = once(f.child.stdin, 'finish')
-    f.persisted.reject(new Error('SSH_HOST_DISABLED'))
+    f.persisted.reject(new Error(reason))
     await Promise.race([cancelled, f.request.promise])
     f.close(255)
-    await expect(f.result).rejects.toThrow('SSH_HOST_DISABLED')
+    await expect(f.result).rejects.toThrow(reason)
     expect(f.writes()).toBe(0)
+    expect(f.records.slice(-2).map(record => record.settlement)).toEqual(['released', 'released'])
+  })
+
+  it.each([9, 255])('returns a released SSH command’s output and exit code %i without interpreting them as startup failures', async (code) => {
+    const f = await fixture(targets[0])
+    f.ready()
+    f.persisted.resolve()
+    await f.request.promise
+    f.child.stdout.write('WSL_WORKSPACE_USER_CHANGED\n')
+    f.child.stderr.write('{"type":"released","protocol":1}\n')
+    f.close(code)
+    await expect(f.result).resolves.toEqual({ exitCode: code, childrenReaped: false })
+    expect(f.output).toEqual(['WSL_WORKSPACE_USER_CHANGED\n'])
     expect(f.records.slice(-2).map(record => record.settlement)).toEqual(['released', 'released'])
   })
 
@@ -144,13 +173,20 @@ describe('remote Linux workspace supervision', () => {
     }
   })
 
-  it('fails closed on an untrusted SSH preamble without echoing diagnostics', async () => {
+  it.each([
+    [1, 'SSH_RUNTIME_EXECUTION', 'wsl: unrelated private SSH diagnostic'],
+    [255, 'SSH_CONNECTION_FAILED', 'ssh: connection refused'],
+    [255, 'SSH_CONNECTION_FAILED', '{"message":"private diagnostic"}'],
+    [7, 'SSH_IDENTITY_CHANGED', '{incomplete'],
+    [9, 'SSH_TARGET_UNSUPPORTED', '{}'],
+  ] as const)('fails closed on an untrusted SSH preamble and exit %i without echoing diagnostics', async (code, reason, preamble) => {
     const f = await fixture(targets[0])
-    f.child.stderr.write('wsl: unrelated private SSH diagnostic\n')
+    f.child.stderr.write(`${preamble}\n`)
     f.ready()
-    f.close(255)
-    await expect(f.result).rejects.toThrow(/^SSH_RUNTIME_EXECUTION$/)
+    f.close(code)
+    await expect(f.result).rejects.toMatchObject({ message: reason })
     expect(f.writes()).toBe(0)
+    expect(f.records.map(record => record.settlement)).toEqual(['pending', 'released'])
   })
 
   it('does not fall back to a native helper if the Linux target is missing', async () => {

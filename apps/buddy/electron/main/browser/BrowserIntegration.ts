@@ -1,15 +1,17 @@
 import type { BrowserWindow } from 'electron'
 import type { LocalEndpoint } from '../../../platform/ipc/localTransport'
-import type { DesktopBrowserMovePresentationInput, DesktopBrowserPresentationInput } from '../../../shared/browser/browserDesktopApi'
+import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../../shared/browser/browserDesktopApi'
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import type { DetachedNavigation } from './DetachedBrowserWindow'
+import { app, dialog, Notification, shell } from 'electron'
 import { canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { resolveContextContentWindow } from '../contentWindows'
 import { BrowserAdapterServer } from './BrowserAdapterServer'
 import { BrowserAdapterTestLeasePublisher } from './BrowserAdapterTestLeasePublisher'
 import { BrowserDataService } from './BrowserDataService'
+import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserHost } from './BrowserHost'
 import { BrowserOperationGuard } from './BrowserOperationGuard'
 import { BrowserPresentationHost } from './BrowserPresentationHost'
@@ -20,6 +22,7 @@ interface BrowserIntegrationOptions {
   onActivityError?: () => void
   endpoint: LocalEndpoint
   getPreferences: () => BrowserPreferences
+  notificationsEnabled?: () => boolean
   getLanguage?: () => 'en-US' | 'zh-CN'
   testBrokerSocketPath?: string
   report?: ApplicationDiagnosticReporter
@@ -78,8 +81,11 @@ export class BrowserIntegration {
   }
 
   async present(window: BrowserWindow, input: DesktopBrowserPresentationInput): Promise<string | null> {
-    if (this.host?.getState(input.sessionId).pageId !== input.pageId)
+    if (!this.host?.hasPage(input)) {
+      if (!input.visible || input.previewOnly)
+        return null
       throw new Error('BROWSER_PAGE_FAILED')
+    }
     return this.#presentation.present(window, input)
   }
 
@@ -114,10 +120,60 @@ export class BrowserIntegration {
       await host.reload(sessionId)
   }
 
+  async #confirmExternal(url: string, { sessionId, pageId }: DesktopBrowserPageIdentity) {
+    const window = this.getContextWindow(sessionId) ?? this.#window
+    const host = this.host
+    if (!window || !host || window.isDestroyed() || !URL.canParse(url))
+      return
+    const state = host.getState(sessionId)
+    const target = new URL(url)
+    if (!state.visible || state.pageId !== pageId || !['mailto:', 'tel:'].includes(target.protocol) || target.host)
+      return
+    const english = this.#options.getLanguage?.() === 'en-US'
+    const result = await dialog.showMessageBox(window, {
+      type: 'question',
+      message: english ? 'Open this link in an external application?' : '使用外部应用打开此链接？',
+      detail: target.href,
+      buttons: english ? ['Cancel', 'Open'] : ['取消', '打开'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (result.response !== 1 || this.host !== host || window.isDestroyed() || !host.hasPage({ sessionId, pageId }))
+      return
+    const current = host.getState(sessionId)
+    if (current.visible && current.pageId === pageId && current.controlEpoch === state.controlEpoch && current.documentVersion === state.documentVersion)
+      await shell.openExternal(target.href)
+  }
+
+  #downloadsChanged(filename?: string) {
+    const focused = this.#window?.isFocused()
+    this.#send(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, focused ? filename : undefined)
+    if (!filename || focused || !this.#options.notificationsEnabled?.() || !Notification.isSupported())
+      return
+    try {
+      new Notification({ title: 'Lexora', body: this.#options.getLanguage?.() === 'en-US' ? 'Download complete' : '下载完成', silent: true }).show()
+    }
+    catch {
+      this.#options.report?.({ component: 'desktop.browser', event: 'browser.download.notification.failed', level: 'warn' })
+    }
+  }
+
   #startHost(): void {
     if (this.host)
       return
     this.#host = new BrowserHost({
+      onChildTabOpened: child => this.#send(DESKTOP_IPC_CHANNELS.browserChildTabOpened, child),
+      onChildTabClosed: page => this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, page),
+      downloads: new BrowserDownloads({
+        preferences: () => {
+          const preferences = this.#options.getPreferences()
+          return { ...preferences, downloadDirectory: preferences.downloadDirectory || app.getPath('downloads') }
+        },
+        changed: filename => this.#downloadsChanged(filename),
+      }),
+      openExternal: (url, source) => {
+        void this.#confirmExternal(url, source).catch(() => this.#options.report?.({ component: 'desktop.browser', event: 'browser.external.failed', level: 'warn' }))
+      },
       onHumanInput: sessionId => this.#presentation.dismissOverlay(sessionId),
       isContextSurface: sessionId => !!this.getContextWindow(sessionId),
       isDetachedSurface: sessionId => this.#presentation.isDetached(sessionId),
@@ -130,7 +186,7 @@ export class BrowserIntegration {
           : null
       },
       onActivityError: this.#options.onActivityError,
-      createPage: descriptor => this.#presentation.createPage(descriptor),
+      createPage: (descriptor, contents) => this.#presentation.createPage(descriptor, contents),
       operations: this.#operations,
       getDefaultZoomFactor: () => this.#options.getPreferences().defaultZoomFactor,
       requestGuestAttachment: () => {

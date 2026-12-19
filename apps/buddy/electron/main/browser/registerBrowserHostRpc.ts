@@ -51,7 +51,7 @@ function releaseOpenControl(host: BrowserHost, lease: Parameters<BrowserHost['re
     host.releaseControl(lease)
   }
   catch (error) {
-    if (!(error instanceof BrowserHostError) || !['BROWSER_CONTROL_REQUIRED', 'BROWSER_TARGET_STALE', 'BROWSER_SESSION_NOT_FOUND'].includes(error.code))
+    if (!(error instanceof BrowserHostError) || !['BROWSER_CONTROL_REQUIRED', 'BROWSER_USER_CONTROLLED', 'BROWSER_TARGET_STALE', 'BROWSER_SESSION_NOT_FOUND'].includes(error.code))
       throw error
   }
 }
@@ -164,10 +164,11 @@ export function registerBrowserHostRpc(
         () => {
           const host = requireBrowserHost(options.getHost())
           host.assertOwner(input.sessionId, input.owner)
-          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input))
+          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input, signal))
         },
         result => ({
           actionKind: result.actionKind,
+          ...(result.outcome && { outcome: result.outcome }),
           observation: projectBrowserObservation(result.observation),
           ok: true,
           state: projectBrowserState(result.state),
@@ -191,7 +192,7 @@ export function registerBrowserHostRpc(
         () => requireBrowserHost(options.getHost()).acquireControl(input),
         lease => ({ lease, ok: true }),
         browserAcquireControlResultSchema,
-        'request_human_control',
+        'list_tabs',
       )
     }),
     peer.onRequest('host.browser.releaseControl', async (params) => {
@@ -200,7 +201,7 @@ export function registerBrowserHostRpc(
         () => requireBrowserHost(options.getHost()).releaseControl(input),
         () => ({ ok: true }),
         browserReleaseControlResultSchema,
-        'request_human_control',
+        'list_tabs',
       )
     }),
     peer.onRequest('host.browser.getState', async (params) => {

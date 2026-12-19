@@ -1,6 +1,5 @@
 import type { RunEventWriter } from '../../events/RunEventPorts'
 import type { RunContinuityService } from '../../runs/RunContinuityService'
-import type { RunRecord } from '../../storage/runRecord'
 import type {
   PiEventBridge,
   PiEventBridgeSettlement,
@@ -13,13 +12,8 @@ import type {
   BuddySessionRegistry,
 } from '../sessions/BuddySessionRegistry'
 import type { ReusableBuddySession } from '../sessions/ReusableBuddySession'
-import type { ActiveRunSession } from './ActiveRunRegistry'
 import type { ExecutionContinuationPort, ExecutionMailboxReceipt } from './ExecutionContinuationPort'
 import type { RunExecutionBackend, RunExecutionOutcome } from './RunExecutionBackend'
-import type {
-  StartBuddyCompactionInput,
-  StartBuddyTurnInput,
-} from './turnTypes'
 import { diagnosticContext } from '../../diagnostics/diagnosticContext'
 import { RunEventLogUnavailableError } from '../../events/RunEventFailure'
 import { BuddyAgentRunError, readStableRunErrorCode } from '../../runs/runError'
@@ -43,25 +37,8 @@ export interface PiTurnExecutorOptions {
   sessions: PiTurnSessions
 }
 
-interface ExecutePiTurnInput {
-  continuation: ExecutionContinuationPort
-  identity: BuddySessionIdentity
-  input: StartBuddyTurnInput
-  onSessionActivated: (session: ActiveRunSession) => void
-  onSessionStartupTimeout: () => void
-  run: RunRecord
-  signal: AbortSignal
-  timestamp: () => string
-}
-
-interface ExecutePiCompactionInput {
-  identity: BuddySessionIdentity
-  input: StartBuddyCompactionInput
-  onSessionActivated: (session: ReusableBuddySession) => void
-  run: RunRecord
-  signal: AbortSignal
-  timestamp: () => string
-}
+type ExecutePiTurnInput = Parameters<RunExecutionBackend['executeTurn']>[0]
+type ExecutePiCompactionInput = Parameters<RunExecutionBackend['executeCompaction']>[0]
 
 export interface InvalidatePiSessionContinuityInput {
   error: unknown
@@ -227,7 +204,8 @@ export class PiTurnExecutor implements RunExecutionBackend {
       acceptingInput = false
       releaseInputs()
       unsubscribe()
-      await releaseTurn()
+      if (await releaseTurn() === 'degraded')
+        execution.markCleanupDegraded('turn')
     }
   }
 
@@ -303,7 +281,8 @@ export class PiTurnExecutor implements RunExecutionBackend {
     }
     finally {
       unsubscribe()
-      await releaseTurn()
+      if (await releaseTurn() === 'degraded')
+        execution.markCleanupDegraded('turn')
     }
 
     if (signal.aborted)

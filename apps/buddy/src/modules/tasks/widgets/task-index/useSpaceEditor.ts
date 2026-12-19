@@ -1,5 +1,6 @@
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { TaskSpaceInput, TaskSpacePrimaryDirectoryInput } from '../../state/task-index/typing'
+import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { computed, onScopeDispose, reactive, readonly, shallowRef, watch } from 'vue'
 
 interface SpaceEditorOptions {
@@ -64,7 +65,7 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     const existing = [space?.primaryDirectory, ...space?.additionalDirectories ?? []].find(item => item?.root === root)
     form.primaryDirectory = root ? { id: existing?.id ?? null, root } : null
     form.additionalDirectories = form.additionalDirectories.filter(item => item.root !== root)
-    suggestedName = root ? root.split(root.startsWith('/') ? '/' : /[\\/]/).filter(Boolean).at(-1) ?? rootName ?? root : ''
+    suggestedName = root ? absolutePathBasename(root) || rootName || root : ''
     if (!space && usesSuggestion)
       form.name = suggestedName
   }

@@ -31,16 +31,32 @@ const transformControls = [
   { key: 'desktop.imagePreview.rotateRight', icon: ArrowClockwise24Regular, action: rotateRight },
 ] as const
 const buttonTheme = {
-  textColor: 'var(--buddy-media-overlay-text)',
+  heightMedium: '32px',
+  borderRadiusMedium: 'var(--buddy-radius-micro)',
+  paddingMedium: '0 4px',
+  textColor: 'var(--buddy-media-overlay-action)',
+  opacityDisabled: '0.53',
   colorQuaternaryHover: 'var(--buddy-media-overlay-hover)',
-  colorQuaternaryPressed: 'var(--buddy-media-overlay-hover)',
+  colorQuaternaryPressed: 'var(--buddy-media-overlay-divider)',
+}
+const actionTheme = {
+  ...buttonTheme,
+  fontSizeMedium: '13px',
+  iconSizeMedium: '16px',
+  iconMarginMedium: '5px',
+  paddingMedium: '0 10px',
+}
+const saveTheme = {
+  ...actionTheme,
+  textColor: 'var(--buddy-media-overlay-accent)',
+  colorQuaternary: 'color-mix(in srgb, var(--buddy-media-overlay-accent) 8%, transparent)',
 }
 const navigationTheme = {
   ...buttonTheme,
   heightMedium: '44px',
-  colorQuaternary: 'var(--buddy-media-overlay-background)',
-  colorQuaternaryHover: 'color-mix(in srgb, var(--buddy-media-overlay-background) 88%, var(--buddy-media-overlay-text))',
-  colorQuaternaryPressed: 'color-mix(in srgb, var(--buddy-media-overlay-background) 82%, var(--buddy-media-overlay-text))',
+  colorQuaternary: 'var(--buddy-media-overlay-toolbar)',
+  colorQuaternaryHover: 'color-mix(in srgb, var(--buddy-media-overlay-header) 88%, var(--buddy-media-overlay-text))',
+  colorQuaternaryPressed: 'color-mix(in srgb, var(--buddy-media-overlay-header) 82%, var(--buddy-media-overlay-text))',
 }
 
 onMounted(() => root.value?.focus({ preventScroll: true }))
@@ -106,35 +122,36 @@ function onKeydown(event: KeyboardEvent) {
     role="dialog" aria-modal="true" :aria-label="t('desktop.imagePreview.title')" tabindex="-1"
     @keydown.stop="onKeydown"
   >
-    <header class="flex min-w-0 items-center justify-between gap-4 px-5 py-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <span class="truncate text-sm" :title="view.name">{{ view.alt || view.name }}</span>
-        <span v-if="view.alt && view.alt !== view.name" class="truncate text-xs opacity-60">{{ view.name }}</span>
-        <span class="shrink-0 text-xs opacity-60" data-testid="image-preview-counter">{{ index + 1 }} / {{ view.count }}</span>
-        <span v-if="ready" class="hidden sm:inline shrink-0 text-xs opacity-50">{{ dimensions.width }} × {{ dimensions.height }}</span>
+    <header class="buddy-image-viewer__header flex h-[50px] min-w-0 items-center justify-between gap-4 pr-[14px] select-none font-sans">
+      <div class="flex min-w-0 items-center gap-3 text-xs">
+        <span class="truncate text-[13px] leading-5 font-medium" :title="view.name">{{ view.alt || view.name }}</span>
+        <span v-if="view.alt && view.alt !== view.name" class="truncate opacity-60">{{ view.name }}</span>
+        <span v-if="view.count > 1" class="shrink-0 tabular-nums" data-testid="image-preview-counter">{{ index + 1 }} / {{ view.count }}</span>
+        <span v-if="ready" class="buddy-image-viewer__dimensions hidden sm:inline shrink-0 pl-3 leading-[13px] tabular-nums">{{ dimensions.width }} × {{ dimensions.height }}</span>
       </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <NButton v-if="view.canReference || view.referenced" quaternary :theme-overrides="buttonTheme" :disabled="!ready || alreadyReferenced || busy" :loading="action === 'reference'" @click="referenceImage">
+      <div class="buddy-image-viewer__actions flex shrink-0 items-center gap-1">
+        <NButton v-if="view.canReference || view.referenced" quaternary :theme-overrides="actionTheme" :disabled="!ready || alreadyReferenced || busy" :loading="action === 'reference'" @click="referenceImage">
           <template #icon>
             <DesktopIcon :component="TextQuote20Regular" />
           </template>
-          {{ t(alreadyReferenced ? 'desktop.imagePreview.referenced' : 'desktop.imagePreview.reference') }}
+          <span class="max-sm:sr-only">{{ t(alreadyReferenced ? 'desktop.imagePreview.referenced' : 'desktop.imagePreview.reference') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="buttonTheme" :disabled="!ready || busy" @click="run('copy')">
+        <NButton quaternary :theme-overrides="actionTheme" :aria-label="t('desktop.imagePreview.copyImage')" :disabled="!ready || busy" @click="run('copy')">
           <template #icon>
             <DesktopIcon :component="Copy24Regular" />
           </template>
-          {{ t('desktop.imagePreview.copy') }}
+          <span class="max-sm:sr-only">{{ t('desktop.imagePreview.copy') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="buttonTheme" :disabled="!view.image || busy" @click="run('save')">
+        <NButton quaternary :theme-overrides="saveTheme" :aria-label="t('desktop.imagePreview.saveOriginal')" :disabled="!view.image || busy" @click="run('save')">
           <template #icon>
             <DesktopIcon :component="ArrowDownload24Regular" />
           </template>
-          {{ t('desktop.imagePreview.save') }}
+          <span class="max-sm:sr-only">{{ t('desktop.imagePreview.save') }}</span>
         </NButton>
-        <NButton quaternary :theme-overrides="buttonTheme" :disabled="!ready || busy" @click="run('export')">
+        <NButton quaternary :theme-overrides="actionTheme" :disabled="!ready || busy" @click="run('export')">
           {{ t('desktop.imagePreview.savePng') }}
         </NButton>
+        <span class="buddy-image-viewer__divider mx-1 h-4 w-px" aria-hidden="true" />
         <NTooltip>
           <template #trigger>
             <NButton class="buddy-icon-button" quaternary :theme-overrides="buttonTheme" :aria-label="t('desktop.imagePreview.close')" @click="emit('close')">
@@ -186,11 +203,11 @@ function onKeydown(event: KeyboardEvent) {
       </template>
     </div>
 
-    <footer class="relative flex items-center justify-center px-4 py-4">
-      <div class="absolute bottom-full text-xs" role="status" aria-live="polite">
-        <span v-if="feedback">{{ t(feedback) }}</span>
+    <footer class="relative flex items-center justify-center pt-1 pb-[17px]">
+      <div class="absolute bottom-full mb-1 text-xs" role="status" aria-live="polite">
+        <span v-if="feedback" class="buddy-image-viewer__surface inline-block px-3 py-1 rounded-control">{{ t(feedback) }}</span>
       </div>
-      <div class="flex items-center justify-center gap-1">
+      <div class="buddy-image-viewer__surface flex h-[44px] items-center justify-center gap-[3px] px-[7px] rounded-[10px]">
         <NTooltip>
           <template #trigger>
             <NButton class="buddy-icon-button" quaternary :theme-overrides="buttonTheme" :disabled="!ready" :aria-label="t('desktop.imagePreview.zoomOut')" @click="zoomOut">
@@ -204,7 +221,7 @@ function onKeydown(event: KeyboardEvent) {
         <NTooltip>
           <template #trigger>
             <NButton quaternary :theme-overrides="buttonTheme" :disabled="!ready" :aria-label="t('desktop.imagePreview.originalSize')" @click="originalSize">
-              <output class="w-10 text-center text-xs tabular-nums" :aria-label="t('desktop.imagePreview.zoomLevel')">{{ ready ? `${Math.round(ratio * 100)}%` : '—' }}</output>
+              <output class="w-10 text-center text-[13px] font-medium tabular-nums" :aria-label="t('desktop.imagePreview.zoomLevel')">{{ ready ? `${Math.round(ratio * 100)}%` : '—' }}</output>
             </NButton>
           </template>
           {{ t('desktop.imagePreview.originalSize') }} · 100%
@@ -219,7 +236,7 @@ function onKeydown(event: KeyboardEvent) {
           </template>
           {{ t('desktop.imagePreview.zoomIn') }}
         </NTooltip>
-        <span class="buddy-image-viewer__divider mx-2 h-4 w-px" aria-hidden="true" />
+        <span class="buddy-image-viewer__divider mx-[6px] h-4 w-px" aria-hidden="true" />
         <NTooltip v-for="control in transformControls" :key="control.key">
           <template #trigger>
             <NButton class="buddy-icon-button" quaternary :theme-overrides="buttonTheme" :disabled="!ready" :aria-label="t(control.key)" @click="control.action">
@@ -239,8 +256,28 @@ function onKeydown(event: KeyboardEvent) {
 .buddy-image-viewer {
   color: var(--buddy-media-overlay-text);
   background: var(--buddy-media-overlay-background);
-  backdrop-filter: blur(12px);
   -webkit-app-region: no-drag;
+}
+
+.buddy-image-viewer__header {
+  -webkit-app-region: drag;
+  padding-left: calc(20px + env(titlebar-area-x, 0px));
+  background: var(--buddy-media-overlay-header);
+  box-shadow: inset 0 -1px var(--buddy-media-overlay-border);
+}
+
+.buddy-image-viewer__actions {
+  -webkit-app-region: no-drag;
+}
+
+.buddy-image-viewer__dimensions {
+  color: var(--buddy-media-overlay-muted);
+  border-left: 1px solid var(--buddy-media-overlay-divider);
+}
+
+.buddy-image-viewer__surface {
+  background: var(--buddy-media-overlay-toolbar);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--buddy-media-overlay-muted) 22%, transparent), var(--buddy-media-overlay-shadow);
 }
 
 .buddy-image-viewer__stage {
@@ -250,6 +287,11 @@ function onKeydown(event: KeyboardEvent) {
 
   :deep(.viewer-canvas) {
     cursor: grab;
+  }
+
+  :deep(.viewer-canvas img) {
+    outline: 1px solid color-mix(in srgb, var(--buddy-media-overlay-shadow-color) 45%, transparent);
+    box-shadow: 0 2px 5px -2px var(--buddy-media-overlay-shadow-color), 0 8px 26px -10px var(--buddy-media-overlay-shadow-color);
   }
 
   :deep(.viewer-canvas:active) {

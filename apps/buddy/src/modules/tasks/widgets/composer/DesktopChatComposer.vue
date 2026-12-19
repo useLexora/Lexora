@@ -29,7 +29,7 @@ import ComposerTextPreview from './ComposerTextPreview.vue'
 import DesktopComposerSubmitActions from './DesktopComposerSubmitActions.vue'
 import DesktopComposerSuggestions from './DesktopComposerSuggestions.vue'
 import DesktopComposerToolbar from './DesktopComposerToolbar.vue'
-import { useComposerFileCopies } from './useComposerFileCopies'
+import { useComposerFileTransfer } from './useComposerFileTransfer'
 
 const props = defineProps<DesktopChatComposerProps>()
 const emit = defineEmits<{
@@ -93,7 +93,7 @@ const {
   sourceOptions,
   suggestions,
 } = useChatComposer({
-  copyLocalFiles: computed(() => Boolean(props.copyLocalFiles)),
+  isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
   deepSearch,
@@ -122,7 +122,7 @@ const {
   onLocateMaterial: material => resourceStrip.value?.highlightMaterial(material),
 })
 
-const { captureFileTransfer } = useComposerFileCopies(props, attachFiles)
+const { captureFileTransfer } = useComposerFileTransfer(props, attachFiles)
 const inputDelivery = computed(() => isLocalCommand.value ? undefined : props.inputDelivery)
 const queuesSubmission = computed(() => {
   if (isLocalCommand.value)
@@ -228,17 +228,6 @@ function handleFileDragover(event: DragEvent) {
     event.preventDefault()
 }
 
-function handleFileDrop(event: DragEvent) {
-  if (props.copyLocalFiles)
-    return
-  const files = [...(event.dataTransfer?.files ?? [])]
-  if (!files.length)
-    return
-
-  event.preventDefault()
-  attachFiles(files, 'panel')
-}
-
 async function selectConversationFile(option: ChatPromptContextOption) {
   if (await selectPanelResource(option))
     sourceMenuOpen.value = false
@@ -273,7 +262,6 @@ function captureDraft(): WorkbenchMenuSelection {
     @dragover="handleFileDragover"
     @drop.capture="captureFileTransfer"
     @paste.capture="captureFileTransfer"
-    @drop="handleFileDrop"
   >
     <template #attachments>
       <WorkbenchSlot target="composer.accessory" class="desktop-chat-composer__accessory max-h-[min(240px,30vh)] overflow-auto" />
@@ -338,13 +326,11 @@ function captureDraft(): WorkbenchMenuSelection {
           <ChatComposerSourceMenu
             :key="editorKey"
             v-model:show="sourceMenuOpen"
-            :copy-local-files="copyLocalFiles"
             :disabled="isSelectingFiles || isSending"
             :language="language"
             :loading="isLoadingContext"
             :options="sourceOptions"
             @attach="emit('attach')"
-            @copy="attachFiles($event, 'panel')"
             @query="loadContextOptions"
             @select="selectConversationFile"
             @update:show="show => show && closeSuggestions()"

@@ -97,12 +97,7 @@ pub fn restore(root: &Root, path: &str, receipt: &Value) -> Result<()> {
             source.parent().ok_or(Error::Invalid)?,
             cap_std::ambient_authority(),
         )?;
-        let identity = super::resources::identity(
-            &from.symlink_metadata(source.file_name().ok_or(Error::Invalid)?)?,
-        )?;
-        if receipt["trashIdentity"].as_str() != Some(identity.as_str()) {
-            return Err(Error::Conflict);
-        }
+        let identity = receipt["trashIdentity"].as_str().ok_or(Error::Conflict)?;
         let relative = super::resources::relative(path)?;
         let to = root.dir.open_dir(
             relative
@@ -115,6 +110,7 @@ pub fn restore(root: &Root, path: &str, receipt: &Value) -> Result<()> {
             Path::new(source.file_name().ok_or(Error::Invalid)?),
             &to,
             Path::new(relative.file_name().ok_or(Error::Invalid)?),
+            Some(identity),
         )?;
         super::io::sync_dir(&to)?;
         super::io::sync_dir(&from)?;

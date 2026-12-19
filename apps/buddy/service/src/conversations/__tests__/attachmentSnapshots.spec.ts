@@ -2,8 +2,8 @@ import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition 
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
 import { Buffer } from 'node:buffer'
-import { Hash, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, Hash, randomUUID } from 'node:crypto'
+import { link, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
@@ -13,6 +13,8 @@ import { createBuddyUserContent, readBuddyUserMessageContent } from '../../../..
 import { createBuddyInputReference } from '../../agent/context/BuddyInputReference'
 import { AttachmentService } from '../../attachments/AttachmentService'
 import { AttachmentToolWorkspace } from '../../attachments/AttachmentToolWorkspace'
+import { bindDesktopReference } from '../../attachments/desktopReference'
+import { inspectLocalResource } from '../../attachments/localResource'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
@@ -82,6 +84,16 @@ async function fixture(persistent = false) {
     await prepared.commit()
     return { message, resourceId, record: repository.findById(binding.id)! }
   }
+  async function desktop(name: string, bytes: string | Buffer) {
+    const path = join(root, name)
+    await writeFile(path, bytes)
+    const bound = await bindDesktopReference(await inspectLocalResource(path))
+    const id = `message-${++sequence}`
+    const resourceId = `resource-${sequence}`
+    const createdAt = new Date(Date.UTC(2026, 9, 24, 0, 0, sequence)).toISOString()
+    const message = conversations.createMessage({ id, conversationId: 'task', branchId: 'task-branch', runId: null, role: 'user', createdAt, content: { userContent: { ...createBuddyUserContent('Inspect'), panelResourceIds: [resourceId] }, resourceSnapshots: [{ resourceId, ...bound }] } })
+    return { message, resourceId, path }
+  }
   function run(input: { message: { id: string, conversationId: string, branchId: string, createdAt: string } }, activate = true, parentRunId?: string) {
     const id = `run-${++sequence}`
     createRunRepository(database).create({ id, conversationId: input.message.conversationId, branchId: input.message.branchId, triggeringMessageId: input.message.id, provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'running', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'read_only', startedAt: input.message.createdAt, ...parentRunId ? { parentRunId, rootRunId: parentRunId, executionKind: 'npc_child' } : {} })
@@ -92,7 +104,7 @@ async function fixture(persistent = false) {
   function access(service: Pick<AttachmentService, 'getInputMetadata' | 'readText'> = attachments) {
     return new ReferenceSnapshotAccess({ conversationId: 'task', getRunId: () => currentRunId, references, executions, attachments: service, signal: controller.signal })
   }
-  return { directBytes: () => directBytes, root, database, conversations, attachments, references, executions, publications, controller, input, run, access, getRunId: () => currentRunId }
+  return { directBytes: () => directBytes, root, database, conversations, attachments, references, executions, publications, controller, input, desktop, run, access, getRunId: () => currentRunId }
 }
 
 function identity(input: { message: { id: string }, resourceId: string }) {
@@ -110,6 +122,7 @@ async function linuxTools(f: Awaited<ReturnType<typeof fixture>>, linuxWorkspace
   const files = new Map<string, Buffer>()
   const state = { profile: 'workspace_write' as BuddyExecutionProfile, approve: false, grantId: 'primary', afterRead: () => {} }
   const targets: string[] = []
+  const streamed: number[] = []
   const classify = async (path: string) => {
     targets.push(path)
     const canonicalPath = posix.resolve('/work', path)
@@ -157,6 +170,21 @@ async function linuxTools(f: Awaited<ReturnType<typeof fixture>>, linuxWorkspace
     linuxSessionWorkspace: {
       classify,
       async bytes(path) { return files.get(path)! },
+      async writeStream(path, source) {
+        const data: Buffer[] = []
+        for await (const block of source.chunks) {
+          streamed.push(block.byteLength)
+          data.push(Buffer.from(block))
+          state.afterRead()
+        }
+        source.assertCurrent?.()
+        const bytes = Buffer.concat(data)
+        if (bytes.byteLength !== source.size || createHash('sha256').update(bytes).digest('hex') !== source.sha256)
+          throw new Error('FILE_CHANGED')
+        if (files.has(path))
+          throw new Error('EEXIST')
+        files.set(path, bytes)
+      },
       async writeBytes(path, bytes) {
         targets.push(path)
         if (files.has(path))
@@ -186,12 +214,125 @@ async function linuxTools(f: Awaited<ReturnType<typeof fixture>>, linuxWorkspace
       execute: (args = input) => tools.get(name)!.execute(event.toolCallId, args, run.signal, undefined, {} as ExtensionToolContext),
     }
   }
-  return { files, targets, state, prepare }
+  return { files, targets, state, prepare, streamed }
 }
 
 function copyInput(input: Parameters<typeof identity>[0]) {
   return { sourceMessageId: input.message.id, referenceId: input.resourceId, path: 'copy.pdf' }
 }
+
+describe('version-bound desktop attachments', () => {
+  it.each([ssh, wsl])('reads text and ZIP members from Core without exposing the source or uploading', async (workspace) => {
+    const f = await fixture(true)
+    const text = await f.desktop('notes.txt', `abc😀${'语'.repeat(500_000)}end`)
+    f.run(text)
+    const zip = await f.desktop('guide.zip', Buffer.from(zipSync({ 'deploy.md': strToU8('deploy here') })))
+    f.run(zip)
+    const { prepare, files, targets, state, streamed } = await linuxTools(f, workspace)
+    state.profile = 'read_only'
+    const query = async (name: string, args: Record<string, unknown>) => {
+      const call = await prepare(args, name)
+      expect(call.classification).toEqual({ access: 'read', paths: [] })
+      const output = await call.execute()
+      const result = output.content.find(item => item.type === 'text')!.text
+      expect(result).not.toContain(f.root)
+      expect(result).not.toContain('desktopVersion')
+      return JSON.parse(result)
+    }
+    expect(await query(REFERENCE_TOOLS.list.name, {})).toMatchObject({ total: 2, items: [{ ...identity(zip), sourceKind: 'desktop' }, { ...identity(text), textReadable: true }] })
+    expect(f.access().list({}).total).toBe(0)
+    const read = (offset: number, limit = 4) => query(REFERENCE_TOOLS.read.name, { ...identity(text), offset, limit })
+    expect(await read(0)).toMatchObject({ text: 'abc', nextOffset: 3, complete: false })
+    await expect(read(4)).rejects.toThrow('TEXT_READ_OFFSET_INSIDE_SURROGATE_PAIR')
+    expect(await read(3)).toMatchObject({ text: '😀语语', nextOffset: 7 })
+    await expect(read(500_005)).rejects.toThrow('READ_SEEK_LIMIT')
+    expect(await read(500_005)).toMatchObject({ text: 'end', nextOffset: null, complete: true })
+    const archive = { sourceMessageId: zip.message.id, referenceId: zip.resourceId }
+    expect(await query(REFERENCE_TOOLS.archive.name, { ...archive, operation: 'list' })).toMatchObject({ items: [{ name: 'deploy.md' }] })
+    expect(await query(REFERENCE_TOOLS.archive.name, { ...archive, operation: 'read', memberId: 'entry-0' })).toMatchObject({ text: 'deploy here' })
+    await expect(prepare(copyInput(zip))).rejects.toThrow('READ_ONLY_PROFILE')
+    await rm(zip.path)
+    await expect(query(REFERENCE_TOOLS.archive.name, { ...archive, operation: 'list' })).rejects.toThrow('ATTACHMENT_NOT_FOUND')
+    expect(streamed).toEqual([])
+    expect(files.size).toBe(0)
+    expect(targets).toEqual([])
+    expect(f.directBytes()).toBe(0)
+  })
+
+  it.each(['changed', 'missing', 'hardlink', 'symlink'])('refuses %s desktop files without returning OS paths', async (change) => {
+    const f = await fixture()
+    const source = await f.desktop('text.txt', 'original')
+    f.run(source)
+    const { prepare } = await linuxTools(f)
+    const call = await prepare(identity(source), REFERENCE_TOOLS.read.name)
+    const other = join(f.root, 'other.txt')
+    if (change === 'hardlink') {
+      await link(source.path, other)
+    }
+    else {
+      await rm(source.path)
+      if (change === 'changed')
+        await writeFile(source.path, 'replaced')
+      if (change === 'symlink') {
+        await writeFile(other, 'replaced')
+        await symlink(other, source.path)
+      }
+    }
+    await expect(call.execute()).rejects.toThrow(/^REFERENCE_FILE_UNAVAILABLE$/)
+  })
+
+  it.each([ssh, wsl])('binds a delivery permit to the selected bytes, not to a path supplied by the model', async (workspace) => {
+    const f = await fixture()
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 33, 0x71)
+    const source = await f.desktop('raw.dat', bytes)
+    f.run(source)
+    const { prepare, files, streamed, state } = await linuxTools(f, workspace)
+    const args = copyInput(source)
+    await expect(prepare({ ...args, sourcePath: source.path })).rejects.toThrow('VALIDATION_FAILED')
+    expect(await (await prepare(args)).authorize()).toBe('APPROVAL_DENIED')
+    expect(streamed).toEqual([])
+    state.approve = true
+    const copy = await prepare(args)
+    expect(copy.classification).toMatchObject({ forceAsk: true, access: 'write', approval: { reuse: { operation: expect.arrayContaining([createHash('sha256').update(bytes).digest('hex')]) } } })
+    expect(await copy.authorize()).toBeNull()
+    expect(streamed).toEqual([])
+    const result = await copy.execute()
+    expect(streamed).toEqual([1048576, 1048576, 33])
+    expect(files.get('/work/copy.pdf')?.equals(bytes)).toBe(true)
+    expect(JSON.stringify([copy.classification, result])).not.toContain(f.root)
+    await expect(prepare(args)).rejects.toThrow('EEXIST')
+    const second = await prepare({ ...args, path: 'second.pdf' })
+    expect(await second.authorize()).toBeNull()
+    await rm(source.path)
+    await writeFile(source.path, bytes)
+    await expect(second.execute()).rejects.toThrow('ATTACHMENT_INVALID')
+    expect(files.size).toBe(1)
+  })
+
+  it('restricts isolated children to explicitly selected messages and checks again before publication', async () => {
+    const f = await fixture(true)
+    const hidden = await f.desktop('hidden.txt', 'private')
+    f.run(hidden)
+    const selected = await f.desktop('selected.txt', 'shared')
+    const parent = f.run(selected)
+    const child = f.run(selected, true, parent)
+    const { prepare, files, state } = await linuxTools(f)
+    await expect(prepare(identity(selected), REFERENCE_TOOLS.read.name)).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    const material = f.publications.listPublications('task', 'task-branch').find(item => item.kind === 'message' && item.messageId === selected.message.id)!
+    const work = createExecutionWorkRepository(f.database)
+    work.configure(child, { contextMode: 'isolated', contextSourceIds: [material.sourceId] })
+    f.database.prepare('UPDATE run_public_snapshots SET public_sequence = ? WHERE run_id = ?').run(f.publications.getPublicSnapshot(parent), child)
+    await expect(prepare(copyInput(hidden))).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    const read = await (await prepare(identity(selected), REFERENCE_TOOLS.read.name)).execute()
+    expect(JSON.stringify(read)).toContain('shared')
+    state.approve = true
+    const copy = await prepare(copyInput(selected))
+    expect(await copy.authorize()).toBeNull()
+    state.afterRead = () => work.configure(child, { contextMode: 'isolated', contextSourceIds: [] })
+    await expect(copy.execute()).rejects.toThrow('REFERENCE_NOT_AUTHORIZED')
+    expect(files.size).toBe(0)
+  })
+})
 
 describe('read-only saved ZIP access', () => {
   const archive = Buffer.from(zipSync({ 'docs/前端 启动.md': strToU8('abc😀tail'), 'settings.xml': [strToU8('<ok/>'), { level: 0 }], 'image.png': new Uint8Array(3000000) }))

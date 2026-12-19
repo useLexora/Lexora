@@ -5,8 +5,11 @@ import type { ExtensionAgentMethod } from '../../../shared/extensions/extensionA
 import type { JsonValue } from '../../../shared/workbench/workbenchState'
 import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { SessionToolResultWriter, ToolResultReference } from '../toolResults/SessionToolResults'
 import { extensionAgentCapabilities } from '../../../shared/extensions/extensionAgentCapabilities'
 import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
+
+export type ExtensionArtifactResult = ToolResultReference & { artifactId: string, name: string }
 
 export interface ExtensionInvocationScope {
   conversationId: string
@@ -20,10 +23,15 @@ export interface ExtensionInvocationScope {
   signal: AbortSignal
   output?: {
     access: 'read' | 'write'
-    localFiles?: {
+    artifactTarget?: {
+      kind: 'local'
       cwd: string
       grants: readonly DirectoryGrant[]
       writeFiles: CapturedFileWriter
+    } | {
+      kind: 'snapshot'
+      assertCurrent: () => void
+      results?: { writer: SessionToolResultWriter, references: ExtensionArtifactResult[] }
     }
     images: ImageContent[]
     imageBytes: number

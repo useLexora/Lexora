@@ -24,8 +24,10 @@ export class LinuxWorkspaceRuntime {
   readonly #closing = new AbortController()
   readonly #buddyHome: string
   readonly #profileId: string
+  readonly #developmentDirectory?: string
 
-  constructor(buddyHome: string, profileId: string) {
+  constructor(buddyHome: string, profileId: string, developmentDirectory?: string) {
+    this.#developmentDirectory = developmentDirectory
     this.#buddyHome = buddyHome
     this.#profileId = profileId
     this.#hosts = new SshHostStore(buddyHome)
@@ -63,6 +65,7 @@ export class LinuxWorkspaceRuntime {
         bootstrap,
         version: buddyVersion.version,
         directory: join(this.#buddyHome, '..', 'cache', 'workspace-runtime'),
+        developmentDirectory: this.#developmentDirectory,
         signal: controller.signal,
       }).catch((error: unknown) => {
         if (this.#connections.get(key)?.controller === controller)
@@ -78,8 +81,9 @@ export class LinuxWorkspaceRuntime {
     return { connection, runtime }
   }
 
-  async prepare(workspace: LinuxWorkspace): Promise<PreparedLinuxRuntime> {
-    return (await this.connect(workspace)).runtime
+  async prepare(workspace: LinuxWorkspace): Promise<PreparedLinuxRuntime & { connectionSignal?: AbortSignal }> {
+    const { runtime, connection } = await this.connect(workspace)
+    return { ...runtime, connectionSignal: connection.controller.signal }
   }
 
   async files(workspace: LinuxWorkspace): Promise<NativeFileEngine> {

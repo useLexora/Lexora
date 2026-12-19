@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
 import { browserZoomFactorSchema } from './browserPreferences'
-import { BROWSER_FAILURE_REASONS } from './primitives'
+import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
 import { browserPageOwnerSchema } from './session'
 
 const browserConversationIdSchema = z.string().trim().min(1).max(128)
@@ -53,6 +53,11 @@ export const browserOpenArtifactInputSchema: z.ZodType<DesktopBrowserOpenArtifac
     sessionId: browserSessionIdSchema,
   }).strict()
 
+export const browserChooseHtmlInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  path: taskFileTargetSchema.shape.path.refine(path => !path.includes('\0') && !/^[\\/]{2}/.test(path) && /\.html?$/i.test(path)),
+}).strict()
+
 export const browserOpenFileInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   target: taskFileTargetSchema,
@@ -87,6 +92,12 @@ export const browserManualTabTaskInputSchema = z.object({
   conversationId: browserConversationIdSchema,
 }).strict()
 
+export const browserPasswordResponseSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  requestId: z.uuid(),
+  password: z.string().min(1).max(4_096).nullable(),
+}).strict()
+
 export const browserReturnControlInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   controlEpoch: z.number().int().nonnegative(),
@@ -94,6 +105,12 @@ export const browserReturnControlInputSchema = z.object({
 
 export const browserSessionInputSchema: z.ZodType<DesktopBrowserSessionInput> = z.object({
   sessionId: browserSessionIdSchema,
+}).strict()
+
+export const browserSetDevToolsOpenInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  open: z.boolean(),
 }).strict()
 
 export const browserSetZoomFactorInputSchema = z.object({
@@ -119,9 +136,19 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
     }).strict(),
   ])
 
+export const browserFaviconSchema = z.string().max(32_768).regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/)
+
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
+  passwordRequest: z.object({ id: z.uuid(), origin: browserOriginSchema }).strict().optional(),
+  favicon: browserFaviconSchema.optional(),
+  notice: z.object({
+    id: z.uuid(),
+    kind: z.enum(BROWSER_NOTICE_KINDS),
+  }).strict().optional(),
   owner: browserPageOwnerSchema.optional(),
   documentVersion: z.number().int().nonnegative().optional(),
+  devToolsOpen: z.boolean().optional(),
+  pendingUrl: browserPageUrlSchema.optional(),
   zoomFactor: browserZoomFactorSchema,
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),

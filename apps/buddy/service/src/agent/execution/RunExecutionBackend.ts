@@ -1,7 +1,7 @@
 import type { ModelLaunchFailureRecord } from '../../../../shared/providers/modelLaunchFailure'
 import type { RunRecord } from '../../storage/runRecord'
 import type { BuddySessionIdentity } from '../sessions/BuddySessionBlueprint'
-import type { ActiveRunSession } from './ActiveRunRegistry'
+import type { ActiveRunContext, ActiveRunSession } from './ActiveRunRegistry'
 import type { ExecutionContinuationPort } from './ExecutionContinuationPort'
 import type { StartBuddyCompactionInput, StartBuddyTurnInput } from './turnTypes'
 
@@ -13,6 +13,7 @@ export type RunExecutionOutcome = (
 
 interface RunExecutionContext {
   identity: BuddySessionIdentity
+  markCleanupDegraded: ActiveRunContext['markCleanupDegraded']
   onSessionActivated: (session: ActiveRunSession) => void
   run: RunRecord
   signal: AbortSignal

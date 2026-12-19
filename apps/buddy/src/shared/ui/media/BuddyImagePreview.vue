@@ -26,7 +26,7 @@ watch(() => props.items.length, (length) => {
 </script>
 
 <template>
-  <ContentWindowModal v-if="!native" v-model:show="show" :close-on-esc="true" :mask-closable="false">
+  <ContentWindowModal v-if="!native" v-model:show="show" :auto-focus="false" :close-on-esc="true" :mask-closable="false">
     <BuddyImageViewer
       v-if="show && items.length"
       :view="preview.view.value" :perform="preview.perform"

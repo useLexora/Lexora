@@ -177,38 +177,36 @@ pub fn execute(
     } else {
         None
     };
-    let binary = if let Action::WriteFile {
+    let replacement = if let Action::WriteFile {
         staging_root,
         staging_path,
         size,
         sha256,
-        expected,
+        expected: Some(expected),
     } = &request.action
     {
+        if existing.is_none() {
+            return Err(Error::Conflict);
+        }
         let staged = roots.get(staging_root)?;
         io::check(&staged, cancelled)?;
         let bytes = io::read_bytes(&staged, staging_path)?;
         if bytes.len() as u64 != *size || io::digest(&bytes) != *sha256 {
             return Err(Error::Invalid);
         }
-        let previous = if existing.is_some() {
-            let previous = io::read_bytes(&root, &request.path)?;
-            if expected.as_deref() != Some(io::digest(&previous).as_str()) {
-                return Err(Error::Conflict);
-            }
-            Some(previous)
-        } else {
-            if expected.is_some() {
-                return Err(Error::Conflict);
-            }
-            None
-        };
+        let previous = io::read_bytes(&root, &request.path)?;
+        if io::digest(&previous) != *expected {
+            return Err(Error::Conflict);
+        }
         Some((previous, bytes))
     } else {
         None
     };
     match &request.action {
-        Action::CreateFile | Action::CreateDirectory | Action::Restore { .. }
+        Action::CreateFile
+        | Action::CreateDirectory
+        | Action::WriteFile { expected: None, .. }
+        | Action::Restore { .. }
             if existing.is_some() =>
         {
             return Err(Error::Conflict);
@@ -315,12 +313,14 @@ pub fn execute(
             }
             Action::WriteFile {
                 staging_root,
+                staging_path,
+                size,
                 sha256,
                 ..
             } => {
-                io::check(roots.get(staging_root)?.as_ref(), cancelled)?;
-                let (previous, bytes) = binary.as_ref().ok_or(Error::Invalid)?;
-                if let Some(previous) = previous {
+                let staged = roots.get(staging_root).map_err(io::not_applied)?;
+                io::check(&staged, cancelled).map_err(io::not_applied)?;
+                if let Some((previous, bytes)) = &replacement {
                     crate::file_writer::write_bytes(&crate::file_writer::WriteBytesRequest {
                         root: &root.path.to_string_lossy(),
                         path: &source
@@ -342,7 +342,21 @@ pub fn execute(
                         crate::file_writer::WriteError::OutcomeUnknown => Error::Recovery,
                     })?;
                 } else {
-                    io::create_bytes(&root, &request.path, bytes, &request.operation_id)?;
+                    let input = io::StagedFile::open(
+                        &staged,
+                        staging_path,
+                        *size,
+                        sha256,
+                        claims.get(1).and_then(|claim| claim.object.as_deref()),
+                    )
+                    .map_err(io::not_applied)?;
+                    input.create(
+                        &root,
+                        &request.path,
+                        &request.operation_id,
+                        cancelled,
+                        progress,
+                    )?;
                 }
                 Ok(json!({ "etag": sha256 }))
             }

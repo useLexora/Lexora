@@ -1,3 +1,4 @@
+import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { BoundedContextFilesResult } from '../agent/resources/loadBoundedContextFiles'
@@ -18,6 +19,7 @@ import { PathClassificationError } from '../permissions/classifyPath'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { isLinuxFileMissing } from './linuxFileMutation'
 import { LinuxTextPageReader } from './linuxTextPage'
+import { linuxWorkspaceFailure } from './linuxWorkspaceFailure'
 import { createSpaceExecutionContext } from './spaceExecutionContext'
 
 export class LinuxSessionWorkspace {
@@ -67,6 +69,9 @@ export class LinuxSessionWorkspace {
   async classify(input: string, mode: PermissionPathMode = 'existing'): Promise<PathClassification> {
     const target = this.target(input)
     const location = await this.#files.locate(target).catch((error: unknown) => {
+      const reason = linuxWorkspaceFailure(error)
+      if (reason)
+        throw Object.assign(new Error(reason, { cause: error }), { toolCallBlockReason: reason })
       if (!isLinuxFileMissing(error))
         throw error
       if (mode !== 'create' || !target.path)
@@ -92,11 +97,19 @@ export class LinuxSessionWorkspace {
     return this.#files.readLinuxBytes(this.target(input), maxBytes, signal)
   }
 
-  /** 仅在已绑定的 Linux 目标新建文件，不覆盖已有路径。 */
-  async writeBytes(input: string, bytes: Uint8Array, signal?: AbortSignal) {
+  private binaryTarget(input: string) {
     if (input.endsWith('/') || input.endsWith('/.'))
       throw new PathClassificationError('INVALID_PATH')
-    return this.#files.writeLinuxBytes(this.target(input), bytes, signal)
+    return this.target(input)
+  }
+
+  /** 仅在已绑定的 Linux 目标新建文件，不覆盖已有路径。 */
+  async writeBytes(input: string, bytes: Uint8Array, signal?: AbortSignal) {
+    return this.#files.writeLinuxBytes(this.binaryTarget(input), bytes, signal)
+  }
+
+  async writeStream(input: string, source: LinuxUploadSource, signal?: AbortSignal) {
+    return this.#files.writeLinuxStream(this.binaryTarget(input), source, signal)
   }
 
   async textPage(input: string, options: LinuxTextPageOptions, maxBytes: number, signal?: AbortSignal) {

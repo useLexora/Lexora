@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
+import type { BrowserDownload } from '@buddy-shared/browser/browserDownloads'
 import type { BrowserPickResult } from '@buddy-shared/browser/browserSelection'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { browserQuote } from '@buddy-shared/browser/__tests__/browserSelectionFixture'
 import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { deferred } from '@buddy-tests/deferred'
 import { NMessageProvider } from 'naive-ui'
-import { expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, provide } from 'vue'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { createApp, h, nextTick, provide, shallowRef } from 'vue'
+import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { useBrowserPresentationLocations } from '@/platform/browser/useBrowserPresentationLocations'
 import { WorkbenchSelectionReferences, workbenchSelectionReferencesKey } from '@/shared/ui/selection/workbenchSelectionReferences'
 import DesktopBrowserContextSurface from '../DesktopBrowserContextSurface.vue'
 
-it('replaces the working page with a window anchor, cancels the old pick, and restores controls without reloading', async () => {
-  const state: DesktopBrowserState = {
+function browserState(): DesktopBrowserState {
+  return {
     sessionId: 'session',
     pageId: 'page',
     conversationId: null,
@@ -31,11 +33,17 @@ it('replaces the working page with a window anchor, cancels the old pick, and re
     url: 'https://example.com/',
     visible: true,
   }
+}
+
+it('replaces the working page with a window anchor, cancels the old pick, and restores controls without reloading', async () => {
+  const state = browserState()
   let detached: string[] = []
   let changed!: () => void
   const pick = deferred<BrowserPickResult>()
   const api = {
     ensureSession: vi.fn(async () => state),
+    listDownloads: async () => [],
+    onDownloadsChanged: () => () => {},
     pickElement: () => pick.promise,
     cancelElementPick: vi.fn(async () => {}),
     listDetachedSessions: async () => detached,
@@ -69,6 +77,7 @@ it('replaces the working page with a window anchor, cancels the old pick, and re
       tab: { kind: 'browser', scope: 'independent', id: 'tab', conversationId: null, browserKey: 'key' },
       guestHost,
       state,
+      openLocalFile: async () => false,
       language: 'zh-CN',
       visible: true,
       updateState() {},
@@ -102,4 +111,282 @@ it('replaces the working page with a window anchor, cancels the old pick, and re
     app.unmount()
     references.dispose()
   }
+})
+
+function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async () => []) {
+  const state = shallowRef(browserState())
+  const visible = shallowRef(true)
+  const surfaceKey = shallowRef(0)
+  const listeners = new Set<() => void>()
+  const api = {
+    ensureSession: async () => state.value,
+    listDetachedSessions: async () => [],
+    onPresentationLocationsChanged: () => () => {},
+    movePresentation: async () => {},
+    listDownloads,
+    onDownloadsChanged(listener: () => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    downloadAction: vi.fn<DesktopBrowserApi['downloadAction']>().mockResolvedValue(true),
+    respondToPassword: vi.fn<DesktopBrowserApi['respondToPassword']>().mockResolvedValue(true),
+  }
+  const root = document.body.appendChild(document.createElement('main'))
+  const app = createApp({ setup() {
+    const guestHost: DesktopBrowserGuestSurfaceHost = {
+      presentations: useBrowserPresentationLocations(api, () => {}),
+      show(_, surface) { surface.onPresented() },
+      hide() {},
+    }
+    return () => h(NMessageProvider, null, { default: () => h(DesktopBrowserContextSurface, {
+      key: surfaceKey.value,
+      api: api as unknown as DesktopBrowserApi,
+      tab: { kind: 'browser', scope: 'independent', id: state.value.sessionId, conversationId: null, browserKey: state.value.sessionId },
+      guestHost,
+      state: state.value,
+      openLocalFile: async () => false,
+      language: 'en-US',
+      visible: visible.value,
+      updateState() {},
+      sessionReady() {},
+    }) })
+  } })
+  app.provide(routerKey, createRouter({ history: createMemoryHistory(), routes: [] }))
+  app.mount(root)
+  onTestFinished(() => {
+    app.unmount()
+    root.remove()
+  })
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="browser-${id}"]`)
+  async function openDownloadHistory() {
+    await vi.waitFor(() => expect(button('more')).not.toBeNull())
+    expect(button('downloads')).toBeNull()
+    button('more')!.click()
+    await vi.waitFor(() => expect(button('downloads-menu')).not.toBeNull())
+    button('downloads-menu')!.click()
+    await nextTick()
+  }
+  return { state, visible, surfaceKey, listeners, button, openDownloadHistory, downloadAction: api.downloadAction, respondToPassword: api.respondToPassword }
+}
+
+function passwordInput() {
+  return document.querySelector<HTMLInputElement>('[data-testid="browser-password-input"]')!
+}
+
+it('asks for one masked fill in the measured control bar without stealing focus or replacing the page', async () => {
+  const { button, respondToPassword, state } = mountSurface()
+  const response = deferred<boolean>()
+  respondToPassword.mockReturnValueOnce(response.promise)
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const guest = button('guest-surface')
+  const address = button('address')!
+  address.focus()
+  expect(button('password-request')).toBeNull()
+  const passwordRequest = { id: 'once', origin: 'http://login.example.test:8080' }
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest }
+  await nextTick()
+  const panel = button('password-request')!
+  expect(button('agent-control')!.contains(panel)).toBe(true)
+  expect(button('take-control')!.disabled).toBe(false)
+  expect(panel.textContent).toContain(passwordRequest.origin)
+  expect(panel.textContent).toContain('unencrypted')
+  expect(document.activeElement).toBe(address)
+  const input = passwordInput()
+  expect(input.type).toBe('password')
+  expect(button('password-submit')!.disabled).toBe(true)
+  input.value = '  test value  '
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(button('password-submit')!.disabled).toBe(false)
+  expect(panel.textContent).not.toContain(input.value)
+  const enter = (options: KeyboardEventInit) => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }))
+  enter({ isComposing: true })
+  enter({ repeat: true })
+  enter({ ctrlKey: true })
+  expect(input.value).toBe('  test value  ')
+  enter({})
+  expect(input.value).toBe('')
+  button('password-submit')!.click()
+  expect(respondToPassword.mock.calls).toEqual([['session', 'once', '  test value  ']])
+  response.resolve(true)
+  await response.promise
+  await nextTick()
+  expect(button('password-request')).toBeNull()
+  expect(button('guest-surface')).toBe(guest)
+})
+
+it('clears local input on replacement or hide and cancels only the current password request', async () => {
+  const { button, respondToPassword, state, visible } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://login.example.test'
+  state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'first', origin } }
+  await nextTick()
+  expect(button('password-request')!.textContent).not.toContain('unencrypted')
+  const first = passwordInput()
+  first.value = 'discard'
+  first.dispatchEvent(new Event('input', { bubbles: true }))
+  state.value = { ...state.value, passwordRequest: { id: 'second', origin } }
+  await nextTick()
+  expect(first.value).toBe('')
+  expect(passwordInput().value).toBe('')
+  const second = passwordInput()
+  second.value = 'discard'
+  second.dispatchEvent(new Event('input', { bubbles: true }))
+  visible.value = false
+  await nextTick()
+  expect(second.value).toBe('')
+  expect(button('password-request')).toBeNull()
+  visible.value = true
+  await nextTick()
+  expect(passwordInput().value).toBe('')
+  respondToPassword.mockResolvedValueOnce(false)
+  passwordInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(respondToPassword.mock.calls).toEqual([['session', 'second', null]])
+  expect(document.querySelector('.n-message')?.textContent).toContain('expired')
+})
+
+it('ignores a late password response and leaves the new request available to cancel', async () => {
+  const { button, respondToPassword, state } = mountSurface()
+  const response = deferred<boolean>()
+  respondToPassword.mockReturnValueOnce(response.promise)
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://login.example.test'
+  state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'old', origin } }
+  await nextTick()
+  passwordInput().value = 'example'
+  passwordInput().dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('password-submit')!.click()
+  state.value = { ...state.value, passwordRequest: { id: 'new', origin } }
+  await nextTick()
+  const current = passwordInput()
+  current.value = 'discard'
+  current.dispatchEvent(new Event('input', { bubbles: true }))
+  response.resolve(false)
+  await response.promise
+  await nextTick()
+  expect(document.querySelector('.n-message')).toBeNull()
+  expect(passwordInput().value).toBe('discard')
+  button('password-cancel')!.click()
+  expect(current.value).toBe('')
+  expect(respondToPassword.mock.calls).toEqual([['session', 'old', 'example'], ['session', 'new', null]])
+})
+
+it('keeps download order, unknown sizes and actions in sync without replacing the page', async () => {
+  const download: BrowserDownload = { id: 'new', filename: 'new.zip', receivedBytes: 1024, totalBytes: 4096, status: 'progressing', bytesPerSecond: 1024, hasLink: true }
+  const entries: BrowserDownload[] = [
+    download,
+    { ...download, id: 'stream', filename: 'stream.bin', totalBytes: 0, hasLink: false },
+    { ...download, id: 'saved', filename: 'saved.txt', status: 'completed' },
+    { ...download, id: 'failed', filename: 'failed.txt', status: 'interrupted' },
+    { ...download, id: 'cancelled', filename: 'cancelled.txt', status: 'cancelled' },
+  ]
+  const { button, downloadAction, listeners } = mountSurface(async () => entries.slice())
+  await vi.waitFor(() => expect(button('downloads')?.textContent).toContain('2'))
+  const guest = button('guest-surface')
+  button('downloads')!.click()
+  await nextTick()
+  const panel = button('downloads-panel')!
+  expect([...panel.querySelectorAll('bdi')].map(node => node.textContent)).toEqual(entries.map(item => item.filename))
+  expect(panel.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25')
+  expect(panel.querySelectorAll('[role="progressbar"]')).toHaveLength(1)
+  expect(panel.textContent).toContain('1 KB / 4 KB')
+  expect(panel.textContent).toContain('Download failed')
+  expect(panel.textContent).toContain('Canceled')
+  expect(panel.textContent).toContain('1 KB/s')
+  expect(panel.textContent).toContain('3 sec left')
+  expect(panel.querySelectorAll('[data-testid="browser-download-pause"]')).toHaveLength(2)
+  expect(panel.querySelectorAll('[data-testid="browser-download-retry"]')).toHaveLength(2)
+  expect(panel.querySelectorAll('[data-testid="browser-download-more"]')).toHaveLength(4)
+  entries[0] = { ...download, status: 'paused' }
+  listeners.forEach(listener => listener())
+  await vi.waitFor(() => expect(button('download-resume')).not.toBeNull())
+  expect(panel.querySelector('li')?.textContent).toContain('Paused')
+  expect(panel.querySelector('li')?.textContent).not.toContain('sec left')
+  button('download-reveal')!.click()
+  expect(downloadAction).toHaveBeenCalledWith('session', 'saved', 'reveal')
+  entries[0] = { ...download, status: 'cancelled' }
+  button('download-cancel')!.click()
+  expect(downloadAction).toHaveBeenCalledWith('session', 'new', 'cancel')
+  await vi.waitFor(() => expect(panel.querySelector('li')?.textContent).toContain('Canceled'))
+  entries[1] = { ...entries[1]!, status: 'completed' }
+  listeners.forEach(listener => listener())
+  await vi.waitFor(() => expect(button('download-cancel')).toBeNull())
+  expect(button('downloads')).toBeNull()
+  expect(button('downloads-panel')).toBe(panel)
+  expect(panel.querySelectorAll('[data-download-status="completed"]')).toHaveLength(2)
+  expect(button('guest-surface')).toBe(guest)
+})
+
+it('distinguishes a failed list from an empty one and keeps action errors with the originating session', async () => {
+  const request = deferred<boolean>()
+  const list = vi.fn<DesktopBrowserApi['listDownloads']>()
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValue([{ id: 'saved', filename: 'saved.txt', receivedBytes: 1, totalBytes: 1, status: 'completed' }])
+  const { button, downloadAction, state, openDownloadHistory } = mountSurface(list)
+  await openDownloadHistory()
+  await vi.waitFor(() => expect(button('downloads-panel')?.textContent).toContain('Could not load downloads'))
+  button('downloads-panel')!.querySelector<HTMLButtonElement>('[role="status"] button')!.click()
+  await vi.waitFor(() => expect(button('download-reveal')).not.toBeNull())
+  downloadAction.mockResolvedValueOnce(false).mockReturnValueOnce(request.promise)
+  button('download-reveal')!.click()
+  await vi.waitFor(() => expect(document.querySelector('.n-message')?.textContent).toContain('Could not show the file'))
+  button('download-reveal')!.click()
+  state.value = { ...state.value, sessionId: 'next', pageId: 'next-page' }
+  await nextTick()
+  request.resolve(false)
+  await request.promise
+  await nextTick()
+  expect(document.querySelectorAll('.n-message')).toHaveLength(1)
+})
+
+it('drops the old session’s pending downloads and failures without focusing or opening another tab', async () => {
+  const old = deferred<BrowserDownload[]>()
+  const { button, state, visible, listeners, openDownloadHistory } = mountSurface(async session => session === 'session' ? old.promise : [])
+  await openDownloadHistory()
+  expect(button('downloads-panel')?.textContent).toContain('Loading downloads')
+  const focus = document.body.appendChild(document.createElement('input'))
+  onTestFinished(() => focus.remove())
+  focus.focus()
+  state.value = { ...state.value, sessionId: 'next', pageId: 'next-page' }
+  await nextTick()
+  old.reject(new Error('old session closed'))
+  await vi.waitFor(() => expect(button('downloads-panel')).toBeNull())
+  expect(listeners.size).toBe(1)
+  expect(document.activeElement).toBe(focus)
+  await openDownloadHistory()
+  await vi.waitFor(() => expect(button('downloads-panel')?.textContent).toContain('No downloads yet'))
+  visible.value = false
+  await nextTick()
+  expect(listeners.size).toBe(0)
+})
+
+it('announces each visible blocking notice once across state refreshes and tab changes', async () => {
+  const { state, visible, surfaceKey, button } = mountSurface()
+  await vi.waitFor(() => expect(button('more')).not.toBeNull())
+  const initial = state.value
+  visible.value = false
+  state.value = { ...initial, notice: { id: 'notice-1', kind: 'popup-blocked' } }
+  await nextTick()
+  expect(document.querySelector('.n-message')).toBeNull()
+  visible.value = true
+  await vi.waitFor(() => expect(document.querySelector('.n-message')?.textContent).toContain('Blocked a pop-up'))
+  const first = state.value
+  state.value = { ...first, title: 'Updated' }
+  await nextTick()
+  expect(document.querySelectorAll('.n-message')).toHaveLength(1)
+  state.value = { ...initial, sessionId: 'next', pageId: 'next-page' }
+  await vi.waitFor(() => expect(document.querySelector('.n-message')).toBeNull())
+  surfaceKey.value++
+  state.value = first
+  await nextTick()
+  await vi.waitFor(() => expect(button('more')).not.toBeNull())
+  await nextTick()
+  expect(document.querySelector('.n-message')).toBeNull()
+  state.value = { ...first, notice: { id: 'notice-2', kind: 'download-blocked' } }
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Blocked a download'))
+  state.value = first
+  await vi.waitFor(() => expect(document.querySelector('.n-message')).toBeNull())
+  expect(button('guest-surface')).not.toBeNull()
 })

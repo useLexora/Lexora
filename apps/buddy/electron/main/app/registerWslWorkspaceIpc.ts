@@ -45,6 +45,7 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
       version: buddyVersion.version,
       bootstrap,
       localPackage: archive ? { archive, checksumDirectory: join(app.getAppPath(), workspaceRuntimeChecksumDirectory) } : undefined,
+      developmentDirectory: app.isPackaged ? undefined : join(app.getAppPath(), workspaceRuntimeChecksumDirectory),
       directory: join(home, 'cache', 'workspace-runtime'),
       get: runtime.network.get,
       settings: runtime.config?.downloads,

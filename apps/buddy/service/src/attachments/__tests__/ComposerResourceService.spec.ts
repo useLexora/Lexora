@@ -676,7 +676,7 @@ describe('isolated Linux inputs', () => {
   it.each([
     { ssh: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' } },
     { wsl: { distributionId: '4049a729-a130-4c05-bc5b-60efb89e89cc', distributionName: 'Dev', home: '/home/dev', uid: 1000, user: 'dev' } },
-  ])('does not turn Linux paths into host selections or disclose host paths for snapshots (%#)', async (target) => {
+  ])('binds desktop originals outside the snapshot quota without revealing host paths in Linux input (%#)', async (target) => {
     const f = await checkedTurns({ input: ['text', 'image'] }, openBuddySqliteDatabase)
     const root = join(f.root, 'host-project')
     await mkdir(root)
@@ -699,21 +699,35 @@ describe('isolated Linux inputs', () => {
     expect(sourceList).toMatchObject({ files: [], directory: { status: 'unavailable' } })
     await expect(f.service.selectSpaceFilePath(draftId, space.id, 'report.txt')).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
     await expect(f.service.selectSpaceFile({ draftId, resourceId: 'wrong-space', source: { spaceId: space.id, bindingId: 'primary', relativePath: 'report.txt' } })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
-    const [native, local] = await f.service.registerFiles({ draftId, paths: [image, sourcePath] })
-    const content = { ...createBuddyUserContent('Inspect'), panelResourceIds: [native!.resourceId, local!.resourceId] }
-    const draft = f.drafts.open({ draftId, initialContent: content, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope, now: new Date().toISOString() })
-    await expect(f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'no-copy' })).rejects.toMatchObject({ code: 'MODEL_INPUT_UNSUPPORTED' })
-    expect(f.drafts.findById(draftId)?.content).toEqual(content)
-    expect(f.runs.listRecent()).toEqual([])
+    const draft = f.drafts.open({ draftId, initialContent: createBuddyUserContent('Inspect'), initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope, now: new Date().toISOString() })
+    await expect(f.service.selectSource({ draftId, resourceId: 'arbitrary', source: { localPath: sourcePath } })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    await expect(f.service.registerFiles({ draftId, paths: [sourcePath, root] })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    await expect(f.service.accept({ draftId, resources: [
+      { resourceId: 'text', name: 'pasted.txt', mimeType: 'text/plain', sizeBytes: 2, storage: 'snapshot' },
+      { resourceId: 'folder', name: 'fake.zip', mimeType: 'application/zip', sizeBytes: 21, sourcePath: root, storage: 'reference' },
+    ] })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    expect(f.service.list(draftId)).toEqual([])
+    const archive = join(root, 'large.zip')
+    await writeFile(archive, '')
+    await truncate(archive, 2_022_933_504)
+    const [native, local, large] = await f.service.registerFiles({ draftId, paths: [image, sourcePath, archive] })
+    expect(large).toMatchObject({ sizeBytes: 2_022_933_504, state: 'ready', source: { desktopVersion: expect.stringMatching(/^[a-f0-9]{64}$/) } })
+    const content = { ...createBuddyUserContent('Inspect'), panelResourceIds: [native!.resourceId, local!.resourceId, large!.resourceId] }
     const bytes = Buffer.from('explicit snapshot')
     await f.service.accept({ draftId, resources: [{ resourceId: 'copy', name: 'report.txt', mimeType: 'text/plain', sizeBytes: bytes.length, storage: 'snapshot', sourcePath }] })
     await f.service.complete({ draftId, resourceId: 'copy', bytes })
-    const saved = f.drafts.save({ ...draft, expectedRevision: draft.revision, content: { ...content, panelResourceIds: [native!.resourceId, 'copy'] }, now: new Date().toISOString() })
+    const saved = f.drafts.save({ ...draft, expectedRevision: draft.revision, content: { ...content, panelResourceIds: [...content.panelResourceIds, 'copy'] }, now: new Date().toISOString() })
     const turn = await f.turns.start({ draftId, expectedRevision: saved.revision, requestId: 'copies' })
     const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
     expect(input.prompt).toContain('explicit snapshot')
     expect(input.prompt).not.toContain('host only')
     expect(input.prompt).not.toContain('localReference')
+    expect(input.prompt).not.toContain('desktopVersion')
+    expect(input.prompt).not.toContain(root)
+    expect(input.prompt).toContain('large.zip')
+    expect(input.attachmentIds).toHaveLength(2)
+    const messageId = f.runs.findById(turn.runId)!.triggeringMessageId
+    expect(input.prompt).toContain(JSON.stringify({ desktopReference: { sourceMessageId: messageId, referenceId: large!.resourceId }, kind: 'attachment', mimeType: large!.mimeType, sizeBytes: 2_022_933_504 }))
     const [first, second] = input.attachmentIds
     const reference = createBuddyInputReference({ attachmentIds: [...input.attachmentIds], images: [{ attachmentId: first!, mimeType: 'image/png' }], messageId: f.runs.findById(turn.runId)!.triggeringMessageId, prompt: input.prompt })
     const sent = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(message => message.id === reference.messageId)!
@@ -722,7 +736,20 @@ describe('isolated Linux inputs', () => {
       { attachmentId: first, label: '[FILE#1]', content: 'native', mimeType: 'image/png', name: 'image.png' },
       { attachmentId: second, label: '[FILE#2]', content: 'text', mimeType: 'text/plain', name: 'report.txt' },
     ])
-    expect((await readdir(root)).sort()).toEqual(['image.png', 'report.txt'])
+    expect(manifest).not.toContain(root)
+    expect((await readdir(root)).sort()).toEqual(['image.png', 'large.zip', 'report.txt'])
+    const history = { conversationId: turn.conversationId, branchId: turn.branchId, messageId, resourceId: local!.resourceId }
+    const { draftId: branchDraft } = f.drafts.open({ draftId: 'linux-next', initialContent: createBuddyUserContent(), initialExecutionConfig: draft.executionConfig, initialModelSelection: null, scope: { kind: 'conversation_branch', conversationId: turn.conversationId, branchId: turn.branchId }, now: new Date().toISOString() })
+    const listing = await f.service.listSources({ draftId: branchDraft, spaceId: space.id, branchId: turn.branchId, conversationId: turn.conversationId, query: '' })
+    expect(listing.files).toContainEqual(expect.objectContaining({ path: null, source: history }))
+    await expect(f.service.registerFiles({ draftId: branchDraft, paths: [root] })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    await f.service.selectSource({ draftId: branchDraft, resourceId: 'reused', source: history })
+    const [beforeChange] = await f.service.registerFiles({ draftId: branchDraft, paths: [sourcePath] })
+    await rm(sourcePath)
+    await writeFile(sourcePath, 'new bytes')
+    await expect(f.service.resolveInput(branchDraft, { ...createBuddyUserContent(), panelResourceIds: [beforeChange!.resourceId] }, { conversationId: turn.conversationId, branchId: turn.branchId, spaceId: space.id })).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    await expect(f.service.selectSource({ draftId: branchDraft, resourceId: 'changed', source: history })).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    expect(f.service.list(branchDraft).some(item => item.resourceId === 'changed')).toBe(false)
     await rm(f.attachments.listForConversation(turn.conversationId)[0]!.storedPath)
     await expect(f.attachments.materializeInputResources(reference, turn.conversationId, undefined)).rejects.toBeDefined()
   })

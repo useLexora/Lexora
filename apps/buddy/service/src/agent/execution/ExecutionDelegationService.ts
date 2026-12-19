@@ -1,6 +1,7 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolOption } from '../../../../shared/buddies/buddyApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
+import type { ToolExecutionTarget } from '../../approvals/toolClassification'
 import type { BuddiesService } from '../../buddies/BuddiesService'
 import type { BuddyDefinitionResolver } from '../../buddies/BuddyDefinitionResolver'
 import type { ConversationMemberRepository } from '../../storage/conversationMemberRepository'
@@ -90,8 +91,8 @@ export class ExecutionDelegationService {
     this.#options = options
   }
 
-  assertShellExecutionAllowed(runId: string): void {
-    this.#options.coordinator.assertShellExecutionAllowed(runId)
+  assertShellExecutionAllowed(runId: string, target?: ToolExecutionTarget): void {
+    this.#options.coordinator.assertShellExecutionAllowed(runId, target)
   }
 
   async execute(caller: DelegationCaller, requestKey: string, value: unknown, signal: AbortSignal, entries: readonly SessionEntry[] = []): Promise<unknown> {
@@ -296,7 +297,7 @@ export class ExecutionDelegationService {
     if (!catalog.actors.length && !catalog.npcs.length)
       return { self, ...catalog }
     const toolOptions = caller.getLinuxToolOptions ? caller.getLinuxToolOptions() : await this.#options.readToolOptions(signal)
-    const isTargetShell = (name: string) => caller.getLinuxToolOptions ? name === 'lexora_host_shell' : isShellToolName(name)
+    const isDesktopShell = (name: string) => caller.getLinuxToolOptions ? name === 'lexora_desktop_shell' : isShellToolName(name)
     signal.throwIfAborted()
     const permissions = caller.getPermissions()
     const describe = (target: (typeof catalog.npcs)[number]) => {
@@ -307,7 +308,7 @@ export class ExecutionDelegationService {
         || source.run.actorSnapshot?.settings.limits.fileAccess === 'read_only' || buddy.settings.limits.fileAccess === 'read_only'
       const executionProfile = permissions.executionProfile
       const roleTools = toolOptions.filter(tool => !getRoleToolDenial(tool.name, tool, selected, readOnly ? 'read_only' : 'inherit')
-        && (currentPlatform.hostShellSupervision || !isTargetShell(tool.name)))
+        && (currentPlatform.hostShellSupervision || !isDesktopShell(tool.name)))
       const unifiedShell = roleTools.some(tool => tool.name === 'lexora_shell')
       const tools = unifiedShell ? roleTools.filter(tool => !isPiShellToolName(tool.name)) : roleTools
       const desktopShell = caller.getLinuxToolOptions ? null : resolveShellExecution(readOnly ? 'read_only' : executionProfile)
@@ -322,6 +323,9 @@ export class ExecutionDelegationService {
         executionProfile,
         fileAccessLimit: readOnly ? 'read_only' : 'inherit',
         shell: tools.some(tool => tool.name === shell.tool) ? shell : null,
+        ...tools.some(tool => tool.name === 'lexora_desktop_shell')
+          ? { desktopShell: { tool: 'lexora_desktop_shell', boundary: 'host', readOnly: false, target: 'desktop', dialect: currentPlatform.shell } }
+          : {},
       }
     }
     const currentCatalog = this.#catalog(source)

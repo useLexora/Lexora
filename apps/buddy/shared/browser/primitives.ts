@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const BROWSER_NOTICE_KINDS = ['popup-blocked', 'download-blocked', 'tab-limit', 'unsupported-link'] as const
+
 export const BROWSER_ERROR_CODES = [
   'BROWSER_CERTIFICATE_ERROR',
   'BROWSER_CONTROL_REQUIRED',
@@ -10,14 +12,18 @@ export const BROWSER_ERROR_CODES = [
   'BROWSER_PAGE_CRASHED',
   'BROWSER_PAGE_FAILED',
   'BROWSER_PAGE_UNRESPONSIVE',
+  'BROWSER_PASSWORD_CANCELLED',
+  'BROWSER_PASSWORD_UNAVAILABLE',
   'BROWSER_PERMISSION_DENIED',
   'BROWSER_READ_INVALID_SELECTOR',
   'BROWSER_SESSION_EVICTED',
   'BROWSER_SESSION_LIMIT_REACHED',
   'BROWSER_SESSION_NOT_FOUND',
+  'BROWSER_TARGET_REQUIRED',
   'BROWSER_TARGET_STALE',
   'BROWSER_TAB_REQUIRED',
   'BROWSER_TAB_GONE',
+  'BROWSER_USER_CONTROLLED',
 ] as const
 
 export const BROWSER_RECOVERY_ACTIONS = [
@@ -25,6 +31,8 @@ export const BROWSER_RECOVERY_ACTIONS = [
   'read_again',
   'open_again',
   'request_human_control',
+  'request_human_input',
+  'wait_for_handback',
 ] as const
 
 export const BROWSER_FAILURE_REASONS = [
@@ -71,6 +79,7 @@ export const BROWSER_ACTION_KINDS = [
   'dblclick',
   'hover',
   'fill',
+  'fillPassword',
   'type',
   'press',
   'select',

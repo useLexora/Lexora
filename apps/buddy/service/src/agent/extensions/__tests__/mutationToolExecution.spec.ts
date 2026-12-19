@@ -106,7 +106,11 @@ describe('authorized mutation execution', () => {
     try {
       const reader = fixture.actor('run-2', async () => {
         expect(fixture.mutations.getRunState('run-1').active).toBe(1)
-        expect(fixture.mutationRepository.listUnreleased()).toMatchObject([{ claims: expect.any(Array) }, { claims: [] }])
+        const leases = fixture.mutationRepository.listUnreleased().sort((a, b) => a.runId.localeCompare(b.runId))
+        expect(leases).toMatchObject([
+          { runId: 'run-1', claims: [{ kind: 'tree', canonicalPath: fixture.root }] },
+          { runId: 'run-2', lifetime: 'external', claims: [] },
+        ])
         expect(await readFile(fixture.path, 'utf8')).toBe('A')
       }, 'bash', { readOnly: true })
       await reader.execute({ path: fixture.path, content: '' })

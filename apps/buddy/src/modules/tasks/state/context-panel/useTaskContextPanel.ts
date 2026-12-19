@@ -2,8 +2,10 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
-import type { ArtifactViewMode, ContextPanelScope, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
+import type { BrowserLocalRestore } from '../../model/context-panel/browserTabRestore'
+import type { ArtifactViewMode, ContextPanelScope, TaskBrowserContextTab, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
+import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
@@ -154,9 +156,25 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     }, targetGroup)
   }
 
+  function manualBrowser(scope: ContextPanelScope, browserKey: string): TaskBrowserContextTab {
+    return { id: browserTabId(null, browserKey), scope, kind: 'browser', conversationId: null, browserKey }
+  }
+
   function addBrowser(targetGroup?: string) {
-    const browserKey = crypto.randomUUID()
-    openTab({ id: browserTabId(null, browserKey), scope: store.scope.value, kind: 'browser', conversationId: null, browserKey }, targetGroup)
+    openTab(manualBrowser(store.scope.value, crypto.randomUUID()), targetGroup)
+  }
+
+  function registerChildBrowser(sourceId: string, browserKey: string, background: boolean) {
+    const source = store.resources.value.find(tab => tab.id === sourceId)
+    if (source?.kind !== 'browser')
+      return false
+    const group = store.groupOf(sourceId)
+    const tab = manualBrowser(source.scope, browserKey)
+    if (resolveTargetGroup(tab, group) !== group)
+      return false
+    const activate = !background && store.focusedTab.value?.id === sourceId
+      && (group !== 'main' || (control.isOpen.value && options.taskVisible.value))
+    return store.insertAfter(source, tab, activate)
   }
 
   function openFiles(spaceId: string, directoryId?: string, targetGroup?: string) {
@@ -169,7 +187,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
       id: `files:${crypto.randomUUID()}`,
       scope: store.scope.value,
       kind: 'files',
-      rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
+      rootName: absolutePathBasename(directory.root) || directory.root,
       target: { spaceId: space.id, directoryId: directory.id, revision: directory.revision, path: '' },
       source: linked.value ? currentSource() : undefined,
     }, targetGroup)
@@ -187,7 +205,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
       id: previous?.id ?? `files:${crypto.randomUUID()}`,
       scope: source ? taskContextPanelScope(source.conversationId) : previous?.scope ?? store.scope.value,
       kind: 'files',
-      rootName: directory.root.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.root,
+      rootName: absolutePathBasename(directory.root) || directory.root,
       target: { ...target, path: kind === 'file' ? target.path : '' },
       treeTarget: { path: target.path, kind },
       source: source ?? previous?.source ?? currentSource(),
@@ -245,6 +263,9 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     focusGroup: store.focusGroup,
     openPanel: control.open,
     snapshot: store.snapshot,
+    rememberBrowserFile(id: string, restore: BrowserLocalRestore) {
+      store.update(tab => tab.kind === 'browser' && tab.id === id ? { ...tab, restore } : tab)
+    },
     restoreSelections: store.restoreSelections,
     openView(viewId: string, label: string, source?: ContextPanelSource, dirty = false, targetGroup?: string, scope: ContextPanelScope = store.scope.value) {
       openTab({ kind: 'view', id: viewId, viewId, label, dirty, scope: source ? taskContextPanelScope(source.conversationId) : scope, ...(source ? { source } : {}) }, targetGroup)
@@ -273,6 +294,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     hasTab,
     openArtifact,
     openBrowser,
+    registerChildBrowser,
     registerAgentBrowser(source: ContextPanelSource) {
       const tab = agentBrowserTab(source)
       if (!hasTab(tab.id))

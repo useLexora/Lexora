@@ -36,6 +36,8 @@ else {
   async function start() {
     const buddyHome = z.string().refine(isAbsolute).parse(process.env.LEXORA_BUDDY_HOME)
     const builtinSkillsDirectories = z.array(z.string().refine(isAbsolute)).parse(JSON.parse(process.env.LEXORA_BUDDY_SKILLS_DIRS ?? '[]'))
+    const workspaceRuntimeDevelopmentDirectory = z.string().refine(isAbsolute).optional().parse(process.env.LEXORA_DEV_WORKSPACE_RUNTIME_DIR)
+    delete process.env.LEXORA_DEV_WORKSPACE_RUNTIME_DIR
     if (process.platform === 'win32')
       await establishWindowsRuntimeGuard()
     await prepareRuntimeEnvironment()
@@ -43,6 +45,7 @@ else {
       events,
       buddyHome,
       builtinSkillsDirectories,
+      workspaceRuntimeDevelopmentDirectory,
       proxy: readRuntimeProxy(process.env),
       forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full',
       storageAuthority: z.enum(['legacy_jsonl', 'sqlite']).optional().parse(process.env.LEXORA_BUDDY_STORAGE_AUTHORITY),

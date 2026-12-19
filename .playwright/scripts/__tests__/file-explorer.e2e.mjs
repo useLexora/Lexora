@@ -3,15 +3,68 @@ import path from 'node:path'
 import { expect, test } from '../fixtures/electron.mjs'
 import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
-async function createSpace(app, page, directory) {
-  await app.evaluate(({ dialog }, directory) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
-  }, directory)
+async function createSpace(app, page, directory, name = '文件树验收', additional = []) {
+  await app.evaluate(({ dialog }, roots) => {
+    dialog.showOpenDialog = async () => {
+      const root = roots.shift()
+      return { canceled: !root, filePaths: root ? [root] : [] }
+    }
+  }, [directory, ...additional])
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
-  await submitLocalSpace(page, '文件树验收', directory)
+  await submitLocalSpace(page, name, directory, additional)
 }
+
+test('directory picker groups complete paths by space and opens the selected binding', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('directory-picker')
+  const docs = path.join(instance.home, 'handbook')
+  const primary = path.join(instance.home, 'console')
+  const workflow = path.join(instance.home, 'services', 'workflow', 'CustomerServiceManagementDashboardResources')
+  const web = path.join(instance.home, 'frontend', 'web')
+  await Promise.all([docs, primary, workflow, web].map(root => fs.mkdir(root, { recursive: true })))
+  await fs.writeFile(path.join(workflow, 'workflow.txt'), 'Additional directory')
+  const { app, page } = await instance.launch()
+  await createSpace(app, page, docs)
+  await createSpace(app, page, primary, '服务项目', [workflow, web])
+
+  const toggle = page.getByTestId('context-panel-toggle')
+  if (await toggle.getAttribute('aria-expanded') === 'false')
+    await toggle.click()
+  const files = page.getByTestId('task-context-open-files')
+  const picker = page.getByTestId('file-space-picker')
+  const project = picker.getByRole('group', { name: '服务项目' })
+  const dialog = page.getByRole('dialog', { name: '选择目录' })
+  const additional = project.getByRole('button', { name: /附加目录/ })
+  const choice = additional.filter({ hasText: path.basename(workflow) })
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(1)
+  await expect(project.getByRole('button', { name: /主目录/ })).toHaveText(primary)
+  await expect(additional).toHaveCount(2)
+  await expect(choice).toHaveText(workflow)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-task.png') })
+  const layout = await choice.evaluate((button) => {
+    const label = button.firstElementChild
+    return {
+      wrapped: label.clientHeight > Number.parseFloat(getComputedStyle(label).lineHeight),
+      fits: label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight,
+    }
+  })
+  expect(layout).toEqual({ wrapped: true, fits: true })
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeHidden()
+
+  await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { contextPanelMode: 'independent', theme: { id: 'lexora.themes.classic-dark' } } }))
+  const desktopWindow = await app.browserWindow(page)
+  await desktopWindow.evaluate(window => window.setSize(980, 640))
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(2)
+  await expect(picker.getByRole('button', { name: /文件树验收/ })).toHaveText(docs)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-independent.png') })
+  await choice.press('Enter')
+  await expect(picker).toBeHidden()
+  await expect(page.getByTestId('context-file-tree').locator('[data-path="workflow.txt"]')).toBeVisible()
+})
 
 test('deep search persists across restart and lets the composer reference a nested file by initials', async ({ buddy }) => {
   const instance = await buddy.createInstance('composer-file-search')
@@ -189,6 +242,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
   const tree = page.getByTestId('context-file-tree')
   const row = name => tree.locator(`[data-path="${name}"]`)
+  await expect(page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })).toBeVisible()
   await row('资料').click()
   await expect(row(`资料/${name}`)).toBeVisible()
   async function command(target, label) {
@@ -231,7 +285,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
-test('file loading stays local while directories and documents arrive independently', async ({ buddy }) => {
+test('file loading stays local while directories and documents arrive independently', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('file-loading')
   const directory = path.join(instance.home, 'documents')
   await fs.mkdir(path.join(directory, 'src'), { recursive: true })
@@ -263,6 +317,8 @@ test('file loading stays local while directories and documents arrive independen
     await toggle.click()
   await page.getByTestId('task-context-open-files').click()
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
+  const fileTabs = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+  await expect(fileTabs).toHaveAttribute('aria-selected', 'true')
   const tree = page.getByTestId('context-file-tree')
   const placeholder = page.locator('.workspace-explorer .desktop-file-loading__placeholder')
   await expect(tree).toHaveAttribute('aria-busy', 'true')
@@ -272,6 +328,7 @@ test('file loading stays local while directories and documents arrive independen
   const readme = tree.locator('[data-path="README.md"]')
   await expect(readme).toBeVisible()
   await expect(placeholder).toHaveCount(0)
+  await testInfo.attach('directory-tab', { body: await page.getByTestId('task-context-panel').screenshot(), contentType: 'image/png' })
   await src.click()
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await expect(src.locator('.is-loading, .explorer-loading')).toBeVisible()
@@ -290,7 +347,8 @@ test('file loading stays local while directories and documents arrive independen
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await app.evaluate(() => globalThis.fileLoadingGates.get('lexora:buddy:space-files:list:src').resolve())
   await expect(tree.locator('[data-path="src/index.ts"]')).toBeVisible()
-  await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).first().click()
+  await expect(fileTabs).toHaveCount(2)
+  await fileTabs.first().click()
   await expect(src).not.toHaveAttribute('aria-busy', 'true')
   await expect(tree.locator('[data-path="src/index.ts"]')).toHaveCount(0)
   await src.click()

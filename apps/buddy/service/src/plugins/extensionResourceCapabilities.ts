@@ -10,42 +10,45 @@ import { z } from 'zod'
 import { extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
 import { EXTENSION_ARTIFACT_BYTES_LIMIT, EXTENSION_IMAGE_BYTES_LIMIT, extensionAgentResourceResponseSchema, extensionArtifactNameSchema } from '../../../shared/extensions/extensionAgentResources'
 import { runNativeImage } from '../images/runNativeImage'
+import { MAX_TOOL_RESULT_BYTES } from '../toolResults/SessionToolResults'
 import { extensionAgentHandler } from './extensionAgentHandlers'
 
-export function createExtensionResourceCapabilities(options: { rpc: RuntimeRpcPeerContract, artifacts: Pick<ArtifactService, 'registerGeneratedFile'> }, task: ExtensionTaskSession, scope: ExtensionInvocationScope) {
+export function createExtensionResourceCapabilities(options: { rpc: RuntimeRpcPeerContract, artifacts: Pick<ArtifactService, 'registerGeneratedFile' | 'registerGeneratedSnapshot'> }, task: ExtensionTaskSession, scope: ExtensionInvocationScope) {
   const current = (write = false) => {
     task.assertCurrent()
-    if (scope.action || !scope.runId || !scope.output || (write && scope.output.access !== 'write'))
+    if (task.conversationId !== scope.conversationId || scope.action || !scope.runId || !scope.output || (write && scope.output.access !== 'write'))
       throw new Error('EXTENSION_PERMISSION_DENIED')
     return scope.output
   }
-  const open = async (id: string, limit: number) => {
-    current()
+  const open = async (id: string, limit: number, signal: AbortSignal, assertCurrent: () => void = current) => {
     const chunk = async (offset: number, length: number) => {
-      current()
-      const result = extensionAgentResourceResponseSchema.parse(await options.rpc.request(extensionAgentRpc.resource, { invocationId: scope.invocationId, extensionId: scope.extensionId, resourceId: id, offset, length }, null, scope.signal))
-      current()
+      signal.throwIfAborted()
+      assertCurrent()
+      const result = extensionAgentResourceResponseSchema.parse(await options.rpc.request(extensionAgentRpc.resource, { invocationId: scope.invocationId, extensionId: scope.extensionId, resourceId: id, offset, length }, null, signal))
+      signal.throwIfAborted()
+      assertCurrent()
       if (result.resource.id !== id || result.resource.size !== result.size || result.size > limit)
         throw new Error('EXTENSION_RESOURCE_LIMIT')
-      return result
+      const data = Buffer.from(result.base64, 'base64')
+      if (data.toString('base64') !== result.base64 || data.length !== Math.min(length, result.size - offset) || result.eof !== (offset + data.length === result.size))
+        throw new Error('EXTENSION_RESOURCE_CHANGED')
+      return { resource: result.resource, data, eof: result.eof }
     }
     const first = await chunk(0, 64 * 1024)
     const resource = first.resource
-    const stream = async function* () {
+    const stream = async function* (copy?: Uint8Array) {
       let part = first
       let offset = 0
       while (true) {
-        const data = Buffer.from(part.base64, 'base64')
-        if (JSON.stringify(part.resource) !== JSON.stringify(resource) || data.length > 64 * 1024 || offset + data.length > resource.size || (!data.length && !part.eof))
+        if (JSON.stringify(part.resource) !== JSON.stringify(resource))
           throw new Error('EXTENSION_RESOURCE_CHANGED')
-        offset += data.length
-        yield data
+        copy?.set(part.data, offset)
+        offset += part.data.length
+        yield part.data
         if (part.eof)
           break
         part = await chunk(offset, 64 * 1024)
       }
-      if (offset !== resource.size)
-        throw new Error('EXTENSION_RESOURCE_CHANGED')
     }
     const verify = async () => {
       const latest = await chunk(resource.size, 1)
@@ -60,26 +63,42 @@ export function createExtensionResourceCapabilities(options: { rpc: RuntimeRpcPe
       current()
       return { taskId: task.conversationId, branchId: task.branchId, runId: scope.runId! }
     }),
-    'artifacts.publish': extensionAgentHandler('artifacts.publish', async (input) => {
+    'artifacts.publish': extensionAgentHandler('artifacts.publish', async (input, { signal }) => {
       const output = current(true)
-      if (!output.localFiles)
+      const target = output.artifactTarget
+      if (!target)
         throw new Error('EXTENSION_PERMISSION_DENIED')
-      const { cwd, grants, writeFiles } = output.localFiles
-      const source = await open(input.resource.id, EXTENSION_ARTIFACT_BYTES_LIMIT)
+      const assertCurrent = () => {
+        if (current(true).artifactTarget !== target)
+          throw new Error('EXTENSION_PERMISSION_DENIED')
+        if (target.kind === 'snapshot')
+          target.assertCurrent()
+      }
+      const source = await open(input.resource.id, EXTENSION_ARTIFACT_BYTES_LIMIT, signal, assertCurrent)
       const name = extensionArtifactNameSchema.parse(input.name ?? source.resource.name)
-      const artifact = await options.artifacts.registerGeneratedFile({ conversationId: task.conversationId, cwd, grants, outputPath: join(cwd, 'outputs', randomUUID(), name), bytes: source.stream(), size: source.resource.size, assertCurrent: async () => {
-        current(true)
-        await source.verify()
-      } }, writeFiles)
+      const results = target.kind === 'snapshot' ? target.results : undefined
+      const size = source.resource.size
+      const copy = results && size <= MAX_TOOL_RESULT_BYTES ? Buffer.alloc(size) : undefined
+      const request = { conversationId: task.conversationId, bytes: source.stream(copy), size, assertCurrent: source.verify }
+      const artifact = target.kind === 'snapshot'
+        ? await options.artifacts.registerGeneratedSnapshot({ ...request, name, signal })
+        : await options.artifacts.registerGeneratedFile({ ...request, cwd: target.cwd, grants: target.grants, outputPath: join(target.cwd, 'outputs', randomUUID(), name) }, target.writeFiles)
       output.artifactIds.push(artifact.id)
-      current(true)
+      signal.throwIfAborted()
+      assertCurrent()
+      if (copy && results) {
+        const mimeType = artifact.mimeType === 'application/octet-stream' ? source.resource.mimeType : artifact.mimeType
+        const reference = results.writer.saveBytes(copy, mimeType)
+        if (reference)
+          results.references.push({ ...reference, artifactId: artifact.id, name: artifact.name })
+      }
       return { id: artifact.id, name: artifact.name, mimeType: artifact.mimeType, size: artifact.sizeBytes }
     }),
-    'results.addImage': extensionAgentHandler('results.addImage', async (input) => {
+    'results.addImage': extensionAgentHandler('results.addImage', async (input, { signal }) => {
       const output = current()
       if (output.images.length >= 4)
         throw new Error('EXTENSION_IMAGE_LIMIT')
-      const source = await open(input.resource.id, EXTENSION_IMAGE_BYTES_LIMIT)
+      const source = await open(input.resource.id, EXTENSION_IMAGE_BYTES_LIMIT, signal)
       const bytes = Buffer.alloc(source.resource.size)
       let offset = 0
       for await (const chunk of source.stream()) {
@@ -88,7 +107,7 @@ export function createExtensionResourceCapabilities(options: { rpc: RuntimeRpcPe
       }
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(source.resource.mimeType) || output.imageBytes + bytes.length > 16 * 1024 * 1024)
         throw new Error('EXTENSION_IMAGE_LIMIT')
-      const metadata = z.object({ width: z.number().positive().max(25000000), height: z.number().positive().max(25000000), mimeType: z.string() }).parse(JSON.parse((await runNativeImage(bytes, { operation: 'validate', options: { mimeType: source.resource.mimeType } }, scope.signal)).toString('utf8')))
+      const metadata = z.object({ width: z.number().positive().max(25000000), height: z.number().positive().max(25000000), mimeType: z.string() }).parse(JSON.parse((await runNativeImage(bytes, { operation: 'validate', options: { mimeType: source.resource.mimeType } }, signal)).toString('utf8')))
       if (metadata.mimeType !== source.resource.mimeType || metadata.width * metadata.height > 25_000_000)
         throw new Error('EXTENSION_IMAGE_LIMIT')
       const image = await resizeImage(bytes, source.resource.mimeType, { maxWidth: 2000, maxHeight: 2000, maxBytes: 2 * 1024 * 1024 })

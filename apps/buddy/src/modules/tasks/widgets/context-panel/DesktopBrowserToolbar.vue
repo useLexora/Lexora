@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import type {
-  DesktopBrowserState,
-} from '@buddy-electron/shared/desktopApi'
+import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { DropdownOption, TooltipInst } from 'naive-ui'
 
 import type { Component } from 'vue'
 import type {
+  BrowserDownloadSession,
   BrowserToolbarBusyAction,
   BrowserToolbarMenuActionKey,
 } from './browserToolbarMenu'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { DesktopIconName } from '@/shared/ui/icon/desktopIcons'
 import {
   ArrowClockwise16Regular,
   ArrowLeft16Regular,
@@ -18,22 +18,23 @@ import {
   FolderOpen20Regular,
   Globe16Regular,
   LockClosed16Regular,
-  MoreHorizontal20Regular,
   Open20Regular,
   Stop16Regular,
   TabInPrivate20Regular,
   Warning16Regular,
 } from '@vicons/fluent'
-import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, h, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
 import { getBrowserToolbarMenuActions } from './browserToolbarMenu'
+import DesktopBrowserToolbarMenu from './DesktopBrowserToolbarMenu.vue'
 import DesktopBrowserZoomControls from './DesktopBrowserZoomControls.vue'
 
 const props = defineProps<{
   canDetach: boolean
+  downloads?: BrowserDownloadSession
   picking?: boolean
   pickLabel?: string
   pickDisabled?: boolean
@@ -52,14 +53,13 @@ const emit = defineEmits<{
   zoom: [factor: number | null]
 }>()
 const address = defineModel<string>('address', { required: true })
-const moreButton = useTemplateRef<HTMLButtonElement>('moreButton')
-const menuOpen = shallowRef(false)
 const addressId = useId()
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
 
+const securityKind = computed(() => props.state?.pendingUrl ? 'pending' : props.state?.security.kind ?? 'blank')
 const securityIcon = computed(() => {
-  const kind = props.state?.security.kind ?? 'blank'
+  const kind = securityKind.value
   if (kind === 'certificate-error' || kind === 'insecure')
     return Warning16Regular
   if (kind === 'secure')
@@ -67,6 +67,8 @@ const securityIcon = computed(() => {
   return Globe16Regular
 })
 const securityLabel = computed(() => {
+  if (securityKind.value === 'pending')
+    return t('desktop.context.browserLoading')
   const security = props.state?.security
   if (!security || security.kind === 'blank')
     return t('desktop.context.browserSecurityBlank')
@@ -83,18 +85,21 @@ const securityLabel = computed(() => {
 })
 const isLoading = computed(() => props.state?.status === 'loading')
 const isIncognito = computed(() => props.state?.profileMode === 'incognito')
-const menuIconByAction: Record<BrowserToolbarMenuActionKey, Component> = {
-  'capture-screenshot': Camera20Regular,
-  'enter-incognito': TabInPrivate20Regular,
-  'exit-incognito': TabInPrivate20Regular,
-  'move-to-window': DetachWindowIcon,
-  'open-external': Open20Regular,
-  'show-file-in-folder': FolderOpen20Regular,
-}
+const menuIconByAction = {
+  'capture-screenshot': { component: Camera20Regular },
+  'close-devtools': { name: 'browserDevToolsActive' },
+  'enter-incognito': { component: TabInPrivate20Regular },
+  'exit-incognito': { component: TabInPrivate20Regular },
+  'move-to-window': { component: DetachWindowIcon },
+  'open-devtools': { name: 'browserDevTools' },
+  'open-external': { component: Open20Regular },
+  'show-file-in-folder': { component: FolderOpen20Regular },
+} satisfies Record<BrowserToolbarMenuActionKey, { name: DesktopIconName } | { component: Component }>
 const actions = computed(() => getBrowserToolbarMenuActions({
   canDetach: props.canDetach,
   busyAction: props.busyAction,
   controller: props.state?.controller ?? 'human',
+  devToolsOpen: props.state?.devToolsOpen ?? false,
   profileMode: props.state?.profileMode ?? 'default',
   url: props.state?.url ?? 'about:blank',
 }))
@@ -114,9 +119,16 @@ const menuOptions = computed<DropdownOption[]>(() => {
       : []),
     {
       disabled: action.disabled,
-      icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': menuIconByAction[action.key] }),
+      icon: () => h(DesktopIcon, { 'aria-hidden': true, ...menuIconByAction[action.key] }),
       key: action.key,
       label: t(action.labelKey),
+      props: action.checked === undefined
+        ? undefined
+        : {
+            'role': 'menuitemcheckbox',
+            'aria-checked': action.checked,
+            'aria-disabled': action.disabled,
+          },
     },
   ])]
 })
@@ -153,7 +165,7 @@ function selectAddress(event: FocusEvent): void {
     @submit.prevent="emit('navigate')"
   >
     <span v-if="picking" class="flex flex-none items-center gap-1 px-1 text-[12px] text-accent-text" role="status">
-      {{ t('desktop.context.browserPickHint') }}
+      <span class="desktop-browser-toolbar__pick-label">{{ t('desktop.context.browserPickHint') }}</span>
       <kbd class="border border-solid border-accent-border rounded-[3px] px-1 text-[10px] leading-[16px] font-sans">Esc</kbd>
     </span>
     <ContentWindowTooltip v-if="!picking" placement="top">
@@ -191,7 +203,7 @@ function selectAddress(event: FocusEvent): void {
     </label>
     <div
       class="desktop-browser-toolbar__address-shell flex min-w-0 h-9 flex-1 items-center border-1 border-solid border-transparent rounded-[0.625rem] bg-subtle focus-within:outline-solid focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-[-2px] hover:border-border focus-within:border-transparent focus-within:bg-surface"
-      :data-security-kind="state?.security.kind ?? 'blank'"
+      :data-security-kind="securityKind"
     >
       <ContentWindowTooltip placement="top">
         <template #trigger>
@@ -264,28 +276,7 @@ function selectAddress(event: FocusEvent): void {
       </template>
       <span role="tooltip">{{ picking ? t('desktop.context.browserCancelPick') : pickLabel || t('desktop.context.browserPickElement') }}</span>
     </ContentWindowTooltip>
-    <ContentWindowDropdown
-      v-slot="triggerProps"
-      v-model:show="menuOpen"
-      over-browser
-      trigger="click"
-      placement="bottom-end"
-      size="small"
-      :options="menuOptions"
-      @escape.prevent.stop="moreButton?.focus({ preventScroll: true })"
-      @select="handleMenuAction"
-    >
-      <button
-        ref="moreButton" v-bind="triggerProps"
-        class="desktop-browser-toolbar__action grid w-9 h-9 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-default disabled:opacity-40"
-        data-testid="browser-more"
-        type="button"
-        :aria-label="t('desktop.context.browserMoreActions')"
-        aria-haspopup="menu"
-      >
-        <DesktopIcon aria-hidden="true" :component="MoreHorizontal20Regular" />
-      </button>
-    </ContentWindowDropdown>
+    <DesktopBrowserToolbarMenu :key="downloads?.sessionId" :language="language" :options="menuOptions" :downloads="downloads" @select="handleMenuAction" />
   </form>
 </template>
 
@@ -318,6 +309,29 @@ function selectAddress(event: FocusEvent): void {
 
 .desktop-browser-toolbar__address {
   outline: 0;
+}
+
+@container (max-width: 26rem) {
+  .desktop-browser-toolbar {
+    gap: 0.125rem;
+    padding-inline: 0.25rem;
+  }
+
+  .desktop-browser-toolbar :deep(.desktop-browser-toolbar__action) {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .desktop-browser-toolbar__incognito span {
+    display: none;
+  }
+}
+
+@container (max-width: 22rem) {
+  .desktop-browser-toolbar__pick-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 
 @media (max-width: 1180px) {

@@ -7,10 +7,12 @@ import type { BuddyToolDisclosurePolicy } from '../../agent/extensions/discovery
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { ConnectorRepository, McpServerRecord, McpServerWrite } from '../../storage/connectorRepository'
 import type { ManagedCapabilityRecord, ManagedCapabilityRepository } from '../../storage/managedCapabilityRepository'
+import type { SessionToolResults } from '../../toolResults/SessionToolResults'
 import type { ConnectorSecretStore } from './McpCredentialChanges'
 import type { McpConnectionEvent, McpConnectorDetails, McpConnectorEvent } from './mcpEvents'
 import type { McpServerConfig } from './mcpSchemas'
 import type { McpResultWriter } from './mcpToolResults'
+import type { McpToolScope } from './mcpToolScope'
 import { createHash, randomUUID } from 'node:crypto'
 import { connectorCredentialSchema } from '../../../../shared/connectors/connectorCredentials'
 import { managedMcpCredentialTarget } from '../../../../shared/connectors/managedMcp'
@@ -27,13 +29,13 @@ import { waitForMcpOperation } from './waitForMcpOperation'
 
 export type { ConnectorSecretStore } from './McpCredentialChanges'
 
-export type McpToolScope = 'all' | 'http-only'
+export type { McpToolScope } from './mcpToolScope'
 
 const MCP_SCOPE_RESOURCE_ID = 'mcp:scope'
 
 export function mcpToolScope(resources: readonly BuddyCapabilityResourceRevision[]): McpToolScope | undefined {
   const scope = resources.find(resource => resource.source === 'connector' && resource.id === MCP_SCOPE_RESOURCE_ID)?.revision
-  return scope === 'all' || scope === 'http-only' ? scope : undefined
+  return scope === 'all' || scope === 'workspace' || scope === 'http-only' ? scope : undefined
 }
 
 export interface McpConnectorServiceOptions {
@@ -432,7 +434,7 @@ export class McpConnectorService {
   }
 
   #availableConnectors(scope: McpToolScope, connectors = this.list()) {
-    return connectors.filter(record => record.enabled && (scope === 'all' || record.transport === 'streamable-http')
+    return connectors.filter(record => record.enabled && (scope === 'all' || scope === 'workspace' || record.transport === 'streamable-http')
       && this.#manager.available(record.id, this.#manager.generation(record.id)))
   }
 
@@ -451,7 +453,7 @@ export class McpConnectorService {
     ])
   }
 
-  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter, scope: McpToolScope = 'all'): BuddyMcpTools {
+  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter, scope: McpToolScope = 'all', results?: SessionToolResults): BuddyMcpTools {
     const classifications = new Map<string, BuddyToolClassification>()
     const diagnostics: BuddyMcpTools['diagnostics'] = []
     const tools: ToolDefinition[] = []
@@ -464,6 +466,7 @@ export class McpConnectorService {
     for (const connector of selected) {
       const generation = this.#manager.generation(connector.id)
       const binding = { generation, exposure: connector.toolExposure, transport: connector.transport }
+      const available = () => this.#manager.toolAvailable(connector.id, binding)
       const result = createMcpTools({
         serverId: connector.id,
         serverName: connector.name,
@@ -474,9 +477,12 @@ export class McpConnectorService {
         toolNames: names.get(connector.id),
         callTool: (tool, parameters, signal, onProgress) => this.#manager.callTool(connector.id, binding, tool, parameters, signal, onProgress),
         writeResult: scope === 'all' ? writeResult : undefined,
+        workspaceTransport: scope === 'all' ? undefined : connector.transport,
+        stdioCwd: connector.cwd,
+        sessionResultWriter: scope !== 'all' && results ? () => results.writer(available) : undefined,
       })
       for (const tool of result.tools)
-        availability.set(tool.name, () => this.#manager.toolAvailable(connector.id, binding))
+        availability.set(tool.name, available)
       tools.push(...result.tools)
       disclosure.push(result.disclosure)
       diagnostics.push(...result.diagnostics)

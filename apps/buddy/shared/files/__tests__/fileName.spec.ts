@@ -1,5 +1,16 @@
+import { posix, win32 } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { validFileName } from '../fileName'
+import { absolutePathBasename, validFileName } from '../fileName'
+
+describe('absolute path basenames', () => {
+  it.each(['C:\\', 'D:\\工作\\Lexora\\', 'c:/work\\notes.txt', '\\\\server\\share\\', '\\\\server\\share\\项目'])('matches Windows semantics for %s', (path) => {
+    expect(absolutePathBasename(path)).toBe(win32.basename(path))
+  })
+
+  it.each(['/', '/Users/me/Lexora/', '/home/me/documents\\draft', '/var/data/项目.md'])('matches POSIX semantics for %s', (path) => {
+    expect(absolutePathBasename(path)).toBe(posix.basename(path))
+  })
+})
 
 describe('file names', () => {
   it.each(['', '.', '..', 'a/b', 'a\\b', 'a\0b'])('rejects path components on all hosts: %s', (name) => {

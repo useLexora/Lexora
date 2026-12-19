@@ -1,7 +1,8 @@
 import type { TaskFileTarget } from '../files/taskFileApi'
 import type { BrowserClearDataInput, BrowserClearDataResult, BrowserDataSummary } from './browserData'
+import type { BrowserDownload, BrowserDownloadAction, BrowserDownloadDirectoryAction } from './browserDownloads'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
-import type { BrowserFailureReason } from './primitives'
+import type { BROWSER_NOTICE_KINDS, BrowserFailureReason } from './primitives'
 import type { BrowserPageOwner } from './session'
 
 export type BrowserScreenshotResult = 'saved' | 'copied' | 'canceled'
@@ -47,9 +48,16 @@ export type DesktopBrowserSecurityState = {
   origin: string
 }
 
+export type BrowserNoticeKind = typeof BROWSER_NOTICE_KINDS[number]
+
 export interface DesktopBrowserState {
+  passwordRequest?: { id: string, origin: string }
+  favicon?: string
+  notice?: { id: string, kind: BrowserNoticeKind }
   owner?: BrowserPageOwner
   documentVersion?: number
+  devToolsOpen?: boolean
+  pendingUrl?: string
   zoomFactor: number
   canGoBack: boolean
   canGoForward: boolean
@@ -89,6 +97,13 @@ export interface DesktopBrowserGuestDescriptor {
 export interface DesktopBrowserPageIdentity {
   sessionId: string
   pageId: string
+}
+
+export interface DesktopBrowserChildTab {
+  source: DesktopBrowserPageIdentity
+  state: DesktopBrowserState
+  browserKey: string
+  background: boolean
 }
 
 export interface DesktopBrowserMovePresentationInput extends DesktopBrowserPageIdentity {
@@ -145,6 +160,12 @@ export interface DesktopBrowserSetSurfaceInput {
 }
 
 export interface DesktopBrowserApi {
+  onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => () => void
+  listDownloads: (sessionId: string) => Promise<BrowserDownload[]>
+  onDownloadsChanged: (listener: (completedFilename?: string) => void) => () => void
+  downloadAction: (sessionId: string, id: string, action: BrowserDownloadAction) => Promise<boolean>
+  clearDownloads: (sessionId: string) => Promise<void>
+  downloadDirectory: (action: BrowserDownloadDirectoryAction) => Promise<string | null>
   acquirePresentation: () => Promise<string>
   movePresentation: (input: DesktopBrowserMovePresentationInput) => Promise<void>
   listDetachedSessions: () => Promise<string[]>
@@ -158,6 +179,7 @@ export interface DesktopBrowserApi {
   captureScreenshot: (sessionId: string) => Promise<BrowserScreenshotResult>
   clearData: (input: BrowserClearDataInput) => Promise<BrowserClearDataResult>
   getDataSummary: () => Promise<BrowserDataSummary>
+  setDevToolsOpen: (page: DesktopBrowserPageIdentity, open: boolean) => Promise<void>
   setZoomFactor: (sessionId: string, zoomFactor: number | null) => Promise<DesktopBrowserState>
   close: (sessionId: string) => Promise<void>
   ensureSession: (conversationId: string | null, tabId?: string) => Promise<DesktopBrowserState>
@@ -168,6 +190,7 @@ export interface DesktopBrowserApi {
   onGuestsChanged: (listener: () => void) => () => void
   onStateChanged: (listener: (state: DesktopBrowserState) => void) => () => void
   openArtifact: (sessionId: string, artifactId: string) => Promise<DesktopBrowserState>
+  chooseHtml: (sessionId: string, path: string) => Promise<DesktopBrowserState | null>
   openFile: (sessionId: string, target: TaskFileTarget) => Promise<DesktopBrowserState>
   openExternal: (sessionId: string) => Promise<boolean>
   reload: (sessionId: string) => Promise<void>
@@ -179,6 +202,7 @@ export interface DesktopBrowserApi {
   setSurface: (input: DesktopBrowserSetSurfaceInput) => Promise<void>
   showFileInFolder: (sessionId: string) => Promise<boolean>
   stop: (sessionId: string) => Promise<void>
+  respondToPassword: (sessionId: string, requestId: string, password: string | null) => Promise<boolean>
   returnToAgent: (sessionId: string, controlEpoch: number) => Promise<DesktopBrowserState>
   takeControl: (sessionId: string) => Promise<DesktopBrowserState>
 }

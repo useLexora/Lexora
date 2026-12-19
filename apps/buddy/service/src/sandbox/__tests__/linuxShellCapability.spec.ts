@@ -47,7 +47,7 @@ async function classify(workspace: LinuxWorkspace, parameters = input) {
 describe('non-isolated Linux workspace shell', () => {
   it.each([{ name: 'SSH', workspace: ssh }, { name: 'WSL', workspace: wsl }])('requires host approval and preserves read-only ceilings for $name', async ({ workspace }) => {
     const classification = await classify(workspace)
-    expect(classification).toMatchObject({ access: 'execute', shellDialect: 'bash', shellCwd: `${cwd}/app` })
+    expect(classification).toMatchObject({ access: 'execute', shellDialect: 'bash', executionTarget: 'workspace', executionCwd: `${cwd}/app` })
     expect(classification.shellBoundary).toBeUndefined()
     const engine = new PermissionEngine({ platform: 'win32' })
     const request = {
@@ -55,7 +55,7 @@ describe('non-isolated Linux workspace shell', () => {
       arguments: input,
       approvalAvailable: true,
       approvalPolicy: 'policy',
-      cwd: classification.shellCwd!,
+      cwd: classification.executionCwd!,
       grants: [],
       owner: { kind: 'space', id: 'space' },
       profile: 'workspace_write',
@@ -76,8 +76,16 @@ describe('non-isolated Linux workspace shell', () => {
       expect((await classify(workspace)).approval?.reuse?.source).not.toEqual(approval?.reuse?.source)
     for (const changed of [{ ...input, command: 'ls' }, { ...input, workdir: '.' }])
       expect((await classify(ssh, changed)).approval?.reuse?.operation).not.toEqual(approval?.reuse?.operation)
-    const { capability, signal } = fixture(ssh)
-    expect(await capability.classify({ ...event, input: { ...input, workdir: '../other' } }, signal)).toEqual({ blocked: true, reason: 'INVALID_PATH' })
+  })
+
+  it.each([ssh, wsl])('binds arbitrary initial directories to the actual shell approval without guessing access', async (workspace) => {
+    const sibling = await classify(workspace, { ...input, workdir: '../other' })
+    const absolute = await classify(workspace, { ...input, workdir: '/media/arbitrary path' })
+    expect(sibling.executionCwd).toBe('/home/tester/other')
+    expect(absolute.executionCwd).toBe('/media/arbitrary path')
+    expect(absolute.approval?.reuse?.source).not.toEqual(sibling.approval?.reuse?.source)
+    const { capability, signal } = fixture(workspace)
+    expect(await capability.classify({ ...event, input: { ...input, workdir: '/bad\0path' } }, signal)).toEqual({ blocked: true, reason: 'INVALID_PATH' })
   })
 
   it.each([ssh, wsl])('rejects reusing shell approval for the same path after changing space or directory grants', async (workspace) => {

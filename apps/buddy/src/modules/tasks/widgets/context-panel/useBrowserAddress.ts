@@ -1,43 +1,53 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { DeepReadonly, Ref } from 'vue'
-import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
+import { readonly, shallowRef, watch } from 'vue'
+import { browserHtmlPath, isLocalBrowserAddress, normalizeBrowserAddress } from './browserAddress'
 
 export function useBrowserAddress(
   state: Readonly<Ref<DeepReadonly<DesktopBrowserState> | null>>,
-  navigate: (address: string) => Promise<boolean>,
+  navigate: (url: string) => Promise<boolean>,
+  local?: { open: (sessionId: string, path: string) => Promise<boolean>, invalid: () => void },
 ) {
   const address = shallowRef('')
-  let dirty = false
-  let editVersion = 0
-  watch([() => state.value?.sessionId, () => state.value?.url], ([sessionId, url], previous) => {
-    if (sessionId !== previous?.[0]) {
-      editVersion += 1
-      dirty = false
+  let editing = false
+  watch([() => state.value?.sessionId, () => state.value?.pageId, () => state.value?.pendingUrl ?? state.value?.url], ([sessionId, pageId, url], previous) => {
+    if (sessionId !== previous?.[0] || pageId !== previous?.[1])
+      editing = false
+    if (!editing)
       address.value = url && url !== 'about:blank' ? url : ''
-    }
-    else if (url && url !== 'about:blank' && !dirty) {
-      address.value = url
-    }
   }, { immediate: true, flush: 'sync' })
-  onScopeDispose(() => {
-    editVersion += 1
-  })
 
   function updateAddress(value: string) {
-    editVersion += 1
-    dirty = true
+    editing = true
     address.value = value
   }
 
   async function openAddress() {
-    const version = ++editVersion
-    const opened = await navigate(address.value)
-    if (!opened || editVersion !== version)
-      return
-    dirty = false
-    const url = state.value?.url
-    if (url && url !== 'about:blank')
-      address.value = url
+    if (!state.value)
+      return false
+    if (local && isLocalBrowserAddress(address.value)) {
+      const path = browserHtmlPath(address.value)
+      if (!path) {
+        local.invalid()
+        return false
+      }
+      editing = false
+      const sessionId = state.value.sessionId
+      const opened = await local.open(sessionId, path)
+      if (!editing && state.value?.sessionId === sessionId) {
+        const url = state.value.pendingUrl ?? state.value.url
+        address.value = url === 'about:blank' ? '' : url
+      }
+      return opened
+    }
+    const url = normalizeBrowserAddress(address.value)
+    if (!url) {
+      local?.invalid()
+      return false
+    }
+    editing = false
+    address.value = url
+    return navigate(url)
   }
 
   return { address: readonly(address), openAddress, updateAddress }

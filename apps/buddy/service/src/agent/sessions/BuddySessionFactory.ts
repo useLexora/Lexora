@@ -13,6 +13,7 @@ import { ApplicationEvents } from '../../../../shared/observability/ApplicationE
 import { isExecutionProfileWithin } from '../../../../shared/permissions/executionProfile'
 import { AttachmentToolWorkspace } from '../../attachments/AttachmentToolWorkspace'
 import { conversationImageDirectory, ImageBlobStore } from '../../attachments/ImageBlobStore'
+import { sessionMcpScope } from '../../connectors/mcp/mcpToolScope'
 import { REFERENCE_TOOLS } from '../../conversations/referenceSnapshotToolContract'
 import { SESSION_READ_TOOL, SESSION_SEARCH_TOOL } from '../../conversations/sessionReferenceToolContract'
 import { ImageGenerationMaterialStore } from '../../images/ImageGenerationMaterialStore'
@@ -108,7 +109,7 @@ export class BuddySessionFactory {
     const imageStore = new ImageBlobStore(conversationImageDirectory(join(resolve(this.#options.conversationsDirectory), blueprint.conversationId)))
     const extensions = await events.operation('session.resources', async () => {
       if (run.purpose !== 'conversation.compaction')
-        await this.#options.services.prepareForRun?.(input.signal, blueprint.linuxWorkspace ? 'http-only' : 'all')
+        await this.#options.services.prepareForRun?.(input.signal, sessionMcpScope(!!blueprint.linuxWorkspace, blueprint.sessionMode))
       return createBuddySessionExtensions({
         linuxWorkspace: blueprint.linuxWorkspace,
         imageStore,
@@ -123,6 +124,7 @@ export class BuddySessionFactory {
         executionProfile: blueprint.executionProfile,
         grants: blueprint.grants,
         skillReadRoots: blueprint.resources.skillReadRoots,
+        desktopSkills: blueprint.resources.desktopSkills,
         sessionMode: blueprint.sessionMode,
         signal: input.signal,
         spaceId: blueprint.space?.id ?? null,

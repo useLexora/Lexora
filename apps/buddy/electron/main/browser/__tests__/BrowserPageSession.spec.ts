@@ -18,6 +18,9 @@ class NetworkSession extends EventEmitter implements BrowserSecuritySession {
   setPermissionCheckHandler = (handler: typeof this.permissionCheck) => { this.permissionCheck = handler }
   setPermissionRequestHandler = (handler: typeof this.permissionRequest) => { this.permissionRequest = handler }
   readonly webRequest = {
+    onBeforeRedirect: vi.fn(),
+    onCompleted: vi.fn(),
+    onErrorOccurred: vi.fn(),
     onHeadersReceived: (listener: HeadersReceivedListener | null) => { this.headersReceived = listener },
     onBeforeRequest: (filter: { urls: string[] } | BeforeRequestListener | null, listener?: BeforeRequestListener | null) => {
       this.beforeRequest = typeof filter === 'function' ? filter : listener ?? null
@@ -27,7 +30,7 @@ class NetworkSession extends EventEmitter implements BrowserSecuritySession {
   request(webContentsId: number, url = 'https://example.test/data', resourceType = 'xhr'): Promise<{ cancel: boolean }> {
     return new Promise((resolve) => {
       if (this.beforeRequest)
-        this.beforeRequest({ webContentsId, url, resourceType }, resolve)
+        this.beforeRequest({ id: 1, method: 'GET', webContentsId, url, resourceType }, resolve)
       else
         resolve({ cancel: false })
     })

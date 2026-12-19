@@ -16,7 +16,7 @@ export function createImagePreviewWindow(owner: BrowserWindow, url: string) {
     frame: false,
     thickFrame: false,
     roundedCorners: false,
-    movable: false,
+    movable: true,
     resizable: false,
     minimizable: false,
     maximizable: false,

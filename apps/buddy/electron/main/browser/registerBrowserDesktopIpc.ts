@@ -4,29 +4,36 @@ import type { BrowserDataService } from './BrowserDataService'
 import type { BrowserHost } from './BrowserHost'
 import type { BrowserIntegration } from './BrowserIntegration'
 import type { BrowserScreenshotService } from './BrowserScreenshotService'
+import { lstat, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ipcMain, session, shell, webContents } from 'electron'
+import { app, clipboard, dialog, ipcMain, session, shell, webContents } from 'electron'
 import { browserClearDataInputSchema, browserClearDataResultSchema, browserDataSummarySchema } from '../../../shared/browser/browserData'
 import {
   browserAttachGuestInputSchema,
+  browserChooseHtmlInputSchema,
   browserEnsureSessionInputSchema,
   browserManualTabTaskInputSchema,
   browserMovePresentationInputSchema,
   browserNavigateInputSchema,
   browserOpenArtifactInputSchema,
   browserOpenFileInputSchema,
+  browserPasswordResponseSchema,
   browserPresentationInputSchema,
   browserReturnControlInputSchema,
   browserSessionInputSchema,
+  browserSetDevToolsOpenInputSchema,
   browserSetProfileModeInputSchema,
   browserSetSurfaceInputSchema,
   browserSetZoomFactorInputSchema,
   desktopBrowserGuestDescriptorsSchema,
   desktopBrowserStateSchema,
 } from '../../../shared/browser/browserDesktopSchemas'
+import { browserDownloadActionSchema, browserDownloadDirectoryActionSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
 import { browserLocateElementInputSchema, browserPickInputSchema, browserPickResultSchema } from '../../../shared/browser/browserSelection'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
+import { writableDownloadDirectory } from './browserDownloadDestination'
 
 export interface RegisterBrowserDesktopIpcOptions {
   presentation?: Pick<BrowserIntegration, 'acquirePresentation' | 'present' | 'movePresentation' | 'getDetachedSessions' | 'getContextWindow'>
@@ -139,6 +146,13 @@ export function registerBrowserDesktopIpc(
   handle(DESKTOP_IPC_CHANNELS.browserClearData, async (_host, input) => (
     browserClearDataResultSchema.parse(await options.data.clear(browserClearDataInputSchema.parse(input)))
   ))
+  handle(DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      throw new Error('Developer tools require the trusted main frame')
+    const { sessionId, pageId, open } = browserSetDevToolsOpenInputSchema.parse(input)
+    requireWorkbenchSurface(sessionId)
+    host.setDevToolsOpen(sessionId, pageId, open)
+  })
   handle(DESKTOP_IPC_CHANNELS.browserSetZoomFactor, async (host, input) => {
     const { sessionId, zoomFactor } = browserSetZoomFactorInputSchema.parse(input)
     takeHumanControl(host, sessionId)
@@ -158,13 +172,63 @@ export function registerBrowserDesktopIpc(
     takeHumanControl(host, sessionId)
     host.goForward(sessionId)
   })
+  handle(DESKTOP_IPC_CHANNELS.browserListDownloads, (host, input) => {
+    const { sessionId } = browserSessionInputSchema.parse(input)
+    return browserDownloadsSchema.parse(host.downloads.list(sessionId))
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDownloadAction, (host, input) => {
+    const { sessionId, id, action } = browserDownloadActionSchema.parse(input)
+    return host.downloads.act(sessionId, id, action, async (target) => {
+      if (action === 'retry') {
+        requireWorkbenchSurface(sessionId)
+        return host.retryDownload(sessionId, target)
+      }
+      if (action === 'copy-link' || action === 'copy-path') {
+        clipboard.writeText(target)
+        return true
+      }
+      if (!(await lstat(target)).isFile())
+        return false
+      if (action === 'open')
+        return !(await shell.openPath(target))
+      shell.showItemInFolder(target)
+      return true
+    })
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserClearDownloads, (host, input) => {
+    host.downloads.clear(browserSessionInputSchema.parse(input).sessionId)
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDownloadDirectory, async (host, input) => {
+    const action = browserDownloadDirectoryActionSchema.parse(input)
+    if (action === 'default')
+      return app.getPath('downloads')
+    const directory = host.downloads.directory
+    if (action === 'open') {
+      if (!isAbsolute(directory) || !(await stat(directory)).isDirectory() || await shell.openPath(directory))
+        throw new Error('BROWSER_DOWNLOAD_DIRECTORY_UNAVAILABLE')
+      return directory
+    }
+    const window = options.getWindow()
+    if (!window)
+      throw new Error('DESKTOP_REQUIRED')
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openDirectory', 'createDirectory'],
+      ...(isAbsolute(directory) ? { defaultPath: directory } : {}),
+    })
+    if (result.canceled)
+      return null
+    const selected = result.filePaths[0]
+    if (!selected || !writableDownloadDirectory(selected))
+      throw new Error('BROWSER_DOWNLOAD_DIRECTORY_UNAVAILABLE')
+    return selected
+  })
   handle(DESKTOP_IPC_CHANNELS.browserListGuests, host => (
     desktopBrowserGuestDescriptorsSchema.parse(host.listGuests())
   ))
   handle(DESKTOP_IPC_CHANNELS.browserNavigate, async (host, input) => {
     const { sessionId, url } = browserNavigateInputSchema.parse(input)
     takeHumanControl(host, sessionId)
-    return desktopBrowserStateSchema.parse(await host.navigate(sessionId, url))
+    return desktopBrowserStateSchema.parse(await host.navigateFromAddress(sessionId, url))
   })
   handle(DESKTOP_IPC_CHANNELS.browserOpenArtifact, async (host, input) => {
     const { artifactId, sessionId } = browserOpenArtifactInputSchema.parse(input)
@@ -175,12 +239,43 @@ export function registerBrowserDesktopIpc(
     takeHumanControl(host, sessionId)
     return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
   })
+  handle(DESKTOP_IPC_CHANNELS.browserChooseHtml, async (host, input, event) => {
+    const { sessionId, path } = browserChooseHtmlInputSchema.parse(input)
+    const window = options.getWindow()
+    if (!window || event.senderFrame !== event.sender.mainFrame || !isAbsolute(path))
+      throw new Error('BROWSER_PERMISSION_DENIED')
+    const independentPage = () => {
+      requireWorkbenchSurface(sessionId)
+      const state = host.getState(sessionId)
+      if (state.conversationId || state.owner || state.workState || state.controller !== 'human' || host.manualTabTask(sessionId))
+        throw new Error('BROWSER_PERMISSION_DENIED')
+      return state
+    }
+    const state = independentPage()
+    const selection = await dialog.showOpenDialog(options.presentation?.getContextWindow(sessionId) ?? window, {
+      defaultPath: path,
+      properties: ['openFile'],
+      filters: [{ name: 'HTML', extensions: ['html', 'htm'] }],
+    })
+    if (selection.canceled)
+      return null
+    const [entryPath] = selection.filePaths
+    const current = independentPage()
+    if (!entryPath || resolve(path) !== entryPath || current.pageId !== state.pageId || current.documentVersion !== state.documentVersion || current.controlEpoch !== state.controlEpoch)
+      throw new Error('BROWSER_PERMISSION_DENIED')
+    takeHumanControl(host, sessionId)
+    return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, { entryPath, rootPath: dirname(entryPath), entryOnly: true }))
+  })
   handle(DESKTOP_IPC_CHANNELS.browserOpenFile, async (host, input) => {
     const { target, sessionId } = browserOpenFileInputSchema.parse(input)
-    const conversationId = host.getState(sessionId).conversationId
-    if (!conversationId || target.conversationId !== conversationId)
-      throw new Error('File links require their owning conversation browser session')
+    const checkFileOwner = () => {
+      const state = host.getState(sessionId)
+      if (state.owner || state.workState || state.controller !== 'human' || target.conversationId !== (state.conversationId ?? host.manualTabTask(sessionId)))
+        throw new Error('File links require their owning conversation browser session')
+    }
+    checkFileOwner()
     const entry = await options.resolveFileEntry(target)
+    checkFileOwner()
     takeHumanControl(host, sessionId)
     return desktopBrowserStateSchema.parse(await host.openLocalFile(sessionId, entry))
   })
@@ -227,6 +322,16 @@ export function registerBrowserDesktopIpc(
       return false
     shell.showItemInFolder(fileURLToPath(url))
     return true
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserRespondToPassword, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      return false
+    const response = browserPasswordResponseSchema.safeParse(input)
+    if (!response.success)
+      return false
+    const { sessionId, requestId, password } = response.data
+    requireWorkbenchSurface(sessionId)
+    return host.respondToPassword(sessionId, requestId, password)
   })
   handle(DESKTOP_IPC_CHANNELS.browserReturnControl, (host, input) => {
     const { sessionId, controlEpoch } = browserReturnControlInputSchema.parse(input)

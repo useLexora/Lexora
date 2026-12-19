@@ -46,7 +46,7 @@ const detachBlocked = computed(() => {
     return undefined
   if (props.tabs.some(tab => props.panel.browserStates.value[tab.id]?.profileMode === 'incognito'))
     return t('desktop.context.groupPrivate')
-  if (props.tabs.some(tab => tab.icon === 'browser' && !props.panel.browserStates.value[tab.id]))
+  if (props.tabs.some(tab => tab.icon === 'browser' && !tab.movable && !props.panel.browserStates.value[tab.id]))
     return t('desktop.context.groupBrowserPending')
   return t('desktop.context.groupMoveUnsupported')
 })
@@ -99,8 +99,8 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
 
 <template>
   <DesktopTaskContextPanel :class="{ 'flex-1 min-h-0': groupId !== 'main' }" :active-tab-id="activeTab?.id ?? null" :presentation-pending="presentationPending" :group-id="groupId" :accepts-tab="(id, before) => panel.canInsertTab(id, groupId, before)" :detach-tab-live="detachTabLive" :windows="windows" :tabs="tabs" :language="language" :actions="actions" @focusin.capture="focus" @pointerdown.capture="focus" @add="add" @close-tab="panel.closeTab" @close-tabs="panel.closeTabs($event, groupId)" @move-tab="panel.moveTab" @transfer-tab="panel.transferTab" @transfer-group="panel.transferGroup(groupId, $event)" @pin-tab="panel.setTabPinned" @select-tab="panel.selectTab">
-    <template v-if="main && $slots['header-actions']" #header-actions>
-      <slot name="header-actions" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
+    <template v-if="main && $slots['header-actions']" #header-actions="bindings">
+      <slot name="header-actions" v-bind="bindings" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
     </template>
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
@@ -114,7 +114,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
       </template>
     </DesktopFilesContextSurface>
     <DesktopChangesContextSurface v-if="activeTab?.kind === 'changes'" :key="activeTab.id" :tab="activeTab" :changes="views.changes(activeTab.id)" :language="language" />
-    <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :guest-host="browserGuests" :state="activeTab ? panel.browserStates.value[activeTab.id] ?? null : null" :can-move-tab="!!activeTab && panel.canTransferTab(activeTab.id)" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @detach-tab="activeTab && panel.transferTab(activeTab.id, 'new')" @presented="presentedBrowserTab = $event" />
+    <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :open-local-file="panel.openBrowserAddressFile" :guest-host="browserGuests" :state="activeTab ? panel.browserStates.value[activeTab.id] ?? null : null" :can-move-tab="!!activeTab && panel.canTransferTab(activeTab.id)" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @detach-tab="activeTab && panel.transferTab(activeTab.id, 'new')" @presented="presentedBrowserTab = $event" />
     <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal'" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
     <DesktopArtifactContextSurface v-if="!unsupported && activeTab?.kind === 'artifact'" :key="activeTab.id" :position="views.artifact(activeTab.id, activeTab.artifact.updatedAt)" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @position="views.saveArtifactPosition" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
     <slot v-if="!unsupported && activeTab?.kind === 'view'" name="view" :view-id="activeTab.viewId" :visible="visible" />

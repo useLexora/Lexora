@@ -222,10 +222,10 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     createSpace,
     activateSpaceDraft,
   } = taskSpaces
-  const copyLocalFiles = computed(() => Boolean(linuxWorkspaceOf(activeSpace.value)))
+  const isLinuxWorkspace = computed(() => Boolean(linuxWorkspaceOf(activeSpace.value)))
   const composerResources = useComposerResources({
     api: api.localChat.composerResources,
-    copyLocalFiles,
+    isLinuxWorkspace,
     onLocalReferenceRejected: () => errorMessage.value = t('desktop.chat.localReferenceUnavailable'),
     draftId,
     getReferencedIds: drafts.resourceIdsForDraft,
@@ -414,7 +414,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   })
   const { contextUsage } = contextUsageTracker
   const composerModelInputIssue = computed(() => resolveChatComposerModelInputIssue({
-    copyLocalFiles: copyLocalFiles.value,
+    isLinuxWorkspace: isLinuxWorkspace.value,
     hasSessionReferences: Boolean(drafts.content.value.sessionReferences?.length),
     model: taskModels.selectedModel.value,
     modelSelection: taskModels.currentSelection(),
@@ -712,7 +712,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       draftId: readonly(draftId),
       editorKey: readonly(drafts.editorKey),
       resources: composerResources.resources,
-      copyLocalFiles,
+      isLinuxWorkspace,
       rejectedResourceIds: composerResources.rejectedIds,
       beginImport: (files: readonly File[], origin?: 'file' | 'clipboard') => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.begin(files, origin) : [],
       importPastedText: (text: string) => !isClosing.value && lifecycle.hasCompletedInitialLoad.value ? composerResources.importText(text) : Promise.resolve(null),

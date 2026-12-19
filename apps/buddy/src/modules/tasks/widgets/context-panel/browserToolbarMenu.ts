@@ -1,17 +1,25 @@
-import type { DesktopBrowserProfileMode } from '@buddy-electron/shared/desktopApi'
+import type { DesktopBrowserApi, DesktopBrowserProfileMode } from '@buddy-electron/shared/desktopApi'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
+
+export interface BrowserDownloadSession {
+  api: Pick<DesktopBrowserApi, 'listDownloads' | 'onDownloadsChanged' | 'downloadAction' | 'clearDownloads' | 'downloadDirectory'>
+  sessionId: string
+}
 
 export type BrowserToolbarBusyAction = 'external' | 'folder' | 'profile' | 'screenshot' | 'zoom'
 
 export type BrowserToolbarMenuActionKey
   = | 'capture-screenshot'
+    | 'close-devtools'
     | 'enter-incognito'
     | 'exit-incognito'
     | 'move-to-window'
+    | 'open-devtools'
     | 'open-external'
     | 'show-file-in-folder'
 
 export interface BrowserToolbarMenuAction {
+  checked?: boolean
   disabled: boolean
   key: BrowserToolbarMenuActionKey
   labelKey: BuddyI18nKey
@@ -21,6 +29,7 @@ interface BrowserToolbarMenuContext {
   canDetach: boolean
   busyAction: BrowserToolbarBusyAction | null
   controller: 'agent' | 'human'
+  devToolsOpen: boolean
   profileMode: DesktopBrowserProfileMode
   url: string
 }
@@ -44,6 +53,11 @@ export function getBrowserToolbarMenuActions(
     disabled: isBusy || !hasPage,
     key: 'capture-screenshot',
     labelKey: 'desktop.context.browserCaptureScreenshot',
+  }, {
+    checked: context.devToolsOpen,
+    disabled: isBusy || (!hasPage && !context.devToolsOpen),
+    key: context.devToolsOpen ? 'close-devtools' : 'open-devtools',
+    labelKey: 'desktop.context.browserDevTools',
   }]
 
   if (context.canDetach) {

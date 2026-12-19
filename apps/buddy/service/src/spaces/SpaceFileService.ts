@@ -1,3 +1,4 @@
+import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
@@ -10,6 +11,7 @@ import { addAbortListener } from 'node:events'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFile'
+import { validateLinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
 import { containsPrivateLinuxPath, isPrivateLinuxPath, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { statLinuxPath } from '../../../platform/linuxWorkspace/workspaceRuntime'
@@ -103,13 +105,13 @@ export class SpaceFileService {
     if (!workspace)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const service = this.linuxRuntime()
-    const runtime = await service.prepare(workspace)
+    const { connectionSignal: signal, ...runtime } = await service.prepare(workspace)
     await this.resolve(input)
     const authorizeDispatch = async () => {
       await service.authorize(workspace)
       this.route(input)
     }
-    return { runtime, workspace, bootstrap, authorizeDispatch }
+    return { runtime, workspace, bootstrap, authorizeDispatch, signal }
   }
 
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {
@@ -209,10 +211,20 @@ export class SpaceFileService {
     return result
   }
 
-  writeLinuxBytes(input: LinuxFileTarget, bytes: Uint8Array, signal?: AbortSignal) {
+  async writeLinuxBytes(input: LinuxFileTarget, bytes: Uint8Array, signal?: AbortSignal) {
+    if (!(bytes instanceof Uint8Array))
+      throw new Error('FILE_INVALID_REQUEST')
+    return this.writeLinuxBinary(input, bytes, signal)
+  }
+
+  async writeLinuxStream(input: LinuxFileTarget, source: LinuxUploadSource, signal?: AbortSignal) {
+    return this.writeLinuxBinary(input, validateLinuxUploadSource(source), signal)
+  }
+
+  private writeLinuxBinary(input: LinuxFileTarget, source: Uint8Array | LinuxUploadSource, signal?: AbortSignal) {
     return this.track(async () => {
       signal?.throwIfAborted()
-      validateLinuxBinaryWrite(input.path, bytes)
+      validateLinuxBinaryWrite(input.path, source)
       if (!input.expected?.workspace || !input.expected.binding || !this.route(input).workspace)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
       const { root, engine, target } = await this.root(input, 'linux-upload', signal)
@@ -224,7 +236,7 @@ export class SpaceFileService {
         engine,
         directory: target.root,
         path: input.path,
-        bytes,
+        source,
         signal,
         authorize: async () => {
           await this.linuxRuntime().authorize(workspace)

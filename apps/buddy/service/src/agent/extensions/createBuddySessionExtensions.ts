@@ -15,6 +15,7 @@ import type { ImageBlobStore } from '../../attachments/ImageBlobStore'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { McpToolScope } from '../../connectors/mcp/McpConnectorService'
+import type { ReferenceSnapshotAccessOptions } from '../../conversations/ReferenceSnapshotAccess'
 import type { DirectoryGrantService } from '../../directories/DirectoryGrantService'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
@@ -26,6 +27,7 @@ import type { ExecutionPermissionSettings } from '../../permissions/permissionCo
 import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ShellSandboxClient } from '../../sandbox/ShellSandboxClient'
 import type { ExtensionShellRegistry } from '../../sandbox/ShellSelection'
+import type { DesktopSkillReference } from '../../skills/desktopSkill'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { ExtensionReferenceRepository } from '../../storage/extensionReferenceRepository'
 import type { BuddyInputReferenceStore } from '../context/BuddyInputReference'
@@ -38,16 +40,22 @@ import type { BuddyToolExposureResolver } from './discovery/toolDiscoveryContrac
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
+import { ReferenceSnapshotAccess } from '../../conversations/ReferenceSnapshotAccess'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
 import { createImageReadingCapability } from '../../images/imageReadingExtension'
+import { classifyPath } from '../../permissions/classifyPath'
 import { observeSessionPermissions } from '../../permissions/observeSessionPermissions'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import { ToolExecutionPermissions } from '../../permissions/ToolExecutionPermissions'
+import { createWorkspacePreviewCapability } from '../../preview/workspacePreviewCapability'
+import { createDesktopCapability } from '../../sandbox/desktopCapability'
 import { createLinuxShellCapability } from '../../sandbox/linuxShellCapability'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
 import { createShellCapability } from '../../sandbox/shellCapability'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
+import { createDesktopSkillCapability } from '../../skills/desktopSkillCapability'
+import { SessionToolResults, toolResultNotice } from '../../toolResults/SessionToolResults'
 import { createAskUserCapability } from './askUserCapability'
 import { createMutationToolWrapper } from './changeCaptureExtension'
 import { createChatQueueExtension } from './chatQueueExtension'
@@ -67,6 +75,7 @@ import { createToolPolicyExtension } from './toolPolicyExtension'
 export interface BuddySessionExtensionServices {
   codemodeWorkers: CodemodeWorkerPool
   resolveInputAttachment?: (conversationId: string, runId: string, attachmentId: string, sourceMessageId: string, signal: AbortSignal) => { sourceMessageId: string, referenceId: string } | undefined
+  desktopReferences?: Pick<ReferenceSnapshotAccessOptions, 'references' | 'executions' | 'attachments'>
   getInputProjection?: ExtensionReferenceRepository['inputProjection']
   networkPermissions?: NetworkPermissionsStore
   imageReading?: Pick<ImageReadingService, 'read' | 'allowsNativeInput'>
@@ -103,6 +112,7 @@ export interface CreateBuddySessionExtensionsOptions {
   fileAccessLimit?: BuddySettings['limits']['fileAccess']
   grants: readonly DirectoryGrant[]
   skillReadRoots?: readonly string[]
+  desktopSkills?: readonly DesktopSkillReference[]
   sessionMode: BuddySessionMode
   signal: AbortSignal
   spaceId: string | null
@@ -134,9 +144,26 @@ export async function createBuddySessionExtensions(
   const grants = new SessionDirectoryGrants(linux ? [] : options.grants)
   const sandboxDirectories = new SandboxDirectoryPermissions()
   const runContext: BuddyExtensionRunContextStore = { current: null }
+  const toolResults = new SessionToolResults({
+    signal: lifetime.signal,
+    getOwner: () => {
+      const run = runContext.current
+      return run && { runId: run.runId, actorId: run.actorIdentity?.id, branchId: run.branchId, signal: run.signal }
+    },
+  })
   let permissionSettings: BuddyPermissionSettings = { approvalPolicy: options.approvalPolicy, executionProfile: options.executionProfile }
+  let toolScope: SessionToolScope | undefined
   let codemodeMode: CodemodeMode = 'off'
   const codemode = createCodemodeCapability(() => codemodeMode, {
+    beginManagedOutput: linux
+      ? () => {
+          const writer = toolScope?.denial('lexora_result_read') === null ? toolResults.writer() : null
+          return (text) => {
+            const result = writer?.saveText(text)
+            return result ? toolResultNotice([result]) : 'The complete script output is unavailable. Do not replay side effects to recover it.'
+          }
+        }
+      : undefined,
     async acquireWorker(toolCallId, signal) {
       const run = runContext.current
       if (!run)
@@ -160,7 +187,6 @@ export async function createBuddySessionExtensions(
   const executionPermissions = new ToolExecutionPermissions()
   const diagnostics = observeSessionPermissions({ grants: grants.onDidChange, sandbox: sandboxDirectories.onDidChange, tools: executionPermissions.onDidChange }, options.conversationId, services.recordPermissions)
   let toolCapabilities: SessionToolCapabilities | undefined
-  let toolScope: SessionToolScope | undefined
   let stopToolDiagnostics: { dispose: () => void } | undefined
   const capabilities: BuddyCapability[] = []
   let disposing: Promise<void> | undefined
@@ -189,7 +215,14 @@ export async function createBuddySessionExtensions(
     creationSignal.throwIfAborted()
     const authorization = new ToolAuthorizationService({
       linuxTarget: linux ? { key: linuxWorkspaceKey(linux.environment), binding: linux.binding } : undefined,
-      engine: linux ? new PermissionEngine({ platform: 'linux', classifyPath: ({ path, mode }) => linux.classify(path, mode) }) : undefined,
+      engine: linux
+        ? new PermissionEngine({
+            platform: 'linux',
+            classifyPath: input => input.fileSystem === 'desktop'
+              ? classifyPath({ ...input, cwd: options.canonicalRoot, grants: options.grants })
+              : linux.classify(input.path, input.mode),
+          })
+        : undefined,
       networkPermissions: services.networkPermissions,
       applySandboxDirectory: linux ? undefined : (run, grant) => sandboxDirectories.grant(run, grant),
       getSandboxDirectories: run => sandboxDirectories.get(run),
@@ -213,7 +246,18 @@ export async function createBuddySessionExtensions(
         ? { id: options.spaceId, kind: 'space' }
         : { id: options.conversationId, kind: 'conversation' },
     })
+    const assertExecutionPermit = (toolCallId: string, toolName: string, input: unknown) => {
+      const run = runContext.current
+      if (!run)
+        throw new Error('RUN_CONTEXT_UNAVAILABLE')
+      const permit = authorization.getExecutionPermit({ toolCallId, toolName, input }, run)
+      if (!permit || !authorization.isPermitCurrent(permit, run))
+        throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+    }
     capabilities.push(codemode, ...await services.createCapabilities({
+      toolResults: linux ? toolResults : undefined,
+      canUseImageReader: () => toolScope?.denial('lexora_image_read') === null,
+      assertExecutionPermit,
       linuxWorkspace: linux?.environment,
       linuxSessionWorkspace: linux,
       linuxImageReading: linux && services.imageReading && options.imageStore
@@ -222,14 +266,6 @@ export async function createBuddySessionExtensions(
             readImage: input => services.imageReading!.read({ ...input, runId: runContext.current?.runId, preferences: runContext.current?.imagePreferences }),
           }
         : undefined,
-      assertExecutionPermit(toolCallId, toolName, input) {
-        const run = runContext.current
-        if (!run)
-          throw new Error('RUN_CONTEXT_UNAVAILABLE')
-        const permit = authorization.getExecutionPermit({ toolCallId, toolName, input }, run)
-        if (!permit || !authorization.isPermitCurrent(permit, run))
-          throw new Error('TOOL_AUTHORIZATION_EXPIRED')
-      },
       writeGeneratedImageMaterial: linux ? undefined : options.writeGeneratedImageMaterial,
       createFileWriter: linux
         ? undefined
@@ -291,7 +327,12 @@ export async function createBuddySessionExtensions(
       }))
     }
     let refreshShell: (() => void) | undefined
+    let preview: ReturnType<typeof createWorkspacePreviewCapability> | undefined
     if (linux) {
+      const assertExecutionAllowed = (run: BuddyExtensionRunContext, toolCallId: string, toolName: string) => {
+        const target = authorization.assertShellDispatch(run, toolCallId, toolName)
+        services.delegation?.assertShellExecutionAllowed(run.runId, target)
+      }
       capabilities.push({
         extension: createLinuxFileExtension(linux),
         classify: () => null,
@@ -307,11 +348,45 @@ export async function createBuddySessionExtensions(
         }],
       }, createLinuxShellCapability({
         workspace: linux,
+        toolResults,
         getRunContext: () => runContext.current,
         getProfile: getFileExecutionProfile,
         mutations: services.mutations,
-        assertExecutionAllowed: run => services.delegation?.assertShellExecutionAllowed(run.runId),
+        assertExecutionAllowed,
       }))
+      if (options.sessionMode === 'interactive') {
+        preview = createWorkspacePreviewCapability({
+          workspace: linux,
+          getRunContext: () => runContext.current ?? undefined,
+          getProfile: getFileExecutionProfile,
+          signal: lifetime.signal,
+        })
+        const references = services.desktopReferences && new ReferenceSnapshotAccess({
+          ...services.desktopReferences,
+          conversationId: options.conversationId,
+          getRunId: () => runContext.current?.runId,
+          signal: lifetime.signal,
+          linuxWorkspace: linux.environment,
+          linuxSessionWorkspace: linux,
+        })
+        capabilities.push(preview, createDesktopCapability({
+          cwd: options.canonicalRoot,
+          bindDesktop: references && ((input, signal) => {
+            if (toolScope?.denial('lexora_reference_read') !== null)
+              throw new Error('REFERENCE_NOT_AUTHORIZED')
+            return references.bindDesktop(input, signal)
+          }),
+          getRunContext: () => runContext.current,
+          getProfile: getFileExecutionProfile,
+          toolResults,
+          mutations: services.mutations,
+          receiptDirectory: services.receiptDirectory,
+          assertExecutionAllowed,
+          assertPermit: assertExecutionPermit,
+        }))
+        if (options.desktopSkills?.length)
+          capabilities.push(createDesktopSkillCapability({ desktopSkills: options.desktopSkills, getRunContext: () => runContext.current }))
+      }
     }
     else {
       const shell = createShellCapability({
@@ -411,6 +486,7 @@ export async function createBuddySessionExtensions(
           services.approvalService.clearRunAuthorizations?.(runContext.current.runId, 'permissions_changed')
           sandboxDirectories.clear(runContext.current)
         }
+        preview?.revoke()
         authorization.updatePermissionSettings(settings)
         refreshShell?.()
       },

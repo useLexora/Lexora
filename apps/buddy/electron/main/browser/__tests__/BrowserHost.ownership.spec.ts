@@ -43,7 +43,7 @@ describe('browser execution ownership', () => {
     expect(() => host.returnToAgent(sessionId, lease.controlEpoch)).toThrow('handoff')
     const denied = host.observe({ ...page, owner: next })
     host.returnToAgent(sessionId, paused.controlEpoch)
-    await expect(denied).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    await expect(denied).rejects.toMatchObject({ code: 'BROWSER_USER_CONTROLLED' })
     await expect(interrupted).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
     expect((await host.observe({ ...page, owner: next })).pageId).toBe(pageId)
     host.dispose()
@@ -85,6 +85,64 @@ describe('browser execution ownership', () => {
     host.returnToAgent(manual.sessionId, paused.controlEpoch)
     expect(() => host.workspace({ ...claim, ...other })).toThrow()
     expect(host.workspace({ ...other, action: 'list' })).toMatchObject([{ tabId: tab.tabId, reason: 'user_tab' }])
+    host.dispose()
+    await host.whenIdle()
+  })
+
+  it('isolates diagnostic records and cursors across user control, navigation and task release', async () => {
+    const f = createFixture()
+    const { host } = f
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    const { sessionId, pageId } = host.ensureSession(null, 'manual-diagnostics')
+    const entry = (message: string) => f.webContents.emit('console-message', { level: 'info', message, lineNumber: 1, sourceId: '' })
+    try {
+      await host.navigate(sessionId, 'https://example.test/')
+      entry('before claim')
+      await expect(host.read({ sessionId, pageId, mode: 'console' })).rejects.toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
+      const [tab] = host.workspace({ ...scope, action: 'begin', allowUserTabs: true })
+      if (!tab || !('target' in tab))
+        throw new Error('Missing user tab')
+      host.workspace({ ...scope, action: 'claim', tabId: tab.tabId, target: tab.target })
+      const input = { sessionId, pageId, owner: { ...scope.owner, tabId: tab.tabId } }
+      entry('first')
+      entry('second')
+      const first = await host.read({ ...input, mode: 'console', maxItems: 1 })
+      expect(first.items).toMatchObject([{ message: 'second' }])
+      expect(first.cursor).toBeDefined()
+      const paused = host.takeControl(sessionId)
+      entry('private while paused')
+      await expect(host.read({ ...input, mode: 'memory' })).rejects.toMatchObject({ code: 'BROWSER_USER_CONTROLLED' })
+      host.returnToAgent(sessionId, paused.controlEpoch)
+      await expect(host.read({ ...input, cursor: first.cursor })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
+      expect((await host.read({ ...input, mode: 'console' })).items).toEqual([])
+      entry('resumed')
+      expect((await host.read({ ...input, mode: 'console' })).items).toMatchObject([{ message: 'resumed' }])
+      f.webContents.emit('did-start-navigation', {}, 'https://example.test/next', false, true)
+      expect((await host.read({ ...input, mode: 'console' })).items).toEqual([])
+      host.workspace({ ...scope, action: 'finish' })
+      await expect(host.read({ ...input, mode: 'network' })).rejects.toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
+  it('keeps a paused task tab under user control across private browsing until explicit handback', async () => {
+    const { host } = createFixture()
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    host.workspace({ ...scope, action: 'begin' })
+    const page = host.ensureAgentSession('task', owner)
+    await host.navigate(page.sessionId, 'https://example.com/draft')
+    host.takeControl(page.sessionId)
+    const incognito = await host.setProfileMode(page.sessionId, 'incognito')
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: false }])
+    const restored = await host.setProfileMode(incognito.sessionId, 'default')
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: false, reason: 'user_controlled' }])
+    expect(() => host.assertOwner(restored.sessionId, owner)).toThrow('Return control')
+    host.returnToAgent(restored.sessionId, restored.controlEpoch)
+    expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ canControl: true }])
     host.dispose()
     await host.whenIdle()
   })

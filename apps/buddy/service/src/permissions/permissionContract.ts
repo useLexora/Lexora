@@ -47,6 +47,7 @@ export interface PermissionGrant {
 export type PermissionPathMode = 'create' | 'existing'
 
 export interface PermissionPath {
+  fileSystem?: 'desktop'
   mode: PermissionPathMode
   path: string
 }

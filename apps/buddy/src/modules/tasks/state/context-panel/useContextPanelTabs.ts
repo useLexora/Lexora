@@ -1,6 +1,6 @@
 import type { DesktopContextPanelMode } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
-import type { ContextPanelScope, ContextPanelSelectionScope, TaskContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ContextPanelScope, ContextPanelSelectionScope, TaskBrowserContextTab, TaskContextTab } from '../../model/context-panel/taskContextPanel'
 import { computed, readonly, shallowReactive, shallowRef, watch } from 'vue'
 import { contextPanelSelectionScope, isAgentBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextTabSlots } from './useContextTabSlots'
@@ -102,13 +102,31 @@ export function useContextPanelTabs(options: {
     resources.value = exists
       ? resources.value.map(item => item.id === tab.id ? { ...tab, pinned: item.pinned } : item)
       : [...resources.value, tab]
-    if (activate) {
-      const group = groupOf(tab.id)
-      if (group !== 'main')
-        windowSelections.set(group, tab.id)
-      else
-        selections.set(selectionFor(tab.scope), tab.id)
+    if (activate)
+      rememberSelection(tab)
+  }
+
+  function rememberSelection(tab: TaskContextTab, selectedId = tab.id) {
+    const group = groupOf(tab.id)
+    if (group !== 'main')
+      windowSelections.set(group, selectedId)
+    else
+      selections.set(selectionFor(tab.scope), selectedId)
+  }
+
+  function insertAfter(source: TaskContextTab, tab: TaskContextTab, activate: boolean) {
+    if (discardedScopes.has(tab.scope) || resources.value.some(item => item.id === tab.id))
+      return false
+    if (!activate) {
+      const group = groupOf(source.id)
+      const current = group === 'main' ? selectedTab(selectionFor(source.scope)) : groupActiveTab(group)
+      if (current)
+        rememberSelection(source, current.id)
     }
+    slots.insertAfter(source, tab)
+    if (activate)
+      rememberSelection(tab)
+    return true
   }
 
   function closeEmptyGroup(id: string) {
@@ -216,15 +234,21 @@ export function useContextPanelTabs(options: {
     return discard(draftScope)
   }
 
-  function snapshot() {
-    const tabs = resources.value.map(tab => tab.kind === 'terminal'
-      ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
-      : tab)
+  function snapshot(browser: (tab: TaskBrowserContextTab) => TaskBrowserContextTab | null = tab => tab) {
+    const tabs = resources.value.map((tab) => {
+      if (tab.kind === 'browser')
+        return browser(tab)
+      if (tab.kind === 'terminal')
+        return { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
+      return tab
+    }).filter(tab => tab !== null)
+    const kept = new Set(tabs.map(tab => tab.id))
     const groups = groupIds.value.flatMap((id) => {
-      const group = slots.snapshot(id)
-      return group.tabs.length ? [{ ...group, active: groupActiveTab(id)?.id }] : []
+      const group = slots.snapshot(id, kept)
+      const active = groupActiveTab(id)?.id
+      return group.tabs.length ? [{ ...group, active: active && kept.has(active) ? active : undefined }] : []
     })
-    return { tabs, selections: [...selections], ...(groups.length && { groups }) }
+    return { tabs, selections: [...selections].filter(([, id]) => kept.has(id)), ...(groups.length && { groups }) }
   }
   function restoreSelections(values: readonly (readonly [ContextPanelSelectionScope, string])[]) {
     for (const [scope, id] of values) {
@@ -233,5 +257,5 @@ export function useContextPanelTabs(options: {
     }
   }
 
-  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
+  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, insertAfter, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
 }
