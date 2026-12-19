@@ -5,7 +5,7 @@ import type { BrowserDownloadSession } from './browserToolbarMenu'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { isUnfinishedDownload } from '@buddy-shared/browser/browserDownloads'
 import { ArrowDownload20Regular, FolderOpen20Regular, MoreHorizontal20Regular, Settings20Regular, SubtractCircle20Regular } from '@vicons/fluent'
-import { NButton, useMessage } from 'naive-ui'
+import { NButton, NScrollbar, useMessage } from 'naive-ui'
 import { computed, h, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -13,6 +13,7 @@ import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/
 import { provideContentWindowScope, useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import DesktopBrowserDownloadRow from './DesktopBrowserDownloadRow.vue'
 
 const props = defineProps<{
@@ -25,17 +26,21 @@ const props = defineProps<{
 const emit = defineEmits<{
   retry: []
   action: [id: string, action: BrowserDownloadAction]
+  addToDraft: [item: BrowserDownload]
   close: []
 }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const router = useRouter()
+const draftAttachmentHost = useBrowserDraftAttachmentHost()
 const panel = useTemplateRef<HTMLElement>('panel')
 const { ownerDocument } = useContentWindowScope()
 provideContentWindowScope({
   ownerDocument: computed(() => panel.value?.ownerDocument ?? ownerDocument.value),
   overlayTarget: computed(() => panel.value ?? undefined),
 })
+const isIncognito = computed(() => props.session.profileMode === 'incognito')
+const canAddToDraft = computed(() => Boolean(!isIncognito.value && draftAttachmentHost && props.session.api.readDownloadAttachment))
 const options = computed<DropdownOption[]>(() => [
   {
     key: 'clear',
@@ -61,6 +66,12 @@ function select(key: string) {
 function openFolder() {
   void props.session.api.downloadDirectory('open').catch(() => message.error(t('desktop.browser.downloadDirectoryFailed')))
 }
+function openTask(conversationId: string) {
+  if (!draftAttachmentHost)
+    return
+  emit('close')
+  void draftAttachmentHost.openTask(conversationId)
+}
 </script>
 
 <template>
@@ -69,10 +80,13 @@ function openFolder() {
     data-testid="browser-downloads-panel" :aria-label="t('desktop.context.browserDownloads')"
   >
     <header class="flex items-center gap-1 border-b border-b-solid border-border pl-4 pr-2 py-1.5">
-      <h3 class="m-0 flex flex-1 items-center gap-2 text-[14px] font-600 leading-5 text-strong">
-        {{ t('desktop.context.browserDownloads') }}
-        <span v-if="items?.length && !failed" class="text-[12px] tabular-nums font-400 text-muted">{{ items.length }}</span>
-      </h3>
+      <div class="flex min-w-0 flex-1 items-baseline gap-2">
+        <h3 class="m-0 flex items-center gap-2 text-[14px] font-600 leading-5 text-strong">
+          {{ t('desktop.context.browserDownloads') }}
+          <span v-if="items?.length && !failed" class="text-[12px] tabular-nums font-400 text-muted">{{ items.length }}</span>
+        </h3>
+        <span v-if="isIncognito" class="truncate text-[11px] text-muted">{{ t('desktop.context.browserDownloadsIncognitoNote') }}</span>
+      </div>
       <ContentWindowTooltip placement="top">
         <template #trigger>
           <NButton class="buddy-icon-button" quaternary size="small" :aria-label="t('desktop.context.browserDownloadFolder')" @click="openFolder">
@@ -101,11 +115,15 @@ function openFolder() {
       <DesktopIcon aria-hidden="true" :component="ArrowDownload20Regular" :size="18" />
       {{ t(items ? 'desktop.context.browserDownloadsEmpty' : 'desktop.context.browserDownloadsLoading') }}
     </div>
-    <ul v-else class="m-0 max-h-[clamp(6rem,100vh_-_9rem,25rem)] list-none overflow-y-auto overscroll-contain p-1 [scrollbar-width:thin] [scrollbar-color:var(--buddy-border-strong)_transparent]">
-      <DesktopBrowserDownloadRow
-        v-for="item in items" :key="item.id" :item="item" :pending="pending.has(item.id)" :language="language"
-        @action="emit('action', item.id, $event)"
-      />
-    </ul>
+    <NScrollbar v-else style="max-height: clamp(6rem, 100vh - 9rem, 25rem)" container-class="overscroll-contain">
+      <ul class="m-0 list-none p-1">
+        <DesktopBrowserDownloadRow
+          v-for="item in items" :key="item.id" :item="item" :pending="pending.has(item.id)" :language="language"
+          :can-add-to-draft="canAddToDraft"
+          :task-title="item.conversationId ? draftAttachmentHost?.resolveTaskTitle(item.conversationId) : null"
+          @action="emit('action', item.id, $event)" @add-to-draft="emit('addToDraft', item)" @open-task="openTask"
+        />
+      </ul>
+    </NScrollbar>
   </section>
 </template>

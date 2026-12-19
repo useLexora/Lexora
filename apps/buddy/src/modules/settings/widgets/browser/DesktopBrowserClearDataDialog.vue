@@ -4,47 +4,30 @@ import type { BrowserDataSummary } from '@buddy-shared/browser/browserData'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Cookies20Regular, Image20Regular, Info16Regular } from '@vicons/fluent'
 import { NAlert, NButton, NCheckbox, NModal, NTooltip, useMessage } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { formatFileSize } from '@/shared/lib/formatFileSize'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ language: BuddyLocale, browser: Pick<DesktopBrowserApi, 'getDataSummary' | 'clearData'> }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  language: BuddyLocale
+  browser: Pick<DesktopBrowserApi, 'clearData'>
+  summary: BrowserDataSummary | null
+  loading: boolean
+}>()
+const emit = defineEmits<{ close: [], refresh: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const siteData = shallowRef(false)
 const cache = shallowRef(true)
-const summary = shallowRef<BrowserDataSummary | null>(null)
-const loading = shallowRef(true)
 const busy = shallowRef(false)
 const error = shallowRef<'failed' | 'inUse' | null>(null)
-const summaryFailed = shallowRef(false)
 const selectionCount = computed(() => Number(siteData.value) + Number(cache.value))
 let mounted = true
 
 onBeforeUnmount(() => {
   mounted = false
 })
-onMounted(loadSummary)
-
-async function loadSummary() {
-  loading.value = true
-  summaryFailed.value = false
-  try {
-    const result = await props.browser.getDataSummary()
-    if (mounted)
-      summary.value = result
-  }
-  catch {
-    if (mounted)
-      summaryFailed.value = true
-  }
-  finally {
-    if (mounted)
-      loading.value = false
-  }
-}
 
 async function clear() {
   if (busy.value || !selectionCount.value)
@@ -53,27 +36,24 @@ async function clear() {
   error.value = null
   try {
     const result = await props.browser.clearData({ siteData: siteData.value, cache: cache.value })
+    if (!mounted)
+      return
     if (!result.ok) {
-      if (mounted) {
-        error.value = result.code === 'BROWSER_IN_USE' ? 'inUse' : 'failed'
-        void loadSummary()
-      }
+      error.value = result.code === 'BROWSER_IN_USE' ? 'inUse' : 'failed'
       return
     }
-    if (mounted) {
-      message.success(t('desktop.browser.clearSucceeded'))
-      emit('close')
-    }
+    message.success(t('desktop.browser.clearSucceeded'))
+    emit('close')
   }
   catch {
-    if (mounted) {
+    if (mounted)
       error.value = 'failed'
-      void loadSummary()
-    }
   }
   finally {
-    if (mounted)
+    if (mounted) {
       busy.value = false
+      emit('refresh')
+    }
   }
 }
 
@@ -86,6 +66,9 @@ function close() {
 <template>
   <NModal show preset="card" class="desktop-browser-clear-dialog" :title="t('desktop.browser.clearData')" :style="{ width: 'min(560px, calc(100vw - 32px))' }" :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @close="close" @update:show="value => !value && close()">
     <div class="browser-clear grid gap-4">
+      <p class="m-0 text-[0.75rem] leading-relaxed text-muted">
+        {{ t('desktop.browser.clearScope') }}
+      </p>
       <div class="overflow-hidden border border-solid border-border rounded-[0.65rem]">
         <div class="browser-clear__option flex w-full items-center gap-[0.9rem] py-[1.1rem] px-4 cursor-pointer" :class="{ 'is-disabled': busy }" @click="!busy && (siteData = !siteData)">
           <DesktopIcon class="browser-clear__icon" :component="Cookies20Regular" />
@@ -124,14 +107,16 @@ function close() {
           <NCheckbox v-model:checked="cache" :disabled="busy" aria-labelledby="browser-clear-cache" @click.stop />
         </div>
       </div>
-      <p v-if="summaryFailed" class="m-0 text-[0.72rem] text-muted">
+      <NAlert v-if="siteData" type="warning" :show-icon="false">
+        {{ t('desktop.browser.signOutNotice') }}
+      </NAlert>
+      <p v-if="!loading && !summary" class="m-0 text-[0.72rem] text-muted">
         {{ t('desktop.browser.summaryFailed') }}
       </p>
       <NAlert v-if="error" type="error" :show-icon="false">
         {{ t(error === 'inUse' ? 'desktop.browser.clearInUse' : 'desktop.browser.clearFailed') }}
       </NAlert>
-      <footer class="flex gap-[0.6rem] items-center pt-1">
-        <span class="mr-auto text-muted text-[0.7rem]">{{ t('desktop.browser.selectedCount', { count: selectionCount }) }}</span>
+      <footer class="flex justify-end gap-[0.6rem] items-center pt-1">
         <NButton :disabled="busy" @click="close">
           {{ t('desktop.browser.cancel') }}
         </NButton>

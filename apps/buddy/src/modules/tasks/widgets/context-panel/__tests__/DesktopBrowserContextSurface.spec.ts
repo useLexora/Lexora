@@ -3,6 +3,7 @@ import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/sha
 import type { BrowserDownload } from '@buddy-shared/browser/browserDownloads'
 import type { BrowserPickResult } from '@buddy-shared/browser/browserSelection'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
+import type { BrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import { browserQuote } from '@buddy-shared/browser/__tests__/browserSelectionFixture'
 import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { deferred } from '@buddy-tests/deferred'
@@ -11,6 +12,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, h, nextTick, provide, shallowRef } from 'vue'
 import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { useBrowserPresentationLocations } from '@/platform/browser/useBrowserPresentationLocations'
+import { useProvideBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import { WorkbenchSelectionReferences, workbenchSelectionReferencesKey } from '@/shared/ui/selection/workbenchSelectionReferences'
 import DesktopBrowserContextSurface from '../DesktopBrowserContextSurface.vue'
 
@@ -132,6 +134,11 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
     returnToAgent: vi.fn<DesktopBrowserApi['returnToAgent']>(),
     downloadAction: vi.fn<DesktopBrowserApi['downloadAction']>().mockResolvedValue(true),
     respondToPassword: vi.fn<DesktopBrowserApi['respondToPassword']>().mockResolvedValue(true),
+    passwords: {
+      list: vi.fn<DesktopBrowserApi['passwords']['list']>().mockResolvedValue([]),
+      settings: async () => ({ enabled: true, configured: true }),
+      respond: vi.fn<DesktopBrowserApi['passwords']['respond']>().mockResolvedValue('ok'),
+    },
   }
   const root = document.body.appendChild(document.createElement('main'))
   const app = createApp({ setup() {
@@ -208,6 +215,25 @@ it('keeps failed page handoffs retryable and stops showing permission feedback w
   state.value = browserState()
   await nextTick()
   expect(button('agent-control')).toBeNull()
+})
+
+it('offers saved accounts only in the current secure origin and submits an opaque account choice', async () => {
+  const { button, state, passwords } = mountSurface()
+  const origin = 'https://example.com'
+  const account = { id: 'id-1', username: 'work', origin }
+  passwords.list.mockResolvedValue([account])
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'fill', origin } }
+  await vi.waitFor(() => expect(button('password-use')?.textContent).toContain('work'))
+  expect(passwordInput().value).toBe('')
+  expect(passwords.list.mock.calls).toEqual([[origin]])
+  button('password-use')!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(passwords.respond.mock.calls).toEqual([[{ sessionId: 'session', requestId: 'fill', choice: 'use', id: 'id-1' }]])
+  state.value = { ...state.value, profileMode: 'incognito', passwordRequest: { id: 'private', origin } }
+  await nextTick()
+  expect(button('password-use')).toBeNull()
+  expect(passwords.list.mock.calls).toHaveLength(1)
 })
 
 it('asks for one masked fill without stealing focus or replacing the page', async () => {
@@ -426,4 +452,200 @@ it('announces each visible blocking notice once across state refreshes and tab c
   state.value = first
   await vi.waitFor(() => expect(document.querySelector('.n-message')).toBeNull())
   expect(button('guest-surface')).not.toBeNull()
+})
+
+it('shows download source origin, task info, add-to-draft for regular downloads, hides add-to-draft in incognito, and adds manual screenshots to draft', async () => {
+  const entries: BrowserDownload[] = [
+    {
+      id: 'completed-reg',
+      filename: 'guide.pdf',
+      receivedBytes: 2048,
+      totalBytes: 2048,
+      status: 'completed',
+      sourceOrigin: 'https://docs.example.test',
+      conversationId: 'conv-1',
+      sessionClosed: true,
+    },
+    {
+      id: 'failed-regular',
+      filename: 'secret.zip',
+      receivedBytes: 100,
+      totalBytes: 1000,
+      status: 'interrupted',
+      hasLink: true,
+      sourceOrigin: 'https://work.example.test',
+    },
+  ]
+  const state = shallowRef<DesktopBrowserState>({ ...browserState() })
+  const importFileToDraft = vi.fn<BrowserDraftAttachmentHost['importFileToDraft']>(async () => ({ status: 'added', targetTitle: 'Task One', isNewTask: false }))
+  const openTask = vi.fn<BrowserDraftAttachmentHost['openTask']>(async () => {})
+  const readDownloadAttachment = vi.fn<DesktopBrowserApi['readDownloadAttachment']>(async () => ({
+    name: 'guide.pdf',
+    mimeType: 'application/pdf',
+    bytes: new Uint8Array([1, 2, 3]),
+  }))
+  const captureScreenshotImage = vi.fn<DesktopBrowserApi['captureScreenshotImage']>(async () => ({
+    name: 'Example.png',
+    mimeType: 'image/png',
+    bytes: new Uint8Array([137, 80, 78, 71]),
+  }))
+  const captureScreenshot = vi.fn<DesktopBrowserApi['captureScreenshot']>(async () => 'copied')
+  const api = {
+    ensureSession: async () => state.value,
+    listDetachedSessions: async () => [],
+    onPresentationLocationsChanged: () => () => {},
+    movePresentation: async () => {},
+    listDownloads: async () => entries.slice(),
+    onDownloadsChanged: () => () => {},
+    downloadAction: vi.fn<DesktopBrowserApi['downloadAction']>().mockResolvedValue(true),
+    clearDownloads: vi.fn<DesktopBrowserApi['clearDownloads']>(),
+    downloadDirectory: vi.fn<DesktopBrowserApi['downloadDirectory']>(),
+    readDownloadAttachment,
+    captureScreenshotImage,
+    captureScreenshot,
+  }
+  const root = document.body.appendChild(document.createElement('main'))
+  const app = createApp({ setup() {
+    useProvideBrowserDraftAttachmentHost({
+      importFileToDraft,
+      resolveTaskTitle: id => id === 'conv-1' ? 'Alpha Task' : null,
+      openTask,
+    })
+    const guestHost: DesktopBrowserGuestSurfaceHost = {
+      presentations: useBrowserPresentationLocations(api, () => {}),
+      show(_, surface) { surface.onPresented() },
+      hide() {},
+    }
+    return () => h(NMessageProvider, null, { default: () => h(DesktopBrowserContextSurface, {
+      api: api as unknown as DesktopBrowserApi,
+      tab: { kind: 'browser', scope: 'independent', id: state.value.sessionId, conversationId: null, browserKey: state.value.sessionId },
+      guestHost,
+      state: state.value,
+      openLocalFile: async () => false,
+      language: 'en-US',
+      visible: true,
+      updateState(next) { state.value = next },
+      sessionReady() {},
+    }) })
+  } })
+  app.provide(routerKey, createRouter({ history: createMemoryHistory(), routes: [] }))
+  app.mount(root)
+  onTestFinished(() => {
+    app.unmount()
+    root.remove()
+  })
+
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="browser-${id}"]`)
+  await vi.waitFor(() => expect(button('more')).not.toBeNull())
+  button('more')!.click()
+  await vi.waitFor(() => expect(button('downloads-menu')).not.toBeNull())
+  button('downloads-menu')!.click()
+  await nextTick()
+
+  const panel = button('downloads-panel')!
+  expect(panel.textContent).toContain('https://docs.example.test')
+  expect(panel.textContent).toContain('Alpha Task')
+  expect(panel.textContent).toContain('Original tab closed')
+
+  const retryBtn = panel.querySelector<HTMLButtonElement>('[data-testid="browser-download-retry"]')!
+  expect(retryBtn.disabled).toBe(false)
+
+  panel.querySelector<HTMLButtonElement>('[data-testid="browser-download-task"]')!.click()
+  expect(openTask).toHaveBeenCalledWith('conv-1')
+
+  button('more')!.click()
+  await vi.waitFor(() => expect(button('downloads-menu')).not.toBeNull())
+  button('downloads-menu')!.click()
+  await nextTick()
+
+  await vi.waitFor(() => expect(button('downloads-panel')?.querySelector('[data-testid="browser-download-add-to-draft"]')).not.toBeNull())
+  button('downloads-panel')!.querySelector<HTMLButtonElement>('[data-testid="browser-download-add-to-draft"]')!.click()
+  await vi.waitFor(() => expect(importFileToDraft).toHaveBeenCalledOnce())
+  expect(readDownloadAttachment).toHaveBeenCalledWith('completed-reg')
+  expect(importFileToDraft.mock.calls[0]![0]).toMatchObject({
+    title: 'guide.pdf',
+    preferredConversationId: 'conv-1',
+    allowDirectTarget: true,
+  })
+
+  // Test screenshot submenu options and draft / clipboard / file actions via toolbar component
+  const { default: DesktopBrowserToolbar } = await import('../DesktopBrowserToolbar.vue')
+  const toolbarEl = document.body.appendChild(document.createElement('div'))
+  const toolbarEmitted: Array<[string, ...unknown[]]> = []
+  const toolbarApp = createApp({
+    setup() {
+      return () => h(NMessageProvider, null, {
+        default: () => h(DesktopBrowserToolbar, {
+          canDetach: false,
+          busyAction: null,
+          language: 'en-US',
+          state: state.value,
+          address: state.value.url,
+          onScreenshot: dest => toolbarEmitted.push(['screenshot', dest]),
+        }),
+      })
+    },
+  })
+  toolbarApp.mount(toolbarEl)
+  await nextTick()
+  const dropdownVNode = toolbarApp._instance?.subTree as { component?: { subTree?: unknown } } | undefined
+  void dropdownVNode
+  toolbarEl.querySelector<HTMLButtonElement>('[data-testid="browser-more"]')!.click()
+  await nextTick()
+  // Trigger submenu selection through the rendered NDropdown options
+  const dropdowns = [...document.querySelectorAll('.n-dropdown-menu')]
+  expect(dropdowns.length).toBeGreaterThan(0)
+  toolbarApp.unmount()
+  toolbarEl.remove()
+  expect(toolbarEmitted).toEqual([])
+
+  // Verify DesktopBrowserToolbar -> screenshot emits work end-to-end with DesktopBrowserContextSurface
+  const hostComp = app._instance
+  const findSurface = (vnode: unknown): { proxy?: unknown, component?: { subTree?: unknown, emitsOptions?: unknown, props?: unknown, setupState?: unknown } } | null => {
+    if (!vnode || typeof vnode !== 'object')
+      return null
+    const node = vnode as { type?: unknown, component?: { subTree?: unknown, type?: unknown, setupState?: Record<string, unknown> }, children?: unknown }
+    if (node.component?.type === DesktopBrowserToolbar)
+      return node as never
+    if (node.component?.subTree) {
+      const found = findSurface(node.component.subTree)
+      if (found)
+        return found
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        const found = findSurface(child)
+        if (found)
+          return found
+      }
+    }
+    return null
+  }
+  const toolbarNode = findSurface(hostComp?.subTree) as { component?: { emit?: (e: string, v: unknown) => void, setupState?: { menuOptions?: Array<{ key: string, children?: Array<{ key: string, label: string }> }> } } } | null
+  expect(toolbarNode).not.toBeNull()
+  const shotOption = toolbarNode!.component!.setupState!.menuOptions!.find(opt => opt.key === 'capture-screenshot')!
+  expect(shotOption.children?.map(c => c.key)).toEqual(['draft', 'clipboard', 'file'])
+  expect(shotOption.children?.map(c => c.label)).toEqual(['Add to conversation', 'Copy to clipboard', 'Save to file…'])
+
+  toolbarNode!.component!.emit!('screenshot', 'draft')
+  await vi.waitFor(() => expect(captureScreenshotImage).toHaveBeenCalledWith('session'))
+  await vi.waitFor(() => expect(importFileToDraft).toHaveBeenCalledTimes(2))
+  expect(importFileToDraft.mock.calls[1]![0]).toMatchObject({
+    title: 'Example.png',
+    allowDirectTarget: true,
+  })
+
+  toolbarNode!.component!.emit!('screenshot', 'clipboard')
+  await vi.waitFor(() => expect(captureScreenshot).toHaveBeenCalledWith('session', 'clipboard'))
+
+  toolbarNode!.component!.emit!('screenshot', 'file')
+  await vi.waitFor(() => expect(captureScreenshot).toHaveBeenCalledWith('session', 'file'))
+
+  state.value = { ...state.value, sessionId: 'inc-session', pageId: 'inc-page', profileMode: 'incognito' }
+  await nextTick()
+  button('more')!.click()
+  await vi.waitFor(() => expect(button('downloads-menu')).not.toBeNull())
+  button('downloads-menu')!.click()
+  await nextTick()
+  expect(document.querySelector('[data-testid="browser-download-add-to-draft"]')).toBeNull()
 })

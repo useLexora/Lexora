@@ -4,6 +4,7 @@ export { createChatAgentActivityProjector } from './model/transcript/chatAgentAc
 export { createChatAgentTurnReducer } from './model/transcript/chatAgentTurn'
 export { projectDesktopTerminalTranscript } from './model/transcript/terminalTranscript'
 export { createFileLinkMenu } from './state/artifacts/createFileLinkMenu'
+export { createWebLinkMenu } from './state/context-panel/createWebLinkMenu'
 export { useTaskResourcePanel } from './state/context-panel/useTaskResourcePanel'
 export { matchesDraftRecovery } from './state/drafts/matchedDraftRecovery'
 

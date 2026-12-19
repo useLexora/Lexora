@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
+import type { ScreenshotDestination } from '@buddy-shared/browser/browserPreferences'
 import type { DropdownOption, TooltipInst } from 'naive-ui'
 
 import type { Component } from 'vue'
@@ -19,16 +20,18 @@ import {
   Globe16Regular,
   LockClosed16Regular,
   Open20Regular,
+  Search20Regular,
   Stop16Regular,
   TabInPrivate20Regular,
   Warning16Regular,
 } from '@vicons/fluent'
-import { computed, h, useId, useTemplateRef } from 'vue'
+import { computed, h, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
 import { getBrowserToolbarMenuActions } from './browserToolbarMenu'
+import DesktopBrowserSiteInfo from './DesktopBrowserSiteInfo.vue'
 import DesktopBrowserToolbarMenu from './DesktopBrowserToolbarMenu.vue'
 import DesktopBrowserZoomControls from './DesktopBrowserZoomControls.vue'
 
@@ -47,6 +50,7 @@ const emit = defineEmits<{
   back: []
   forward: []
   menu: [action: BrowserToolbarMenuActionKey]
+  screenshot: [destination: ScreenshotDestination | 'draft']
   navigate: []
   reload: []
   stop: []
@@ -55,13 +59,20 @@ const emit = defineEmits<{
 defineSlots<{ control?: () => unknown }>()
 const address = defineModel<string>('address', { required: true })
 const addressId = useId()
+const addressInput = useTemplateRef<HTMLInputElement>('addressInput')
+defineExpose({
+  focusAddress() {
+    addressInput.value?.focus({ preventScroll: true })
+    addressInput.value?.select()
+  },
+})
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
 
 const securityKind = computed(() => props.state?.pendingUrl ? 'pending' : props.state?.security.kind ?? 'blank')
 const securityIcon = computed(() => {
   const kind = securityKind.value
-  if (kind === 'certificate-error' || kind === 'insecure')
+  if (kind === 'certificate-error' || kind === 'insecure' || (kind === 'secure' && props.state?.error))
     return Warning16Regular
   if (kind === 'secure')
     return LockClosed16Regular
@@ -75,6 +86,8 @@ const securityLabel = computed(() => {
     return t('desktop.context.browserSecurityBlank')
   if (security.kind === 'certificate-error')
     return t('desktop.context.browserSecurityCertificateError')
+  if (props.state?.error)
+    return t('desktop.browser.siteConnectionFailed')
   if (security.kind === 'insecure')
     return t('desktop.context.browserSecurityInsecure')
   if (security.kind === 'local') {
@@ -84,13 +97,24 @@ const securityLabel = computed(() => {
   }
   return t('desktop.context.browserSecuritySecure')
 })
+const siteInfoOpen = shallowRef(false)
+watch([
+  () => props.state?.sessionId,
+  () => props.state?.pageId,
+  () => props.state?.profileMode,
+  () => props.state?.security.origin,
+  () => props.state?.status,
+  () => props.state?.visible,
+  securityKind,
+], () => siteInfoOpen.value = false)
 const isLoading = computed(() => props.state?.status === 'loading')
 const isIncognito = computed(() => props.state?.profileMode === 'incognito')
 const menuIconByAction = {
   'capture-screenshot': { component: Camera20Regular },
   'close-devtools': { name: 'browserDevToolsActive' },
-  'enter-incognito': { component: TabInPrivate20Regular },
-  'exit-incognito': { component: TabInPrivate20Regular },
+  'find-in-page': { component: Search20Regular },
+  'new-incognito-tab': { component: TabInPrivate20Regular },
+  'open-private-url': { component: TabInPrivate20Regular },
   'move-to-window': { component: DetachWindowIcon },
   'open-devtools': { name: 'browserDevTools' },
   'open-external': { component: Open20Regular },
@@ -99,9 +123,9 @@ const menuIconByAction = {
 const actions = computed(() => getBrowserToolbarMenuActions({
   canDetach: props.canDetach,
   busyAction: props.busyAction,
-  controller: props.state?.controller ?? 'human',
   devToolsOpen: props.state?.devToolsOpen ?? false,
-  profileMode: props.state?.profileMode ?? 'default',
+  findDisabled: props.state?.status !== 'ready' || props.picking,
+  incognito: isIncognito.value,
   url: props.state?.url ?? 'about:blank',
 }))
 const menuOptions = computed<DropdownOption[]>(() => {
@@ -123,6 +147,13 @@ const menuOptions = computed<DropdownOption[]>(() => {
       icon: () => h(DesktopIcon, { 'aria-hidden': true, ...menuIconByAction[action.key] }),
       key: action.key,
       label: t(action.labelKey),
+      children: action.key === 'capture-screenshot'
+        ? [
+            { key: 'draft', label: t('desktop.browser.screenshotToDraft') },
+            { key: 'clipboard', label: t('desktop.browser.screenshotClipboard') },
+            { key: 'file', label: t('desktop.browser.screenshotFile') },
+          ]
+        : undefined,
       props: action.checked === undefined
         ? undefined
         : {
@@ -135,6 +166,11 @@ const menuOptions = computed<DropdownOption[]>(() => {
 })
 
 function handleMenuAction(value: string | number): void {
+  if (value === 'file' || value === 'clipboard' || value === 'draft') {
+    if (actions.value.some(action => action.key === 'capture-screenshot' && !action.disabled))
+      emit('screenshot', value)
+    return
+  }
   const action = actions.value.find(action => action.key === value)
   if (action && !action.disabled)
     emit('menu', action.key)
@@ -206,19 +242,27 @@ function selectAddress(event: FocusEvent): void {
       class="desktop-browser-toolbar__address-shell flex min-w-0 h-9 flex-1 items-center border-1 border-solid border-transparent rounded-[0.625rem] bg-subtle focus-within:outline-solid focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-[-2px] hover:border-border focus-within:border-transparent focus-within:bg-surface"
       :data-security-kind="securityKind"
     >
-      <ContentWindowTooltip placement="top">
-        <template #trigger>
-          <span
-            class="desktop-browser-toolbar__security grid w-8 h-full flex-none place-items-center text-muted"
-            data-testid="browser-security"
-          >
-            <DesktopIcon aria-hidden="true" :component="securityIcon" />
-          </span>
+      <ContentWindowPopover v-model:show="siteInfoOpen" over-browser trigger="manual" placement="bottom-start" :show-arrow="false" :animated="false">
+        <template #trigger="anchorProps">
+          <ContentWindowTooltip placement="top" :disabled="siteInfoOpen">
+            <template #trigger>
+              <button
+                v-bind="anchorProps" type="button" :disabled="!state" data-testid="browser-security"
+                class="desktop-browser-toolbar__security grid w-8 h-8 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer hover:bg-hover ui-focus-ring"
+                :aria-label="t('desktop.browser.siteInfo')" :aria-description="securityLabel" :aria-expanded="siteInfoOpen"
+                @click="siteInfoOpen = !siteInfoOpen"
+              >
+                <DesktopIcon aria-hidden="true" :component="securityIcon" />
+              </button>
+            </template>
+            <span role="tooltip">{{ securityLabel }}</span>
+          </ContentWindowTooltip>
         </template>
-        <span role="tooltip">{{ securityLabel }}</span>
-      </ContentWindowTooltip>
+        <DesktopBrowserSiteInfo v-if="siteInfoOpen && state" :state="state" :language="language" :security-label="securityLabel" @close="siteInfoOpen = false" />
+      </ContentWindowPopover>
       <input
         :id="addressId"
+        ref="addressInput"
         v-model="address"
         :disabled="!state"
         class="desktop-browser-toolbar__address min-w-0 h-full flex-1 border-0 bg-transparent text-strong text-[0.78rem] pt-0 pr-[0.625rem] pb-0 pl-0"

@@ -145,7 +145,16 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
   function canOpenInGroup(tab: TaskContextTab, groupId: string) {
     return groupId !== 'main' && isGroupAvailable(groupId) && canPresentTab(tab)
   }
-  async function transfer(from: string, target: string, tab?: { id: string, beforeId?: string | null, placement?: ContentWindowPlacement, inactive?: boolean }): Promise<string | null> {
+  async function revealIndependentBrowser(id: string, isCurrent: () => boolean) {
+    const tab = context.allTabs.value.find(item => item.id === id)
+    if (tab?.kind !== 'browser' || (tab.scope !== 'independent' && tab.scope !== 'workspace'))
+      return false
+    const selection = context.selectionScope.value
+    const hiddenSource = () => selection === context.selectionScope.value && context.groupOf(id) === 'main'
+      && context.allTabs.value.includes(tab) && !context.tabs.value.includes(tab) && isCurrent()
+    return hiddenSource() && await transfer('main', 'new', { id, hiddenSource }) !== null
+  }
+  async function transfer(from: string, target: string, tab?: { id: string, beforeId?: string | null, placement?: ContentWindowPlacement, inactive?: boolean, hiddenSource?: () => boolean }): Promise<string | null> {
     const owner = host.value
     const ids = tab ? [tab.id] : context.groupTabs(from).map(tab => tab.id)
     const openingEmpty = !tab && from === 'main' && target === 'new' && !ids.length
@@ -187,7 +196,7 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
         await ensure(id, owner, tab?.placement, tab?.inactive ? { inactive: true } : undefined)
       const members = context.groupTabs(from)
       const current = tab
-        ? members.some(member => member.id === tab.id)
+        ? tab.hiddenSource?.() ?? members.some(member => member.id === tab.id)
         : members.length === ids.length && members.every((member, index) => member.id === ids[index])
           && (from !== 'main' || context.selectionScope.value === scope)
       if (host.value !== owner || !current || !allowed() || (!returning && id !== 'main' && !owner.has(id)))
@@ -244,6 +253,7 @@ export function useContextPanelWindows(context: Context, closeGroup: (id: string
   onScopeDispose(() => host.value = null)
   return {
     canTransferTab,
+    revealIndependentBrowser,
     isGroupAvailable,
     canPresentTab,
     canInsertTab,

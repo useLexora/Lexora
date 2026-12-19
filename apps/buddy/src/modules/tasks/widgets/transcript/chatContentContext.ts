@@ -1,6 +1,6 @@
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { Component } from 'vue'
-import type { FileLinkMenuProvider } from '@/shared/ui/markdown/fileLinkMenu'
+import type { FileLinkMenuProvider, WebLinkOpenMode } from '@/shared/ui/markdown/fileLinkMenu'
 import type { MarkdownImageResolver } from '@/shared/ui/markdown/markdownImage'
 import { createInjectionState } from '@vueuse/core'
 import { computed, inject, onScopeDispose } from 'vue'
@@ -10,10 +10,11 @@ interface ChatContentContext {
   presentationOnly?: boolean
   terminalRenderer?: Component
   toolImageRenderer?: Component
-  openWebLink: (url: string) => void
+  openWebLink: (url: string, mode?: WebLinkOpenMode, source?: ContextPanelSource) => void
   canPreviewFile: (path: string) => boolean
   previewFile: (path: string, source?: ContextPanelSource) => void
   fileLinkMenu?: (href: string, source?: ContextPanelSource) => ReturnType<FileLinkMenuProvider>
+  webLinkMenu?: (href: string, source?: ContextPanelSource) => ReturnType<FileLinkMenuProvider>
   createImageResolver?: (conversationId?: string, branchId?: string) => MarkdownImageResolver
   onLinkError?: (error: unknown) => void
   writeClipboardText: (text: string, html?: string) => Promise<void>

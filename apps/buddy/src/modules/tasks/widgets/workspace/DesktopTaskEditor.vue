@@ -10,6 +10,7 @@ import { DesktopMcpDialog } from '@/modules/settings/ui'
 import { provideSpeechScope } from '@/modules/speech'
 import { createChatImageResolver } from '@/modules/tasks/state/artifacts/createChatImageResolver'
 import { createFileLinkMenu } from '@/modules/tasks/state/artifacts/createFileLinkMenu'
+import { createWebLinkMenu } from '@/modules/tasks/state/context-panel/createWebLinkMenu'
 import { provideConversationMcpPanel } from '@/modules/tasks/state/runs/conversationMcpPanel'
 import { provideConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
 import { useConversationStatus } from '@/modules/tasks/state/runs/useConversationStatus'
@@ -106,10 +107,13 @@ watch([notificationTargetMessageId, () => taskResultIntent.value?.location], ([m
     viewMode.value = 'chat'
 }, { flush: 'sync', immediate: true })
 useProvideChatContent({
-  openWebLink: contextActions.openWebLink,
+  openWebLink: (url, mode, source) => {
+    void contextActions.openWebLink(url, source, mode)
+  },
   canPreviewFile: contextActions.canPreviewFile,
   previewFile: contextActions.previewFile,
   fileLinkMenu: createFileLinkMenu({ resources: contextActions, task: () => tasks, artifacts: artifactActions, files: requireDesktopApi().localChat.taskFiles, opening: useFileOpening()!, language: () => language.value, writeClipboardText: clipboard.writeText }),
+  webLinkMenu: createWebLinkMenu({ resources: contextActions, conversationId: () => tasks.session.activeTaskId.value, language: () => language.value, writeClipboardText: clipboard.writeText }),
   createImageResolver: (conversationId, branchId) => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve, branchId),
   onLinkError: contextActions.onFileError,
   writeClipboardText: clipboard.writeText,

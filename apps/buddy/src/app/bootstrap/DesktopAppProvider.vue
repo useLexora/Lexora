@@ -38,6 +38,7 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { useProvideWorkbenchUi } from '@/shared/ui/contributions/workbenchUiContext'
 import { useProvideDesktopUi } from '@/shared/ui/desktopUiContext'
+import { useProvideBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import ReferenceTargetPicker from '@/shared/ui/selection/ReferenceTargetPicker.vue'
 import { useReferenceTargetPicker } from '@/shared/ui/selection/useReferenceTargetPicker'
 import { workbenchSelectionReferencesKey } from '@/shared/ui/selection/workbenchSelectionReferences'
@@ -55,6 +56,7 @@ import { useDesktopPages } from '../router/useDesktopPages'
 import { useDesktopShellState } from '../shell/useDesktopShellState'
 import { resolveUserProfile } from '../shell/userProfile'
 import { closeConfirmations, confirmViewClose } from '../workbench/closeConfirmation'
+import { createBrowserDraftAttachmentHost } from '../workbench/createBrowserDraftAttachmentHost'
 import { createWorkbenchDataPort } from '../workbench/createWorkbenchDataPort'
 import { desktopWorkbenchKey } from '../workbench/desktopWorkbenchContext'
 import { createContextMovePreparation } from '../workbench/prepareContextMove'
@@ -161,6 +163,12 @@ onScopeDispose(() => {
 useProvideWorkbenchUi({ anchors, panes: paneRegistry, controlRenderer: DesktopExtensionControl, slotRenderer: DesktopExtensionSlot, menuRenderer: DesktopExtensionMenu })
 const ui = useExtensionUiContributions(extensions.installed, workbench.controller.configuration)
 function extensionWindow(viewId: string) {
+  if (viewId.startsWith('browser:')) {
+    const group = getResources().groupOf(viewId.slice('browser:'.length))
+    if (group === 'main')
+      return null
+    return contentWindows.windows.value.find(entry => entry.kind === 'context' && entry.id === group && !entry.window.closed)
+  }
   const { views } = workbench.controller.layout
   const view = views[viewId]
   if (view?.location !== 'context')
@@ -200,6 +208,12 @@ onScopeDispose(workbench.controller.subscribe(() => void nextTick(extensionViews
 const selectedTask = workbench.activeTask
 const resources = useTaskResourcePanel({
   guestCatalog,
+  browserTabTasks: {
+    title: id => taskIndex.index.tasks.value.find(task => task.id === id)?.title,
+    loadTitles: async ids => new Map((await api.localChat.conversations.getHistoryEntries(ids)).map(({ conversation }) => [conversation.id, conversation.title])),
+    revealTask: workbench.revealTask,
+    revealDraft: workbench.openRecoveredDraft,
+  },
   scopeSpaceIds: useTaskResourceSpaces({ controller: workbench.controller, pool: workbench.pool, tasks: taskIndex.index.tasks }),
   activeConversationId: workbench.activeTaskId,
   activeDraftId: computed(() => selectedTask.value?.workspace.composer.draftId.value ?? null),
@@ -402,6 +416,17 @@ const navigation = useDesktopNavigation({
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })
 provide(reviewOperationKey, navigation.reviewOperation)
+useProvideBrowserDraftAttachmentHost(createBrowserDraftAttachmentHost({
+  references: workbench.selectionReferences,
+  controller: workbench.controller,
+  pool: workbench.pool,
+  taskIndex,
+  router,
+  chooseTarget,
+  prepareNewTaskInput: workbench.prepareNewTaskInput,
+  showTaskInput: workbench.showTaskInput,
+  openTask: conversationId => navigation.openTask(conversationId),
+}))
 const recoveryWorkspace = computed(() => router.currentRoute.value.path === '/tasks' ? workbench.focusedTask.value?.workspace ?? null : null)
 async function openRecoveryTask(id: string, branchId: string, signal: AbortSignal) {
   await ready

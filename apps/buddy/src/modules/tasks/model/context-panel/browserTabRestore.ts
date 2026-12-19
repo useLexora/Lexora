@@ -1,5 +1,6 @@
 import type { DesktopBrowserState } from '@buddy-shared/browser/browserDesktopApi'
 import type { TaskBrowserContextTab } from './taskContextPanel'
+import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { isSensitiveBrowserParameter } from '@buddy-shared/browser/browserUrlPrivacy'
 import { taskFileTargetSchema } from '@buddy-shared/files/taskFileApi'
 import { z } from 'zod'
@@ -32,7 +33,7 @@ export function browserTaskId(tab: TaskBrowserContextTab) {
 }
 
 export function snapshotBrowserTab(tab: TaskBrowserContextTab, state?: DesktopBrowserState): TaskBrowserContextTab | null {
-  if (tab.browserKey?.startsWith('agent:') || state?.owner || state?.profileMode === 'incognito')
+  if (tab.browserKey?.startsWith('agent:') || tab.browserKey?.startsWith(INCOGNITO_TAB_PREFIX) || state?.owner || state?.profileMode === 'incognito')
     return null
   if (!state || state.url === 'about:blank')
     return tab

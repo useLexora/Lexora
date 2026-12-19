@@ -60,9 +60,10 @@ function fixture(spaces: readonly LocalSpace[] = []) {
   })
   const guestCatalog = new BrowserGuestCatalog(browser)
   onTestFinished(() => guestCatalog.dispose())
-  const panel = scope.run(() => useTaskResourcePanel({ ...options, guestCatalog, autoCollapse: shallowRef(false), linkOpening: shallowRef('in-app'), spaces: shallowRef(spaces), activeRunId: shallowRef(null), browser, changeSets: shallowRef([]), runOutputs, files, fileOpening, openFile }))!
+  const linkOpening = shallowRef<'in-app' | 'system'>('in-app')
+  const panel = scope.run(() => useTaskResourcePanel({ ...options, guestCatalog, autoCollapse: shallowRef(false), linkOpening, spaces: shallowRef(spaces), activeRunId: shallowRef(null), browser, changeSets: shallowRef([]), runOutputs, files, fileOpening, openFile }))!
   const release = () => gate.resolve({ sessionId: 'session', conversationId: 'conversation' } as DesktopBrowserState)
-  return { activeConversationId, mode, browser, panel, detachedClose, childOpened, stateChanged, release, runOutputs, scope, files, documents, fileOpening, openFile, onError: options.onError, sessionOpen: () => sessionOpen }
+  return { activeConversationId, mode, linkOpening, browser, panel, detachedClose, childOpened, stateChanged, release, runOutputs, scope, files, documents, fileOpening, openFile, onError: options.onError, sessionOpen: () => sessionOpen }
 }
 
 function browserPage(sessionId: string, conversationId: string | null = null): DesktopBrowserState {
@@ -583,5 +584,90 @@ describe('resource panel operations', () => {
     expect(await f.panel.closeTab('browser:conversation')).toBe(false)
     expect(f.panel.activeTab.value?.kind).toBe('browser')
     expect(f.panel.tabs.value.map(tab => tab.kind)).toEqual(['browser'])
+  })
+
+  it('opens a web link in a new independent in-app tab without overwriting existing browser tabs or preferences', async () => {
+    const f = fixture()
+    const windowOpen = vi.fn()
+    vi.stubGlobal('window', { open: windowOpen })
+    try {
+      f.browser.ensureSession = async (conversationId, key) => ({ sessionId: key ?? 'default', conversationId } as DesktopBrowserState)
+      const original = { conversationId: 'conversation', runId: 'run-1' }
+      const nextSource = { conversationId: 'conversation', runId: 'run-2' }
+
+      await f.panel.openWebLink('https://original.example/', original)
+      expect(f.panel.tabs.value.map(tab => tab.id)).toEqual(['browser:conversation'])
+      expect(f.panel.activeBrowserState.value).toMatchObject({ sessionId: 'default', url: 'https://original.example/' })
+
+      await f.panel.openWebLink('https://second.example/', nextSource, 'in-app-new-tab')
+      await f.panel.openWebLink('https://third.example/', nextSource, 'in-app-new-tab')
+
+      expect(f.panel.tabs.value).toHaveLength(3)
+      const [firstTab, secondTab, thirdTab] = f.panel.tabs.value
+      expect(firstTab).toMatchObject({ id: 'browser:conversation', source: original })
+      expect(secondTab).toMatchObject({ kind: 'browser', conversationId: 'conversation', scope: 'task:conversation', source: nextSource, browserKey: expect.any(String) })
+      expect(thirdTab).toMatchObject({ kind: 'browser', conversationId: 'conversation', scope: 'task:conversation', source: nextSource, browserKey: expect.any(String) })
+      expect(secondTab!.id).not.toBe(thirdTab!.id)
+      expect(f.panel.browserStates.value[firstTab!.id]).toMatchObject({ sessionId: 'default', url: 'https://original.example/' })
+      expect(f.panel.browserStates.value[secondTab!.id]).toMatchObject({ url: 'https://second.example/' })
+      expect(f.panel.browserStates.value[thirdTab!.id]).toMatchObject({ url: 'https://third.example/' })
+      expect(f.panel.activeTab.value?.id).toBe(thirdTab!.id)
+      expect(f.linkOpening.value).toBe('in-app')
+      expect(windowOpen).not.toHaveBeenCalled()
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('routes one-off system and in-app-new-tab actions without mutating the global linkOpening preference', async () => {
+    const f = fixture()
+    const windowOpen = vi.fn()
+    vi.stubGlobal('window', { open: windowOpen })
+    try {
+      f.browser.ensureSession = async (conversationId, key) => ({ sessionId: key ?? 'default', conversationId } as DesktopBrowserState)
+
+      await f.panel.openWebLink('https://external-once.example/', undefined, 'system')
+      expect(windowOpen).toHaveBeenCalledWith('https://external-once.example/', '_blank', 'noopener,noreferrer')
+      expect(f.panel.tabs.value).toEqual([])
+      expect(f.linkOpening.value).toBe('in-app')
+
+      f.linkOpening.value = 'system'
+      await f.panel.openWebLink('https://default-system.example/')
+      expect(windowOpen).toHaveBeenLastCalledWith('https://default-system.example/', '_blank', 'noopener,noreferrer')
+      expect(f.panel.tabs.value).toEqual([])
+
+      await f.panel.openWebLink('https://in-app-once.example/', { conversationId: 'conversation', runId: 'run-1' }, 'in-app-new-tab')
+      expect(f.panel.tabs.value).toHaveLength(1)
+      expect(f.panel.tabs.value[0]).toMatchObject({ kind: 'browser', conversationId: 'conversation', browserKey: expect.any(String) })
+      expect(f.panel.activeBrowserState.value).toMatchObject({ url: 'https://in-app-once.example/' })
+      expect(f.linkOpening.value).toBe('system')
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects non-http web link URLs across all open modes', async () => {
+    const f = fixture()
+    const windowOpen = vi.fn()
+    const navigate = vi.fn(async () => {
+      throw new Error('unexpected navigate')
+    })
+    f.browser.navigate = navigate
+    vi.stubGlobal('window', { open: windowOpen })
+    try {
+      for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'mailto:a@b.com']) {
+        await f.panel.openWebLink(bad, undefined, 'default')
+        await f.panel.openWebLink(bad, undefined, 'in-app-new-tab')
+        await f.panel.openWebLink(bad, undefined, 'system')
+      }
+      expect(windowOpen).not.toHaveBeenCalled()
+      expect(navigate).not.toHaveBeenCalled()
+      expect(f.panel.tabs.value).toEqual([])
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

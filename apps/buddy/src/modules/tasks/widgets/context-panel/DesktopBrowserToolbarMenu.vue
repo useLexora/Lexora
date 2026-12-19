@@ -9,6 +9,7 @@ import { computed, h, nextTick, onScopeDispose, shallowReactive, shallowRef, use
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowDropdown, ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import DesktopBrowserDownloads from './DesktopBrowserDownloads.vue'
 
 const props = defineProps<{
@@ -19,6 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [key: string | number] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
+const draftAttachmentHost = useBrowserDraftAttachmentHost()
 const moreButton = useTemplateRef<HTMLButtonElement>('moreButton')
 const menuOpen = shallowRef(false)
 const downloadsOpen = shallowRef(false)
@@ -106,6 +108,48 @@ async function runAction(id: string, action: BrowserDownloadAction) {
   if (action === 'cancel' || !ok)
     void refresh()
 }
+
+async function addToDraft(item: BrowserDownload) {
+  const session = props.downloads
+  if (!session || session.profileMode === 'incognito' || !session.api.readDownloadAttachment || !draftAttachmentHost || pending.has(item.id))
+    return
+  const sessionId = session.sessionId
+  pending.add(item.id)
+  let attachment: Awaited<ReturnType<NonNullable<typeof session.api.readDownloadAttachment>>> | null = null
+  try {
+    attachment = await session.api.readDownloadAttachment(item.id)
+  }
+  catch {
+    if (!disposed) {
+      pending.delete(item.id)
+      message.error(t('desktop.context.browserDownloadAddToDraftFailed'))
+    }
+    return
+  }
+  if (disposed)
+    return
+  pending.delete(item.id)
+  downloadsOpen.value = false
+  const file = new File([Uint8Array.from(attachment.bytes)], attachment.name, { type: attachment.mimeType })
+  const outcome = await draftAttachmentHost.importFileToDraft({
+    sourceViewId: session.sourceViewId,
+    title: item.filename,
+    preferredConversationId: item.conversationId ?? null,
+    allowDirectTarget: Boolean(item.conversationId),
+    isSourceValid: () => !disposed && props.downloads?.sessionId === sessionId,
+    readFile: async () => file,
+  })
+  if (disposed)
+    return
+  if (outcome.status === 'added')
+    message.success(t(outcome.isNewTask ? 'desktop.context.browserDownloadAddedToNewTask' : 'desktop.context.browserDownloadAddedToDraft', { title: outcome.targetTitle }))
+  else if (outcome.status === 'source-changed')
+    message.warning(t('desktop.chat.quoteTargetChanged'))
+  else if (outcome.status === 'unavailable')
+    message.warning(t('desktop.chat.quoteNoTarget'))
+  else if (outcome.status === 'import-failed')
+    message.error(t('desktop.context.browserDownloadAddToDraftFailed'))
+}
 </script>
 
 <template>
@@ -143,7 +187,7 @@ async function runAction(id: string, action: BrowserDownloadAction) {
     </template>
     <DesktopBrowserDownloads
       v-if="downloads" :session="downloads" :items="items" :failed="failed" :pending="pending" :language="language"
-      @retry="refresh" @action="runAction" @close="downloadsOpen = false"
+      @retry="refresh" @action="runAction" @add-to-draft="addToDraft" @close="downloadsOpen = false"
     />
   </ContentWindowPopover>
 </template>
