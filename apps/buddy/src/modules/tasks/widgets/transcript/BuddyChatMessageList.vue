@@ -101,6 +101,11 @@ useWorkbenchAnchor('task.history', () => historyElement.value)
 const buddies = inject(chatBuddyIdentitiesKey, null)
 const executionTree = useExecutionTree()
 const bindingProjector = createChatTranscriptBindingProjector()
+const awaitingOutputKey = computed(() => {
+  const activity = props.displayRows.at(-1)
+  const process = props.displayRows.at(-2)
+  return activity?.kind === 'activity' && process?.kind === 'agent-turn' && activity.turn.runId === process.turn.runId ? process.key : null
+})
 const bindings = computed(() => projected?.bindings ?? bindingProjector.project(props.displayRows, projected?.groups ?? executionTree?.groups.value))
 if (!projected) {
   const resources = createMountedTranscriptResources()
@@ -403,6 +408,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :result-usage="bindings.resultUsage.get(item.key) ?? null"
           :show-identity="item.showIdentity"
           :show-outcome="item.showOutcome"
+          :awaiting-output="item.key === awaitingOutputKey"
           :turn="item.turn"
           @activate-branch="emit('activateBranch', $event)"
           @regenerate="regenerate(bindings.resultTargets.get(item.key))"

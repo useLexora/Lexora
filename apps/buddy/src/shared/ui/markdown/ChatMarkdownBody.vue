@@ -55,13 +55,13 @@ provide(markdownHtmlContextKey, {
 
 const smoothStreamingOptions = {
   minCharsPerSecond: 30,
-  maxCharsPerSecond: 180,
-  targetLatencyMs: 1_200,
-  catchUpLatencyMs: 800,
-  catchUpThreshold: 480,
+  maxCharsPerSecond: 1_000,
+  targetLatencyMs: 300,
+  catchUpLatencyMs: 160,
+  catchUpThreshold: 120,
   maxCommitFps: 30,
   startDelayMs: 40,
-  maxCharsPerCommit: 6,
+  maxCharsPerCommit: 40,
 } satisfies SmoothMarkdownStreamOptions
 
 const reducedMotion = usePreferredReducedMotion()
