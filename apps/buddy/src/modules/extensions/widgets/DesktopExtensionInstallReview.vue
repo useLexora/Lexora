@@ -6,6 +6,7 @@ import { NAlert, NButton, NCheckbox, NEllipsis, NModal, NTag } from 'naive-ui'
 import { computed, shallowRef, watch } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
+import { extensionDisplay } from '../extensionDisplay'
 import { extensionLabels } from '../extensionLabels'
 import DesktopExtensionFileAssociations from './DesktopExtensionFileAssociations.vue'
 import DesktopExtensionReviewCapabilities from './DesktopExtensionReviewCapabilities.vue'
@@ -13,6 +14,7 @@ import DesktopExtensionReviewPermissions from './DesktopExtensionReviewPermissio
 
 const props = defineProps<{ review: ExtensionReview, language: string, busy: boolean }>()
 const emit = defineEmits<{ cancel: [], install: [applyUpdate: boolean, choices: FileOpeningChoice[], acceptUnverified: boolean] }>()
+const display = computed(() => extensionDisplay(props.review.manifest, props.language))
 const labels = computed(() => extensionLabels(props.language))
 const english = computed(() => props.language === 'en-US')
 const applyUpdate = shallowRef(true)
@@ -66,7 +68,7 @@ const source = computed(() => props.review.development ? (english.value ? 'Devel
       </span>
       <div class="min-w-0">
         <h2 class="m-0 text-fg text-[18px] font-semibold leading-[1.45] [overflow-wrap:anywhere]">
-          {{ review.manifest.name }}
+          {{ display.name }}
         </h2>
         <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
           <NEllipsis class="max-w-[220px]">
@@ -81,8 +83,8 @@ const source = computed(() => props.review.development ? (english.value ? 'Devel
         </div>
       </div>
     </div>
-    <p v-if="review.manifest.description" class="mt-3 mb-0 text-muted text-[13px] leading-[1.65] [overflow-wrap:anywhere]">
-      {{ review.manifest.description }}
+    <p v-if="display.description" class="mt-3 mb-0 text-muted text-[13px] leading-[1.65] [overflow-wrap:anywhere]">
+      {{ display.description }}
     </p>
 
     <NAlert v-if="unverified" class="mt-4" type="warning" :title="english ? 'Plugin contents differ from the catalog' : '插件内容与目录记录不一致'" data-testid="extension-verification-warning">

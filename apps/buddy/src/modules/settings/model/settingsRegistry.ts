@@ -1,3 +1,4 @@
+import type { ExtensionLocalizations } from '@buddy-shared/extensions/extensionLocalization'
 import type { ExtensionSettingItem, ExtensionSettingsExperimental } from '@buddy-shared/extensions/extensionSettings'
 import type { ExtensionShellContribution } from '@buddy-shared/extensions/extensionShell'
 import type { BuiltinSettingsCategory } from '@buddy-shared/settings/settingsCatalog'
@@ -37,6 +38,19 @@ export interface PluginSettingField {
   extensionId: string
   revision: string
   item: ExtensionSettingItem
+  localizations?: ExtensionLocalizations
+}
+
+export function pluginSettingDisplay({ item, localizations }: PluginSettingField, language: BuddyLocale): ExtensionSettingItem {
+  const translation = localizations?.[language]?.settings?.[item.id]
+  if (!translation)
+    return item
+  const { optionLabels } = translation
+  const text = { title: translation.title ?? item.title, description: translation.description ?? item.description }
+  if (item.type !== 'select' || !optionLabels)
+    return { ...item, ...text }
+  const options = item.options.map(option => Object.hasOwn(optionLabels, option.value) ? { ...option, label: optionLabels[option.value]! } : option)
+  return { ...item, ...text, options }
 }
 
 export interface ShellSettingsRow {

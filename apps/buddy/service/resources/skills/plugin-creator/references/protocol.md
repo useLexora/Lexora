@@ -24,7 +24,7 @@
 
 `<plugin-id>` 是占位符，填写时必须替换为新插件身份工具返回的 ID，或正在维护的源码清单中的既有 ID；后续声明中的占位符同样替换。宿主代码通过 `context.extension.id` 引用当前插件，不复制示例身份。作者署名 `author` 可选，支持 Unicode，最多 80 个用户可见字符，不含换行或控制字符；留空表示未署名。不符合规则时说明原因，给出候选并通过对话确定，不静默截断或替换。作者与显示名可变，ID 和末尾的调用名保持稳定。使用作者字段的包要求 Lexora 0.9.0 或更新版本。
 
-可选字段：`author`、`icon`（包内 SVG/PNG/JPEG/WebP，≤64 KiB）、`categories`、`tags`、宿主 `entry`、`dataVersion`。不要添加未定义的字段。命令、视图和挂载声明的 ID 以插件 ID 加 `.` 开头且不重复。文件路径相对包根，不能包含 `..` 或符号链接；最多 4096 个文件，其中非图片文件最多 512 个；归档最多 8192 个条目。单文件最多 64 MiB，压缩安装包最多 128 MiB，展开文件合计最多 256 MiB；目录安装、市场下载与构建使用相同预算。对话构建自动分块传输安装包，每块最多 256 KiB，不要把大包或二进制资源塞进普通 JSON 消息。源码编译仍受时间与内存限制，大型预构建 JS 库应使用 compiled 包。
+可选字段：`author`、[多语言文案 `localizations`](#多语言文案)、`icon`（包内 SVG/PNG/JPEG/WebP，≤64 KiB）、`categories`、`tags`、宿主 `entry`、`dataVersion`。不要添加未定义的字段。命令、视图和挂载声明的 ID 以插件 ID 加 `.` 开头且不重复。文件路径相对包根，不能包含 `..` 或符号链接；最多 4096 个文件，其中非图片文件最多 512 个；归档最多 8192 个条目。单文件最多 64 MiB，压缩安装包最多 128 MiB，展开文件合计最多 256 MiB；目录安装、市场下载与构建使用相同预算。对话构建自动分块传输安装包，每块最多 256 KiB，不要把大包或二进制资源塞进普通 JSON 消息。源码编译仍受时间与内存限制，大型预构建 JS 库应使用 compiled 包。
 
 `contributes` 内的声明结构如下。省略不用的项；每项权限和运行方式见对应专题，无需查找应用实现或复制某个示例清单。
 
@@ -50,6 +50,23 @@
 
 声明文件路径使用包内相对路径，`.ts` 文件名直接指向源码，编译工具负责产出运行文件。
 
+
+## 多语言文案
+
+在 `extension.json` 顶层用 `localizations`（类型 `ExtensionLocalizations`）补充 `zh-CN` 或 `en-US` 译文。原字段照常填写，宿主按当前界面语言逐字段覆盖，缺失时显示原文。中文为原文的插件通常只需提供 `en-US`；品牌名不变时省略译名，不要重复作者或翻译 ID。无需新增权限或脚本入口。
+
+```json
+{
+  "name": "喝水提醒",
+  "description": "定时提醒你喝水。",
+  "tags": ["健康", "提醒"],
+  "localizations": {
+    "en-US": { "name": "Water Reminder", "description": "Get regular reminders to drink water.", "tags": ["Health", "Reminders"] }
+  }
+}
+```
+
+译文不能留空。`name` 最多 100 字符，`description` 最多 500 字符，`tags` 整组替换（1–16 项，每项最多 40 字符）。插件市场可按原文和译文搜索。系统通知的插件名前缀使用当前语言的名称；`contributes.navigation.title` 与原 `name` 相同时，侧栏和页面默认标题也跟随译名，独立命名的入口保持原文。目录和安装包使用同一份清单，不要只改目录。`settings` 用于[原生设置](settings.md#设置译文)。`themeLabels` 按 `contributes.themes` 声明的完整 ID 翻译外观设置中的配色主题名，例如 `"themeLabels": { "example.ocean.light": "Sea Salt" }`，每项最多 100 字符。清单不翻译命令、视图内容或配置值。旧宿主可能只显示原文。
 
 ## 执行范围
 

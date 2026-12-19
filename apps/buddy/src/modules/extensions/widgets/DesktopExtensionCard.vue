@@ -10,6 +10,7 @@ import { NButton, NDropdown, NEllipsis, NTag, NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
+import { extensionDisplay } from '../extensionDisplay'
 import { extensionLabels } from '../extensionLabels'
 import { extensionCardActions } from '../state/extensionCardActions'
 import DesktopExtensionCompatibilityHint from './DesktopExtensionCompatibilityHint.vue'
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   progress: []
   dismissInstall: []
 }>()
+const display = computed(() => extensionDisplay(props.item.manifest, props.language))
 const labels = computed(() => extensionLabels(props.language))
 const pending = computed(() => props.item.pending ?? props.unavailablePending)
 const update = computed(() => props.catalogUpdate ?? pending.value)
@@ -87,7 +89,7 @@ function handleAction(key: string | number) {
       <DesktopPluginIcon :src="item.iconUrl" :size="28" />
       <div class="min-w-0 flex-1">
         <h2 class="m-0 min-w-0 text-strong text-[14px] font-600 leading-[1.5]">
-          <NEllipsis>{{ item.manifest.name }}</NEllipsis>
+          <NEllipsis>{{ display.name }}</NEllipsis>
         </h2>
         <p class="flex min-w-0 items-center gap-2 mt-1 mr-0 mb-0 ml-0 text-muted text-[11px]">
           <span class="flex-none">{{ item.manifest.version }}</span>
@@ -116,8 +118,8 @@ function handleAction(key: string | number) {
       </div>
     </header>
     <div class="grid min-w-0 flex-none gap-[6px]">
-      <NEllipsis v-if="item.manifest.description" :line-clamp="item.error && !item.incompatibility ? 1 : 2" class="text-muted text-[13px] leading-[1.6]">
-        {{ item.manifest.description }}
+      <NEllipsis v-if="display.description" :line-clamp="item.error && !item.incompatibility ? 1 : 2" class="text-muted text-[13px] leading-[1.6]">
+        {{ display.description }}
       </NEllipsis>
       <NEllipsis v-if="item.error && !item.incompatibility" :line-clamp="1" class="extension-card__error text-danger font-mono">
         {{ item.error }}
@@ -125,7 +127,7 @@ function handleAction(key: string | number) {
     </div>
     <footer class="mt-auto flex min-w-0 flex-none flex-col gap-2">
       <DesktopExtensionInstallationStatus v-if="installation" :installation="installation" :job="job" :language="language" @progress="emit('progress')" @dismiss="emit('dismissInstall')" />
-      <DesktopExtensionTags v-else :tags="item.manifest.tags" />
+      <DesktopExtensionTags v-else :tags="display.tags" />
       <div class="flex min-w-0 flex-wrap items-center gap-1">
         <NTooltip v-if="pending" :disabled="!!pending.incompatibility">
           <template #trigger>

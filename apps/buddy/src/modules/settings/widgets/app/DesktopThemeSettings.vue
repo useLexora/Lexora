@@ -8,6 +8,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import DesktopSelect from '@/shared/ui/select/DesktopSelect.vue'
 import { useDesktopTheme } from '@/theme/useDesktopTheme'
+import { useSettingsContext } from '../../settingsContext'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
 import DesktopThemeOption from './DesktopThemeOption.vue'
@@ -21,6 +22,7 @@ interface ThemeOption extends SelectOption {
 const props = defineProps<{ language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
 const { snapshot } = useDesktopTheme()
+const { registry } = useSettingsContext()
 const message = useMessage()
 const pending = shallowRef(false)
 const options = computed<Array<SelectGroupOption | SelectOption>>(() => {
@@ -28,13 +30,16 @@ const options = computed<Array<SelectGroupOption | SelectOption>>(() => {
     type: 'group',
     key: appearance,
     label: t(appearance === 'light' ? 'desktop.settings.themeLight' : 'desktop.settings.themeDark'),
-    children: snapshot.value.themes.filter(theme => theme.appearance === appearance).map(theme => ({
-      label: theme.label,
-      value: theme.id,
-      source: theme.packageName || t('desktop.settings.themeUser'),
-      swatch: theme.swatch,
-      preview: theme.preview,
-    })),
+    children: snapshot.value.themes.filter(theme => theme.appearance === appearance).map((theme) => {
+      const { label, packageName } = registry.themeText(theme, props.language)
+      return {
+        label,
+        value: theme.id,
+        source: packageName || t('desktop.settings.themeUser'),
+        swatch: theme.swatch,
+        preview: theme.preview,
+      }
+    }),
   } satisfies SelectGroupOption)).filter(group => group.children.length)
   const selected = snapshot.value.preference.id
   const themes: Array<SelectGroupOption | ThemeOption> = [{ label: t('desktop.settings.themeSystem'), value: 'system', source: t('desktop.settings.themeSystemDescription') }, ...groups]

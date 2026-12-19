@@ -56,4 +56,6 @@ API 3 的 `contributes.menus` 将已有命令放进业务区域的「更多操�
 后台提醒使用 `context.schedules.set({ id, command, enabled, intervalMinutes })`，间隔最少 1 分钟；不要用页面 setInterval 代替跨页面提醒。Lexora 退出后暂停，重启继续，错过的提醒不会补发。
 
 
+命令处理函数的参数 `language` 是本次调用时的桌面语言（`zh-CN` 或 `en-US`），定时触发时也能读取，不要求视图保持打开。旧版宿主可能不提供此字段，此时回退到插件默认语言。持续打开的视图仍通过 `onEnvironmentChange` 跟随语言变化。
+
 `permissions.notifications` 开放 `context.notifications.show({title,body})`。返回 false 表示没有展示通知；通知仍受应用全局开关和限速约束。

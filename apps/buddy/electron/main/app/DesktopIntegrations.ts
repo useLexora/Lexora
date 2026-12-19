@@ -214,6 +214,7 @@ export class DesktopIntegrations {
       getWindow: () => windows.window,
       get: runtime.network.get,
       getDownloadSettings: () => runtime.config?.downloads,
+      getLanguage: () => runtime.language,
       notificationsEnabled: () => runtime.config?.desktop.notificationsEnabled ?? true,
       conditionRuntime: async (input, signal) => extensionConditionSnapshotRpc.response.parse(await service.requestHost(extensionConditionSnapshotRpc.method, input, { signal, timeoutMs: 5000 })),
       conversationCleanup: {

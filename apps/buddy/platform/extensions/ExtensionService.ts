@@ -115,6 +115,7 @@ export interface ExtensionServicePorts {
   syncCapabilities?: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId?: string) => Promise<void>
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
+  getLanguage?: () => string
   notify?: (id: string, notification: { title: string, body: string }) => boolean
   compile?: ExtensionCompiler
   selectResources?: (session: ExtensionViewSession, name: string, selection: ExtensionResourceSelection & { directory?: boolean }, signal: AbortSignal) => Promise<string[]>
@@ -1273,13 +1274,17 @@ export class ExtensionService {
     }
   }
 
-  async #callCommand(running: RunningExtension, params: JsonValue): Promise<JsonValue> {
+  async #callCommand(running: RunningExtension, params: Record<string, JsonValue>): Promise<JsonValue> {
     const invocationId = randomUUID()
     const invocation = Object.assign(new ExtensionInvocationScope([running.abort.signal]), { running })
     const signal = invocation.signal
     this.#commandInvocations.set(invocationId, invocation)
     try {
-      const result = await running.host.call('command', running.package.manifest.apiVersion >= 5 ? { ...params as Record<string, JsonValue>, scopeId: invocationId } : params, signal)
+      const result = await running.host.call('command', {
+        ...params,
+        ...(this.#ports.getLanguage && { language: this.#ports.getLanguage() }),
+        ...(running.package.manifest.apiVersion >= 5 && { scopeId: invocationId }),
+      }, signal)
       signal.throwIfAborted()
       this.#requireDesktop()
       const parsed = extensionJsonSchema.safeParse(result)
