@@ -1,5 +1,10 @@
-import type { DesktopBrowserProfileMode } from '@buddy-electron/shared/desktopApi'
+import type { DesktopBrowserApi, DesktopBrowserProfileMode } from '@buddy-electron/shared/desktopApi'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
+
+export interface BrowserDownloadSession {
+  api: Pick<DesktopBrowserApi, 'listDownloads' | 'onDownloadsChanged' | 'downloadAction' | 'clearDownloads' | 'downloadDirectory'>
+  sessionId: string
+}
 
 export type BrowserToolbarBusyAction = 'external' | 'folder' | 'profile' | 'screenshot' | 'zoom'
 

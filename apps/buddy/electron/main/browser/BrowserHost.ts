@@ -73,7 +73,7 @@ interface BrowserHostOptions {
   createPage?: (descriptor: DesktopBrowserGuestDescriptor, contents?: WebContents) => BrowserPage
   onChildTabOpened?: (child: DesktopBrowserChildTab) => void
   onChildTabClosed?: (page: DesktopBrowserPageIdentity) => void
-  onDownloadsChanged?: () => void
+  downloads?: BrowserDownloads
   openExternal?: (url: string, source: DesktopBrowserPageIdentity) => void
   requestGuestAttachment?: () => void
   revokeSession?: (sessionId: string) => void
@@ -147,7 +147,7 @@ export class BrowserHost {
     this.#getDefaultZoomFactor = options.getDefaultZoomFactor ?? (() => 1)
     this.#createId = options.createId ?? randomUUID
     this.#createPage = options.createPage
-    this.downloads = new BrowserDownloads(options.onDownloadsChanged ?? (() => {}))
+    this.downloads = options.downloads ?? new BrowserDownloads()
     this.#onChildTabOpened = options.onChildTabOpened
     this.#onChildTabClosed = options.onChildTabClosed
     this.#openExternal = options.openExternal
@@ -1082,6 +1082,22 @@ export class BrowserHost {
     return {
       bytes: screenshot.toPNG(),
       title: page.getTitle().slice(0, 512),
+    }
+  }
+
+  retryDownload(sessionId: string, url: string): boolean {
+    this.#operations.assertCanMutate()
+    const { page, state, interactions } = this.#requireSession(sessionId)
+    if (!page?.downloadURL || page.isDestroyed() || !state.visible || state.controller !== 'human' || state.workState === 'working' || !browserNavigationTarget(url))
+      return false
+    interactions.activate(url)
+    try {
+      page.downloadURL(url)
+      return true
+    }
+    catch {
+      interactions.clearActivation()
+      return false
     }
   }
 

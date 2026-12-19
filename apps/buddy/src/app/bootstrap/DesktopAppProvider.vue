@@ -83,6 +83,10 @@ const message = useMessage()
 const showTaskError = useTaskErrorMessage()
 const appState = useDesktopAppState({ api })
 const { stores } = appState
+onScopeDispose(api.browser.onDownloadsChanged((filename) => {
+  if (filename)
+    message.success(translateBuddy(stores.applicationSettings.language.value, 'desktop.context.browserDownloadFinished', { filename }))
+}))
 const cloudBackup = useCloudBackupFeedback({ api: api.sync, language: stores.applicationSettings.language, notify: (type, content) => message[type](content) })
 
 useDesktopTypography(() => stores.applicationSettings.config.value?.desktop.typography)

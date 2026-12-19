@@ -4,13 +4,14 @@ import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, D
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import type { DetachedNavigation } from './DetachedBrowserWindow'
-import { dialog, shell } from 'electron'
+import { app, dialog, Notification, shell } from 'electron'
 import { canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { resolveContextContentWindow } from '../contentWindows'
 import { BrowserAdapterServer } from './BrowserAdapterServer'
 import { BrowserAdapterTestLeasePublisher } from './BrowserAdapterTestLeasePublisher'
 import { BrowserDataService } from './BrowserDataService'
+import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserHost } from './BrowserHost'
 import { BrowserOperationGuard } from './BrowserOperationGuard'
 import { BrowserPresentationHost } from './BrowserPresentationHost'
@@ -21,6 +22,7 @@ interface BrowserIntegrationOptions {
   onActivityError?: () => void
   endpoint: LocalEndpoint
   getPreferences: () => BrowserPreferences
+  notificationsEnabled?: () => boolean
   getLanguage?: () => 'en-US' | 'zh-CN'
   testBrokerSocketPath?: string
   report?: ApplicationDiagnosticReporter
@@ -143,13 +145,32 @@ export class BrowserIntegration {
       await shell.openExternal(target.href)
   }
 
+  #downloadsChanged(filename?: string) {
+    const focused = this.#window?.isFocused()
+    this.#send(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, focused ? filename : undefined)
+    if (!filename || focused || !this.#options.notificationsEnabled?.() || !Notification.isSupported())
+      return
+    try {
+      new Notification({ title: 'Lexora', body: this.#options.getLanguage?.() === 'en-US' ? 'Download complete' : '下载完成', silent: true }).show()
+    }
+    catch {
+      this.#options.report?.({ component: 'desktop.browser', event: 'browser.download.notification.failed', level: 'warn' })
+    }
+  }
+
   #startHost(): void {
     if (this.host)
       return
     this.#host = new BrowserHost({
       onChildTabOpened: child => this.#send(DESKTOP_IPC_CHANNELS.browserChildTabOpened, child),
       onChildTabClosed: page => this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, page),
-      onDownloadsChanged: () => this.#send(DESKTOP_IPC_CHANNELS.browserDownloadsChanged),
+      downloads: new BrowserDownloads({
+        preferences: () => {
+          const preferences = this.#options.getPreferences()
+          return { ...preferences, downloadDirectory: preferences.downloadDirectory || app.getPath('downloads') }
+        },
+        changed: filename => this.#downloadsChanged(filename),
+      }),
       openExternal: (url, source) => {
         void this.#confirmExternal(url, source).catch(() => this.#options.report?.({ component: 'desktop.browser', event: 'browser.external.failed', level: 'warn' }))
       },

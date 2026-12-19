@@ -135,10 +135,11 @@ describe('lexoraConfigStore', () => {
   it('preserves independent preferences, ordered pins and unknown fields across partial writes and restart', async () => {
     const { configPath, store } = await createConfigStore('[api]\nbase_url="https://lexora.example"\n[desktop]\nnotify_when_focused=true\nsidebar_collapsed=true\nfuture_setting=true\n[desktop.chat]\nwelcome="none"\nfuture=true\n[desktop.typography]\nfuture=true\n[desktop.task_sidebar]\nfuture=true\n[browser]\nfuture=true\n')
     expect((await store.read()).runtime).toMatchObject({ codemode: 'on', modelRetryLimit: 3 })
+    expect((await store.read()).browser).toMatchObject({ downloadDirectory: '', askDownloadLocation: true, notifyDownloadComplete: true })
     const profile = { userName: 'Alice', deviceName: 'Alice-Laptop', avatar: 'data:image/png;base64,abc' }
     const preferences = {
       runtime: { cacheWarming: 'streaming', codemode: 'off' },
-      browser: { linkOpening: 'system', screenshotDestination: 'clipboard', defaultZoomFactor: 1.25, freezeBackground: false, freezeForeground: true, freezeDelaySeconds: 120 },
+      browser: { linkOpening: 'system', screenshotDestination: 'clipboard', downloadDirectory: '/sample/downloads', askDownloadLocation: false, notifyDownloadComplete: false, defaultZoomFactor: 1.25, freezeBackground: false, freezeForeground: true, freezeDelaySeconds: 120 },
       proxy: { mode: 'custom', server: 'http://127.0.0.1:7890' },
       desktop: {
         localBackupLimit: 1,

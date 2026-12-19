@@ -7,6 +7,9 @@ export const browserFreezeDelaySchema = z.number().int().min(5).max(3600)
 export const browserPreferencesSchema = z.object({
   linkOpening: z.enum(['in-app', 'system']),
   screenshotDestination: z.enum(['file', 'clipboard']),
+  downloadDirectory: z.string().max(32768).refine(value => !value.includes('\0')),
+  askDownloadLocation: z.boolean(),
+  notifyDownloadComplete: z.boolean(),
   defaultZoomFactor: browserZoomFactorSchema,
   freezeBackground: z.boolean(),
   freezeForeground: z.boolean(),
@@ -22,6 +25,9 @@ export type BrowserPreferences = z.infer<typeof browserPreferencesSchema>
 export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
   linkOpening: 'in-app',
   screenshotDestination: 'file',
+  downloadDirectory: '',
+  askDownloadLocation: true,
+  notifyDownloadComplete: true,
   defaultZoomFactor: 1,
   freezeBackground: true,
   freezeForeground: false,

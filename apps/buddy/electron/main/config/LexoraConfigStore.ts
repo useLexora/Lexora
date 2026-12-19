@@ -200,6 +200,9 @@ const lexoraConfigFileSchema = z.object({
   browser: z.object({
     link_opening: browserPreferencesSchema.shape.linkOpening.default(DEFAULT_BROWSER_PREFERENCES.linkOpening),
     screenshot_destination: browserPreferencesSchema.shape.screenshotDestination.default(DEFAULT_BROWSER_PREFERENCES.screenshotDestination),
+    download_directory: browserPreferencesSchema.shape.downloadDirectory.default(DEFAULT_BROWSER_PREFERENCES.downloadDirectory),
+    ask_download_location: browserPreferencesSchema.shape.askDownloadLocation.default(DEFAULT_BROWSER_PREFERENCES.askDownloadLocation),
+    notify_download_complete: browserPreferencesSchema.shape.notifyDownloadComplete.default(DEFAULT_BROWSER_PREFERENCES.notifyDownloadComplete),
     default_zoom_factor: browserPreferencesSchema.shape.defaultZoomFactor.default(DEFAULT_BROWSER_PREFERENCES.defaultZoomFactor),
     freeze_background: browserPreferencesSchema.shape.freezeBackground.default(DEFAULT_BROWSER_PREFERENCES.freezeBackground),
     freeze_foreground: browserPreferencesSchema.shape.freezeForeground.default(DEFAULT_BROWSER_PREFERENCES.freezeForeground),
@@ -441,6 +444,9 @@ function decodeConfig(value: unknown): LexoraConfig {
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
+      downloadDirectory: config.browser.download_directory,
+      askDownloadLocation: config.browser.ask_download_location,
+      notifyDownloadComplete: config.browser.notify_download_complete,
       defaultZoomFactor: config.browser.default_zoom_factor,
       freezeBackground: config.browser.freeze_background,
       freezeForeground: config.browser.freeze_foreground,
@@ -522,6 +528,9 @@ function encodeConfig(config: LexoraConfig) {
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
+      download_directory: config.browser.downloadDirectory,
+      ask_download_location: config.browser.askDownloadLocation,
+      notify_download_complete: config.browser.notifyDownloadComplete,
       default_zoom_factor: config.browser.defaultZoomFactor,
       freeze_background: config.browser.freezeBackground,
       freeze_foreground: config.browser.freezeForeground,
