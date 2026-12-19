@@ -59,7 +59,12 @@ function fixture(
   const webContents = { mainFrame: {} }
   registerBrowserDesktopIpc({
     presentation,
-    data: { getSummary: async () => ({ cacheBytes: 0, cookieSiteCount: 0 }), clear: async () => ({ ok: true }) },
+    data: {
+      getSummary: async () => ({ cacheBytes: 0, cookieSiteCount: 0 }),
+      clear: async () => ({ ok: true }),
+      listSiteData: async () => [],
+      clearSiteData: async () => ({ ok: true }),
+    },
     screenshots: { capture: async () => { throw new Error('unused') } },
     getHost: () => Object.assign({ takeControl: vi.fn() }, host) as unknown as BrowserHost,
     getWindow: () => ({ webContents }) as unknown as BrowserWindow,
@@ -70,6 +75,22 @@ function fixture(
 }
 
 describe('registerBrowserDesktopIpc', () => {
+  it('accepts only explicit browser site targets from the trusted frame', async () => {
+    const { event, webContents } = fixture({})
+    const clear = DESKTOP_IPC_CHANNELS.browserClearSiteData
+    const list = DESKTOP_IPC_CHANNELS.browserListSiteData
+    const target = { kind: 'origin', origin: 'https://site.test:8443' }
+    await expect(invoke(clear, event, target)).resolves.toEqual({ ok: true })
+    await expect(invoke(list, event, { kind: 'all' })).resolves.toEqual([])
+    for (const origin of ['', 'file://', 'about:blank', 'https://*.test', 'https://user@site.test', 'https://site.test/path', 'https://site.test/?private=1'])
+      await expect(invoke(clear, event, { ...target, origin })).rejects.toThrow()
+    for (const host of ['', '.site.test', '*.site.test', 'site.test:80', 'site.test/path', 'https://site.test'])
+      await expect(invoke(clear, event, { kind: 'domainCookies', host })).rejects.toThrow()
+    await expect(invoke(clear, event, { ...target, cache: true })).rejects.toThrow()
+    await expect(invoke(list, event, { kind: 'all', profileId: 'incognito' })).rejects.toThrow()
+    await expect(invoke(list, { sender: webContents, senderFrame: {} } as unknown as IpcMainInvokeEvent, { kind: 'all' })).rejects.toThrow('Untrusted Desktop IPC sender')
+  })
+
   it('rejects unsafe URLs, malformed commands and untrusted senders before host side effects', async () => {
     const host = {
       close: vi.fn(),
@@ -229,6 +250,70 @@ describe('registerBrowserDesktopIpc', () => {
     host.getState.mockReturnValue({ ...state, conversationId: null })
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserOpenArtifact, event, { artifactId: 'artifact-1', sessionId })).rejects.toThrow('require a conversation browser session')
     expect(host.openLocalFile).toHaveBeenCalledOnce()
+  })
+
+  it('supports unified regular download listing, controlled attachment reads, and screenshot image capture without altering file/clipboard capture', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = await mkdtemp(join(tmpdir(), 'ipc-download-attachment-'))
+    const completedPath = join(dir, 'report.txt')
+    await writeFile(completedPath, 'hello attachment')
+    try {
+      const regularDownload = {
+        id: '11111111-1111-4111-8111-111111111111',
+        filename: 'report.txt',
+        status: 'completed' as const,
+        receivedBytes: 16,
+        totalBytes: 16,
+        sourceOrigin: 'https://example.com',
+        conversationId: 'conversation-1',
+      }
+      const listDownloads = vi.fn(() => [regularDownload])
+      const clearDownloads = vi.fn()
+      const readDownloadAttachment = vi.fn((id: string) => id === regularDownload.id ? { path: completedPath, filename: 'report.txt' } : null)
+      const captureImage = vi.fn(async () => ({ name: 'Example.png', mimeType: 'image/png' as const, bytes: new Uint8Array([1, 2, 3]) }))
+      const capture = vi.fn(async () => 'copied' as const)
+      const host = {
+        getState: () => state,
+        listDownloads,
+        clearDownloads,
+        readDownloadAttachment,
+        captureScreenshot: vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]), title: 'Example' })),
+      }
+      const webContents = { mainFrame: {} }
+      electron.handlers.clear()
+      registerBrowserDesktopIpc({
+        data: { getSummary: async () => ({ cacheBytes: 0, cookieSiteCount: 0 }), clear: async () => ({ ok: true }), listSiteData: async () => [], clearSiteData: async () => ({ ok: true }) },
+        screenshots: { capture, captureImage },
+        getHost: () => Object.assign({ takeControl: vi.fn() }, host) as unknown as BrowserHost,
+        getWindow: () => ({ webContents, isDestroyed: () => false }) as unknown as BrowserWindow,
+        resolveArtifactEntry: async () => { throw new Error('unused') },
+        resolveFileEntry: async () => { throw new Error('unused') },
+      })
+      const event = { sender: webContents, senderFrame: webContents.mainFrame } as unknown as IpcMainInvokeEvent
+
+      expect(await invoke(DESKTOP_IPC_CHANNELS.browserListDownloads, event, {})).toEqual([regularDownload])
+      expect(listDownloads).toHaveBeenCalledWith(undefined)
+      await invoke(DESKTOP_IPC_CHANNELS.browserClearDownloads, event, {})
+      expect(clearDownloads).toHaveBeenCalledWith(undefined)
+
+      const attachment = await invoke(DESKTOP_IPC_CHANNELS.browserReadDownloadAttachment, event, { id: regularDownload.id })
+      expect(attachment).toMatchObject({ name: 'report.txt', mimeType: 'text/plain' })
+      expect(Array.from((attachment as { bytes: Uint8Array }).bytes)).toEqual(Array.from(new TextEncoder().encode('hello attachment')))
+
+      await expect(invoke(DESKTOP_IPC_CHANNELS.browserReadDownloadAttachment, event, { id: '22222222-2222-4222-8222-222222222222' })).rejects.toThrow('BROWSER_DOWNLOAD_UNAVAILABLE')
+
+      expect(await invoke(DESKTOP_IPC_CHANNELS.browserCaptureScreenshot, event, { sessionId, destination: 'clipboard' })).toBe('copied')
+      expect(await invoke(DESKTOP_IPC_CHANNELS.browserCaptureScreenshotImage, event, { sessionId })).toEqual({
+        name: 'Example.png',
+        mimeType: 'image/png',
+        bytes: new Uint8Array([1, 2, 3]),
+      })
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

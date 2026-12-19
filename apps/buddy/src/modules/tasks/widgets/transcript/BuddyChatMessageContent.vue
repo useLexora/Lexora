@@ -6,6 +6,7 @@ import type { BuddyMessageQuote, BuddyPromptDirective } from '@buddy-shared/conv
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { InputMaterialView } from '../../model/materials/inputMaterialView'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { WebLinkOpenMode } from '@/shared/ui/markdown/fileLinkMenu'
 import { inlineArtifactImageRef } from '@buddy-shared/artifacts/inlineArtifactImage'
 import { isRetiredBuddyPromptCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
@@ -59,6 +60,11 @@ const fileLinkSource = computed(() => props.message.conversationId && props.mess
   : undefined)
 const fileLinkMenu = computed(() => {
   const provider = chatContent?.fileLinkMenu
+  const source = fileLinkSource.value
+  return provider ? (href: string) => provider(href, source) : undefined
+})
+const webLinkMenu = computed(() => {
+  const provider = chatContent?.webLinkMenu
   const source = fileLinkSource.value
   return provider ? (href: string) => provider(href, source) : undefined
 })
@@ -142,6 +148,10 @@ function handleMarkdownLink(href: string) {
     return
   chatContent.previewFile(href, fileLinkSource.value)
 }
+
+function handleWebLink(url: string, mode?: WebLinkOpenMode) {
+  chatContent?.openWebLink(url, mode, fileLinkSource.value)
+}
 </script>
 
 <template>
@@ -215,8 +225,9 @@ function handleMarkdownLink(href: string) {
       :final="final"
       :language="language"
       :write-clipboard-text="writeClipboardText"
-      :open-web-link="chatContent?.openWebLink"
+      :open-web-link="chatContent ? handleWebLink : undefined"
       :file-link-menu="fileLinkMenu"
+      :web-link-menu="webLinkMenu"
       :resolve-image="resolveImage"
       :image-reference="imageReference"
       :on-link-error="chatContent?.onLinkError"

@@ -1,10 +1,15 @@
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, WebContents } from 'electron'
 import type { LocalEndpoint } from '../../../platform/ipc/localTransport'
-import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput } from '../../../shared/browser/browserDesktopApi'
+import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
+import type { BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
+import type { createCredentialVault } from '../secrets/CredentialVault'
+import type { BrowserDownloadCompletion } from './BrowserDownloads'
+import type { BrowserMenuAction } from './browserPageMenu'
 import type { DetachedNavigation } from './DetachedBrowserWindow'
-import { app, dialog, Notification, shell } from 'electron'
+import { lstat } from 'node:fs/promises'
+import { app, clipboard, dialog, Notification, shell } from 'electron'
 import { canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { resolveContextContentWindow } from '../contentWindows'
@@ -14,10 +19,13 @@ import { BrowserDataService } from './BrowserDataService'
 import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserHost } from './BrowserHost'
 import { BrowserOperationGuard } from './BrowserOperationGuard'
+import { browserPageMenu } from './browserPageMenu'
+import { BrowserPasswords } from './BrowserPasswords'
 import { BrowserPresentationHost } from './BrowserPresentationHost'
 import { BrowserScreenshotService } from './BrowserScreenshotService'
 
 interface BrowserIntegrationOptions {
+  vault?: ReturnType<typeof createCredentialVault>
   isTaskLinked?: () => boolean
   onActivityError?: () => void
   endpoint: LocalEndpoint
@@ -30,9 +38,10 @@ interface BrowserIntegrationOptions {
 
 export class BrowserIntegration {
   readonly adapter: BrowserAdapterServer
+  readonly passwords?: BrowserPasswords
   readonly data: BrowserDataService
   readonly screenshots: BrowserScreenshotService
-  readonly #presentation = new BrowserPresentationHost((sessionId, visible) => this.host?.setSurface({ sessionId, visible }, 'presentation'), {
+  readonly #presentation: BrowserPresentationHost = new BrowserPresentationHost((sessionId, visible) => this.host?.setSurface({ sessionId, visible }, 'presentation'), {
     resolveContextWindow: resolveContextContentWindow,
     locationsChanged: () => this.#send(DESKTOP_IPC_CHANNELS.browserPresentationLocationsChanged),
     language: () => this.#options.getLanguage?.() ?? 'zh-CN',
@@ -43,6 +52,12 @@ export class BrowserIntegration {
       const cleanup = host.close(sessionId)
       void cleanup.catch(() => this.#options.report?.({ component: 'desktop.browser', event: 'browser.close.failed', level: 'warn' }))
       this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, { sessionId, pageId })
+    },
+    find: async (input) => {
+      const host = this.host
+      if (!host?.hasPage(input) || !this.#presentation.isDetached(input.sessionId) || !canKeepBrowserPageDetached(host.getState(input.sessionId)))
+        return null
+      return host.findInPage(input)
     },
     navigate: (sessionId, pageId, action) => {
       void this.#navigateDetached(sessionId, pageId, action).catch(() => {
@@ -63,8 +78,10 @@ export class BrowserIntegration {
   constructor(options: BrowserIntegrationOptions) {
     this.#options = options
     this.adapter = new BrowserAdapterServer({ getHost: () => this.host, endpoint: options.endpoint })
+    if (options.vault)
+      this.passwords = new BrowserPasswords(options.vault)
     this.data = new BrowserDataService(() => this.host, this.#operations)
-    this.screenshots = new BrowserScreenshotService(options.getPreferences)
+    this.screenshots = new BrowserScreenshotService()
   }
 
   get host(): BrowserHost | null {
@@ -93,7 +110,10 @@ export class BrowserIntegration {
     const state = this.host?.getState(input.sessionId)
     if (!state || state.pageId !== input.pageId)
       throw new Error('BROWSER_PAGE_FAILED')
+    const detaching = input.destination === 'window' && !this.#presentation.isDetached(input.sessionId)
     this.#presentation.move(window, state, input.destination)
+    if (detaching)
+      void this.host?.findInPage({ sessionId: state.sessionId, pageId: state.pageId, documentVersion: state.documentVersion ?? 0, action: 'dismiss' }).catch(() => {})
   }
 
   getContextWindow(sessionId: string): BrowserWindow | null {
@@ -111,13 +131,54 @@ export class BrowserIntegration {
     const state = host.getState(sessionId)
     if (state.pageId !== pageId || !canKeepBrowserPageDetached(state))
       return
+    await this.#navigatePage(host, sessionId, action)
+  }
+
+  async #navigatePage(host: BrowserHost, sessionId: string, action: DetachedNavigation): Promise<void> {
     host.takeControl(sessionId)
     if (action === 'back')
       host.goBack(sessionId)
     else if (action === 'forward')
       host.goForward(sessionId)
+    else if (action === 'stop')
+      host.stop(sessionId)
     else
       await host.reload(sessionId)
+  }
+
+  #pageShortcut({ sessionId, pageId }: DesktopBrowserPageIdentity, command: BrowserPageCommand): void {
+    this.#presentation.pageShortcut(sessionId, command, () => {
+      this.#send(DESKTOP_IPC_CHANNELS.browserPageShortcut, { sessionId, pageId, command })
+    })
+  }
+
+  async #pageMenuAction(state: DesktopBrowserState, getPage: () => WebContents | null, action: BrowserMenuAction, url?: string): Promise<void> {
+    const host = this.host
+    const page = getPage()
+    if (!page || !host?.hasPage(state))
+      return
+    const current = host.getState(state.sessionId)
+    if (!current.visible || current.controller !== 'human' || current.workState === 'working' || current.controlEpoch !== state.controlEpoch
+      || current.documentVersion !== state.documentVersion || current.url !== state.url || current.status !== state.status) {
+      return
+    }
+    switch (action) {
+      case 'copy': return page.copy()
+      case 'copy-address':
+        if (url)
+          clipboard.writeText(url)
+        return
+      case 'external':
+        if (url && current.profileMode === 'default')
+          await shell.openExternal(url)
+        return
+      case 'new-tab':
+        if (url)
+          await host.openMenuLink(current, url)
+        return
+      case 'find': return this.#pageShortcut(current, 'find')
+      default: return this.#navigatePage(host, state.sessionId, action)
+    }
   }
 
   async #confirmExternal(url: string, { sessionId, pageId }: DesktopBrowserPageIdentity) {
@@ -145,13 +206,28 @@ export class BrowserIntegration {
       await shell.openExternal(target.href)
   }
 
-  #downloadsChanged(filename?: string) {
-    const focused = this.#window?.isFocused()
-    this.#send(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, focused ? filename : undefined)
-    if (!filename || focused || !this.#options.notificationsEnabled?.() || !Notification.isSupported())
+  #downloadsChanged(completed?: BrowserDownloadCompletion) {
+    const focused = Boolean(this.#window && !this.#window.isDestroyed() && this.#window.isFocused())
+    const visibleFilename = completed && !completed.incognito ? completed.filename : undefined
+    this.#send(DESKTOP_IPC_CHANNELS.browserDownloadsChanged, focused ? visibleFilename : undefined)
+    if (!completed || focused || !this.#options.notificationsEnabled?.() || !Notification.isSupported())
       return
     try {
-      new Notification({ title: 'Lexora', body: this.#options.getLanguage?.() === 'en-US' ? 'Download complete' : '下载完成', silent: true }).show()
+      const english = this.#options.getLanguage?.() === 'en-US'
+      const body = completed.incognito || !completed.filename
+        ? (english ? 'Download complete' : '下载完成')
+        : (english ? `Download complete: ${completed.filename}` : `下载完成：${completed.filename}`)
+      const notification = new Notification({ title: 'Lexora', body, silent: true })
+      const targetPath = !completed.incognito ? completed.path : undefined
+      if (targetPath) {
+        notification.on('click', () => {
+          void lstat(targetPath).then((info) => {
+            if (info.isFile())
+              shell.showItemInFolder(targetPath)
+          }).catch(() => {})
+        })
+      }
+      notification.show()
     }
     catch {
       this.#options.report?.({ component: 'desktop.browser', event: 'browser.download.notification.failed', level: 'warn' })
@@ -169,12 +245,21 @@ export class BrowserIntegration {
           const preferences = this.#options.getPreferences()
           return { ...preferences, downloadDirectory: preferences.downloadDirectory || app.getPath('downloads') }
         },
-        changed: filename => this.#downloadsChanged(filename),
+        changed: completed => this.#downloadsChanged(completed),
       }),
       openExternal: (url, source) => {
         void this.#confirmExternal(url, source).catch(() => this.#options.report?.({ component: 'desktop.browser', event: 'browser.external.failed', level: 'warn' }))
       },
       onHumanInput: sessionId => this.#presentation.dismissOverlay(sessionId),
+      onPageShortcut: (state, command) => this.#pageShortcut(state, command),
+      onPageMenu: (state, params) => {
+        const language = this.#options.getLanguage?.() ?? 'zh-CN'
+        this.#presentation.showPageMenu(state.sessionId, getPage => browserPageMenu(state, params, language, (action, url) => {
+          void this.#pageMenuAction(state, getPage, action, url).catch(() => {
+            this.#options.report?.({ component: 'desktop.browser', event: 'browser.menu.failed', level: 'warn' })
+          })
+        }))
+      },
       isContextSurface: sessionId => !!this.getContextWindow(sessionId),
       isDetachedSurface: sessionId => this.#presentation.isDetached(sessionId),
       getFreezeDelay: (visible) => {

@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
+import type { ScreenshotDestination } from '@buddy-shared/browser/browserPreferences'
 import type { TaskBrowserContextTab } from '../../model/context-panel/taskContextPanel'
 import type { BrowserToolbarBusyAction, BrowserToolbarMenuActionKey } from './browserToolbarMenu'
 import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { useTimeoutFn } from '@vueuse/core'
-import { useMessage } from 'naive-ui'
+import { NButton, useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { useBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import WorkbenchPanelContent from '@/workbench/browser/WorkbenchPanelContent.vue'
+import { browserTaskId } from '../../model/context-panel/browserTabRestore'
 import DesktopBrowserControlBar from './DesktopBrowserControlBar.vue'
 import DesktopBrowserErrorPage from './DesktopBrowserErrorPage.vue'
+import DesktopBrowserFindBar from './DesktopBrowserFindBar.vue'
 import DesktopBrowserLoadingBar from './DesktopBrowserLoadingBar.vue'
 import DesktopBrowserPasswordRequest from './DesktopBrowserPasswordRequest.vue'
 import DesktopBrowserPresentationAnchor from './DesktopBrowserPresentationAnchor.vue'
@@ -35,7 +39,7 @@ const props = defineProps<{
   canMoveTab?: boolean
   openLocalFile: (sessionId: string, path: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ presented: [tabId: string | null], detachTab: [] }>()
+const emit = defineEmits<{ presented: [tabId: string | null], detachTab: [], manageTabs: [], newIncognitoTab: [currentUrl?: boolean] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const browserTab = toRef(() => props.tab)
@@ -72,13 +76,21 @@ const { address, openAddress, updateAddress } = useBrowserAddress(browserView.st
   invalid: () => message.warning(t('desktop.context.browserAddressInvalid')),
 })
 const browserState = browserView.state
+const draftAttachmentHost = useBrowserDraftAttachmentHost()
+const browserViewId = computed(() => `browser:${browserTab.value?.id ?? ''}`)
 const downloadSession = computed(() => interactive.value && browserState.value
-  ? { api: props.api, sessionId: browserState.value.sessionId }
+  ? {
+      api: props.api,
+      sessionId: browserState.value.sessionId,
+      profileMode: browserState.value.profileMode,
+      sourceViewId: browserViewId.value,
+    }
   : undefined)
 const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error')
 const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
 const displayReady = computed(() => location.value === 'window' || location.value === 'error' || browserView.presented.value || browserFailed.value)
 watch(() => displayReady.value ? browserTab.value?.id ?? null : null, id => emit('presented', id), { immediate: true, flush: 'sync' })
+const tabLimitVisible = shallowRef(false)
 const noticeLabels = {
   'popup-blocked': 'desktop.context.browserPopupBlocked',
   'download-blocked': 'desktop.context.browserDownloadBlocked',
@@ -89,11 +101,23 @@ watch(() => interactive.value && displayReady.value ? browserState.value?.notice
   const kind = id && browserView.consumeNotice()
   if (!kind)
     return
+  if (kind === 'tab-limit') {
+    tabLimitVisible.value = true
+    onCleanup(() => tabLimitVisible.value = false)
+    return
+  }
   const warning = message.warning(t(noticeLabels[kind]))
   onCleanup(() => warning.destroy())
 }, { immediate: true })
+watch(() => interactive.value && browserState.value?.status === 'ready' && browserState.value.error?.code === 'BROWSER_PERMISSION_DENIED'
+  ? browserState.value.sessionId
+  : null, (sessionId, _, onCleanup) => {
+  if (!sessionId)
+    return
+  const warning = message.warning(t('desktop.context.browserPermissionDenied'))
+  onCleanup(() => warning.destroy())
+}, { immediate: true })
 const selectionReferences = useSelectionReferences()
-const browserViewId = computed(() => `browser:${browserTab.value?.id ?? ''}`)
 const pickerOwner = computed(() => JSON.stringify([browserTab.value?.scope, browserState.value?.sessionId, browserState.value?.pageId, browserState.value?.documentVersion, browserState.value?.url]))
 const selection = useResourceSelectionQuote({
   viewId: () => browserViewId.value,
@@ -202,8 +226,6 @@ async function changeControl() {
 }
 
 const busyAction = computed<BrowserToolbarBusyAction | null>(() => {
-  if (browserView.isSwitchingProfile.value)
-    return 'profile'
   if (browserView.isCapturingScreenshot.value)
     return 'screenshot'
   if (browserView.isOpeningExternal.value)
@@ -212,8 +234,46 @@ const busyAction = computed<BrowserToolbarBusyAction | null>(() => {
     return 'folder'
   return browserView.isSettingZoom.value ? 'zoom' : null
 })
-async function captureScreenshot() {
-  const result = await browserView.captureScreenshot()
+async function captureScreenshot(destination: ScreenshotDestination | 'draft') {
+  if (!interactive.value)
+    return
+  if (destination === 'draft') {
+    const snapshot = browserState.value
+    if (!snapshot || !draftAttachmentHost) {
+      message.error(t('desktop.browser.screenshotFailed'))
+      return
+    }
+    const { sessionId, pageId, documentVersion } = snapshot
+    const valid = () => interactive.value && browserState.value?.sessionId === sessionId && browserState.value?.pageId === pageId && browserState.value.documentVersion === documentVersion
+    const captured = await browserView.captureScreenshotImage()
+    if (!captured) {
+      message.error(t('desktop.browser.screenshotFailed'))
+      return
+    }
+    if (!valid()) {
+      message.warning(t('desktop.chat.quoteTargetChanged'))
+      return
+    }
+    const file = new File([Uint8Array.from(captured.bytes)], captured.name, { type: captured.mimeType })
+    const outcome = await draftAttachmentHost.importFileToDraft({
+      sourceViewId: browserViewId.value,
+      title: captured.name,
+      preferredConversationId: snapshot.profileMode === 'incognito' || !browserTab.value ? null : browserTaskId(browserTab.value),
+      allowDirectTarget: snapshot.profileMode !== 'incognito',
+      isSourceValid: valid,
+      readFile: async () => file,
+    })
+    if (outcome.status === 'added')
+      message.success(t(outcome.isNewTask ? 'desktop.browser.screenshotAddedToNewTask' : 'desktop.browser.screenshotAddedToDraft', { title: outcome.targetTitle }))
+    else if (outcome.status === 'source-changed')
+      message.warning(t('desktop.chat.quoteTargetChanged'))
+    else if (outcome.status === 'unavailable')
+      message.warning(t('desktop.chat.quoteNoTarget'))
+    else if (outcome.status === 'import-failed')
+      message.error(t('desktop.browser.screenshotFailed'))
+    return
+  }
+  const result = await browserView.captureScreenshot(destination)
   if (result === 'saved' || result === 'copied')
     message.success(t(result === 'saved' ? 'desktop.browser.screenshotSaved' : 'desktop.browser.screenshotCopied'))
   else if (result === 'failed')
@@ -223,6 +283,8 @@ async function setZoom(factor: number | null) {
   if (!await browserView.setZoomFactor(factor))
     message.error(t('desktop.browser.zoomFailed'))
 }
+const browserToolbar = useTemplateRef<InstanceType<typeof DesktopBrowserToolbar>>('browserToolbar')
+const findBar = useTemplateRef<InstanceType<typeof DesktopBrowserFindBar>>('findBar')
 async function setDevToolsOpen(open: boolean) {
   const pageId = browserState.value?.pageId
   if (!await browserView.setDevToolsOpen(open) && interactive.value && browserState.value?.pageId === pageId)
@@ -245,14 +307,14 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
     return
   if (action === 'move-to-window' && canDetach.value && !busyAction.value)
     emit('detachTab')
-  else if (action === 'capture-screenshot')
-    void captureScreenshot()
+  else if (action === 'find-in-page')
+    void findBar.value?.show()
   else if (action === 'open-devtools' || action === 'close-devtools')
     void setDevToolsOpen(action === 'open-devtools')
-  else if (action === 'enter-incognito')
-    void browserView.setProfileMode('incognito')
-  else if (action === 'exit-incognito')
-    void browserView.setProfileMode('default')
+  else if (action === 'new-incognito-tab')
+    emit('newIncognitoTab')
+  else if (action === 'open-private-url')
+    emit('newIncognitoTab', true)
   else if (action === 'open-external')
     void browserView.openExternal()
   else if (action === 'show-file-in-folder')
@@ -270,11 +332,12 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
     <template #toolbar>
       <div v-if="displayReady" class="relative min-w-0 flex-1 [container-type:inline-size]" :inert="moving">
         <DesktopBrowserToolbar
-          :can-detach="canDetach" :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')"
-          :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || browserView.isTakingControl.value || busyAction !== null"
-          :address="address" :busy-action="busyAction" :language="language" :state="browserState" :downloads="downloadSession"
+          ref="browserToolbar" :can-detach="canDetach"
+          :picking="picker.picking.value" :pick-label="t('desktop.context.browserPickElement')" :pick-disabled="!selectionReferences || browserState?.status !== 'ready' || controlState === 'working' || browserView.isTakingControl.value || busyAction !== null"
+          :address="address"
+          :busy-action="busyAction" :language="language" :state="browserState" :downloads="downloadSession" @keydown="findBar?.keydown($event)"
           @back="browserView.goBack" @forward="browserView.goForward" @navigate="openAddress" @reload="browserView.reload"
-          @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @zoom="setZoom" @pick="picker.toggle"
+          @stop="browserView.stop" @update:address="updateAddress" @menu="browserMenu" @screenshot="captureScreenshot" @zoom="setZoom" @pick="picker.toggle"
         >
           <template v-if="compact" #control>
             <ContentWindowTooltip placement="top">
@@ -297,6 +360,10 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
     </template>
     <ResourceSelectionQuoteMenu :selection="selection" :language="language" />
     <section class="desktop-browser-context-surface relative flex min-w-0 min-h-0 flex-1 flex-col bg-surface" data-testid="browser-context-surface">
+      <DesktopBrowserFindBar
+        v-if="interactive && browserState && !picker.picking.value && !passwordRequest" :key="`${browserState.sessionId}:${browserState.pageId}:${browserState.documentVersion ?? 0}`"
+        ref="findBar" :api="api" :state="browserState" :language="language" @address="browserToolbar?.focusAddress()" @reload="browserView.reload"
+      />
       <DesktopBrowserControlBar
         v-if="controlMode && !compact" ref="controlBar" :mode="controlMode" :label="controlLabel" :language="language"
         :pending="pendingControl" :inert="!interactive" @collapse="setControlCollapsed(true)" @change="changeControl"
@@ -304,9 +371,18 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         <DesktopBrowserPasswordRequest
           v-if="browserState && passwordRequest"
           :key="JSON.stringify([browserState.sessionId, passwordRequest.id, passwordRequest.origin])"
-          :api="api" :session-id="browserState.sessionId" :request="passwordRequest" :language="language"
+          :api="api" :session-id="browserState.sessionId" :private-mode="browserState.profileMode === 'incognito'" :request="passwordRequest" :language="language"
         />
       </DesktopBrowserControlBar>
+      <div v-if="tabLimitVisible" role="status" class="flex flex-wrap items-center gap-2 bg-subtle px-3 py-2 text-[13px] text-fg">
+        <span class="min-w-0 flex-[1_1_12rem]">{{ t('desktop.context.browserTabLimit') }}</span>
+        <NButton size="small" type="primary" secondary data-testid="browser-limit-manage-tabs" @click="tabLimitVisible = false; emit('manageTabs')">
+          {{ t('desktop.context.manageBrowserTabs') }}
+        </NButton>
+        <NButton size="small" quaternary @click="tabLimitVisible = false">
+          {{ t('common.close') }}
+        </NButton>
+      </div>
       <span
         class="desktop-browser-context-surface__announcement absolute w-[1px] h-[1px] overflow-hidden whitespace-nowrap"
         data-testid="browser-control-announcement"
@@ -323,7 +399,7 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         :aria-label="t('desktop.context.browserViewport')"
         :aria-busy="!displayReady || browserView.isLoading.value"
       >
-        <DesktopBrowserErrorPage v-if="browserFailed" :state="browserState" :initialization-failed="browserView.failed.value" :language="language" @retry="browserView.retry" />
+        <DesktopBrowserErrorPage v-if="browserFailed" :state="browserState" :initialization-failed="browserView.failed.value" :tab-limit-reached="browserView.tabLimitReached.value" :language="language" @retry="browserView.retry" @manage-tabs="emit('manageTabs')" />
         <div v-else ref="surfaceElement" class="absolute inset-0" />
         <div v-if="browserBlank && !browserFailed" class="desktop-browser-context-surface__empty absolute z-2 inset-0 grid place-items-center bg-surface text-muted p-[24px] pointer-events-none text-[13px] text-center">
           <button v-if="browserState && browserTab.restore?.kind === 'selection'" type="button" class="pointer-events-auto cursor-pointer border-0 bg-transparent text-accent-text ui-focus-ring" @click="openHtml(browserState.sessionId, browserTab.restore.path)">

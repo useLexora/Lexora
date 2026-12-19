@@ -12,7 +12,9 @@ import type { UseTaskContextPanelOptions } from './typing'
 import type { PrepareContextMove } from './useContextPanelWindows'
 import type { TerminalPanelPort } from './useTaskTerminalSessions'
 import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
+import type { WebLinkOpenMode } from '@/shared/ui/markdown/fileLinkMenu'
 import type { WorkbenchContextTarget } from '@/workbench/common/workbench'
+import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
@@ -36,6 +38,12 @@ export interface FileOpeningResource {
 
 interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   guestCatalog: BrowserGuestCatalog
+  browserTabTasks?: {
+    title: (id: string) => string | null | undefined
+    loadTitles: (ids: string[]) => Promise<ReadonlyMap<string, string | null>>
+    revealTask: (id: string, signal: AbortSignal) => Promise<void>
+    revealDraft: (id: string, signal: AbortSignal) => Promise<boolean>
+  }
   terminal: TerminalPanelPort
   fileOpening?: {
     ensureReady: () => Promise<void>
@@ -363,7 +371,12 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     return true
   }
 
-  async function openInTaskBrowser(conversationId: string, source: ContextPanelSource | undefined, navigate: (sessionId: string) => Promise<DesktopBrowserState>) {
+  async function openInTaskBrowser(
+    conversationId: string,
+    source: ContextPanelSource | undefined,
+    navigate: (sessionId: string) => Promise<DesktopBrowserState>,
+    newTab = false,
+  ) {
     operation.value += 1
     let isCurrent = currentOperation()
     function select(key?: string) {
@@ -371,26 +384,29 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       isCurrent = currentOperation()
     }
     try {
-      const existing = taskContext.hasTab(browserTabId(conversationId))
+      let key = newTab ? crypto.randomUUID() : undefined
+      const existing = !newTab && taskContext.hasTab(browserTabId(conversationId))
       if (!existing)
-        select()
-      let state = await ensureBrowserSession(conversationId, undefined, false)
-      retainBrowserSession(state)
-      if (!isCurrent())
-        return
-      const detached = await options.browser.listDetachedSessions()
-      if (!isCurrent())
-        return
-      if (detached.includes(state.sessionId) || taskContext.groupOf(browserTabId(conversationId)) !== 'main') {
-        const key = crypto.randomUUID()
         select(key)
-        state = await ensureBrowserSession(conversationId, key, false)
-        retainBrowserSession(state, key)
+      let state = await ensureBrowserSession(conversationId, key, false)
+      retainBrowserSession(state, key)
+      if (!isCurrent())
+        return
+      if (!key) {
+        const detached = await options.browser.listDetachedSessions()
         if (!isCurrent())
           return
-      }
-      else if (existing) {
-        select()
+        if (detached.includes(state.sessionId) || taskContext.groupOf(browserTabId(conversationId)) !== 'main') {
+          key = crypto.randomUUID()
+          select(key)
+          state = await ensureBrowserSession(conversationId, key, false)
+          retainBrowserSession(state, key)
+          if (!isCurrent())
+            return
+        }
+        else if (existing) {
+          select()
+        }
       }
       const next = await navigate(state.sessionId)
       if (isCurrent())
@@ -402,17 +418,22 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     }
   }
 
-  async function openWebLink(url: string, source?: ContextPanelSource): Promise<void> {
+  async function openWebLink(
+    url: string,
+    source?: ContextPanelSource,
+    mode: WebLinkOpenMode = 'default',
+  ): Promise<void> {
     if (!/^https?:\/\//i.test(url))
       return
-    if (options.linkOpening.value === 'system') {
+    const target = mode === 'default' ? options.linkOpening.value : mode
+    if (target === 'system') {
       window.open(url, '_blank', 'noopener,noreferrer')
       return
     }
     const conversationId = source?.conversationId ?? options.activeConversationId.value
     if (!conversationId)
       return
-    await openInTaskBrowser(conversationId, source, id => options.browser.navigate(id, url))
+    await openInTaskBrowser(conversationId, source, id => options.browser.navigate(id, url), target === 'in-app-new-tab')
   }
 
   function fileArtifact(path: string, source?: ContextPanelSource) {
@@ -476,6 +497,8 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       return !disposed && current && groupWindows.isGroupAvailable(groupId) ? { groupId, scope: current } : null
     },
     activeBrowserState,
+    browserTabTasks: options.browserTabTasks,
+    browserGuestSnapshot: options.guestCatalog.snapshot,
     browserStates: readonly(browserStates),
     fileSpacePickerOpen: readonly(fileSpacePickerOpen),
     fileSpacePickerGroup: readonly(fileSpacePickerGroup),
@@ -485,6 +508,24 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     updateBrowserState,
     retainBrowserSession,
     ensureBrowserSession,
+    async addIncognitoTab(sourceId: string, currentUrl = false) {
+      const key = INCOGNITO_TAB_PREFIX + crypto.randomUUID()
+      const source = browserStates.value[sourceId]
+      const url = currentUrl && source?.profileMode === 'default' ? URL.parse(source.url) : null
+      if (currentUrl && (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password))
+        return
+      if (!actInGroup(taskContext.groupOf(sourceId), () => taskContext.registerChildBrowser(sourceId, key, false)) || !url)
+        return
+      try {
+        const state = await ensureBrowserSession(null, key, false)
+        retainBrowserSession(state, key)
+        if (state.profileMode === 'incognito' && !disposed && taskContext.hasTab(browserTabId(null, key)))
+          updateBrowserState(await options.browser.navigate(state.sessionId, url.href))
+      }
+      catch (error) {
+        options.onError(error)
+      }
+    },
     addBrowser: (groupId = 'main') => actInGroup(groupId, () => taskContext.addBrowser(groupId)),
     terminalApi: options.terminal.api,
     addTerminal: async (groupId = 'main') => {

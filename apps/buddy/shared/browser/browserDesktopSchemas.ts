@@ -2,7 +2,7 @@ import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, 
 import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
-import { browserZoomFactorSchema } from './browserPreferences'
+import { browserZoomFactorSchema, screenshotDestinationSchema } from './browserPreferences'
 import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
 import { browserPageOwnerSchema } from './session'
 
@@ -40,7 +40,12 @@ const browserOriginSchema = z.string().min(1).max(4_096).refine((value) => {
 })
 
 export const browserEnsureSessionInputSchema: z.ZodType<DesktopBrowserEnsureSessionInput>
-  = z.object({ conversationId: browserConversationIdSchema.nullable(), tabId: z.string().trim().min(1).max(134).optional() }).strict().refine(input => input.conversationId !== null || Boolean(input.tabId && input.tabId !== 'default'))
+  = z.object({ manualTaskId: browserConversationIdSchema.optional(), conversationId: browserConversationIdSchema.nullable(), tabId: z.string().trim().min(1).max(134).optional() }).strict().refine(input => input.conversationId !== null || Boolean(input.tabId && input.tabId !== 'default'))
+
+export const browserCaptureScreenshotInputSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  destination: screenshotDestinationSchema,
+}).strict()
 
 export const browserNavigateInputSchema: z.ZodType<DesktopBrowserNavigateInput> = z.object({
   sessionId: browserSessionIdSchema,
@@ -107,6 +112,17 @@ export const browserSessionInputSchema: z.ZodType<DesktopBrowserSessionInput> = 
   sessionId: browserSessionIdSchema,
 }).strict()
 
+const browserFindPage = z.object({
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  documentVersion: z.number().int().nonnegative(),
+})
+
+export const browserFindInputSchema = z.union([
+  browserFindPage.extend({ action: z.enum(['open', 'clear', 'close', 'dismiss']) }).strict(),
+  browserFindPage.extend({ action: z.enum(['search', 'next', 'previous']), text: z.string().min(1).max(2048) }).strict(),
+])
+
 export const browserSetDevToolsOpenInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   pageId: z.uuid(),
@@ -160,6 +176,7 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
     code: z.enum(DESKTOP_BROWSER_ERROR_CODES),
     message: z.string().max(1_024),
     reason: z.enum(BROWSER_FAILURE_REASONS).optional(),
+    blockedHost: z.string().min(1).max(253).optional(),
   }).strict().nullable(),
   pageId: z.uuid(),
   profileMode: z.enum(DESKTOP_BROWSER_PROFILE_MODES),

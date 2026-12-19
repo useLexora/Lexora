@@ -24,7 +24,6 @@ function mountBrowser(ensureSession: DesktopBrowserApi['ensureSession'] = async 
     ensureSession: vi.fn(ensureSession),
     navigate: vi.fn(),
     takeControl: vi.fn(),
-    setProfileMode: vi.fn(),
     setSurface: vi.fn().mockResolvedValue(undefined),
   }
   const app = createApp({ setup() {
@@ -85,11 +84,16 @@ describe('browser context ownership', () => {
     await nextTick()
     expect(hook.isLoading.value).toBe(false)
     expect(hook.failed.value).toBe(true)
+    expect(hook.tabLimitReached.value).toBe(false)
+    api.ensureSession.mockRejectedValueOnce(new Error('BrowserHostError: BROWSER_SESSION_LIMIT_REACHED'))
+    await hook.retry()
+    expect(hook.tabLimitReached.value).toBe(true)
     const retry = deferred<DesktopBrowserState>()
     api.ensureSession.mockReturnValueOnce(retry.promise)
     const retrying = hook.retry()
     expect(hook.isLoading.value).toBe(true)
     expect(hook.failed.value).toBe(false)
+    expect(hook.tabLimitReached.value).toBe(false)
     retry.resolve(browserState())
     await retrying
     expect(hook.state.value?.sessionId).toBe('session')
@@ -97,7 +101,7 @@ describe('browser context ownership', () => {
     expect(hook.failed.value).toBe(false)
   })
 
-  it('preserves the owner page through human control and profile replacement', async () => {
+  it('preserves the owner page through human control', async () => {
     const key = browserAgentTabId('child-run')
     let hostState: DesktopBrowserState = {
       ...browserState(),
@@ -125,10 +129,6 @@ describe('browser context ownership', () => {
       owner: { runId: 'child-run', buddyId: 'child' },
     })
     expect(hook.failed.value).toBe(false)
-    const replacement = { ...hostState, sessionId: 'private-session', pageId: 'private-page', profileMode: 'incognito' as const }
-    api.setProfileMode.mockResolvedValue(replacement)
-    expect(await hook.setProfileMode('incognito')).toBe(true)
-    expect(hook.state.value).toEqual(replacement)
   })
 
   it('keeps the newest navigation result when commands finish out of order', async () => {

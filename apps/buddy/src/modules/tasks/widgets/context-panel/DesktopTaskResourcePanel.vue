@@ -4,8 +4,9 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { TaskContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
+import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
-import { computed, onScopeDispose, shallowReactive, watchEffect } from 'vue'
+import { computed, onScopeDispose, watchEffect } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useFileOpening } from '@/modules/files'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
@@ -21,19 +22,9 @@ const props = defineProps<{ panel: TaskResourcePanel, context: TaskChatWorkspace
 const emit = defineEmits<{ focusTab: [tab: TaskContextTab | null] }>()
 const { t } = useBuddyI18n(() => props.language)
 const { browser, browserGuests } = useTaskEnvironment()
-const switchingProfiles = shallowReactive(new Set<string>())
 const browserApi: DesktopBrowserApi = {
   ...browser,
   ensureSession: (conversation, key) => props.panel.ensureBrowserSession(conversation, key),
-  async setProfileMode(sessionId, mode) {
-    switchingProfiles.add(sessionId)
-    try {
-      return await browser.setProfileMode(sessionId, mode)
-    }
-    finally {
-      switchingProfiles.delete(sessionId)
-    }
-  },
 }
 const { controller, revision } = useWorkbench()
 const opening = useFileOpening()
@@ -56,11 +47,13 @@ function canPresent(tab: TaskContextTab) {
 function canMove(tab: TaskContextTab) {
   if (tab.kind !== 'browser')
     return canPresent(tab)
+  if (tab.browserKey?.startsWith(INCOGNITO_TAB_PREFIX))
+    return false
   const state = props.panel.browserStates.value[tab.id]
   if (!state)
     return !tab.browserKey?.startsWith('agent:')
   const presentation = browserGuests.presentations
-  return state.profileMode === 'default' && !switchingProfiles.has(state.sessionId)
+  return state.profileMode === 'default'
     && (!presentation || (presentation.location(state.sessionId) === 'main' && !presentation.isMoving(state.sessionId)))
 }
 onScopeDispose(props.panel.connectGroupWindows({

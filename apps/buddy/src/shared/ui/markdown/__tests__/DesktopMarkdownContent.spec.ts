@@ -66,9 +66,11 @@ function key(target: EventTarget, value: string, shiftKey = false) {
 
 async function mount(options: {
   provider?: FileLinkMenuProvider
+  webProvider?: FileLinkMenuProvider
   noProvider?: boolean
   noErrorCallback?: boolean
   onLinkError?: (error: unknown) => void
+  language?: 'en-US' | 'zh-CN'
 } = {}) {
   const root = document.createElement('div')
   document.body.append(root)
@@ -91,11 +93,12 @@ async function mount(options: {
       h(DesktopMarkdownContent, {
         content: content.value,
         final: true,
-        language: 'en-US',
+        language: options.language ?? 'en-US',
         writeClipboardText: async () => {},
         fileLinkMenu: options.noProvider ? undefined : provider,
+        webLinkMenu: options.webProvider,
         onLinkError: options.noErrorCallback ? undefined : options.onLinkError ?? (error => linkErrors.push(error)),
-        openWebLink: (href) => { selected.value = `web:${href}` },
+        openWebLink: (href, mode = 'default') => { selected.value = `web:${mode}:${href}` },
         onOpenLink: (href) => { selected.value = `click:${href}` },
       }),
       h('output', selected.value),
@@ -188,7 +191,7 @@ describe('markdown local file menus', () => {
     if (label === 'Website') {
       f.link(label).click()
       await settle()
-      expect(f.root.querySelector('output')!.textContent).toBe('web:https://example.test')
+      expect(f.root.querySelector('output')!.textContent).toBe('web:default:https://example.test')
     }
   })
 
@@ -321,5 +324,87 @@ describe('markdown local file menus', () => {
     await settle()
     expect(f.linkErrors).toEqual([])
     expect(f.appErrors).toEqual([])
+  })
+})
+
+describe('markdown web link routing and menus', () => {
+  it('routes click modifiers, middle click, and keyboard shortcuts to one-off web open modes', async () => {
+    const f = await mount()
+    const anchor = f.link('Website')
+
+    anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+    expect(f.selected.value).toBe('web:default:https://example.test')
+
+    anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+    await settle()
+    expect(f.selected.value).toBe('web:in-app-new-tab:https://example.test')
+
+    anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+    await settle()
+    expect(f.selected.value).toBe('web:in-app-new-tab:https://example.test')
+
+    const middle = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+    anchor.dispatchEvent(middle)
+    await settle()
+    expect(middle.defaultPrevented).toBe(true)
+    expect(f.selected.value).toBe('web:in-app-new-tab:https://example.test')
+
+    anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }))
+    await settle()
+    expect(f.selected.value).toBe('web:system:https://example.test')
+
+    anchor.focus()
+    const ctrlEnter = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    anchor.dispatchEvent(ctrlEnter)
+    await settle()
+    expect(ctrlEnter.defaultPrevented).toBe(true)
+    expect(f.selected.value).toBe('web:in-app-new-tab:https://example.test')
+
+    const altEnter = new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true })
+    anchor.dispatchEvent(altEnter)
+    await settle()
+    expect(altEnter.defaultPrevented).toBe(true)
+    expect(f.selected.value).toBe('web:system:https://example.test')
+  })
+
+  it('opens web link context menu with shortcuts and divider while preserving non-http native menus', async () => {
+    const f = await mount({
+      webProvider: async href => [
+        { key: 'newTab', label: 'Open in new in-app tab', shortcut: 'Ctrl+Click', run: () => { f.selected.value = `menu:newTab:${href}` } },
+        { key: 'system', label: 'Open in system browser', shortcut: 'Alt+Click', run: () => { f.selected.value = `menu:system:${href}` } },
+        { key: 'div', label: '', type: 'divider' },
+        { key: 'copy', label: 'Copy link', run: () => { f.selected.value = `menu:copy:${href}` } },
+      ],
+    })
+
+    expect(contextMenu(f.link('Email')).defaultPrevented).toBe(false)
+    expect(contextMenu(f.link('Section')).defaultPrevented).toBe(false)
+
+    const anchor = f.link('Website')
+    expect(contextMenu(anchor).defaultPrevented).toBe(true)
+    await settle()
+    expect(f.bubbled()).toBe(2)
+
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items).toHaveLength(3)
+    expect(items[0]!.textContent).toContain('Open in new in-app tab')
+    expect(items[0]!.textContent).toContain('Ctrl+Click')
+    expect(items[1]!.textContent).toContain('Open in system browser')
+    expect(items[1]!.textContent).toContain('Alt+Click')
+
+    items[1]!.querySelector<HTMLElement>('.n-dropdown-option-body__label')!.click()
+    await settle()
+    expect(f.selected.value).toBe('menu:system:https://example.test')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+
+    anchor.focus()
+    expect(key(anchor, 'F10', true).defaultPrevented).toBe(true)
+    await settle()
+    const copyItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent === 'Copy link')!
+    copyItem.querySelector<HTMLElement>('.n-dropdown-option-body__label')!.click()
+    await settle()
+    expect(f.selected.value).toBe('menu:copy:https://example.test')
   })
 })

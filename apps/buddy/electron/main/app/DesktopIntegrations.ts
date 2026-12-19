@@ -441,6 +441,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(() => configNotifications.dispose())
     this.#subscriptions.push(registerBrowserDesktopIpc({
       presentation: this.#browser,
+      passwords: this.#browser.passwords,
       data: this.#browser.data,
       screenshots: this.#browser.screenshots,
       getHost: () => this.#browser.host,

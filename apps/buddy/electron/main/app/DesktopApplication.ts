@@ -17,6 +17,7 @@ import { runsRpc } from '../../../shared/runs/runApi'
 import { BrowserIntegration } from '../browser/BrowserIntegration'
 import { connectPlatformHost } from '../runtime/platformHostBootstrap'
 import { RemoteServiceClient } from '../runtime/RemoteServiceClient'
+import { createCredentialVault } from '../secrets/CredentialVault'
 import { INSTALLER_EXIT_ARGUMENT, isInstallerExitRequest, resolveDesktopLaunchIntent } from '../startupIntent'
 import { showStorageMigration } from '../storage/StorageMigrationWindow'
 import { showStorageUnavailable, StorageUnavailableError } from '../storage/storageUnavailable'
@@ -59,6 +60,7 @@ class DesktopApplication {
     ]
     this.#windows = new DesktopWindowHost(environment)
     this.#browser = new BrowserIntegration({
+      vault: createCredentialVault({ buddyHome: environment.paths.buddyHome, reportDiagnostic: environment.events.publish }),
       report: event => environment.events.publish(event),
       isTaskLinked: () => this.#runtime.config?.desktop.contextPanelMode === 'task',
       onActivityError: () => environment.events.publish({ level: 'warn', event: 'browser.activity.failed', errorCode: 'BROWSER_ACTIVITY_FAILED' }),
