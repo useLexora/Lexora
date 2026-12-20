@@ -2,8 +2,9 @@ import type { LocalChatIpcContext } from './registrar'
 import { clipboard, shell } from 'electron'
 import { validationRequestSchemas } from '../../../shared/runtime/apiValidation'
 import { linuxWorkspaceOf, parseWslNetworkPath } from '../../../shared/spaces/linuxWorkspace'
+import { gitProgramActionSchema } from '../../../shared/spaces/repository'
 import { spacesRequestSchemas, spacesRpc } from '../../../shared/spaces/spaceApi'
-import { spaceDirectoryRequestSchema, spaceFilesRpc, spaceFileTargetSchema, spaceSaveDocumentSchema } from '../../../shared/spaces/spaceFileApi'
+import { repositoryActionRequestSchema, repositoryDiffRequestSchema, repositoryRequestSchema, spaceDirectoryRequestSchema, spaceFilesRpc, spaceFileTargetSchema, spaceSaveDocumentSchema } from '../../../shared/spaces/spaceFileApi'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { translateDesktopNative } from '../desktopNativeI18n'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
@@ -20,6 +21,42 @@ export function registerSpacesIpc(context: LocalChatIpcContext): void {
 
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceDocumentRead, (_event, input) => request(spaceFilesRpc.readDocument, spaceFileTargetSchema.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceDocumentSave, (_event, input) => request(spaceFilesRpc.saveDocument, spaceSaveDocumentSchema.parse(input)))
+  handle(LOCAL_CHAT_IPC_CHANNELS.spaceGitProgram, async (_event, input) => {
+    const action = gitProgramActionSchema.parse(input)
+    const settings = options.gitProgram
+    if (!settings)
+      throw new Error('FILE_UNSUPPORTED')
+    let configured = action === 'reset' ? undefined : settings.current()
+    if (action === 'select') {
+      const [selected] = await selectPaths(options.getWindow(), {
+        title: translateDesktopNative(options.getLanguage(), 'selectGitProgram'),
+        defaultPath: configured,
+        properties: ['openFile'],
+      })
+      if (!selected)
+        return null
+      configured = selected
+    }
+    const program = await request(spaceFilesRpc.gitProgram, { executable: configured })
+    if (action === 'select' && !program)
+      return 'invalid'
+    if (action !== 'detect' && settings.current() !== configured)
+      await settings.save(configured)
+    return { configured, program }
+  })
+  handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRepositoryDiff, (_event, input) => request(spaceFilesRpc.repositoryDiff, {
+    ...repositoryDiffRequestSchema.parse(input),
+    executable: options.gitProgram?.current(),
+  }))
+  handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRepositoryAction, (_event, input) => request(spaceFilesRpc.repositoryAction, {
+    ...repositoryActionRequestSchema.parse(input),
+    executable: options.gitProgram?.current(),
+  }))
+  handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRepository, (_event, input) => request(spaceFilesRpc.repository, {
+    ...repositoryRequestSchema.parse(input),
+    executable: options.gitProgram?.current(),
+  }))
+  handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesSearch, (_event, input) => request(spaceFilesRpc.search, spaceFilesRpc.search.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesList, (_event, input) => request(spaceFilesRpc.list, spaceDirectoryRequestSchema.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRead, (_event, input) => request(spaceFilesRpc.read, spaceFileTargetSchema.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.spaceFilesCopyPath, async (_event, input) => {

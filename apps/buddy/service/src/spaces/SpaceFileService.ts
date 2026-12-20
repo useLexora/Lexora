@@ -2,7 +2,7 @@ import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpl
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
-import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, RepositoryActionRequest, RepositoryDiffRequest, RepositoryRequest, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
 import type { LinuxFileSearch, LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
@@ -11,9 +11,10 @@ import { addAbortListener } from 'node:events'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFile'
+import { containsCanonicalPath, filePaths } from '../../../platform/filesystem/filePaths'
 import { validateLinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
-import { containsPrivateLinuxPath, isPrivateLinuxPath, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
+import { containsPrivateLinuxPath, isPrivateLinuxPath, privateRoots, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { statLinuxPath } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { Emitter } from '../../../shared/events/Emitter'
 import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../../shared/files/fileMimeTypes'
@@ -25,7 +26,7 @@ import { decodeText } from '../changes/changeFileContent'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { readFilePreview } from '../files/readFilePreview'
 import { resolveMediaPreview } from '../files/resolveMediaPreview'
-import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
+import { createSensitivePathMatcher, resolveSensitivePathRoots } from '../permissions/sensitivePaths'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createLinuxBinaryFile, validateLinuxBinaryWrite } from './linuxBinaryWrite'
 import { isLinuxFileMissing, mutateLinuxText } from './linuxFileMutation'
@@ -112,6 +113,56 @@ export class SpaceFileService {
       this.route(input)
     }
     return { runtime, workspace, bootstrap, authorizeDispatch, signal }
+  }
+
+  gitProgram(executable?: string) {
+    return this.#engine.gitProgram(executable)
+  }
+
+  private async repositoryRoot(input: SpaceFileTarget) {
+    const { root, engine, target } = await this.root(input)
+    const { workspace } = target
+    if (workspace ? containsPrivateLinuxPath(workspace, target.root) : resolveSensitivePathRoots().some(path => containsCanonicalPath(filePaths.sensitiveKey(target.root), filePaths.sensitiveKey(path))))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    return { root, engine, target, workspace }
+  }
+
+  async repositoryAction(input: RepositoryActionRequest, executable?: string) {
+    const { root, engine, workspace } = await this.repositoryRoot(input)
+    return engine.repositoryAction(root, input.stamp, input.action, workspace ? undefined : executable)
+  }
+
+  async repositoryDiff(input: RepositoryDiffRequest, executable?: string) {
+    const { root, engine, target, workspace } = await this.repositoryRoot(input)
+    const result = await engine.repositoryDiff(root, input.path, input.group, workspace ? undefined : executable)
+    if (workspace)
+      await this.linuxRuntime().authorize(workspace)
+    this.route(input, target)
+    return result
+  }
+
+  async repository(input: RepositoryRequest, executable?: string) {
+    const { root, engine, target, workspace } = await this.repositoryRoot(input)
+    const snapshot = await engine.repository(root, input.history, workspace ? undefined : executable)
+    if (workspace)
+      await this.linuxRuntime().authorize(workspace)
+    this.route(input, target)
+    return snapshot
+  }
+
+  async search(input: FileSearch): Promise<FileSearchResult> {
+    const { root, engine, target } = await this.root(input)
+    const { workspace } = target
+    const result = await engine.search(root, input, workspace ? privateRoots(workspace) : resolveSensitivePathRoots())
+    if (workspace)
+      await this.linuxRuntime().authorize(workspace)
+    this.route(input, target)
+    const sensitive = workspace ? undefined : createSensitivePathMatcher()
+    return {
+      ...result,
+      hits: result.hits.filter(({ path }) => !path.includes('\\') && !path.startsWith('/') && !path.split('/').includes('..')
+        && !(workspace ? isPrivateLinuxPath(workspace, posix.join(target.root, path)) : sensitive?.matches(resolve(target.root, path)))),
+    }
   }
 
   async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {

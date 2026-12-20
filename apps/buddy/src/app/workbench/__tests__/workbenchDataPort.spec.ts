@@ -2,13 +2,47 @@ import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
 import type { ExtensionViewInput } from '@buddy-shared/extensions/extensionApi'
 import type { TaskWorkspacePool } from '../TaskWorkspacePool'
-import type { TaskCapability } from '@/modules/tasks/contracts'
+import type { TaskCapability, TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { ChatContextUsage } from '@/modules/tasks/model/runs/typing'
 import type { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { Emitter } from '@buddy-shared/events/Emitter'
 import { expect, it } from 'vitest'
 import { shallowRef } from 'vue'
 import { createWorkbenchDataPort } from '../createWorkbenchDataPort'
+
+it('only exposes the requested repository metadata while the view, owner and directory authorization match', async () => {
+  const directory = { spaceId: 'space-a', directoryId: 'directory-a', revision: 1, path: '' }
+  const input = { viewId: 'panel', extensionId: 'tests.repository', viewType: 'tests.repository.status' } as ExtensionViewInput
+  const panel = { type: input.viewType, state: { contextTabId: 'owner' }, resource: { scheme: 'extension', data: { extensionId: input.extensionId, directory } } }
+  const controller = { layout: { views: { panel } } } as unknown as WorkbenchController
+  const primaryDirectory = { id: directory.directoryId, revision: 1 }
+  const fileSpaces = shallowRef([{ id: directory.spaceId, primaryDirectory, additionalDirectories: [] }])
+  const owner = { kind: 'files', id: 'owner', target: { ...directory, path: 'active.ts' } }
+  const allTabs = shallowRef([owner])
+  const opened: unknown[] = []
+  const resources = () => ({ allTabs, fileSpaces, selectComparison: (id: string, comparison: unknown) => opened.push({ id, comparison }) } as unknown as TaskResourcePanel)
+  const changes = [{ path: 'removed.ts', working: 'D', index: '' }]
+  const commits = [{ summary: 'private history' }]
+  const api = { spaces: { repository: async () => ({ changes, commits, limited: false, branch: 'main' }) } } as unknown as LocalChatApi
+  const port = createWorkbenchDataPort({ api, resources, controller, pool: {} as TaskWorkspacePool })
+  const source = 'repository.changes'
+  const binding = port.binding(input, source)!
+  const snapshot = await binding.read()
+  expect(snapshot.value).toEqual({ branch: 'main', changes, limited: false })
+  expect(await binding.open!(snapshot, 'removed.ts', 'preview')).toBe(false)
+  expect(await binding.open!(snapshot, 'removed.ts', 'index')).toBe(false)
+  expect(await binding.open!(snapshot, 'unlisted.ts', 'working')).toBe(false)
+  expect(await binding.open!(snapshot, 'removed.ts', 'working')).toBe(true)
+  expect(opened).toEqual([{ id: owner.id, comparison: { path: 'removed.ts', viewId: input.viewId, group: 'working', status: 'deleted' } }])
+  expect(await port.binding(input, 'repository.history')!.read()).toEqual({ source: 'repository.history', status: 'ready', value: { branch: 'main', commits, limited: false } })
+  expect(port.binding({ ...input, extensionId: 'tests.other' }, source)).toBeNull()
+  allTabs.value = []
+  expect(await binding.open!(snapshot, 'removed.ts', 'working')).toBe(false)
+  expect(port.binding(input, source)).toBeNull()
+  allTabs.value = [owner]
+  fileSpaces.value = [{ ...fileSpaces.value[0]!, primaryDirectory: { ...primaryDirectory, revision: 2 } }]
+  expect(port.binding(input, source)).toBeNull()
+})
 
 function fixture() {
   const branch = shallowRef('branch-a')

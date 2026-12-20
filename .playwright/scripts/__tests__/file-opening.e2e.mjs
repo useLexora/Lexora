@@ -63,7 +63,7 @@ async function renderReader(pluginId, mode, context, container) {
   }
 }
 
-async function prepare(directory, { extensions = ['.md'], requestDefault, shared = false, editing = false } = {}) {
+async function prepare(directory, { extensions = ['.md'], requestDefault, shared = false, editing = false, workbench = false } = {}) {
   const manifest = {
     schemaVersion: 1,
     id,
@@ -76,7 +76,15 @@ async function prepare(directory, { extensions = ['.md'], requestDefault, shared
     contributes: {
       views: [{ id: `${id}.view`, title, entry: 'view.js', resource: 'optional-file' }, { id: `${id}.preview`, title: 'File preview', entry: 'preview.js', resource: 'selected-file' }],
       fileHandlers: [{ id: providerId, title, extensions, preview: { view: shared ? `${id}.view` : `${id}.preview`, requestDefault }, open: { view: `${id}.view` } }],
-      launchers: [{ id: launcherId, title: 'Open fixture reader', view: `${id}.view` }],
+      launchers: [
+        { id: launcherId, title: 'Open fixture reader', view: `${id}.view` },
+        ...workbench
+          ? [
+              { id: `${id}.summary`, title: 'Reader summary', view: `${id}.view`, target: 'files.sidebar' },
+              { id: `${id}.history`, title: 'Reader history', view: `${id}.view`, target: 'resource.header' },
+            ]
+          : [],
+      ],
     },
   }
   await fs.writeFile(path.join(directory, 'report.md'), diskText)
@@ -173,6 +181,34 @@ async function togglePlugin(page, enabled) {
   await expect(card.getByTestId(enabled ? 'extension-disable' : 'extension-enable')).toBeVisible()
   await expect.poll(() => page.evaluate(async id => (await window.lexoraDesktop.extensions.list()).find(item => item.manifest.id === id)?.enabled, id)).toBe(enabled)
 }
+
+test('an extension can contribute independent file sidebar and resource header views', async ({ buddy }) => {
+  await withArtifactPreview(buddy, { label: 'file-sidebar', prepare: directory => prepare(directory, { workbench: true }) }, async ({ app, page, output, directory }) => {
+    await install({ app, page, directory }, [])
+    const card = output('report.md')
+    await card.hover()
+    await card.locator('.buddy-artifact-collection__more').click()
+    await page.locator('.n-dropdown-menu:visible').getByText('在文件中定位', { exact: true }).click()
+    const sidebar = page.getByRole('button', { name: 'Reader summary', exact: true })
+    const header = page.getByRole('button', { name: 'Reader history', exact: true })
+    await expect(sidebar).toBeVisible()
+    await expect(header).toBeVisible()
+    await sidebar.click()
+    await expectReader(app, page, 'No file selected', null)
+    await expect(page.locator('[data-file-tab="report.md"]')).toBeVisible()
+    await page.locator('[data-file-sidebar="files"]').click()
+    await expect.poll(() => readerContents(app)).toEqual([])
+    await header.click()
+    await expectReader(app, page, 'No file selected', null)
+    await expect(page.locator('.file-workbench')).toBeHidden()
+    await togglePlugin(page, false)
+    await tasks(page)
+    await expect(header).toHaveCount(0)
+    await page.getByRole('tab', { name: 'documents', exact: true }).click()
+    await expect(page.locator('[data-file-sidebar="files"]')).toBeVisible()
+    await expect(sidebar).toHaveCount(0)
+  })
+})
 
 test('plugin references preserve content, transfer whole files and confirm opaque reveal requests', async ({ buddy }) => {
   await withArtifactPreview(buddy, { label: 'plugin-references', prepare }, async ({ app, page, output, directory, requests, instance }) => {

@@ -3,17 +3,144 @@ import type { ExtensionViewInput } from '@buddy-shared/extensions/extensionApi'
 import type { ExtensionDataSource } from '@buddy-shared/extensions/extensionData'
 import type { TaskWorkspacePool } from './TaskWorkspacePool'
 import type { ExtensionDataBinding, ExtensionDataPort } from '@/modules/extensions'
+import type { TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { WorkbenchController } from '@/workbench/services/WorkbenchController'
+import type { WorkingCopyService } from '@/workbench/services/WorkingCopyService'
+import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { shallowRef, watch } from 'vue'
+import { confirmViewClose } from './closeConfirmation'
+import { resolveBoundRoot } from './extensionDirectory'
 
-export function createWorkbenchDataPort(options: { api: LocalChatApi, controller: WorkbenchController, pool: TaskWorkspacePool }): ExtensionDataPort {
+export function createWorkbenchDataPort(options: { api: LocalChatApi, copies?: WorkingCopyService, language?: () => string, gitExecutable?: () => string | undefined, resources?: () => TaskResourcePanel, controller: WorkbenchController, pool: TaskWorkspacePool }): ExtensionDataPort {
   const { api, controller, pool } = options
+  const stamps = new WeakMap<object, string>()
   function task(input: ExtensionViewInput) {
     const pane = input.instanceId ? controller.pane(input.instanceId) : null
     const view = pane?.view ? controller.layout.views[pane.view] : null
     return view?.resource.scheme === 'task' ? pool.peek(view.resource) : undefined
   }
+  function directory(input: ExtensionViewInput) {
+    const view = controller.layout.views[input.viewId]
+    if (!options.resources || !view || view.resource.scheme !== 'extension' || view.resource.data.extensionId !== input.extensionId || view.type !== input.viewType)
+      return
+    const parsed = spaceFileTargetSchema.safeParse(view.resource.data.directory)
+    const panel = options.resources()
+    if (!parsed.success || parsed.data.path || !resolveBoundRoot(panel, parsed.data))
+      return
+    const target = parsed.data
+    const owner = view.state.contextTabId
+    if (typeof owner === 'string') {
+      const tab = panel.allTabs.value.find(tab => tab.id === owner)
+      if (tab?.kind !== 'files' || tab.target.spaceId !== target.spaceId || tab.target.directoryId !== target.directoryId || tab.target.revision !== target.revision)
+        return
+    }
+    return { panel, target, owner, key: JSON.stringify([target, owner, options.gitExecutable?.()]) }
+  }
+
   function binding(input: ExtensionViewInput, source: ExtensionDataSource): ExtensionDataBinding | null {
+    if (source === 'repository.changes' || source === 'repository.history') {
+      const root = directory(input)
+      if (!root)
+        return null
+      const { target, owner, key } = root
+      return {
+        key,
+        read: async () => {
+          const snapshot = await api.spaces.repository({ ...target, path: '', history: source === 'repository.history' })
+          if (snapshot === 'git_missing' || snapshot === 'git_invalid')
+            return { source, status: snapshot, value: null }
+          if (source === 'repository.history')
+            return { source, status: 'ready', value: snapshot && { branch: snapshot.branch, commits: snapshot.commits, limited: snapshot.limited } }
+          const value = snapshot && { branch: snapshot.branch, changes: snapshot.changes, limited: snapshot.limited }
+          if (value && snapshot?.stamp)
+            stamps.set(value, snapshot.stamp)
+          return { source, status: 'ready', value }
+        },
+        apply: source === 'repository.changes' && typeof owner === 'string'
+          ? async ({ value }, action, current) => {
+            const stamp = value && stamps.get(value)
+            const group = root.panel.groupOf(owner)
+            if (!stamp || !group || root.panel.groupActiveTab(group)?.id !== owner)
+              return 'denied'
+            const zh = options.language?.() !== 'en-US'
+            const cancel = zh ? '取消' : 'Cancel'
+            const dirty = () => action.kind !== 'commit' && action.kind !== 'unstage' && [...options.copies?.copies.values() ?? []].some(({ resource, dirty }) =>
+              dirty && resource.data.directoryId === target.directoryId && resource.data.revision === target.revision && resource.data.path === action.path)
+            if (dirty())
+              return 'unsaved'
+            if (action.kind === 'commit') {
+              const count = value.changes.filter(file => file.index).length
+              if (!count || value.limited || value.changes.some(file => file.working === 'U'))
+                return 'denied'
+              const accepted = await confirmViewClose({
+                title: zh ? `将 ${count} 个已暂存文件提交到 ${value.branch}？` : `Commit ${count} staged files to ${value.branch}?`,
+                content: action.message,
+                cancel,
+                choices: [{ label: zh ? '提交' : 'Commit', type: 'primary' }],
+              }, group)
+              if (!accepted)
+                return 'cancelled'
+            }
+            else {
+              const item = value.changes.find(file => file.path === action.path)
+              if (!item || (action.kind === 'unstage' ? !item.index : !item.working || item.working === 'U'))
+                return 'denied'
+              if (action.kind === 'discard') {
+                if (item.working !== 'M' && item.working !== 'D')
+                  return 'denied'
+                const accepted = await confirmViewClose({
+                  title: zh ? '丢弃未暂存的更改？' : 'Discard unstaged changes?',
+                  content: zh ? `${action.path} 将恢复为暂存区中的版本。此操作无法撤销。` : `Restore ${action.path} from the index. This cannot be undone.`,
+                  cancel,
+                  choices: [{ label: zh ? '丢弃更改' : 'Discard Changes', type: 'error' }],
+                }, group)
+                if (!accepted)
+                  return 'cancelled'
+              }
+            }
+            if (!current() || root.panel.groupActiveTab(group)?.id !== owner || directory(input)?.key !== key)
+              return 'denied'
+            if (dirty())
+              return 'unsaved'
+            const result = await api.spaces.repositoryAction({ ...target, path: '', stamp, action })
+            if (result === 'ok') {
+              const tab = root.panel.allTabs.value.find(item => item.id === owner)
+              const active = tab?.kind === 'files' && tab.comparisons?.active
+              if (active && (action.kind === 'commit' || active.path === action.path))
+                root.panel.selectComparison(owner, { ...active })
+            }
+            return result
+          }
+          : undefined,
+        open: source === 'repository.changes' && typeof owner === 'string'
+          ? async (snapshot, path, mode) => {
+            const items = snapshot.source === 'repository.changes' && snapshot.value?.changes
+            if (!items || directory(input)?.key !== key)
+              return false
+            if (mode === 'working' || mode === 'index') {
+              const change = items.find(item => item.path === path && item[mode])
+              if (!change)
+                return false
+              const status = change[mode] === 'D' ? 'deleted' : change[mode] === '?' ? 'untracked' : undefined
+              root.panel.selectComparison(owner, { path, group: mode, status, viewId: input.viewId })
+              return true
+            }
+            if (!items.some(item => item.path === path && (item.working || item.index) !== 'D'))
+              return false
+            if (mode === 'preview') {
+              const groupId = root.panel.groupOf(owner)
+              if (!groupId)
+                return false
+              const contextTarget = { fileTabId: owner, groupId, scope: root.panel.scope.value }
+              const result = await controller.commands.execute('file.openInTab', { contextTarget, arguments: path })
+              return result.status === 'completed' && !!result.result
+            }
+            root.panel.selectFile(owner, path)
+            return true
+          }
+          : undefined,
+      }
+    }
     const current = task(input)
     if (!current || current.workspace.restoration.state.value !== 'ready')
       return null
@@ -59,6 +186,22 @@ export function createWorkbenchDataPort(options: { api: LocalChatApi, controller
         revision.value++
       }
       const stopLayout = controller.onDidChangeLayout(invalidate).dispose
+      if (controller.layout.views[input.viewId]?.resource.data.directory) {
+        const stopRoot = watch(() => {
+          void revision.value
+          return directory(input)?.key
+        }, listener, { flush: 'sync' })
+        const stopFiles = api.spaces.onFilesChanged((event) => {
+          const target = directory(input)?.target
+          if (target && event.directoryId === target.directoryId && event.directoryRevision === target.revision)
+            listener()
+        })
+        return () => {
+          stopRoot()
+          stopFiles()
+          stopLayout()
+        }
+      }
       const stopPool = pool.onDidChange(invalidate).dispose
       const stopBinding = watch(() => {
         void revision.value

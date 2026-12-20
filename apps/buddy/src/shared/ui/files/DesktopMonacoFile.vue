@@ -5,6 +5,7 @@ import type { PrepareResourceQuote } from '@/shared/ui/selection/useResourceSele
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { loadDesktopMonaco, observeDesktopMonacoTheme } from '@/shared/ui/monaco/desktopMonaco'
+import { monacoFileLanguage } from '@/shared/ui/monaco/monacoFileLanguage'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
 import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoResourceQuote'
 
@@ -15,32 +16,6 @@ const activeEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor>()
 defineExpose({ ready: computed(() => !!activeEditor.value), reveal: (quote: BuddyTextQuote) => !!activeEditor.value && revealMonacoQuote(activeEditor.value, quote) })
 const container = useTemplateRef<HTMLElement>('container')
 const failed = shallowRef(false)
-const languages: Record<string, string> = {
-  css: 'css',
-  html: 'html',
-  vue: 'html',
-  svelte: 'html',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  json: 'javascript',
-  jsonc: 'javascript',
-  ts: 'typescript',
-  tsx: 'typescript',
-  jsx: 'javascript',
-  md: 'markdown',
-  markdown: 'markdown',
-  py: 'python',
-  rs: 'rust',
-  scss: 'scss',
-  ps1: 'powershell',
-  sh: 'shell',
-  bash: 'shell',
-  zsh: 'shell',
-  xml: 'xml',
-  yaml: 'yaml',
-  yml: 'yaml',
-}
 watch(container, async (element, _previous, onCleanup) => {
   let active = true
   let editor: Monaco.editor.IStandaloneCodeEditor | undefined
@@ -92,7 +67,7 @@ watch(container, async (element, _previous, onCleanup) => {
         return
       if (model.getValue() !== text)
         model.setValue(text)
-      monaco.editor.setModelLanguage(model, languages[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'plaintext')
+      monaco.editor.setModelLanguage(model, monacoFileLanguage(path))
       editor.updateOptions({ wordWrap: wrap ? 'on' : 'off' })
       if (path !== previous?.[1])
         editor.setScrollTop(0)

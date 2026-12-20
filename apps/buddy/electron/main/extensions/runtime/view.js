@@ -139,6 +139,7 @@ async function initialize() {
       onWorkbenchChange: listener => events.on('workbench:context:changed', event => listener(event.data.context)),
       get visible() { return state.snapshot.visible },
       onVisibilityChange: listener => events.on('view:visibility:changed', event => listener(event.data.visible)),
+      resolveFileIcons: resources => request('view.resolveFileIcons', resources),
       get environment() { return state.snapshot.environment },
       onEnvironmentChange: listener => events.on('view:environment:changed', event => listener(event.data.environment)),
       get mount() { return state.snapshot.mount },

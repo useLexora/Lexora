@@ -55,10 +55,16 @@ context.subscriptions.add(
 | --- | --- |
 | `task.metrics` | 绑定任务的可见分支运行树；回合 `turns`、步数 `steps`、输入/输出与缓存 token、`throughput` |
 | `context.usage` | 绑定任务、分支与角色的模型上下文；`tokens`、`window`、`percent`，不是历史累计 token |
+| `repository.changes` | 入口绑定目录的分支、变更路径及暂存区和工作区状态，最多 500 项 |
+| `repository.history` | 入口绑定目录的分支、提交、父提交、标签、作者、时间与摘要，最多 200 条 |
+
+仓库数据绑定到从 `files.sidebar`、`resource.menu` 或 `resource.header` 打开视图时的已授权目录。`limited` 为 true 表示只返回了部分结果。聚焦的文件侧栏可调用 `await context.data.openChange(path, mode)`，路径须来自最近的变更快照。默认 `'editor'` 打开文件，`'preview'` 在新标签页中预览，两者仅适用于未删除的文件。传入 `'index'` 比较 HEAD 与暂存区，传入 `'working'` 比较暂存区与磁盘文件。差异视图要求对应组存在变更，支持已删除的文件。插件只收到打开结果，文件内容由宿主显示。
+
+文件侧栏同时声明 `permissions.repositoryWrite: true` 和 `repository.changes` 数据权限后，可在用户操作时调用 `context.data.applyChange({ kind: 'stage', path })`。`unstage` 取消暂存，`discard` 恢复已跟踪文件的未暂存更改。`context.data.applyChange({ kind: 'commit', message })` 仅提交暂存区。提交和丢弃都需用户确认。`stale` 表示仓库已变化，请等待用户检查新快照。
 
 统计与内置任务面板同源，但内置面板默认全任务，只有范围相同时才可直接比较。`throughput.tokensPerSecond` 是有效样本的输出 token 总数除以输出阶段总时长；无有效样本时为 `null`，`samples` 为 0。缺失上下文或计时事实不能推测补齐。
 
-快照是只读的 `{ source, status, value }`。`ready` 才有值；`denied` 表示缺少来源权限，`no_target` 表示无绑定，`unavailable` 表示暂不可用，后三者的 value 均为 null。非 ready 状态不可显示成零或沿用上一任务的值；直接读取的协议或运输错误仍会拒绝 Promise。
+快照是只读的 `{ source, status, value }`。`ready` 表示读取成功，仓库数据返回 `null` 时说明该目录没有仓库。`denied` 表示缺少来源权限，`no_target` 表示无绑定，`unavailable` 表示暂不可用。仓库数据的 `git_missing` 表示当前工作环境未检测到 Git，`git_invalid` 表示手动选择的程序不可用。非 `ready` 状态下 `value` 为空，请清除旧值。直接读取的协议或运输错误仍会拒绝 Promise。
 
 ```ts
 import type { ViewContext } from './lexora'

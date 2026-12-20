@@ -1,4 +1,5 @@
 export type { TaskCapability, TaskChatWorkspace, TaskDraftRestoration } from './contracts'
+export { documentPaths } from './model/context-panel/fileDocuments'
 export type { TaskContextTab } from './model/context-panel/taskContextPanel'
 export { createChatAgentActivityProjector } from './model/transcript/chatAgentActivities'
 export { createChatAgentTurnReducer } from './model/transcript/chatAgentTurn'

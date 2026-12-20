@@ -200,8 +200,8 @@ const extensionReferences = useExtensionReferences({
     ? translateBuddy(stores.applicationSettings.language.value, 'desktop.chat.quoteAddedToTarget', { title: result.title })
     : translateBuddy(stores.applicationSettings.language.value, result.kind === 'clipboard' ? 'desktop.chat.quoteCopied' : 'desktop.chat.quoteAddedToNewTask')),
 })
-useExtensionContributions({ controller: workbench.controller, renderers: workbench.renderers, persistence: workbench.persistence, installed: extensions.installed, api: api.extensions, views: extensionViews, ui, ready: () => workbench.initialized, receiveReference: extensionReferences.receive })
-useProvideExtensionContext({ data: createWorkbenchDataPort({ api: api.localChat, controller: workbench.controller, pool: workbench.pool }), settingsLocation: settingsRegistry.extensionLocation, authoring: { author: computed(() => stores.applicationSettings.config.value?.desktop.pluginAuthor ?? ''), save: author => stores.applicationSettings.updateSettings({ desktop: { pluginAuthor: author } }) }, state: extensions, views: extensionViews, themeColors: desktopTheme.extensionColors, themeRevision: desktopTheme.revision, anchors, ui, workbench: pages.context, language: stores.applicationSettings.language, isDark: desktopTheme.isDark, startCreation: prompt => workbench.startTaskWithSkill('plugin-creator', prompt), endInteraction: id => workbench.controller.interactions.end(id), focusView: (id) => {
+useExtensionContributions({ resources: getResources, language: stores.applicationSettings.language, controller: workbench.controller, renderers: workbench.renderers, persistence: workbench.persistence, installed: extensions.installed, api: api.extensions, views: extensionViews, ui, ready: () => workbench.initialized, receiveReference: extensionReferences.receive })
+useProvideExtensionContext({ data: createWorkbenchDataPort({ api: api.localChat, copies: workbench.copies, language: () => stores.applicationSettings.language.value, gitExecutable: () => stores.applicationSettings.config.value?.desktop.gitExecutable, resources: getResources, controller: workbench.controller, pool: workbench.pool }), settingsLocation: settingsRegistry.extensionLocation, authoring: { author: computed(() => stores.applicationSettings.config.value?.desktop.pluginAuthor ?? ''), save: author => stores.applicationSettings.updateSettings({ desktop: { pluginAuthor: author } }) }, state: extensions, views: extensionViews, themeColors: desktopTheme.extensionColors, themeRevision: desktopTheme.revision, anchors, ui, workbench: pages.context, language: stores.applicationSettings.language, isDark: desktopTheme.isDark, startCreation: prompt => workbench.startTaskWithSkill('plugin-creator', prompt), endInteraction: id => workbench.controller.interactions.end(id), focusView: (id) => {
   workbench.controller.focus(id)
 } })
 onScopeDispose(workbench.controller.subscribe(() => void nextTick(extensionViews.layout)))
@@ -282,6 +282,7 @@ const resources = useTaskResourcePanel({
         throw new Error('FILE_OPENER_UNAVAILABLE')
     },
   },
+  closeFileViews: workbench.closeFileViews,
   closeContextViews: workbench.closeContextViews,
   prepareContextMove: createContextMovePreparation(
     () => workbench.controller.layout.views,
@@ -559,6 +560,7 @@ useProvideSettingsContext({
   featureDiscovery: { open: featureDiscovery.open, unreadCount: computed(() => featureDiscovery.unread.value.length) },
   registry: settingsRegistry,
   pluginSettings: usePluginSettings(extensions.installed, extensions.api),
+  gitProgram: api.localChat.spaces.gitProgram,
   shortcuts,
   browser: api.browser,
   applicationSettings: stores.applicationSettings,

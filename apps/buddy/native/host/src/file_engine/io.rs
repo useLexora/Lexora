@@ -57,10 +57,72 @@ fn read_target_error(root: &Root, error: Error) -> Error {
     }
 }
 
-pub fn list(root: &Root, path: &str, cursor: Option<&str>) -> Result<Value> {
-    root.resolve(path)?;
-    root.check()?;
-    let directory = Path::new(if path.is_empty() { "." } else { path });
+#[derive(serde::Serialize)]
+struct Entry {
+    name: String,
+    path: String,
+    kind: &'static str,
+    unavailable: bool,
+    identity: Option<String>,
+}
+
+struct Listing {
+    root: Arc<Root>,
+    directory: String,
+    identity: String,
+    modified: cap_std::time::SystemTime,
+    entries: Vec<Entry>,
+    offset: usize,
+}
+
+#[derive(Default)]
+pub struct ListingCache(Option<Listing>);
+
+impl ListingCache {
+    pub fn list(&mut self, root: Arc<Root>, path: &str, cursor: Option<&str>) -> Result<Value> {
+        root.resolve(path)?;
+        let directory = Path::new(if path.is_empty() { "." } else { path });
+        let metadata = root.dir.symlink_metadata(directory)?;
+        let id = identity(&metadata)?;
+        let modified = metadata.modified().ok();
+        let cached = self.0.take().filter(|page| {
+            Arc::ptr_eq(&page.root, &root)
+                && page.directory == path
+                && page.identity == id
+                && Some(page.modified) == modified
+                && cursor == Some(&page.entries[page.offset - 1].name)
+        });
+        let (entries, start) = if let Some(page) = cached {
+            (page.entries, page.offset)
+        } else {
+            let entries = list_entries(&root, directory, path)?;
+            let start = cursor
+                .and_then(|name| entries.iter().position(|entry| entry.name == name))
+                .map_or(0, |index| index + 1);
+            (entries, start)
+        };
+        root.check()?;
+        let end = (start + 250).min(entries.len());
+        let next = (end < entries.len()).then(|| &entries[end - 1].name);
+        let result = json!({ "entries": &entries[start..end], "nextCursor": next });
+        if end < entries.len()
+            && entries.len() <= 50_000
+            && let Some(modified) = modified
+        {
+            self.0 = Some(Listing {
+                root,
+                directory: path.to_owned(),
+                identity: id,
+                modified,
+                entries,
+                offset: end,
+            });
+        }
+        Ok(result)
+    }
+}
+
+fn list_entries(root: &Root, directory: &Path, path: &str) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for name in entry_names(root, directory)? {
         let Ok(name) = name?.into_string() else {
@@ -84,24 +146,16 @@ pub fn list(root: &Root, path: &str, cursor: Option<&str>) -> Result<Value> {
             ),
             _ => ("file", true, None),
         };
-        entries.push(json!({ "name": name, "path": entry_path, "kind": kind, "unavailable": unavailable, "identity": id }));
+        entries.push(Entry {
+            name,
+            path: entry_path,
+            kind,
+            unavailable,
+            identity: id,
+        });
     }
-    entries.sort_by(|a, b| {
-        (a["kind"] != "directory")
-            .cmp(&(b["kind"] != "directory"))
-            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
-    });
-    let start = cursor
-        .and_then(|cursor| entries.iter().position(|entry| entry["name"] == cursor))
-        .map_or(0, |index| index + 1);
-    let end = (start + 250).min(entries.len());
-    let next = if end < entries.len() {
-        entries[end - 1]["name"].clone()
-    } else {
-        Value::Null
-    };
-    root.check()?;
-    Ok(json!({ "entries": &entries[start..end], "nextCursor": next }))
+    entries.sort_unstable_by(|a, b| a.kind.cmp(b.kind).then_with(|| a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 pub fn check(root: &Root, cancelled: &AtomicBool) -> Result<()> {
@@ -520,7 +574,7 @@ fn open_read(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
     Ok(dir.open_with(path, &options)?)
 }
 
-fn open_regular(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
+pub(super) fn open_regular(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
     let file = open_read(dir, path)?;
     if !file.metadata()?.is_file() {
         return Err(Error::Unsupported);

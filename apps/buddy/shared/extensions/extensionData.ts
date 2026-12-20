@@ -1,8 +1,9 @@
 import type { EventSnapshot } from '../events/eventTypes'
 import { z } from 'zod'
 import { taskMetricsSchema } from '../runs/taskMetricsApi.ts'
+import { repositoryActionSchema, repositoryChangesSchema, repositoryGroupSchema, repositoryHistorySchema } from '../spaces/repository.ts'
 
-export const extensionDataSourceSchema = z.enum(['task.metrics', 'context.usage'])
+export const extensionDataSourceSchema = z.enum(['task.metrics', 'context.usage', 'repository.changes', 'repository.history'])
 export type ExtensionDataSource = z.infer<typeof extensionDataSourceSchema>
 
 export const extensionDataQuerySchema = z.object({
@@ -33,6 +34,8 @@ export const extensionContextUsageDataSchema = z.object({
 }).strict()
 
 export interface ExtensionDataValues {
+  'repository.changes': z.infer<typeof repositoryChangesSchema>
+  'repository.history': z.infer<typeof repositoryHistorySchema>
   'task.metrics': z.infer<typeof extensionTaskMetricsDataSchema>
   'context.usage': z.infer<typeof extensionContextUsageDataSchema>
 }
@@ -43,7 +46,7 @@ export type ExtensionDataSnapshot<Source extends ExtensionDataSource = Extension
     readonly value: EventSnapshot<ExtensionDataValues[Key]>
   } | {
     readonly source: Key
-    readonly status: 'denied' | 'no_target' | 'unavailable'
+    readonly status: 'denied' | 'no_target' | 'unavailable' | (Key extends 'repository.changes' | 'repository.history' ? 'git_missing' | 'git_invalid' : never)
     readonly value: null
   }
 }[Source]
@@ -55,6 +58,9 @@ function sourceSnapshotSchema<Source extends ExtensionDataSource, Value extends 
   ])
 }
 export const extensionDataSnapshotSchema = z.union([
+  z.object({ source: z.enum(['repository.changes', 'repository.history']), status: z.enum(['git_missing', 'git_invalid']), value: z.null() }).strict(),
+  sourceSnapshotSchema('repository.changes', repositoryChangesSchema),
+  sourceSnapshotSchema('repository.history', repositoryHistorySchema),
   sourceSnapshotSchema('task.metrics', extensionTaskMetricsDataSchema),
   sourceSnapshotSchema('context.usage', extensionContextUsageDataSchema),
 ])
@@ -68,7 +74,14 @@ export const extensionDataUnobserveRequestSchema = z.object({ id: z.string().uui
 export type ExtensionDataReadRequest = z.infer<typeof extensionDataReadRequestSchema>
 export type ExtensionDataObserveRequest = z.infer<typeof extensionDataObserveRequestSchema>
 export type ExtensionDataUnobserveRequest = z.infer<typeof extensionDataUnobserveRequestSchema>
+export const extensionDataOpenChangeSchema = z.object({
+  path: z.string().min(1).max(4096),
+  mode: z.enum(['editor', 'preview', ...repositoryGroupSchema.options]).default('editor'),
+}).strict()
+export type ExtensionChangeMode = z.infer<typeof extensionDataOpenChangeSchema>['mode']
 export const extensionDataRequestSchemas = {
+  'data.applyChange': repositoryActionSchema,
+  'data.openChange': extensionDataOpenChangeSchema,
   'data.read': extensionDataReadRequestSchema,
   'data.observe': extensionDataObserveRequestSchema,
   'data.unobserve': extensionDataUnobserveRequestSchema,

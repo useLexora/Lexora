@@ -79,7 +79,7 @@ function focusContext(tab: TaskContextTab | null) {
             <WorkbenchSurface :view-id="viewId" :visible="visible" />
           </template>
           <template #file-toolbar="{ tab }">
-            <div :ref="element => toolbarTarget(tab.id, element)" class="flex min-w-0 flex-1" />
+            <div :ref="element => toolbarTarget(tab.id, element)" class="flex items-center flex-none" />
           </template>
           <template #file="{ tab, wrap, setWrap, visible }">
             <DesktopDirectoryFileSurface :tab="tab" :wrap="wrap" :visible="visible" :bindings="bindings" @update-wrap="setWrap" />

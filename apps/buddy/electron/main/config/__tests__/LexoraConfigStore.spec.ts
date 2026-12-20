@@ -24,6 +24,18 @@ async function createConfigStore(content?: string) {
 }
 
 describe('lexoraConfigStore', () => {
+  it('persists the selected Git program across unrelated edits and clears the override on reset', async () => {
+    const { store, configPath } = await createConfigStore('[desktop]\nfuture=true\n')
+    const program = '/opt/Git Tools/bin/git'
+    await store.updateGitExecutable(program, async () => {})
+    await store.update({ desktop: { language: 'en-US' } })
+    const reopened = new LexoraConfigStore({ configPath })
+    expect((await reopened.read()).desktop.gitExecutable).toBe(program)
+    await reopened.updateGitExecutable(undefined, async () => {})
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.gitExecutable).toBeUndefined()
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { future: true, language: 'en-US' } })
+  })
+
   it('keeps composer preferences opt-in and persists the choice across unrelated updates and restarts', async () => {
     const content = '[desktop.chat]\npaste_text_as_attachment=false\nfuture=true\n'
     const { store, configPath } = await createConfigStore(content)

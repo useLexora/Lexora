@@ -4,6 +4,7 @@ import type { ExtensionContext } from '../extensionContext'
 import type { ExtensionViewProjection } from './ExtensionViewProjection'
 import type { ExtensionSurface } from './useExtensionViews'
 import { onScopeDispose, watch } from 'vue'
+import { desktopFileIconSnapshot } from '@/theme/desktopFileIconState'
 
 export interface ExtensionEventFrame {
   readonly element: HTMLIFrameElement
@@ -27,7 +28,7 @@ export function useExtensionFrameEvents(options: {
     if (control)
       frame.projection.publish({ type: 'control:changed', data: { control } })
   }
-  watch([context.language, context.isDark, context.themeColors, () => context.themeRevision?.value, context.workbench], () => {
+  watch([context.language, context.isDark, context.themeColors, () => context.themeRevision?.value, desktopFileIconSnapshot, context.workbench], () => {
     for (const frame of frames.values()) refresh(frame)
   }, { flush: 'post' })
   watch(() => [...context.views.surfaces.values()].map(surface => surface.control?.snapshot()), () => {
