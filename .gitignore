@@ -169,3 +169,5 @@ infrastructure/_scripts
 .local/agent-work/
 !/apps/api/src/**/__tests__/
 !/apps/api/src/**/__tests__/**
+!/apps/relay/__tests__/
+!/apps/relay/__tests__/**
