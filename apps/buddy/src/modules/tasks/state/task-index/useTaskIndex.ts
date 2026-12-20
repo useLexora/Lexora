@@ -36,6 +36,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
   const data = useTaskIndexData({ api, onError: setError })
   const activity = useTaskActivities({ api: api.executions, tasks: data.conversations, onError: setError })
   const stopConversationChanges = api.conversations.onChanged(conversation => data.applyConversation(conversation))
+  const refreshSpaces = useDebounceFn(() => disposed ? undefined : data.refreshSpaces().catch(setError), 50, { maxWait: 250 })
   const changedIds = new Set<string>()
   const refreshChanged = useDebounceFn(() => {
     if (disposed)
@@ -47,6 +48,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
   const stopHistoryChanges = api.conversations.onHistoryChanged(({ conversationId }) => {
     changedIds.add(conversationId)
     void refreshChanged()
+    void refreshSpaces()
   })
   const pins = useTaskPinnedItems(applicationSettings)
   const sidebar = useTaskSidebarPreferences(applicationSettings)
@@ -186,7 +188,6 @@ export function useTaskIndex(options: TaskIndexOptions) {
     },
   }
   const spaceRevisions = new Map<string, number>()
-  const refreshSpaces = useDebounceFn(() => disposed ? undefined : data.refreshSpaces().catch(setError), 50)
   const stopSpaceChanges = api.spaces.onChanged((event) => {
     if (disposed || (spaceRevisions.get(event.sourceId) ?? 0) >= event.revision)
       return
