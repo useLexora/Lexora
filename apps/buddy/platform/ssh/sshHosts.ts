@@ -1,10 +1,15 @@
 import type { SshHost, SshHostOption, SshHostUpdate, SshWorkspace } from '../../shared/spaces/linuxWorkspace.ts'
+import type { ManualSshHost, SshHostKey } from '../../shared/spaces/sshPassword.ts'
+import type { SshLogin } from './sshPassword.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { glob, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
-import { linuxWorkspaceKey, sshAliasSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
+import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
+import { linuxWorkspaceKey, openSshAliasSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
+import { manualAliasSchema, manualSshSchema, sshAddress, sshKeySchema } from '../../shared/spaces/sshPassword.ts'
+import { bindSshLogin, sshFingerprint } from './sshPassword.ts'
 
 function configArguments(line: string): string[] {
   const words = []
@@ -94,7 +99,7 @@ async function discoverSshHosts(home: string) {
         block = []
         if (keyword === 'host') {
           for (const alias of values) {
-            if (!sshAliasSchema.safeParse(alias).success)
+            if (!openSshAliasSchema.safeParse(alias).success)
               continue
             const hint = aliases.get(alias) ?? {}
             aliases.set(alias, hint)
@@ -139,11 +144,42 @@ async function discoverSshHosts(home: string) {
   return aliases
 }
 
-const storedHosts = z.array(z.object({
-  alias: sshAliasSchema,
+const storedHost = z.object({
+  alias: openSshAliasSchema,
   enabled: z.boolean(),
   binding: z.string().regex(/^[a-f0-9]{64}$/),
-}).strict())
+  target: z.enum(workspaceRuntimeTargets).optional(),
+}).strict()
+const manualHost = storedHost.extend({ alias: manualAliasSchema, host: manualSshSchema, key: sshKeySchema })
+const storedHosts = z.array(z.union([storedHost, manualHost]))
+type StoredHost = z.infer<typeof storedHosts>[number]
+export type StoredManualHost = z.infer<typeof manualHost>
+
+export interface SshPasswordAccess {
+  helper: string
+  read: (id: string) => Promise<string>
+  has?: (id: string) => Promise<boolean>
+  available: (id: string) => Promise<boolean>
+}
+
+export function sshCredentialId(entry: Pick<StoredManualHost, 'alias' | 'host' | 'key' | 'binding'>) {
+  const { alias, host, key, binding } = entry
+  return createHash('sha256').update(JSON.stringify([alias, host.hostname, host.port, host.user, key.type, key.data, binding])).digest('hex')
+}
+
+export function manualCredentialId(workspace: SshWorkspace, host: ManualSshHost, key: SshHostKey) {
+  return sshCredentialId({ alias: workspace.alias, binding: binding(workspace), host, key })
+}
+
+function checkDuplicate(entries: Map<string, StoredHost>, name: string, host?: ManualSshHost, except?: string) {
+  for (const entry of entries.values()) {
+    if (entry.alias === except)
+      continue
+    const other = 'host' in entry ? entry.host : undefined
+    if ((other?.name ?? entry.alias).toLowerCase() === name.toLowerCase() || (host && other && sshAddress(host) === sshAddress(other)))
+      throw new Error('SSH_DUPLICATE_HOST')
+  }
+}
 
 function binding(workspace: SshWorkspace) {
   return createHash('sha256').update(linuxWorkspaceKey(workspace)).digest('hex')
@@ -154,7 +190,10 @@ export class SshHostStore {
   readonly #home: string
   #pending: Promise<void> = Promise.resolve()
 
-  constructor(buddyHome: string, home = homedir()) {
+  readonly #passwords?: SshPasswordAccess
+
+  constructor(buddyHome: string, home = homedir(), passwords?: SshPasswordAccess) {
+    this.#passwords = passwords
     this.#path = join(buddyHome, 'ssh-imports.json')
     this.#home = home
   }
@@ -172,8 +211,15 @@ export class SshHostStore {
     const saved = await this.saved()
     if (!saved.size)
       return []
-    const configured = await discoverSshHosts(this.#home)
-    return Array.from(saved, ([alias, { enabled }]) => ({ ...hostOption(alias, configured.get(alias)), enabled, available: configured.has(alias) }))
+    const configured = [...saved.values()].some(entry => !('host' in entry)) ? await discoverSshHosts(this.#home) : new Map<string, HostHint>()
+    return Promise.all(Array.from(saved, async ([alias, entry]) => {
+      const { enabled, target } = entry
+      const base = { alias, enabled, ...target && { target } }
+      if (!('host' in entry))
+        return { ...base, ...hostOption(alias, configured.get(alias)), available: configured.has(alias) }
+      const passwordSaved = await this.#passwords?.has?.(sshCredentialId(entry)) ?? false
+      return { ...base, available: true, manual: entry.host, name: entry.host.name, address: sshAddress(entry.host), fingerprint: sshFingerprint(entry.key), passwordSaved }
+    }))
   }
 
   async candidates() {
@@ -191,41 +237,103 @@ export class SshHostStore {
       throw new Error('SSH_HOST_DISABLED')
   }
 
-  async requireImported(alias: string, requireEnabled = true) {
-    const host = (await this.saved()).get(alias)
+  async stored(alias: string): Promise<StoredHost | undefined> {
+    return (await this.saved()).get(alias)
+  }
+
+  async requireImported(alias: string, requireEnabled = true): Promise<StoredHost> {
+    const host = await this.stored(alias)
     if (!host || (requireEnabled && !host.enabled))
       throw new Error('SSH_HOST_DISABLED')
-    await this.requireConfigured(alias)
+    if (!('host' in host))
+      await this.requireConfigured(alias)
     return host
+  }
+
+  async checkManual(host: ManualSshHost) {
+    checkDuplicate(await this.saved(), host.name, host)
+  }
+
+  async login(alias: string, requireEnabled = true, password?: string): Promise<SshLogin | undefined> {
+    const entry = await this.requireImported(alias, requireEnabled)
+    if ('host' in entry)
+      return this.#login(entry, requireEnabled, password)
+  }
+
+  async #login(entry: StoredManualHost, requireEnabled: boolean, password?: string): Promise<SshLogin> {
+    const access = this.#passwords
+    if (!access?.helper)
+      throw new Error('SSH_CONNECTION_FAILED')
+    const id = sshCredentialId(entry)
+    if (!password && !await access.available(id))
+      throw new Error('SSH_PASSWORD_REQUIRED')
+    const verify = async () => {
+      const current = await this.requireImported(entry.alias, requireEnabled)
+      if (!('host' in current) || sshCredentialId(current) !== id)
+        throw new Error('SSH_IDENTITY_CHANGED')
+    }
+    return {
+      host: entry.host,
+      key: entry.key,
+      helper: access.helper,
+      read: async () => {
+        await verify()
+        const secret = password ?? await access.read(id)
+        await verify()
+        return secret
+      },
+    }
   }
 
   async authorize(workspace: SshWorkspace, requireEnabled = true) {
     const host = await this.requireImported(workspace.alias, requireEnabled)
     if (host.binding !== binding(workspace))
       throw new Error('SSH_IDENTITY_CHANGED')
+    if ('host' in host && requireEnabled)
+      bindSshLogin(workspace, await this.#login(host, true))
   }
 
   update(input: SshHostUpdate) {
     const update = this.#pending.then(async () => {
       const change = updateSshHostRpc.input.parse(input)
-      const alias = change.action === 'import' ? change.workspace.alias : change.alias
+      const alias = 'workspace' in change ? change.workspace.alias : change.alias
       const entries = await this.saved()
       const existing = entries.get(alias)
-      if (change.action === 'import') {
+      if ('workspace' in change) {
         if (existing)
           throw new Error('SSH_HOST_DISABLED')
-        await this.requireConfigured(alias)
-        entries.set(alias, { alias, enabled: true, binding: binding(change.workspace) })
+        const verified = { alias, enabled: true, binding: binding(change.workspace), target: change.target }
+        if (change.action === 'manual') {
+          if (change.host.user !== change.workspace.user)
+            throw new Error('SSH_IDENTITY_CHANGED')
+          checkDuplicate(entries, change.host.name, change.host)
+          entries.set(alias, { ...verified, host: change.host, key: change.key })
+        }
+        else {
+          await this.requireConfigured(alias)
+          checkDuplicate(entries, alias)
+          entries.set(alias, verified)
+        }
       }
       else {
         if (!existing)
           throw new Error('SSH_HOST_DISABLED')
-        if (change.action === 'enable')
+        if (change.action === 'disconnect')
+          return
+        if (change.action === 'enable' && !('host' in existing))
           await this.requireConfigured(alias)
-        if (change.action === 'remove')
+        if (change.action === 'rename') {
+          if (!('host' in existing))
+            throw new Error('SSH_HOST_DISABLED')
+          checkDuplicate(entries, change.name, undefined, alias)
+          existing.host.name = change.name
+        }
+        else if (change.action === 'remove') {
           entries.delete(alias)
-        else
+        }
+        else {
           existing.enabled = change.action === 'enable'
+        }
       }
       await mkdir(resolve(this.#path, '..'), { recursive: true, mode: 0o700 })
       const temp = `${this.#path}.${randomUUID()}.tmp`

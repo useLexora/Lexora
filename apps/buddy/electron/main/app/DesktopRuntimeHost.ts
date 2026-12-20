@@ -13,11 +13,12 @@ import process from 'node:process'
 import { app, powerMonitor } from 'electron'
 import { z } from 'zod'
 import { currentPlatform } from '../../../platform/currentPlatform'
-import { createBuddyNativeEnvironment, resolveBuddyProcessControl, resolveBuddyShellSandbox } from '../../../platform/native/nativeHost'
+import { createBuddyNativeEnvironment, resolveBuddyProcessControl, resolveBuddyShellSandbox, resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import shellSandbox from '../../../platform/native/shellSandbox.json'
 import { checkSandboxEnvironment } from '../../../platform/process/sandboxDependencies'
 import { setupWindowsSandbox } from '../../../platform/process/windowsSandbox'
 import { resolveServiceResource } from '../../../platform/service/serviceResources'
+import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { currentTarget } from '../../../platform/target'
 import { resolveWindowsPowerShell } from '../../../platform/windows/powerShell'
 import { automationNotifications } from '../../../shared/automation/automationApi'
@@ -61,6 +62,7 @@ import { verifySandboxInstallation } from '../sandbox/verifySandboxInstallation'
 import { createCredentialVault } from '../secrets/CredentialVault'
 import { registerCredentialHostRpc } from '../secrets/registerCredentialHostRpc'
 import { withProfileWritesStopped } from '../storage/profileWrites'
+import { SshPasswords } from './SshPasswords'
 
 export class DesktopRuntimeHost {
   openDesktop: ((intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>) | null = null
@@ -184,6 +186,9 @@ export class DesktopRuntimeHost {
     const credentials = createCredentialVault({ buddyHome: environment.paths.buddyHome, reportDiagnostic: environment.events.publish })
     await credentials.migrateWindowsProviders()
     this.#credentials = credentials
+    this.sshPasswords = new SshPasswords(environment.paths.buddyHome, resolveBuddyTerminal(nativePaths), credentials, this.#browser.passwords)
+    this.sshHosts = new SshHostStore(environment.paths.buddyHome, undefined, this.sshPasswords)
+    this.#subscriptions.push(() => this.sshPasswords.clear())
     const config = await initializeDesktopConfig(this.configStore, {
       configPath: environment.paths.configPath,
       buddyHome: environment.paths.buddyHome,
@@ -313,6 +318,7 @@ export class DesktopRuntimeHost {
           getHost: () => this.#browser.host,
         }),
         registerCredentialHostRpc(peer, credentials),
+        this.sshPasswords.register(peer),
       ]
       return () => {
         this.extensionAgent?.releaseAllRuns()
@@ -392,11 +398,13 @@ export class DesktopRuntimeHost {
     })
     service.start()
     this.performance.start()
-    this.#subscriptions.push(installAttachmentProtocol(service, this.imagePreviews), installAvatarProtocol(service))
+    this.#subscriptions.push(installAttachmentProtocol(service, this.imagePreviews, this.sshHosts), installAvatarProtocol(service))
     this.#subscriptions.push(installRendererProtocol())
   }
 
   ocr!: OcrService
+  sshHosts!: SshHostStore
+  sshPasswords!: SshPasswords
 
   speechModels: (() => Promise<SpeechProvider[]>) | undefined
 

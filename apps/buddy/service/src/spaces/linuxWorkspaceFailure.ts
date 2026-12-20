@@ -13,12 +13,16 @@ export function linuxWorkspaceFailure(error: unknown): typeof WORKSPACE_FAILURES
   switch (code) {
     case 'SSH_HOST_DISABLED':
       return 'WORKSPACE_HOST_DISABLED'
+    case 'SSH_HOST_KEY_CHANGED':
     case 'SSH_IDENTITY_CHANGED':
     case 'SSH_IDENTITY_INVALID':
     case 'WSL_WORKSPACE_USER_CHANGED':
     case 'WSL_RUNTIME_TARGET_CHANGED':
     case 'WSL_RUNTIME_IDENTITY_INVALID':
       return 'WORKSPACE_IDENTITY_CHANGED'
+    case 'SSH_PASSWORD_REQUIRED':
+    case 'SSH_AUTHENTICATION_FAILED':
+    case 'SSH_VAULT_UNAVAILABLE':
     case 'SSH_CONNECTION_FAILED':
     case 'WSL_RUNTIME_TIMEOUT':
     case 'WSL_DISTRIBUTION_UNAVAILABLE':

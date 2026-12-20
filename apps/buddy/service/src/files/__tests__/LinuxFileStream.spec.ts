@@ -11,7 +11,10 @@ import { LinuxTextPageReader } from '../../spaces/linuxTextPage'
 import { NativeFileEngine } from '../NativeFileEngine'
 
 vi.mock('../../../../platform/wsl/wslTransport', () => ({ wslCommand: streamCommand }))
-vi.mock('../../../../platform/ssh/sshTransport', () => ({ sshCommand: streamCommand }))
+vi.mock('../../../../platform/ssh/sshTransport', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../platform/ssh/sshTransport')>(),
+  sshCommand: streamCommand,
+}))
 
 function streamCommand(_target: unknown, _bootstrap: string, args: string[]) {
   if (args[0] !== 'stream')

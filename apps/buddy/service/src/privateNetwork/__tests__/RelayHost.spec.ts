@@ -1,0 +1,143 @@
+import type { Duplex } from 'node:stream'
+import { Buffer } from 'node:buffer'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { Agent, buildConnector, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RelayHost } from '../RelayHost'
+
+const identity = { serviceId: 'service', profileId: 'profile' }
+const accepted = Buffer.from('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n')
+let cleanup: () => Promise<void>
+
+afterEach(async () => {
+  await cleanup?.()
+})
+
+async function fixture(status = 200, lifetime = 60_000) {
+  const auth = { origin: 'https://cloud.invalid', token: 't'.repeat(43), login: 'test', expiresAt: new Date(Date.now() + lifetime).toISOString() }
+  const controls: Duplex[] = []
+  const work = new Map<string, Duplex>()
+  const tickets = new Set<string>()
+  const received: Buffer[][] = []
+  const pongs: Buffer[] = []
+  const state = { status, issuing: 0, hold: false }
+  const server = createServer(async (request, response) => {
+    let body = ''
+    for await (const part of request) body += part
+    if (request.method !== 'POST' || request.url !== '/v1/relay/tickets' || request.headers.authorization !== `Bearer ${auth.token}` || body !== JSON.stringify({ role: 'host', ...identity })) {
+      response.writeHead(400).end()
+      return
+    }
+    state.issuing++
+    if (state.status !== 200) {
+      response.writeHead(state.status).end()
+      return
+    }
+    const ticket = String(state.issuing).padStart(43, 'a')
+    tickets.add(ticket)
+    response.end(JSON.stringify({ origin: 'https://relay.invalid', ticket, expiresAt: auth.expiresAt }))
+  })
+  server.on('upgrade', (request, socket) => {
+    socket.on('error', () => socket.destroy())
+    const id = request.headers['x-lexora-request']
+    const token = request.headers.authorization?.slice(7)
+    if (request.url !== '/v1/tunnel' || request.headers.upgrade !== 'lexora-relay-v1' || !token || !tickets.delete(token)) {
+      socket.destroy()
+      return
+    }
+    if (typeof id === 'string') {
+      work.set(id, socket)
+      if (!state.hold)
+        socket.write(Buffer.concat([accepted, Buffer.from([22, 3, 1, Number.parseInt(id.slice(0, 2), 16)])]))
+    }
+    else {
+      controls.push(socket)
+      socket.on('data', (chunk: Buffer) => pongs.push(chunk))
+      socket.write(Buffer.concat([accepted, Buffer.from([0])]))
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string')
+    throw new Error('Missing loopback address')
+  const original = getGlobalDispatcher()
+  const connect = buildConnector({})
+  const dispatcher = new Agent({ connect: (options, callback) => connect({ ...options, hostname: '127.0.0.1', port: String(address.port), protocol: 'http:' }, callback) })
+  setGlobalDispatcher(dispatcher)
+  const host = new RelayHost(auth, identity, (socket) => {
+    const chunks: Buffer[] = []
+    received.push(chunks)
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+  })
+  cleanup = async () => {
+    host.close()
+    setGlobalDispatcher(original)
+    for (const socket of [...controls, ...work.values()]) socket.destroy()
+    await dispatcher.destroy()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+  return { host, controls, work, received, pongs, state }
+}
+
+describe('relayHost', () => {
+  it('keeps one control, handles split and coalesced requests, and passes raw TLS bytes only to work sockets', async () => {
+    const { host, controls, work, received, pongs, state } = await fixture()
+    expect(host.status()).toEqual({ state: 'connecting', tunnels: 0 })
+    await vi.waitFor(() => expect(Buffer.concat(pongs)).toEqual(Buffer.from([0])))
+    expect(host.status()).toEqual({ state: 'online', tunnels: 0 })
+    expect(state.issuing).toBe(1)
+    controls[0]!.write(Buffer.from([1, 10, 10]))
+    controls[0]!.write(Buffer.concat([Buffer.alloc(14, 10), Buffer.from([0, 1]), Buffer.alloc(16, 11)]))
+    await vi.waitFor(() => expect(Buffer.concat(received.flat()).length).toBe(8))
+    expect(Buffer.concat(pongs)).toEqual(Buffer.from([0, 0]))
+    expect(received.map(chunks => Buffer.concat(chunks))).toEqual(expect.arrayContaining([Buffer.from([22, 3, 1, 10]), Buffer.from([22, 3, 1, 11])]))
+    expect([...work.keys()].sort()).toEqual(['0a'.repeat(16), '0b'.repeat(16)])
+    expect(state.issuing).toBe(3)
+    expect(controls).toHaveLength(1)
+    expect(host.status()).toEqual({ state: 'online', tunnels: 2 })
+    work.get('0a'.repeat(16))!.destroy()
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 1 }))
+    controls[0]!.destroy()
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'offline', tunnels: 0 }))
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3000 })
+    expect(controls).toHaveLength(2)
+  })
+
+  it('aborts pending work on close, even when the work upgrade has not completed', async () => {
+    const { host, controls, work, received, state } = await fixture()
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    state.hold = true
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 12)]))
+    await vi.waitFor(() => expect(work.size).toBe(1))
+    const pending = work.get('0c'.repeat(16))!
+    pending.resume()
+    host.close()
+    await vi.waitFor(() => expect(pending.readableEnded || pending.destroyed).toBe(true))
+    expect(host.status()).toEqual({ state: 'offline', tunnels: 0 })
+    expect(received).toHaveLength(0)
+  })
+
+  it.each([403, 503])('retries a %i pause without expiring the session', async (status) => {
+    const { host, state } = await fixture(status)
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: status === 403 ? 'paused' : 'offline', tunnels: 0 }))
+    state.status = 200
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3000 })
+  })
+
+  it('does not open a control with an expired session', async () => {
+    const { host, state } = await fixture(200, -1)
+    expect(host.status()).toEqual({ state: 'expired', tunnels: 0 })
+    expect(state.issuing).toBe(0)
+  })
+
+  it('expires the session if a work ticket is denied with 401', async () => {
+    const { host, controls, state } = await fixture()
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    state.status = 401
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 13)]))
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'expired', tunnels: 0 }))
+    expect(state.issuing).toBe(2)
+  })
+})

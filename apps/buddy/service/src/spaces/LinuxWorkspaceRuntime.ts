@@ -1,6 +1,8 @@
 import type { LinuxFileSearch, PreparedLinuxRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import type { SshPasswordAccess } from '../../../platform/ssh/sshHosts'
 import type { LinuxWorkspace, SshHostUpdate } from '../../../shared/spaces/linuxWorkspace'
 import { join, posix } from 'node:path'
+import process from 'node:process'
 import buddyVersion from '../../../buddy.version.json'
 import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
 import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDirectories'
@@ -26,16 +28,21 @@ export class LinuxWorkspaceRuntime {
   readonly #profileId: string
   readonly #developmentDirectory?: string
 
-  constructor(buddyHome: string, profileId: string, developmentDirectory?: string) {
+  constructor(buddyHome: string, profileId: string, developmentDirectory?: string, sshPasswords?: Omit<SshPasswordAccess, 'helper'>) {
     this.#developmentDirectory = developmentDirectory
     this.#buddyHome = buddyHome
     this.#profileId = profileId
-    this.#hosts = new SshHostStore(buddyHome)
+    this.#hosts = new SshHostStore(buddyHome, undefined, sshPasswords
+      ? {
+          helper: process.env.LEXORA_BUDDY_SSH_ASKPASS ?? '',
+          ...sshPasswords,
+        }
+      : undefined)
   }
 
   async updateSshHost(change: SshHostUpdate, detach: (engine: NativeFileEngine) => void) {
     await this.#hosts.update(change)
-    if (change.action === 'disable' || change.action === 'remove') {
+    if (change.action === 'disable' || change.action === 'remove' || change.action === 'disconnect') {
       const stops = []
       for (const [key, connection] of this.#connections) {
         if ('alias' in connection.workspace && connection.workspace.alias === change.alias) {

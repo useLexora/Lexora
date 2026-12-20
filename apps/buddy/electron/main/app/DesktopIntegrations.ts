@@ -15,7 +15,6 @@ import buddyVersion from '../../../buddy.version.json'
 import { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
 import { resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import { combineSpeechBackends } from '../../../platform/speech/combineSpeechBackends'
-import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { ThemeService } from '../../../platform/themes/ThemeService'
 import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
 import { CONVERSATION_CHANGED, conversationSchema } from '../../../shared/conversation/conversationApi'
@@ -77,6 +76,7 @@ import { registerApplicationLogIpc } from './registerApplicationLogIpc'
 import { registerPerformanceIpc } from './registerPerformanceIpc'
 import { registerSshWorkspaceIpc } from './registerSshWorkspaceIpc'
 import { registerStartupIpc } from './registerStartupIpc'
+import { registerWorkspaceRuntimeIpc } from './registerWorkspaceRuntimeIpc'
 import { registerWslWorkspaceIpc } from './registerWslWorkspaceIpc'
 
 const browserArtifactEntrySchema = z.object({
@@ -140,6 +140,7 @@ export class DesktopIntegrations {
   }
 
   async detachDesktop(): Promise<void> {
+    this.#runtime.sshPasswords.clear()
     this.destroyTray()
     await this.#detachDesktop?.()
   }
@@ -254,7 +255,7 @@ export class DesktopIntegrations {
       },
       readText: async (target, signal) => spaceTextDocumentSchema.parse(await service.request('spaceFiles.readDocument', target, { signal })).text,
     })
-    this.#subscriptions.push(registerImageSessionIpc(() => windows.window, runtime.imagePreviews, createLocalPreviewReader(service), runtime.network))
+    this.#subscriptions.push(registerImageSessionIpc(() => windows.window, runtime.imagePreviews, createLocalPreviewReader(service, runtime.sshHosts), runtime.network))
     this.#subscriptions.push(registerImagePreviewIpc(() => windows.window))
     this.#subscriptions.push(registerImageIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), request: (method, input) => service.request(method, input) }))
     this.#subscriptions.push(registerOcrIpc(() => windows.window, runtime.ocr))
@@ -322,7 +323,7 @@ export class DesktopIntegrations {
     })
     this.#subscriptions.push(registerWorkbenchIpc(new WorkbenchStateStore(paths.buddyHome), () => windows.window))
     this.#subscriptions.push(registerContextPanelIpc(runtime.contextPanel, () => windows.window))
-    const sshHosts = new SshHostStore(paths.buddyHome)
+    const sshHosts = runtime.sshHosts
     const terminals = registerTerminalIpc({
       authorizeSsh: workspace => sshHosts.authorize(workspace),
       getWindow: () => windows.window,
@@ -414,6 +415,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(updates.dispose)
     const spaceDirectorySelections = new SpaceDirectorySelectionLedger()
     this.#subscriptions.push(registerSshWorkspaceIpc(runtime, paths.buddyHome, () => windows.window, spaceDirectorySelections, sshHosts, terminals.disconnectSsh))
+    this.#subscriptions.push(registerWorkspaceRuntimeIpc(runtime, paths.lexoraHome, () => windows.window))
     if (process.platform === 'win32')
       this.#subscriptions.push(registerWslWorkspaceIpc(runtime, paths.lexoraHome, () => windows.window, spaceDirectorySelections))
     const backups = new StorageBackupService(this.#environment, () => windows.window, runtime)

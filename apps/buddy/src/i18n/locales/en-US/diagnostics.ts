@@ -82,7 +82,7 @@ export default {
   'desktop.error.credentialStoreFailure': 'Could not read or save encrypted credentials',
   'desktop.error.directoryNotAuthorized': 'Authorize this directory first',
   'desktop.error.workspaceConnectionFailed': 'Cannot connect to the Linux workspace. Check the SSH connection or WSL distribution.',
-  'desktop.error.workspaceHostDisabled': 'The SSH host is disabled or no longer configured. Check SSH settings.',
+  'desktop.error.workspaceHostDisabled': 'The SSH host is disabled or no longer configured. Check the host in Connections.',
   'desktop.error.workspaceIdentityChanged': 'The workspace host or user identity does not match. Verify the connection target.',
   'desktop.error.workspaceDirectoryUnavailable': 'The Linux working directory is missing or inaccessible. Check its path and permissions.',
   'desktop.error.workspaceRuntimeUnavailable': 'The Linux workspace runtime is unavailable. Check its installation and free disk space.',

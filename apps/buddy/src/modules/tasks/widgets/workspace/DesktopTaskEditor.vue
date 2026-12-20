@@ -27,6 +27,7 @@ import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import SshSessionDialog from '@/shared/ui/ssh/SshSessionDialog.vue'
 import DesktopTaskArchiveNotice from '../task-index/DesktopTaskArchiveNotice.vue'
 import DesktopTaskEditorFrame from './DesktopTaskEditorFrame.vue'
 import DesktopTaskPartners from './DesktopTaskPartners.vue'
@@ -57,7 +58,7 @@ const { t } = useBuddyI18n(language)
 const { workspace } = tasks
 const { spaces, ...indexActions } = tasks.index
 const { activeSpace, activeTaskId, currentTitle } = tasks.session
-const { connectionError, target, binding, checking, showBinding, checkWorkspace } = useLinuxWorkspaceConnection(() => activeSpace.value, () => props.active)
+const { connectionError, target, binding, checking, showBinding, checkWorkspace, requestPassword } = useLinuxWorkspaceConnection(() => activeSpace.value, () => props.active)
 const connectionMessage = computed(() => {
   const reason = connectionError.value
   if (!reason || !target.value)
@@ -183,6 +184,7 @@ useProvideChatContent({
     >
       <template v-if="connectionError && activeSpace && binding && target" #connectionNotice>
         <div class="mb-[7px] flex flex-wrap items-center gap-2 rounded-menu border border-solid border-warning-border bg-warning-surface px-[9px] py-[6px] text-[13px] text-warning" role="status">
+          <SshSessionDialog v-if="requestPassword && target" :key="target.id" :language="language" :alias="target.id" :name="target.name" @close="requestPassword = false" @connected="requestPassword = false; checkWorkspace()" />
           <DesktopIcon :component="PlugDisconnected20Regular" :size="16" />
           <span class="min-w-0 flex-1">{{ connectionMessage }}</span>
           <NButton v-if="connectionError === 'identity' || connectionError === 'replaced'" size="tiny" text :aria-expanded="showBinding" @click="showBinding = !showBinding">

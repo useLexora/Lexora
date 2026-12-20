@@ -12,6 +12,7 @@ export function createBuddyNativeEnvironment(options: ServiceResourceLocation): 
   const runtimeGuard = resolveNativeComponent('runtimeGuard', options)
   return {
     LEXORA_BUDDY_FILE_READER: reader,
+    LEXORA_BUDDY_SSH_ASKPASS: resolveBuddyTerminal(options),
     ...(serviceControl ? { LEXORA_BUDDY_SERVICE_CONTROL: serviceControl } : {}),
     ...(processControl ? { LEXORA_BUDDY_PROCESS_CONTROL: processControl } : {}),
     ...(runtimeGuard ? { LEXORA_BUDDY_RUNTIME_GUARD: runtimeGuard } : {}),

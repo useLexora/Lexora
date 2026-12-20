@@ -46,11 +46,73 @@ function fixture() {
 }
 
 describe('durable device authorization', () => {
+  it('retires the in-memory PIN on refresh, cancel, expiry, successful redemption and too many failures', () => {
+    const f = fixture()
+    const first = f.offer()
+    const firstPin = f.auth.pairingPin(first.ticketId)
+    expect(firstPin.pin).toMatch(/^\d{8}$/)
+    expect(f.auth.pairingPin(first.ticketId)).toEqual(firstPin)
+    const ticket = f.database.prepare('SELECT * FROM pairing_tickets WHERE id = ?').get(first.ticketId)!
+    expect(Object.values(ticket)).not.toContain(firstPin.pin)
+    expect(Object.values(ticket)).not.toContain(first.ticketSecret)
+    const replacement = f.offer()
+    expect(() => f.auth.pairingPin(first.ticketId)).toThrow('PAIRING_UNAVAILABLE')
+    f.auth.cancelTicket(first.ticketId)
+    const next = f.auth.pairingPin(replacement.ticketId)
+    f.auth.cancelTicket(replacement.ticketId)
+    expect(() => f.auth.exchangePin(next)).toThrow('PAIRING_UNAVAILABLE')
+    const expired = f.auth.pairingPin(f.offer().ticketId)
+    f.advance(PRIVATE_NETWORK_LIMITS.ticketLifetimeMs)
+    expect(() => f.auth.exchangePin(expired)).toThrow('PAIRING_UNAVAILABLE')
+    f.advance(-10_000)
+    expect(() => f.auth.exchangePin(expired)).toThrow('PAIRING_UNAVAILABLE')
+    const locked = f.offer()
+    const correct = f.auth.pairingPin(locked.ticketId)
+    const incorrect = { pin: correct.pin === '00000000' ? '00000001' : '00000000' }
+    for (let i = 1; i < PRIVATE_NETWORK_LIMITS.pinAttempts; i++)
+      expect(() => f.auth.exchangePin(incorrect)).toThrow('PAIRING_UNAVAILABLE')
+    expect(() => f.auth.exchangePin(incorrect)).toThrow('LIMIT_EXCEEDED')
+    expect(() => f.auth.exchangePin(correct)).toThrow('PAIRING_UNAVAILABLE')
+    expect(f.auth.prepare({ ...locked, deviceName: 'Scanner' })).toHaveProperty('attemptId')
+    const scanned = f.offer()
+    const unused = f.auth.pairingPin(scanned.ticketId)
+    const { attemptId, recoverySecret } = f.auth.prepare({ ...scanned, deviceName: 'Scanner' })
+    f.auth.redeem({ ...scanned, attemptId, recoverySecret })
+    expect(() => f.auth.exchangePin(unused)).toThrow('PAIRING_UNAVAILABLE')
+    expect(() => f.auth.pairingPin(scanned.ticketId)).toThrow('PAIRING_UNAVAILABLE')
+  })
+
+  it('preserves v3 relay recovery after QR expiry, replacement and a service restart without reopening PIN exchange', () => {
+    const f = fixture()
+    const qr = f.auth.issue(undefined, `sha256/${'A'.repeat(43)}=`, undefined, 'https://cloud.example.org')
+    const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = qr
+    const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
+    const pin = f.auth.pairingPin(ticketId)
+    const { attemptId, recoverySecret } = f.auth.prepare({ ...context, deviceName: 'Relay' }, true)
+    const credential = f.auth.redeem({ ...context, attemptId, recoverySecret }, true)
+    f.offer()
+    f.advance(PRIVATE_NETWORK_LIMITS.ticketLifetimeMs + 1)
+    const next = new DeviceAuthorizationService({ database: f.database, serviceId, profileId, serviceInstanceId: 'next', clock: f.clock })
+    expect(() => next.exchangePin(pin, true)).toThrow('PAIRING_UNAVAILABLE')
+    const recovery = { serviceId, profileId, attemptId, recoverySecret }
+    const sibling = next.recover(recovery, true)
+    expect(sibling.deviceId).toBe(credential.deviceId)
+    expect(next.confirm(deviceBearer(sibling), true).state).toBe('active')
+    expect(next.confirm(deviceBearer(credential), true).state).toBe('active')
+    expect(() => next.recover(recovery, true)).toThrow('RECOVERY_CLOSED')
+  })
+
   it('preserves existing credentials when opening a database without device profiles and stores the next report', () => {
     const f = fixture()
     const { bearer, credential } = f.pair()
     const original = f.auth.confirm(bearer)
-    f.database.exec('DROP TABLE remote_device_profiles')
+    f.database.exec(`
+      DROP TABLE remote_device_profiles;
+      ALTER TABLE private_network_state DROP COLUMN lan_enabled;
+      ALTER TABLE private_network_state DROP COLUMN tailscale_enabled;
+      ALTER TABLE private_network_state DROP COLUMN relay_enabled;
+      ALTER TABLE pairing_tickets DROP COLUMN relay_allowed;
+    `)
     f.database.close()
     const reopen = () => {
       const database = openBuddySqliteDatabase({ databasePath: f.path })
@@ -60,6 +122,9 @@ describe('durable device authorization', () => {
 
     const upgraded = reopen()
     expect(upgraded.auth.list()).toEqual([original])
+    expect(upgraded.database.prepare('SELECT * FROM private_network_state').get()).toMatchObject({ lan_enabled: 1, tailscale_enabled: 1, relay_enabled: null })
+    expect(upgraded.database.prepare('SELECT relay_allowed FROM pairing_tickets').get()?.relay_allowed).toBe(0)
+    expect(() => upgraded.auth.confirm(bearer, true)).toThrow('PAIRING_UNAVAILABLE')
     const identity = upgraded.auth.authenticate(bearer)
     expect(identity.deviceId).toBe(credential.deviceId)
     const profile = { platform: 'android', manufacturer: 'Example', model: 'Test Phone', osVersion: '15', appVersion: '0.1.0-beta.1' }
@@ -156,12 +221,14 @@ describe('durable device authorization', () => {
   it('rolls back the ticket, device and attempt if credential persistence fails', () => {
     const f = fixture()
     const context = f.offer()
+    const pin = f.auth.pairingPin(context.ticketId)
     const attempt = f.auth.prepare({ ...context, deviceName: 'failure' })
     f.database.exec('CREATE TRIGGER credential_fault BEFORE INSERT ON remote_credentials BEGIN SELECT RAISE(ABORT, \'fixture fault\'); END')
     const input = { ...context, attemptId: attempt.attemptId, recoverySecret: attempt.recoverySecret }
     expect(() => f.auth.redeem(input)).toThrow('fixture fault')
     expect(f.auth.list()).toHaveLength(0)
     expect(f.database.prepare('SELECT state FROM pairing_tickets').get()!.state).toBe('pending')
+    expect(f.auth.pairingPin(context.ticketId)).toEqual(pin)
     expect(f.database.prepare('SELECT device_id FROM pairing_attempts').get()!.device_id).toBeNull()
     f.database.exec('DROP TRIGGER credential_fault')
     expect(f.auth.redeem(input).deviceId).toBeTruthy()

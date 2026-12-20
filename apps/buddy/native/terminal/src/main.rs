@@ -21,6 +21,7 @@ mod platform;
 mod platform;
 
 mod input;
+mod ssh_askpass;
 use input::InputQueue;
 
 type Shell = dyn Child + Send + Sync;
@@ -197,5 +198,8 @@ fn finish(result: Result<u32>) -> ! {
 }
 
 fn main() {
+    if ssh_askpass::requested() {
+        std::process::exit(i32::from(ssh_askpass::answer().is_err()));
+    }
     finish(start())
 }

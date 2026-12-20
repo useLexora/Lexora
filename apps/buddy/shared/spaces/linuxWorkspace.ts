@@ -1,8 +1,10 @@
 import type { WorkspaceRuntimeTarget, WslPreparationError } from '../releases/workspaceRuntime.ts'
 import type { RuntimeRequestContract } from '../runtime/apiContract.ts'
+import type { ManualSshHost, SshManagementError, SshProtection } from './sshPassword.ts'
 import { z } from 'zod'
 import { releaseVersionSchema } from '../releases/version.ts'
 import { workspaceRuntimeTargets } from '../releases/workspaceRuntime.ts'
+import { manualAliasSchema, manualSshSchema, sshKeySchema, sshNameSchema } from './sshPassword.ts'
 
 export const workspaceRuntimeReleaseSchema = z.object({
   target: z.enum(workspaceRuntimeTargets),
@@ -22,9 +24,11 @@ export const wslWorkspaceSchema = linuxUserSchema.extend({
 })
 export type WslWorkspace = z.infer<typeof wslWorkspaceSchema>
 
-export const sshAliasSchema = z.string().max(255).regex(/^\w[\w.-]*$/)
+export const openSshAliasSchema = z.string().max(255).regex(/^\w[\w.-]*$/)
+export const sshAliasSchema = z.union([openSshAliasSchema, manualAliasSchema])
 export const sshWorkspaceSchema = linuxUserSchema.extend({
   alias: sshAliasSchema,
+  name: sshNameSchema.optional(),
   identity: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
@@ -39,7 +43,10 @@ export type SshHostChange = z.infer<typeof sshHostChangeSchema>
 export const updateSshHostRpc = {
   method: 'desktopSsh.updateHost',
   input: z.discriminatedUnion('action', [
-    z.object({ action: z.literal('import'), workspace: sshWorkspaceSchema }).strict(),
+    z.object({ action: z.literal('import'), workspace: sshWorkspaceSchema.extend({ alias: openSshAliasSchema }), target: z.enum(workspaceRuntimeTargets).optional() }).strict(),
+    z.object({ action: z.literal('manual'), workspace: sshWorkspaceSchema.extend({ alias: manualAliasSchema }), target: z.enum(workspaceRuntimeTargets), host: manualSshSchema, key: sshKeySchema }).strict(),
+    z.object({ action: z.literal('rename'), alias: manualAliasSchema, name: sshNameSchema }).strict(),
+    z.object({ action: z.literal('disconnect'), alias: manualAliasSchema }).strict(),
     sshHostChangeSchema,
   ]),
   response: z.null(),
@@ -54,16 +61,26 @@ export interface SshHostOption {
 export interface SshHost extends SshHostOption {
   enabled: boolean
   available: boolean
+  target?: WorkspaceRuntimeTarget
+  name?: string
+  manual?: ManualSshHost
+  passwordSaved?: boolean
+  fingerprint?: string
 }
+
+export type SshImportSource = string | (ManualSshHost & { remember: boolean })
+export type SshImportDecision = 'install' | 'cancel' | { action: 'trust', password: string } | { action: 'protect', protection: SshProtection }
 
 export type SshImportProgress
   = | { stage: 'confirm', user: string, version: string, target: WorkspaceRuntimeTarget, size: number, location: string }
-    | { stage: 'checking' | 'verifying' | 'saving' }
+    | { stage: 'trust', type: string, fingerprint: string }
+    | { stage: 'protect', configured: boolean, failure?: SshManagementError }
+    | { stage: 'checking' | 'verifying' | 'saving' | 'connecting' }
 
 export type SshImportResult
-  = | { status: 'added' }
+  = | { status: 'added', alias: string }
     | { status: 'canceled' }
-    | { status: 'failed', reason: SshConnectionError | 'saveFailed' }
+    | { status: 'failed', reason: SshConnectionError | SshManagementError }
 
 export interface LinuxDirectoryPage<T extends LinuxWorkspace = LinuxWorkspace> {
   workspace: T
@@ -73,7 +90,7 @@ export interface LinuxDirectoryPage<T extends LinuxWorkspace = LinuxWorkspace> {
 }
 
 export type WslConnectionError = WslPreparationError | 'identity' | 'replaced' | 'directory'
-export type SshConnectionError = Exclude<WslConnectionError, 'distribution'> | 'disabled' | 'connection' | 'unsupported'
+export type SshConnectionError = Exclude<WslConnectionError, 'distribution'> | 'disabled' | 'connection' | 'unsupported' | 'passwordRequired' | 'hostKey' | 'authentication' | 'vault'
 export type LinuxConnectionError = WslConnectionError | SshConnectionError
 export type WslDirectoryPage = LinuxDirectoryPage<WslWorkspace>
 export type WslBrowseResult = { status: 'ready', page: WslDirectoryPage } | { status: 'failed', reason: WslConnectionError }

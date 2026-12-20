@@ -1,8 +1,9 @@
 import type { BrowserWindow } from 'electron'
 import type { SshHostStore } from '../../../platform/ssh/sshHosts'
-import type { SshBrowseResult, SshConnectionError, SshImportProgress, SshImportResult, SshWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import type { SshBrowseResult, SshConnectionError, SshHostUpdate, SshImportResult, SshWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import type { SshManagementError } from '../../../shared/spaces/sshPassword'
 import type { DesktopRuntimeHost } from './DesktopRuntimeHost'
-import { join, posix } from 'node:path'
+import { join } from 'node:path'
 import { app, ipcMain } from 'electron'
 import { z } from 'zod'
 import buddyVersion from '../../../buddy.version.json'
@@ -10,12 +11,15 @@ import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw
 import { isPrivateLinuxPath, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { workspaceFailure } from '../../../platform/linuxWorkspace/workspaceFailure'
 import { inspectLinuxDirectory, prepareReleasedLinuxRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import { sshCredentialId } from '../../../platform/ssh/sshHosts'
 import { probeSshWorkspace } from '../../../platform/ssh/sshTransport'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
+import { sshPasswordChangeSchema, sshPasswordSchema, sshProtectionSchema } from '../../../shared/spaces/sshPassword'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
+import { sshImportJob } from './sshImportJob'
 
 const browseInput = z.object({
   alias: sshAliasSchema,
@@ -29,6 +33,11 @@ function failure(error: unknown): SshConnectionError {
     switch (error.message) {
       case 'SSH_HOST_DISABLED': return 'disabled'
       case 'SSH_TARGET_UNSUPPORTED': return 'unsupported'
+      case 'SSH_HOST_KEY_UNAVAILABLE':
+      case 'SSH_HOST_KEY_CHANGED': return 'hostKey'
+      case 'SSH_AUTHENTICATION_FAILED': return 'authentication'
+      case 'SSH_PASSWORD_REQUIRED': return 'passwordRequired'
+      case 'SSH_VAULT_UNAVAILABLE': return 'vault'
       case 'SSH_IDENTITY_INVALID':
       case 'SSH_IDENTITY_CHANGED': return 'identity'
       case 'SSH_INSTALL_FAILED': return 'execution'
@@ -42,7 +51,10 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
   const shutdown = new AbortController()
   const visible = new SpaceDirectorySelectionLedger()
   const channels = DESKTOP_IPC_CHANNELS
+  const passwords = runtime.sshPasswords
   const prepared = new Map<string, { key: string, controller: AbortController, ready: Promise<unknown> }>()
+  const busy = new Set<string>()
+  const update = (input: SshHostUpdate) => runtime.service.request(updateSshHostRpc.method, input, { signal: shutdown.signal })
 
   function runtimeOptions(workspace: SshWorkspace, signal: AbortSignal) {
     return {
@@ -73,6 +85,20 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     return ready
   }
 
+  async function revoke(alias: string) {
+    prepared.get(alias)?.controller.abort()
+    prepared.delete(alias)
+    visible.revokeSsh(alias)
+    selections.revokeSsh(alias)
+    await disconnectSsh(alias)
+  }
+
+  async function verify(alias: string, password?: string) {
+    const login = await hosts.login(alias, false, password)
+    const workspace = await probeSshWorkspace(alias, shutdown.signal, login)
+    await hosts.authorize(workspace, false)
+  }
+
   ipcMain.handle(channels.sshListHosts, (event) => {
     assertTrustedSender(event, getWindow())
     return hosts.list()
@@ -81,96 +107,183 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     assertTrustedSender(event, getWindow())
     return hosts.candidates()
   })
+  ipcMain.handle(channels.sshPasswordConfigured, (event) => {
+    assertTrustedSender(event, getWindow())
+    return passwords.configured().catch(() => {
+      throw new Error('SSH_VAULT_UNAVAILABLE')
+    })
+  })
 
-  let activeImport: { id: string, cancel: () => void, install?: () => void } | undefined
+  let activeImport: ReturnType<typeof sshImportJob> | undefined
   ipcMain.handle(channels.sshImportDecision, (event, input: unknown, decision: unknown) => {
     assertTrustedSender(event, getWindow())
-    if (!activeImport || activeImport.id !== z.uuid().parse(input))
-      return
-    if (decision === 'cancel')
-      activeImport.cancel()
-    else if (decision === 'install')
-      activeImport.install?.()
+    if (activeImport?.id === z.uuid().parse(input))
+      activeImport.decide(decision)
   })
   ipcMain.handle(channels.sshImportHost, async (event, input: unknown, requestId: unknown): Promise<SshImportResult> => {
     assertTrustedSender(event, getWindow())
-    const alias = sshAliasSchema.parse(input)
+    if (activeImport)
+      return { status: 'failed', reason: 'saveFailed' }
     const id = z.uuid().parse(requestId)
-    const controller = new AbortController()
-    const signal = AbortSignal.any([shutdown.signal, controller.signal])
-    const cancel = () => controller.abort()
-    const progress = (state: SshImportProgress) => {
-      signal.throwIfAborted()
-      event.sender.send(channels.sshImportProgress, { id, state })
-    }
-    activeImport?.cancel()
-    const job: NonNullable<typeof activeImport> = { id, cancel }
+    const job = sshImportJob(id, shutdown.signal, state => event.sender.send(channels.sshImportProgress, { id, state }))
     activeImport = job
-    event.sender.once('destroyed', cancel)
-    event.sender.once('did-start-loading', cancel)
+    event.sender.once('destroyed', job.cancel)
+    event.sender.once('did-start-loading', job.cancel)
     try {
-      if (!(await hosts.candidates()).some(host => host.alias === alias))
-        return { status: 'failed', reason: 'disabled' }
-      const workspace = await probeSshWorkspace(alias, signal)
-      progress({ stage: 'checking' })
-      const ready = await prepareReleasedLinuxRuntime({
-        ...runtimeOptions(workspace, signal),
-        async confirmInstall(target, size) {
-          const consent = Promise.withResolvers<void>()
-          job.install = consent.resolve
-          progress({ stage: 'confirm', user: workspace.user, target, size, version: buddyVersion.version, location: posix.join(workspace.home, '.local/share/lexora/workspace-runtime') })
-          signal.addEventListener('abort', () => consent.reject(signal.reason), { once: true })
-          await consent.promise
-          await hosts.requireConfigured(alias)
-        },
-      })
-      progress({ stage: 'verifying' })
-      await inspectLinuxDirectory(workspace, '', null, bootstrap, signal)
-      await hosts.requireConfigured(alias)
-      progress({ stage: 'saving' })
-      try {
-        await runtime.service.request(updateSshHostRpc.method, { action: 'import', workspace }, { signal: shutdown.signal })
-      }
-      catch {
-        return { status: 'failed', reason: 'saveFailed' }
-      }
-      prepared.set(alias, { key: linuxWorkspaceKey(workspace), controller, ready: Promise.resolve(ready) })
-      return { status: 'added' }
+      return await job.run(input, hosts, passwords, runtimeOptions, update)
     }
     catch (error) {
-      return signal.aborted ? { status: 'canceled' } : { status: 'failed', reason: failure(error) }
+      if (job.signal.aborted)
+        return { status: 'canceled' }
+      return { status: 'failed', reason: error instanceof Error && error.message === 'SSH_DUPLICATE_HOST' ? 'duplicate' : failure(error) }
     }
     finally {
-      event.sender.off('destroyed', cancel)
-      event.sender.off('did-start-loading', cancel)
-      if (activeImport === job)
-        activeImport = undefined
+      event.sender.off('destroyed', job.cancel)
+      event.sender.off('did-start-loading', job.cancel)
+      activeImport = undefined
     }
   })
-  ipcMain.handle(channels.sshUpdateHost, async (event, input: unknown) => {
+
+  ipcMain.handle(channels.sshUpdateHost, async (event, input: unknown, auth: unknown): Promise<SshManagementError | null> => {
     assertTrustedSender(event, getWindow())
     const change = sshHostChangeSchema.parse(input)
-    await runtime.service.request(updateSshHostRpc.method, change, { signal: shutdown.signal })
-    if (change.action !== 'enable') {
-      const { alias } = change
-      prepared.get(alias)?.controller.abort()
-      prepared.delete(alias)
-      visible.revokeSsh(alias)
-      selections.revokeSsh(alias)
-      await disconnectSsh(alias)
+    const { alias } = change
+    if (busy.has(alias))
+      return 'saveFailed'
+    busy.add(alias)
+    try {
+      if (change.action === 'enable') {
+        await update(change)
+        return null
+      }
+      const record = await hosts.stored(alias)
+      if (!record)
+        return 'saveFailed'
+      const id = 'host' in record ? sshCredentialId(record) : undefined
+      const deletingPassword = id && change.action === 'remove' && await passwords.has(id)
+      if (deletingPassword) {
+        const protection = sshProtectionSchema.safeParse(auth)
+        if (!protection.success)
+          return 'invalid'
+        const error = await passwords.authorize(protection.data, false)
+        if (error)
+          return error
+      }
+      const disable = async () => {
+        try {
+          await update({ alias, action: 'disable' })
+        }
+        catch (error) {
+          if (!(await hosts.stored(alias))?.enabled) {
+            if (id)
+              passwords.forget(id)
+            await revoke(alias)
+          }
+          throw error
+        }
+        if (id)
+          passwords.forget(id)
+        await revoke(alias)
+        if (id && deletingPassword)
+          await passwords.remove(id)
+        if (change.action === 'remove') {
+          try {
+            await update(change)
+          }
+          catch (error) {
+            if (await hosts.stored(alias))
+              throw error
+          }
+        }
+      }
+      if (id)
+        await passwords.suspend(id, disable)
+      else
+        await disable()
+      return null
+    }
+    catch {
+      return 'saveFailed'
+    }
+    finally {
+      busy.delete(alias)
     }
   })
-  ipcMain.handle(channels.sshTest, async (event, input: unknown): Promise<SshConnectionError | null> => {
+  ipcMain.handle(channels.sshPasswordChange, async (event, input: unknown): Promise<SshConnectionError | SshManagementError | null> => {
+    assertTrustedSender(event, getWindow())
+    const parsed = sshPasswordChangeSchema.safeParse(input)
+    if (!parsed.success)
+      return 'invalidInput'
+    const change = parsed.data
+    const { alias } = change
+    if (busy.has(alias))
+      return 'saveFailed'
+    busy.add(alias)
+    try {
+      const host = await hosts.requireImported(alias, false)
+      if (!('host' in host))
+        return 'disabled'
+      if (change.action === 'rename') {
+        if ((await hosts.list()).some(item => item.alias !== alias && (item.name ?? item.alias).toLowerCase() === change.name.toLowerCase()))
+          return 'duplicate'
+        await update(change)
+        return null
+      }
+      const id = sshCredentialId(host)
+      const error = await passwords.authorize(change.protection, change.action === 'save' && !await passwords.has(id))
+      if (error)
+        return error
+      if (change.action === 'save') {
+        try {
+          await verify(alias, change.password)
+        }
+        catch (error) {
+          return failure(error)
+        }
+      }
+      await passwords.suspend(id, async () => {
+        await update({ action: 'disconnect', alias })
+        await revoke(alias)
+        if (change.action === 'save')
+          await passwords.save(id, change.password, true)
+        else
+          await passwords.remove(id)
+      })
+      return null
+    }
+    catch {
+      return 'saveFailed'
+    }
+    finally {
+      busy.delete(alias)
+    }
+  })
+  ipcMain.handle(channels.sshTest, async (event, input: unknown, secret: unknown): Promise<SshConnectionError | null> => {
     assertTrustedSender(event, getWindow())
     const alias = sshAliasSchema.parse(input)
+    if (busy.has(alias))
+      return 'connection'
+    busy.add(alias)
     try {
-      await hosts.requireImported(alias, false)
-      const workspace = await probeSshWorkspace(alias, shutdown.signal)
-      await hosts.authorize(workspace, false)
+      if (secret === undefined) {
+        await verify(alias)
+      }
+      else {
+        const password = sshPasswordSchema.safeParse(secret)
+        const entry = await hosts.requireImported(alias, false)
+        if (!password.success || !('host' in entry) || await passwords.has(sshCredentialId(entry)))
+          return 'authentication'
+        await verify(alias, password.data)
+        if (entry.enabled)
+          await passwords.save(sshCredentialId(entry), password.data, false)
+      }
       return null
     }
     catch (error) {
       return failure(error)
+    }
+    finally {
+      busy.delete(alias)
     }
   })
   ipcMain.handle(channels.sshCheckBinding, async (event, input: unknown): Promise<SshConnectionError | null> => {
@@ -179,6 +292,7 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     try {
       await hosts.authorize(expected)
       await resolveLinuxDirectory(expected, path)
+      await hosts.authorize(expected)
       return null
     }
     catch (error) {
@@ -191,9 +305,7 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     if (expected && expected.alias !== alias)
       return { status: 'failed', reason: 'identity' }
     try {
-      if (!expected)
-        await hosts.requireImported(alias)
-      const workspace = expected ?? await probeSshWorkspace(alias, shutdown.signal)
+      const workspace = expected ?? await probeSshWorkspace(alias, shutdown.signal, await hosts.login(alias))
       await hosts.authorize(workspace)
       await prepare(workspace)
       await hosts.authorize(workspace)
@@ -222,7 +334,8 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
   })
   return () => {
     shutdown.abort()
-    for (const channel of [channels.sshListHosts, channels.sshCandidates, channels.sshImportHost, channels.sshImportDecision, channels.sshUpdateHost, channels.sshTest, channels.sshBrowse, channels.sshCheckBinding, channels.sshConfirmFolders])
+    passwords.clear()
+    for (const channel of [channels.sshListHosts, channels.sshCandidates, channels.sshImportHost, channels.sshImportDecision, channels.sshPasswordChange, channels.sshPasswordConfigured, channels.sshUpdateHost, channels.sshTest, channels.sshBrowse, channels.sshCheckBinding, channels.sshConfirmFolders])
       ipcMain.removeHandler(channel)
   }
 }

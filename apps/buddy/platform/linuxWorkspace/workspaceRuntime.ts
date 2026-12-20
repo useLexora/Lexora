@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { z } from 'zod'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
 import { sameLinuxWorkspace, workspaceRuntimeReleaseSchema } from '../../shared/spaces/linuxWorkspace.ts'
-import { sshCommand } from '../ssh/sshTransport.ts'
+import { checkSshLoginFailure, launchTransport, sshCommand } from '../ssh/sshTransport.ts'
 import { resolveDistribution, wslCommand } from '../wsl/wslTransport.ts'
 import { createLinuxFileUpload } from './fileUpload.ts'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
@@ -44,8 +44,8 @@ function command(target: Host, bootstrap: string, args: string[]) {
 }
 
 function spawnRuntime(target: Host, bootstrap: string, args: string[], signal?: AbortSignal) {
-  const { binary, args: argv, env } = command(target, bootstrap, args)
-  return spawn(binary, argv, { env, stdio: 'pipe', windowsHide: true, signal })
+  const call = command(target, bootstrap, args)
+  return launchTransport(call, () => spawn(call.binary, call.args, { env: call.env, stdio: 'pipe', windowsHide: true, signal }))
 }
 
 function checkRuntimeAccess(failure: { code?: unknown, stdout?: string }) {
@@ -63,12 +63,14 @@ function checkRuntimeAccess(failure: { code?: unknown, stdout?: string }) {
 async function runProbe(target: Host, bootstrap: string, args: string[], signal?: AbortSignal, maxBuffer = 4096, timeout = 120_000) {
   const call = command(target, bootstrap, args)
   try {
-    const { stdout } = await execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout, maxBuffer, signal })
+    const { stdout } = await launchTransport(call, () => execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout, maxBuffer, signal }))
     return stdout
   }
   catch (error) {
     signal?.throwIfAborted()
-    const failure = error as { code?: unknown, stdout?: string, killed?: boolean }
+    const failure = error as { code?: unknown, stdout?: string, stderr?: string, killed?: boolean }
+    if ('askpass' in call)
+      checkSshLoginFailure(call.askpass, failure)
     if ('ssh' in target && failure.code === 7)
       throw new Error('SSH_IDENTITY_CHANGED')
     checkRuntimeAccess(failure)
@@ -164,7 +166,7 @@ async function prepareRuntime<T extends Host>(connection: T, identity: RuntimeId
   const archive = await options.getArchive()
   signal?.throwIfAborted()
   const call = command(connection, bootstrap, args('install'))
-  const install = execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout: 120_000, maxBuffer: 8192, signal })
+  const install = launchTransport(call, () => execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout: 120_000, maxBuffer: 8192, signal }))
   const child = install.child
   const hash = createHash('sha256')
   const checksum = new Transform({
@@ -183,8 +185,10 @@ async function prepareRuntime<T extends Host>(connection: T, identity: RuntimeId
     const code = (error as NodeJS.ErrnoException).code
     if (code !== 'EPIPE' && code !== 'ERR_STREAM_PREMATURE_CLOSE')
       child.kill()
-    await install.catch((failure: { code?: number, killed?: boolean, stdout?: string }) => {
+    await install.catch((failure: { code?: number, killed?: boolean, stdout?: string, stderr?: string }) => {
       signal?.throwIfAborted()
+      if ('askpass' in call)
+        checkSshLoginFailure(call.askpass, failure)
       checkRuntimeAccess(failure)
       if (failure.killed && failure === error)
         throw new Error('WSL_RUNTIME_TIMEOUT', { cause: error })

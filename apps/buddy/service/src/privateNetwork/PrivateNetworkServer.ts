@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Server } from 'node:https'
 import type { Socket } from 'node:net'
+import type { Duplex } from 'node:stream'
 import type { ProductConnection } from '../productProtocol/ProductConnection'
 import type { AuthenticatedDevice, DeviceAuthorizationService } from './DeviceAuthorizationService'
 import type { PrivateNetworkTlsIdentity } from './PrivateNetworkTlsIdentity'
@@ -12,6 +13,7 @@ import { PRIVATE_NETWORK_LIMITS as limits } from '../../../shared/privateNetwork
 import { pairingConfirmSchema, privateNetworkEndpointsSchema, PrivateNetworkError, privateNetworkErrorSchema } from '../../../shared/privateNetwork/pairing'
 import { PRODUCT_PROTOCOL_VERSION } from '../../../shared/productProtocol/identity'
 import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
+import { RelayPairingDenied } from './DeviceAuthorizationService'
 import { isPrivateNetworkAddress } from './PrivateNetworkTlsIdentity'
 
 interface ConnectionTransport {
@@ -32,10 +34,11 @@ export class PrivateNetworkServer {
   readonly #listeners = new Map<string, { server: Server, endpoint: string }>()
   readonly #sockets = new Map<Socket, string>()
   #tls: PrivateNetworkTlsIdentity
+  #relayServer?: Server
   readonly #websocket = new WebSocketServer({ noServer: true, maxPayload: PRODUCT_LIMITS.frameBytes, perMessageDeflate: false, clientTracking: false })
   readonly #connections = new Map<WebSocket, { identity: AuthenticatedDevice, product: ProductConnection }>()
   readonly #requests = new Map<ServerResponse, string>()
-  readonly #rates = new Map<string, { start: number, requests: number, pairing: number }>()
+  readonly #rates = new Map<string, { start: number, count: number }>()
   readonly #unsubscribe: { dispose: () => void }
   readonly #expiration: ReturnType<typeof setInterval>
   #inFlight = 0
@@ -71,22 +74,30 @@ export class PrivateNetworkServer {
       return
     for (const { server } of this.#listeners.values())
       server.setSecureContext({ key: tls.privateKey, cert: tls.certificate, minVersion: 'TLSv1.2' })
+    this.#relayServer?.setSecureContext({ key: tls.privateKey, cert: tls.certificate, minVersion: 'TLSv1.2' })
     this.#tls = tls
+  }
+
+  acceptRelay(socket: Duplex): void {
+    if (this.#closed) {
+      socket.destroy()
+      return
+    }
+    this.#relayServer ??= this.#createServer('relay')
+    this.#relayServer.emit('connection', socket)
   }
 
   endpoint(address: string): string | undefined {
     return this.#listeners.get(address)?.endpoint
   }
 
-  async listen(address: string, port: number): Promise<string> {
-    if (!isPrivateNetworkAddress(address) || !Number.isInteger(port) || port < 0 || port > 65535 || this.#closed || this.#listeners.has(address))
-      throw new PrivateNetworkError('INVALID_REQUEST')
-    const options = this.#options
+  #createServer(address: string): Server {
+    const viaRelay = address === 'relay'
     const server = createServer({ key: this.#tls.privateKey, cert: this.#tls.certificate, minVersion: 'TLSv1.2', maxHeaderSize: limits.requestBytes, requestTimeout: limits.requestTimeoutMs, headersTimeout: limits.requestTimeoutMs, keepAliveTimeout: 5000 }, (request, response) => {
       response.setHeader('Cache-Control', 'no-store')
       response.setHeader('X-Content-Type-Options', 'nosniff')
       response.setHeader('Content-Security-Policy', 'default-src \'none\'; sandbox')
-      void this.#handle(request, response).catch(error => this.#failure(response, error))
+      void this.#handle(request, response, viaRelay).catch(error => this.#failure(response, error))
     })
     server.maxConnections = limits.httpRequests + limits.connections
     server.on('connection', (socket) => {
@@ -99,18 +110,28 @@ export class PrivateNetworkServer {
     })
     server.on('upgrade', (request, socket, head) => {
       try {
-        this.#rate(request, false)
-        if (this.#closed || request.url !== '/v1/rpc' || request.method !== 'GET')
+        if (this.#closed || request.url !== '/v1/rpc' || request.method !== 'GET') {
+          this.#rate(request, viaRelay)
           throw new PrivateNetworkError('INVALID_REQUEST')
-        const identity = options.auth.authenticate(bearer(request))
+        }
+        const { identity } = this.#authenticate(request, viaRelay)
         if (this.#connections.size >= limits.connections || [...this.#connections.values()].filter(item => item.identity.deviceId === identity.deviceId).length >= limits.connectionsPerDevice)
           throw new PrivateNetworkError('LIMIT_EXCEEDED')
         this.#websocket.handleUpgrade(request, socket, head, websocket => this.#connected(websocket, identity))
       }
-      catch {
-        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      catch (error) {
+        const code = error instanceof PrivateNetworkError ? error.code : 'STORAGE_UNAVAILABLE'
+        const status = code === 'LIMIT_EXCEEDED' ? '429 Too Many Requests' : code === 'NOT_AUTHORIZED' ? '401 Unauthorized' : code === 'INVALID_REQUEST' ? '400 Bad Request' : '503 Service Unavailable'
+        socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
       }
     })
+    return server
+  }
+
+  async listen(address: string, port: number): Promise<string> {
+    if (!isPrivateNetworkAddress(address) || !Number.isInteger(port) || port < 0 || port > 65535 || this.#closed || this.#listeners.has(address))
+      throw new PrivateNetworkError('INVALID_REQUEST')
+    const server = this.#createServer(address)
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, address, () => {
@@ -151,6 +172,10 @@ export class PrivateNetworkServer {
     }
     for (const response of this.#requests.keys()) response.destroy()
     this.#websocket.close()
+    for (const [socket, address] of this.#sockets) {
+      if (address === 'relay')
+        socket.destroy()
+    }
     await Promise.all([...this.#listeners.keys()].map(address => this.unlisten(address)))
   }
 
@@ -195,45 +220,54 @@ export class PrivateNetworkServer {
     catch { socket.terminate() }
   }
 
-  async #handle(request: IncomingMessage, response: ServerResponse) {
+  async #handle(request: IncomingMessage, response: ServerResponse, viaRelay: boolean) {
     if (this.#closed || this.#inFlight >= limits.httpRequests)
       throw new PrivateNetworkError('LIMIT_EXCEEDED')
     this.#inFlight++
     try {
       const route = request.url ?? ''
-      this.#rate(request, route.startsWith('/v1/pairing/'))
-      if (route.includes('?') || route.includes('#'))
+      if (route.includes('?') || route.includes('#')) {
+        this.#rate(request, viaRelay)
         throw new PrivateNetworkError('INVALID_REQUEST')
+      }
       if (route === '/v1/connection-info' && (request.method === 'GET' || request.method === 'HEAD')) {
+        this.#rate(request, viaRelay)
+        if (viaRelay) {
+          response.writeHead(403).end()
+          return
+        }
         this.#json(response, { ...this.#options.identity, protocol: PRODUCT_PROTOCOL_VERSION, pairingVersion: 1 }, request.method === 'HEAD')
         return
       }
       if (route.startsWith('/v1/pairing/')) {
+        this.#rate(request, viaRelay)
         if (request.method !== 'POST')
           throw new PrivateNetworkError('INVALID_REQUEST')
         const input = await readJson(request)
         let result: unknown
         switch (route) {
+          case '/v1/pairing/pin':
+            result = this.#options.auth.exchangePin(input, viaRelay)
+            break
           case '/v1/pairing/prepare':
-            result = this.#options.auth.prepare(input)
+            result = this.#options.auth.prepare(input, viaRelay)
             break
           case '/v1/pairing/redeem':
-            result = this.#options.auth.redeem(input)
+            result = this.#options.auth.redeem(input, viaRelay)
             break
           case '/v1/pairing/recover':
-            result = this.#options.auth.recover(input)
+            result = this.#options.auth.recover(input, viaRelay)
             break
           case '/v1/pairing/confirm':
             pairingConfirmSchema.parse(input)
-            result = this.#options.auth.confirm(bearer(request))
+            result = this.#options.auth.confirm(bearer(request), viaRelay)
             break
           default: throw new PrivateNetworkError('INVALID_REQUEST')
         }
         this.#json(response, result)
         return
       }
-      const token = bearer(request)
-      const identity = this.#options.auth.authenticate(token)
+      const { identity, token } = this.#authenticate(request, viaRelay)
       this.#requests.set(response, identity.deviceId)
       if (route === '/v1/device' && request.method === 'GET') {
         this.#json(response, this.#options.auth.state(token))
@@ -266,8 +300,29 @@ export class PrivateNetworkServer {
     }
   }
 
-  #rate(request: IncomingMessage, pairing: boolean) {
-    const key = request.socket.remoteAddress ?? 'unknown'
+  #authenticate(request: IncomingMessage, viaRelay: boolean) {
+    let identity: AuthenticatedDevice
+    let token: string
+    try {
+      token = bearer(request)
+      identity = this.#options.auth.authenticate(token)
+    }
+    catch (error) {
+      this.#rate(request, viaRelay)
+      throw error
+    }
+    this.#rate(request, viaRelay, identity)
+    return { token, identity }
+  }
+
+  #rate(request: IncomingMessage, viaRelay: boolean, identity?: AuthenticatedDevice) {
+    const route = request.url ?? ''
+    const transfer = identity && (route.startsWith('/v1/uploads/') || route.startsWith('/v1/resources/'))
+    const pairing = route.startsWith('/v1/pairing/')
+    const limit = transfer ? limits.transferRequestsPerMinute : pairing ? limits.pairingRequestsPerMinute : limits.requestsPerMinute
+    const key = identity
+      ? `${transfer ? 'transfer' : 'device'}:${identity.deviceId}`
+      : `${pairing ? 'pairing' : 'anonymous'}:${viaRelay ? 'relay' : request.socket.remoteAddress ?? 'unknown'}`
     const now = Date.now()
     for (const [address, entry] of this.#rates) {
       if (now - entry.start >= 60_000)
@@ -275,15 +330,12 @@ export class PrivateNetworkServer {
     }
     let entry = this.#rates.get(key)
     if (!entry) {
-      if (this.#rates.size >= 256)
+      if (!identity && this.#rates.size >= 256)
         throw new PrivateNetworkError('LIMIT_EXCEEDED')
-      entry = { start: now, requests: 0, pairing: 0 }
+      entry = { start: now, count: 0 }
       this.#rates.set(key, entry)
     }
-    entry.requests++
-    if (pairing)
-      entry.pairing++
-    if (entry.requests > limits.requestsPerMinute || entry.pairing > limits.pairingRequestsPerMinute)
+    if (++entry.count > limit)
       throw new PrivateNetworkError('LIMIT_EXCEEDED')
   }
 
@@ -303,7 +355,7 @@ export class PrivateNetworkServer {
     }
     const safe = privateNetworkErrorSchema.shape.error.safeParse(error && typeof error === 'object' && 'code' in error ? error.code : undefined)
     const code = safe.success ? safe.data : error instanceof z.ZodError ? 'INVALID_REQUEST' : 'STORAGE_UNAVAILABLE'
-    response.statusCode = code === 'NOT_AUTHORIZED' ? 401 : code === 'LIMIT_EXCEEDED' ? 429 : code === 'STORAGE_UNAVAILABLE' ? 503 : code === 'VERSION_CHANGED' ? 412 : code === 'RANGE_INVALID' ? 416 : code === 'UPLOAD_CONFLICT' ? 409 : code === 'RESOURCE_UNAVAILABLE' ? 404 : 400
+    response.statusCode = error instanceof RelayPairingDenied ? 403 : code === 'NOT_AUTHORIZED' ? 401 : code === 'LIMIT_EXCEEDED' ? 429 : code === 'STORAGE_UNAVAILABLE' ? 503 : code === 'VERSION_CHANGED' ? 412 : code === 'RANGE_INVALID' ? 416 : code === 'UPLOAD_CONFLICT' ? 409 : code === 'RESOURCE_UNAVAILABLE' ? 404 : 400
     this.#json(response, { error: code })
   }
 }

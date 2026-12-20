@@ -438,7 +438,7 @@ export async function startBuddyService(
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
     const linuxRuntime = options.productIdentity
-      ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId, options.workspaceRuntimeDevelopmentDirectory)
+      ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId, options.workspaceRuntimeDevelopmentDirectory, options.platform.sshPasswords)
       : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
       const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), linuxRuntime)

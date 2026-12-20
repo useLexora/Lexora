@@ -20,11 +20,13 @@ Selecting a working directory also trusts its context files and Skills. Choose a
 ## Work in WSL or over SSH
 
 - **WSL**: On Windows, create a space and select a WSL 2 distribution and directory. Lexora [prepares the file service](./app-settings#new-tasks-and-runtime) on first use.
-- **SSH**: Define a specific `Host` alias for your Linux machine in your system OpenSSH configuration. Lexora also follows `Include` directives. Run `ssh alias` in your terminal, verify the host fingerprint, and confirm that you can connect without prompts. In **Settings → SSH**, select **Import from SSH config** and choose the host. If the workspace runtime is required, check the remote user and install path before confirming. Lexora enables the host after verification. You can then create an SSH space and choose a remote folder.
+- **SSH**: Open **Connections → SSH**. Enter the Linux host address, port, username, and password, then verify the fingerprint with the administrator before trusting the host. Alternatively, select **Import from OpenSSH** to use a `Host` alias from your system configuration, including `Include` files. First run `ssh alias` in a terminal, verify the fingerprint, and confirm that you can connect without prompts. If the workspace runtime is required, check the remote user and install path before confirming. Lexora enables the host after verification. You can then create an SSH space and choose a remote folder.
 
 File operations and terminals run in the selected Linux environment. Commands run as the selected user without an additional command sandbox. Disabling an SSH host disconnects the file service and terminals. Commands already sent may still run.
 
-If an alias points to a different host or user, check your SSH configuration, then remove and reimport the host in **Settings → SSH**. Existing spaces stay bound to the original host and user.
+If an alias points to a different host or user, check your SSH configuration, then remove and reimport the host in **Connections**. Existing spaces stay bound to the original host and user.
+
+To pause access to a manually added SSH host, disable it instead of removing it. Adding the same host again will not reconnect its original spaces.
 
 Web browsing and HTTP MCP requests still originate from the computer running Lexora. For those tools, `localhost` refers to that computer. Local stdio MCP tools are unavailable in WSL and SSH spaces.
 

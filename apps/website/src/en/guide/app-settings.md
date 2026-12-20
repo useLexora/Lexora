@@ -23,7 +23,15 @@ You can also choose whether messages sent during work are queued or added to the
 
 Automatic model retries handle temporary request errors; they do not mean every failed tool or external action can safely be replayed. Cache warming runs only when supported and expected to help, and may add usage. Turn it off if you do not need it.
 
-The first time you choose a WSL working folder on Windows, Lexora prepares its file service automatically. If you already have the package, click **Choose local package…** beside the setup message and select `lexora-workspace-runtime-<version>-linux-<architecture>.tar.gz` from the matching release. Lexora verifies the file for the current version and the distribution’s architecture (`x64` or `arm64`), then opens the folder list. To install it ahead of time, use **Settings → Runtime → WSL file service**.
+The first time you choose a WSL working folder on Windows, Lexora prepares its file service automatically. If you already have the package, click **Choose local package…** beside the setup message and select `lexora-workspace-runtime-<version>-linux-<architecture>.tar.gz` from the matching release. Lexora verifies the file for the current version and the distribution’s architecture (`x64` or `arm64`), then opens the folder list. To install it ahead of time, use **Connections → WSL**. Select **Shared runtime** on the connection map to download, import, or verify local packages shared by SSH and WSL.
+
+## Connect a mobile device
+
+Allow incoming connections under **Connections → This computer**. You can enable LAN, Tailscale, and the experimental official relay together. Android tries direct connections first. LAN and Tailscale do not require a Cloud account. To use the relay, sign in to the same Cloud account on both devices. Registration requires an invitation code.
+
+Open **Connections → Mobile devices** and scan the pairing code with Lexora Android. To pair with an 8-digit PIN instead, enter the direct address shown on the computer or choose the relay. Check that the service fingerprints match before entering the PIN. Keep the QR code and PIN private.
+
+Turning off **Allow incoming connections** pauses incoming access without unpairing devices or affecting SSH and WSL. To revoke access, select the device on the map and choose **Unpair**.
 
 ## Tool calling mode
 

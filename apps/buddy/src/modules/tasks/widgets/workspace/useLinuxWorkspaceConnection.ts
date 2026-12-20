@@ -20,6 +20,7 @@ export function useLinuxWorkspaceConnection(space: () => LocalSpace | null | und
   const connectionError = shallowRef<LinuxConnectionError | null>(null)
   const checking = shallowRef(false)
   const showBinding = shallowRef(false)
+  const requestPassword = shallowRef(false)
   let inFlight: Promise<boolean> | undefined
   let generation = 0
   function checkWorkspace(): Promise<boolean> {
@@ -34,6 +35,7 @@ export function useLinuxWorkspaceConnection(space: () => LocalSpace | null | und
       if (generation !== token)
         return false
       connectionError.value = reason
+      requestPassword.value = reason === 'passwordRequired'
       if (reason !== 'identity' && reason !== 'replaced')
         showBinding.value = false
       return reason === null
@@ -54,6 +56,7 @@ export function useLinuxWorkspaceConnection(space: () => LocalSpace | null | und
     inFlight = undefined
     checking.value = false
     connectionError.value = null
+    requestPassword.value = false
     showBinding.value = false
     refreshBinding()
   }, { immediate: true, flush: 'sync' })
@@ -62,5 +65,5 @@ export function useLinuxWorkspaceConnection(space: () => LocalSpace | null | und
     generation++
     window.removeEventListener('focus', refreshBinding)
   })
-  return { connectionError, binding, target, checking, showBinding, checkWorkspace }
+  return { connectionError, binding, target, checking, showBinding, checkWorkspace, requestPassword }
 }

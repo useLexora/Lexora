@@ -1,6 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { PreparedWslRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
-import type { WslPreparationResult } from '../../../shared/releases/workspaceRuntime'
+import type { WslDistribution, WslPreparationResult } from '../../../shared/releases/workspaceRuntime'
 import type { WslBrowseResult, WslConnectionError } from '../../../shared/spaces/linuxWorkspace'
 import type { DesktopRuntimeHost } from './DesktopRuntimeHost'
 import { join } from 'node:path'
@@ -53,6 +53,7 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
     }).catch((error) => {
       if (replacement)
         return replacement
+      prepared.delete(id)
       throw error
     }).then((value) => {
       prepared.set(id, value)
@@ -68,9 +69,17 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
     existing?.replaceWith(result)
     return result
   }
-  ipcMain.handle(channels.wslListDistributions, (event) => {
+  ipcMain.handle(channels.wslListDistributions, async (event): Promise<WslDistribution[]> => {
     assertTrustedSender(event, getWindow())
-    return listWslDistributions(shutdown.signal)
+    const registrations = await listWslDistributions(shutdown.signal)
+    for (const [id, runtime] of prepared) {
+      if (!registrations.some(item => item.id === id && item.name === runtime.distribution.name))
+        prepared.delete(id)
+    }
+    return registrations.map((distribution) => {
+      const release = prepared.get(distribution.id)?.release
+      return release ? { ...distribution, prepared: { version: release.version, target: release.target } } : distribution
+    })
   })
   async function preparationResult(id: string, archive?: string): Promise<WslPreparationResult> {
     try {

@@ -1,5 +1,6 @@
 export const PRIVATE_NETWORK_LIMITS = Object.freeze({
   ticketLifetimeMs: 120_000,
+  pinAttempts: 5,
   recoveryLifetimeMs: 300_000,
   credentialIdleMs: 30 * 24 * 60 * 60 * 1000,
   credentialAbsoluteMs: 90 * 24 * 60 * 60 * 1000,
@@ -11,6 +12,7 @@ export const PRIVATE_NETWORK_LIMITS = Object.freeze({
   httpRequests: 32,
   requestBytes: 16_384,
   requestsPerMinute: 120,
+  transferRequestsPerMinute: 1_200,
   pairingRequestsPerMinute: 20,
   requestTimeoutMs: 15_000,
   tlsCertificateDays: 90,

@@ -1,3 +1,4 @@
+import type { SshHostStore } from '../../platform/ssh/sshHosts'
 import type { ImagePreviewSessions } from './images/registerImageSessionIpc'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { dirname } from 'node:path'
@@ -13,16 +14,16 @@ import { createAttachmentPreviewCache } from './attachmentPreviewCache'
 import { handleMediaRequest } from './mediaProtocol'
 import { resolveDevelopmentRendererUrl } from './security/navigationPolicy'
 
-export function createLocalPreviewReader(runtime: Pick<BuddyServiceSupervisor, 'request'>) {
+export function createLocalPreviewReader(runtime: Pick<BuddyServiceSupervisor, 'request'>, sshHosts?: SshHostStore) {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   return (url: URL, signal: AbortSignal) => {
     if (url.protocol === 'lexora-attachment:')
       return net.fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })
-    return handleMediaRequest(new Request(url, { signal }), runtime, fileReader, true)
+    return handleMediaRequest(new Request(url, { signal }), runtime, fileReader, true, sshHosts)
   }
 }
 
-export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSessions): () => void {
+export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSessions, sshHosts?: SshHostStore): () => void {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const developmentUrl = resolveDevelopmentRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
   const rendererOrigin = developmentUrl ? new URL(developmentUrl).origin : 'lexora-app://renderer'
@@ -88,7 +89,7 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
 
   // File media includes audio and video. Only a prepared image may be read
   // by the owner through the CORS-enabled attachment endpoint.
-  void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader))
+  void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader, false, sshHosts))
 
   return () => {
     previews.clear()

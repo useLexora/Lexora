@@ -9,7 +9,7 @@ import type { DesktopNotificationsApi } from '../../shared/notifications/desktop
 import type { NotificationSoundPreferences, NotificationSoundsApi } from '../../shared/notifications/notificationSound'
 import type { SandboxEnvironmentStatus, SandboxSetupResult } from '../../shared/permissions/shellSandbox'
 import type { BuddyCapabilities } from '../../shared/platform'
-import type { WslDistribution, WslPreparationResult } from '../../shared/releases/workspaceRuntime'
+import type { WorkspaceRuntimeCache, WorkspaceRuntimeCacheAction, WorkspaceRuntimeCacheResult, WslDistribution, WslPreparationResult } from '../../shared/releases/workspaceRuntime'
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
 import type { ThemePreference } from '../../shared/theme/themePreferences'
 import type { ContentOverlayRegion, ContentWindowDragGeometry, ContentWindowDragMode, ContentWindowDragPoint, ContentWindowDragSession, ContentWindowOpenOptions, ContentWindowPlacement } from './contentWindowPlacement'
@@ -84,10 +84,14 @@ export const DESKTOP_IPC_CHANNELS = {
   sshImportProgress: 'lexora:app:ssh:import-progress',
   sshImportDecision: 'lexora:app:ssh:import-decision',
   sshUpdateHost: 'lexora:app:ssh:update-host',
+  sshPasswordChange: 'lexora:app:ssh:password-change',
+  sshPasswordConfigured: 'lexora:app:ssh:password-configured',
   sshTest: 'lexora:app:ssh:test',
   sshBrowse: 'lexora:app:ssh:browse',
   sshCheckBinding: 'lexora:app:ssh:check-binding',
   sshConfirmFolders: 'lexora:app:ssh:confirm-folders',
+  workspaceRuntimeInspect: 'lexora:app:workspace-runtime:inspect',
+  workspaceRuntimeManage: 'lexora:app:workspace-runtime:manage',
   wslConfirmFolders: 'lexora:app:wsl:confirm-folders',
   wslCheckBinding: 'lexora:app:wsl:check-binding',
   wslBrowse: 'lexora:app:wsl:browse',
@@ -381,13 +385,19 @@ export interface LexoraDesktopApi {
     ssh: {
       listHosts: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHost[]>
       candidates: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHostOption[]>
-      importHost: (alias: string, id: string, progress: (state: import('../../shared/spaces/linuxWorkspace').SshImportProgress) => void) => Promise<import('../../shared/spaces/linuxWorkspace').SshImportResult>
-      decideImport: (id: string, decision: 'install' | 'cancel') => Promise<void>
-      updateHost: (change: import('../../shared/spaces/linuxWorkspace').SshHostChange) => Promise<void>
-      test: (alias: string) => Promise<import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
+      importHost: (source: import('../../shared/spaces/linuxWorkspace').SshImportSource, id: string, progress: (state: import('../../shared/spaces/linuxWorkspace').SshImportProgress) => void) => Promise<import('../../shared/spaces/linuxWorkspace').SshImportResult>
+      decideImport: (id: string, decision: import('../../shared/spaces/linuxWorkspace').SshImportDecision) => Promise<void>
+      passwordConfigured: () => Promise<boolean>
+      passwordChange: (change: import('../../shared/spaces/sshPassword').SshPasswordChange) => Promise<import('../../shared/spaces/sshPassword').SshManagementError | import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
+      updateHost: (change: import('../../shared/spaces/linuxWorkspace').SshHostChange, protection?: import('../../shared/spaces/sshPassword').SshProtection) => Promise<import('../../shared/spaces/sshPassword').SshManagementError | null>
+      test: (alias: string, password?: string) => Promise<import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
       browse: (input: { alias: string, path?: string, offset?: number, expected?: import('../../shared/spaces/linuxWorkspace').SshWorkspace }) => Promise<import('../../shared/spaces/linuxWorkspace').SshBrowseResult>
       checkBinding: (input: { expected: import('../../shared/spaces/linuxWorkspace').SshWorkspace, path: string }) => Promise<import('../../shared/spaces/linuxWorkspace').SshConnectionError | null>
       confirmFolders: (input: { workspace: import('../../shared/spaces/linuxWorkspace').SshWorkspace, roots: string[] }) => Promise<boolean>
+    }
+    workspaceRuntime: {
+      inspect: () => Promise<WorkspaceRuntimeCache>
+      manage: (action: WorkspaceRuntimeCacheAction) => Promise<WorkspaceRuntimeCacheResult>
     }
     wsl: {
       supported: boolean

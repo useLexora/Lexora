@@ -18,9 +18,10 @@ import { assertLocalProviderDirectory, providerMetadata, readLocalProviderFile, 
 export type { CredentialVaultPhase, SecretCipher } from './credentialFile'
 export { CredentialStoreUnavailableError, CredentialVaultError } from './credentialFile'
 
-type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images' | 'browser'
+type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images' | 'browser' | 'ssh'
 
 export interface CredentialVault {
+  safeStorageAvailable?: () => boolean
   delete: (namespace: LocalCredentialNamespace, id: string) => Promise<void>
   listProviders: () => Promise<ReadonlyArray<{
     providerId: string
@@ -113,6 +114,7 @@ export function createCredentialVault(options: CreateCredentialVaultOptions = {}
     return inventory
   })
   return {
+    safeStorageAvailable: () => cipher.available(),
     async migrateWindowsProviders() {
       const result = { migrated: 0, failed: 0 }
       if (!windows)
