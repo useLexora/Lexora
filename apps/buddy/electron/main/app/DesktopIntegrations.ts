@@ -470,6 +470,12 @@ export class DesktopIntegrations {
     }))
     this.#subscriptions.push(registerLocalChatIpc({
       spaceDirectorySelections,
+      gitProgram: {
+        current: () => runtime.config?.desktop.gitExecutable,
+        save: async (gitExecutable) => {
+          await runtime.configStore.updateGitExecutable(gitExecutable, config => this.applyConfig(config))
+        },
+      },
       notificationInbox,
       recordDiagnostic: this.#environment.events.scope({ component: 'desktop.gateway' }).publish,
       readWebCredential: () => runtime.readWebCredential(),

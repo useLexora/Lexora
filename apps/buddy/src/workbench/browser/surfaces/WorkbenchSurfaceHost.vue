@@ -16,5 +16,7 @@ onScopeDispose(() => layout.dispose())
 </template>
 
 <style scoped lang="scss">
-:global(body:has(.workbench.is-dragging, .workbench.is-resizing, .desktop-workbench-layout.is-resizing) [data-workbench-surface], body:has(.workbench.is-dragging, .workbench.is-resizing, .desktop-workbench-layout.is-resizing) [data-workbench-hit-regions] button) { pointer-events: none !important; }
+:global(body:has(.workbench.is-dragging, .workbench.is-resizing, .desktop-workbench-layout.is-resizing, .desktop-context-split.is-dragging) :is([data-workbench-surface], [data-workbench-hit-regions] button)) {
+  pointer-events: none !important;
+}
 </style>

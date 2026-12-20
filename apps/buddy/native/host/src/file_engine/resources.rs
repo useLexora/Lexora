@@ -251,7 +251,7 @@ pub fn identity(metadata: &Metadata) -> Result<String> {
     Err(Error::Unsupported)
 }
 
-fn public_path(path: PathBuf) -> PathBuf {
+pub(super) fn public_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let value = path.to_string_lossy();

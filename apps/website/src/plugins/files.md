@@ -26,6 +26,23 @@ API 4 的 `contributes.fileHandlers` 按精确后缀注册处理器，分别声�
 
 这是 `contributes` 的片段，需同时声明对应视图，并把示例 ID 换成自己的稳定身份。`launchers` 提供无文件入口，适合 `none` 或 `optional-file` 视图；启动时资源为空，文件打开时资源由宿主传入。
 
+### 选择入口位置
+
+一个插件可以声明多个入口，每个入口使用独立的 `id`。省略 `target` 时，入口出现在资源面板的「＋」菜单和空白页。设置 `files.sidebar` 可在文件管理右侧打开视图，设置 `resource.header` 可从资源面板顶部打开独立标签。从「＋」菜单打开绑定当前目录的仓库视图时使用 `resource.menu`。
+
+```json
+{
+  "launchers": [
+    { "id": "example.reader.outline", "title": "大纲", "view": "example.reader.summary", "target": "files.sidebar" },
+    { "id": "example.reader.history", "title": "阅读记录", "view": "example.reader.log", "target": "resource.header" }
+  ]
+}
+```
+
+两个位置都以空资源启动。需要读取文件时，通过资源选择器取得授权。只需要变更路径或提交记录时，可以单独申请[仓库数据](./views#只读数据与绑定范围)。
+
+入口的 `icon` 支持 `branch`、`graph`、`folder` 和 `changes`。按入口 ID 在 `localizations.<locale>.launcherTitles` 下配置本地化标题。
+
 ## 读取与生成资源
 
 | 操作 | API |

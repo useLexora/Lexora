@@ -6,8 +6,10 @@ import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { AnchorGeometry, MountGeometry } from '@buddy-shared/workbench/workbenchUi'
 import type { ExtensionSurface } from './useExtensionViews'
 import type { SurfaceLayout, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
-import { extensionDataObserveRequestSchema, extensionDataReadRequestSchema, extensionDataUnobserveRequestSchema } from '@buddy-shared/extensions/extensionData'
+import { extensionDataObserveRequestSchema, extensionDataOpenChangeSchema, extensionDataReadRequestSchema, extensionDataUnobserveRequestSchema } from '@buddy-shared/extensions/extensionData'
+import { repositoryActionSchema } from '@buddy-shared/spaces/repository'
 import { onMounted, onScopeDispose, useTemplateRef, watch } from 'vue'
+import { desktopFileIconSnapshot } from '@/theme/desktopFileIconState'
 import { SurfaceHitRegions } from '@/workbench/browser/surfaces/SurfaceHitRegions'
 import { createExtensionDataClient, extensionDataGrants } from '../data/createExtensionDataClient'
 import { useExtensionContext } from '../extensionContext'
@@ -16,6 +18,7 @@ import { extensionErrorCode } from '../state/useExtensionState'
 import { ExtensionCloseRequests } from './ExtensionCloseRequests'
 import { ExtensionReferenceRequests } from './ExtensionReferenceRequests'
 import { ExtensionViewProjection } from './ExtensionViewProjection'
+import { resolveViewFileIcons } from './resolveViewFileIcons'
 import { useExtensionFrameEvents } from './useExtensionFrameEvents'
 
 interface Frame {
@@ -75,7 +78,7 @@ function notify(_token: string, frame: Frame, event: ExtensionViewNotification) 
   frame.projection.publish(event)
 }
 function environment(): ViewEnvironment {
-  return { language: language.value, colorScheme: isDark.value ? 'dark' : 'light', colors: themeColors.value, themeRevision: context.themeRevision?.value ?? 0 }
+  return { language: language.value, colorScheme: isDark.value ? 'dark' : 'light', colors: themeColors.value, themeRevision: context.themeRevision?.value ?? 0, fileIconRevision: desktopFileIconSnapshot.value.revision }
 }
 const projections = useExtensionFrameEvents({ context, frames, environment, isOverlay })
 const owners = new Set<Document>()
@@ -327,6 +330,20 @@ async function receive(event: MessageEvent) {
       frame.data.refresh()
       projections.refresh(frame)
       value = frame.projection.synchronization
+    }
+    else if (data.method === 'view.resolveFileIcons') {
+      value = await resolveViewFileIcons(data.params)
+    }
+    else if (data.method === 'data.applyChange') {
+      assertFocusedView(frame, 'EXTENSION_METHOD_DENIED')
+      if (!frame.element.ownerDocument.defaultView?.navigator.userActivation.isActive)
+        throw new Error('EXTENSION_METHOD_DENIED')
+      value = await frame.data.applyChange(repositoryActionSchema.parse(data.params))
+    }
+    else if (data.method === 'data.openChange') {
+      assertFocusedView(frame, 'EXTENSION_METHOD_DENIED')
+      const { path, mode } = extensionDataOpenChangeSchema.parse(data.params)
+      value = await frame.data.openChange(path, mode)
     }
     else if (data.method === 'data.read') {
       value = await frame.data.read(extensionDataReadRequestSchema.parse(data.params))

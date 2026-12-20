@@ -3,9 +3,10 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { RepositoryGroup } from '@buddy-shared/spaces/repository'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BrowserRestore } from './browserTabRestore'
-import type { WorkbenchContextScope } from '@/workbench/common/workbench'
+import type { WorkbenchContextScope, WorkbenchLauncherIcon } from '@/workbench/common/workbench'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 
 export type ArtifactViewMode = 'preview' | 'source'
@@ -58,10 +59,21 @@ export interface TaskBrowserContextTab extends ContextTabSource {
   restore?: BrowserRestore
 }
 
+export interface FileComparison {
+  path: string
+  group: RepositoryGroup
+  status?: 'deleted' | 'untracked'
+  viewId: string
+}
+export type FileDocument = string | FileComparison
+
 export interface TaskFilesContextTab extends ContextTabSource {
   id: string
   kind: 'files'
   target: SpaceFileTarget
+  documents?: readonly string[]
+  comparisons?: { items: readonly FileComparison[], active?: FileComparison }
+  selection?: { line: number, column: number, length?: number }
   treeTarget?: { path: string, kind: 'file' | 'directory' }
   rootName: string
 }
@@ -84,6 +96,7 @@ export interface ContextPanelTab {
   title: string
   tooltip?: string
   icon: 'file' | 'folder' | 'changes' | 'browser' | 'terminal'
+  launcherIcon?: WorkbenchLauncherIcon
   favicon?: string
   fileName?: string
 }

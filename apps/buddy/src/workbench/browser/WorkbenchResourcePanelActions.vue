@@ -3,7 +3,6 @@ import type { DropdownOption } from 'naive-ui'
 import type { ResourceGroupMenu } from './useResourcePanelMenu'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ArrowSwap20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
-import { NTooltip } from 'naive-ui'
 import { computed, h, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowDropdown, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
@@ -23,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{ swap: [], toggleMaximize: [], close: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const menuOpen = shallowRef(false)
+const dismissedResizeHint = shallowRef(false)
 const menuButton = useTemplateRef<HTMLButtonElement>('menuButton')
 const position = computed(() => props.onLeft ? 'left' : 'right')
 const options = computed<DropdownOption[]>(() => [
@@ -92,9 +92,9 @@ async function select(key: string | number) {
 </script>
 
 <template>
-  <NTooltip v-if="!independent" :delay="350">
+  <ContentWindowTooltip v-if="!independent" :delay="350" :show="dismissedResizeHint ? false : undefined" :animated="false" :keep-alive-on-hover="false" :style="{ pointerEvents: 'none' }">
     <template #trigger>
-      <button class="workbench-resource-panel-action grid w-8 h-8 flex-none place-items-center p-0 border-0 rounded-icon bg-transparent text-muted cursor-pointer hover:(bg-hover text-strong) ui-focus-ring" data-testid="context-panel-maximize" type="button" :aria-label="t(maximized ? 'desktop.context.restore' : 'desktop.context.maximize')" :aria-pressed="maximized" @click="emit('toggleMaximize')">
+      <button class="workbench-resource-panel-action grid w-8 h-8 flex-none place-items-center p-0 border-0 rounded-icon bg-transparent text-muted cursor-pointer hover:(bg-hover text-strong) ui-focus-ring" data-testid="context-panel-maximize" type="button" :aria-label="t(maximized ? 'desktop.context.restore' : 'desktop.context.maximize')" :aria-pressed="maximized" @pointerenter="dismissedResizeHint = false" @pointerdown="dismissedResizeHint = true" @click="emit('toggleMaximize')">
         <DesktopIcon :size="16">
           <svg :viewBox="`0 0 ${panelResizeIcon.size} ${panelResizeIcon.size}`" fill="none" stroke="currentColor" :stroke-width="panelResizeIcon.strokeWidth" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path :d="maximized ? panelResizeIcon.minimize : panelResizeIcon.maximize" />
@@ -103,15 +103,15 @@ async function select(key: string | number) {
       </button>
     </template>
     {{ t(maximized ? 'desktop.context.restore' : 'desktop.context.maximize') }}
-  </NTooltip>
+  </ContentWindowTooltip>
   <ContentWindowDropdown v-slot="triggerProps" :key="`${position}-${maximized}`" v-model:show="menuOpen" over-browser trigger="click" placement="bottom-end" class="resource-panel-menu" role="menu" :options="options" @select="select">
-    <NTooltip :delay="350" :disabled="menuOpen">
+    <ContentWindowTooltip :delay="350" :disabled="menuOpen" :animated="false" :keep-alive-on-hover="false" :style="{ pointerEvents: 'none' }">
       <template #trigger>
         <button ref="menuButton" v-bind="triggerProps" class="workbench-resource-panel-action grid w-8 h-8 flex-none place-items-center p-0 border-0 rounded-icon cursor-pointer hover:(bg-hover text-strong) ui-focus-ring" :class="menuOpen ? 'bg-hover text-strong' : 'bg-transparent text-muted'" data-testid="context-panel-more" type="button" :aria-label="t('desktop.context.moreActions')" :aria-expanded="menuOpen" aria-haspopup="menu">
           <DesktopIcon :component="MoreHorizontal20Regular" :size="16" />
         </button>
       </template>
       {{ t('desktop.context.moreActions') }}
-    </NTooltip>
+    </ContentWindowTooltip>
   </ContentWindowDropdown>
 </template>

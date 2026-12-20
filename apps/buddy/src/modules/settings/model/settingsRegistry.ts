@@ -31,6 +31,7 @@ export interface SettingsGroup {
   title?: SettingsText
   order: number
   unframed?: boolean
+  program?: 'git'
   shells?: { extensionId: string, revision: string, candidates: ExtensionShellContribution['candidates'] }
 }
 

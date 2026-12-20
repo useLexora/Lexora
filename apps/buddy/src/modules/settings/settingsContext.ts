@@ -17,6 +17,7 @@ import { createInjectionState } from '@vueuse/core'
 export interface SettingsContext {
   registry: SettingsRegistryState
   pluginSettings: PluginSettings
+  gitProgram: LocalChatApi['spaces']['gitProgram']
   shortcuts: ShortcutSettings
   browser: DesktopBrowserApi
   appInfo: Readonly<Ref<DesktopAppInfo | null>>

@@ -6,6 +6,7 @@ import { settingsText } from '../../model/settingsRegistry'
 import { useSettingsContext } from '../../settingsContext'
 import DesktopGeneralSettingField from '../app/DesktopGeneralSettingField.vue'
 import DesktopPluginSetting from '../plugins/DesktopPluginSetting.vue'
+import DesktopGitProgramSetting from '../runtime/DesktopGitProgramSetting.vue'
 import DesktopShellSettingsTable from '../runtime/DesktopShellSettingsTable.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
 
@@ -44,6 +45,7 @@ watchPostEffect(() => {
         {{ settingsText(group.title, language) }}
       </h2>
       <DesktopSettingsGroup class="settings-group__items" :unframed="group.unframed" :fill="fill">
+        <DesktopGitProgramSetting v-if="group.program === 'git'" />
         <DesktopShellSettingsTable v-if="group.shells" :key="`${group.shells.extensionId}:${group.shells.revision}`" :settings="group.shells" :items="group.items" :labelled-by="`${group.id}-heading`" />
         <template v-for="item in remainingItems(group)" :key="item.id">
           <slot v-if="item.kind === 'content'" />

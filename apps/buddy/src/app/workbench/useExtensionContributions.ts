@@ -1,8 +1,10 @@
 import type { ExtensionApi, ExtensionStatus, ExtensionWorkbenchEvent, ExtensionWorkbenchResult } from '@buddy-shared/extensions/extensionApi'
 import type { Ref } from 'vue'
+import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ExtensionUiContributions, ExtensionViews } from '@/modules/extensions'
+import type { TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { ViewRendererRegistry } from '@/workbench/browser/ViewRendererRegistry'
-import type { ViewLocation } from '@/workbench/common/workbench'
+import type { ViewLocation, WorkbenchContextTarget } from '@/workbench/common/workbench'
 import type { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import type { WorkbenchPersistence } from '@/workbench/services/WorkbenchPersistence'
 import { extensionCommandNamespace } from '@buddy-shared/extensions/extensionCommands'
@@ -14,8 +16,9 @@ import { matchesWorkbenchContext } from '@buddy-shared/workbench/workbenchContex
 import { parseWorkbenchUiSelection, workbenchUiSelectionKey, workbenchUiTargetCatalog } from '@buddy-shared/workbench/workbenchUi'
 import { nextTick, onScopeDispose, watch } from 'vue'
 import { DesktopExtensionView } from '@/modules/extensions/ui'
+import { resolveExtensionDirectory } from './extensionDirectory'
 
-export function useExtensionContributions(options: { controller: WorkbenchController, renderers: ViewRendererRegistry, persistence: WorkbenchPersistence, installed: Readonly<Ref<ExtensionStatus[]>>, api: ExtensionApi, views: ExtensionViews, ui: ExtensionUiContributions, ready: () => boolean, receiveReference?: (event: Extract<ExtensionWorkbenchEvent, { kind: 'reference' | 'reference-capture' | 'reference-commit' | 'reference-release' }>, signal: AbortSignal) => Promise<boolean | Exclude<ExtensionWorkbenchResult, string>> }) {
+export function useExtensionContributions(options: { resources?: () => TaskResourcePanel, language?: Readonly<Ref<BuddyLocale>>, controller: WorkbenchController, renderers: ViewRendererRegistry, persistence: WorkbenchPersistence, installed: Readonly<Ref<ExtensionStatus[]>>, api: ExtensionApi, views: ExtensionViews, ui: ExtensionUiContributions, ready: () => boolean, receiveReference?: (event: Extract<ExtensionWorkbenchEvent, { kind: 'reference' | 'reference-capture' | 'reference-commit' | 'reference-release' }>, signal: AbortSignal) => Promise<boolean | Exclude<ExtensionWorkbenchResult, string>> }) {
   const { controller, renderers, persistence, installed, api, views, ui } = options
   onScopeDispose(renderers.register('extensions.view', DesktopExtensionView))
   const owners = new Map<string, { revision: string, dispose: () => void }>()
@@ -42,24 +45,51 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
           const view = item.manifest.contributes.views.find(view => view.id === launcher.view)
           if (!view)
             continue
+          const label = () => item.manifest.localizations?.[options.language?.value ?? 'zh-CN']?.launcherTitles?.[launcher.id] ?? launcher.title
+          const bound = !!launcher.target && item.manifest.permissions.data.some(source => source === 'repository.changes' || source === 'repository.history')
+          const directory = (target?: WorkbenchContextTarget) => target && options.resources && resolveExtensionDirectory(options.resources(), target)
           scope.launcher({
             id: launcher.id,
-            label: launcher.title,
-            icon: item.iconUrl ? { url: item.iconUrl } : 'extension',
+            target: launcher.target === 'resource.menu' ? undefined : launcher.target,
+            label,
+            icon: launcher.icon ?? (item.iconUrl ? { url: item.iconUrl } : 'extension'),
             when: values => matchesWorkbenchContext(view.when, values),
             command: launcher.id,
           })
           scope.command({
             id: launcher.id,
-            label: launcher.title,
+            label,
             hidden: true,
-            enabled: context => options.ready() && matchesWorkbenchContext(view.when, context.values),
+            enabled: context => options.ready() && matchesWorkbenchContext(view.when, context.values) && (!bound || !!directory(context.contextTarget)),
             execute: async ({ contextTarget }) => {
               try {
+                const fileTabId = launcher.target === 'files.sidebar' ? contextTarget?.fileTabId : undefined
+                if (launcher.target === 'files.sidebar' && !fileTabId)
+                  return
+                if (fileTabId && Object.values(controller.layout.views).some(view => view.state.contextTabId === fileTabId && view.state.sidebar === launcher.id))
+                  return
+                const root = bound ? directory(contextTarget) : undefined
+                if (bound && !root)
+                  return
                 const prepared = await api.prepareFileOpening({ providerId: launcher.id, location: 'standalone', source: null })
                 if (scope.signal.aborted || !options.ready() || !matchesWorkbenchContext(view.when, controller.contextKeys.snapshot()))
                   return
-                const viewId = await controller.open({ scheme: 'extension', id: `${prepared.extensionId}:${prepared.viewType}:${crypto.randomUUID()}`, data: { extensionId: prepared.extensionId, viewType: prepared.viewType, resource: prepared.resource } }, launcher.title, { contextTarget, signal: scope.signal, viewType: prepared.viewType, duplicate: true, state: { version: view.stateVersion, value: {} } })
+                const resourceId = root
+                  ? JSON.stringify([launcher.id, root.target, fileTabId ?? contextTarget?.groupId])
+                  : `${prepared.extensionId}:${prepared.viewType}:${crypto.randomUUID()}`
+                const title = root && !fileTabId ? `${label()} · ${root.name}` : label()
+                const viewId = await controller.open({
+                  scheme: 'extension',
+                  id: resourceId,
+                  data: { ...prepared, ...(root ? { directory: root.target, launcherId: launcher.id } : {}) },
+                }, title, {
+                  contextTarget,
+                  signal: scope.signal,
+                  viewType: prepared.viewType,
+                  duplicate: !root,
+                  focus: !fileTabId,
+                  state: { version: view.stateVersion, value: {}, ...(fileTabId ? { contextTabId: fileTabId, sidebar: launcher.id } : {}) },
+                })
                 if (viewId)
                   await persistence.flush()
               }
@@ -90,6 +120,10 @@ export function useExtensionContributions(options: { controller: WorkbenchContro
   function reconcilePlacements() {
     if (!options.ready())
       return
+    const removed = Object.values(controller.layout.views).filter(({ resource }) => resource.scheme === 'extension'
+      && typeof resource.data.launcherId === 'string' && !controller.registry.launchers.has(resource.data.launcherId))
+    if (removed.length)
+      void controller.closeMany(removed.map(view => view.id))
     for (const view of Object.values(controller.layout.views)) {
       if (view.resource.scheme !== 'extension' || typeof view.resource.data.placementId !== 'string')
         continue

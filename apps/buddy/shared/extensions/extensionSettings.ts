@@ -46,7 +46,7 @@ export const extensionSettingsSchema = z.object({
     order: z.number().int().min(-1000).max(1000).default(0),
     experimental: extensionSettingsExperimentalSchema.optional(),
   }).strict()).max(8).default([]),
-  groups: z.array(z.object({ id: extensionSettingIdSchema, module: extensionSettingIdSchema, title: z.string().min(1).max(100), order: z.number().int().min(-1000).max(1000).default(0) }).strict()).max(32).default([]),
+  groups: z.array(z.object({ id: extensionSettingIdSchema, module: extensionSettingIdSchema, program: z.literal('git').optional(), title: z.string().min(1).max(100), order: z.number().int().min(-1000).max(1000).default(0) }).strict()).max(32).default([]),
   items: z.array(extensionSettingItemSchema).max(64).default([]),
 }).strict()
 

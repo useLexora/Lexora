@@ -50,8 +50,9 @@ import type { ProductRecoveryItem } from '../../shared/runtime/productRecovery'
 import type { LocalBuddyServiceSupervisorState } from '../../shared/runtime/serviceState'
 import type { LocalSkillCatalog, SkillChangeNotice, SkillDetail, SkillDirectoryRequest, SkillFileTarget, SkillInstallPreview, SkillPreviewInput } from '../../shared/skills/skillApi'
 
+import type { GitProgram, GitProgramAction, RepositoryActionResult, RepositoryDiff } from '../../shared/spaces/repository'
 import type { LocalSpace, LocalSpaceCreateInput, LocalSpaceFile, LocalSpaceUpdateInput, SpaceChangeNotice } from '../../shared/spaces/spaceApi'
-import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, RepositoryActionRequest, RepositoryDiffRequest, RepositoryRequest, RepositorySnapshot, SpaceDirectoryRequest, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
 
 import type { LocalUsageAnalytics, LocalUsageTopTasks, LocalUsageTrend, UsagePeriod, UsageTopTasksRequest, UsageTrendRequest } from '../../shared/usage/usageAnalyticsApi'
 import type { LocalUsageSnapshot } from '../../shared/usage/usageApi'
@@ -109,6 +110,11 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   taskFilesResolve: 'lexora:buddy:task-files:resolve',
   taskFilesRead: 'lexora:buddy:task-files:read',
   taskFilesReveal: 'lexora:buddy:task-files:reveal',
+  spaceGitProgram: 'lexora:buddy:space-files:git-program',
+  spaceFilesRepositoryDiff: 'lexora:buddy:space-files:repository-diff',
+  spaceFilesRepositoryAction: 'lexora:buddy:space-files:repository-action',
+  spaceFilesRepository: 'lexora:buddy:space-files:repository',
+  spaceFilesSearch: 'lexora:buddy:space-files:search',
   spaceFilesList: 'lexora:buddy:space-files:list',
   spaceFilesRead: 'lexora:buddy:space-files:read',
   spaceFilesReveal: 'lexora:buddy:space-files:reveal',
@@ -468,6 +474,11 @@ export interface LocalChatApi {
     onFilesChanged: (listener: (event: import('../../shared/spaces/spaceFileApi').SpaceFilesChange) => void) => () => void
     readDocument: (input: SpaceFileTarget) => Promise<import('../../shared/spaces/spaceFileApi').SpaceTextDocument>
     saveDocument: (input: import('../../shared/spaces/spaceFileApi').SpaceSaveDocument) => Promise<import('../../shared/spaces/spaceFileApi').SpaceSaveResult>
+    gitProgram: (action: GitProgramAction) => Promise<{ program: GitProgram | null, configured?: string } | 'invalid' | null>
+    repositoryDiff: (input: RepositoryDiffRequest) => Promise<RepositoryDiff>
+    repositoryAction: (input: RepositoryActionRequest) => Promise<RepositoryActionResult>
+    repository: (input: RepositoryRequest) => Promise<RepositorySnapshot>
+    searchDirectory: (input: FileSearch) => Promise<FileSearchResult>
     listDirectory: (input: SpaceDirectoryRequest) => Promise<LocalSpaceDirectoryPage>
     readFile: (input: SpaceFileTarget) => Promise<LocalSpaceFilePreview>
     revealFile: (input: SpaceFileTarget) => Promise<void>

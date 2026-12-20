@@ -64,8 +64,9 @@ export interface ViewPlacement {
   interaction?: 'regions' | 'exclusive'
   presentation: WorkbenchPresentation
 }
-export type WorkbenchLauncherIcon = 'changes' | 'folder' | 'browser' | 'terminal' | 'extension' | { readonly url: string }
+export type WorkbenchLauncherIcon = 'changes' | 'folder' | 'browser' | 'terminal' | 'extension' | 'branch' | 'graph' | { readonly url: string }
 export interface WorkbenchLauncher {
+  target?: 'files.sidebar' | 'resource.header'
   id: string
   owner: string
   label: string | (() => string)
@@ -76,6 +77,7 @@ export interface WorkbenchLauncher {
 }
 export type WorkbenchContextScope = `task:${string}` | `draft:${string}` | 'independent' | 'workspace'
 export interface WorkbenchContextTarget {
+  readonly fileTabId?: string
   readonly groupId: string
   readonly scope: WorkbenchContextScope
 }
@@ -98,6 +100,10 @@ export interface WorkbenchCommand {
   enabled?: (context: CommandContext) => boolean
   execute: (context: CommandContext) => unknown
 }
+export function fileResourceId(target: { directoryId: string, revision: number, path: string }): string {
+  return JSON.stringify([target.directoryId, target.revision, target.path])
+}
+
 export function resourceKey(resource: ResourceRef): string {
   return JSON.stringify(resource.scheme === 'task' && typeof resource.data.branchId === 'string'
     ? [resource.scheme, resource.id, resource.data.branchId]

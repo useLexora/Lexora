@@ -238,6 +238,10 @@ export function useContextPanelTabs(options: {
     const tabs = resources.value.map((tab) => {
       if (tab.kind === 'browser')
         return browser(tab)
+      if (tab.kind === 'files' && tab.comparisons) {
+        const { comparisons: _, ...files } = tab
+        return files
+      }
       if (tab.kind === 'terminal')
         return { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
       return tab

@@ -21,11 +21,34 @@ describe('useTaskContextPanel', () => {
     expect(panel.activeTab.value).toMatchObject({ id: tab.id, target: { path: 'src/report.md' }, treeTarget: { path: 'src/report.md', kind: 'file' } })
     panel.locateFile({ ...tab.target, path: 'src' }, 'directory')
     expect(panel.allTabs.value).toHaveLength(1)
-    expect(panel.activeTab.value).toMatchObject({ id: tab.id, target: { path: '' }, treeTarget: { path: 'src', kind: 'directory' } })
+    expect(panel.activeTab.value).toMatchObject({ id: tab.id, documents: ['src/report.md'], target: { path: 'src/report.md' }, treeTarget: { path: 'src', kind: 'directory' } })
     expect(readContextTab(panel.activeTab.value)).toEqual(panel.activeTab.value)
     panel.selectFile(tab.id, 'src/manual.md')
-    expect(panel.activeTab.value).toMatchObject({ target: { path: 'src/manual.md' }, treeTarget: undefined })
+    expect(panel.activeTab.value).toMatchObject({ target: { path: 'src/manual.md' }, documents: ['src/report.md', 'src/manual.md'], treeTarget: undefined })
     expect(readContextTab(tab)).toEqual(tab)
+  })
+
+  it('keeps working tree and index comparisons separate from editable and restored paths', () => {
+    const space = fileSpace()
+    const panel = createTaskPanel({ spaces: shallowRef([space]), activeSpace: shallowRef(space) })
+    panel.openFiles(space.id)
+    const id = panel.activeTab.value!.id
+    const working = { path: 'src/model.ts', group: 'working', viewId: 'sidebar' } as const
+    const index = { ...working, group: 'index' } as const
+    panel.selectComparison(id, working)
+    panel.selectComparison(id, index)
+    panel.selectComparison(id, { ...working })
+    expect(panel.activeTab.value).toMatchObject({ target: { path: '' }, comparisons: { active: working, items: [working, index] } })
+    panel.removeComparisons(id, [working])
+    expect(panel.activeTab.value).toMatchObject({ comparisons: { active: index, items: [index] } })
+    panel.selectFile(id, working.path)
+    expect(panel.activeTab.value).toMatchObject({ documents: [working.path], comparisons: { items: [index] } })
+    panel.selectComparison(id, index)
+    const saved = panel.snapshot().tabs[0]
+    expect(saved).toMatchObject({ documents: [working.path], target: { path: working.path } })
+    expect(saved).not.toHaveProperty('comparisons')
+    panel.removeComparisons(id, [index])
+    expect(panel.activeTab.value).toMatchObject({ target: { path: working.path }, comparisons: undefined })
   })
 
   it('refuses stale directory revisions instead of opening another binding', () => {

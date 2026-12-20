@@ -14,6 +14,11 @@ export function registerSpaceFileRpc(rpc: RuntimeRequestRegistrar, files: SpaceF
 
     registerRuntimeRequest(rpc, spaceFilesRpc.readDocument, input => files.readDocument(input)),
     registerRuntimeRequest(rpc, spaceFilesRpc.saveDocument, input => files.saveDocument(input)),
+    registerRuntimeRequest(rpc, spaceFilesRpc.gitProgram, input => files.gitProgram(input.executable)),
+    registerRuntimeRequest(rpc, spaceFilesRpc.repositoryDiff, ({ executable, ...input }) => files.repositoryDiff(input, executable)),
+    registerRuntimeRequest(rpc, spaceFilesRpc.repositoryAction, ({ executable, ...input }) => files.repositoryAction(input, executable)),
+    registerRuntimeRequest(rpc, spaceFilesRpc.repository, ({ executable, ...input }) => files.repository(input, executable)),
+    registerRuntimeRequest(rpc, spaceFilesRpc.search, input => files.search(input)),
     registerRuntimeRequest(rpc, spaceFilesRpc.list, input => files.list(input)),
     registerRuntimeRequest(rpc, spaceFilesRpc.read, input => files.read(input)),
     registerRuntimeRequest(rpc, spaceFilesRpc.locate, input => files.locate(input)),

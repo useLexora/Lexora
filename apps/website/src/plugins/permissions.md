@@ -22,6 +22,8 @@ description: "按能力声明最小权限，区分 API 版本、宿主版本和�
 | 提供原生推理后端 | `inference: true` |
 | 推理 GPU 与服务请求 | `inferenceGpu: true`、独立的 `inferenceNetwork: ["https://api.example.com"]` |
 | 读取绑定范围的统计或上下文用量 | `data: ["task.metrics", "context.usage"]`，按需选择来源 |
+| 读取绑定目录的变更与历史 | `data: ["repository.changes", "repository.history"]`，按需选择来源 |
+| 暂存、取消暂存、丢弃或提交 | `repositoryWrite: true`，同时声明 `repository.changes` 数据源和 `files.sidebar` 入口，见[仓库操作](./views#只读数据与绑定范围) |
 | 当前任务标题与消息文本 | `tasks: "read"` / `"title"`、独立的 `taskMessages: true` |
 | HTTPS GET、下载和外链 | `network: ["https://example.com"]` |
 | 窗口样式与装饰、控件替换 | `windowEffects: true`、`controls: ["model.reasoning"]` |

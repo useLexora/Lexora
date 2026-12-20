@@ -16,11 +16,18 @@ export function extensionDataSources(context: ExtensionContext, surface: Extensi
 export function createExtensionDataClient(context: ExtensionContext, surface: ExtensionSurface, publish: (update: { id: string, snapshot: ExtensionDataSnapshot | null }) => void): ExtensionDataClient {
   return new ExtensionDataClient({
     sources: () => extensionDataSources(context, surface),
-    binding: source => surface.eligible ? context.data?.binding(surface.input, source) ?? null : null,
+    canWriteRepository: () => surface.visible && surface.eligible && surface.ready && surface.active && context.state.installed.value.some(plugin =>
+      plugin.manifest.id === surface.input.extensionId && plugin.generation === surface.session?.generation
+      && plugin.enabled && plugin.compatible && !['failed', 'blocked'].includes(plugin.state) && plugin.manifest.permissions.repositoryWrite),
+    binding: (source) => {
+      if (!surface.eligible || (!surface.visible && (source === 'repository.changes' || source === 'repository.history')))
+        return null
+      return context.data?.binding(surface.input, source) ?? null
+    },
     publish,
     observeChanges(listener) {
       const stopScope = context.data?.observeChanges(surface.input, listener)
-      const stopPolicy = watch(() => [surface.eligible, surface.session?.token, extensionDataSources(context, surface).join(',')], listener, { flush: 'sync' })
+      const stopPolicy = watch(() => [surface.eligible, surface.visible, surface.session?.token, extensionDataSources(context, surface).join(',')], listener, { flush: 'sync' })
       return () => {
         stopPolicy()
         stopScope?.()

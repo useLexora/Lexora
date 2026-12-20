@@ -1,6 +1,7 @@
 // View-side RPC completion policy only. Host responsiveness is monitored by
 // an independent heartbeat, never by pausing deadlines for this method list.
 const ioMethods = new Set([
+  'data.applyChange',
   'inference.credentials.set',
   'inference.credentials.remove',
   'inference.resources.prepare',

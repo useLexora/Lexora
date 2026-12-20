@@ -3,12 +3,13 @@ import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BrowserLocalRestore } from '../../model/context-panel/browserTabRestore'
-import type { ArtifactViewMode, ContextPanelScope, TaskBrowserContextTab, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
+import type { ArtifactViewMode, ContextPanelScope, FileComparison, TaskBrowserContextTab, TaskContextTab, TaskFilesContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
+import { closeComparisons, mapDocuments, openComparison, openDocument } from '../../model/context-panel/fileDocuments'
 import { readContextSelection, readContextTab } from '../../model/context-panel/readContextTab'
 import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextPanelTabs } from './useContextPanelTabs'
@@ -193,27 +194,46 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     }, targetGroup)
   }
 
-  function locateFile(target: SpaceFileTarget, kind: 'file' | 'directory', source?: ContextPanelSource) {
+  function locateFile(target: SpaceFileTarget, kind: 'file' | 'directory', source?: ContextPanelSource, selection?: TaskFilesContextTab['selection'], reveal = true) {
     const space = fileSpaces.value.find(space => space.id === target.spaceId)
     const directory = getActiveSpaceDirectories(space).find(directory => directory.id === target.directoryId && directory.revision === target.revision)
     if (!directory)
       throw new Error('FILE_DIRECTORY_UNAVAILABLE')
-    const candidates = store.tabs.value.filter(tab => tab.kind === 'files' && tab.target.spaceId === target.spaceId
+    const candidates = store.tabs.value.filter((tab): tab is TaskFilesContextTab => tab.kind === 'files' && tab.target.spaceId === target.spaceId
       && tab.target.directoryId === target.directoryId && tab.target.revision === target.revision)
     const previous = candidates.find(tab => tab.id === store.activeTab.value?.id) ?? candidates[0]
-    openTab({
-      id: previous?.id ?? `files:${crypto.randomUUID()}`,
-      scope: source ? taskContextPanelScope(source.conversationId) : previous?.scope ?? store.scope.value,
+    const tab: TaskFilesContextTab = previous ?? {
+      id: `files:${crypto.randomUUID()}`,
+      scope: source && linked.value ? taskContextPanelScope(source.conversationId) : store.scope.value,
       kind: 'files',
       rootName: absolutePathBasename(directory.root) || directory.root,
-      target: { ...target, path: kind === 'file' ? target.path : '' },
-      treeTarget: { path: target.path, kind },
+      target: { ...target, path: '' },
+    }
+    openTab({
+      ...kind === 'file' ? openDocument(tab, target.path, selection) : tab,
+      treeTarget: reveal || kind === 'directory' ? { path: target.path, kind } : undefined,
       source: source ?? previous?.source ?? currentSource(),
     })
   }
 
-  function selectFile(tabId: string, path: string) {
-    store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, target: { ...tab.target, path }, treeTarget: undefined } : tab)
+  function selectFile(tabId: string, path: string, selection?: TaskFilesContextTab['selection']) {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? openDocument(tab, path, selection) : tab)
+  }
+
+  function selectComparison(tabId: string, comparison: FileComparison) {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? openComparison(tab, comparison) : tab)
+  }
+
+  function removeComparisons(tabId: string, removed: readonly FileComparison[]) {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? closeComparisons(tab, removed) : tab)
+  }
+
+  function updateFilePaths(tabId: string, map: (path: string) => string) {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? mapDocuments(tab, map) : tab)
+  }
+
+  function revealInTree(tabId: string, path: string, kind: 'file' | 'directory') {
+    store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, treeTarget: { path, kind } } : tab)
   }
 
   function isAvailable(tab: TaskContextTab): boolean {
@@ -304,6 +324,13 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     openFiles,
     locateFile,
     selectFile,
+    selectComparison,
+    removeComparisons,
+    updateFilePaths,
+    revealInTree,
+    consumeFileSelection(tabId: string) {
+      store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, selection: undefined } : tab)
+    },
     setArtifactViewMode,
     restoreTab,
     selectTab: store.select,

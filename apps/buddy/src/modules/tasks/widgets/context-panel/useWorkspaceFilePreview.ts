@@ -1,25 +1,30 @@
-import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { Ref } from 'vue'
+import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { TaskFilesContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { ExplorerNode } from '@/shared/ui/explorer/treeCollection'
 import { computed, onScopeDispose, shallowReactive, watch, watchEffect } from 'vue'
 import { replaceChildren } from '@/shared/ui/explorer/treeCollection'
+import { createDirectorySearch } from './useDirectorySearch'
 
-export type WorkspaceFilesApi = Pick<LocalChatApi['spaces'], 'listDirectory' | 'readFile' | 'revealFile' | 'copyFilePath' | 'fileHistory' | 'acknowledgeFileOperation' | 'cancelFileOperation' | 'onFilesChanged'>
+export type WorkspaceFilesApi = TaskChatWorkspace['context']['files']
 interface FileView {
   generation: number
   tab: TaskFilesContextTab
   nodes: ExplorerNode[]
   expandedKeys: string[]
   treeVisible: boolean
+  manualTree: boolean
+  sidebar: string
+  search: ReturnType<typeof createDirectorySearch>
   treeWidth: number
   wrap: boolean
+  stale: boolean
   treeFailed: boolean
   loadingKeys: Set<string>
   requests: Map<string, Promise<void>>
 }
 
-export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, api: WorkspaceFilesApi, hasTab: (id: string) => boolean) {
+export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, api: Omit<WorkspaceFilesApi, 'searchDirectory' | 'repositoryDiff' | 'readDocument' | 'saveDocument'>, hasTab: (id: string) => boolean) {
   const views = shallowReactive(new Map<string, FileView>())
   let disposed = false
   watchEffect(() => {
@@ -38,13 +43,18 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
       return
     let view = views.get(value.id)
     if (!view || view.tab.target.directoryId !== value.target.directoryId || view.tab.target.revision !== value.target.revision || view.tab.target.spaceId !== value.target.spaceId) {
-      view = shallowReactive<FileView>({ generation: 0, tab: value, nodes: [], expandedKeys: [], treeVisible: true, treeWidth: 220, wrap: false, treeFailed: false, loadingKeys: shallowReactive(new Set<string>()), requests: new Map() })
+      view = shallowReactive<FileView>({ generation: 0, tab: value, nodes: [], expandedKeys: [], treeVisible: true, manualTree: false, treeWidth: 234, sidebar: 'files', search: createDirectorySearch(), wrap: false, stale: false, treeFailed: false, loadingKeys: shallowReactive(new Set<string>()), requests: new Map() })
       views.set(value.id, view)
       void refresh(value)
     }
     view.tab = value
   }, { immediate: true, flush: 'sync' })
 
+  const browsing = computed(() => current.value?.treeVisible && current.value.sidebar === 'files')
+  watch(browsing, (visible) => {
+    if (visible && current.value?.stale)
+      void refresh()
+  })
   watch([() => tab.value?.id, () => tab.value?.target.path, () => tab.value?.treeTarget], async (_, __, onCleanup) => {
     const value = tab.value
     const view = current.value
@@ -56,9 +66,15 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
     let active = true
     onCleanup(() => active = false)
     if (location) {
+      view.sidebar = 'files'
       view.treeVisible = true
-      view.treeFailed = false
-      await readNodes(value, '', view)
+      if (view.treeFailed || !view.nodes.length) {
+        view.treeFailed = false
+        await readNodes(value, '', view)
+      }
+      else {
+        await view.requests.get('')
+      }
     }
     else {
       await view.requests.get('')
@@ -78,7 +94,7 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
       }
       if (!view.expandedKeys.includes(path))
         view.expandedKeys = [...view.expandedKeys, path]
-      if (location || !node.children || view.loadingKeys.has(path))
+      if (!node.children || view.loadingKeys.has(path))
         await readNodes(value, path, view)
     }
     if (location && targetPath && active && retained(value.id, view)) {
@@ -130,16 +146,19 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
             children: entry.kind === 'directory' && !entry.unavailable && view.expandedKeys.includes(entry.path) ? old?.children : undefined,
           }
         }))
-        const currentNodes = new Map((path ? findNode(view.nodes, path)?.children ?? [] : view.nodes).map(node => [node.key, node]))
-        const visibleNodes = nodes.map(node => node.kind === 'directory' && !node.disabled && view.expandedKeys.includes(node.key)
-          ? { ...node, children: currentNodes.get(node.key)?.children ?? node.children }
-          : node)
-        view.nodes = path ? replaceChildren(view.nodes, path, visibleNodes) : visibleNodes
+        const publish = !page.nextCursor || (!cursor && !previous.length)
         cursor = page.nextCursor ?? undefined
         if (cursor && cursors.has(cursor))
           throw new Error('FILE_LIST_CHANGED')
         if (cursor)
           cursors.add(cursor)
+        if (!publish)
+          continue
+        const currentNodes = new Map((path ? findNode(view.nodes, path)?.children ?? [] : view.nodes).map(node => [node.key, node]))
+        const visibleNodes = nodes.map(node => node.kind === 'directory' && !node.disabled && view.expandedKeys.includes(node.key)
+          ? { ...node, children: currentNodes.get(node.key)?.children ?? node.children }
+          : node)
+        view.nodes = path ? replaceChildren(view.nodes, path, visibleNodes) : visibleNodes
       } while (cursor)
     })().catch(() => {
       if (active())
@@ -171,6 +190,7 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
     const view = views.get(value.id)
     if (!view)
       return
+    view.stale = false
     const generation = ++view.generation
     view.requests.clear()
     view.loadingKeys.clear()
@@ -206,8 +226,12 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
       clearTimeout(refreshTimers.get(id))
       refreshTimers.set(id, setTimeout(() => {
         refreshTimers.delete(id)
-        if (retained(id, view))
+        if (!retained(id, view))
+          return
+        if (view === current.value && browsing.value)
           void refresh(view.tab)
+        else
+          view.stale = true
       }, 200))
     }
   }))
@@ -217,7 +241,7 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
 
   let lastFocusSync = 0
   function handleFocus() {
-    if (disposed || !tab.value)
+    if (disposed || !tab.value || !browsing.value)
       return
     const now = Date.now()
     if (now - lastFocusSync < 2000)

@@ -2,6 +2,14 @@
 
 文件图标独立于界面配色。用户安装并启用插件后，在「设置 → 外观 → 文件图标」选择；禁用或卸载插件会恢复内置图标并保留选择，重新启用或安装后恢复。
 
+## 在视图中显示文件图标
+
+`await context.resolveFileIcons([{ path: 'src/app.ts', kind: 'file' }, { path: 'src', kind: 'directory', expanded: true }])` 按输入顺序返回当前主题的图片 URL，单项不可用时为 `null`。每批最多 128 项，路径为 1–4096 个字符。只按名称匹配图标，无需文件权限，不检查文件是否存在。
+
+用 `img.src` 显示图片，只请求可见项。不要持久化 URL。通过 `onEnvironmentChange` 观察 `fileIconRevision`、`themeRevision` 和 `colorScheme` 的变化，变化后重新解析。兼容旧宿主时先检查方法是否存在。
+
+## 提供图标主题
+
 在 API 3 清单中添加贡献（ID 使用已有插件 ID 前缀）：
 
 ```json

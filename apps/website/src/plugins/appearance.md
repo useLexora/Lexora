@@ -15,6 +15,8 @@ API 3 的 `contributes.themes` 可声明多个主题，包含颜色、可选欢�
 
 `contributes.iconThemes` 独立提供文件和目录图标映射，不改变配色主题。图片随插件打包，保留来源许可；不是宿主操作按钮的图标替换通道。
 
+视图可用 `await context.resolveFileIcons([{ path: 'src/app.ts', kind: 'file' }])` 获取当前文件图标。目录使用 `kind: 'directory'`，可选 `expanded`。每次最多 128 项，按顺序返回用于 `img.src` 的 URL 或 `null`。只按名称匹配，无需读取文件。图标主题或配色变化后重新解析可见项。
+
 主题编辑器使用 `context.themes` 校验、预览和保存用户副本，需要 `themeManagement` 权限。包内主题保持只读，修改保存为用户副本；预览使用返回的 token/revision，未提交的预览不会因关闭或重启自动保存。图片通过包内资产或 `ThemeArchive.assets` 的资源引用提供，不接受任意磁盘路径或远端图片 URL。不要通过修改应用配置文件写入主题。
 
 ## 隔离视图样式

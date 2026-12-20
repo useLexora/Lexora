@@ -74,7 +74,14 @@ onScopeDispose(props.panel.connectGroupWindows({
 function present(tab: TaskContextTab) {
   const state = props.panel.browserStates.value[tab.id]
   const detached = !!state && browserGuests.presentations?.location(state.sessionId) === 'window'
-  return { ...presentContextTab(tab, state, detached, t), movable: canMove(tab) }
+  const presentation = presentContextTab(tab, state, detached, t)
+  if (tab.kind === 'view') {
+    void revision.value
+    const resource = controller.layout.views[tab.viewId]?.resource
+    if (resource?.scheme === 'extension' && typeof resource.data.launcherId === 'string')
+      presentation.launcherIcon = controller.registry.launchers.get(resource.data.launcherId)?.icon
+  }
+  return { ...presentation, movable: canMove(tab) }
 }
 const groups = computed(() => [null, ...entries.value].map((entry, index) => {
   const id = entry?.id ?? 'main'

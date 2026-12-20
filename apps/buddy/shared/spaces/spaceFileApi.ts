@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { directoryPageSchema, fileEntrySchema, filePreviewSchema } from '../files/filePreview'
 import { mediaPreviewLocationSchema } from '../files/mediaPreview'
 import { idSchema } from '../runtime/apiValidation'
+import { gitProgramSchema, repositoryActionResultSchema, repositoryActionSchema, repositoryDiffSchema, repositoryGroupSchema, repositorySnapshotSchema, repositoryStampSchema } from './repository'
 
 export const spaceFileTargetSchema = z.object({
   spaceId: idSchema,
@@ -81,7 +82,54 @@ export const spaceFilesChanged = {
 }
 export type SpaceFilesChange = z.infer<typeof spaceFilesChanged.params>
 
+export const fileSearchSchema = spaceFileTargetSchema.extend({
+  path: z.literal(''),
+  session: z.uuid(),
+  query: z.string().max(256),
+  names: z.boolean(),
+  caseSensitive: z.boolean(),
+  regexp: z.boolean(),
+  wholeWord: z.boolean().optional(),
+  include: z.string().max(512).optional(),
+  exclude: z.string().max(512).optional(),
+  disregardIgnore: z.boolean().optional(),
+  paths: z.array(z.string().min(1).max(4096)).max(2048).optional(),
+  replacement: z.string().max(256).optional(),
+  preserveCase: z.boolean().optional(),
+})
+export const fileSearchResultSchema = z.object({
+  hits: z.array(z.object({
+    path: z.string().min(1).max(4096),
+    line: z.number().int().positive().optional(),
+    column: z.number().int().positive().optional(),
+    length: z.number().int().nonnegative().optional(),
+    text: z.string().max(400).optional(),
+    offset: z.number().int().nonnegative().optional(),
+    edit: z.object({ etag: z.string().length(64), start: z.number().int().nonnegative(), text: z.string().max(4096) }).strict().optional(),
+  }).strict()).max(300),
+  limited: z.boolean(),
+  invalid: z.boolean().optional(),
+}).strict()
+export type FileSearch = z.infer<typeof fileSearchSchema>
+export type FileSearchResult = z.infer<typeof fileSearchResultSchema>
+
+const gitProgramRequestSchema = z.object({ executable: z.string().min(1).max(4096).optional() }).strict()
+export const repositoryRequestSchema = spaceFileTargetSchema.extend({ path: z.literal(''), history: z.boolean() })
+export const repositoryDiffRequestSchema = spaceFileTargetSchema.extend({ path: z.string().min(1).max(4096), group: repositoryGroupSchema })
+export type RepositoryDiffRequest = z.infer<typeof repositoryDiffRequestSchema>
+export const repositoryActionRequestSchema = spaceFileTargetSchema.extend({ path: z.literal(''), stamp: repositoryStampSchema, action: repositoryActionSchema })
+export type RepositoryActionRequest = z.infer<typeof repositoryActionRequestSchema>
+export const repositoryServiceRequestSchema = repositoryRequestSchema.extend(gitProgramRequestSchema.shape)
+export { repositorySnapshotSchema }
+export type RepositoryRequest = z.infer<typeof repositoryRequestSchema>
+export type RepositorySnapshot = z.infer<typeof repositorySnapshotSchema>
+
 export const spaceFilesRpc = {
+  gitProgram: { method: 'spaceFiles.gitProgram', input: gitProgramRequestSchema, response: gitProgramSchema.nullable() },
+  repositoryDiff: { method: 'spaceFiles.repositoryDiff', input: repositoryDiffRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryDiffSchema },
+  repositoryAction: { method: 'spaceFiles.repositoryAction', input: repositoryActionRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryActionResultSchema },
+  repository: { method: 'spaceFiles.repository', input: repositoryServiceRequestSchema, response: repositorySnapshotSchema },
+  search: { method: 'spaceFiles.search', input: fileSearchSchema, response: fileSearchResultSchema },
   resolveMedia: { method: 'spaceFiles.resolveMedia', input: spaceFileTargetSchema, response: mediaPreviewLocationSchema },
   mutate: { method: 'spaceFiles.mutate', input: spaceFileMutationSchema, response: spaceFileOperationSchema },
   history: { method: 'spaceFiles.history', input: spaceFileTargetSchema, response: z.array(spaceFileOperationSchema) },

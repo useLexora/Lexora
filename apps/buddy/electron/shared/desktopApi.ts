@@ -308,6 +308,7 @@ export interface LexoraConfig {
     profile: DesktopUserProfileConfig
     images?: import('../../shared/images/imagePreferences').ImagePreferences
     speech?: import('../../shared/speech/speechApi').SpeechPreferences
+    gitExecutable?: string
     pluginAuthor: string
     sidebarCollapsed: boolean
     navigationLayout: DesktopNavigationLayout
@@ -322,7 +323,7 @@ export interface LexoraConfigPatch {
   browser?: Partial<LexoraConfig['browser']>
   proxy?: LexoraConfig['proxy']
   downloads?: Partial<LexoraConfig['downloads']>
-  desktop?: Partial<Omit<LexoraConfig['desktop'], 'chat' | 'taskSidebar' | 'profile' | 'typography' | 'notificationSound'>> & {
+  desktop?: Partial<Omit<LexoraConfig['desktop'], 'gitExecutable' | 'chat' | 'taskSidebar' | 'profile' | 'typography' | 'notificationSound'>> & {
     notificationSound?: Partial<Pick<NotificationSoundPreferences, 'selected' | 'volume'>>
     typography?: Partial<LexoraConfig['desktop']['typography']>
     chat?: Partial<DesktopChatPreferences>

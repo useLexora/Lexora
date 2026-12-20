@@ -13,7 +13,7 @@ import type { TaskIndexController } from '@/modules/tasks'
 import type { TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { ChatReadingPositions } from '@/modules/tasks/ui'
 import type { SelectionReferenceNavigate } from '@/shared/ui/selection/workbenchSelectionReferences'
-import type { CommandContext, DropPosition, ResourceRef, SplitDirection, WorkbenchView } from '@/workbench/common/workbench'
+import type { CommandContext, DropPosition, ResourceRef, SplitDirection, WorkbenchContextTarget, WorkbenchView } from '@/workbench/common/workbench'
 import type { ViewCloseDecision } from '@/workbench/services/WorkbenchController'
 import { contentWindowPlacementSchema } from '@buddy-electron/shared/contentWindowPlacement'
 import { buddyUserContentToText, getBuddyUserContentResourceIds } from '@buddy-shared/conversation/buddyUserContent'
@@ -23,14 +23,14 @@ import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { computed, onScopeDispose, provide, shallowReactive, shallowRef, watch } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { fileOpeningHandler } from '@/modules/files'
-import { taskWindowActionsKey, useTaskCapability } from '@/modules/tasks'
+import { documentPaths, taskWindowActionsKey, useTaskCapability } from '@/modules/tasks'
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { TextEditorPool } from '@/workbench/browser/TextEditorPool'
 import { TextModelPool } from '@/workbench/browser/TextModelPool'
 import { ViewRendererRegistry } from '@/workbench/browser/ViewRendererRegistry'
 import { workbenchWindowTargetKey } from '@/workbench/browser/workbenchWindowTarget'
-import { panes, resourceKey } from '@/workbench/common/workbench'
+import { fileResourceId, panes, resourceKey } from '@/workbench/common/workbench'
 import { workbenchLabels } from '@/workbench/common/workbenchLabels'
 import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
 import { WorkbenchController } from '@/workbench/services/WorkbenchController'
@@ -62,7 +62,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   const readingPositions: ChatReadingPositions = new Map()
   const backupError = shallowRef(false)
   const fileToolbarTargets = shallowReactive(new Map<string, HTMLElement>())
-  const openingFiles = new Map<string, { tabId?: string, result: Promise<string | null | undefined> }>()
+  const openingFiles = new Map<string, { tabId?: string, path: string, cancellation: AbortController, result: Promise<string | null | undefined> }>()
   const copies = new WorkingCopyService({
     read: resource => api.localChat.spaces.readDocument(spaceFileTargetSchema.strip().parse(resource.data)),
     save: (resource, document, operationId) => api.localChat.spaces.saveDocument({ ...spaceFileTargetSchema.strip().parse(resource.data), ...document, operationId }),
@@ -183,17 +183,21 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
           continue
         try {
           const root = fileOperations.root(tab.target)
-          const path = absolute(root, tab.target.path)
-          if (!contains(source, path))
-            continue
-          const next = destination ? destination + path.slice(source.length) : ''
           const base = absolute(root, '')
-          options.resources().selectFile(tab.id, contains(base, next) ? next.slice(base.length + 1) : '')
+          options.resources().updateFilePaths(tab.id, (relative) => {
+            const path = absolute(root, relative)
+            if (!contains(source, path))
+              return relative
+            const next = destination ? destination + path.slice(source.length) : ''
+            return next && contains(base, next) ? next.slice(base.length + 1) : ''
+          })
         }
         catch {}
       }
     },
   })
+  const staleFiles = new Set<string>()
+  onScopeDispose(copies.onDidRelease(({ copy }) => staleFiles.delete(copy.key)).dispose)
   const fileRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const stopFileChanges = api.localChat.spaces.onFilesChanged((event) => {
     if (event.kind !== 'changed')
@@ -202,9 +206,20 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     clearTimeout(fileRefreshTimers.get(key))
     fileRefreshTimers.set(key, setTimeout(() => {
       fileRefreshTimers.delete(key)
+      const visible = new Set<string>()
+      const resources = options.resources()
+      for (const tab of resources.allTabs.value) {
+        if (tab.kind === 'files' && !tab.comparisons?.active && tab.target.directoryId === event.directoryId && resources.groupActiveTab(resources.groupOf(tab.id))?.id === tab.id)
+          visible.add(tab.target.path)
+      }
+      const standalone = new Set(Object.values(controller.layout.views).filter(view => view.resource.scheme === 'file' && !view.state.contextTabId).map(view => resourceKey(view.resource)))
       for (const copy of copies.copies.values()) {
-        if (copy.resource.data.directoryId === event.directoryId && copy.resource.data.revision === event.directoryRevision)
+        if (copy.resource.data.directoryId !== event.directoryId || copy.resource.data.revision !== event.directoryRevision)
+          continue
+        if (copy.dirty || visible.has(String(copy.resource.data.path)) || standalone.has(copy.key))
           void copies.refresh(copy.resource).catch(options.onError)
+        else
+          staleFiles.add(copy.key)
       }
     }, 200))
   })
@@ -357,7 +372,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   }
   function fileView(target: SpaceFileTarget, tabId?: string) {
     return Object.values(controller.layout.views).find(view => ['file', 'file-preview'].includes(view.resource.scheme)
-      && view.resource.id === JSON.stringify([target.directoryId, target.revision, target.path])
+      && view.resource.id === fileResourceId(target)
       && view.state.contextTabId === tabId)
   }
   function contextViews(tabIds: readonly string[]) {
@@ -370,6 +385,19 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       await Promise.all(opening.map(entry => entry.result))
     return (await controller.closeMany(contextViews(tabIds), signal, windowId)).committed
   }
+  async function closeFileViews(tabId: string, paths: readonly string[], windowId: string) {
+    const selected = new Set(paths)
+    const views = Object.values(controller.layout.views).filter(view => view.state.contextTabId === tabId && ['file', 'file-preview'].includes(view.resource.scheme) && selected.has(String(view.resource.data.path)))
+    if (views.length && !(await controller.closeMany(views.map(view => view.id), undefined, windowId)).committed)
+      return false
+    for (const [key, opening] of openingFiles) {
+      if (opening.tabId === tabId && selected.has(opening.path)) {
+        opening.cancellation.abort()
+        openingFiles.delete(key)
+      }
+    }
+    return true
+  }
   function openFile(target: SpaceFileTarget, tabId?: string): Promise<string | null | undefined> {
     const key = JSON.stringify([tabId, target.directoryId, target.revision, target.path])
     const pending = openingFiles.get(key)
@@ -381,20 +409,37 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       if (closing)
         return closing.then(() => resources.hasTab(tabId) ? openFile(target, tabId) : null)
     }
-    const result = createFile(target, tabId).finally(() => openingFiles.delete(key))
-    openingFiles.set(key, { tabId, result })
+    const cancellation = new AbortController()
+    const result = createFile(target, { tabId, current: () => !cancellation.signal.aborted, signal: cancellation.signal }).finally(() => {
+      if (openingFiles.get(key)?.cancellation === cancellation)
+        openingFiles.delete(key)
+    })
+    openingFiles.set(key, { tabId, path: target.path, cancellation, result })
     return result
   }
-  async function createFile(target: SpaceFileTarget, tabId?: string, current: () => boolean = () => true) {
+  async function createFile(target: SpaceFileTarget, { tabId, contextTarget, current = () => true, signal }: { tabId?: string, contextTarget?: WorkbenchContextTarget, current?: () => boolean, signal?: AbortSignal } = {}) {
     if (!current())
       return null
-    const previous = fileView(target, tabId)
+    const panel = options.resources()
+    const resourceId = fileResourceId(target)
+    function existingView() {
+      if (!contextTarget)
+        return fileView(target, tabId)
+      for (const tab of panel.groupTabs(contextTarget.groupId)) {
+        const view = tab.kind === 'view' && controller.layout.views[tab.viewId]
+        if (view && view.resource.id === resourceId && ['file', 'file-preview'].includes(view.resource.scheme))
+          return view
+      }
+    }
+    const previous = existingView()
     if (previous) {
+      if (staleFiles.delete(resourceKey(previous.resource)))
+        void copies.refresh(previous.resource).catch(options.onError)
       if (!tabId)
         controller.focus(previous.id)
       return previous.id
     }
-    let resource: ResourceRef = { scheme: 'file', id: JSON.stringify([target.directoryId, target.revision, target.path]), data: { ...target, canonicalRoot: fileOperations.root(target) } }
+    let resource: ResourceRef = { scheme: 'file', id: resourceId, data: { ...target, canonicalRoot: fileOperations.root(target) } }
     await options.fileOpening?.ensureReady()
     if (!current())
       return null
@@ -412,20 +457,22 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       }
       if (!current())
         return null
-      if (tabId && !options.resources().hasTab(tabId)) {
-        copies.release(resource)
-        return null
+      if (tabId) {
+        const owner = panel.allTabs.value.find(tab => tab.id === tabId)
+        if (owner?.kind !== 'files' || !documentPaths(owner).includes(target.path))
+          return null
+        return await controller.open(resource, target.path.split('/').at(-1) ?? target.path, { duplicate: true, focus: false, signal, state: { contextTabId: tabId } })
       }
-      if (tabId)
-        return await controller.open(resource, target.path.split('/').at(-1) ?? target.path, { duplicate: true, focus: false, state: { contextTabId: tabId } })
-      const existing = options.resources().tabs.value.find(tab => tab.kind === 'view' && resourceKey(controller.layout.views[tab.viewId]?.resource ?? { scheme: '', id: '', data: {} }) === resourceKey(resource))
-      if (existing?.kind === 'view') {
-        controller.focus(existing.viewId)
-        return existing.viewId
+      const existing = existingView()
+      if (existing) {
+        controller.focus(existing.id)
+        return existing.id
       }
-      else {
-        return await controller.open(resource, target.path.split('/').at(-1) ?? target.path, { duplicate: true })
-      }
+      return await controller.open(resource, target.path.split('/').at(-1) ?? target.path, {
+        duplicate: true,
+        contextTarget,
+        state: contextTarget ? { mode: 'preview', wrap: fileView(target, contextTarget.fileTabId)?.state.wrap ?? false } : undefined,
+      })
     }
     finally { release() }
   }
@@ -454,8 +501,24 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     for (const direction of ['left', 'right', 'up', 'down'] as const) {
       scope.command({ id: `view.split.${direction}`, label: () => labels()[direction === 'right' ? 'split' : direction === 'down' ? 'splitDown' : direction === 'left' ? 'splitLeft' : 'splitUp'], keybinding: direction === 'right' ? 'Mod+\\' : direction === 'down' ? 'Mod+Shift+\\' : undefined, execute: context => newTask({ ...taskDestination(context), paneId: context.pane?.id ?? center(), direction }) })
     }
+    scope.command({
+      id: 'file.openInTab',
+      label: () => translateBuddy(language.value, 'desktop.files.openInTab'),
+      hidden: true,
+      execute: async ({ contextTarget, arguments: path }) => {
+        const panel = options.resources()
+        const owner = contextTarget?.fileTabId && panel.allTabs.value.find(tab => tab.id === contextTarget.fileTabId)
+        if (!contextTarget || !owner || owner.kind !== 'files' || !path)
+          return
+        return createFile({ ...owner.target, path }, { contextTarget, current: () => !!panel.resolveContextTarget(contextTarget) })
+      },
+    })
     scope.command({ id: 'context.close', label: () => labels().closeContext, keybinding: 'Mod+W', shortcutScope: 'context', enabled: context => context.values['focus.area'] === 'context' && !!options.resources().focusedTab.value, execute: () => {
       const tab = options.resources().focusedTab.value
+      if (tab?.kind === 'files' && tab.comparisons?.active)
+        return options.resources().removeComparisons(tab.id, [tab.comparisons.active])
+      if (tab?.kind === 'files' && tab.target.path)
+        return options.resources().closeDocuments(tab.id, [tab.target.path])
       if (tab)
         return options.resources().closeTab(tab.id)
     } })
@@ -613,8 +676,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       controller.focus(id)
       contentWindows.focus('main')
     }
-  }, openFile: (target, current) => createFile(target, undefined, current), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
-  return { taskWindows, selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeContextViews, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, revealTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
+  }, openFile: (target, current) => createFile(target, { current }), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
+  return { taskWindows, selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeFileViews, closeContextViews, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, revealTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
     return initialized.value
   }, get navigationVersion() {
     return navigation.version

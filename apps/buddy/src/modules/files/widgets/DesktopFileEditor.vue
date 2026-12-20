@@ -106,6 +106,30 @@ let editor: Monaco.editor.IStandaloneCodeEditor | undefined
 function revealSource(quote: BuddyTextQuote) {
   return !!editor && revealMonacoQuote(editor, quote)
 }
+let findPending = false
+function findInFile() {
+  if (mode.value === 'preview')
+    mode.value = 'source'
+  if (editor)
+    editor.trigger('toolbar', 'actions.find', null)
+  else
+    findPending = true
+}
+watch([editorReady, () => props.view.state.fileSelection], ([ready, location]) => {
+  if (!ready || !editor)
+    return
+  if (location && typeof location === 'object' && 'line' in location && 'column' in location) {
+    const line = Number(location.line)
+    const column = Number(location.column)
+    editor.setSelection({ startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column + Number('length' in location ? location.length : 0) })
+    editor.revealLineInCenter(line)
+    controller.updateView(props.view.id, { state: { ...props.view.state, fileSelection: null } })
+  }
+  if (findPending) {
+    findPending = false
+    findInFile()
+  }
+}, { flush: 'post' })
 const attempt = shallowRef(0)
 watch(identity, (_, __, onCleanup) => {
   const resource = props.view.resource
@@ -257,7 +281,7 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
           <DesktopFileAction v-if="mode === 'edit'" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
             <span v-if="canSave" class="file-editor__save-dot" aria-hidden="true" />
           </DesktopFileAction>
-          <span v-if="mode === 'edit' && toolbarHost" class="h-[16px] w-px flex-none bg-border" aria-hidden="true" />
+          <DesktopFileAction v-if="toolbarHost && modes.includes('source')" data-file-find icon="toolSearch" :label="t('desktop.files.find')" @click="findInFile" />
         </template>
       </DesktopDocumentToolbar>
     </Teleport>
@@ -300,7 +324,61 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
 
 <style scoped lang="scss">
 .file-editor__surface {
+  contain: size style;
+}
+
+.file-editor__surface :deep(.monaco-editor) {
   contain: strict;
+}
+
+.file-editor__surface :deep(.monaco-editor .find-widget) {
+  --vscode-editorWidget-resizeBorder: transparent;
+  --vscode-input-background: var(--buddy-surface-base);
+  --vscode-input-foreground: var(--buddy-text-primary);
+  --vscode-input-border: var(--buddy-border-subtle);
+  --vscode-toolbar-hoverBackground: var(--buddy-state-hover);
+
+  container: file-find / inline-size;
+  background: var(--buddy-surface-raised);
+  color: var(--buddy-text-secondary);
+  border: 1px solid var(--buddy-border-subtle);
+  border-radius: var(--buddy-menu-radius);
+  box-shadow: var(--buddy-shadow-soft);
+  transition: none;
+
+  > .button.toggle.disabled + .find-part {
+    margin-left: 0;
+  }
+
+  .button:not(.toggle) {
+    width: 21px;
+    height: 21px;
+    padding: 0;
+  }
+
+  :is(.button, .monaco-custom-toggle):focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .matchesCount {
+    align-items: center;
+    padding-top: 0;
+  }
+
+  @container file-find (width < 350px) {
+    .matchesCount { display: none; }
+  }
+
+  @container file-find (width < 260px) {
+    .find-part .controls { display: none; }
+    .find-part .input { min-width: 100%; }
+    .find-part .mirror { padding-right: 6px !important; }
+    .replace-part > .monaco-findInput { flex-shrink: 1; min-width: 0; }
+  }
+
+  @container file-find (width < 210px) {
+    .codicon-find-selection { display: none; }
+  }
 }
 
 .file-editor__conflict button, .file-editor__error button { padding: 3px 7px; background: var(--buddy-state-hover); border: 1px solid var(--buddy-border-subtle); border-radius: 4px; color: var(--buddy-text-secondary); cursor: pointer; }

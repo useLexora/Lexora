@@ -320,7 +320,7 @@ export interface TaskChatWorkspace {
   restoration: TaskDraftRestoration
   context: {
     getChangeOverview: LocalChatApi['changes']['overview']
-    files: Pick<LocalChatApi['spaces'], 'listDirectory' | 'readFile' | 'revealFile' | 'copyFilePath' | 'fileHistory' | 'acknowledgeFileOperation' | 'cancelFileOperation' | 'onFilesChanged'>
+    files: Pick<LocalChatApi['spaces'], 'searchDirectory' | 'repositoryDiff' | 'readDocument' | 'saveDocument' | 'listDirectory' | 'readFile' | 'revealFile' | 'copyFilePath' | 'fileHistory' | 'acknowledgeFileOperation' | 'cancelFileOperation' | 'onFilesChanged'>
     getNodeDetail: LocalChatApi['conversations']['getNodeDetail']
     getChangeSet: LocalChatApi['changes']['get']
     readArtifactText: LocalChatApi['artifacts']['readText']

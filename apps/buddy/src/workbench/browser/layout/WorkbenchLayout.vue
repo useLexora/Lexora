@@ -127,15 +127,15 @@ const foldedSidebarNeighbor = computed(() => {
       </main>
       <aside
         v-else-if="$slots.context" v-show="contextVisible" :ref="setContextElement" class="desktop-workbench-layout__context flex w-[var(--buddy-context-panel-width)] min-w-0 min-h-0"
-        :class="[maximized ? 'flex-1 border-0' : ['flex-none', contextOnLeft ? 'border-r border-r-solid border-r-border border-l-0' : 'border-l border-l-solid border-l-border'], { 'has-sidebar-edge': foldedSidebarNeighbor === region }]"
+        :class="[maximized ? 'flex-1' : 'flex-none', { 'has-sidebar-edge': foldedSidebarNeighbor === region }]"
         :style="contextStyle" :inert="!contextVisible" :aria-hidden="!contextVisible"
       >
         <slot name="context" />
       </aside>
       <div
         v-if="index === 0 && $slots.context && contextVisible && !maximized"
-        class="desktop-workbench-layout__resizer relative z-11 w-[1px] h-full cursor-col-resize mr-px flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
-        :class="{ 'is-active after:bg-accent': activePanel === 'context' }"
+        class="desktop-workbench-layout__resizer relative z-11 w-[1px] h-full cursor-col-resize bg-border flex-[0_0_1px] outline-0 touch-none after:bg-transparent hover:after:bg-accent focus-visible:after:bg-accent"
+        :class="[contextOnLeft ? 'ml-px' : 'mr-px', { 'is-active after:bg-accent': activePanel === 'context' }]"
         data-testid="workbench-context-resizer"
         role="separator"
         :aria-label="t('desktop.layout.resizeContext')"

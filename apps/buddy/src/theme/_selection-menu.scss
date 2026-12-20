@@ -1,3 +1,10 @@
+.monaco-editor:has(.find-widget.visible) ~ .context-view:has(> .workbench-hover-container > .monaco-hover.compact.with-pointer) {
+  position: fixed !important;
+  width: max-content !important;
+  max-width: calc(100vw - 16px);
+  pointer-events: none;
+}
+
 .monaco-menu-container,
 .monaco-editor > .shadow-root-host {
   --vscode-cornerRadius-large: var(--buddy-menu-radius);

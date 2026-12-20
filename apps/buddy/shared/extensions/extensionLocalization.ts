@@ -20,6 +20,7 @@ const setting = z.strictObject({
 export const extensionMetadataLocalizationsSchema = z.partialRecord(locale, metadata).optional().catch(undefined)
 export const extensionLocalizationsSchema = z.partialRecord(locale, metadata.extend({
   settings: z.record(extensionSettingIdSchema, setting).optional(),
+  launcherTitles: z.record(z.string(), text(100)).optional(),
   themeLabels: z.record(themeIdSchema, text(100)).optional(),
 }).strict()).optional()
 export type ExtensionLocalizations = z.infer<typeof extensionLocalizationsSchema>
@@ -27,10 +28,13 @@ export type ExtensionLocalizations = z.infer<typeof extensionLocalizationsSchema
 interface LocalizedContributions {
   settings: z.infer<typeof extensionSettingsSchema>
   themes: { id: string }[]
+  launchers: { id: string }[]
 }
 
-export function validateExtensionLocalizations(localizations: ExtensionLocalizations, { settings, themes }: LocalizedContributions, issue: (message: string) => void) {
+export function validateExtensionLocalizations(localizations: ExtensionLocalizations, { settings, themes, launchers }: LocalizedContributions, issue: (message: string) => void) {
   for (const translation of Object.values(localizations ?? {})) {
+    if (Object.keys(translation.launcherTitles ?? {}).some(id => !launchers.some(launcher => launcher.id === id)))
+      issue('Translated launcher titles must reference declared launchers')
     if (Object.keys(translation.themeLabels ?? {}).some(id => !themes.some(theme => theme.id === id)))
       issue('Translated theme labels must reference declared themes')
     for (const [id, entry] of Object.entries(translation.settings ?? {})) {

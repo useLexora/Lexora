@@ -14,6 +14,17 @@ export interface WorkbenchConfiguration {
   validate: (value: unknown) => boolean
 }
 
+export interface ContributionScope {
+  view: (descriptor: Omit<ViewDescriptor, 'owner'>) => void
+  placement: (placement: ViewPlacement) => void
+  launcher: (launcher: Omit<WorkbenchLauncher, 'owner'>) => void
+  fileOpener: (provider: FileOpeningProvider) => void
+  command: (command: WorkbenchCommand) => void
+  configuration: (configuration: WorkbenchConfiguration) => void
+  cleanup: (cleanup: Cleanup) => void
+  signal: AbortSignal
+}
+
 export interface ContributionChange {
   readonly revision: number
   readonly owner: string
@@ -58,16 +69,7 @@ export class ContributionRegistry {
     return this.onDidChange(listener).dispose
   }
 
-  register(owner: string, activate: (scope: {
-    view: (descriptor: Omit<ViewDescriptor, 'owner'>) => void
-    placement: (placement: ViewPlacement) => void
-    launcher: (launcher: Omit<WorkbenchLauncher, 'owner'>) => void
-    fileOpener: (provider: FileOpeningProvider) => void
-    command: (command: WorkbenchCommand) => void
-    configuration: (configuration: WorkbenchConfiguration) => void
-    cleanup: (cleanup: Cleanup) => void
-    signal: AbortSignal
-  }) => void): Cleanup {
+  register(owner: string, activate: (scope: ContributionScope) => void): Cleanup {
     if (this.#disposed)
       throw new Error('CONTRIBUTION_REGISTRY_DISPOSED')
     if (this.#owners.has(owner))

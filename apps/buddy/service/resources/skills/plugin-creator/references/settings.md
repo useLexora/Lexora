@@ -29,7 +29,8 @@ await context.setSettingsHeaderActions([
 `contributes.settings` 包含三个可选数组：
 
 - `modules: [{id,title,order?,section?,view?,experimental?}]`：设置侧栏中的独立模块。`section` 默认为 `plugins`，也可放入 `integrations`。`view` 可引用本插件 `location: page`、`resource: none` 的隔离视图，填满右侧内容区；此时模块不能再包含声明式分组。`experimental: { platforms: ['darwin'] }` 仅在匹配系统的侧栏入口显示轻量「实验性」标签，不附带说明，不改变权限或执行能力；省略则无标签。`platforms` 为 `darwin`、`linux`、`win32` 中非空且不重复的列表。
-- `groups: [{id,module,title,order?}]`：模块中的分组。module 引用自己的模块或能力目录列出的内置模块。
+- `groups: [{id,module,title,order?,program?}]`：模块中的分组。module 引用自己的模块或能力目录列出的内置模块。
+- 声明仓库数据权限的插件可在自己的 `integrations` 模块中给分组设置 `program: "git"`，由桌面端显示 Git 自动检测、选择可执行文件和恢复自动检测控件。路径保存在本机，插件不能指定可执行文件或读取该路径。
 - `items: [{id,key,group,title,description?,type,default,order?,enabledWhen?}]`：分组中的单项。group 引用自己的分组或能力目录开放的内置分组。
 
 所有 id 以插件 ID 加 `.` 开头且全包唯一；key 在本插件内唯一，使用以小写字母开头的字母数字名称。order 范围 -1000–1000，默认 0。插件不能覆写宿主设置或插入其他插件的设置。

@@ -65,6 +65,78 @@ afterEach(() => {
 })
 
 describe('extensionDataClient', () => {
+  it('requires a delivered change snapshot for the same authorized binding when opening a file', async () => {
+    const source = 'repository.changes'
+    const query = { source, scope: 'bound' } as const
+    let key = 'directory-a'
+    let granted = true
+    const client = new ExtensionDataClient({
+      sources: () => granted ? [source] : [],
+      binding: () => ({
+        key,
+        read: async () => ({ source, status: 'ready', value: { branch: 'main', changes: [{ path: 'file.ts', working: 'M', index: '' }], limited: false } }),
+        open: (snapshot, path) => snapshot.source === source && snapshot.value?.changes[0]?.path === path,
+      }),
+      publish() {},
+      observeChanges: () => () => {},
+    })
+    clients.push(client)
+    expect(await client.openChange('file.ts', 'editor')).toBe(false)
+    await client.read(query)
+    expect(await client.openChange('file.ts', 'editor')).toBe(true)
+    key = 'directory-b'
+    expect(await client.openChange('file.ts', 'preview')).toBe(false)
+    await client.read(query)
+    granted = false
+    expect(await client.openChange('file.ts', 'preview')).toBe(false)
+  })
+
+  it('requires write access and the same repository through confirmation, then publishes the edited index before accepting another action', async () => {
+    const source = 'repository.changes'
+    const request = { kind: 'stage', path: 'file.ts' } as const
+    const query = { source, scope: 'bound' } as const
+    let key = 'directory-a'
+    let granted = false
+    let staged = false
+    const snapshots: ExtensionDataSnapshot[] = []
+    const client = new ExtensionDataClient({
+      sources: () => [source],
+      canWriteRepository: () => granted,
+      binding: () => ({
+        key,
+        read: async () => ({ source, status: 'ready', value: { branch: 'main', changes: [{ path: 'file.ts', working: staged ? '' : 'M', index: staged ? 'M' : '' }], limited: false } }),
+        async apply(snapshot, action, current) {
+          await Promise.resolve()
+          if (!current())
+            return 'denied'
+          if (snapshot.value?.changes[0]?.index !== (staged ? 'M' : ''))
+            return 'stale'
+          staged = action.kind === 'stage'
+          return 'ok'
+        },
+      }),
+      publish: ({ snapshot }) => {
+        if (snapshot)
+          snapshots.push(snapshot)
+      },
+      observeChanges: () => () => {},
+    })
+    clients.push(client)
+    client.observe({ id: 'changes', query })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await client.applyChange(request)).toBe('denied')
+    granted = true
+    const pending = client.applyChange(request)
+    key = 'directory-b'
+    expect(await pending).toBe('denied')
+    expect(staged).toBe(false)
+    await vi.advanceTimersByTimeAsync(120)
+    expect(await client.applyChange(request)).toBe('ok')
+    expect(snapshots.at(-1)?.value).toMatchObject({ changes: [{ index: 'M', working: '' }] })
+    expect(await client.applyChange({ ...request, kind: 'unstage' })).toBe('ok')
+    expect(snapshots.at(-1)?.value).toMatchObject({ changes: [{ index: '', working: 'M' }] })
+  })
+
   it('returns actual typed source snapshots without keeping a value cache', async () => {
     const f = fixture()
     expect(await f.client.read(query)).toEqual(metrics())

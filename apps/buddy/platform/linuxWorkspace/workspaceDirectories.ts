@@ -10,7 +10,7 @@ export async function resolveLinuxDirectory(target: LinuxWorkspace, path: string
   return { canonicalRoot, root: canonicalRoot }
 }
 
-function privateRoots(workspace: LinuxWorkspace) {
+export function privateRoots(workspace: LinuxWorkspace) {
   return ['/proc', '/sys', '/dev', '/etc/shadow', '/etc/gshadow', ...['.ssh', '.gnupg', '.aws', '.kube', '.mozilla', '.netrc', '.npmrc', '.pgpass', '.pi/agent/auth.json', '.codex/auth.json', '.claude/.credentials.json', '.docker/config.json', '.local/share/lexora/workspace-runtime'].map(relative => posix.join(workspace.home, relative))]
 }
 

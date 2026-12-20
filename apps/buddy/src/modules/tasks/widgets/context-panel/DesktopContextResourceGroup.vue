@@ -10,9 +10,11 @@ import { useMessage } from 'naive-ui'
 import { computed, defineAsyncComponent, onScopeDispose, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
+import WorkbenchLauncherIcon from '@/workbench/browser/WorkbenchLauncherIcon.vue'
 import WorkbenchResourcePanelActions from '@/workbench/browser/WorkbenchResourcePanelActions.vue'
 import DesktopArtifactContextSurface from './DesktopArtifactContextSurface.vue'
 import DesktopBrowserContextSurface from './DesktopBrowserContextSurface.vue'
@@ -40,10 +42,13 @@ const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./termi
 const { t } = useBuddyI18n(() => props.language)
 const { controller } = useWorkbench()
 const message = useMessage()
-const { actions, launch } = useWorkbenchLaunchers(controller, () => ({ groupId: props.groupId, scope: props.panel.scope.value }))
+const contextTarget = () => ({ groupId: props.groupId, scope: props.panel.scope.value })
+const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget)
+const { actions: headerActions, launch: launchHeader } = useWorkbenchLaunchers(controller, contextTarget, 'resource.header')
 const { browserGuests, clipboard } = useTaskEnvironment()
 const main = computed(() => props.groupId === 'main')
 const overviewOpen = shallowRef(false)
+const dismissedHint = shallowRef('')
 const detachBlocked = computed(() => {
   if (!main.value || props.tabs.every(tab => tab.movable))
     return undefined
@@ -72,9 +77,9 @@ function windowFocused() {
 }
 props.hostWindow.addEventListener('focus', windowFocused)
 onScopeDispose(() => props.hostWindow.removeEventListener('focus', windowFocused))
-async function add(id: string) {
+async function add(id: string, header = false) {
   try {
-    await launch(id)
+    await (header ? launchHeader : launch)(id)
   }
   catch {
     message.error(t('desktop.context.controlFailed'))
@@ -103,6 +108,14 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
 <template>
   <DesktopTaskContextPanel :class="{ 'flex-1 min-h-0': groupId !== 'main' }" :active-tab-id="activeTab?.id ?? null" :presentation-pending="presentationPending" :group-id="groupId" :accepts-tab="(id, before) => panel.canInsertTab(id, groupId, before)" :detach-tab-live="detachTabLive" :windows="windows" :tabs="tabs" :language="language" :actions="actions" @focusin.capture="focus" @pointerdown.capture="focus" @add="add" @close-tab="panel.closeTab" @close-tabs="panel.closeTabs($event, groupId)" @move-tab="panel.moveTab" @transfer-tab="panel.transferTab" @transfer-group="panel.transferGroup(groupId, $event)" @pin-tab="panel.setTabPinned" @select-tab="panel.selectTab">
     <template #header-actions="{ groupMenu }">
+      <ContentWindowTooltip v-for="entry in headerActions" :key="entry.id" trigger="hover" :show="dismissedHint === entry.id ? false : undefined" :delay="350" :animated="false" :keep-alive-on-hover="false" :style="{ pointerEvents: 'none' }">
+        <template #trigger>
+          <button type="button" :data-header-launcher="entry.id" :aria-label="entry.label" :disabled="entry.disabled" class="grid place-items-center h-[28px] w-[28px] p-0 bg-transparent hover:bg-hover border-0 rounded-[6px] text-muted cursor-pointer" @pointerenter="dismissedHint = ''" @pointerdown="dismissedHint = entry.id" @click="add(entry.id, true)">
+            <WorkbenchLauncherIcon :icon="entry.icon" />
+          </button>
+        </template>
+        {{ entry.label }}
+      </ContentWindowTooltip>
       <slot v-if="main && $slots['header-actions']" name="header-actions" :group-menu="groupMenu" :detach-group="{ disabledReason: detachBlocked, run: detachGroup, empty: !tabs.length }" />
       <WorkbenchResourcePanelActions v-else independent :language="language" :group-menu="groupMenu" />
     </template>
@@ -110,7 +123,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
     </div>
-    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" @select="panel.selectFile">
+    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
       <template #file-toolbar="bindings">
         <slot name="file-toolbar" v-bind="bindings" />
       </template>

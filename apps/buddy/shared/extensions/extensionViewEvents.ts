@@ -7,6 +7,7 @@ export interface ViewEnvironment {
   readonly language: string
   readonly colorScheme: 'light' | 'dark'
   readonly themeRevision?: number
+  readonly fileIconRevision?: number
   readonly colors: Readonly<Record<string, string>>
 }
 export interface ExtensionDataEvents {

@@ -9,6 +9,7 @@ import { observeDesktopMonacoLayout } from '@/shared/ui/monaco/desktopMonacoLayo
 
 interface UseMonacoDiffOptions {
   wrap?: Readonly<Ref<boolean>>
+  showWhitespaceChanges?: boolean
   sideBySide?: Readonly<Ref<boolean>>
   onHeight?: (height: number) => void
   getViewState?: () => Monaco.editor.IDiffEditorViewState | null
@@ -95,6 +96,7 @@ export function useMonacoDiff(options: UseMonacoDiffOptions) {
           minimumLineCount: 8,
           revealLineCount: 12,
         },
+        ignoreTrimWhitespace: !options.showWhitespaceChanges,
         lineHeight: 20,
         minimap: { enabled: false },
         originalEditable: false,

@@ -17,6 +17,13 @@ watch(() => props.tab.target, (target) => {
   if (target.path)
     void props.bindings.workbench.openFile({ ...target }, props.tab.id)
 }, { immediate: true })
+watch([() => view.value?.id, () => props.tab.selection], ([id, selection]) => {
+  const current = view.value
+  if (id && current && selection) {
+    controller.updateView(id, { state: { ...current.state, mode: current.state.mode === 'edit' ? 'edit' : 'source', fileSelection: { ...selection } } })
+    props.bindings.resources.consumeFileSelection(props.tab.id)
+  }
+}, { immediate: true })
 watch(() => view.value?.id, (id) => {
   if (id && props.bindings.resources.focusedTab.value?.id === props.tab.id && controller.context.values['focus.area'] === 'context')
     controller.focus(id)

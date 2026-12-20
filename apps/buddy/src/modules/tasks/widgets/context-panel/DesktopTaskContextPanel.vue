@@ -10,6 +10,7 @@ import { Code16Regular, Globe16Regular, WindowConsole20Regular } from '@vicons/f
 import { reactive } from 'vue'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import WorkbenchLauncherIcon from '@/workbench/browser/WorkbenchLauncherIcon.vue'
 import WorkbenchResourcePanel from '@/workbench/browser/WorkbenchResourcePanel.vue'
 
 defineProps<{
@@ -44,7 +45,8 @@ function canDisplayFavicon(tab: ContextPanelTab) {
 <template>
   <WorkbenchResourcePanel :group-id="groupId" :accepts-tab="acceptsTab" :detach-tab-live="detachTabLive" :windows="windows" :active-tab-id="activeTabId" :presentation-pending="presentationPending" :tabs="tabs" :language="language" :actions="actions" @transfer-tab="(id, group, beforeId, placement) => emit('transferTab', id, group, beforeId, placement)" @transfer-group="emit('transferGroup', $event)" @add="emit('add', $event)" @close-tab="emit('closeTab', $event)" @close-tabs="emit('closeTabs', $event)" @move-tab="(id, targetId) => emit('moveTab', id, targetId)" @pin-tab="(id, pinned) => emit('pinTab', id, pinned)" @select-tab="emit('selectTab', $event)">
     <template #icon="{ tab }">
-      <FileIcon v-if="tab.icon === 'file'" :name="tab.fileName ?? tab.title" />
+      <WorkbenchLauncherIcon v-if="tab.launcherIcon" :icon="tab.launcherIcon" />
+      <FileIcon v-else-if="tab.icon === 'file'" :name="tab.fileName ?? tab.title" />
       <FolderIcon v-else-if="tab.icon === 'folder'" class="desktop-task-context-panel__folder-icon w-4 h-4 flex-none" />
       <img v-else-if="canDisplayFavicon(tab)" :key="tab.favicon" :src="tab.favicon" alt="" aria-hidden="true" draggable="false" class="w-4 h-4 flex-none object-contain pointer-events-none" @error="failedFavicons.add(tab)">
       <DesktopIcon v-else :component="tab.icon === 'terminal' ? WindowConsole20Regular : tab.icon === 'browser' ? Globe16Regular : Code16Regular" />
