@@ -8,9 +8,9 @@ import type { MediaReadingPosition } from '@/shared/ui/media/DesktopMediaPreview
 import type { PrepareResourceQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { imagePreviewItem } from '@buddy-shared/files/imagePreview'
 import { computed, useTemplateRef, watch } from 'vue'
-import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import DesktopImagePreviewTrigger from '@/shared/ui/media/DesktopImagePreviewTrigger.vue'
 import DesktopMediaPreview from '@/shared/ui/media/DesktopMediaPreview.vue'
 import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import { readResourceTextSelection } from '@/shared/ui/selection/resourceQuoteSelection'
@@ -28,7 +28,6 @@ const props = withDefaults(defineProps<{ position?: DocumentReadingPosition, mod
 const emit = defineEmits<{ previewError: [], position: [change: Partial<DocumentReadingPosition>] }>()
 defineSlots<{ source?: () => unknown, preview?: () => unknown }>()
 const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
-const { t } = useBuddyI18n(() => props.language)
 watch([() => props.imageUrl, () => props.mode, () => props.visible, () => props.name], () => {
   preview.value = null
 })
@@ -78,9 +77,10 @@ function quoteText(event: MouseEvent) {
       <DesktopMarkdownContent :content="text" :resolve-image="resolveImage" remote-images="allow" code-overflow="scroll" :language="language" :write-clipboard-text="writeClipboardText" />
     </article>
     <div v-else-if="mode === 'preview' && imageUrl" class="desktop-document-content__image grid flex-1 min-h-0 overflow-auto p-[16px] place-items-center">
-      <button type="button" class="grid w-full h-full min-h-0 place-items-center border-0 p-0 bg-transparent cursor-zoom-in" aria-haspopup="dialog" :aria-label="t('desktop.imagePreview.open', { name })" @click="preview = imagePreviewItem(imageUrl, { name }) ?? null">
-        <img :key="imageUrl" :src="imageUrl" :alt="name" @error="$emit('previewError')">
-      </button>
+      <DesktopImagePreviewTrigger
+        class="w-full h-full min-h-0" :src="imageUrl" :name="name" :language="language"
+        @click="preview = imagePreviewItem(imageUrl, { name }) ?? null" @error="$emit('previewError')"
+      />
     </div>
     <template v-else-if="(mode === 'source' || mode === 'edit') && text != null">
       <slot name="source">
@@ -96,6 +96,5 @@ function quoteText(event: MouseEvent) {
 <style scoped lang="scss">
 .desktop-document-content__markdown :deep(::highlight(buddy-resource-quote)) { background: var(--buddy-accent-solid); color: var(--buddy-text-on-accent); }
 .desktop-document-content__markdown { --buddy-chat-final-font-size: 0.875rem; --buddy-chat-final-line-height: 1.75; }
-.desktop-document-content__image img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .desktop-document-content__empty { place-content: center; }
 </style>

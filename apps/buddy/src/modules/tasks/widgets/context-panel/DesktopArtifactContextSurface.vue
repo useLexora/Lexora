@@ -14,6 +14,7 @@ import { fileOpeningHandler, taskFileImageResolver, useFileOpening } from '@/mod
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import DesktopImagePreviewTrigger from '@/shared/ui/media/DesktopImagePreviewTrigger.vue'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { useResourceQuoteReveal } from '@/shared/ui/selection/useResourceQuoteReveal'
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
@@ -107,21 +108,11 @@ watch(textPreview, selection.close, { flush: 'sync' })
 
     <div class="desktop-artifact-context-surface__viewport grid min-w-0 min-h-0 flex-1 overflow-auto bg-subtle p-4 place-items-center" :class="{ 'desktop-artifact-context-surface__viewport--document': (textPreview && (!image || viewMode === 'source')) || mediaKind }">
       <DesktopDocumentContent v-if="mediaKind && mediaUrl" :position="position" mode="preview" :name="artifact.name" :media-kind="mediaKind" :media-url="mediaUrl" :visible="visible" :language="language" :write-clipboard-text="writeClipboardText" @position="savePosition" />
-      <button
+      <DesktopImagePreviewTrigger
         v-else-if="previewUrl && viewMode === 'preview'"
-        class="desktop-artifact-context-surface__preview-trigger grid max-w-full max-h-full place-items-center border-0 bg-transparent p-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
-        :class="{ 'w-full': artifact.mimeType === 'image/svg+xml' }"
-        type="button"
-        :aria-label="t('desktop.imagePreview.open', { name: artifact.name })"
-        @click="openPreview"
-      >
-        <img
-          :key="previewUrl"
-          :alt="artifact.name"
-          :src="previewUrl"
-          @error="failImage"
-        >
-      </button>
+        class="desktop-artifact-context-surface__preview-trigger" :class="{ 'w-full': artifact.mimeType === 'image/svg+xml' }"
+        :src="previewUrl" :name="artifact.name" :language="language" @click="openPreview" @error="failImage"
+      />
       <div v-else-if="textPreviewLoading && (!image || viewMode === 'source')" class="desktop-artifact-context-surface__fallback grid max-w-96 gap-2 text-muted text-center">
         <NSpin size="small" />
         <span>{{ t('common.loading') }}</span>
@@ -160,20 +151,9 @@ watch(textPreview, selection.close, { flush: 'sync' })
   padding: 0;
 }
 
-.desktop-artifact-context-surface__preview-trigger {
-  cursor: zoom-in;
-}
-
 .desktop-artifact-context-surface__folder-icon {
   width: 4rem;
   height: 4rem;
-  object-fit: contain;
-}
-
-.desktop-artifact-context-surface__preview-trigger img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
   object-fit: contain;
 }
 

@@ -364,7 +364,7 @@ test('detached and main viewers keep independent snapshots and offer PNG export 
   })
 })
 
-test('chat loads external images on request and preserves the original GIF when saving and referencing', async ({ buddy }) => {
+test('chat opens a cancellable preview before remote bytes arrive and preserves the original GIF', async ({ buddy }, testInfo) => {
   const gif = Buffer.from('474946383961010001008000000080e9e84b2521ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex')
   const url = 'https://93.184.216.34/cover.gif'
   await withArtifactPreview(buddy, {
@@ -380,14 +380,22 @@ test('chat loads external images on request and preserves the original GIF when 
     await expect(page.locator('img[src^="https://93.184.216.34"]')).toHaveCount(0)
     // Intercept only the test address at the HTTP transport, below the real
     // URL policy, preview session, renderer and save handler. No CORS headers.
-    await app.evaluate(({ app, dialog }, { directory, bytes }) => {
+    const request = await app.evaluateHandle(({ app, dialog }, { directory, bytes }) => {
       const { createRequire } = process.getBuiltinModule('node:module')
       const { join } = process.getBuiltinModule('node:path')
       const { Buffer } = process.getBuiltinModule('node:buffer')
       const { MockAgent, ProxyAgent } = createRequire(join(app.getAppPath(), 'package.json'))('undici')
       const mock = new MockAgent()
       mock.disableNetConnect()
-      mock.get('https://93.184.216.34').intercept({ path: '/cover.gif', method: 'GET' }).reply(200, Buffer.from(bytes), { headers: { 'content-type': 'image/gif' } }).times(2)
+      const pool = mock.get('https://93.184.216.34')
+      const headers = { 'content-type': 'image/gif' }
+      const pending = Promise.withResolvers()
+      let started = false
+      pool.intercept({ path: '/cover.gif' }).reply(200, () => {
+        started = true
+        return pending.promise
+      }, { headers })
+      pool.intercept({ path: '/cover.gif' }).reply(200, Buffer.from(bytes), { headers }).times(2)
       const dispatch = ProxyAgent.prototype.dispatch
       ProxyAgent.prototype.dispatch = function (options, handler) {
         if (new URL(options.origin).hostname === '93.184.216.34')
@@ -395,9 +403,19 @@ test('chat loads external images on request and preserves the original GIF when 
         return dispatch.call(this, options, handler)
       }
       dialog.showSaveDialog = async (_, options) => ({ canceled: false, filePath: join(directory, options.defaultPath) })
+      return { started: () => started, finish: () => pending.resolve(Buffer.from(bytes)) }
     }, { directory, bytes: [...gif] })
     const viewer = page.locator('.buddy-image-viewer:visible')
     const button = name => viewer.getByRole('button', { name, exact: true })
+    await triggers.first().click()
+    await expect.poll(() => request.evaluate(handle => handle.started())).toBe(true)
+    await expect(viewer.getByRole('status', { name: /加载/ })).toBeVisible()
+    await expect(button('复制图片')).toBeDisabled()
+    await testInfo.attach('pending-image', { body: await page.screenshot(), contentType: 'image/png' })
+    await page.keyboard.press('Escape')
+    await expect(viewer).toBeHidden()
+    await request.evaluate(handle => handle.finish())
+    await request.dispose()
     for (const [index, alt] of ['Motion', 'HTML'].entries()) {
       await triggers.nth(index).click()
       await expect(button('复制图片')).toBeEnabled()

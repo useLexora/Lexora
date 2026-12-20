@@ -29,18 +29,18 @@ export function useDocumentImagePreview(language: () => BuddyLocale) {
 
   function documentImage(element: EventTarget | null) {
     const target = element as HTMLImageElement | null
-    return target?.tagName === 'IMG'
-      && target.matches('.desktop-markdown-image, .buddy-markdown-html-img, .skill-files__image img')
-      && !target.closest('a, button, summary')
-      && target.naturalWidth > 0 && target.currentSrc
-      ? target
-      : null
+    if (target?.tagName !== 'IMG' || !target.matches('.desktop-markdown-image, .buddy-markdown-html-img, .skill-files__image img') || target.closest('a, button, summary'))
+      return
+    const item = imagePreviewItem(target.currentSrc || target.src)
+    if (item)
+      return { image: target, item }
   }
 
   function prepareImage(event: Event) {
-    const image = documentImage(event.target)
-    if (!image || !imagePreviewItem(image.currentSrc))
+    const target = documentImage(event.target)
+    if (!target)
       return
+    const { image } = target
     image.tabIndex = 0
     image.role = 'button'
     image.ariaHasPopup = 'dialog'
@@ -50,10 +50,10 @@ export function useDocumentImagePreview(language: () => BuddyLocale) {
   function openImage(event: MouseEvent | KeyboardEvent) {
     if (event.defaultPrevented || ('key' in event && !['Enter', ' '].includes(event.key)))
       return
-    const image = documentImage(event.target)
-    const item = image && imagePreviewItem(image.currentSrc)
-    if (!image || !item)
+    const target = documentImage(event.target)
+    if (!target)
       return
+    const { image, item } = target
     event.preventDefault()
     event.stopPropagation()
     image.focus({ preventScroll: true })
