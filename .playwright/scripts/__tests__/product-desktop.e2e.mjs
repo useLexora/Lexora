@@ -335,6 +335,69 @@ test('draft recovery uses the source task conflict dialog and withdraws the matc
   }
 })
 
+test('the existing version arrows reach an edited input from a branch ending at a hidden cancelled reply', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('empty-branch')
+  await prepareProfile(instance.home)
+  const file = path.join(instance.home, 'buddy/buddy.sqlite3')
+  const db = new DatabaseSync(file)
+  const id = 'branch-history'
+  const start = Date.now() - 60_000
+  const at = second => new Date(start + second * 1000).toISOString()
+  const draft = '只在空分支保留的草稿'
+  const reply = '第二版的完整回复。'
+  try {
+    db.prepare('INSERT INTO conversations(id, title, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, '分支历史', 'empty', at(0), at(10))
+    const branch = db.prepare('INSERT INTO conversation_branches(id, conversation_id, parent_branch_id, forked_from_message_id, created_at) VALUES (?, ?, ?, ?, ?)')
+    const message = db.prepare('INSERT INTO messages(id, conversation_id, branch_id, run_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    const run = db.prepare(`INSERT INTO runs(id, conversation_id, branch_id, triggering_message_id, provider, model, purpose, status, started_at, completed_at, next_event_sequence)
+      VALUES (?, ?, ?, ?, 'fixture', 'fixture', 'chat', ?, ?, ?, ?)`)
+    const event = db.prepare('INSERT INTO run_events(run_id, sequence, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)')
+    branch.run('source', id, null, null, at(0))
+    message.run('first', id, 'source', null, 'user', JSON.stringify({ text: '请检查当前布局。' }), at(1))
+    run.run('stopped', id, 'source', 'first', 'cancelled', at(1), at(3), 2)
+    message.run('hidden', id, 'source', 'stopped', 'assistant', JSON.stringify({ text: '' }), at(2))
+    event.run('stopped', 1, 'run.cancelled', '{}', at(3))
+    message.run('original', id, 'source', null, 'user', JSON.stringify({ text: '第一版问题' }), at(4))
+    branch.run('empty', id, 'source', 'hidden', at(5))
+    branch.run('edited', id, 'source', 'hidden', at(6))
+    message.run('edited-question', id, 'edited', null, 'user', JSON.stringify({ text: '第二版问题' }), at(6))
+    run.run('finished', id, 'edited', 'edited-question', 'completed', at(7), at(9), 3)
+    message.run('answer', id, 'edited', 'finished', 'assistant', JSON.stringify({ text: reply }), at(8))
+    event.run('finished', 1, 'message.completed', JSON.stringify({ messageId: 'answer', role: 'assistant', phase: 'final_answer', content: { text: reply } }), at(8))
+    event.run('finished', 2, 'run.completed', '{}', at(9))
+  }
+  finally { db.close() }
+
+  const { page } = await instance.launch({ storageAuthority: 'sqlite' })
+  const view = branch => page.locator(`.workbench__view[data-resource-id="${id}"][data-resource-branch-id="${branch}"]:visible`)
+  const editor = branch => view(branch).locator('.desktop-chat-composer__prosemirror:visible')
+  await draftHistory(page, id).open()
+  await editor('empty').fill(draft)
+  const stopped = view('empty').locator('[data-task-result-run-id="stopped"]')
+  await stopped.hover()
+  const inheritedVersions = view('empty').getByRole('group', { name: '分支 1 / 2' })
+  await expect(inheritedVersions).toBeVisible()
+  await captureHistory(page, testInfo, '01-inherited-versions')
+  await inheritedVersions.getByRole('button', { name: '下一条分支' }).click()
+  await expect(view('edited')).toContainText(reply)
+  await expect(editor('edited')).toBeEmpty()
+  await view('edited').getByText('第二版问题', { exact: true }).hover()
+  await expect(view('edited').getByRole('group', { name: '分支 2 / 2' })).toBeVisible()
+  await captureHistory(page, testInfo, '02-edited-branch')
+  await view('edited').getByRole('button', { name: '上一条分支' }).click()
+  await expect(editor('source')).toBeEmpty()
+  await view('source').getByText('第一版问题', { exact: true }).hover()
+  await view('source').getByRole('group', { name: '分支 1 / 2' }).getByRole('button', { name: '下一条分支' }).click()
+  await expect(view('edited')).toContainText(reply)
+  await expect.poll(async () => (await readBranchDraft(page, instance, id, 'empty'))?.content.body).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: draft }] }])
+  const check = new DatabaseSync(file, { readOnly: true })
+  try {
+    for (const [table, count] of [['conversation_branches', 3], ['runs', 2], ['messages', 5]])
+      expect(check.prepare(`SELECT count(*) AS n FROM ${table} WHERE conversation_id = ?`).get(id).n).toBe(count)
+  }
+  finally { check.close() }
+})
+
 test('edit recovery opens the accepted branch despite the remembered tab, resumes the exact editor and copies without overwriting it', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('edit-recovery')
   const { ProductOutboxStore } = await prepareProfile(instance.home)
