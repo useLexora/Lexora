@@ -75,8 +75,8 @@ export class BrowserPresentationHost {
 
   pageShortcut(sessionId: string, command: BrowserPageCommand, send: () => void): void {
     const page = this.#pages.get(sessionId)
-    const target = page?.parent
-    if (!page || !target || target === this.#parking || target.isDestroyed())
+    const target = page && this.#visibleWindow(page)
+    if (!page || !target)
       return
     if (page.presentation?.kind === 'detached') {
       page.presentation.shell.shortcut(command)
@@ -89,12 +89,12 @@ export class BrowserPresentationHost {
 
   showPageMenu(sessionId: string, build: (getPage: () => WebContents | null) => MenuItemConstructorOptions[]): void {
     const page = this.#pages.get(sessionId)
-    const window = page?.parent
-    if (!page || !window || window === this.#parking || window.isDestroyed())
+    const window = page && this.#visibleWindow(page)
+    if (!page || !window)
       return
     const generation = page.generation
-    const items = build(() => this.#pages.get(sessionId) === page && page.parent === window && page.generation === generation
-      && !window.isDestroyed() && !page.contents.isDestroyed()
+    const items = build(() => this.#pages.get(sessionId) === page && this.#visibleWindow(page) === window && page.generation === generation
+      && !page.contents.isDestroyed()
       ? page.contents
       : null)
     if (page.presentation?.kind === 'detached')
@@ -103,7 +103,8 @@ export class BrowserPresentationHost {
   }
 
   dismissOverlay(sessionId: string) {
-    const host = this.#pages.get(sessionId)?.parent
+    const page = this.#pages.get(sessionId)
+    const host = page && this.#visibleWindow(page)
     if (host)
       ContentOverlay.forWindow(host)?.dismiss()
   }
@@ -295,9 +296,9 @@ export class BrowserPresentationHost {
       this.#bindContext(page, target)
     else
       this.#unbindContext(page)
-    if (!input.visible) {
+    if (!input.visible && !input.occluded) {
       this.#place(page, this.#parking)
-      this.#setSurface(input.sessionId, !!input.occluded && this.#targetVisible(page))
+      this.#setSurface(input.sessionId, false)
       return Promise.resolve(null)
     }
     const zoom = target.webContents.getZoomFactor()
@@ -314,7 +315,7 @@ export class BrowserPresentationHost {
     }
     page.clip.setBounds({ x, y, width, height })
     page.view.setBounds({ x: rounded(bounds.x) - x, y: rounded(bounds.y) - y, width: Math.max(1, rounded(bounds.width)), height: Math.max(1, rounded(bounds.height)) })
-    this.#place(page, target)
+    this.#place(page, target, input.visible)
     this.#setSurface(input.sessionId, this.#targetVisible(page))
     return Promise.resolve(null)
   }
@@ -372,17 +373,26 @@ export class BrowserPresentationHost {
     } }
   }
 
-  #place(page: OwnedPage, next: ElectronWindow | null): void {
+  #visibleWindow(page: OwnedPage): ElectronWindow | null {
+    const { parent } = page
+    return parent && parent !== this.#parking && !parent.isDestroyed() && page.clip.getVisible() ? parent : null
+  }
+
+  #place(page: OwnedPage, next: ElectronWindow | null, visible = true): void {
     const previous = page.parent
-    if (previous === next)
+    if (previous === next && page.clip.getVisible() === visible)
       return
-    if (previous && !previous.isDestroyed()) {
-      if (previous === this.#window && !page.contents.isDestroyed() && page.contents.isFocused() && previous.isFocused())
-        previous.webContents.focus()
+    const owner = this.#visibleWindow(page)
+    if (owner && !page.contents.isDestroyed() && page.contents.isFocused() && owner.isFocused())
+      owner.webContents.focus()
+    if (previous !== next && previous && !previous.isDestroyed())
       previous.contentView.removeChildView(page.clip)
+    if (!next || next.isDestroyed()) {
+      page.parent = null
+      return
     }
-    page.parent = null
-    if (next && !next.isDestroyed()) {
+    page.clip.setVisible(visible)
+    if (previous !== next) {
       next.contentView.addChildView(page.clip)
       ContentOverlay.forWindow(next)?.raise()
       page.parent = next

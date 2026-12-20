@@ -7,6 +7,9 @@ vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   class View {
     children: View[] = []
+    visible = true
+    getVisible() { return this.visible }
+    setVisible(visible: boolean) { this.visible = visible }
     bounds = { x: 0, y: 0, width: 0, height: 0 }
     addChildView(view: View) {
       this.removeChildView(view)
@@ -150,7 +153,8 @@ describe('browser presentation ownership', () => {
     expect(a.contentView.children).toEqual([clip])
     const contextInput = { ...inputA, nativeName: 'groupA', revision: 3 }
     await host.present(main, { ...contextInput, visible: false, occluded: true })
-    expect(a.contentView.children).toEqual([])
+    expect(a.contentView.children).toEqual([clip])
+    expect(clip.getVisible()).toBe(false)
     expect(host.getContextWindow('first')).toBe(a)
     expect(surface).toHaveBeenLastCalledWith('first', true)
     a.minimize()
@@ -160,7 +164,9 @@ describe('browser presentation ownership', () => {
     a.restore()
     expect(surface).toHaveBeenLastCalledWith('first', true)
     await host.present(main, { ...inputA, revision: 4 })
+    expect(a.contentView.children).toEqual([])
     expect(main.contentView.children).toEqual([clip])
+    expect(clip.getVisible()).toBe(true)
     expect(b.contentView.children).toEqual([other])
     expect(() => host.present(main, contextInput)).toThrow('BROWSER_PRESENTATION_EXPIRED')
     b.destroy()
@@ -393,7 +399,7 @@ describe('browser presentation ownership', () => {
     host.dispose()
   })
 
-  it('parks an occluded page for overlays without marking the session hidden', async () => {
+  it('keeps the page attached but non-interactive under a modal and parks it only on tab hide', async () => {
     const surfaceChanges: Array<[string, boolean]> = []
     const host = new BrowserPresentationHost((sessionId, visible) => surfaceChanges.push([sessionId, visible]))
     const page = host.createPage({ sessionId: 'session', partition: 'persist:isolated-fixture' })
@@ -407,11 +413,24 @@ describe('browser presentation ownership', () => {
     const occluded = { ...input(token), visible: false, occluded: true }
     expect(await host.present(window, { ...occluded, previewOnly: true })).toMatch(/^data:image\/png/)
     expect(window.contentView.children).toHaveLength(1)
+    const clip = window.contentView.children[0]!
+    const shortcuts: string[] = []
+    const find = () => host.pageShortcut('session', 'find', () => shortcuts.push('find'))
     await host.present(window, occluded)
-    expect(window.contentView.children).toHaveLength(0)
+    expect(window.contentView.children[0]).toBe(clip)
+    expect(clip.getVisible()).toBe(false)
+    find()
+    expect(shortcuts).toEqual([])
     expect(surfaceChanges).toEqual([['session', true], ['session', true]])
+    await host.present(window, input(token))
+    expect(window.contentView.children[0]).toBe(clip)
+    expect(clip.getVisible()).toBe(true)
+    find()
+    expect(shortcuts).toEqual(['find'])
+    await host.present(window, occluded)
     await host.present(window, { ...input(token), visible: false })
-    expect(surfaceChanges).toEqual([['session', true], ['session', true], ['session', false]])
+    expect(window.contentView.children).toHaveLength(0)
+    expect(surfaceChanges.at(-1)).toEqual(['session', false])
     expect(page.isDestroyed()).toBe(false)
     host.dispose()
   })
