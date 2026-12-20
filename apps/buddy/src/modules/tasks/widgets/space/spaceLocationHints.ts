@@ -1,6 +1,7 @@
 import type { LinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
+import { sshHostName } from '@/platform/desktop/sshHostNames'
 
 export interface LinuxTarget {
   kind: 'wsl' | 'ssh'
@@ -10,7 +11,7 @@ export interface LinuxTarget {
 
 export function linuxTarget(workspace: LinuxWorkspace): LinuxTarget {
   return 'alias' in workspace
-    ? { kind: 'ssh', id: workspace.alias, name: workspace.alias }
+    ? { kind: 'ssh', id: workspace.alias, name: sshHostName(workspace) }
     : { kind: 'wsl', id: workspace.distributionId, name: workspace.distributionName }
 }
 

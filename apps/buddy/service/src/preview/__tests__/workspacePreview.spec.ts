@@ -25,7 +25,10 @@ const localTransport = vi.hoisted(() => (_host: unknown, script: string, args: s
     throw new Error('Unexpected transport')
   return { binary: '/bin/sh', args: ['-c', script, 'test-preview', ...args], env: { HOME: args[4] } }
 })
-vi.mock('../../../../platform/ssh/sshTransport', () => ({ sshCommand: localTransport }))
+vi.mock('../../../../platform/ssh/sshTransport', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../platform/ssh/sshTransport')>(),
+  sshCommand: localTransport,
+}))
 vi.mock('../../../../platform/wsl/wslTransport', () => ({ wslCommand: localTransport, listWslDistributions: vi.fn() }))
 
 const name = 'lexora_workspace_preview'

@@ -27,6 +27,13 @@ describe('settings registry', () => {
     expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toBeNull()
   })
 
+  it.each(['settings.ssh', 'settings.connections'])('keeps plugin groups targeting %s accessible after relocation', (module) => {
+    const registry = new SettingsRegistry()
+    registry.register('settings', builtinSettings)
+    registry.register('tests.settings', { modules: [], groups: [{ id: 'tests.settings.extra', module, order: 0 }], items: [] })
+    expect(extensionSettingsLocation(registry.modules, 'tests.settings')).toEqual({ name: 'desktop.settings.general', query: { group: 'tests.settings.extra' } })
+  })
+
   it('rejects conflicting IDs, missing parents and cross-owner parents without partial publication', () => {
     const registry = new SettingsRegistry()
     registry.register('settings', builtinSettings)

@@ -23,7 +23,10 @@ import { SpaceFileService } from '../../spaces/SpaceFileService'
 import { NativeFileEngine } from '../NativeFileEngine'
 
 vi.mock('../../../../platform/wsl/wslTransport', () => ({ wslCommand: localTransport }))
-vi.mock('../../../../platform/ssh/sshTransport', () => ({ sshCommand: localTransport }))
+vi.mock('../../../../platform/ssh/sshTransport', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../platform/ssh/sshTransport')>(),
+  sshCommand: localTransport,
+}))
 
 function localTransport(target: { home?: string, name?: string }, script: string, args: string[]) {
   if (!['files', 'directory', 'metadata', 'stream', 'stage'].includes(args[0]!))

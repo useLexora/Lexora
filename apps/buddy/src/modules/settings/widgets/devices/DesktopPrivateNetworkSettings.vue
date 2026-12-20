@@ -1,69 +1,96 @@
 <script setup lang="ts">
-import { ArrowUpRight20Regular } from '@vicons/fluent'
-import { NAlert, NButton, NModal, NPopconfirm, NQrCode, NSwitch } from 'naive-ui'
+import type { PrivateNetworkChannels, PrivateNetworkStatus } from '@buddy-shared/privateNetwork/management'
+import { Cloud20Regular, Copy20Regular, GlobeShield20Regular, Wifi120Regular } from '@vicons/fluent'
+import { NButton, NPopconfirm, NSwitch, useMessage } from 'naive-ui'
 import { computed } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
-import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
-import DesktopPairedDevices from './DesktopPairedDevices.vue'
-import { usePrivateNetworkSettings } from './usePrivateNetworkSettings'
+import DesktopRelaySettings from './DesktopRelaySettings.vue'
 
-const { t, api, status, devices, pairing, busy, unavailable, seconds, qr, act, configure, cancelPairing, issuePairing, openingRelease, openMobileRelease } = usePrivateNetworkSettings()
-const disabled = computed(() => busy.value || unavailable.value || !status.value)
+const props = defineProps<{
+  status: PrivateNetworkStatus | null
+  disabled: boolean
+  act: (operation: () => Promise<unknown>) => Promise<boolean | undefined>
+}>()
+const emit = defineEmits<{ channel: [channel: keyof PrivateNetworkChannels, value: boolean] }>()
+const { language } = useDesktopUi()
+const { t } = useBuddyI18n(language)
+const api = requireDesktopApi().localChat.privateNetwork
+const message = useMessage()
+const routes = computed(() => {
+  const status = props.status
+  if (!status)
+    return []
+  return (['lan', 'tailscale'] as const).map((channel) => {
+    const enabled = status.channels[channel]
+    const endpoint = status.endpoints[channel]
+    const address = status.enabled && enabled && endpoint ? new URL(endpoint).host : ''
+    return {
+      channel,
+      enabled,
+      address,
+      label: channel === 'lan' ? t('connections.lan') : 'Tailscale',
+      icon: channel === 'lan' ? Wifi120Regular : GlobeShield20Regular,
+      description: address || t(!enabled ? 'connections.disabled' : status.enabled ? 'connections.noAddress' : 'connections.paused'),
+    }
+  })
+})
+
+async function copy(address: string) {
+  try {
+    await requireDesktopApi().clipboard.writeText(address)
+    message.success(t('desktop.chat.copied'))
+  }
+  catch { message.error(t('desktop.chat.copyFailed')) }
+}
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 w-full max-w-[64rem] flex-1 flex-col gap-4 mx-auto px-[clamp(1rem,3cqw,2.8rem)] pt-[clamp(20px,3cqw,24px)] pb-6" data-testid="private-network-settings">
-    <div class="flex flex-none flex-col gap-4">
-      <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.devices.enable')" :description="t('desktop.settings.devices.description')" toggle>
-          <NSwitch v-bind="controlAttrs" :value="status?.enabled ?? false" :disabled="disabled" :aria-disabled="disabled" :loading="busy" :round="false" @update:value="configure" />
-        </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" label="Lexora Android" :description="t('desktop.settings.devices.downloadDescription')" toggle>
-          <NButton size="small" :aria-describedby="controlAttrs['aria-describedby']" :loading="openingRelease" @click="openMobileRelease">
-            <template #icon>
-              <DesktopIcon :component="ArrowUpRight20Regular" :size="15" />
-            </template>
-            {{ t('desktop.settings.devices.download') }}
+  <div v-if="status" class="channels text-[13px] border-t border-t-solid border-t-border">
+    <div v-for="route in routes" :key="route.channel" class="flex gap-3 items-center border-b border-b-solid border-b-border">
+      <DesktopIcon :component="route.icon" :size="20" :class="route.address ? 'text-accent-text' : 'text-muted'" />
+      <DesktopSettingRow :label="route.label" :description="route.description" toggle>
+        <template v-if="route.address" #labelExtra>
+          <NButton class="buddy-icon-button" quaternary size="tiny" :aria-label="t('connections.copy', { name: route.label })" @click="copy(route.address)">
+            <DesktopIcon :component="Copy20Regular" :size="15" />
           </NButton>
-        </DesktopSettingRow>
-      </DesktopSettingsGroup>
-      <NAlert v-if="unavailable" type="warning" :show-icon="false">
-        {{ t('desktop.settings.devices.unavailable') }}
-      </NAlert>
-      <NAlert v-else-if="status?.errorCode" type="warning" :show-icon="false">
-        {{ t(`desktop.settings.devices.error.${status.errorCode}`) }}
-      </NAlert>
+        </template>
+        <template #default="{ controlAttrs }">
+          <NSwitch v-bind="controlAttrs" :data-testid="`connection-channel-${route.channel}`" :round="false" :value="route.enabled" :disabled="disabled" :aria-disabled="disabled" @update:value="emit('channel', route.channel, $event)" />
+        </template>
+      </DesktopSettingRow>
     </div>
-    <div class="flex flex-none flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <h2 class="m-0 text-sm font-600 text-fg">
-        {{ t('desktop.settings.devices.pairedTitle') }}
-      </h2>
-      <div class="flex flex-wrap items-center gap-2">
-        <NPopconfirm v-if="status?.errorCode === 'TLS_IDENTITY_UNAVAILABLE'" @positive-click="act(() => api.resetIdentity({}))">
-          <template #trigger>
-            <NButton size="small" :disabled="disabled">
-              {{ t('desktop.settings.devices.reset') }}
-            </NButton>
-          </template>
-          {{ t('desktop.settings.devices.resetConfirm') }}
-        </NPopconfirm>
-        <NButton data-testid="pair-mobile-device" size="small" type="primary" :disabled="disabled || status?.state !== 'listening'" @click="issuePairing">
-          {{ t('desktop.settings.devices.pair') }}
-        </NButton>
-      </div>
+    <div class="flex gap-3 items-center border-b border-b-solid border-b-border">
+      <DesktopIcon :component="Cloud20Regular" :size="20" :class="status.relay?.state === 'online' ? 'text-accent-text' : 'text-muted'" />
+      <DesktopRelaySettings :status="status" :disabled="disabled" :act="act" @toggle="emit('channel', 'relay', $event)" />
     </div>
-    <DesktopPairedDevices v-if="!unavailable" :devices="devices" :loading="!status" :enabled="status?.state === 'listening'" :busy="busy" @revoke="deviceId => act(() => api.revoke({ deviceId }))" />
-    <NModal :show="!!pairing" preset="card" :title="t('desktop.settings.devices.pair')" class="w-[min(24rem,calc(100vw-2rem))]" @update:show="show => { if (!show) act(cancelPairing) }">
-      <div class="flex flex-col items-center gap-4" data-testid="device-pairing-code">
-        <NQrCode v-if="qr" class="box-content" :value="qr" :size="256" :padding="16" error-correction-level="M" />
-        <p class="m-0 text-center text-sm text-muted">
-          {{ seconds ? t('desktop.settings.devices.expires', { seconds }) : t('desktop.settings.devices.expired') }}
-        </p>
-        <NButton v-if="!qr" :disabled="busy" @click="issuePairing">
-          {{ t('desktop.settings.devices.pair') }}
+    <NPopconfirm v-if="status.errorCode === 'TLS_IDENTITY_UNAVAILABLE'" @positive-click="act(() => api.resetIdentity({}))">
+      <template #trigger>
+        <NButton block type="error" secondary class="mt-4" :disabled="disabled">
+          {{ t('desktop.settings.devices.reset') }}
         </NButton>
-      </div>
-    </NModal>
+      </template>
+      {{ t('desktop.settings.devices.resetConfirm') }}
+    </NPopconfirm>
   </div>
 </template>
+
+<style scoped lang="scss">
+.channels :deep(.desktop-settings-row) {
+  --setting-row-px: 0;
+  --setting-description-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  gap: 8px;
+
+  > :first-child {
+    flex: 1 1 130px;
+  }
+}
+</style>

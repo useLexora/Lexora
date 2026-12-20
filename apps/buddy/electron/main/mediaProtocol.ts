@@ -1,4 +1,5 @@
 import type { NativeFileStream } from '../../platform/filesystem/nativeFileStream'
+import type { SshHostStore } from '../../platform/ssh/sshHosts'
 import type { MediaPreviewLocation } from '../../shared/files/mediaPreview'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { ZodError } from 'zod'
@@ -16,7 +17,7 @@ import { skillsRpc } from '../../shared/skills/skillApi'
 import { sameLinuxWorkspace } from '../../shared/spaces/linuxWorkspace'
 import { spaceFilesRpc } from '../../shared/spaces/spaceFileApi'
 
-export async function handleMediaRequest(request: Request, runtime: Pick<BuddyServiceSupervisor, 'request'>, executable?: string, imagesOnly = false): Promise<Response> {
+export async function handleMediaRequest(request: Request, runtime: Pick<BuddyServiceSupervisor, 'request'>, executable?: string, imagesOnly = false, sshHosts?: SshHostStore): Promise<Response> {
   try {
     if (request.url.length > 32_768)
       return new Response(null, { status: 400 })
@@ -87,7 +88,7 @@ export async function handleMediaRequest(request: Request, runtime: Pick<BuddySe
             throw new FileReadError('FILE_NOT_FOUND')
           throw error
         }
-      }, executable, imagesOnly)
+      }, executable, imagesOnly, sshHosts)
     }
     return new Response(null, { status: 404 })
   }
@@ -98,7 +99,7 @@ export async function handleMediaRequest(request: Request, runtime: Pick<BuddySe
   }
 }
 
-export async function createMediaResponse(request: Request, resolve: () => Promise<unknown>, executable?: string, imagesOnly = false): Promise<Response> {
+export async function createMediaResponse(request: Request, resolve: () => Promise<unknown>, executable?: string, imagesOnly = false, sshHosts?: SshHostStore): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD')
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
   let stream: NativeFileStream | undefined
@@ -111,6 +112,8 @@ export async function createMediaResponse(request: Request, resolve: () => Promi
     const range = fileRange(preview.sizeBytes, request.method === 'HEAD' ? null : request.headers.get('range'))
     const noBody = request.method === 'HEAD' || range.status === 416 || preview.sizeBytes === 0
     const remote = preview.ssh ?? preview.wsl
+    if (preview.ssh && sshHosts)
+      await sshHosts.authorize(preview.ssh.workspace)
     stream = await openNativeFileStream({
       root: preview.root,
       path: preview.path,

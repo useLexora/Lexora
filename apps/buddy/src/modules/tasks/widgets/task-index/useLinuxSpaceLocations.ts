@@ -4,6 +4,7 @@ import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import { linuxParentPath, wslWorkspaceSchema } from '@buddy-shared/spaces/linuxWorkspace'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { setSshHostNames } from '@/platform/desktop/sshHostNames'
 import { linuxTarget } from '../space/spaceLocationHints'
 
 const preferenceKey = 'lexora.spaces.lastWsl'
@@ -51,7 +52,8 @@ export function useLinuxSpaceLocations() {
         const hosts = await ssh.listHosts()
         if (token !== generation)
           return
-        targets.value = hosts.filter(host => host.available && host.enabled).map(({ alias }) => ({ kind, id: alias, name: alias }))
+        setSshHostNames(hosts)
+        targets.value = hosts.filter(host => host.available && host.enabled).map(({ alias, name }) => ({ kind, id: alias, name: name ?? alias }))
         const bound = binding && hosts.find(host => host.alias === binding.id)
         if (binding && !bound?.available)
           issue.value = 'desktop.ssh.missing'

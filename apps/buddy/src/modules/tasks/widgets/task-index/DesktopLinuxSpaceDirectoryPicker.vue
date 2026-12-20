@@ -9,6 +9,7 @@ import { computed, onMounted, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
+import SshSessionDialog from '@/shared/ui/ssh/SshSessionDialog.vue'
 import DesktopLinuxDirectoryBrowser from './DesktopLinuxDirectoryBrowser.vue'
 import { useLinuxSpaceBrowser } from './useLinuxSpaceBrowser'
 
@@ -32,12 +33,13 @@ const ssh = computed(() => target.value.kind === 'ssh')
 const expected = shallowRef(props.expected)
 const picked = shallowRef('')
 const badAddress = shallowRef(false)
+const requestPassword = shallowRef(false)
 const canChoosePackage = computed(() => !ssh.value && !page.value && ((!error.value && (slow.value || choosingPackage.value)) || error.value === 'download' || error.value === 'release' || error.value === 'localPackage'))
 const errorText = computed(() => {
   const reason = error.value
   if (!reason)
     return t(ssh.value ? 'desktop.ssh.wrongHost' : 'desktop.wsl.wrongDistribution')
-  if (ssh.value || reason === 'disabled' || reason === 'connection' || reason === 'unsupported')
+  if (ssh.value || reason === 'disabled' || reason === 'connection' || reason === 'unsupported' || reason === 'passwordRequired' || reason === 'hostKey' || reason === 'authentication' || reason === 'vault')
     return t(`desktop.ssh.error.${reason}`)
   return t(`desktop.wsl.error.${reason}`)
 })
@@ -48,6 +50,7 @@ async function visit(path: string, more = false, fromFile = false) {
   badAddress.value = false
   lastPath = path
   const next = await browse(target.value, expected.value, path, more, fromFile)
+  requestPassword.value = error.value === 'passwordRequired'
   if (next && next !== 'canceled') {
     expected.value = next.workspace
     if (!more)
@@ -95,6 +98,7 @@ onMounted(async () => {
 
 <template>
   <div class="desktop-space-picker flex min-h-0 flex-col">
+    <SshSessionDialog v-if="requestPassword" :key="target.id" :language="language" :alias="target.id" :name="target.name" @close="requestPassword = false" @connected="requestPassword = false; visit(lastPath)" />
     <div class="desktop-space-dialog__body grid min-h-0 gap-3 overflow-y-auto">
       <div class="flex min-w-0 items-center gap-2 text-[13px] text-muted">
         <DesktopIcon :component="ssh ? SshHostIcon : WindowConsole20Regular" :size="17" />

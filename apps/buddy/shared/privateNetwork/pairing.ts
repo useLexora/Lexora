@@ -3,7 +3,7 @@ import { productIdSchema as id, productRevisionSchema as revision } from '../pro
 
 export const privateNetworkSecretSchema = z.string().regex(/^[\w-]{43}$/)
 export const privateNetworkPinSchema = z.string().regex(/^sha256\/[A-Za-z\d+/]{43}=$/)
-export const privateNetworkEndpointSchema = z.string().max(2048).refine((value) => {
+export const privateNetworkEndpointSchema = z.string().max(2048).regex(/^https:\/\/[^\s\\/?#@]+$/).refine((value) => {
   try {
     const url = new URL(value)
     return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/' && url.origin === value
@@ -12,11 +12,18 @@ export const privateNetworkEndpointSchema = z.string().max(2048).refine((value) 
 })
 export const pairingContextSchema = z.object({ serviceId: id, profileId: id, issuerInstanceId: id, ticketId: id, ticketSecret: privateNetworkSecretSchema }).strict()
 const pairingQrBase = pairingContextSchema.extend({ format: z.literal('lexora-pairing'), endpoint: privateNetworkEndpointSchema, spkiPin: privateNetworkPinSchema, expiresAt: z.iso.datetime() })
-export const privateNetworkEndpointsSchema = z.object({ endpoints: z.array(privateNetworkEndpointSchema).min(1).max(2) }).strict()
+export const privateNetworkEndpointsSchema = z.object({ endpoints: z.array(privateNetworkEndpointSchema).max(2) }).strict()
 export const pairingQrSchema = z.discriminatedUnion('version', [
   pairingQrBase.extend({ version: z.literal(1) }).strict(),
   pairingQrBase.extend({ version: z.literal(2), alternateEndpoint: privateNetworkEndpointSchema }).strict(),
+  pairingQrBase.extend({
+    version: z.literal(3),
+    relayOrigin: privateNetworkEndpointSchema,
+    endpoint: privateNetworkEndpointSchema.optional(),
+    alternateEndpoint: privateNetworkEndpointSchema.optional(),
+  }).strict().refine(value => !value.alternateEndpoint || !!value.endpoint),
 ])
+export const pairingPinSchema = z.strictObject({ pin: z.string().regex(/^\d{8}$/) })
 export const pairingPrepareSchema = pairingContextSchema.extend({ deviceName: z.string().trim().min(1).max(80) }).strict()
 export const pairingPrepareResultSchema = z.object({ attemptId: id, recoverySecret: privateNetworkSecretSchema, expiresAt: z.iso.datetime() }).strict()
 export const pairingRecoverySchema = z.object({ serviceId: id, profileId: id, attemptId: id, recoverySecret: privateNetworkSecretSchema }).strict()
@@ -33,6 +40,7 @@ export const deviceProfileSchema = z.object({
 }).strict()
 export const pairingConfirmSchema = z.object({}).strict()
 export const PRIVATE_NETWORK_ROUTES = {
+  pin: { path: '/v1/pairing/pin', input: pairingPinSchema, output: pairingQrSchema },
   prepare: { path: '/v1/pairing/prepare', input: pairingPrepareSchema, output: pairingPrepareResultSchema },
   redeem: { path: '/v1/pairing/redeem', input: pairingRedeemSchema, output: deviceCredentialSchema },
   recover: { path: '/v1/pairing/recover', input: pairingRecoverySchema, output: deviceCredentialSchema },

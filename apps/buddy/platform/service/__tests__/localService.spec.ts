@@ -59,7 +59,7 @@ async function installedFixture() {
   const profile = join(root, 'profile')
   const core = join(root, 'core')
   const entries = []
-  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
+  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-host/lexora-buddy-terminal', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
   for (const path of files) {
     const content = path.endsWith('process-control') ? '#!/bin/sh\nexit 0\n' : 'original'
     await mkdir(dirname(join(core, path)), { recursive: true })

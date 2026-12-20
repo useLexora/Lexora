@@ -13,10 +13,8 @@ export const builtinSettingsCatalog = {
   'usage': { section: 'ai', requiresRuntime: true },
   'web': { section: 'integrations', requiresRuntime: true },
   'browser': { section: 'integrations', requiresRuntime: false },
-  'ssh': { section: 'integrations', requiresRuntime: false },
   'file-opening': { section: 'integrations', requiresRuntime: false },
   'storage': { section: 'system', requiresRuntime: false },
-  'connections': { section: 'system', requiresRuntime: true },
   'proxy': { section: 'system', requiresRuntime: false },
   'logs': { section: 'system', requiresRuntime: false },
   'about': { section: 'system', requiresRuntime: false },
@@ -25,6 +23,7 @@ export const builtinSettingsCatalog = {
 export type BuiltinSettingsCategory = keyof typeof builtinSettingsCatalog
 export const builtinSettingsCategories = Object.keys(builtinSettingsCatalog) as BuiltinSettingsCategory[]
 export const builtinSettingsModuleIds = builtinSettingsCategories.map(category => `settings.${category}`)
+export const relocatedSettingsModules = ['settings.connections', 'settings.ssh']
 export const publicSettingsGroups: Readonly<Record<string, string>> = {
   'settings.general.general': 'settings.general',
   'settings.general.context-panel': 'settings.general',

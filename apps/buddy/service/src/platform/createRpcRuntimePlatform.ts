@@ -17,6 +17,7 @@ import { inferenceLeaseRpc } from '../../../shared/runtime/desktopHostRequests'
 import { runtimePreferencesRpc, runtimePreferencesSchema } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenResultSchema } from '../../../shared/service/localServiceProtocol'
 import { skillReviewRequested } from '../../../shared/skills/skillApi'
+import { sshPasswordSchema, sshSecretAvailable, sshSecretRequest } from '../../../shared/spaces/sshPassword'
 import { registerAttachmentRpc } from '../attachments/registerAttachmentRpc'
 import { BrowserHostClient } from '../browser/BrowserHostClient'
 import { createPluginImageBackends } from '../images/createPluginImageBackends'
@@ -56,6 +57,17 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
         const result = credentialMutationResultSchema.parse(await peer.request('host.secrets.write', { namespace: 'private-network', id, value }))
         if (!result.ok)
           throw new HostCredentialStoreError(result.error.code)
+      },
+    },
+    sshPasswords: {
+      async read(id) {
+        const result = sshPasswordSchema.safeParse(await peer.request(sshSecretRequest, { id }, 10000))
+        if (!result.success)
+          throw new Error('SSH_CONNECTION_FAILED')
+        return result.data
+      },
+      async available(id) {
+        return z.boolean().parse(await peer.request(sshSecretAvailable, { id }, 10000))
       },
     },
     createCredentials: () => new HostCredentialStore(peer),

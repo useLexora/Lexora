@@ -35,6 +35,7 @@ export interface WebSecretStore {
 
 export interface RuntimePlatform {
   openDesktop?: (intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>
+  sshPasswords?: { read: (id: string) => Promise<string>, available: (id: string) => Promise<boolean> }
   privateNetworkSecrets?: { read: (id: string) => Promise<unknown | null>, write: (id: string, value: unknown) => Promise<void> }
   createCredentials: () => Pick<HostCredentialStore, keyof HostCredentialStore>
   connectorSecrets: ConnectorSecretStore

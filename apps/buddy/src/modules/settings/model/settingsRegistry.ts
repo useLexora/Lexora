@@ -4,7 +4,7 @@ import type { ExtensionShellContribution } from '@buddy-shared/extensions/extens
 import type { BuiltinSettingsCategory } from '@buddy-shared/settings/settingsCatalog'
 import type { ShellCandidateId } from '@buddy-shared/shell/shellProgram'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { builtinSettingsModuleIds, publicSettingsGroups } from '@buddy-shared/settings/settingsCatalog'
+import { builtinSettingsModuleIds, publicSettingsGroups, relocatedSettingsModules } from '@buddy-shared/settings/settingsCatalog'
 
 export type SettingsText = string | ((language: BuddyLocale) => string)
 export type SettingsSection = 'plugins' | 'personal' | 'ai' | 'integrations' | 'system'
@@ -89,7 +89,14 @@ export class SettingsRegistry {
   }
 
   register(owner: string, contribution: SettingsContribution): () => void {
-    const registration = { modules: contribution.modules.map(module => ({ ...module })), groups: contribution.groups.map(group => ({ ...group })), items: contribution.items.map(item => ({ ...item })) }
+    const registration = {
+      modules: contribution.modules.map(module => ({ ...module })),
+      groups: contribution.groups.map(group => ({
+        ...group,
+        module: relocatedSettingsModules.includes(group.module) ? 'settings.general' : group.module,
+      })),
+      items: contribution.items.map(item => ({ ...item })),
+    }
     const next = new Map(this.#owners).set(owner, registration)
     this.#validate(next)
     this.#owners.set(owner, registration)

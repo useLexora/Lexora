@@ -11,6 +11,7 @@ import { useRouter } from 'vue-router'
 import { resolveBuddyLocale, translateBuddy } from '@/i18n/buddyI18n'
 import { useProvideAutomationContext } from '@/modules/automations'
 import { useProvideBuddiesContext } from '@/modules/buddies'
+import { useProvideConnections } from '@/modules/connections'
 import { ExtensionWindowStyleController, useExtensionState, useExtensionUiContributions, useExtensionViews, useProvideExtensionContext } from '@/modules/extensions'
 import { DesktopExtensionControl, DesktopExtensionFrameHost, DesktopExtensionMenu, DesktopExtensionOverlays, DesktopExtensionReviewHost, DesktopExtensionSlot } from '@/modules/extensions/ui'
 import { useProvideFileOpening } from '@/modules/files'
@@ -481,7 +482,7 @@ const featureDiscovery = useFeatureDiscovery({
       'image-settings': desktopRouteLocations.settings('models'),
       'task-archive': desktopRouteLocations.settings('task-archive'),
       'chinese-input-triggers': desktopRouteLocations.settings('general'),
-      'mobile-connections': desktopRouteLocations.settings('connections'),
+      'mobile-connections': desktopRouteLocations.connections(),
     }[id]
     await navigation.navigate(location)
     if (router.currentRoute.value.path !== router.resolve(location).path)
@@ -527,6 +528,12 @@ const userProfile = computed(() => resolveUserProfile(
   shell.appInfo.value,
 ))
 
+useProvideConnections({
+  api: api.localChat.privateNetwork,
+  ready: computed(() => stores.runtimeSupervisor.runtimeState.value.status === 'ready'),
+  hostName: computed(() => userProfile.value.deviceName),
+  platform: computed(() => userProfile.value.platform),
+})
 const desktopUi = useProvideDesktopUi({
   isDark: desktopTheme.isDark,
   chat: computed(() => stores.applicationSettings.config.value?.desktop.chat ?? DEFAULT_DESKTOP_CHAT_PREFERENCES),

@@ -81,11 +81,6 @@ async function mountSidebar(platform: DesktopAppInfo['platform'] | null, experim
 const badgeSelector = `a[href="/plugins/${moduleId}"] [data-testid="settings-experimental-tag"]`
 
 describe('settings experimental entry', () => {
-  it.each(['linux', 'win32', 'darwin'] as const)('marks SSH on %s independently of plugin settings', async (platform) => {
-    const { root } = await mountSidebar(platform, false)
-    expect(root.querySelector('a[href="/settings.ssh"]')?.textContent).toBe('SSH实验性')
-  })
-
   it.each(['linux', 'win32', null] as const)('keeps the entry unmarked on %s', async (platform) => {
     const { root, entry } = await mountSidebar(platform)
     expect(entry().textContent).toBe('本地模型')

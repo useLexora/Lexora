@@ -7,6 +7,7 @@ describe('native reader environment', () => {
     expect(createBuddyNativeEnvironment({ platform: 'linux', architecture: 'x64', appPath: '/app', resourcesPath: '/resources', isPackaged: false })).toEqual({
       LEXORA_BUDDY_PROCESS_CONTROL: '/app/.output/build/native/x86_64-unknown-linux-gnu/release/lexora-buddy-process-control',
       LEXORA_BUDDY_FILE_READER: '/app/.output/build/native/x86_64-unknown-linux-gnu/release/lexora-buddy-file-reader',
+      LEXORA_BUDDY_SSH_ASKPASS: '/app/.output/build/native/x86_64-unknown-linux-gnu/release/lexora-buddy-terminal',
       LEXORA_BUDDY_IMAGE_TRANSFORMER: '/app/.output/build/native/x86_64-unknown-linux-gnu/release/lexora-buddy-image-transform',
     })
   })
@@ -14,6 +15,7 @@ describe('native reader environment', () => {
     expect(resolveBuddyPrivateDirectories({ platform: 'win32', architecture: 'x64', appPath: 'C:\\app\\app.asar', resourcesPath: 'C:\\app\\resources', isPackaged: true })).toBe('C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-private-directories.exe')
     expect(createBuddyNativeEnvironment({ platform: 'win32', architecture: 'x64', appPath: 'C:\\app\\app.asar', resourcesPath: 'C:\\app\\resources', isPackaged: true })).toEqual({
       LEXORA_BUDDY_FILE_READER: 'C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-file-reader.exe',
+      LEXORA_BUDDY_SSH_ASKPASS: 'C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-terminal.exe',
       LEXORA_BUDDY_SERVICE_CONTROL: 'C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-service-control.exe',
       LEXORA_BUDDY_PROCESS_CONTROL: 'C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-process-control.exe',
       LEXORA_BUDDY_RUNTIME_GUARD: 'C:\\app\\resources\\lexora-service\\resources\\native-host\\lexora-buddy-runtime-guard.exe',
@@ -30,6 +32,7 @@ describe('aRM64 native resources', () => {
     const host = createBuddyNativeEnvironment({ ...target, isPackaged: true, appPath: '/unused', resourcesPath: '/Applications/Buddy.app/Contents/Resources' })
     expect(host).toEqual(core)
     expect(core.LEXORA_BUDDY_FILE_READER).toBe(`${serviceResourcesRoot}/native-host/lexora-buddy-file-reader`)
+    expect(core.LEXORA_BUDDY_SSH_ASKPASS).toBe(`${serviceResourcesRoot}/native-host/lexora-buddy-terminal`)
     expect(createBuddyNativeEnvironment({ ...target, serviceResourcesRoot: '/standalone/resources' }).LEXORA_BUDDY_FILE_READER).toBe('/standalone/resources/native-host/lexora-buddy-file-reader')
   })
   it('selects Linux ARM64 helpers from the target triple', () => {

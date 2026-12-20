@@ -63,6 +63,22 @@ export class BrowserPasswords {
     return next
   }
 
+  authorizeSsh(passphrase: string, create: boolean) {
+    const next = this.#queue.then(async (): Promise<PasswordChangeResult> => {
+      if (passphrase.length < 8 || passphrase.length > 256)
+        return 'invalid'
+      const data = await this.#read()
+      if (data.lock)
+        return this.#authenticate(data, passphrase)
+      if (!create)
+        return 'invalid'
+      data.lock = await createLock(passphrase)
+      return this.#write(data)
+    })
+    this.#queue = next.then(() => {}, () => {})
+    return next
+  }
+
   async #read(): Promise<Data> {
     const value = await this.#vault.read('browser', 'accounts')
     return value === null ? { version: 1, enabled: true, accounts: [] } : dataSchema.parse(value)
