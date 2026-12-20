@@ -27,7 +27,7 @@ const label = computed(() => `${props.item.name} · ${props.item.description}`)
 </script>
 
 <template>
-  <NTooltip :delay="360" :disabled="dragging" class="pointer-events-none">
+  <NTooltip :delay="360" :disabled="item.kind !== 'runtime'" class="pointer-events-none">
     <template #trigger>
       <button
         type="button" class="map-node absolute grid place-items-center p-0 border-0 bg-transparent text-fg cursor-pointer ui-focus-ring"
