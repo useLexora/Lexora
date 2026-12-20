@@ -28,7 +28,8 @@ const compact = computed(() => width.value < 460)
 const scrolling = shallowRef(false)
 const list = useTemplateRef<HTMLElement>('list')
 const closingWidths = shallowRef<number[]>()
-const pathMenu = shallowRef<{ x: number, y: number, item?: FileDocument } | null>(null)
+const pathMenu = shallowRef<{ x: number, y: number, item?: FileDocument }>({ x: 0, y: 0 })
+const menuOpen = shallowRef(false)
 const activeKey = computed(() => documentKey(props.active))
 const activePath = computed(() => typeof props.active === 'string' ? props.active : props.active.path)
 const tabs = computed(() => {
@@ -56,7 +57,7 @@ const crumbs = computed(() => {
   return segments
 })
 const options = computed(() => {
-  const tools = pathMenu.value?.item || !compact.value
+  const tools = pathMenu.value.item || !compact.value
     ? []
     : [
         ...width.value < 245 && bar.value?.querySelector('[data-file-find]') ? [{ key: 'find', label: t('desktop.files.find') }] : [],
@@ -65,7 +66,7 @@ const options = computed(() => {
       ]
   return [
     ...tools,
-    { key: 'openInTab', label: t('desktop.files.openInTab'), show: typeof (pathMenu.value?.item ?? props.active) === 'string' },
+    { key: 'openInTab', label: t('desktop.files.openInTab'), show: typeof (pathMenu.value.item ?? props.active) === 'string' },
     { key: 'copy', label: t('desktop.artifacts.copyPath') },
     { key: 'close-divider', type: 'divider' as const },
     { key: 'close', label: t('desktop.context.closeCurrent') },
@@ -73,10 +74,14 @@ const options = computed(() => {
     { key: 'all', label: t('desktop.files.closeAll'), show: props.documents.length > 1 },
   ]
 })
+function openPathMenu(event: MouseEvent, item?: FileDocument) {
+  pathMenu.value = { x: event.clientX, y: event.clientY, item }
+  menuOpen.value = true
+}
 function menuAction(key: string) {
-  const item = pathMenu.value?.item ?? props.active
+  const item = pathMenu.value.item ?? props.active
   const path = typeof item === 'string' ? item : item.path
-  pathMenu.value = null
+  menuOpen.value = false
   if (key === 'find')
     bar.value?.querySelector<HTMLButtonElement>('[data-file-find]')?.click()
   else if (key === 'wrap')
@@ -127,7 +132,7 @@ defineExpose({ cycle })
           v-for="({ key, item, path, group, label, suffix, name, parent }, i) in tabs" :key="key" :style="closingWidths ? { width: `${closingWidths[i]}px` } : undefined" class="file-tab flex items-center gap-[3px] rounded-[4px] hover:bg-hover text-fg font-mono cursor-pointer"
           :class="{ 'bg-selected text-selected-fg': key === activeKey }"
           :data-file-tab="path" :data-file-diff="group" @click="closingWidths = undefined; emit('select', item)" @mousedown.middle.prevent @mousedown.right.prevent @auxclick.middle.prevent="close(item, $event)"
-          @contextmenu.prevent="pathMenu = { x: $event.clientX, y: $event.clientY, item }"
+          @contextmenu.prevent="openPathMenu($event, item)"
         >
           <ContentWindowTooltip trigger="hover" :delay="500" :keep-alive-on-hover="false" :style="{ pointerEvents: 'none' }">
             <template #trigger>
@@ -153,7 +158,7 @@ defineExpose({ cycle })
       <div class="file-tabs__actions flex flex-none items-center">
         <slot />
         <DesktopFileAction v-if="!compact" :icon="TextWrap24Regular" :label="t('desktop.context.wrap')" :active="wrap" @click="wrap = !wrap" />
-        <DesktopFileAction :icon="MoreHorizontal16Regular" :label="t('desktop.context.moreActions')" @click="pathMenu = { x: $event.clientX, y: $event.clientY }" />
+        <DesktopFileAction :icon="MoreHorizontal16Regular" :label="t('desktop.context.moreActions')" @click="openPathMenu" />
       </div>
     </div>
     <div class="file-crumbs flex items-center gap-[3px] text-[12px] text-muted font-mono pl-[9px] pr-[6px] pb-[2px]">
@@ -165,7 +170,7 @@ defineExpose({ cycle })
       </template>
       <slot name="outline" />
     </div>
-    <ContentWindowDropdown :show="!!pathMenu" :x="pathMenu?.x ?? 0" :y="pathMenu?.y ?? 0" :options="options" trigger="manual" placement="bottom-end" @select="menuAction" @clickoutside="pathMenu = null" @update:show="show => !show && (pathMenu = null)" />
+    <ContentWindowDropdown v-model:show="menuOpen" :x="pathMenu.x" :y="pathMenu.y" :options="options" trigger="manual" placement="bottom-end" @select="menuAction" @clickoutside="menuOpen = false" />
   </header>
 </template>
 
