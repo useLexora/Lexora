@@ -1,7 +1,7 @@
 use super::{
     io::{digest, entry_names, open_regular},
     protocol::{Error, Result, SearchOptions},
-    resources::{Root, contains, path_key, relative},
+    resources::{Root, contains, path_key, public_path, relative},
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -210,12 +210,20 @@ pub fn search(root: &Root, options: &SearchOptions, cancelled: &AtomicBool) -> R
         return Ok(json!({"hits": [], "limited":false, "invalid":true}));
     };
     let root_key = path_key(&root.path);
-    let excluded = options
-        .excluded
-        .iter()
-        .map(|path| path_key(Path::new(path)))
-        .filter(|path| contains(&root_key, path))
-        .collect::<Vec<_>>();
+    let mut excluded = HashSet::new();
+    for path in &options.excluded {
+        let path = Path::new(path);
+        let canonical = path.canonicalize().ok().map(public_path);
+        for candidate in std::iter::once(path).chain(canonical.as_deref()) {
+            let key = path_key(candidate);
+            if contains(&key, &root_key) {
+                return Ok(json!({ "hits": [], "limited": false }));
+            }
+            if contains(&root_key, &key) {
+                excluded.insert(key);
+            }
+        }
+    }
     let paths = options.paths.as_ref().map(|paths| {
         let mut allowed = HashSet::new();
         for path in paths {
@@ -287,11 +295,8 @@ pub fn search(root: &Root, options: &SearchOptions, cancelled: &AtomicBool) -> R
                 continue;
             }
             let Ok(local) = relative(&path) else { continue };
-            if !excluded.is_empty() {
-                let key = path_key(&root.path.join(&local));
-                if excluded.iter().any(|item| contains(item, &key)) {
-                    continue;
-                }
+            if !excluded.is_empty() && excluded.contains(&path_key(&root.path.join(&local))) {
+                continue;
             }
             let Ok(metadata) = root.dir.symlink_metadata(&local) else {
                 continue;

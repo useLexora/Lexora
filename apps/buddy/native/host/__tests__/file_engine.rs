@@ -188,6 +188,13 @@ fn directory_search_limits_scope_and_reports_utf16_positions() {
             "path":"notes.txt","line":2,"column":5,"length":6,"offset":4,"text":"💡中文NEEDLE"
         }])
     );
+    #[cfg(unix)]
+    {
+        let mut aliased = search("needle", false, false);
+        aliased["options"]["excluded"] = json!([root.join("shortcut")]);
+        let via_alias = engine.call(aliased);
+        assert_eq!(via_alias["result"]["hits"], result["result"]["hits"]);
+    }
     let paths = engine.call(search(r"\.txt$", true, true));
     assert_eq!(paths["result"]["hits"], json!([{"path":"notes.txt"}]));
     assert_eq!(
