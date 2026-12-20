@@ -81,6 +81,42 @@ test('two context windows keep different live pages across task changes; merging
   expect(await readGuest(app, b.wc)).toEqual(b.original)
 })
 
+test('task split submenu crosses the browser without hiding or resizing the live page', async ({ buddy }) => {
+  test.skip(process.platform !== 'linux', 'Uses input on the worker-owned Xvfb display')
+  await using server = await draftServer()
+  const { app, page } = await prepareTasks(buddy, 'task-menu-over-browser')
+  const live = await browser(app, page, `http://127.0.0.1:${server.address().port}/task-menu`, 'unsaved')
+  const native = await app.browserWindow(page)
+  const mouse = await isolatedMouse(app)
+  const move = async (element) => {
+    const { x, y } = await screenCenter({ native }, element)
+    await mouse('mousemove', x, y)
+  }
+  const visibleBounds = () => native.evaluate((win, id) => {
+    const clip = win.contentView.children.find(node => node.children.some(view => view.webContents?.id === id))
+    return clip?.getVisible() ? clip.getBounds() : null
+  }, live.wc)
+  await expect.poll(visibleBounds).not.toBeNull()
+  const initial = await visibleBounds()
+  await move(page.getByTestId('pane-layout-menu'))
+  await mouse('click', 1)
+  const layer = await popupDocument(page, '.workbench-pane-menu')
+  expect(layer).not.toBe(page)
+  await expect(layer.locator('.workbench-pane-menu')).toHaveCSS('opacity', '1')
+  await move(layer.getByText('分屏', { exact: true }))
+  const down = layer.getByText('向下分屏', { exact: true })
+  await expect(layer.locator('.n-dropdown-menu').filter({ has: down }).last()).toHaveCSS('opacity', '1')
+  await move(down)
+  const target = await down.boundingBox()
+  expect(target.x).toBeGreaterThan(initial.x)
+  expect(target.y).toBeGreaterThan(initial.y)
+  expect(await visibleBounds()).toEqual(initial)
+  await expect(page.getByTestId('browser-guest-surface').locator('img')).toHaveCount(0)
+  expect(await readGuest(app, live.wc)).toEqual(live.original)
+  await mouse('click', 1)
+  await expect(page.getByTestId('pane-layout-menu')).toHaveCount(2)
+})
+
 test('browser menus keep the live view attached and route keyboard, zoom and transparent clicks to the correct window', async ({ buddy }) => {
   test.skip(process.platform !== 'linux', 'Uses input on the worker-owned Xvfb display')
   await using server = await draftServer()

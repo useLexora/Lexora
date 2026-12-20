@@ -48,7 +48,7 @@ function select(key: string | number) {
 </script>
 
 <template>
-  <ContentWindowDropdown v-slot="triggerProps" v-model:show="menuOpen" class="workbench-pane-menu buddy-spaced-submenus" trigger="click" placement="bottom-end" :options="options" @select="select">
+  <ContentWindowDropdown v-slot="triggerProps" v-model:show="menuOpen" over-browser class="workbench-pane-menu buddy-spaced-submenus" trigger="click" placement="bottom-end" :options="options" @select="select">
     <WorkbenchPaneMenuButton v-bind="triggerProps" :aria-expanded="menuOpen" :aria-label="label ?? labels.layout" />
   </ContentWindowDropdown>
 </template>
