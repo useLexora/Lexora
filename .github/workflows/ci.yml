@@ -25,6 +25,7 @@ jobs:
       native: ${{ steps.resolve.outputs.native }}
       website: ${{ steps.resolve.outputs.website }}
       repository: ${{ steps.resolve.outputs.repository }}
+      relay: ${{ steps.resolve.outputs.relay }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +51,41 @@ jobs:
           --base "$BASE_SHA"
           --head "$HEAD_SHA"
           --github-output "$GITHUB_OUTPUT"
+
+  relay-checks:
+    name: Relay checks (${{ matrix.label }})
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.relay == 'true'
+    strategy:
+      matrix:
+        include:
+          - label: module
+            versionFile: apps/relay/go.mod
+          - label: container
+            version: '1.26.x'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.version }}
+          go-version-file: ${{ matrix.versionFile }}
+          cache: false
+
+      - name: Vet relay
+        run: go vet ./... ./__tests__
+
+      - name: Test relay with race detection
+        run: go test -race ./... ./__tests__
 
   website-quality:
     name: Website quality
@@ -470,7 +506,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [scope, website-quality, repository-checks, native-test-runtime, workspace-checks, workspace-integration, windows-platform-checks, native-checks]
+    needs: [scope, relay-checks, website-quality, repository-checks, native-test-runtime, workspace-checks, workspace-integration, windows-platform-checks, native-checks]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -489,6 +525,8 @@ jobs:
           WEBSITE_RESULT: ${{ needs.website-quality.result }}
           REPOSITORY_REQUIRED: ${{ needs.scope.outputs.repository }}
           REPOSITORY_RESULT: ${{ needs.repository-checks.result }}
+          RELAY_REQUIRED: ${{ needs.scope.outputs.relay }}
+          RELAY_RESULT: ${{ needs.relay-checks.result }}
           SCOPE_RESULT: ${{ needs.scope.result }}
         run: |
           require_success() {
@@ -506,6 +544,7 @@ jobs:
             exit 1
           fi
 
+          require_success "Relay checks" "$RELAY_REQUIRED" "$RELAY_RESULT"
           require_success "Website quality" "$WEBSITE_REQUIRED" "$WEBSITE_RESULT"
           require_success "Repository checks" "$REPOSITORY_REQUIRED" "$REPOSITORY_RESULT"
           require_success "Workspace checks" "$WORKSPACE_REQUIRED" "$WORKSPACE_RESULT"

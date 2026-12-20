@@ -82,6 +82,7 @@ export function classifyCiScope(files) {
   let native = false
   let website = false
   let repository = false
+  let relay = false
 
   for (const input of files) {
     const path = normalizePath(input)
@@ -95,6 +96,11 @@ export function classifyCiScope(files) {
       native = true
       if (path.startsWith('.github/') || path.startsWith('packages/assets/'))
         repository = true
+      continue
+    }
+
+    if (path.startsWith('apps/relay/')) {
+      relay = true
       continue
     }
 
@@ -133,7 +139,7 @@ export function classifyCiScope(files) {
     return fullScope()
   }
 
-  return { workspace, integration, native, website, repository }
+  return { workspace, integration, native, website, repository, relay }
 }
 
 export function listChangedFiles(base, head, cwd = repoRoot) {
@@ -162,6 +168,7 @@ function fullScope() {
     native: true,
     website: true,
     repository: true,
+    relay: true,
   }
 }
 

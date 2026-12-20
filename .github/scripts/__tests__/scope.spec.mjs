@@ -34,8 +34,25 @@ test('Buddy 共享契约选择集成检查，共享平台定义另选原生矩�
     native: false,
     website: false,
     repository: false,
+    relay: false,
   })
   assert.equal(classifyCiScope([shared, 'apps/buddy/shared/platform/definitions.json']).native, true)
+})
+
+test('中继独立检查，与跨端或 CI 改动混合时保留各自检查', () => {
+  const relay = 'apps/relay/internal/tunnel/hub.go'
+  assert.deepEqual(classifyCiScope([relay, 'apps/relay/__tests__/tunnel_test.go']), {
+    workspace: false,
+    integration: false,
+    native: false,
+    website: false,
+    repository: false,
+    relay: true,
+  })
+  const mixed = classifyCiScope(['apps/buddy/service/src/privateNetwork/RelayHost.ts', relay])
+  assert.equal(mixed.integration, true)
+  assert.equal(mixed.relay, true)
+  assert.ok(Object.values(classifyCiScope([relay, '.github/workflows/ci.yml'])).every(Boolean))
 })
 
 test('缺少路径证据、未知路径和近似 Renderer 前缀不能误入快速分支', () => {
