@@ -179,7 +179,7 @@ function onKeydown(event: KeyboardEvent) {
           {{ t('desktop.loading.retry') }}
         </NButton>
       </div>
-      <div v-else-if="!ready" class="absolute inset-0 grid place-items-center pointer-events-none">
+      <div v-else-if="!ready" class="absolute inset-0 grid place-items-center pointer-events-none" role="status" :aria-label="t('common.loading')">
         <NSpin size="small" :theme-overrides="{ color: 'var(--buddy-media-overlay-text)' }" />
       </div>
       <template v-if="view.count > 1">
