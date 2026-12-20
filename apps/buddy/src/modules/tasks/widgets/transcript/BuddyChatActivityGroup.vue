@@ -60,17 +60,8 @@ const showAll = computed(() => open.value || singleTool.value || singleReasoning
 const layout = computed(() => {
   if (showAll.value)
     return presentChatActivityLayout(nodes.value)
-  const entries: ChatAgentToolNode[] = []
-  let last: ChatAgentToolNode | undefined
-  for (const node of nodes.value) {
-    if (node.kind !== 'tool' || !node.toolCallId || node.progressPlacement !== 'inline')
-      continue
-    last = node
-    if (isChatToolActive(node))
-      entries.push(node)
-  }
-  if (props.awaitingOutput && !entries.length && last?.status === 'completed')
-    entries.push(last)
+  const entries = nodes.value.filter((node): node is ChatAgentToolNode =>
+    node.kind === 'tool' && !!node.toolCallId && isChatToolActive(node) && (props.awaitingOutput || node.progressPlacement === 'inline'))
   return { entries, compact: null }
 })
 const showBottomCollapse = computed(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details').length > 8)
@@ -78,14 +69,18 @@ const issues = computed(() => nodes.value.filter(node => node.kind === 'tool' &&
 const fullSummary = computed(() => summarizeChatActivityCounts(props.group, props.language, Infinity))
 const summary = computed(() => summarizeChatActivity(props.group, props.language))
 
-watch(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details' && props.openEntries?.get(entry.id)), (entries, _, onCleanup) => {
+function isEntryOpen(id: string) {
+  return showAll.value && props.openEntries?.get(id) === true
+}
+
+watch(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details' && isEntryOpen(entry.id)), (entries, _, onCleanup) => {
   let current = true
   onCleanup(() => current = false)
   for (const entry of entries) {
     if (entry.kind === 'tool-details' || !entry.deferred || !execution)
       continue
     void execution.loadActivityDetail(entry.deferred).catch(() => {
-      if (current && props.openEntries?.get(entry.id))
+      if (current && isEntryOpen(entry.id))
         toggleEntry(entry.id)
     })
   }
@@ -93,10 +88,14 @@ watch(() => layout.value.entries.filter(entry => entry.kind !== 'tool-details' &
 
 function toggleEntry(id: string) {
   highlightedIssue.value = null
-  if (singleTool.value || singleReasoning.value)
+  if (singleTool.value || singleReasoning.value) {
     open.value = props.openEntries?.get(id) !== true
-  else if (!open.value)
+  }
+  else if (!open.value) {
     open.value = true
+    emit('openEntry', id)
+    return
+  }
   emit('toggleEntry', id)
 }
 
@@ -135,7 +134,12 @@ function collapseFromBottom() {
   <section
     class="buddy-chat-activity-group min-w-0"
     :data-activity-id="group.id"
-    :class="{ 'is-open': open, 'is-active': active, 'is-grouped': !singleTool && !singleReasoning }"
+    :class="{
+      'is-open': open,
+      'is-active': active,
+      'is-grouped': !singleTool && !singleReasoning,
+      'is-between-tools': awaitingOutput && !showAll && !layout.entries.length,
+    }"
     :data-status="group.status"
   >
     <p v-if="reasoningSummaryOnly" class="buddy-chat-activity-row buddy-chat-activity-group__reasoning" role="status">
@@ -169,13 +173,12 @@ function collapseFromBottom() {
         <template v-for="entry in layout.entries" :key="entry.id">
           <BuddyChatToolRow
             v-if="entry.kind === 'tool'"
-            :node="entry" :language="language" :open="openEntries?.get(entry.id) === true"
+            :node="entry" :language="language" :open="isEntryOpen(entry.id)"
             :compact="layout.compact?.get(entry.id)?.position"
             :compact-target="layout.compact?.get(entry.id)?.target"
             :has-next="layout.compact?.get(entry.id)?.hasNext"
             :highlighted="highlightedIssue === entry.id"
             :shimmer="singleTool || !open"
-            :show-completed="!showAll"
             @toggle="toggleEntry(entry.id)"
           />
           <BuddyChatDisclosure v-else-if="entry.kind === 'tool-details'">
@@ -193,7 +196,7 @@ function collapseFromBottom() {
           <BuddyChatReasoningRow
             v-else-if="entry.kind === 'reasoning'"
             :shimmer="singleReasoning"
-            :node="entry" :language="language" :open="openEntries?.get(entry.id) === true"
+            :node="entry" :language="language" :open="isEntryOpen(entry.id)"
             @toggle="toggleEntry(entry.id)"
           />
         </template>
@@ -252,7 +255,7 @@ function collapseFromBottom() {
 }
 
 .is-grouped > .buddy-chat-activity-group__content {
-  margin-block: 4px;
+  margin-block: var(--buddy-chat-gap-tight, 4px);
   padding-inline-start: var(--buddy-chat-activity-indent);
 }
 </style>

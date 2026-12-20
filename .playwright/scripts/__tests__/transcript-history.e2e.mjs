@@ -943,7 +943,14 @@ test('keeps text fixed while following successive tool calls and settling the re
         stream.start(0, { ...reasoning, summary: [] })
         stream.send('response.reasoning_summary_text.delta', { item_id: reasoning.id, output_index: 0, summary_index: 0, delta: summary })
         await expect(activity).toContainText('正在思考')
+        await expect(group.locator('.buddy-chat-activity-group__header')).toContainText('思考')
+        await expect(group.locator('.buddy-chat-tool, .buddy-chat-reasoning-entry__header')).toHaveCount(0)
         await settle(owner)
+        const header = await group.locator('.buddy-chat-activity-group__header').boundingBox()
+        const footer = await activity.getByRole('status').boundingBox()
+        const gap = footer.y - header.y - header.height
+        expect(gap).toBeGreaterThanOrEqual(0)
+        expect(gap).toBeLessThan(header.height)
         stream.end(0, reasoning)
       }
       const tool = { type: 'function_call', id: `fc_${index}`, call_id: `call_${index}`, name: 'codemode', arguments: JSON.stringify({ code: `text(${index})` }) }
@@ -966,8 +973,8 @@ test('keeps text fixed while following successive tool calls and settling the re
       stream.complete(outputIndex ? [reasoning, tool] : [tool])
       await expect.poll(() => stream.requests).toBe(index + 1)
       if (index > 1) {
-        await expect(group.locator('.buddy-chat-tool')).toHaveCount(1)
-        await expect(group.locator('.buddy-chat-tool.is-completed')).toContainText('已完成')
+        await expect(group.locator('.buddy-chat-tool')).toHaveCount(0)
+        await expect(activity).toBeVisible()
         await settle(owner)
       }
     }
@@ -990,6 +997,7 @@ test('keeps text fixed while following successive tool calls and settling the re
     expect(await reply.textContent()).toBe(chunks.join(''))
     await group.locator('.buddy-chat-activity-group__header').click()
     await expect(group.locator('.buddy-chat-tool.is-completed')).toHaveCount(3)
+    await expect(group.locator('.buddy-chat-reasoning-entry__header')).toHaveText('思考')
   }
   finally {
     await stream.close()
