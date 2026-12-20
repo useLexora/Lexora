@@ -515,6 +515,10 @@ onBeforeUnmount(clearOutlineHighlight)
   padding-bottom: var(--buddy-chat-gap-block);
 }
 
+.buddy-chat-agent-turn:has(.buddy-chat-activity-group.is-between-tools) + .buddy-chat-run-activity {
+  padding-bottom: calc(var(--buddy-chat-gap-turn) + var(--buddy-chat-activity-row-height) + 2 * var(--buddy-chat-gap-tight));
+}
+
 .buddy-chat-message.buddy-chat-transcript-row {
   border-radius: var(--buddy-radius-micro);
   outline: 1px solid transparent;

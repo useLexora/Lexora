@@ -124,6 +124,7 @@ describe('activity disclosure', () => {
     stopping.value = true
     await nextTick()
     expect(root.querySelector('.buddy-chat-run-activity')?.textContent).toContain('正在停止')
+    stopping.value = false
     await update({ ...input, status: 'preparing', toolInput: undefined, presentation: { card: 'diff', operation: 'created', path: 'docs/new.md', firstChangedLine: null, diff: null, description: null, output: null, truncated: false } })
     expect(row.textContent).toContain('准备执行')
     expect(row.textContent).not.toContain('字符')
@@ -137,15 +138,58 @@ describe('activity disclosure', () => {
     expect(latest.textContent).toContain('32 字符')
     const done = { ...next, toolInput: undefined, status: 'completed' as const }
     turn.value = { ...turn.value, nodes: [history, { ...ready, status: 'completed', toolInput: undefined }, done], progress: { phase: 'model_requesting', toolName: null } }
-    await nextTick()
-    expect(root.querySelector('[data-tool-call-id="next"]')).toBe(latest)
-    expect(latest.textContent).toContain('已完成')
-    expect(latest.textContent).not.toContain('32 字符')
-    expect(latest.querySelector('.buddy-chat-activity-spinner')).toBeNull()
+    await vi.waitFor(() => expect(root.querySelector('.buddy-chat-tool')).toBeNull())
+    expect(footer.textContent).toContain('等待模型响应')
     groupHeader.click()
     await nextTick()
-    expect(root.querySelectorAll('.buddy-chat-tool')).toHaveLength(3)
-    expect(root.querySelector('[data-tool-call-id="next"]')).toBe(latest)
+    expect(root.querySelectorAll('.buddy-chat-tool.is-completed')).toHaveLength(3)
+    expect(root.querySelector('[data-tool-call-id="next"]')?.textContent).not.toContain('32 字符')
+  })
+
+  it('shows only live tools below a collapsed summary and keeps thinking in the footer until expanded', async () => {
+    const edit: ChatAgentToolNode = {
+      ...readTool('edit', 'completed'),
+      toolName: 'edit',
+      progressPlacement: 'inline',
+      presentation: { card: 'diff', operation: 'edited', path: 'src/Row.vue', firstChangedLine: 1, diff: '+1 value', description: null, output: null, truncated: false },
+    }
+    const thought: ChatAgentTurnNode = { id: 'check', kind: 'reasoning', messageId: 'reply', contentIndex: 0, status: 'running', text: 'Check the changes' }
+    const command = (id: string, status: ChatAgentToolNode['status']): ChatAgentToolNode => ({
+      ...readTool(id, status),
+      toolName: 'bash',
+      presentation: { card: 'terminal', command: `pnpm ${id}`, cwd: '.', description: null, output: null, exitCode: null, signal: null, truncated: false },
+    })
+    const prior = readTool('prior', 'completed')
+    const history = [prior, edit]
+    const { root, turn } = mountTurn([prior, { ...edit, status: 'running' }])
+    const header = root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!
+    const visibleTools = () => [...root.querySelectorAll<HTMLElement>('[data-tool-call-id]')].map(row => row.dataset.toolCallId)
+    expect(visibleTools()).toEqual(['edit'])
+    turn.value = { ...turn.value, nodes: [...history, thought] }
+    await vi.waitFor(() => expect(visibleTools()).toEqual([]))
+    expect(header.textContent).toContain('思考')
+    expect(root.querySelector('.buddy-chat-reasoning-entry__header')).toBeNull()
+    expect(root.querySelector('.buddy-chat-run-activity')?.textContent).toContain('正在思考')
+    header.click()
+    await nextTick()
+    expect(root.querySelector('.buddy-chat-reasoning-entry__header')?.textContent).toBe('正在思考')
+    header.click()
+    await vi.waitFor(() => expect(root.querySelector('.buddy-chat-reasoning-entry__header')).toBeNull())
+    const steps: ChatAgentTurnNode[] = [...history, { ...thought, status: 'completed' }]
+    const checks = [...steps, command('test', 'running')]
+    turn.value = { ...turn.value, nodes: [...checks, command('lint', 'running')] }
+    await nextTick()
+    expect(visibleTools()).toEqual(['test', 'lint'])
+    turn.value = { ...turn.value, nodes: [...checks, command('lint', 'completed')] }
+    await nextTick()
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(visibleTools()).toEqual(['test'])
+    expect(root.querySelector('.buddy-chat-tool')?.textContent).toMatch(/运行命令.*pnpm test.*运行中/)
+    turn.value = { ...turn.value, nodes: [...steps, command('test', 'completed'), command('lint', 'completed')], progress: { phase: 'model_requesting', toolName: null } }
+    await vi.waitFor(() => expect(visibleTools()).toEqual([]))
+    header.click()
+    await nextTick()
+    expect(visibleTools()).toEqual(['prior', 'edit', 'test', 'lint'])
   })
 
   it('keeps execution, approval, issues and stopping distinct through tool and model progress', async () => {

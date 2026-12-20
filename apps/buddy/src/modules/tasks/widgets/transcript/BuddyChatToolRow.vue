@@ -20,7 +20,6 @@ const props = defineProps<{
   hasNext?: boolean
   highlighted?: boolean
   shimmer?: boolean
-  showCompleted?: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()
 const actions = useChatContent()
@@ -30,7 +29,7 @@ const active = computed(() => isChatToolActive(props.node))
 const waiting = computed(() => getChatToolWaitPhase(props.node))
 const processing = computed(() => !waiting.value && (props.node.status === 'tool_input_generating' || props.node.status === 'running' || props.node.status === 'preparing'))
 const issue = computed(() => isChatToolIssue(props.node))
-const showStatus = computed(() => issue.value || active.value || (props.showCompleted && props.node.status === 'completed')
+const showStatus = computed(() => issue.value || active.value
   || props.node.status === 'cancelled' || props.node.status === 'skipped'
   || props.node.presentation.card === 'directory-authorization' || props.node.presentation.card === 'system')
 </script>
