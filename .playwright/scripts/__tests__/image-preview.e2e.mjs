@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { silentWave, withArtifactPreview } from '../fixtures/artifact-preview.mjs'
 import { detach, members } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
@@ -265,6 +266,45 @@ test('unbinding a directory preserves the open image and published replies witho
     await button('重试').click()
     await expect(button('复制图片')).toBeEnabled()
     await expect(viewer.locator('header')).toContainText('120 × 72')
+  })
+})
+
+test('a chat image temporarily hides the local HTML view without moving or reloading it', async ({ buddy }) => {
+  await withArtifactPreview(buddy, {
+    label: 'image-over-browser',
+    markdown: '![Picture](picture.png)',
+    async prepare(directory) {
+      await fs.writeFile(path.join(directory, 'picture.png'), original)
+      await fs.writeFile(path.join(directory, 'page.html'), '<!doctype html><title>Local preview</title><input>')
+      return ['page.html']
+    },
+  }, async ({ app, page, directory, output }) => {
+    const url = pathToFileURL(path.join(directory, 'page.html')).href
+    const owner = await app.browserWindow(page)
+    await output('page.html').locator('.buddy-artifact-collection__trigger').click()
+    await expect(page.getByTestId('browser-address').filter({ visible: true })).toHaveValue(url)
+    const browser = () => owner.evaluate(async (win, url) => {
+      for (const clip of win.contentView.children) {
+        const guest = clip.children.find(view => view.webContents?.getURL() === url)?.webContents
+        if (guest && !guest.isLoading())
+          return { id: guest.id, visible: clip.getVisible(), document: await guest.executeJavaScript('performance.timeOrigin') }
+      }
+      return null
+    }, url)
+    await expect.poll(browser).toMatchObject({ visible: true })
+    const initial = await browser()
+    const viewer = page.locator('.buddy-image-viewer:visible')
+    for (const method of ['button', 'escape']) {
+      await page.getByAltText('Picture', { exact: true }).first().click()
+      await expect(viewer.getByRole('button', { name: '复制图片', exact: true })).toBeEnabled()
+      await expect.poll(browser).toEqual({ ...initial, visible: false })
+      if (method === 'button')
+        await viewer.getByRole('button', { name: '关闭大图', exact: true }).click()
+      else
+        await page.keyboard.press('Escape')
+      await expect(viewer).toBeHidden()
+      await expect.poll(browser).toEqual(initial)
+    }
   })
 })
 
