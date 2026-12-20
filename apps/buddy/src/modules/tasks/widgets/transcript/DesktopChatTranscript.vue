@@ -98,6 +98,7 @@ const branchNavigators = computed(() => branchNavigatorProjector.project(
   transcriptProjection.value,
   props.branches,
   props.activeBranchId,
+  props.timelineItems,
 ))
 const {
   items: outlineItems,

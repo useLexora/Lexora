@@ -161,6 +161,37 @@ describe('projectChatMessageBranchNavigators', () => {
     expect(project('draft', []).size).toBe(0)
   })
 
+  it('keeps the existing retry control when the cut hides the next input and its versions', () => {
+    const branches: LocalConversationBranch[] = [
+      branch('root', null, null, 1),
+      { ...branch('draft', 'root', 'hidden', 2), navigation: { kind: 'empty' } },
+      { ...branch('edit', 'root', 'hidden', 3), navigation: { kind: 'input', inputId: 'changed', forkBranchId: 'root', originalInputId: 'original' } },
+      { ...branch('retry', 'root', 'question', 4), navigation: { kind: 'reply', forkBranchId: 'root' } },
+    ]
+    const question = message('question', 'user', 'root')
+    const hidden = { ...message('hidden', 'assistant', 'root', 'stopped'), content: { text: '' } }
+    const stopped: ChatAgentTurn = {
+      runId: 'stopped',
+      branchId: 'root',
+      triggeringMessageId: question.id,
+      status: 'cancelled',
+      startedAt: question.createdAt,
+      completedAt: hidden.createdAt,
+      finalMessageId: null,
+      nodes: [],
+      processMessageIds: [],
+      usage: null,
+      progress: null,
+      reasoningLevel: null,
+    }
+    const rows = projectPersistedChatTranscriptRows([question, hidden], [stopped])
+    const versions = projectChatMessageBranchNavigators(rows, branches, 'draft', [question, hidden])
+    expect(versions.get('stopped')?.branchIds).toEqual(['root', 'retry'])
+    expect(versions.get('question')?.branchIds).toEqual(['root', 'edit'])
+    const otherPage = projectChatMessageBranchNavigators(rows, branches, 'draft', [question])
+    expect([...otherPage.keys()]).toEqual(['stopped'])
+  })
+
   it('keeps retries and edits after the same user message on independent controls', () => {
     const branches: LocalConversationBranch[] = [
       { ...branch('base', null, null, 1), navigation: { kind: 'input', inputId: 'question', forkBranchId: null, originalInputId: null } },
