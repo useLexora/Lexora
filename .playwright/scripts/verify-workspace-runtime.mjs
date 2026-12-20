@@ -113,6 +113,13 @@ async function verifyOfflineImport(home, archive, version, target, bytes, digest
   return cached
 }
 
+function assertFileEngineReady(frame) {
+  const { search, repository, ...ready } = frame
+  assert.deepEqual(ready, { event: 'ready', version: 2 })
+  if (search !== undefined || repository !== undefined)
+    assert.deepEqual({ search, repository }, { search: true, repository: true })
+}
+
 async function verifyExternalChange(open, path, change) {
   const child = await open(AbortSignal.timeout(20_000))
   const lines = createInterface({ input: child.stdout })
@@ -129,7 +136,7 @@ async function verifyExternalChange(open, path, change) {
     }
   }
   try {
-    await nextMatching(frame => frame.event === 'ready')
+    assertFileEngineReady(await nextMatching(frame => frame.event === 'ready'))
     child.stdin.write(`${JSON.stringify({ id: 1, command: { type: 'register', key: 'watched', path, watch: true } })}\n`)
     assert((await nextMatching(frame => frame.id === 1)).result)
     await change()
@@ -246,7 +253,7 @@ async function fileCommands(input, open) {
     parts.push(chunk)
   assert.equal(await exit, 0, Buffer.concat(stderr).toString('utf8'))
   const [ready, ...results] = Buffer.concat(parts).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(ready, { event: 'ready', version: 2 })
+  assertFileEngineReady(ready)
   return results.filter(row => row.id)
 }
 
@@ -431,7 +438,7 @@ async function main() {
     const input = requests.map((command, id) => JSON.stringify({ id: id + 1, command })).join('\n')
     const output = run('files', { args: [profileId], input: `${input}\n` })
     const [ready, ...frames] = output.trimEnd().split('\n').map(line => JSON.parse(line))
-    assert.deepEqual(ready, { event: 'ready', version: 2 })
+    assertFileEngineReady(ready)
     return frames.filter(frame => frame.id)
   }
 

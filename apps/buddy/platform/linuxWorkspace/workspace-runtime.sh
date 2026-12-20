@@ -114,7 +114,8 @@ probe_release() {
   "$1/lexora-buddy-file-reader" --serve "$2/probe" >"$2/reply" <<'PROBE' || program_failed "$?"
 {"id":1,"command":{"type":"shutdown"}}
 PROBE
-  grep -Fxq '{"event":"ready","version":2}' "$2/reply" || fail WORKSPACE_PROTOCOL_INVALID
+  grep -Fxq -e '{"event":"ready","version":2}' \
+    -e '{"event":"ready","repository":true,"search":true,"version":2}' "$2/reply" || fail WORKSPACE_PROTOCOL_INVALID
   grep -Fxq '{"id":1,"result":null}' "$2/reply" || fail WORKSPACE_PROTOCOL_INVALID
 }
 
