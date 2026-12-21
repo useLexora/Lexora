@@ -68,8 +68,9 @@ function fixture() {
 describe('conditional task metadata commands', () => {
   it('protects manual titles with their independent revision and publishes only after the receipt commits', async () => {
     const f = fixture()
+    f.conversations.createMessage({ id: 'first', conversationId: 'task', branchId: 'branch', role: 'user', content: 'Initial', runId: null, createdAt: now })
     const metadataRevision = f.repository.conversationRevision('task')
-    f.metadata.renameGenerated({ id: 'task', title: 'Generated', expectedRevision: 0 })
+    f.metadata.renameGenerated({ id: 'task', title: 'Generated', expectedRevision: 0, source: { branchId: 'branch' } })
     expect(f.repository.conversationRevision('task')).toBe(metadataRevision)
     const observed: string[] = []
     f.metadata.onDidCommit((event) => {
@@ -83,7 +84,7 @@ describe('conditional task metadata commands', () => {
     const accepted = await f.commands.execute('conversations.rename', request)
     expect(accepted.receipt).toMatchObject({ decision: 'accepted', result: { titleRevision: 2 } })
     expect(observed).toEqual(['title'])
-    expect(f.metadata.renameGenerated({ id: 'task', title: 'Late generated', expectedRevision: 2 })).toBeNull()
+    expect(f.metadata.renameGenerated({ id: 'task', title: 'Late generated', expectedRevision: 2, source: { branchId: 'branch' } })).toBeNull()
     expect(f.conversations.findById('task')).toMatchObject({ title: 'My title', updatedAt: now })
     expect(f.repository.conversationRevision('task')).toBe(metadataRevision)
     expect(await f.commands.execute('conversations.rename', request)).toEqual({ created: false, receipt: accepted.receipt })
@@ -108,6 +109,33 @@ describe('conditional task metadata commands', () => {
     const stale = await f.commands.execute('conversations.activateBranch', f.command('stale-fork', { conversationId: 'task', branchId: 'fork', expectedRevision: revision }))
     expect(stale.receipt).toMatchObject({ decision: 'rejected', errorCode: 'SOURCE_CHANGED' })
     expect(f.conversations.findById('task')?.activeBranchId).toBe('branch')
+  })
+
+  it('durably forks a running first turn as blank without activating it or duplicating a lost response', async () => {
+    const f = fixture()
+    seedRun(f)
+    f.conversations.createMessage({ id: 'partial', conversationId: 'task', branchId: 'branch', runId: 'run', role: 'assistant', content: { text: 'in flight' }, createdAt: now })
+    const original = f.conversations.findById('task')
+    const source = f.runs.findById('run')
+    const notices: string[] = []
+    f.metadata.onDidCommit(event => notices.push(event.kind))
+    const method = 'conversations.forkBranch'
+    const request = f.command('explicit-fork', { conversationId: 'task', sourceBranchId: 'branch' })
+    expect(PRODUCT_METHODS[method].role).toBe('owner')
+    const { receipt } = await f.commands.execute(method, request)
+    const branchId = String(projectCommandReceipt(receipt).target.branchId)
+    expect(receipt.decision).toBe('accepted')
+    expect(f.conversations.listBranches('task')).toContainEqual(expect.objectContaining({ id: branchId, parentBranchId: null, forkedFromMessageId: null }))
+    expect(f.conversations.findById('task')).toEqual(original)
+    expect(f.runs.findById('run')).toEqual(source)
+    f.runs.reconcileTerminal('run', 'completed', now, null)
+    expect(await f.commands.execute(method, request)).toEqual({ created: false, receipt })
+    await expect(f.commands.execute(method, { ...request, intent: { conversationId: 'task', sourceBranchId: branchId } })).rejects.toMatchObject({ code: 'COMMAND_ID_REUSED' })
+    const invalid = await f.commands.execute(method, f.command('foreign-source', { conversationId: 'foreign', sourceBranchId: branchId }))
+    expect(invalid.receipt.decision).toBe('rejected')
+    expect(f.conversations.listBranchMessages('task', branchId)).toEqual([])
+    expect(f.conversations.listBranches('task')).toHaveLength(2)
+    expect(notices).toEqual(['branch_created'])
   })
 
   it('rejects a model choice whose metadata revision changed while resolving its model', async () => {

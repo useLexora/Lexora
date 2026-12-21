@@ -2,6 +2,7 @@ import type { ExtensionTaskSession } from '../conversations/ExtensionTaskContext
 import type { UsageService } from '../usage/UsageService'
 import type { ProviderExecutionModelResolver } from './ProviderExecutionModelResolver'
 import { createHash } from 'node:crypto'
+import { clampThinkingLevel } from '@earendil-works/pi-ai'
 import { extensionAgentHandler } from '../plugins/extensionAgentHandlers'
 
 export function createExtensionModelCapabilities(models: Pick<ProviderExecutionModelResolver, 'resolveSession'>, usage: Pick<UsageService, 'record' | 'recordInvocation'>, task: Pick<ExtensionTaskSession, 'model' | 'assertCurrent' | 'conversationId' | 'branchId'>) {
@@ -15,7 +16,13 @@ export function createExtensionModelCapabilities(models: Pick<ProviderExecutionM
       context.signal.throwIfAborted()
       task.assertCurrent()
       const sessionId = createHash('sha256').update(JSON.stringify([task.conversationId, task.branchId, context.extensionId, context.action?.id ?? context.invocationId])).digest('hex')
-      const result = await runtime.completeSimple(model, { systemPrompt: input.system, messages: [{ role: 'user', content: input.prompt, timestamp: Date.now() }] }, { signal: context.signal, maxTokens: input.maxTokens, sessionId, cacheRetention: 'none' })
+      const reasoning = input.reasoning ? clampThinkingLevel(model, input.reasoning) : 'off'
+      const maxTokens = Math.min(input.maxTokens, model.maxTokens)
+      const result = await runtime.completeSimple(
+        { ...model, maxTokens },
+        { systemPrompt: input.system, messages: [{ role: 'user', content: input.prompt, timestamp: Date.now() }] },
+        { signal: context.signal, maxTokens, sessionId, cacheRetention: 'none', ...reasoning !== 'off' ? { reasoning } : {} },
+      )
       const record = { createdAt: new Date().toISOString(), model: result.model, provider: result.provider, sourceEntryId: `plugin:${context.extensionId}:${context.invocationId}:${context.callNumber}`, usage: result.usage }
       if (context.action)
         usage.recordInvocation({ ...record, invocationId: context.invocationId })

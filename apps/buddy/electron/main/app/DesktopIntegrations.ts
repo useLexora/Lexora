@@ -9,10 +9,11 @@ import type { DesktopEnvironment } from './typing'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import process from 'node:process'
-import { app, nativeTheme, Notification, shell } from 'electron'
+import { app, dialog, nativeTheme, Notification, shell } from 'electron'
 import { z } from 'zod'
 import buddyVersion from '../../../buddy.version.json'
 import { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
+import { resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import { combineSpeechBackends } from '../../../platform/speech/combineSpeechBackends'
 import { ThemeService } from '../../../platform/themes/ThemeService'
 import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
@@ -34,6 +35,7 @@ import { runNotifications } from '../../../shared/runs/runApi'
 import { inferenceLeaseRpc } from '../../../shared/runtime/desktopHostRequests'
 import { spaceFilesRpc, spaceTextDocumentSchema } from '../../../shared/spaces/spaceFileApi'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
+import { createLocalPreviewReader } from '../attachmentProtocol'
 import { registerBrowserDesktopIpc } from '../browser/registerBrowserDesktopIpc'
 import { registerContextPanelIpc } from '../context-panel/registerContextPanelIpc'
 import { createDesktopCommandExecutor } from '../desktopCommands'
@@ -43,6 +45,8 @@ import { readAuthorizedFileResource, readSpaceFileResource } from '../extensions
 import { registerExtensionIpc } from '../extensions/registerExtensionIpc'
 import { createFeedbackIssueUrl } from '../feedbackIssue'
 import { registerImageIpc } from '../images/registerImageIpc'
+import { registerImagePreviewIpc } from '../images/registerImagePreviewIpc'
+import { registerImageSessionIpc } from '../images/registerImageSessionIpc'
 import { registerOcrIpc } from '../images/registerOcrIpc'
 import { registerDesktopIpc } from '../ipc'
 import { registerLocalChatIpc } from '../localChatIpc'
@@ -54,11 +58,14 @@ import { registerDesktopNotificationIpc } from '../notifications/registerDesktop
 import { registerNotificationSoundIpc } from '../notifications/registerNotificationSoundIpc'
 import { ProductDesktopGateway } from '../productProtocol/ProductDesktopGateway'
 import { registerDraftRecoveryIpc } from '../productProtocol/registerDraftRecoveryIpc'
+import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
 import { createProviderSpeechBackend } from '../speech/createProviderSpeechBackend'
 import { registerSpeechIpc } from '../speech/registerSpeechIpc'
 import { registerStorageIpc } from '../storage/registerStorageIpc'
 import { StorageBackupService } from '../storage/StorageBackupService'
 import { registerSyncIpc } from '../sync/registerSyncIpc'
+import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
+import { resolveTerminalLaunch } from '../terminal/resolveTerminalLaunch'
 import { registerFileIconIpc } from '../themes/registerFileIconIpc'
 import { registerThemeIpc } from '../themes/registerThemeIpc'
 import { createDesktopTray } from '../tray'
@@ -67,7 +74,10 @@ import { registerWorkbenchIpc } from '../workbench/registerWorkbenchIpc'
 import { WorkbenchStateStore } from '../workbench/WorkbenchStateStore'
 import { registerApplicationLogIpc } from './registerApplicationLogIpc'
 import { registerPerformanceIpc } from './registerPerformanceIpc'
+import { registerSshWorkspaceIpc } from './registerSshWorkspaceIpc'
 import { registerStartupIpc } from './registerStartupIpc'
+import { registerWorkspaceRuntimeIpc } from './registerWorkspaceRuntimeIpc'
+import { registerWslWorkspaceIpc } from './registerWslWorkspaceIpc'
 
 const browserArtifactEntrySchema = z.object({
   entryPath: z.string().min(1).max(32_768),
@@ -130,9 +140,9 @@ export class DesktopIntegrations {
   }
 
   async detachDesktop(): Promise<void> {
+    this.#runtime.sshPasswords.clear()
     this.destroyTray()
     await this.#detachDesktop?.()
-    await this.#runtime.setDesktopAvailable(false)
   }
 
   async start(): Promise<void> {
@@ -205,6 +215,7 @@ export class DesktopIntegrations {
       getWindow: () => windows.window,
       get: runtime.network.get,
       getDownloadSettings: () => runtime.config?.downloads,
+      getLanguage: () => runtime.language,
       notificationsEnabled: () => runtime.config?.desktop.notificationsEnabled ?? true,
       conditionRuntime: async (input, signal) => extensionConditionSnapshotRpc.response.parse(await service.requestHost(extensionConditionSnapshotRpc.method, input, { signal, timeoutMs: 5000 })),
       conversationCleanup: {
@@ -244,6 +255,8 @@ export class DesktopIntegrations {
       },
       readText: async (target, signal) => spaceTextDocumentSchema.parse(await service.request('spaceFiles.readDocument', target, { signal })).text,
     })
+    this.#subscriptions.push(registerImageSessionIpc(() => windows.window, runtime.imagePreviews, createLocalPreviewReader(service, runtime.sshHosts), runtime.network))
+    this.#subscriptions.push(registerImagePreviewIpc(() => windows.window))
     this.#subscriptions.push(registerImageIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), request: (method, input) => service.request(method, input) }))
     this.#subscriptions.push(registerOcrIpc(() => windows.window, runtime.ocr))
     runtime.speechModels = () => extensions.speech?.list() ?? Promise.resolve([])
@@ -279,7 +292,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(registerSpeechIpc({ getWindow: () => windows.window, config: runtime.configStore, applyConfig: config => this.applyConfig(config), backend: speechBackend }))
     this.#subscriptions.push(extensions.dispose)
     await extensions.themesReady.catch(() => {})
-    this.#subscriptions.push(registerThemeIpc(themes, () => windows.window, (color, dark, system) => windows.setThemeAppearance(color, dark, system)))
+    this.#subscriptions.push(registerThemeIpc(themes, () => windows.window, colors => windows.setThemeColors(colors)))
     this.#subscriptions.push(service.onStateChange(() => extensions.conditions.invalidate({ inputs: ['runtime.models', 'runtime.task'] })))
     this.#detachDesktop = extensions.detachDesktop
     runtime.inspectExtension = extensions.inspect
@@ -310,6 +323,20 @@ export class DesktopIntegrations {
     })
     this.#subscriptions.push(registerWorkbenchIpc(new WorkbenchStateStore(paths.buddyHome), () => windows.window))
     this.#subscriptions.push(registerContextPanelIpc(runtime.contextPanel, () => windows.window))
+    const sshHosts = runtime.sshHosts
+    const terminals = registerTerminalIpc({
+      authorizeSsh: workspace => sshHosts.authorize(workspace),
+      getWindow: () => windows.window,
+      executable: () => resolveBuddyTerminal({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+      resolveLaunch: (target, window, signal) => resolveTerminalLaunch(target, {
+        request: (method, input) => service.request(method, input, { signal, timeoutMs: 180_000 }),
+        pickDirectory: async () => {
+          const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
+          return result.canceled ? null : result.filePaths[0] ?? null
+        },
+      }),
+    })
+    this.#subscriptions.push(terminals.dispose)
     this.#subscriptions.push(registerStartupIpc(this.#environment.startup, () => windows.window))
     this.#subscriptions.push(registerApplicationLogIpc(new ApplicationLogReader(paths.logs, diagnostics.launchId, homedir()), () => windows.window, event => diagnostics.record(event), () => diagnostics.flushWithin(1000)))
     this.#subscriptions.push(registerPerformanceIpc(runtime, () => windows.window, this.#environment.events.publish))
@@ -386,6 +413,11 @@ export class DesktopIntegrations {
     }))
     const updates = registerDesktopUpdates(this.#environment, runtime, windows, this.#requestInstall)
     this.#subscriptions.push(updates.dispose)
+    const spaceDirectorySelections = new SpaceDirectorySelectionLedger()
+    this.#subscriptions.push(registerSshWorkspaceIpc(runtime, paths.buddyHome, () => windows.window, spaceDirectorySelections, sshHosts, terminals.disconnectSsh))
+    this.#subscriptions.push(registerWorkspaceRuntimeIpc(runtime, paths.lexoraHome, () => windows.window))
+    if (process.platform === 'win32')
+      this.#subscriptions.push(registerWslWorkspaceIpc(runtime, paths.lexoraHome, () => windows.window, spaceDirectorySelections))
     const backups = new StorageBackupService(this.#environment, () => windows.window, runtime)
     this.#subscriptions.push(() => backups.dispose())
     this.#subscriptions.push(await registerSyncIpc(paths.lexoraHome, runtime.network, () => windows.window, backups, this.#environment.storage.privateDirectoriesExecutable))
@@ -412,6 +444,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(() => configNotifications.dispose())
     this.#subscriptions.push(registerBrowserDesktopIpc({
       presentation: this.#browser,
+      passwords: this.#browser.passwords,
       data: this.#browser.data,
       screenshots: this.#browser.screenshots,
       getHost: () => this.#browser.host,
@@ -438,6 +471,13 @@ export class DesktopIntegrations {
       identity: async () => productGateway ? productGateway.getIdentity() : null,
     }))
     this.#subscriptions.push(registerLocalChatIpc({
+      spaceDirectorySelections,
+      gitProgram: {
+        current: () => runtime.config?.desktop.gitExecutable,
+        save: async (gitExecutable) => {
+          await runtime.configStore.updateGitExecutable(gitExecutable, config => this.applyConfig(config))
+        },
+      },
       notificationInbox,
       recordDiagnostic: this.#environment.events.scope({ component: 'desktop.gateway' }).publish,
       readWebCredential: () => runtime.readWebCredential(),

@@ -1,9 +1,10 @@
 import type { DraftRecoveryRecord } from '../../../../shared/conversation/draftRecovery'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as storageFiles from '../../../../platform/storage/storageFiles'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { RendererDraftStore } from '../RendererDraftStore'
 
@@ -16,12 +17,12 @@ async function directory() {
   roots.push(root)
   return root
 }
-function record(): DraftRecoveryRecord {
+function record(targetKey = 'global'): DraftRecoveryRecord {
   return {
     owner: { serviceId: 'service', profileId: 'profile', dataGeneration: 'generation', deviceId: 'desktop' },
     sequence: 1,
     snapshot: {
-      targetKey: 'global',
+      targetKey,
       draftId: randomUUID(),
       editorSessionId: randomUUID(),
       editVersion: 1,
@@ -33,6 +34,14 @@ function record(): DraftRecoveryRecord {
       modelSelection: null,
     },
   }
+}
+
+async function seedLegacy(root: string, value: DraftRecoveryRecord, removedAt?: number) {
+  const { owner, snapshot: { editorSessionId } } = value
+  const hash = createHash('sha256').update(JSON.stringify([owner.serviceId, owner.profileId, owner.dataGeneration, owner.deviceId, editorSessionId])).digest('hex')
+  const path = join(root, `${hash}.json`)
+  await writeFile(path, JSON.stringify({ owner, editorSessionId, sequence: removedAt ?? value.sequence, record: removedAt === undefined ? value : null }))
+  return path
 }
 
 describe('rendererDraftStore', () => {
@@ -59,6 +68,90 @@ describe('rendererDraftStore', () => {
     const restarted = new RendererDraftStore(root)
     await expect(restarted.write(newer)).rejects.toThrow('DRAFT_RECOVERY_STALE_WRITE')
     expect(await restarted.load()).toEqual([])
+  })
+
+  it('indexes legacy entries once per application store and opens only live files for the exact workspace, across owners', async () => {
+    const root = await directory()
+    const branch = record('conversation:C:B')
+    const edit = record('message-edit:C:B:u1')
+    const followup = record('message-followup:C:B:a1')
+    const oldGeneration = { ...branch, owner: { ...branch.owner, dataGeneration: 'older' } }
+    const matches = [branch, edit, followup, oldGeneration]
+    const unrelated = [record('message-edit:C:B2:u1'), record('message-followup:C2:B:a1'), record('draft:independent'), record('space:s')]
+    const removed = record('message-edit:C:B:u2')
+    const paths = await Promise.all(matches.map(value => seedLegacy(root, value)))
+    const others = await Promise.all(unrelated.map(value => seedLegacy(root, value)))
+    const tombstone = await seedLegacy(root, removed, 5)
+    const store = new RendererDraftStore(root)
+    const read = vi.spyOn(storageFiles, 'readStorageJson')
+    expect(new Set(await store.load('conversation:C:B'))).toEqual(new Set(matches))
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual([...paths, ...others, tombstone].sort())
+
+    read.mockClear()
+    expect(new Set(await store.load(edit.snapshot.targetKey))).toEqual(new Set(matches))
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual([...paths].sort())
+    read.mockClear()
+    expect(await store.load('space:missing')).toEqual([])
+    expect(read.mock.calls).toHaveLength(0)
+    await expect(store.write(removed)).rejects.toThrow('DRAFT_RECOVERY_STALE_WRITE')
+    expect(new Set(await store.load())).toEqual(new Set([...matches, ...unrelated]))
+    read.mockClear()
+    const restarted = new RendererDraftStore(root)
+    expect(new Set(await restarted.load(followup.snapshot.targetKey))).toEqual(new Set(matches))
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual([...paths, ...others, tombstone].sort())
+    await writeFile(others[0]!, '{')
+    expect(new Set(await restarted.load(followup.snapshot.targetKey))).toEqual(new Set(matches))
+    await expect(store.load()).rejects.toThrow()
+  })
+
+  it('serializes concurrent windows when the same session moves, is removed, and is reused', async () => {
+    const root = await directory()
+    const store = new RendererDraftStore(root)
+    const old = record('draft:task')
+    const sibling = record('draft:task')
+    const moved = { ...old, sequence: 2, snapshot: { ...old.snapshot, targetKey: 'message-followup:C:B:a1' } }
+    expect(await store.load('draft:task')).toEqual([])
+    await Promise.all([store.write(old), store.write(sibling)])
+    await Promise.all([
+      store.write(moved),
+      expect(store.write(old)).rejects.toThrow('DRAFT_RECOVERY_STALE_WRITE'),
+      expect(store.load('draft:task')).resolves.toEqual([sibling]),
+      expect(store.load('conversation:C:B')).resolves.toEqual([moved]),
+    ])
+    const revived = { ...old, sequence: 4 }
+    await Promise.all([
+      store.remove(old.owner, old.snapshot.editorSessionId, 3),
+      expect(store.load('message-edit:C:B:u1')).resolves.toEqual([]),
+      expect(store.write(moved)).rejects.toThrow('DRAFT_RECOVERY_STALE_WRITE'),
+      store.write(revived),
+    ])
+    const read = vi.spyOn(storageFiles, 'readStorageJson')
+    expect(await store.load('conversation:C:B')).toEqual([])
+    expect(read.mock.calls).toHaveLength(0)
+    expect(new Set(await store.load('draft:task'))).toEqual(new Set([sibling, revived]))
+    expect(read.mock.calls).toHaveLength(2)
+  })
+
+  it('retries after a failed cold scan and rebuilds after an uncertain disk commit', async () => {
+    const root = await directory()
+    const value = record('space:s')
+    const path = await seedLegacy(root, value)
+    const original = await readFile(path, 'utf8')
+    await writeFile(path, '{')
+    const store = new RendererDraftStore(root)
+    await expect(store.load('global')).rejects.toThrow()
+    await writeFile(path, original)
+    expect(await store.load('space:s')).toEqual([value])
+    const moved = { ...value, sequence: 2, snapshot: { ...value.snapshot, targetKey: 'global' } }
+    const write = storageFiles.writeStorageJson
+    vi.spyOn(storageFiles, 'writeStorageJson').mockImplementationOnce(async (...args) => {
+      await write(...args)
+      throw new Error('directory sync failed')
+    })
+    await expect(store.write(moved)).rejects.toThrow('directory sync failed')
+    expect(await store.load('global')).toEqual([moved])
+    await store.write(moved)
+    expect(await store.load('space:s')).toEqual([])
   })
 
   it('leaves malformed or future content intact instead of overwriting the recovery copy', async () => {

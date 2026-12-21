@@ -1,13 +1,13 @@
 import type { LocalConversationStatus } from '@buddy-shared/runs/conversationStatusApi'
 import type { ArtifactChangeNotice, LocalArtifactText } from '../../shared/artifacts/artifactApi'
 import type { LocalAutomation, LocalAutomationCreateRequest, LocalAutomationListRequest, LocalAutomationMutationRequest, LocalAutomationOccurrenceListRequest, LocalAutomationOccurrencePage, LocalAutomationPage, LocalAutomationPreviewRequest, LocalAutomationPreviewResult, LocalAutomationRunNowResult, LocalAutomationUpdateRequest } from '../../shared/automation/automationApi'
-import type { BuddyCatalog, BuddyCreate, BuddyDefaultUpdate, BuddyMutation, BuddyToolOption, BuddyUpdate, LocalBuddy } from '../../shared/buddies/buddyApi'
-import type { ChangeOverviewRequest, ChangeRecoveryListRequest, ChangeRecoveryRecheckRequest, ChangeRecoveryResolveRequest, ChangeSetChangeNotice, LocalChangeOverview, LocalChangeRecoveryItem, LocalChangeSetDetail } from '../../shared/changes/changeApi'
+import type { BuddyCatalog, BuddyCreate, BuddyDefaultUpdate, BuddyMutation, BuddySummary, BuddyToolOption, BuddyUpdate, LocalBuddy } from '../../shared/buddies/buddyApi'
+import type { ChangeOverviewRequest, ChangeSetChangeNotice, LocalChangeOverview, LocalChangeSetDetail } from '../../shared/changes/changeApi'
 import type { ConnectorChangeNotice, LocalConnector, LocalConnectorConfig, LocalConnectorCredential, LocalConnectorCredentialMutation } from '../../shared/connectors/connectorApi'
 import type { ConnectorRuntimeState, ConnectorToolSummary } from '../../shared/connectors/connectorState'
 import type { LocalChatCommandRequest, LocalStartTurnRequest, LocalTurnStart } from '../../shared/conversation/chatApi'
 import type { LocalChatQueueItem, LocalChatQueueReceipt, LocalChatQueueScope, LocalChatQueueSteerResult, LocalChatQueueSteerTarget, LocalChatQueueTarget } from '../../shared/conversation/chatQueueApi'
-import type { ComposerResourcesChanged, LocalComposerDraft, LocalComposerDraftDiscard, LocalComposerDraftOpen, LocalComposerDraftSave } from '../../shared/conversation/composerApi'
+import type { ComposerResourcesChanged, LocalComposerDraft, LocalComposerDraftDiscard, LocalComposerDraftLookupBranch, LocalComposerDraftOpen, LocalComposerDraftSave } from '../../shared/conversation/composerApi'
 import type {
   BuddyComposerResource,
   BuddyComposerResourceAccept,
@@ -19,15 +19,15 @@ import type {
   BuddyComposerSpaceFileSelect,
 } from '../../shared/conversation/composerResource'
 import type { LocalContextUsageSnapshot, LocalContextUsageSnapshotRequest } from '../../shared/conversation/contextApi'
-import type { ConversationListFilter, ConversationModelControls, ConversationModelMutationTarget, ConversationTimelineChangeNotice, LocalConversation, LocalConversationBranch, LocalConversationMember, LocalConversationSummary, LocalConversationTimelinePage, LocalMessagePage } from '../../shared/conversation/conversationApi'
+import type { ConversationListFilter, ConversationModelControls, ConversationModelMutationTarget, ConversationTimelineChangeNotice, LocalConversation, LocalConversationBranch, LocalConversationMember, LocalConversationSummary, LocalConversationTimelinePage, LocalMessagePage, LocalOutlineMessage } from '../../shared/conversation/conversationApi'
 import type { ConversationArchivePage, ConversationArchivePolicy, ConversationArchiveQuery } from '../../shared/conversation/conversationArchiveApi'
 import type { ConversationHistoryQuery, LocalConversationHistoryItem, LocalConversationHistoryPage } from '../../shared/conversation/conversationHistoryApi'
 import type { ConversationNodeDetailRequest, LocalConversationTree } from '../../shared/conversation/conversationTree'
 import type { DraftRecoveryApi } from '../../shared/conversation/draftRecovery'
-import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput } from '../../shared/conversation/taskMarkApi'
+import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../shared/conversation/taskMarkApi'
 import type { LocalWorkspaceSetting, LocalWorkspaceStateValue } from '../../shared/conversation/workspaceApi'
 import type { LocalExecutionInputsPage } from '../../shared/executions/executionInputReceipt'
-import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
+import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionListRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
 import type { DirectoryPage, FilePreview } from '../../shared/files/filePreview'
 import type { TaskFile, TaskFileLink, TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { WebSettings, WebSettingsSnapshot } from '../../shared/network/webProtocol'
@@ -50,8 +50,9 @@ import type { ProductRecoveryItem } from '../../shared/runtime/productRecovery'
 import type { LocalBuddyServiceSupervisorState } from '../../shared/runtime/serviceState'
 import type { LocalSkillCatalog, SkillChangeNotice, SkillDetail, SkillDirectoryRequest, SkillFileTarget, SkillInstallPreview, SkillPreviewInput } from '../../shared/skills/skillApi'
 
+import type { GitProgram, GitProgramAction, RepositoryActionResult, RepositoryDiff } from '../../shared/spaces/repository'
 import type { LocalSpace, LocalSpaceCreateInput, LocalSpaceFile, LocalSpaceUpdateInput, SpaceChangeNotice } from '../../shared/spaces/spaceApi'
-import type { LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, RepositoryActionRequest, RepositoryDiffRequest, RepositoryRequest, RepositorySnapshot, SpaceDirectoryRequest, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
 
 import type { LocalUsageAnalytics, LocalUsageTopTasks, LocalUsageTrend, UsagePeriod, UsageTopTasksRequest, UsageTrendRequest } from '../../shared/usage/usageAnalyticsApi'
 import type { LocalUsageSnapshot } from '../../shared/usage/usageApi'
@@ -80,6 +81,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   executionsChanged: 'lexora:local-chat:executions:changed',
   buddiesList: 'lexora:local-chat:buddies:list',
   buddiesToolOptions: 'lexora:local-chat:buddies:tool-options',
+  buddiesSummary: 'lexora:local-chat:buddies:summary',
   buddiesGet: 'lexora:local-chat:buddies:get',
   buddiesCreate: 'lexora:local-chat:buddies:create',
   buddiesDuplicate: 'lexora:local-chat:buddies:duplicate',
@@ -95,12 +97,10 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   taskMarksDelete: 'lexora:buddy:task-marks:delete',
   taskMarksStates: 'lexora:buddy:task-marks:states',
   taskMarksAssign: 'lexora:buddy:task-marks:assign',
+  taskMarksAcknowledgeRunResult: 'lexora:buddy:task-marks:acknowledge-run-result',
   taskMarksSetRead: 'lexora:buddy:task-marks:set-read',
   taskMarksClear: 'lexora:buddy:task-marks:clear',
   changesOverview: 'lexora:buddy:changes:overview',
-  changesRecoveryList: 'lexora:buddy:changes:recovery:list',
-  changesRecoveryRecheck: 'lexora:buddy:changes:recovery:recheck',
-  changesRecoveryResolve: 'lexora:buddy:changes:recovery:resolve',
   spaceFilesMutate: 'lexora:buddy:space-files:mutate',
   spaceFilesHistory: 'lexora:buddy:space-files:history',
   spaceFilesQuery: 'lexora:buddy:space-files:query',
@@ -110,6 +110,11 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   taskFilesResolve: 'lexora:buddy:task-files:resolve',
   taskFilesRead: 'lexora:buddy:task-files:read',
   taskFilesReveal: 'lexora:buddy:task-files:reveal',
+  spaceGitProgram: 'lexora:buddy:space-files:git-program',
+  spaceFilesRepositoryDiff: 'lexora:buddy:space-files:repository-diff',
+  spaceFilesRepositoryAction: 'lexora:buddy:space-files:repository-action',
+  spaceFilesRepository: 'lexora:buddy:space-files:repository',
+  spaceFilesSearch: 'lexora:buddy:space-files:search',
   spaceFilesList: 'lexora:buddy:space-files:list',
   spaceFilesRead: 'lexora:buddy:space-files:read',
   spaceFilesReveal: 'lexora:buddy:space-files:reveal',
@@ -150,6 +155,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   composerResourcesSelectSource: 'lexora:buddy:composer-resources:select-source',
   composerResourcesSelectSpaceFile: 'lexora:buddy:composer-resources:select-space-file',
   composerDraftsList: 'lexora:buddy:composer-drafts:list',
+  composerDraftsLookupBranch: 'lexora:buddy:composer-drafts:lookup-branch',
   composerDraftsFind: 'lexora:buddy:composer-drafts:find',
   composerDraftsDiscard: 'lexora:buddy:composer-drafts:discard',
   composerDraftsGet: 'lexora:buddy:composer-drafts:get',
@@ -185,6 +191,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsGetArchivePolicy: 'lexora:buddy:conversations:get-archive-policy',
   conversationsSetArchivePolicy: 'lexora:buddy:conversations:set-archive-policy',
   conversationsDelete: 'lexora:buddy:conversations:delete',
+  conversationsForkBranch: 'lexora:buddy:conversations:fork-branch',
   conversationsActivateBranch: 'lexora:buddy:conversations:activate-branch',
   conversationsGet: 'lexora:buddy:conversations:get',
   conversationsGetModelControls: 'lexora:buddy:conversations:get-model-controls',
@@ -197,6 +204,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsListMessages: 'lexora:buddy:conversations:list-messages',
   conversationsRename: 'lexora:buddy:conversations:rename',
   conversationsChanged: 'lexora:buddy:conversations:changed',
+  conversationsHistoryChanged: 'lexora:buddy:conversations:history-changed',
   conversationsTimelineChanged: 'lexora:buddy:conversations:timeline-changed',
   conversationsSetPermissionSettings: 'lexora:buddy:conversations:set-permission-settings',
   conversationsListMembers: 'lexora:buddy:conversations:list-members',
@@ -206,6 +214,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsMoveToSpace: 'lexora:buddy:conversations:move-to-space',
   conversationsSetModelSelection: 'lexora:buddy:conversations:set-model-selection',
   conversationsReadEventPage: 'lexora:buddy:conversations:read-event-page',
+  conversationsListOutline: 'lexora:buddy:conversations:list-outline',
   conversationsListTimeline: 'lexora:buddy:conversations:list-timeline',
   notificationsChanged: 'lexora:buddy:notifications:changed',
   notificationsList: 'lexora:buddy:notifications:list',
@@ -302,7 +311,7 @@ export interface LocalChatApi {
   }
   executions: {
     activity: (input: ExecutionActivityRequest) => Promise<LocalExecutionActivity>
-    list: (input: ExecutionScope) => Promise<readonly LocalExecution[]>
+    list: (input: ExecutionListRequest) => Promise<readonly LocalExecution[]>
     detail: (input: ExecutionTarget) => Promise<LocalExecutionDetail>
     inputs: (input: ExecutionInputsRequest) => Promise<LocalExecutionInputsPage>
     events: (input: ExecutionEventsRequest) => Promise<LocalExecutionEventsPage>
@@ -316,6 +325,7 @@ export interface LocalChatApi {
   buddies: {
     toolOptions: () => Promise<readonly BuddyToolOption[]>
     list: () => Promise<BuddyCatalog>
+    summary: (buddyId: string) => Promise<BuddySummary>
     get: (buddyId: string) => Promise<LocalBuddy>
     create: (input: BuddyCreate) => Promise<LocalBuddy>
     duplicate: (input: BuddyMutation) => Promise<LocalBuddy>
@@ -332,10 +342,12 @@ export interface LocalChatApi {
     delete: (id: string, expectedRevision?: number) => Promise<boolean>
     states: (conversationIds: readonly string[]) => Promise<readonly LocalTaskMarkState[]>
     assign: (conversationId: string, markId: string | null, expectedAssignmentRevision?: number) => Promise<LocalTaskMarkState>
+    acknowledgeRunResult: (input: TaskResultReadInput) => Promise<LocalTaskMarkState>
     setRead: (input: TaskMarkReadInput) => Promise<LocalTaskMarkState>
     clear: (input: TaskMarkClearInput) => Promise<LocalTaskMarkState>
   }
   composerDrafts: {
+    lookupBranch: (input: LocalComposerDraftLookupBranch) => Promise<LocalComposerDraft | null>
     find: (draftId: string) => Promise<LocalComposerDraft | null>
     discard: (input: LocalComposerDraftDiscard) => Promise<boolean>
     list: () => Promise<LocalComposerDraft[]>
@@ -462,6 +474,11 @@ export interface LocalChatApi {
     onFilesChanged: (listener: (event: import('../../shared/spaces/spaceFileApi').SpaceFilesChange) => void) => () => void
     readDocument: (input: SpaceFileTarget) => Promise<import('../../shared/spaces/spaceFileApi').SpaceTextDocument>
     saveDocument: (input: import('../../shared/spaces/spaceFileApi').SpaceSaveDocument) => Promise<import('../../shared/spaces/spaceFileApi').SpaceSaveResult>
+    gitProgram: (action: GitProgramAction) => Promise<{ program: GitProgram | null, configured?: string } | 'invalid' | null>
+    repositoryDiff: (input: RepositoryDiffRequest) => Promise<RepositoryDiff>
+    repositoryAction: (input: RepositoryActionRequest) => Promise<RepositoryActionResult>
+    repository: (input: RepositoryRequest) => Promise<RepositorySnapshot>
+    searchDirectory: (input: FileSearch) => Promise<FileSearchResult>
     listDirectory: (input: SpaceDirectoryRequest) => Promise<LocalSpaceDirectoryPage>
     readFile: (input: SpaceFileTarget) => Promise<LocalSpaceFilePreview>
     revealFile: (input: SpaceFileTarget) => Promise<void>
@@ -527,9 +544,10 @@ export interface LocalChatApi {
   }
   conversations: {
     onChanged: (listener: (conversation: LocalConversation) => void) => () => void
+    onHistoryChanged: (listener: (event: { conversationId: string }) => void) => () => void
     onTimelineChanged: (listener: (event: ConversationTimelineChangeNotice) => void) => () => void
     getNodeDetail: (input: ConversationNodeDetailRequest) => Promise<LocalConversationTimelinePage>
-    getTree: (conversationId: string) => Promise<LocalConversationTree>
+    getTree: (conversationId: string, branchId?: string) => Promise<LocalConversationTree>
     list: (limit?: number, filter?: ConversationListFilter) => Promise<ReadonlyArray<LocalConversationSummary>>
     listHistory: (input: ConversationHistoryQuery) => Promise<LocalConversationHistoryPage>
     getHistoryEntries: (ids: readonly string[]) => Promise<readonly LocalConversationHistoryItem[]>
@@ -542,6 +560,7 @@ export interface LocalChatApi {
     getArchivePolicy: () => Promise<ConversationArchivePolicy>
     setArchivePolicy: (days: ConversationArchivePolicy['days']) => Promise<ConversationArchivePolicy>
     delete: (conversationId: string, expectedRevision?: number) => Promise<boolean>
+    forkBranch: (input: { conversationId: string, sourceBranchId: string, requestId: string }) => Promise<LocalConversationBranch>
     activateBranch: (input: {
       expectedRevision?: number
       branchId: string
@@ -571,8 +590,11 @@ export interface LocalChatApi {
       target?: ConversationModelMutationTarget,
     ) => Promise<LocalConversation>
     readEventPage: ReadRunEventPage
+    listOutline: (input: { conversationId: string, branchId: string }) => Promise<readonly LocalOutlineMessage[]>
     listTimeline: (input: {
-      eventView?: 'paged'
+      anchorMessageId?: string
+      newerCursor?: string
+      eventView?: 'paged' | 'reading'
       branchId?: string
       conversationId: string
       cursor?: string
@@ -580,11 +602,6 @@ export interface LocalChatApi {
     }) => Promise<LocalConversationTimelinePage>
   }
   changes: {
-    recovery: {
-      list: (input: ChangeRecoveryListRequest) => Promise<readonly LocalChangeRecoveryItem[]>
-      recheck: (input: ChangeRecoveryRecheckRequest) => Promise<readonly LocalChangeRecoveryItem[]>
-      resolve: (input: ChangeRecoveryResolveRequest) => Promise<readonly LocalChangeRecoveryItem[]>
-    }
     onChanged: (listener: (event: ChangeSetChangeNotice) => void) => () => void
     overview: (input: ChangeOverviewRequest) => Promise<LocalChangeOverview>
     get: (changeSetId: string) => Promise<LocalChangeSetDetail>

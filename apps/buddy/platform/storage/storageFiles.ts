@@ -1,13 +1,23 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rename, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileStorage } from '../filesystem/fileStorage'
 import { validateWindowsFilePath } from '../windows/filePath'
+import { rawFs, rawFsPromises } from './rawFs'
 
-export function storageError(code: string): Error {
-  return Object.assign(new Error(code), { code })
+const { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } = rawFs
+const { lstat, mkdir, open, readFile, realpath, rename, unlink } = rawFsPromises
+
+export type StorageErrorDetail = Record<string, unknown>
+
+export function storageError(code: string, detail?: StorageErrorDetail): Error {
+  return Object.assign(new Error(code), { code, ...(detail ? { detail } : {}) })
+}
+export function readStorageErrorDetail(error: unknown): StorageErrorDetail | undefined {
+  if (!error || typeof error !== 'object' || !('detail' in error))
+    return undefined
+  const detail = (error as { detail?: unknown }).detail
+  return detail && typeof detail === 'object' && !Array.isArray(detail) ? detail as StorageErrorDetail : undefined
 }
 export function isMissing(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'

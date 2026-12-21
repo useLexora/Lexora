@@ -1,5 +1,4 @@
 import type { DesktopBrowserGuestDescriptor } from '../../../shared/desktopApi'
-import type { BrowserOperationGuard } from '../BrowserOperationGuard'
 import { EventEmitter } from 'node:events'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -7,7 +6,7 @@ import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { vi } from 'vitest'
 import { BrowserHost } from '../BrowserHost'
 
-export function createFixture(options: { operations?: BrowserOperationGuard, getDefaultZoomFactor?: () => number, getFreezeDelay?: (visible: boolean) => number | null } = {}) {
+export function createFixture(options: Pick<ConstructorParameters<typeof BrowserHost>[0], 'operations' | 'getDefaultZoomFactor' | 'getFreezeDelay' | 'isDetachedSurface' | 'isContextSurface' | 'onChildTabOpened' | 'onChildTabClosed' | 'openExternal'> = {}) {
   const ids = Array.from({ length: 16 }, (_, index) => (
     `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
   ))
@@ -344,6 +343,9 @@ class FakeBrowserSession extends EventEmitter {
   })
 
   readonly webRequest = {
+    onBeforeRedirect: vi.fn(),
+    onCompleted: vi.fn(),
+    onErrorOccurred: vi.fn(),
     onHeadersReceived: vi.fn(),
     onBeforeRequest: vi.fn(),
   }

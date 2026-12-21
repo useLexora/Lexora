@@ -4,8 +4,10 @@ import type { ExtensionContext } from '../extensionContext'
 import type { ExtensionViewProjection } from './ExtensionViewProjection'
 import type { ExtensionSurface } from './useExtensionViews'
 import { onScopeDispose, watch } from 'vue'
+import { desktopFileIconSnapshot } from '@/theme/desktopFileIconState'
 
 export interface ExtensionEventFrame {
+  readonly element: HTMLIFrameElement
   readonly surface: ExtensionSurface
   readonly projection: ExtensionViewProjection
   readonly visible: boolean
@@ -21,12 +23,12 @@ export function useExtensionFrameEvents(options: {
   const refresh = (frame: ExtensionEventFrame) => {
     frame.projection.publish({ type: 'view:environment:changed', data: { environment: environment() } })
     frame.projection.publish({ type: 'workbench:context:changed', data: { context: context.workbench.value } })
-    frame.projection.publish({ type: 'view:visibility:changed', data: { visible: frame.visible && document.visibilityState === 'visible' } })
+    frame.projection.publish({ type: 'view:visibility:changed', data: { visible: frame.visible && frame.element.ownerDocument.visibilityState === 'visible' } })
     const control = frame.surface.control?.snapshot()
     if (control)
       frame.projection.publish({ type: 'control:changed', data: { control } })
   }
-  watch([context.language, context.isDark, context.themeColors, () => context.themeRevision?.value, context.workbench], () => {
+  watch([context.language, context.isDark, context.themeColors, () => context.themeRevision?.value, desktopFileIconSnapshot, context.workbench], () => {
     for (const frame of frames.values()) refresh(frame)
   }, { flush: 'post' })
   watch(() => [...context.views.surfaces.values()].map(surface => surface.control?.snapshot()), () => {

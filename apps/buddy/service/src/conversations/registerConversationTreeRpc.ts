@@ -25,12 +25,15 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
       throw new BuddyServiceError('VALIDATION_FAILED')
     return conversation
   }
-  const disposers = [registerRuntimeRequest(options.rpc, conversationTreeRpc.get, ({ conversationId }) => {
+  const disposers = [registerRuntimeRequest(options.rpc, conversationTreeRpc.get, ({ conversationId, branchId }) => {
     const conversation = requireConversation(conversationId)
+    const branches = options.conversations.listBranches(conversationId)
+    if (branchId !== undefined && !branches.some(branch => branch.id === branchId))
+      throw new BuddyServiceError('VALIDATION_FAILED')
     return projectConversationTree({
       conversationId,
-      activeBranchId: conversation.activeBranchId,
-      branches: options.conversations.listBranches(conversationId),
+      activeBranchId: branchId ?? conversation.activeBranchId,
+      branches,
       messages: repository.listMessages(conversationId),
       runs: repository.listRuns(conversationId),
       toolCounts: repository.listToolCounts(conversationId),
@@ -40,11 +43,13 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
     })
   }), registerRuntimeRequest(options.rpc, conversationTreeRpc.detail, async (input) => {
     requireConversation(input.conversationId)
-    const attachments = options.attachments.listForConversation(input.conversationId)
     if (input.kind === 'question') {
-      const message = options.conversations.findMessageById(input.messageId)
+      const message = options.conversations.findMessageById(input.messageId, input.branchId === undefined
+        ? undefined
+        : { conversationId: input.conversationId, branchId: input.branchId })
       if (!message || message.conversationId !== input.conversationId || message.role !== 'user')
         throw new BuddyServiceError('VALIDATION_FAILED')
+      const attachments = options.attachments.listForConversation(input.conversationId)
       return {
         items: withMessageAttachments([{ ...message, kind: 'message' as const }], attachments),
         runs: [],
@@ -64,6 +69,7 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
       throw new BuddyServiceError('VALIDATION_FAILED')
     const snapshot = input.eventView === 'paged' ? readTimelineEventSnapshot(options.database, [run.id]) : null
     const events = snapshot ? [] : options.eventLog.listForRuns([run.id])
+    const attachments = options.attachments.listForConversation(input.conversationId)
     return {
       items: withMessageAttachments(repository.listRunMessages(input.conversationId, run.id).map(message => ({ ...message, kind: 'message' as const })), attachments),
       runs: [toPublicRun(run, options.runInputs.findByRunId(run.id)?.reasoning ?? null)],

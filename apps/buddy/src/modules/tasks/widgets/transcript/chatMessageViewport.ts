@@ -22,6 +22,7 @@ interface ChatMessageViewportHandle {
   hasScrollAnchor: (anchor: ChatMessageScrollAnchor) => boolean
   readScrollMetrics: () => ChatMessageScrollMetrics | null
   restoreScrollAnchor: (anchor: ChatMessageScrollAnchor) => ChatMessageScrollMetrics | null
+  scrollToResult: (resultRunId: string, current: () => boolean) => ChatMessageScrollMetrics | null
   scrollToMessage: (messageId: string, behavior?: ScrollBehavior) => ChatMessageScrollMetrics | null
   scrollToTail: () => ChatMessageScrollMetrics | null
 }

@@ -4,7 +4,9 @@ import type {
   BuddyChatTranscriptViewportHandle,
   ChatMessageScrollMetrics,
 } from './chatMessageViewport'
+import { NSpin } from 'naive-ui'
 import { useTemplateRef } from 'vue'
+import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
 import BuddyChatReturnToLatest from './BuddyChatReturnToLatest.vue'
 import BuddyChatVirtualRow from './BuddyChatVirtualRow.vue'
 import { useChatTranscriptViewport } from './useChatTranscriptViewport'
@@ -13,6 +15,7 @@ const props = defineProps<{
   rows: readonly ChatTranscriptDisplayRow[]
   editingMessageId?: string | null
   hasOlderMessages: boolean
+  restoring?: boolean
   hasTail?: boolean
   returnToLatestLabel: string
   showReturnToLatest: boolean
@@ -28,24 +31,29 @@ const emit = defineEmits<{
 
 const root = useTemplateRef<HTMLElement>('root')
 const content = useTemplateRef<HTMLElement>('content')
-const { handle, handleScroll, measureRow, virtualRows, totalHeight, tailOffset } = useChatTranscriptViewport(root, content, {
+const { handle, handleScroll, preparing, measureRow, virtualRows, totalHeight, tailOffset } = useChatTranscriptViewport(root, content, {
   rows: () => props.rows,
   editingMessageId: () => props.editingMessageId ?? null,
   hasTail: () => props.hasTail ?? false,
   hasOlderMessages: () => props.hasOlderMessages,
   following: () => !props.showReturnToLatest,
+  restoring: () => props.restoring ?? false,
 }, {
   onActiveMessageChange: messageId => emit('activeMessageChange', messageId),
   onContentResize: metrics => emit('contentResize', metrics),
   onReaderScrollIntent: () => emit('readerScrollIntent'),
   onScroll: (metrics, options) => emit('scroll', metrics, options),
 })
+const showLoading = useDelayedLoading(() => preparing.value && !props.restoring, 180)
 defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 </script>
 
 <template>
-  <div ref="root" class="buddy-chat-transcript-viewport relative h-full min-h-0">
-    <div class="buddy-chat-transcript-viewport__scrollport h-full overflow-x-hidden overflow-y-scroll" @scroll="handleScroll">
+  <div ref="root" class="buddy-chat-transcript-viewport relative h-full min-h-0" :aria-busy="preparing">
+    <div v-if="showLoading" class="absolute inset-0 grid place-items-center" role="status">
+      <NSpin :size="18" />
+    </div>
+    <div class="buddy-chat-transcript-viewport__scrollport h-full overflow-x-hidden overflow-y-scroll" :inert="preparing" @scroll="handleScroll">
       <div
         ref="content"
         class="buddy-chat-transcript-viewport__content relative min-h-full"
@@ -69,7 +77,7 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
     </div>
     <Transition name="buddy-chat-return-to-latest">
       <div
-        v-if="showReturnToLatest"
+        v-if="showReturnToLatest && !preparing"
         class="buddy-chat-transcript-viewport__return absolute z-3 bottom-[0.85rem] left-[50%]"
       >
         <BuddyChatReturnToLatest
@@ -90,6 +98,14 @@ defineExpose<BuddyChatTranscriptViewportHandle>(handle)
 .buddy-chat-transcript-viewport__scrollport {
   overflow-anchor: none;
   overscroll-behavior: contain;
+
+  &[inert] {
+    opacity: 0;
+
+    :deep(.mermaid-preview-area) {
+      transition: none;
+    }
+  }
 
   &::-webkit-scrollbar {
     width: 6px;

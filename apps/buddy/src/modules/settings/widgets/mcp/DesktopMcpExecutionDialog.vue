@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { LocalConnector } from '@buddy-shared/connectors/connectorApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, NModal } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 
 const props = defineProps<{ connector: LocalConnector, language: BuddyLocale, busy: boolean }>()
 const emit = defineEmits<{ close: [], confirm: [] }>()
@@ -14,7 +15,7 @@ const target = computed(() => props.connector.transport === 'stdio'
 </script>
 
 <template>
-  <NModal show preset="dialog" type="warning" :title="t('desktop.mcp.confirmExecutionTitle')" :closable="!busy" :mask-closable="!busy" @close="emit('close')" @update:show="value => !value && emit('close')">
+  <ContentWindowModal show preset="dialog" type="warning" :title="t('desktop.mcp.confirmExecutionTitle')" :close-on-esc="!busy" :closable="!busy" :mask-closable="!busy" @close="emit('close')" @update:show="value => !value && emit('close')">
     <p>{{ t('desktop.mcp.confirmExecutionDescription') }}</p>
     <pre class="[overflow-wrap:anywhere] whitespace-pre-wrap p-[0.8rem] bg-subtle rounded-2">{{ target }}</pre>
     <template #action>
@@ -25,5 +26,5 @@ const target = computed(() => props.connector.transport === 'stdio'
         {{ t('desktop.mcp.confirmExecution') }}
       </NButton>
     </template>
-  </NModal>
+  </ContentWindowModal>
 </template>

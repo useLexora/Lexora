@@ -4,18 +4,22 @@ import type { LocalConversationTimelineItem } from '@buddy-shared/conversation/c
 import type { LocalConversationTreeNode } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyChatMessageListHandle } from '../transcript/chatMessageViewport'
 import type { ChatWorkspaceEmits, ChatWorkspaceProps } from './typing'
-import { readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
+import { isBuddyMessageQuote, readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
 import { conversationTreePreview } from '@buddy-shared/conversation/conversationTreePreview'
+import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
+import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
+import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
+import { useSelectionReferences } from '@/shared/ui/selection/workbenchSelectionReferences'
 import { getChatMessageDisplayText } from '../../model/transcript/chatMessageContent'
 import { useConversationNodeDetail } from '../../state/conversations/useConversationNodeDetail'
 import { provideExecutionTree } from '../../state/runs/chatExecutionContext'
 import ConversationNodeDetail from '../canvas/ConversationNodeDetail.vue'
 import { useConversationDetailResize } from '../canvas/useConversationDetailResize'
-import BuddyUserQuestions from '../questions/BuddyUserQuestions.vue'
+import { readChatQuoteSelection } from '../quotes/chatQuoteSelection'
 import { useChatQuoteNavigation } from '../quotes/useChatQuoteNavigation'
 import { useTaskResultRead } from '../task-index/useTaskResultRead'
 import { useProvideChatActorMention } from '../transcript/chatActorMentionContext'
@@ -23,18 +27,22 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
-import ChatSelectionQuoteMenu from './ChatSelectionQuoteMenu.vue'
+import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
+import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
+import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
 import DesktopTaskNotices from './DesktopTaskNotices.vue'
 import { useChatWorkspace } from './useChatWorkspace'
 
-const props = withDefaults(defineProps<ChatWorkspaceProps>(), { active: true })
+const props = withDefaults(defineProps<ChatWorkspaceProps & { paneHeight: number }>(), { active: true })
 const emit = defineEmits<ChatWorkspaceEmits>()
 defineSlots<{
+  connectionNotice?: () => unknown
   composerLeadingContext?: () => unknown
 }>()
-const executionTree = provideExecutionTree(props.workspace.executionTree)
+const paneHeightStyle = computed(() => ({ '--task-pane-height': `${props.paneHeight}px` }))
+const executionTree = provideExecutionTree(props.workspace.executionTree, props.workspace.transcript.loadActivityDetail)
 provideChatBuddyIdentity(() => [
   ...props.workspace.transcript.runs.value,
   ...executionTree.records.value.map(execution => ({ id: execution.runId, buddyId: execution.buddyId })),
@@ -68,13 +76,18 @@ const nodeDetail = useConversationNodeDetail({
   userQuestions: computed(() => props.workspace.questions.records.value),
 })
 const detailVisible = computed(() => props.viewMode === 'canvas' && nodeDetail.visible.value)
-const selectedNodeId = computed(() => {
+const selectedNode = computed(() => {
   const target = detailVisible.value ? nodeDetail.target.value : null
   return props.workspace.tree.data.value?.nodes.find(node => target?.kind === 'question'
     ? node.kind === 'question' && node.messageId === target.messageId
-    : target?.kind === 'answer' && node.kind === 'answer' && node.attempts.some(attempt => attempt.runId === target.runId))?.id ?? null
+    : target?.kind === 'answer' && node.kind === 'answer' && node.attempts.some(attempt => attempt.runId === target.runId)) ?? null
 })
-const pageRef = useTemplateRef<HTMLElement>('pageRef')
+const foreignDetail = computed(() => detailVisible.value && selectedNode.value !== null && selectedNode.value.branchId !== props.workspace.session.activeBranchId.value)
+const canvasFloatingDock = computed(() => props.viewMode === 'canvas' && (!detailVisible.value || foreignDetail.value))
+const page = useTemplateRef<InstanceType<typeof DesktopChatPageFrame>>('page')
+const pageRef = computed(() => page.value?.element ?? null)
+const composerDockRef = useTemplateRef<HTMLElement>('composerDockRef')
+const { height: composerDockHeight } = useElementSize(composerDockRef, undefined, { box: 'border-box' })
 const detailResize = useConversationDetailResize(pageRef, detailVisible)
 const editingQuestion = computed(() => nodeDetail.target.value?.kind === 'question'
   && props.workspace.execution.editingMessageId.value === nodeDetail.target.value.messageId)
@@ -125,12 +138,22 @@ watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
 }, { flush: 'post' })
 useTaskResultRead({
   root: pageRef,
+  branchId: computed(() => props.workspace.session.activeBranchId.value),
+  resultIntent: computed(() => props.resultIntent ?? null),
+  unseenRunIds: computed(() => props.unseenRunIds),
   conversationId: computed(() => props.workspace.session.activeConversationId.value),
   marks: () => props.workspace.marks,
-  disabled: computed(() => !props.active || isLoading.value
+  disabled: computed(() => !props.active || isLoading.value || (!!props.resultIntent && props.viewMode === 'canvas')
+    || (!!props.resultIntent?.location?.viewId && props.resultIntent.location.viewId !== props.viewId)
     || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
     || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
 })
+
+const freshDraft = computed(() => props.workspace.restoration.freshDraft?.value === true)
+watch(composerRef, (composer) => {
+  if (composer && freshDraft.value && props.active && composerVisible.value)
+    composer.focus()
+}, { flush: 'post', once: true })
 
 async function focusComposer() {
   if (!composerVisible.value)
@@ -173,14 +196,47 @@ async function openModelSelector() {
 
 const quoteContextKey = computed(() => [props.workspace.session.activeConversationId.value, props.workspace.session.activeBranchId.value, props.workspace.composer.editorKey.value].join(':'))
 const quoteOwnerKey = computed(() => [quoteContextKey.value, props.viewMode, nodeDetail.visible.value, nodeDetail.target.value?.kind === 'question' ? nodeDetail.target.value.messageId : nodeDetail.target.value?.runId].join(':'))
-const quoteDisabled = computed(() => isLoading.value || props.workspace.execution.isSending.value || props.workspace.execution.isMutatingBranch.value)
-const hasQuestions = computed(() => props.workspace.questions.pending.value.length > 0 || props.workspace.questions.loadError.value)
-function openQuestionInChat() {
-  const request = props.workspace.questions.selected.value
-  if (request && !props.workspace.questions.expandedIds.value.has(request.id))
-    props.workspace.questions.toggleExpanded(request.id)
-  emit('showChat')
-}
+const selectionReferences = useSelectionReferences()
+const selectionQuote = useResourceSelectionQuote({
+  viewId: () => props.viewId ?? '',
+  ownerKey: () => quoteOwnerKey.value,
+  visible: () => props.active && !isLoading.value && !!props.viewId,
+  language: () => language.value,
+  deliver: (request, targetId) => {
+    if (targetId !== props.viewId || !isBuddyMessageQuote(request.quote))
+      return undefined
+    if (!selectionReferences?.canAdd(request, targetId))
+      return 'unavailable'
+    return composerRef.value?.quote(request.quote) ?? 'unavailable'
+  },
+  notifyAdded: targetId => targetId !== props.viewId,
+  onAccepted: (targetId) => {
+    pageRef.value?.ownerDocument.getSelection()?.removeAllRanges()
+    if (targetId === props.viewId)
+      void focusComposer()
+  },
+})
+useEventListener(pageRef, 'contextmenu', (event: MouseEvent) => {
+  selectionQuote.close()
+  if (!pageRef.value || !props.viewId || isLoading.value || !selectionReferences?.targets().length)
+    return
+  const selection = pageRef.value.ownerDocument.getSelection()
+  const selected = readChatQuoteSelection(pageRef.value, selection)
+  if (!selected || !selected.body.contains(event.target as Node | null))
+    return
+  const rect = selection!.getRangeAt(0).getBoundingClientRect()
+  const show = selectionQuote.prepare(selected.quote, event.clientX || rect.left, event.clientY || rect.bottom, 'menu')
+  if (show) {
+    event.preventDefault()
+    show()
+  }
+}, { capture: true })
+useEventListener(pageRef, 'scroll', selectionQuote.close, { capture: true, passive: true })
+const hasInteractions = computed(() => !props.workspace.session.activeConversation.value?.archivedAt && !followup.value && (
+  props.workspace.questions.pending.value.length > 0 || props.workspace.questions.loadError.value || props.workspace.execution.approvalViews.value.length > 0
+))
+const dockVisible = computed(() => composerVisible.value || hasInteractions.value)
+const canvasBottomInset = computed(() => canvasFloatingDock.value && dockVisible.value ? Math.round(composerDockHeight.value) : 0)
 
 const hasNotice = computed(() => (
   !!props.workspace.status.visibleChatBlocker.value
@@ -222,7 +278,15 @@ const quoteNavigation = useChatQuoteNavigation({
     canvasRef.value?.focusNode(node.id)
     return nodeDetail.error.value ? 'unavailable' : 'opened'
   },
+  locateExternal: quote => selectionReferences?.locateMessage(quote) ?? Promise.resolve(false),
 })
+watch(() => props.viewId, (viewId, _, onCleanup) => {
+  if (!viewId || !selectionReferences)
+    return
+  onCleanup(selectionReferences.registerMessageReveal(viewId, async (quote, current) => {
+    return await quoteNavigation.revealLocal(quote, current) === 'located'
+  }))
+}, { immediate: true, flush: 'sync' })
 
 async function editNode(node: LocalConversationTreeNode) {
   if (node.kind !== 'question' || !node.messageId)
@@ -249,13 +313,11 @@ function editDetail() {
 }
 
 function openDetailArtifact(artifact: LocalArtifact) {
-  nodeDetail.close()
   emit('openNodeArtifact', artifact)
 }
 
 function openDetailChanges(id: string) {
   const changes = nodeDetail.data.value?.changeSets.find(changes => changes.changeSetId === id)
-  nodeDetail.close()
   if (changes)
     emit('openNodeChanges', changes)
   else emit('openChanges', id)
@@ -264,23 +326,25 @@ function openDetailChanges(id: string) {
 
 <template>
   <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
-    <section ref="pageRef" class="desktop-chat-page relative grid min-w-0 min-h-0 flex-1 grid-cols-[minmax(0,_1fr)] grid-rows-[minmax(0,_1fr)_auto] bg-reading text-reading-fg" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-question-preview': !composerVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode" data-theme-surface="layout">
-      <main class="desktop-chat-page__content [grid-area:content] flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
+    <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
+      <template #content>
         <DesktopConversationCanvas
           v-if="canvasVisited"
           v-show="viewMode === 'canvas'"
           ref="canvasRef"
           :active="active && viewMode === 'canvas'"
           :workspace="workspace"
-          :selected-node-id="selectedNodeId"
+          :selected-node-id="selectedNode?.id ?? null"
+          :bottom-inset="canvasBottomInset"
           @focus-composer="focusComposer"
           @open-node="nodeDetail.open"
           @open-quote="quoteNavigation.locateStored"
           @edit-node="editNode"
-          @open-node-artifact="nodeDetail.close(); emit('openNodeArtifact', $event)"
+          @open-node-artifact="emit('openNodeArtifact', $event)"
         />
         <WorkbenchSlot v-if="viewMode !== 'canvas' && isEmpty && !isLoading && workspace.welcomeEnabled.value" target="task.welcome">
           <DesktopChatWelcome
+            :style="paneHeightStyle"
             :language="language"
             :variant="welcomeVariant"
             :greeting-enabled="workspace.welcomeGreetingEnabled.value"
@@ -308,7 +372,7 @@ function openDetailChanges(id: string) {
           @select-outline-message="viewport.revealOutlineMessage"
           @scroll="(metrics, options) => viewport.handleScroll(metrics, options)"
         />
-      </main>
+      </template>
 
       <div
         v-if="detailVisible" class="desktop-chat-page__detail-resizer relative col-[2] row-[1_/_-1] justify-self-start w-[1px] z-4 cursor-col-resize" role="separator" tabindex="0" aria-orientation="vertical"
@@ -328,15 +392,13 @@ function openDetailChanges(id: string) {
         />
       </aside>
 
-      <footer v-show="composerVisible" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 min-w-0 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible ? 'detail' : 'bottom' : 'hidden'">
-        <div class="grid grid-cols-[minmax(0,_1fr)] min-w-0 w-[min(100%,_var(--buddy-chat-reading-width))] gap-[0.55rem] my-0 mx-auto">
+      <footer v-show="dockVisible" ref="composerDockRef" :style="paneHeightStyle" class="desktop-chat-page__composer-dock [grid-area:composer] relative z-2 min-w-0 flex-none pt-0 pr-[var(--buddy-chat-inline-gutter)] pb-4 pl-[var(--buddy-chat-inline-gutter)]" :data-composer-placement="composerVisible ? detailVisible && !foreignDetail ? 'detail' : 'bottom' : 'hidden'">
+        <div class="desktop-chat-page__composer-stack grid grid-cols-[minmax(0,_1fr)] min-w-0 w-[min(100%,_var(--buddy-chat-reading-width))] gap-[0.55rem] my-0 mx-auto">
           <DesktopTaskNotices
-            :change-recovery="workspace.changeRecovery"
+            v-if="composerVisible"
             :execution="workspace.execution"
             :language="language"
-            :restoration="workspace.restoration"
             :status="workspace.status"
-            @focus-composer="focusComposer"
             @open-settings="emit('openSettings', $event)"
             @select-model="openModelSelector"
           />
@@ -348,20 +410,25 @@ function openDetailChanges(id: string) {
             @cancel="cancelFollowup"
             @locate="locateFollowup"
           />
-          <div class="desktop-chat-page__composer-wrapper relative w-full min-w-0">
+          <slot name="connectionNotice" />
+          <DesktopTaskInteractions
+            v-if="hasInteractions" :execution="workspace.execution" :questions="workspace.questions"
+            :language="language" :initially-collapsed="viewMode === 'canvas'"
+          />
+          <div v-show="composerVisible" class="desktop-chat-page__composer-wrapper relative w-full min-w-0">
             <DesktopTaskComposer
+              v-if="workspace.restoration.state.value === 'ready' || (freshDraft && workspace.restoration.state.value === 'restoring')"
               ref="composerRef"
+              :workspace-unavailable="workspaceUnavailable"
+              :check-workspace="checkWorkspace"
               :composer="workspace.composer"
-              :inline-materials="(isEmpty && viewMode !== 'canvas') || hasQuestions"
+              :inline-materials="(isEmpty && viewMode !== 'canvas') || hasInteractions"
               :welcome-layout="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value"
               :skill-scope-id="workspace.session.spaceId.value"
               :focus-ready="active && composerVisible && !isLoading && workspace.status.runtimeState.value.status === 'ready'"
               :execution="workspace.execution"
               :language="language"
             >
-              <template v-if="hasQuestions" #accessory>
-                <BuddyUserQuestions class="mb-[0.55rem] max-h-[min(50cqh,calc(100cqh_-_12rem))]" :controller="workspace.questions" :language="language" :compact="viewMode === 'canvas'" @open="openQuestionInChat" />
-              </template>
               <template #decoration>
                 <DesktopWelcomeCompanion
                   v-if="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value && workspace.welcomeCompanionEnabled.value && !hasNotice"
@@ -372,15 +439,13 @@ function openDetailChanges(id: string) {
                 <slot name="composerLeadingContext" />
               </template>
             </DesktopTaskComposer>
+            <DesktopDraftRestorationNotice v-if="composerVisible" :language="language" :restoration="workspace.restoration" @resolved="focusComposer" />
           </div>
         </div>
       </footer>
-      <ChatSelectionQuoteMenu
-        :root="pageRef" :language="language" :owner-key="quoteOwnerKey" :disabled="quoteDisabled"
-        :add-quote="quote => composerRef?.quote(quote) ?? 'unavailable'" @accepted="focusComposer"
-      />
+      <ResourceSelectionQuoteMenu v-if="selectionQuote.enabled" :selection="selectionQuote" :language="language" />
       <div v-if="detailResize.dragging.value" class="absolute inset-0 z-3 cursor-col-resize" />
-    </section>
+    </DesktopChatPageFrame>
   </DesktopRuntimePane>
 </template>
 
@@ -391,11 +456,6 @@ function openDetailChanges(id: string) {
   text-decoration: underline;
 }
 
-.desktop-chat-page {
-  grid-template-areas: 'content' 'composer';
-  container: desktop-chat-page / inline-size;
-}
-
 .desktop-chat-page.is-loading {
   visibility: hidden;
 }
@@ -403,12 +463,12 @@ function openDetailChanges(id: string) {
 .desktop-chat-page.is-empty {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
   align-items: center;
   padding: 1.5rem 0 4.5rem;
   box-sizing: border-box;
 
-  .desktop-chat-page__content {
+  :deep(.desktop-chat-page__content) {
     flex: none;
     width: 100%;
     overflow: visible;
@@ -422,30 +482,110 @@ function openDetailChanges(id: string) {
   }
 }
 
-.desktop-chat-page__messages {
-  min-height: 0;
-  flex: 1;
-}
-
 .desktop-chat-page.has-node-detail {
   grid-template-columns: minmax(0, 1fr) var(--conversation-detail-width);
   grid-template-areas: 'content detail' 'content composer';
 }
 
-.desktop-chat-page.is-question-preview { grid-template-rows: minmax(0, 1fr); grid-template-areas: 'content detail'; }
-.desktop-chat-page__detail-resizer { touch-action: none; }
-.desktop-chat-page__detail-resizer::before { position: absolute; content: ''; inset: 0 -4px; }
-.desktop-chat-page__detail-resizer:hover, .desktop-chat-page__detail-resizer:focus-visible, .is-resizing-detail .desktop-chat-page__detail-resizer { background: var(--buddy-focus-ring); outline: none; }
-.desktop-chat-page.is-resizing-detail { user-select: none; }
+.desktop-chat-page.is-canvas-floating-dock {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'content';
+}
 
-.has-node-detail .desktop-chat-page__composer-dock {
+.desktop-chat-page.is-canvas-floating-dock.has-node-detail {
+  grid-template-areas: 'content detail';
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-dock {
+  grid-area: content;
+  align-self: end;
+  background: transparent;
+  pointer-events: none;
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack > * {
+  pointer-events: auto;
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper {
+  pointer-events: none;
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.chat-message-queue),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.desktop-chat-composer__accessory),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.desktop-chat-composer__materials:not(.is-floating)),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.desktop-chat-composer) {
+  pointer-events: auto;
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.desktop-chat-composer) {
+  box-shadow: var(--buddy-shadow-overlay);
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.desktop-chat-composer__footer) {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  text-shadow: 0 0 8px var(--buddy-surface-base), 0 0 4px var(--buddy-surface-base);
+  pointer-events: auto;
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack :deep(.desktop-followup-context) {
+  background:
+    linear-gradient(var(--buddy-accent-surface-subtle), var(--buddy-accent-surface-subtle)),
+    var(--buddy-surface-raised);
+  box-shadow: var(--buddy-shadow-soft);
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack :deep(.desktop-chat-page__editing) {
+  background:
+    linear-gradient(var(--buddy-accent-surface), var(--buddy-accent-surface)),
+    var(--buddy-surface-raised);
+  box-shadow: var(--buddy-shadow-soft);
+}
+
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack :deep(.desktop-approval-card),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack :deep(.buddy-user-question-card),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-stack :deep(.desktop-chat-page__alert),
+.desktop-chat-page.is-canvas-floating-dock .desktop-chat-page__composer-wrapper :deep(.chat-message-queue) {
+  box-shadow: var(--buddy-shadow-soft);
+}
+
+.desktop-chat-page.is-detail-only {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'content detail';
+}
+
+.desktop-chat-page__detail-resizer {
+  touch-action: none;
+}
+
+.desktop-chat-page__detail-resizer::before {
+  position: absolute;
+  content: '';
+  inset: 0 -4px;
+}
+
+.desktop-chat-page__detail-resizer:hover,
+.desktop-chat-page__detail-resizer:focus-visible,
+.is-resizing-detail .desktop-chat-page__detail-resizer {
+  background: var(--buddy-focus-ring);
+  outline: none;
+}
+
+.desktop-chat-page.is-resizing-detail {
+  user-select: none;
+}
+
+.has-node-detail:not(.is-foreign-detail) .desktop-chat-page__composer-dock {
   border-left: 1px solid var(--buddy-border-subtle);
+  background: var(--buddy-surface-base);
   padding: 8px 12px 12px;
 }
 
-@container task-pane (max-height: 620px) {
-  .desktop-chat-page {
-    --desktop-chat-composer-editor-max-height: calc(35cqh - 5rem);
+@container task-pane style(--task-pane-short: 1) {
+  .desktop-chat-page__composer-dock {
+    --desktop-chat-composer-editor-max-height: calc(var(--task-pane-height) * 0.35 - 5rem);
   }
 
   .desktop-chat-page.is-empty {

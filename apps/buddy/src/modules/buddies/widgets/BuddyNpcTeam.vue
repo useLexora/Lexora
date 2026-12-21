@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
+import type { BuddySummary } from '@buddy-shared/buddies/buddyApi'
 import type { BuddySettings } from '@buddy-shared/buddies/buddySettings'
 import { Add20Regular, Dismiss20Regular, PeopleTeam20Regular } from '@vicons/fluent'
 import { NButton, NInputNumber, NScrollbar, NSwitch, NTooltip } from 'naive-ui'
@@ -12,7 +12,7 @@ import BuddyAvatar from './BuddyAvatar.vue'
 import BuddyNpcRecruitDialog from './BuddyNpcRecruitDialog.vue'
 import BuddySettingsSection from './BuddySettingsSection.vue'
 
-const props = defineProps<{ buddies: readonly LocalBuddy[], disabled: boolean }>()
+const props = defineProps<{ buddies: readonly BuddySummary[], disabled: boolean }>()
 const enabled = defineModel<boolean>('enabled', { required: true })
 const npcIds = defineModel<string[]>('npcIds', { required: true })
 const concurrency = defineModel<BuddySettings['npcConcurrency']>('concurrency', { required: true })

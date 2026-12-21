@@ -4,6 +4,7 @@ import type {
   BrowserActParams,
   BrowserActResult,
   BrowserCapabilityActParams,
+  BrowserCapabilityActToolInput,
   BrowserCloseResult,
   BrowserErrorCode,
   BrowserObservation,
@@ -24,7 +25,11 @@ import type {
   BrowserValidateActionResult,
   BrowserWaitSpec,
 } from '../../../shared/browser'
+import type { BrowserTabsResult } from '../../../shared/browser/results'
+import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
+import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { BrowserActionClassification } from '../approvals/browser/classifyBrowserAction'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type {
@@ -32,7 +37,9 @@ import type {
   OpenBrowserUrlInput,
 } from './BrowserHostClient'
 import { createHash, randomUUID } from 'node:crypto'
-import { getBrowserActionRef } from '../../../shared/browser'
+import { getBrowserActionRef, supportsBrowserTargetAction } from '../../../shared/browser'
+import { browserActionDisplayKind } from '../../../shared/browser/actions'
+import { sameBrowserExecution } from '../../../shared/browser/session'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { classifyBrowserAction } from '../approvals/browser/classifyBrowserAction'
@@ -49,7 +56,7 @@ export type BrowserCapabilityOpenTarget = {
 
 export type BrowserCapabilityObserveInput = Omit<BrowserObserveParams, 'owner' | 'pageId' | 'sessionId'>
 
-export type BrowserCapabilityActInput = BrowserCapabilityActParams
+export type BrowserCapabilityActInput = BrowserCapabilityActToolInput
 
 export type BrowserCapabilityActionClassificationResult
   = (BrowserActionClassification & {
@@ -62,12 +69,14 @@ export type BrowserActionApprovalValidationResult
     | null
 
 export interface BrowserCapabilityHost {
+  workspace?: (input: BrowserWorkspaceParams, signal?: AbortSignal, authorize?: NetworkAuthorizer) => Promise<BrowserTabsResult>
   acquireControl: (
     input: BrowserAcquireControlParams,
   ) => Promise<BrowserAcquireControlResult>
   act: (input: BrowserActParams) => Promise<BrowserActResult>
   cancel: (conversationId: string, owner: BrowserPageOwner) => Promise<BrowserCloseResult>
   close: (sessionId: string, owner?: BrowserPageOwner) => Promise<BrowserCloseResult>
+  findSession?: (conversationId: string, owner: BrowserPageOwner) => Promise<BrowserStateResult>
   getState: (sessionId: string, owner?: BrowserPageOwner) => Promise<BrowserStateResult>
   observe: (input: BrowserObserveParams) => Promise<BrowserObserveResult>
   read: (input: BrowserReadParams) => Promise<BrowserReadResult>
@@ -88,6 +97,7 @@ export interface BrowserCapabilityServiceOptions {
   conversationId: string
   getGrants: () => readonly DirectoryGrant[]
   host: BrowserCapabilityHost
+  linuxWorkspace?: LinuxWorkspace
 }
 
 type BrowserFailure = Extract<BrowserStateResult, { ok: false }>
@@ -128,7 +138,7 @@ export class BrowserCapabilityService {
   #revision = 0
   #disposing: Promise<void> | undefined
   readonly #conversationId: string
-  readonly #getGrants: () => readonly DirectoryGrant[]
+  readonly #getGrants?: () => readonly DirectoryGrant[]
   readonly #host: BrowserCapabilityHost
   #policyObservation: BrowserPolicyObservation | null = null
   #sessionId: string | null = null
@@ -140,15 +150,20 @@ export class BrowserCapabilityService {
   constructor(options: BrowserCapabilityServiceOptions) {
     this.#conversationId = options.conversationId
     this.#getOwner = options.getOwner
-    this.#getGrants = options.getGrants
+    this.#getGrants = options.linuxWorkspace ? undefined : options.getGrants
     this.#host = options.host
   }
 
   get snapshot() { return copyEventSnapshot({ revision: this.#revision, stopping: this.#shutdown.signal.aborted, pending: this.#pending.size, ...this.#binding() }) }
 
-  open(target: BrowserCapabilityOpenTarget, grants = this.#getGrants(), signal?: AbortSignal): Promise<BrowserOpenResult> {
+  open(target: BrowserCapabilityOpenTarget, grants?: readonly DirectoryGrant[], signal?: AbortSignal): Promise<BrowserOpenResult> {
     const captured = copyEventSnapshot(target)
-    const capturedGrants = grants.map(cloneGrant)
+    let capturedGrants: readonly DirectoryGrant[] = []
+    if (captured.kind === 'local-file') {
+      if (!this.#getGrants)
+        return Promise.resolve({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED', reason: 'UNSUPPORTED_PROTOCOL', recovery: null } })
+      capturedGrants = (grants ?? this.#getGrants()).map(cloneGrant)
+    }
     return this.#queue(() => this.#open(captured, capturedGrants), signal)
   }
 
@@ -257,35 +272,29 @@ export class BrowserCapabilityService {
   classifyAction(
     input: BrowserCapabilityActInput,
   ): BrowserCapabilityActionClassificationResult {
-    const observation = this.#policyObservation
-    if (
-      !sameOwner(this.#owner, this.#getOwner())
-      || !observation
-      || observation.pageId !== input.pageId
-      || observation.observationId !== input.observationId
-      || observation.documentRevision !== input.documentRevision
-    ) {
+    const resolved = this.#resolveActInput(input)
+    if (!resolved)
       return staleClassification()
-    }
-    const ref = getBrowserActionRef(input.action)
+    const observation = this.#policyObservation!
+    const ref = getBrowserActionRef(resolved.action)
     const target = ref ? observation.elements.get(ref) ?? null : null
-    if (ref && (!target || target.frameId !== input.frameId))
+    if (ref && (!target || target.frameId !== resolved.frameId))
       return staleClassification()
     const classification = classifyBrowserAction({
-      action: input.action,
+      action: resolved.action,
       observationContainsHumanInput: observation.observationContainsHumanInput,
       target,
     })
     if ('blocked' in classification)
       return classification
-    if (target && !supportsObservedAction(target, input.action)) {
+    if (target && !supportsBrowserTargetAction(target, resolved.action)) {
       return staleClassification()
     }
     if (classification.access === 'interaction') {
       return {
         ...classification,
         approvalReview: createBrowserApprovalReview(
-          input,
+          resolved,
           observation,
           target,
         ),
@@ -301,7 +310,12 @@ export class BrowserCapabilityService {
   }
 
   async #validateActionApproval(input: BrowserCapabilityActInput, expectedReview: BrowserApprovalReviewInput): Promise<BrowserActionApprovalValidationResult> {
-    const classification = this.classifyAction(input)
+    const resolved = this.#resolveActInput(input)
+    if (!resolved) {
+      this.#setPolicy(null)
+      return staleApprovalValidation()
+    }
+    const classification = this.classifyAction(resolved)
     if (
       'blocked' in classification
       || !classification.approvalReview
@@ -318,7 +332,7 @@ export class BrowserCapabilityService {
       this.#setPolicy(null)
       return staleApprovalValidation()
     }
-    const result = await this.#host.validateAction({ ...input, owner: this.#owner!, sessionId })
+    const result = await this.#host.validateAction({ ...resolved, owner: this.#owner!, sessionId })
     if (!result.ok) {
       this.#setPolicy(null)
       this.#clearUnavailableBinding(result.error.code)
@@ -341,15 +355,16 @@ export class BrowserCapabilityService {
 
   async #act(input: BrowserCapabilityActInput, signal: AbortSignal, operationId: string): Promise<BrowserActResult> {
     signal.throwIfAborted()
+    const resolved = this.#resolveActInputForDispatch(input)
     const state = await this.#getState()
     if (!state.ok)
       return state
-    if (state.state.pageId !== input.pageId)
+    if (!resolved || state.state.pageId !== resolved.pageId)
       return targetStale()
 
     const acquired = await this.#host.acquireControl({
       owner: this.#owner!,
-      pageId: input.pageId,
+      pageId: resolved.pageId,
       sessionId: state.state.sessionId,
     })
     if (!acquired.ok) {
@@ -369,7 +384,7 @@ export class BrowserCapabilityService {
       this.#setBinding(null)
       return sessionNotFound()
     }
-    if (lease.pageId !== input.pageId) {
+    if (lease.pageId !== resolved.pageId) {
       await this.#releaseControl(releaseInput, operationId, signal)
       return targetStale()
     }
@@ -387,7 +402,7 @@ export class BrowserCapabilityService {
       this.#publish({ kind: 'action', operationId, phase: 'dispatched', cancelled: signal.aborted })
       const response = this.#track(async () => {
         try {
-          const result = await this.#host.act({ ...input, owner: this.#owner!, controlEpoch: lease.controlEpoch, sessionId: lease.sessionId })
+          const result = await this.#host.act({ ...resolved, owner: this.#owner!, controlEpoch: lease.controlEpoch, sessionId: lease.sessionId })
           this.#publish({ kind: 'action', operationId, phase: 'response-received', accepted: result.ok, cancelled: signal.aborted })
           return result
         }
@@ -427,9 +442,23 @@ export class BrowserCapabilityService {
   getState(): Promise<BrowserStateResult> { return this.#queue(() => this.#getState()) }
 
   async #getState(): Promise<BrowserStateResult> {
-    const sessionId = this.#sessionId
-    if (!sessionId)
-      return sessionNotFound()
+    let sessionId = this.#sessionId
+    if (!sessionId) {
+      if (!this.#host.findSession || !this.#owner)
+        return sessionNotFound()
+      const recovered = await this.#host.findSession(this.#conversationId, this.#owner)
+      if (!recovered.ok)
+        return recovered
+      if (
+        recovered.state.conversationId !== this.#conversationId
+        || !sameOwner(recovered.state.owner, this.#owner)
+      ) {
+        return sessionNotFound()
+      }
+      sessionId = recovered.state.sessionId
+      this.#setBinding(sessionId)
+      return recovered
+    }
     const result = await this.#host.getState(sessionId, this.#owner!)
     if (!result.ok) {
       this.#clearUnavailableBinding(result.error.code)
@@ -446,12 +475,81 @@ export class BrowserCapabilityService {
     return result
   }
 
+  #resolveActInput(input: BrowserCapabilityActInput): BrowserCapabilityActParams | null {
+    const observation = this.#policyObservation
+    if (!sameOwner(this.#owner, this.#getOwner()) || !observation)
+      return null
+    const pageId = input.pageId ?? observation.pageId
+    const observationId = input.observationId ?? observation.observationId
+    const documentRevision = input.documentRevision ?? observation.documentRevision
+    if (
+      observation.pageId !== pageId
+      || observation.observationId !== observationId
+      || observation.documentRevision !== documentRevision
+    ) {
+      return null
+    }
+    let action = input.action
+    if (action.kind === 'press' && !action.ref && observation.observationContainsHumanInput) {
+      const focused = [...observation.elements.values()].filter(element => element.states.includes('focused'))
+      if (focused.length === 1 && !focused[0].inputMode && supportsBrowserTargetAction(focused[0], action))
+        action = { ...action, ref: focused[0].ref }
+    }
+    const ref = getBrowserActionRef(action)
+    if (ref) {
+      const target = observation.elements.get(ref) ?? null
+      if (!target)
+        return null
+      const frameId = input.frameId ?? target.frameId
+      if (target.frameId !== frameId)
+        return null
+      return {
+        action,
+        documentRevision,
+        frameId,
+        observationId,
+        pageId,
+      }
+    }
+    return {
+      action: input.action,
+      documentRevision,
+      ...(input.frameId ? { frameId: input.frameId } : {}),
+      observationId,
+      pageId,
+    }
+  }
+
+  #resolveActInputForDispatch(input: BrowserCapabilityActInput): BrowserCapabilityActParams | null {
+    const resolved = this.#resolveActInput(input)
+    if (resolved)
+      return resolved
+    if (
+      input.pageId === undefined
+      || input.observationId === undefined
+      || input.documentRevision === undefined
+    ) {
+      return null
+    }
+    const ref = getBrowserActionRef(input.action)
+    if (ref && !input.frameId)
+      return null
+    return {
+      action: input.action,
+      documentRevision: input.documentRevision,
+      ...(ref && input.frameId ? { frameId: input.frameId } : {}),
+      observationId: input.observationId,
+      pageId: input.pageId,
+    }
+  }
+
   close(): Promise<BrowserCloseResult> { return this.#queue(() => this.#close()) }
 
   async #close(): Promise<BrowserCloseResult> {
-    const sessionId = this.#sessionId
-    if (!sessionId)
-      return sessionNotFound()
+    const current = await this.#getState()
+    if (!current.ok)
+      return current
+    const sessionId = current.state.sessionId
     const result = await this.#host.close(sessionId, this.#owner!)
     if (result.ok || isUnavailable(result.error.code)) {
       this.#setBinding(null)
@@ -578,7 +676,7 @@ export class BrowserCapabilityService {
 }
 
 function sameOwner(left: BrowserPageOwner | null | undefined, right: BrowserPageOwner | null | undefined): boolean {
-  return !!left && !!right && left.runId === right.runId && left.buddyId === right.buddyId
+  return !!left && !!right && sameBrowserExecution(left, right) && left.tabId === right.tabId
 }
 
 function cloneGrant(grant: DirectoryGrant): DirectoryGrant {
@@ -632,7 +730,7 @@ function createPolicyObservation(
     documentRevision: captured.documentRevision,
     elements,
     observationContainsHumanInput: captured.elements.some(
-      element => element.inputMode === 'human',
+      element => !!element.inputMode,
     ),
     observationId: captured.observationId,
     pageId: captured.pageId,
@@ -642,12 +740,12 @@ function createPolicyObservation(
 }
 
 function createBrowserApprovalReview(
-  input: BrowserCapabilityActInput,
+  input: BrowserCapabilityActParams,
   observation: BrowserPolicyObservation,
   target: BrowserObservedElement | null,
 ): BrowserApprovalReviewInput {
   const review = {
-    action: input.action.kind,
+    action: browserActionDisplayKind(input.action),
     documentRevision: observation.documentRevision,
     effect: null,
     key: input.action.kind === 'press' ? input.action.key : null,
@@ -668,7 +766,7 @@ function createBrowserApprovalReview(
 }
 
 function createBrowserActionDigest(
-  input: BrowserCapabilityActInput,
+  input: BrowserCapabilityActParams,
   review: Omit<BrowserApprovalReviewInput, 'actionDigest'>,
 ): string {
   return createHash('sha256').update(JSON.stringify({
@@ -689,26 +787,6 @@ function createBrowserActionDigest(
 
 function staleApprovalValidation(): BrowserActionApprovalValidationResult {
   return { blocked: true, reason: 'BROWSER_TARGET_STALE' }
-}
-
-function supportsObservedAction(
-  target: BrowserObservedElement,
-  action: BrowserCapabilityActInput['action'],
-): boolean {
-  switch (action.kind) {
-    case 'click':
-    case 'fill':
-    case 'select':
-    case 'type':
-      return target.actions.includes(action.kind)
-    case 'press':
-      return target.actions.length > 0
-    case 'scroll':
-    case 'wait':
-      return true
-    default:
-      return false
-  }
 }
 
 function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

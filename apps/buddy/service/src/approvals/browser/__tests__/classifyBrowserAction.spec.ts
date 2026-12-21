@@ -26,6 +26,9 @@ describe('classifyBrowserAction', () => {
     { kind: 'forward' },
     { kind: 'reload' },
     { kind: 'click', ref: 'e1' },
+    { kind: 'clickAt', x: 100, y: 200 },
+    { kind: 'dblclick', ref: 'e1' },
+    { kind: 'hover', ref: 'e1' },
     { kind: 'fill', ref: 'e1', text: 'release notes' },
     { kind: 'type', ref: 'e1', text: 'release notes' },
     { kind: 'select', ref: 'e1', values: ['one'] },
@@ -47,6 +50,8 @@ describe('classifyBrowserAction', () => {
     for (const action of [
       { kind: 'fill', ref: 'e1', text: 'not-allowed' },
       { kind: 'click', ref: 'e1' },
+      { kind: 'dblclick', ref: 'e1' },
+      { kind: 'hover', ref: 'e1' },
       { kind: 'press', ref: 'e1', key: 'Enter' },
     ] satisfies BrowserAction[]) {
       expect(classify(action, password)).toEqual({ blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' })
@@ -59,7 +64,20 @@ describe('classifyBrowserAction', () => {
       action: { key: 'Space', kind: 'press' },
       observationContainsHumanInput: true,
       target: null,
-    })).toEqual({ blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    })).toEqual({ blocked: true, reason: 'BROWSER_TARGET_REQUIRED' })
+  })
+
+  it('allows a protected password request and unrelated controls but never accepts secret text', () => {
+    const field = element({ name: 'Password', inputMode: 'password', actions: ['fillPassword'], role: 'textbox', valueState: 'empty' })
+    expect(classify({ kind: 'fillPassword', ref: 'e1' }, field)).toEqual({ access: 'interaction' })
+    expect(classify({ kind: 'fill', ref: 'e1', text: 'blocked' }, field)).toEqual({ blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    for (const action of [{ kind: 'click', ref: 'e2' }, { kind: 'press', key: 'Enter', ref: 'e2' }] satisfies BrowserAction[]) {
+      expect(classifyBrowserAction({
+        action,
+        observationContainsHumanInput: true,
+        target: element({ role: 'button', actions: ['click'], name: '添加' }),
+      })).toEqual({ access: 'interaction' })
+    }
   })
 
   it('rejects caller-supplied target metadata instead of using it to lower risk', () => {
@@ -85,7 +103,7 @@ function classify(
 ) {
   return classifyBrowserAction({
     action,
-    observationContainsHumanInput: target?.inputMode === 'human',
+    observationContainsHumanInput: !!target?.inputMode,
     target,
   })
 }

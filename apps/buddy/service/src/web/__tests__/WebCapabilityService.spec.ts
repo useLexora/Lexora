@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applicationDiagnosticSchema } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { DEFAULT_WEB_SETTINGS, WebError } from '../../../../shared/network/webProtocol'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
+import { SessionToolResults } from '../../toolResults/SessionToolResults'
 import { observeWebDiagnostics } from '../observeWebDiagnostics'
 import { WebCapabilityService } from '../WebCapabilityService'
-import { WebContentCache } from '../WebContentCache'
+import { WebContentCache, WebContentPages } from '../WebContentCache'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -26,7 +27,10 @@ async function fixture() {
   const html = '<html><body><ol id="b_results"><li class="b_algo"><h2><a href="https://example.com/doc">Source</a></h2></li></ol></body></html>'
   const options: WebCapabilityOptions = {
     paths: new BuddyDataPaths(root),
-    models: { getAuth: async () => undefined },
+    models: {
+      getAuth: async () => undefined,
+      completeSimple: async () => { throw new Error('Unexpected Codex request') },
+    },
     settings: { get: () => settings, getTavilyKey: async () => null },
     host: {
       authorize: async () => {},
@@ -147,6 +151,37 @@ describe('web capability routing', () => {
     expect(result).toMatchObject({ ok: false, code: 'WEB_ACCESS_DENIED', attempts: [{ provider: 'local' }] })
     expect(result.attempts).toHaveLength(1)
   })
+  it('continues the same UTF-8 snapshot without disclosing a Core file or accepting another session or URL', async () => {
+    const { options } = await fixture()
+    const content = `${'x'.repeat(24 * 1024 - 2)}${'🦊'.repeat(6500)}尾`
+    const url = 'https://example.org/plain'
+    options.host.get = async url => ({ bytes: new TextEncoder().encode(content), headers: new Headers({ 'content-type': 'text/plain' }), status: 200, url })
+    const service = new WebCapabilityService(options)
+    const lifetime = new AbortController()
+    const owner = { runId: 'run', branchId: 'branch', actorId: 'actor' }
+    const results = new SessionToolResults({ signal: lifetime.signal, getOwner: () => owner })
+    const pages = new WebContentPages(results)
+    try {
+      const first = await service.fetch({ url, conversationId: 'workspace', pages })
+      if (!first.ok || !first.nextCursor)
+        throw new Error('Expected a continued snapshot')
+      expect(first.contentPath).toBeNull()
+      expect(results.bytes(first.resultId!).toString()).toBe(content)
+      owner.branchId = 'other'
+      expect(() => pages.read(url, first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+      owner.branchId = 'branch'
+      expect(() => new WebContentPages().read(url, first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+      expect(() => pages.read('https://example.org/other', first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+      const second = pages.read(url, first.nextCursor)
+      const last = pages.read(url, second.nextCursor!)
+      expect(last.nextCursor).toBeNull()
+      expect(first.content + second.content + last.content).toBe(content)
+      lifetime.abort()
+      expect(() => pages.read(url, first.nextCursor!)).toThrow('WEB_CURSOR_INVALID_OR_EXPIRED')
+    }
+    finally { await service.dispose() }
+  })
+
   it('bounds concurrent cache retention without crossing conversation boundaries', async () => {
     const { options } = await fixture()
     const cache = new WebContentCache(options.paths)

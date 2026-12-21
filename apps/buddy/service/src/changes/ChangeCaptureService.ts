@@ -1,20 +1,31 @@
 import type { ChangeCoverageReason } from '../../../shared/changes/changeApi'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { LinuxMutationResult, LinuxTextChange } from '../spaces/linuxFileMutation'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
+import type { ChangeFileContent } from './captureChangeFile'
 import type {
   CapturedFileStateRecord,
   ChangeSetRecord,
   ChangeSetRepository,
   FileChangeCaptureRecord,
 } from './changeSetRepository'
+import type {
+  ChangeSnapshotMaintenanceOptions,
+  ChangeSnapshotMaintenanceSummary,
+  ChangeSnapshotPackOutcome,
+} from './ChangeSnapshotMaintenanceService'
+import type { LinuxFileScope } from './linuxFileChange'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { captureChangeFile } from './captureChangeFile'
 import { displayGrantedPath } from './changeFileContent'
+import { ChangeSnapshotMaintenanceService } from './ChangeSnapshotMaintenanceService'
+import { hashSnapshotText, readChangeSnapshot, writeContentAddressedSnapshot } from './changeSnapshotPack'
+import { describeLinuxChange } from './linuxFileChange'
+import { packCompletedChanges } from './packCompletedChanges'
 
 interface FileToolInput {
   conversationId: string
@@ -36,7 +47,7 @@ export interface ChangeInvocationInput {
   segmentId: string
   toolCallId: string
   toolName: string
-  scope: { kind: 'files', paths: readonly string[] } | { kind: 'untracked' }
+  scope: { kind: 'files', paths: readonly string[] } | LinuxFileScope | { kind: 'untracked' }
   coverage?: 'complete' | 'partial'
 }
 
@@ -105,6 +116,9 @@ export class ChangeCaptureService {
   readonly #paths: BuddyDataPaths
   readonly #repository: ChangeSetRepository
   readonly #changes: Emitter<ChangeCaptureEvent>
+  readonly #maintenance: ChangeSnapshotMaintenanceService
+  readonly #packing = new Map<string, Set<Promise<ChangeSnapshotPackOutcome>>>()
+  readonly #purging = new Set<string>()
   readonly onDidChange
   readonly #mutations = new Map<string, Promise<unknown>>()
   readonly #contexts = new Map<string, { operationId: string, conversationId?: string }>()
@@ -113,11 +127,21 @@ export class ChangeCaptureService {
   #disposed = false
   readonly #invocations = new Map<string, PendingInvocation>()
 
-  constructor(options: { paths: BuddyDataPaths, repository: ChangeSetRepository, onListenerError?: (error: unknown) => void }) {
+  constructor(options: { paths: BuddyDataPaths, repository: ChangeSetRepository, onMaintenanceFailure?: () => void, onMaintenanceDeferred?: (count: number) => void, onListenerError?: (error: unknown) => void }) {
     this.#paths = options.paths
     this.#repository = options.repository
     this.#changes = new Emitter(options.onListenerError ?? (() => console.error('CHANGE_CAPTURE_OBSERVER_FAILED')))
     this.onDidChange = this.#changes.event
+    this.#maintenance = new ChangeSnapshotMaintenanceService({
+      list: (afterId, limit) => this.#repository.snapshots?.list(afterId, limit) ?? [],
+      pack: async (changeSetId) => {
+        const outcome = await this.packChangeSet(changeSetId)
+        if (outcome.deferredFiles)
+          options.onMaintenanceDeferred?.(outcome.deferredFiles)
+        return outcome
+      },
+      onFailure: options.onMaintenanceFailure,
+    })
   }
 
   beginInvocation(input: ChangeInvocationInput): Promise<ChangeInvocationHandle> {
@@ -125,7 +149,7 @@ export class ChangeCaptureService {
     return this.#operate(request.runId, 'before', async () => {
       const now = new Date().toISOString()
       this.#ensureSet(request.runId, request.conversationId, now)
-      this.#repository.createInvocation({ id: request.invocationId, runId: request.runId, segmentId: request.segmentId, toolCallId: request.toolCallId, toolName: request.toolName, captureMode: request.scope.kind, status: 'pending', createdAt: now, completedAt: null })
+      this.#repository.createInvocation({ id: request.invocationId, runId: request.runId, segmentId: request.segmentId, toolCallId: request.toolCallId, toolName: request.toolName, captureMode: request.scope.kind === 'linux-file' ? 'files' : request.scope.kind, status: 'pending', createdAt: now, completedAt: null })
       const pending: PendingInvocation = { input: request, captures: [] }
       this.#invocations.set(request.invocationId, pending)
       try {
@@ -145,7 +169,7 @@ export class ChangeCaptureService {
     }, request.conversationId)
   }
 
-  finishInvocation(handle: ChangeInvocationHandle, outcome: { isError: boolean, started?: boolean, settlement?: 'released' | 'unknown', hasConcurrentChanges?: () => boolean }): Promise<{ complete: boolean }> {
+  finishInvocation(handle: ChangeInvocationHandle, outcome: { isError: boolean, started?: boolean, settlement?: 'released' | 'unknown', hasConcurrentChanges?: () => boolean, linuxResult?: LinuxMutationResult }): Promise<{ complete: boolean }> {
     return this.#operate(handle.runId, 'after', async () => {
       const record = this.#repository.findInvocation(handle.invocationId)
       if (!record || record.runId !== handle.runId)
@@ -154,8 +178,15 @@ export class ChangeCaptureService {
       if (!pending)
         return { complete: record.status === 'completed' }
       const { input } = pending
-      let complete = input.coverage !== 'partial' && outcome.settlement !== 'unknown'
+      const interrupted = outcome.settlement === 'unknown' || outcome.linuxResult === 'unknown'
+      let complete = input.coverage !== 'partial' && !interrupted
       try {
+        if (input.scope.kind === 'linux-file' && outcome.started !== false) {
+          if (typeof outcome.linuxResult === 'object')
+            await this.#commitLinuxChange(input, input.scope, outcome.linuxResult, outcome.isError)
+          else if (!outcome.linuxResult)
+            complete = false
+        }
         for (const captureId of pending.captures)
           await this.#finishFileTool({ ...input, captureId, isError: outcome.isError })
         const concurrent = outcome.hasConcurrentChanges?.() === true
@@ -163,7 +194,7 @@ export class ChangeCaptureService {
           complete = false
           await this.#markPartial(input, 'untracked')
         }
-        if (outcome.settlement === 'unknown')
+        if (interrupted)
           await this.#markPartial(input, 'interrupted')
         else if (!complete && input.scope.kind !== 'untracked' && !concurrent)
           await this.#markPartial(input)
@@ -195,14 +226,61 @@ export class ChangeCaptureService {
     return this.#operate(runId, 'finalize', () => this.#finalizeRun(runId))
   }
 
+  packChangeSet(setId: string): Promise<ChangeSnapshotPackOutcome> {
+    const set = this.#repository.findVisibleSetById(setId)
+    if (!set || this.#purging.has(set.conversationId) || !this.#repository.snapshots)
+      return Promise.resolve({ packed: false, removedFiles: 0, deferredFiles: 0 })
+    const store = this.#repository.snapshots
+    const pending = this.#operate(set.runId, 'pack', async () => {
+      const current = this.#repository.findVisibleSetById(setId)
+      if (current?.status !== 'completed' || this.#purging.has(set.conversationId))
+        return { packed: false, removedFiles: 0, deferredFiles: 0 }
+      return packCompletedChanges(this.#paths, current, this.#repository.listCaptures(setId), store)
+    })
+    const active = this.#packing.get(set.conversationId) ?? new Set()
+    active.add(pending)
+    this.#packing.set(set.conversationId, active)
+    return pending.finally(() => {
+      active.delete(pending)
+      if (!active.size)
+        this.#packing.delete(set.conversationId)
+    })
+  }
+
+  async withConversationPurge<T>(conversationId: string, purge: () => Promise<T>): Promise<T> {
+    if (this.#purging.has(conversationId))
+      throw new Error('CONVERSATION_RESOURCES_BUSY')
+    this.#purging.add(conversationId)
+    try {
+      await Promise.allSettled(this.#packing.get(conversationId) ?? [])
+      return await purge()
+    }
+    finally { this.#purging.delete(conversationId) }
+  }
+
+  startMaintenance(options?: ChangeSnapshotMaintenanceOptions): void {
+    if (this.#disposed)
+      return
+    this.#maintenance.start(options)
+  }
+
+  stopMaintenance(): Promise<void> {
+    return this.#maintenance.stop()
+  }
+
+  packPendingChangeSets(): Promise<ChangeSnapshotMaintenanceSummary> {
+    return this.#maintenance.drain()
+  }
+
   async dispose(): Promise<void> {
     this.#disposed = true
+    await this.#maintenance.stop()
     await Promise.allSettled([...this.#mutations.values()])
     this.#invocations.clear()
     this.#changes.dispose()
   }
 
-  #operate<T>(runId: string, phase: 'before' | 'after' | 'coverage' | 'finalize', operation: () => Promise<T>, conversationId?: string): Promise<T> {
+  #operate<T>(runId: string, phase: 'before' | 'after' | 'coverage' | 'finalize' | 'pack', operation: () => Promise<T>, conversationId?: string): Promise<T> {
     if (this.#disposed)
       return Promise.reject(new Error('CHANGE_CAPTURE_STOPPED'))
     const previous = this.#mutations.get(runId) ?? Promise.resolve()
@@ -217,8 +295,10 @@ export class ChangeCaptureService {
         return await operation()
       }
       catch (error) {
-        const unconfirmed = phase === 'coverage' || (error instanceof ChangeCaptureError && error.code === 'CHANGE_COVERAGE_UNCONFIRMED')
-        this.#publish(runId, { kind: unconfirmed ? 'coverage-unconfirmed' : 'operation-failed', errorCode: unconfirmed ? 'CHANGE_COVERAGE_UNCONFIRMED' : 'CHANGE_CAPTURE_FAILED' })
+        if (phase !== 'pack') {
+          const unconfirmed = phase === 'coverage' || (error instanceof ChangeCaptureError && error.code === 'CHANGE_COVERAGE_UNCONFIRMED')
+          this.#publish(runId, { kind: unconfirmed ? 'coverage-unconfirmed' : 'operation-failed', errorCode: unconfirmed ? 'CHANGE_COVERAGE_UNCONFIRMED' : 'CHANGE_CAPTURE_FAILED' })
+        }
         throw error
       }
       finally {
@@ -305,6 +385,31 @@ export class ChangeCaptureService {
     this.#refreshFileCount(input.runId, now)
   }
 
+  async #commitLinuxChange(input: ChangeInvocationInput, scope: LinuxFileScope, change: LinuxTextChange, isError: boolean): Promise<void> {
+    const { relativePath, directoryGrantId, before, after } = describeLinuxChange(scope, change)
+    const captureId = randomUUID()
+    const previous = before ? await this.#saveSnapshot(input, before) : emptyState('missing')
+    const current = await this.#saveSnapshot(input, after)
+    const now = new Date().toISOString()
+    this.#repository.createCapture({
+      id: captureId,
+      changeSetId: input.runId,
+      invocationId: input.invocationId,
+      toolCallId: input.toolCallId,
+      toolName: input.toolName,
+      directoryGrantId,
+      canonicalPath: null,
+      relativePath,
+      before: previous,
+      after: current,
+      status: 'completed',
+      toolReportedError: isError,
+      createdAt: now,
+      completedAt: now,
+    })
+    this.#publish(input.runId, { kind: 'capture-committed', phase: 'after', captureId, toolCallId: input.toolCallId })
+  }
+
   async #markPartial(input: { conversationId: string, runId: string }, reason: ChangeCoverageReason = 'capture_failed'): Promise<void> {
     const now = new Date().toISOString()
     this.#ensureSet(input.runId, input.conversationId, now)
@@ -325,6 +430,7 @@ export class ChangeCaptureService {
     const count = aggregateCaptures(captures).length
     if (this.#repository.finalizeSet(runId, count, now))
       this.#publish(runId, { kind: 'finalized', count })
+    this.#maintenance.wake(runId)
   }
 
   async #finalizeRun(runId: string): Promise<void> {
@@ -340,6 +446,7 @@ export class ChangeCaptureService {
     const count = aggregateCaptures(captures).length
     if (this.#repository.finalizeSet(runId, count, now))
       this.#publish(runId, { kind: 'finalized', count })
+    this.#maintenance.wake(runId)
   }
 
   listSummariesForRuns(runIds: readonly string[]): LocalChangeSetSummary[] {
@@ -382,7 +489,8 @@ export class ChangeCaptureService {
       const set = setsByRun.get(runId)
       return set ? this.#repository.listCaptures(set.id) : []
     }).sort((left, right) => (left.invocation?.sequence ?? 0) - (right.invocation?.sequence ?? 0))
-    const files = await Promise.all(aggregateCaptures(captures).map(change => this.#toFileDetail(change)))
+    const packCache = new Map<string, Promise<Map<string, string> | null>>()
+    const files = await Promise.all(aggregateCaptures(captures).map(change => this.#toFileDetail(change, packCache)))
     return {
       coverage: sets.some(set => set.coverage === 'partial') ? 'partial' as const : 'complete' as const,
       coverageReasons: [...new Set(sets.flatMap(set => set.coverageReasons ?? []))],
@@ -441,31 +549,31 @@ export class ChangeCaptureService {
       await this.#markPartial(input)
       return emptyState('unavailable')
     }
+    return this.#saveSnapshot(input, state)
+  }
+
+  async #saveSnapshot(input: { conversationId: string, runId: string }, state: ChangeFileContent): Promise<CapturedFileStateRecord> {
     const { snapshotText, ...capture } = state
     if (snapshotText === null)
       return { ...capture, snapshotPath: null }
-    const snapshotPath = this.#paths.changeSnapshot(
-      input.conversationId,
-      input.runId,
-      input.captureId,
-      input.side,
-    )
-    await mkdir(this.#paths.conversationChangesDirectory(input.conversationId, input.runId), {
-      mode: 0o700,
-      recursive: true,
-    })
-    await writeFile(snapshotPath, snapshotText, { flag: 'wx', mode: 0o600 })
+    const contentHash = hashSnapshotText(snapshotText)
+    const directory = this.#paths.conversationChangesDirectory(input.conversationId, input.runId)
+    const snapshotPath = this.#paths.changeContentSnapshot(input.conversationId, input.runId, contentHash)
+    await writeContentAddressedSnapshot(directory, snapshotPath, snapshotText)
     return { ...capture, snapshotPath }
   }
 
-  async #toFileDetail(change: AggregatedChange): Promise<LocalFileChangeDetail> {
+  async #toFileDetail(
+    change: AggregatedChange,
+    packCache: Map<string, Promise<Map<string, string> | null>>,
+  ): Promise<LocalFileChangeDetail> {
     let preview = resolvePreview(change.before, change.after)
     let beforeText: string | null = null
     let afterText: string | null = null
     if (preview === 'text') {
       [beforeText, afterText] = await Promise.all([
-        readSnapshot(change.before),
-        readSnapshot(change.after),
+        readSnapshot(change.before, packCache),
+        readSnapshot(change.after, packCache),
       ])
       if (beforeText === null || afterText === null) {
         preview = 'unavailable'
@@ -584,17 +692,15 @@ function resolvePreview(
   return 'text'
 }
 
-async function readSnapshot(state: CapturedFileStateRecord): Promise<string | null> {
+async function readSnapshot(
+  state: CapturedFileStateRecord,
+  packCache?: Map<string, Promise<Map<string, string> | null>>,
+): Promise<string | null> {
   if (state.kind === 'missing')
     return ''
   if (state.kind !== 'text' || !state.snapshotPath)
     return null
-  try {
-    return await readFile(state.snapshotPath, 'utf8')
-  }
-  catch {
-    return null
-  }
+  return readChangeSnapshot(state.snapshotPath, packCache)
 }
 
 function languageFromPath(path: string): string | null {

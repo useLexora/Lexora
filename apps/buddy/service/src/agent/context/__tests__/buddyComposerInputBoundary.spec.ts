@@ -572,7 +572,7 @@ async function createFixture(options: {
   const provider = options.provider ?? 'openai'
   if (provider !== 'openai-codex')
     await modelRuntime.setRuntimeApiKey(provider, 'offline-test-only')
-  const catalogModel = modelRuntime.getModel(provider, provider === 'openai' ? 'gpt-4o-mini' : provider === 'openai-codex' ? 'gpt-6.1-sol' : 'claude-sonnet-4-5')
+  const catalogModel = modelRuntime.getModel(provider, provider === 'openai' ? 'gpt-4o-mini' : provider === 'openai-codex' ? 'gpt-6.1-sol' : 'claude-sonnet-4-6')
   if (!catalogModel)
     throw new Error('Missing installed model fixture')
   const model = { ...catalogModel, pdfInput: true, toolCall: options.toolCall, contextWindow: options.contextWindow ?? catalogModel.contextWindow }
@@ -628,7 +628,7 @@ async function createFixture(options: {
         : [],
       createInputReferenceExtension(inputReferences),
       createOutputPresentationExtension({
-        artifactService: { presentOutputs: async () => [{ id: 'offline-artifact-1' }] },
+        artifactService: { presentOutputs: async () => [{ id: 'offline-artifact-1', kind: 'file', name: 'report.txt', mimeType: 'text/plain' }] },
         conversationId: 'conversation-1',
         cwd: root,
         getRunId: () => runContext.current?.runId,

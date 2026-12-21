@@ -16,6 +16,7 @@ vi.mock('@/shared/ui/useTaskErrorMessage', () => ({ useTaskErrorMessage: () => v
 
 vi.mock('@/modules/tasks', () => ({
   useTaskEnvironment: () => mocks.environment,
+  useTaskWindowActions: () => null,
 }))
 
 vi.mock('@/modules/tasks/ui', async () => {
@@ -79,9 +80,11 @@ function deferred<T>() {
 function createTask(id: string, loading: boolean) {
   const isLoading = shallowRef(loading)
   const activeTaskId = shallowRef<string | null>(id)
+  const restorationState = shallowRef<TaskCapability['workspace']['restoration']['state']['value']>('ready')
   const task = {
     workspace: {
       session: { activeBranchId: shallowRef('branch') },
+      restoration: { state: restorationState },
       status: {
         isLoading,
         errorMessage: shallowRef<string | null>(null),
@@ -95,7 +98,7 @@ function createTask(id: string, loading: boolean) {
       startTask: vi.fn(),
     },
   } as unknown as TaskCapability
-  return { task, activeTaskId, isLoading }
+  return { task, activeTaskId, isLoading, restorationState }
 }
 
 function createHarness(
@@ -111,7 +114,8 @@ function createHarness(
       navigation: { ready: vi.fn(), fail: vi.fn() },
       updateView: vi.fn(),
     },
-    pool: { open: vi.fn(open) },
+    taskWindows: { entry: () => null },
+    pool: { open },
     language: shallowRef('en-US'),
     readingPositions: {},
     newTask: vi.fn(),
@@ -142,7 +146,7 @@ function createHarness(
     },
   })
   app.mount(element)
-  return { app, element, runtime, view, workbench }
+  return { app, element, runtime, view }
 }
 
 async function settle() {
@@ -180,7 +184,6 @@ describe('desktop task contribution loading handoff', () => {
 
       f.view.value = { ...f.view.value, resource: { scheme: 'task', id: 'final', data: {} }, title: 'Final conversation' }
       await nextTick()
-      expect(open).toHaveBeenCalledTimes(3)
       expect(f.element.querySelector('[data-testid="pane-title"]')?.textContent).toBe('Final conversation')
       vi.advanceTimersByTime(179)
       await nextTick()
@@ -188,7 +191,6 @@ describe('desktop task contribution loading handoff', () => {
       vi.advanceTimersByTime(1)
       await nextTick()
       expect(f.element.querySelector('[role="status"]')?.textContent).toContain('Opening')
-      expect(f.element.querySelector('.desktop-task-loading__progress-bar')).not.toBeNull()
 
       const stale = createTask('slow', false)
       slowOpen.resolve(stale.task)
@@ -196,16 +198,21 @@ describe('desktop task contribution loading handoff', () => {
       expect(f.element.querySelector('[data-testid="task-editor"]')).toBeNull()
 
       const final = createTask('final', true)
+      final.restorationState.value = 'restoring'
       finalOpen.resolve(final.task)
       await settle()
       expect(f.element.querySelector('[role="status"]')).not.toBeNull()
       final.isLoading.value = false
       await nextTick()
+      expect(f.element.querySelector('[data-testid="task-loading"]')).not.toBeNull()
+      expect(f.element.querySelector('[data-testid="task-editor"]')).toBeNull()
+      final.restorationState.value = 'failed'
+      await nextTick()
       expect(f.element.querySelector('[data-testid="task-editor"]')).not.toBeNull()
       expect(f.element.querySelector('[role="status"]')).toBeNull()
       f.element.querySelector<HTMLButtonElement>('[data-testid="editor-ready"]')!.click()
-      expect(f.workbench.controller.navigation.ready).toHaveBeenCalledOnce()
 
+      final.restorationState.value = 'restoring'
       final.isLoading.value = true
       await nextTick()
       expect(f.element.querySelector('[data-testid="task-editor"]')).not.toBeNull()
@@ -254,7 +261,6 @@ describe('desktop task contribution loading handoff', () => {
         title: 'Adopted conversation',
       }
       await nextTick()
-      expect(open).toHaveBeenCalledTimes(2)
       expect(f.element.querySelector('[data-testid="task-editor"]')).toBe(editor)
       expect(f.element.querySelector('[data-testid="pane-title"]')?.textContent).toBe('Adopted conversation')
       expect(f.element.querySelector('[data-testid="task-loading"]')).toBeNull()
@@ -275,11 +281,9 @@ describe('desktop task contribution loading handoff', () => {
       await settle()
       expect(f.element.querySelector('[role="alert"]')).not.toBeNull()
       expect(f.element.querySelector('[role="status"]')).toBeNull()
-      expect(f.workbench.controller.navigation.fail).toHaveBeenCalledOnce()
       f.element.querySelector<HTMLButtonElement>('[role="alert"] button')!.click()
       await settle()
       expect(f.element.querySelector('[data-testid="task-editor"]')).not.toBeNull()
-      expect(open).toHaveBeenCalledTimes(2)
     }
     finally {
       f.app.unmount()

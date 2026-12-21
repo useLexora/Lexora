@@ -15,7 +15,9 @@
 
 每种方式的 `requestDefault` 缺省为 `true`，安装确认页预勾选对应关联；设置为 `false` 时不预选，用户仍可主动勾选。该字段不影响文件权限或撤销已有默认。确认安装应用最终选择，更新的关联在新版本生效时应用。相同后缀和方式有多个处理器时，优先保留本插件中已经作为默认的处理器，否则按声明顺序预选第一个申请者。停用、失败、卸载时保留偏好，只回退内置处理器，不自动选择其他第三方。
 
-`contributes.launchers` 提供“+”启动入口（最多16项），引用本插件的 `context` 视图，资源模式为 `none` 或 `optional-file`。启动时 `context.resource` 为 `null`；文件打开则传入文件资源。两个入口独立引用视图，文件打开无需注册或调用 launcher。
+`contributes.launchers` 最多提供 16 个入口，引用本插件的 `context` 视图，资源模式为 `none` 或 `optional-file`。省略 `target` 时，入口位于资源面板的「＋」菜单和空白页。`files.sidebar` 在文件管理右侧打开视图，`resource.header` 从资源面板顶部打开独立标签。需要从「＋」菜单打开绑定当前目录的仓库视图时，使用 `resource.menu`。入口启动时 `context.resource` 为 `null`，直接打开文件时传入文件资源。文件打开无需注册或调用 launcher。
+
+入口图标 `icon` 可选 `branch`、`graph`、`folder`、`changes`。可在 `localizations.<locale>.launcherTitles` 按入口 ID 提供本地化标题。省略图标时沿用插件图标，仓库标签页与入口共用同一图标。以上三个指定了 `target` 的入口可通过 `permissions.data` 单独申请[仓库数据](./data.md)，无需文件资源或命令执行权限。
 
 共用同一视图时，让视图接受可选文件并处理有文件、无文件两种状态：
 

@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { PairedDevice } from '../../../shared/privateNetwork/management'
+import type { PairedDevice, PairingCode } from '../../../shared/privateNetwork/management'
 import type { TrustedProductContext } from '../../../shared/productProtocol/identity'
 import type { TrustedCommandPrincipal } from '../commands/CommandAdmissionService'
 import { Buffer } from 'node:buffer'
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Emitter } from '../../../shared/events/Emitter'
 import { PRIVATE_NETWORK_LIMITS as limits } from '../../../shared/privateNetwork/limits'
-import { deviceCredentialSchema, deviceProfileSchema, deviceStateSchema, pairingPrepareResultSchema, pairingPrepareSchema, pairingQrSchema, pairingRecoverySchema, pairingRedeemSchema, PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
+import { deviceCredentialSchema, deviceProfileSchema, deviceStateSchema, pairingPinSchema, pairingPrepareResultSchema, pairingPrepareSchema, pairingQrSchema, pairingRecoverySchema, pairingRedeemSchema, PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
 import { encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { CommandAdmissionError } from '../commands/CommandAdmissionError'
 import { requireSqliteAuthority } from '../storage/sqliteAuthority'
@@ -21,46 +21,96 @@ export interface AuthenticatedDevice {
   dataGeneration: string
 }
 
+export class RelayPairingDenied extends PrivateNetworkError {
+  constructor() { super('PAIRING_UNAVAILABLE') }
+}
+
 export class DeviceAuthorizationService {
   readonly #database: DatabaseSync
   readonly #identity: { serviceId: string, profileId: string, serviceInstanceId: string }
   readonly #clock: () => number
   readonly #invalidated = new Emitter<{ deviceId: string }>(() => {})
   readonly onDidInvalidate = this.#invalidated.event
+  readonly #pinClosed = new Emitter<{ ticketId: string }>(() => {})
+  readonly onDidClosePin = this.#pinClosed.event
+  #offer?: { qr: PairingCode, pin: string, attempts: number }
   #observed = 0
 
   constructor(options: { database: DatabaseSync, serviceId: string, profileId: string, serviceInstanceId: string, clock?: () => number }) {
     this.#database = options.database
-    this.#identity = options
+    this.#identity = { serviceId: options.serviceId, profileId: options.profileId, serviceInstanceId: options.serviceInstanceId }
     this.#clock = options.clock ?? Date.now
     requireSqliteAuthority(this.#database)
     this.sweep()
     withTransaction(this.#database, () => this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\' AND issuer_instance_id != ?').run(options.serviceInstanceId))
   }
 
-  issue(endpoint: string, spkiPin: string, alternateEndpoint?: string) {
+  issue(endpoint: string | undefined, spkiPin: string, alternateEndpoint?: string, relayOrigin?: string) {
     this.sweep()
     return withTransaction(this.#database, () => {
       const now = this.#now()
       const ticketId = randomUUID()
       const ticketSecret = secret()
-      const version = alternateEndpoint ? { version: 2, alternateEndpoint } : { version: 1 }
-      const result = pairingQrSchema.parse({ ...version, format: 'lexora-pairing', serviceId: this.#identity.serviceId, profileId: this.#identity.profileId, issuerInstanceId: this.#identity.serviceInstanceId, endpoint, spkiPin, ticketId, ticketSecret, expiresAt: iso(now + limits.ticketLifetimeMs) })
+      const qr = pairingQrSchema.parse({
+        format: 'lexora-pairing',
+        version: relayOrigin ? 3 : alternateEndpoint ? 2 : 1,
+        serviceId: this.#identity.serviceId,
+        profileId: this.#identity.profileId,
+        issuerInstanceId: this.#identity.serviceInstanceId,
+        spkiPin,
+        ticketId,
+        ticketSecret,
+        expiresAt: iso(now + limits.ticketLifetimeMs),
+        ...(endpoint && { endpoint }),
+        ...(alternateEndpoint && { alternateEndpoint }),
+        ...(relayOrigin && { relayOrigin }),
+      })
+      const pin = randomInt(100_000_000).toString().padStart(8, '0')
       this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\'').run()
-      this.#database.prepare('INSERT INTO pairing_tickets(id,secret_hash,issuer_instance_id,state,expires_ms) VALUES (?,?,?,\'pending\',?)').run(ticketId, hash(ticketSecret), this.#identity.serviceInstanceId, now + limits.ticketLifetimeMs)
-      return result
+      this.#database.prepare('INSERT INTO pairing_tickets(id,secret_hash,issuer_instance_id,state,expires_ms,relay_allowed) VALUES (?,?,?,\'pending\',?,?)').run(ticketId, hash(ticketSecret), this.#identity.serviceInstanceId, now + limits.ticketLifetimeMs, Number(qr.version === 3))
+      afterTransactionCommit(this.#database, () => {
+        this.#closePin()
+        this.#offer = { qr: { ...qr }, pin, attempts: 0 }
+      }, () => {})
+      return qr
     })
   }
 
-  cancelTicket(ticketId?: string): void {
-    withTransaction(this.#database, () => this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\' AND (? IS NULL OR id = ?)').run(ticketId ?? null, ticketId ?? null))
+  pairingPin(ticketId: string) {
+    const offer = this.#activeOffer()
+    if (offer.qr.ticketId !== ticketId)
+      throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
+    return { pin: offer.pin }
   }
 
-  prepare(raw: unknown) {
+  exchangePin(raw: unknown, viaRelay = false) {
+    const { pin } = pairingPinSchema.parse(raw)
+    const offer = this.#activeOffer()
+    if (viaRelay && offer.qr.version !== 3)
+      throw new RelayPairingDenied()
+    if (!timingSafeEqual(Buffer.from(offer.pin), Buffer.from(pin))) {
+      if (++offer.attempts >= limits.pinAttempts) {
+        this.#closePin()
+        throw new PrivateNetworkError('LIMIT_EXCEEDED')
+      }
+      throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
+    }
+    this.#closePin()
+    return offer.qr
+  }
+
+  cancelTicket(ticketId?: string): void {
+    withTransaction(this.#database, () => {
+      this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\' AND (? IS NULL OR id = ?)').run(ticketId ?? null, ticketId ?? null)
+      afterTransactionCommit(this.#database, () => this.#closePin(ticketId), () => {})
+    })
+  }
+
+  prepare(raw: unknown, viaRelay = false) {
     const input = pairingPrepareSchema.parse(raw)
     this.sweep()
     return withTransaction(this.#database, () => {
-      this.#ticket(input)
+      this.#ticket(input, viaRelay)
       const now = this.#now()
       if (Number(this.#database.prepare('SELECT count(*) AS n FROM pairing_attempts WHERE closed_ms IS NULL').get()!.n) >= limits.pendingAttempts)
         throw new PrivateNetworkError('LIMIT_EXCEEDED')
@@ -72,7 +122,7 @@ export class DeviceAuthorizationService {
     })
   }
 
-  redeem(raw: unknown) {
+  redeem(raw: unknown, viaRelay = false) {
     const input = pairingRedeemSchema.parse(raw)
     this.sweep()
     return withTransaction(this.#database, () => {
@@ -80,9 +130,12 @@ export class DeviceAuthorizationService {
       const attempt = this.#attempt(input.attemptId, input.recoverySecret)
       if (attempt.ticket_id !== input.ticketId)
         throw new PrivateNetworkError('NOT_AUTHORIZED')
-      if (attempt.device_id)
+      if (attempt.device_id) {
+        if (viaRelay)
+          this.#assertRelayGrant(String(attempt.device_id))
         throw new PrivateNetworkError('RECOVERY_REQUIRED')
-      const ticket = this.#ticket(input)
+      }
+      const ticket = this.#ticket(input, viaRelay)
       if (Number(this.#database.prepare('SELECT count(*) AS n FROM remote_devices WHERE state IN (\'pending\',\'active\')').get()!.n) >= limits.devices)
         throw new PrivateNetworkError('LIMIT_EXCEEDED')
       const now = this.#now()
@@ -92,11 +145,12 @@ export class DeviceAuthorizationService {
       this.#database.prepare('INSERT INTO remote_devices(id,owner_actor_id,data_generation,state,name,created_ms,pending_expires_ms,idle_expires_ms,absolute_expires_ms) VALUES (?,?,?,\'pending\',?,?,?,?,?)').run(deviceId, String(profile.local_actor_id), String(profile.data_generation), String(attempt.device_name), now, Number(attempt.expires_ms), now + limits.credentialIdleMs, now + limits.credentialAbsoluteMs)
       this.#database.prepare('UPDATE pairing_attempts SET device_id = ? WHERE id = ?').run(deviceId, input.attemptId)
       this.#database.prepare('UPDATE pairing_tickets SET state = \'consumed\', attempt_id = ? WHERE id = ? AND state = \'pending\'').run(input.attemptId, String(ticket.id))
+      afterTransactionCommit(this.#database, () => this.#closePin(input.ticketId), () => {})
       return this.#issueCredential(input.attemptId, this.#device(deviceId)!)
     })
   }
 
-  recover(raw: unknown) {
+  recover(raw: unknown, viaRelay = false) {
     const input = pairingRecoverySchema.parse(raw)
     this.sweep()
     return withTransaction(this.#database, () => {
@@ -105,16 +159,20 @@ export class DeviceAuthorizationService {
       const device = attempt.device_id ? this.#device(String(attempt.device_id)) : null
       if (!device || device.state !== 'pending' || device.data_generation !== this.#profile().data_generation)
         throw new PrivateNetworkError('RECOVERY_CLOSED')
+      if (viaRelay)
+        this.#assertRelayGrant(String(device.id))
       if (Number(attempt.credential_count) >= limits.siblingCredentials)
         throw new PrivateNetworkError('LIMIT_EXCEEDED')
       return this.#issueCredential(input.attemptId, device)
     })
   }
 
-  confirm(bearer: string) {
+  confirm(bearer: string, viaRelay = false) {
     this.sweep()
     return withTransaction(this.#database, () => {
       const { device } = this.#credential(bearer, true)
+      if (viaRelay)
+        this.#assertRelayGrant(String(device.id))
       if (device.state === 'pending') {
         const now = this.#now()
         this.#database.prepare('UPDATE remote_devices SET state = \'active\', confirmed_ms = ?, last_seen_ms = ? WHERE id = ? AND state = \'pending\'').run(now, now, String(device.id))
@@ -219,6 +277,9 @@ export class DeviceAuthorizationService {
     withTransaction(this.#database, () => {
       const now = this.#now()
       this.#database.prepare('UPDATE pairing_tickets SET state = \'expired\' WHERE state = \'pending\' AND expires_ms <= ?').run(now)
+      const qr = this.#offer?.qr
+      if (qr && Date.parse(qr.expiresAt) <= now)
+        afterTransactionCommit(this.#database, () => this.#closePin(qr.ticketId), () => {})
       this.#database.prepare('UPDATE pairing_attempts SET closed_ms = ? WHERE closed_ms IS NULL AND expires_ms <= ?').run(now, now)
       const rows = this.#database.prepare('SELECT id FROM remote_devices WHERE state IN (\'pending\',\'active\') AND (data_generation != ? OR absolute_expires_ms <= ? OR idle_expires_ms <= ? OR (state = \'pending\' AND pending_expires_ms <= ?))').all(String(this.#profile().data_generation), now, now, now)
       for (const row of rows) this.#invalidate(String(row.id), 'expired', now)
@@ -261,11 +322,39 @@ export class DeviceAuthorizationService {
     return attempt
   }
 
-  #ticket(input: { serviceId: string, profileId: string, issuerInstanceId: string, ticketId: string, ticketSecret: string }) {
+  #activeOffer() {
+    this.sweep()
+    const offer = this.#offer
+    if (!offer)
+      throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
+    this.#ticket(offer.qr)
+    return offer
+  }
+
+  #closePin(ticketId?: string) {
+    const offer = this.#offer
+    if (!offer || (ticketId !== undefined && offer.qr.ticketId !== ticketId))
+      return
+    this.#offer = undefined
+    this.#pinClosed.fire({ ticketId: offer.qr.ticketId })
+  }
+
+  #assertRelayGrant(deviceId: string) {
+    if (!this.#database.prepare(`
+      SELECT 1 FROM pairing_attempts a JOIN pairing_tickets t ON t.id = a.ticket_id AND t.attempt_id = a.id
+      WHERE a.device_id = ? AND t.state = 'consumed' AND t.relay_allowed = 1
+    `).get(deviceId)) {
+      throw new RelayPairingDenied()
+    }
+  }
+
+  #ticket(input: { serviceId: string, profileId: string, issuerInstanceId: string, ticketId: string, ticketSecret: string }, viaRelay = false) {
     this.#context(input)
     const ticket = this.#database.prepare('SELECT * FROM pairing_tickets WHERE id = ?').get(input.ticketId)
     if (!ticket || !matches(String(ticket.secret_hash), input.ticketSecret) || ticket.issuer_instance_id !== this.#identity.serviceInstanceId || input.issuerInstanceId !== ticket.issuer_instance_id || Number(ticket.expires_ms) <= this.#now())
       throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
+    if (viaRelay && ticket.relay_allowed !== 1)
+      throw new RelayPairingDenied()
     if (ticket.state !== 'pending')
       throw new PrivateNetworkError(ticket.state === 'consumed' ? 'PAIRING_USED' : 'PAIRING_UNAVAILABLE')
     return ticket

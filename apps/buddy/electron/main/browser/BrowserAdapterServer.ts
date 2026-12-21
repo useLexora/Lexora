@@ -353,6 +353,7 @@ export class BrowserAdapterServer {
       }
       return {
         actionKind: result.actionKind,
+        ...(result.outcome && { outcome: result.outcome }),
         kind: 'action',
         observation,
         state: projectBrowserState(state),
@@ -443,6 +444,7 @@ function requireBoundState(
 
 function requiresBuddyApproval(action: BrowserAction): boolean {
   return action.kind === 'click'
+    || action.kind === 'fillPassword'
     || (action.kind === 'press' && (action.key === 'Enter' || action.key === 'Space'))
 }
 
@@ -476,12 +478,14 @@ function recoveryFor(code: BrowserAdapterFailureCode) {
     case 'BROWSER_ADAPTER_APPROVAL_REQUIRED': return 'request_buddy_approval' as const
     case 'BROWSER_ADAPTER_AUTH_FAILED':
     case 'BROWSER_ADAPTER_LEASE_EXPIRED': return 'request_new_adapter_lease' as const
-    case 'BROWSER_CONTROL_REQUIRED':
-    case 'BROWSER_DIALOG_PENDING':
-    case 'BROWSER_HUMAN_INPUT_REQUIRED': return 'request_human_control' as const
+    case 'BROWSER_USER_CONTROLLED': return 'wait_for_handback' as const
+    case 'BROWSER_HUMAN_INPUT_REQUIRED': return 'request_human_input' as const
+    case 'BROWSER_DIALOG_PENDING': return 'request_human_control' as const
     case 'BROWSER_PAGE_CRASHED':
     case 'BROWSER_SESSION_EVICTED':
     case 'BROWSER_SESSION_NOT_FOUND': return 'open_again' as const
+    case 'BROWSER_CONTROL_REQUIRED':
+    case 'BROWSER_TARGET_REQUIRED':
     case 'BROWSER_PAGE_UNRESPONSIVE':
     case 'BROWSER_TARGET_STALE': return 'read_again' as const
     default: return null

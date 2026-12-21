@@ -53,11 +53,28 @@ export class BuddyDataPaths {
     return resolve(this.conversationDirectory(conversationId), 'artifacts')
   }
 
+  conversationChangesRoot(conversationId: string): string {
+    return resolve(this.conversationDirectory(conversationId), 'changes')
+  }
+
   conversationChangesDirectory(conversationId: string, runId: string): string {
     return resolve(
-      this.conversationDirectory(conversationId),
-      'changes',
+      this.conversationChangesRoot(conversationId),
       requireIdentity(runId),
+    )
+  }
+
+  changeSnapshotPack(conversationId: string, runId: string, shard: string): string {
+    return resolve(
+      this.conversationChangesRoot(conversationId),
+      `${requireIdentity(runId)}.${requireIdentity(shard)}.pack`,
+    )
+  }
+
+  changeContentSnapshot(conversationId: string, runId: string, contentHash: string): string {
+    return resolve(
+      this.conversationChangesDirectory(conversationId, runId),
+      `${requireIdentity(contentHash)}.txt`,
     )
   }
 

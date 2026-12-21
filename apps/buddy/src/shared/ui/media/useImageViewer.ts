@@ -33,16 +33,40 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
     else originalSize()
   }
 
-  watch([stage, source], ([element, src], _previous, onCleanup) => {
+  const paintedStage = shallowRef<HTMLElement>()
+  watch(stage, (element, _, onCleanup) => {
+    const host = element?.ownerDocument.defaultView
+    if (!element || !host)
+      return
+    let frame = host.requestAnimationFrame(() => {
+      frame = host.requestAnimationFrame(() => {
+        paintedStage.value = element
+      })
+    })
+    onCleanup(() => {
+      host.cancelAnimationFrame(frame)
+      paintedStage.value = undefined
+    })
+  }, { immediate: true, flush: 'post' })
+
+  watch([paintedStage, source], ([element, src], _previous, onCleanup) => {
     ready.value = false
     failed.value = false
     ratio.value = 1
     rotation.value = 0
     if (!element || !src)
       return
-    const image = document.createElement('img')
+    const image = element.ownerDocument.createElement('img')
+    image.decoding = 'async'
     image.hidden = true
     image.alt = name()
+    const fail = () => {
+      if (source() === src) {
+        failed.value = true
+        ready.value = false
+      }
+    }
+    image.addEventListener('error', fail, { once: true })
     image.src = src
     element.append(image)
     const instance = new Viewer(image, {
@@ -69,10 +93,8 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
       minZoomRatio: 0.01,
       maxZoomRatio: 16,
       view(event) {
-        event.detail.image.addEventListener('error', () => {
-          failed.value = true
-          ready.value = false
-        }, { once: true })
+        event.detail.image.decoding = 'async'
+        event.detail.image.addEventListener('error', fail, { once: true })
       },
       viewed(event) {
         dimensions.value = { width: event.detail.image.naturalWidth, height: event.detail.image.naturalHeight }
@@ -88,6 +110,7 @@ export function useImageViewer(stage: Readonly<ShallowRef<HTMLElement | null>>, 
     })
     viewer = instance
     onCleanup(() => {
+      image.removeEventListener('error', fail)
       instance.destroy()
       image.remove()
       if (viewer === instance)

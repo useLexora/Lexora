@@ -8,7 +8,7 @@ import { PRODUCT_LIMITS } from '../../shared/productProtocol/limits'
 import { SERVICE_CONNECTION_BYTES, SERVICE_FRAME_BYTES } from '../../shared/service/localServiceProtocol'
 import { DEFAULT_REQUEST_TIMEOUT_MS, RuntimeProtocolError, RuntimeRequestTimeoutError, RuntimeRpcPeer } from '../ipc/runtimeRpcPeer'
 
-import { pagedServiceReads, readPartMethod, receiveServiceRead, releaseReadMethod, ServiceReadTransfer } from './ServiceReadTransfer'
+import { pagedServiceInputs, pagedServiceReads, readPartMethod, receiveServiceRead, releaseReadMethod, ServiceReadTransfer } from './ServiceReadTransfer'
 import { ServiceFrameError } from './SocketFrames'
 
 export class ServiceRpcChannel extends RuntimeRpcPeer {
@@ -35,9 +35,28 @@ export class ServiceRpcChannel extends RuntimeRpcPeer {
     if (!pagedServiceReads.has(method))
       return super.onRequest(method, handler)
     return super.onRequest(method, async (params, signal, id) => {
-      const result = await handler(params, signal, id)
+      const input = pagedServiceInputs.has(method) ? await this.#receiveInput(params, signal) : params
+      signal?.throwIfAborted()
+      const result = await handler(input, signal, id)
       signal?.throwIfAborted()
       return this.#transfers.encode(result)
+    })
+  }
+
+  async #receiveInput(params: unknown, signal?: AbortSignal) {
+    if (params && typeof params === 'object' && 'bytes' in params && params.bytes instanceof Uint8Array) {
+      const { bytes, ...metadata } = params
+      const input = await this.#receive(metadata, signal)
+      if (!input || typeof input !== 'object')
+        throw new RuntimeProtocolError('Invalid buddy input', 'RPC_INVALID_MESSAGE')
+      return { ...input, bytes }
+    }
+    return this.#receive(params, signal)
+  }
+
+  #receive(value: unknown, signal?: AbortSignal) {
+    return receiveServiceRead(value, part => super.request(readPartMethod, part, null, signal), (id) => {
+      void super.request(releaseReadMethod, id, 5000).catch(() => {})
     })
   }
 
@@ -51,10 +70,27 @@ export class ServiceRpcChannel extends RuntimeRpcPeer {
     try {
       release = await this.#readWindow.acquire(waiting)
       waiting.throwIfAborted()
-      const result = await super.request(method, params, null, waiting, requestId)
-      return await receiveServiceRead(result, part => super.request(readPartMethod, part, null, waiting), (id) => {
-        void super.request(releaseReadMethod, id, 5000).catch(() => {})
-      })
+      let input = params
+      let transfer: unknown
+      if (pagedServiceInputs.has(method)) {
+        if (params && typeof params === 'object' && 'bytes' in params && params.bytes instanceof Uint8Array) {
+          const { bytes, ...metadata } = params
+          transfer = this.#transfers.encode(metadata)
+          input = { ...transfer as object, bytes }
+        }
+        else {
+          transfer = this.#transfers.encode(params)
+          input = transfer
+        }
+      }
+      try {
+        const result = await super.request(method, input, null, waiting, requestId)
+        return await this.#receive(result, waiting)
+      }
+      finally {
+        if (transfer && transfer !== params)
+          this.#transfers.discard(transfer)
+      }
     }
     finally {
       clearTimeout(timeout)

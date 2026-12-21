@@ -18,9 +18,12 @@ export function nativeHostResources(target) {
   })
 }
 
-export function prepareNativeHost(target = resolveBuildTarget()) {
+export function prepareNativeHost(target = resolveBuildTarget(), components = nativeHostResources(target), {
+  targetDirectory = nativeHost.directory,
+  staticRuntime = target.platform === OPERATING_SYSTEM.Windows,
+} = {}) {
   requireNativeBuildTarget(target)
-  for (const component of nativeHostResources(target)) {
+  for (const component of components) {
     execFileSync('cargo', [
       'rustc',
       '--locked',
@@ -28,7 +31,7 @@ export function prepareNativeHost(target = resolveBuildTarget()) {
       '--target',
       target.rustTarget,
       '--target-dir',
-      nativeHost.directory,
+      targetDirectory,
       '--manifest-path',
       nativeHost.manifest,
       '--package',
@@ -40,7 +43,7 @@ export function prepareNativeHost(target = resolveBuildTarget()) {
       stdio: 'inherit',
       env: {
         ...process.env,
-        ...(target.platform === OPERATING_SYSTEM.Windows ? { RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim() } : {}),
+        ...(staticRuntime ? { RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim() } : {}),
         ...(target.minimumSystemVersion ? { MACOSX_DEPLOYMENT_TARGET: target.minimumSystemVersion } : {}),
       },
     })

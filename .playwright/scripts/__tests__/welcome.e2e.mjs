@@ -178,15 +178,20 @@ test('welcome split panes keep composers reachable and drafts independent in a s
   while (await dismiss.count())
     await dismiss.first().click()
 
+  const welcomeStates = new Set()
   for (const pane of await page.locator('.desktop-chat-page').all()) {
     const bounds = await pane.evaluate((element) => {
       const pane = element.getBoundingClientRect()
       const composer = element.querySelector('.desktop-chat-composer-frame').getBoundingClientRect()
-      return { top: pane.top, bottom: pane.bottom, composerTop: composer.top, composerBottom: composer.bottom }
+      return { top: pane.top, bottom: pane.bottom, composerTop: composer.top, composerBottom: composer.bottom, editorHeight: element.closest('.desktop-task-editor').getBoundingClientRect().height }
     })
+    const tiny = bounds.editorHeight <= 340
+    await expect(pane.locator('.desktop-chat-welcome h1')).toBeVisible({ visible: !tiny })
+    welcomeStates.add(tiny)
     expect(bounds.composerTop).toBeGreaterThanOrEqual(bounds.top)
     expect(bounds.composerBottom).toBeLessThanOrEqual(bounds.bottom)
   }
+  expect(welcomeStates.size).toBe(2)
   const panes = page.locator('.desktop-task-editor')
   for (let index = 0; index < 3; index++)
     await panes.nth(index).locator('.desktop-chat-composer__prosemirror').fill(`面板 ${index + 1} 的草稿`)

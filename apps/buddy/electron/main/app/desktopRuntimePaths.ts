@@ -11,8 +11,6 @@ export function resolveDesktopRuntimePaths() {
     isPackaged: app.isPackaged,
     localAppData: process.env.LOCALAPPDATA,
     lexoraHomeOverride: process.env.LEXORA_HOME,
-    nativePetSocketOverride: process.env.LEXORA_BUDDY_PET_SOCKET,
-    nativePetStateOverride: process.env.LEXORA_BUDDY_PET_STATE_PATH,
     profileOverride: process.env.LEXORA_BUDDY_PROFILE,
     smokeTest: process.env.LEXORA_DESKTOP_SMOKE_TEST === '1',
     temporaryDirectory: tmpdir(),

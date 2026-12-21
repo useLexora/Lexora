@@ -121,8 +121,8 @@ class DraftUiInstrumentedTest {
     @Test fun switchingTasksRestoresBranchTextAndUnfinishedAttachmentOnlyToItsOwner() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val owner = "fixture:service:profile:generation:device"
-        val firstTask = 999
-        val secondTask = 998
+        val firstTask = 1
+        val secondTask = 2
         fun branch(number: Int) = "conversation:task-$number:branch-$number"
         val first = branch(firstTask)
         val second = branch(secondTask)
@@ -151,8 +151,10 @@ class DraftUiInstrumentedTest {
                 ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("fixture", true)).use { scenario ->
                     fun open(number: Int) = driver.openTask("任务 $number · 中文输入与恢复 😀")
                     fun awaitFirst(text: String) = waitFor {
-                        driver.composerText() == text && driver.contains(name) && driver.contains("上传未完成")
+                        driver.composerText() == text && driver.exists(name) && driver.contains("待上传") && driver.enabled("移除附件 $name")
                     }
+                    driver.clickTag("home-all-tasks")
+                    waitFor { driver.existsTag("task-list") }
                     open(firstTask)
                     awaitFirst("")
                     driver.setComposerText(firstText)
@@ -163,7 +165,16 @@ class DraftUiInstrumentedTest {
                     awaitFirst(firstText)
                     scenario.recreate()
                     awaitFirst(firstText)
-                    assertFalse(driver.exists("移除附件 $name"))
+                    assertTrue(driver.exists("发送"))
+                    assertFalse(driver.enabled("发送"))
+                    driver.click("移除附件 $name")
+                    waitFor { driver.composerText() == firstText && !driver.existsTag("attachment-list") && driver.enabled("发送") }
+                    open(secondTask)
+                    waitFor { driver.composerText() == secondText && driver.enabled("发送") }
+                    open(firstTask)
+                    scenario.recreate()
+                    waitFor { driver.composerText() == firstText && driver.enabled("发送") }
+                    assertFalse(driver.existsTag("attachment-list"))
                     val restored = store.draft(owner, first)!!.value
                     assertEquals(inputId, restored.getString("inputId"))
                     assertEquals(0, restored.getJSONObject("content").getJSONArray("panelResourceIds").length())
@@ -172,13 +183,13 @@ class DraftUiInstrumentedTest {
                     assertEquals(secondText, MobileContentAdapter.text(store.draft(owner, second)!!.value.getJSONObject("content")))
                     assertEquals(otherBranch.value.toString(), store.draft(owner, sibling)!!.value.toString())
                     assertEquals(otherOwner.value.toString(), store.draft(foreign, first)!!.value.toString())
-                    assertEquals("staged", transfers.get(token)!!.getString("state"))
                     assertEquals(firstText, source.readText())
                     assertEquals(commands, store.outbox(owner).map { it.id })
                 }
             } finally {
                 for ((partition, scope) in listOf(owner to first, owner to second, owner to sibling, foreign to first))
                     store.writableDatabase.delete("drafts", "partition=? AND scope=?", arrayOf(partition, scope))
+                store.writableDatabase.delete("removed_attachments", "partition=? AND transfer_id=?", arrayOf(owner, token))
                 transfers.writableDatabase.delete("transfers", "partition=? AND id=?", arrayOf(owner, token))
                 source.delete()
             }

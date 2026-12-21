@@ -162,12 +162,68 @@ fn closing_stream_input_before_confirmation_never_reads_file_contents() {
 }
 
 #[test]
+fn strict_reads_require_an_ordinary_file_with_one_link() {
+    let (_directory, root) = file_fixture();
+    let path = root.join("document");
+    let alias = root.join("alias");
+    std::fs::write(&path, b"text").unwrap();
+    let request = |path: &std::path::Path| {
+        serde_json::to_vec(&serde_json::json!({
+            "root": root, "path": path, "maxBytes": 4, "strict": true
+        }))
+        .unwrap()
+    };
+    let mut output = Vec::new();
+    run(request(&path).as_slice(), &mut output).unwrap();
+    assert_eq!(output, b"text");
+    std::fs::hard_link(&path, &alias).unwrap();
+    let directory = root.join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    for candidate in [&path, &alias, &directory] {
+        let mut output = Vec::new();
+        assert!(matches!(
+            run(request(candidate).as_slice(), &mut output),
+            Err(ReadError::ReadFailed)
+        ));
+        assert!(output.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_reads_reject_link_replacements_even_inside_the_same_directory() {
+    use std::{fs, os::unix::fs::symlink};
+    let (_directory, root) = file_fixture();
+    let parent = root.join("parent");
+    let path = parent.join("document");
+    fs::create_dir(&parent).unwrap();
+    fs::write(&path, b"allowed").unwrap();
+    fs::write(parent.join("other"), b"private").unwrap();
+    let input = serde_json::to_vec(&serde_json::json!({
+        "root": parent, "path": path, "maxBytes": 7, "strict": true
+    }))
+    .unwrap();
+    fs::rename(&path, parent.join("original")).unwrap();
+    symlink("other", &path).unwrap();
+    let mut output = Vec::new();
+    assert!(run(input.as_slice(), &mut output).is_err());
+    assert!(output.is_empty());
+    fs::remove_file(&path).unwrap();
+    fs::rename(parent.join("original"), &path).unwrap();
+    fs::rename(&parent, root.join("moved")).unwrap();
+    symlink("moved", &parent).unwrap();
+    assert!(run(input.as_slice(), &mut output).is_err());
+    assert!(output.is_empty());
+}
+
+#[test]
 fn rejects_invalid_or_unbounded_requests_without_output() {
     for input in [
         r#"{"root":"C:\\data","path":"C:\\data\\file","maxBytes":-1}"#,
         r#"{"root":"C:\\data","path":"C:\\data\\file","maxBytes":1.5}"#,
         r#"{"root":"C:\\data","path":"C:\\data\\file","maxBytes":67108865}"#,
         r#"{"root":"C:\\data","path":"C:\\data\\file","maxBytes":0,"command":"whoami"}"#,
+        r#"{"root":"/data","path":"/data/file","maxBytes":7,"strict":"true"}"#,
         "{}",
         &" ".repeat(256 * 1024 + 1),
     ] {

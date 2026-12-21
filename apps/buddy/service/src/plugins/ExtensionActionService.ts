@@ -16,10 +16,12 @@ interface Options {
   onObserverError?: ListenerErrorHandler
 }
 
+type ActionScope = Pick<TaskActionEvent['data'], 'conversationId' | 'branchId'>
+
 export class ExtensionActionService {
   readonly #options: Options
   readonly #stop = new AbortController()
-  readonly #pending = new Map<Promise<unknown>, { conversationId: string, controller: AbortController }>()
+  readonly #pending = new Map<Promise<unknown>, { scope: ActionScope, controller: AbortController }>()
   readonly #inputs = new Map<string, { event: Extract<TaskActionEvent, { type: 'task:input:committed' }>, plugins: Promise<ExtensionAgentDescriptor[]>, replied: boolean }>()
   readonly #actions = new Map<string, { controller: AbortController, settled: Promise<void> }>()
   readonly #failed: Emitter<Readonly<{ conversationId: string, errorCode: string }>>
@@ -47,7 +49,7 @@ export class ExtensionActionService {
   dispatch(event: TaskActionEvent, taskCreated = false): void {
     const conversationId = event.data.conversationId
     if (event.type === 'task:input:committed') {
-      this.cancel(conversationId)
+      this.#cancel(scope => scope.conversationId === conversationId && scope.branchId === event.data.branchId)
       const plugins = this.#options.runtime.descriptors(this.#stop.signal)
       void plugins.catch(() => {})
       this.#inputs.set(event.data.runId, { event, plugins, replied: false })
@@ -56,7 +58,7 @@ export class ExtensionActionService {
     const events: TaskActionEvent[] = taskCreated && event.type === 'task:input:committed'
       ? [{ type: 'task:created', data: event.data }, event]
       : [event]
-    void this.#track(conversationId, signal => this.#dispatch(events, signal, plugins)).catch((error) => {
+    void this.#track(event.data, signal => this.#dispatch(events, signal, plugins)).catch((error) => {
       if (error instanceof Error && error.name === 'AbortError')
         return
       this.#failed.fire({ conversationId, errorCode: error instanceof Error ? error.message.match(/EXTENSION_[A-Z_]+/)?.[0] ?? 'EXTENSION_ACTION_FAILED' : 'EXTENSION_ACTION_FAILED' })
@@ -81,13 +83,13 @@ export class ExtensionActionService {
     this.dispatch(event)
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(new DOMException('Pre-run hooks timed out', 'TimeoutError')), 10000)
-    return this.#track(event.data.conversationId, signal => waitWithSignal(async () => {
+    return this.#track(event.data, signal => waitWithSignal(async () => {
       const descriptors = await (plugins ?? this.#options.runtime.descriptors(signal))
       for (const plugin of [...descriptors].sort((a, b) => a.id.localeCompare(b.id))) {
         for (const action of [...plugin.agent.actions].sort((a, b) => a.id.localeCompare(b.id))) {
           signal.throwIfAborted()
           if (action.execution === 'blocking' && action.triggers.includes(event.type))
-            await this.#invoke(plugin, action.id, event.data.conversationId, event, signal)
+            await this.#invoke(plugin, action.id, event.data, event, signal)
         }
       }
     }, signal), AbortSignal.any([signal, deadline.signal])).finally(() => clearTimeout(timer))
@@ -102,7 +104,7 @@ export class ExtensionActionService {
         for (const event of events) {
           signal.throwIfAborted()
           if (action.triggers.includes(event.type))
-            await this.#invoke(plugin, action.id, event.data.conversationId, event, signal)
+            await this.#invoke(plugin, action.id, event.data, event, signal)
         }
       })))
     signal.throwIfAborted()
@@ -111,29 +113,38 @@ export class ExtensionActionService {
       throw failed.reason
   }
 
-  invoke(input: { conversationId: string, extensionId: string, actionId: string }, signal?: AbortSignal) {
-    return this.#track(input.conversationId, async (signal) => {
+  async invoke(input: { conversationId: string, extensionId: string, actionId: string }, signal?: AbortSignal) {
+    const cause = { type: 'user' } as const
+    const context = this.#options.capture(input.conversationId, cause)
+    if (!context)
+      return { status: 'skipped' as const }
+    const scope = { conversationId: input.conversationId, branchId: context.branchId }
+    return this.#track(scope, async (signal) => {
       const plugin = (await this.#options.runtime.descriptors(signal)).find(plugin => plugin.id === input.extensionId && plugin.agent.actions.some(action => action.id === input.actionId && action.triggers.includes('user')))
       if (!plugin)
         throw new Error('EXTENSION_ACTION_UNAVAILABLE')
-      return this.#invoke(plugin, input.actionId, input.conversationId, { type: 'user' }, signal)
+      return this.#invoke(plugin, input.actionId, scope, cause, signal)
     }, signal)
   }
 
   cancel(conversationId?: string): void {
+    this.#cancel(scope => conversationId === undefined || scope.conversationId === conversationId)
+  }
+
+  #cancel(matches: (scope: ActionScope) => boolean): void {
     for (const [runId, input] of this.#inputs) {
-      if (!conversationId || input.event.data.conversationId === conversationId)
+      if (matches(input.event.data))
         this.#inputs.delete(runId)
     }
     for (const pending of this.#pending.values()) {
-      if (!conversationId || pending.conversationId === conversationId)
+      if (matches(pending.scope))
         pending.controller.abort()
     }
   }
 
   async cancelAndWait(conversationId: string): Promise<void> {
     this.cancel(conversationId)
-    await Promise.allSettled([...this.#pending].filter(([, pending]) => pending.conversationId === conversationId).map(([promise]) => promise))
+    await Promise.allSettled([...this.#pending].filter(([, pending]) => pending.scope.conversationId === conversationId).map(([promise]) => promise))
   }
 
   async dispose(): Promise<void> {
@@ -144,7 +155,7 @@ export class ExtensionActionService {
     this.#changed.dispose()
   }
 
-  #track<T>(conversationId: string, execute: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  #track<T>(scope: ActionScope, execute: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (this.#pending.size >= 64)
       return Promise.reject(new Error('EXTENSION_REQUEST_LIMIT'))
     const controller = new AbortController()
@@ -153,12 +164,13 @@ export class ExtensionActionService {
       abort.throwIfAborted()
       return execute(abort)
     }).finally(() => this.#pending.delete(pending))
-    this.#pending.set(pending, { conversationId, controller })
+    this.#pending.set(pending, { scope, controller })
     return pending
   }
 
-  async #invoke(plugin: ExtensionAgentDescriptor, actionId: string, conversationId: string, cause: ExtensionActionCause, signal: AbortSignal) {
-    const key = JSON.stringify([conversationId, plugin.id, actionId])
+  async #invoke(plugin: ExtensionAgentDescriptor, actionId: string, { conversationId, branchId }: ActionScope, cause: ExtensionActionCause, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const key = JSON.stringify([conversationId, branchId, plugin.id, actionId])
     while (this.#actions.has(key)) {
       const previous = this.#actions.get(key)!
       if (cause.type === 'user')
@@ -166,9 +178,8 @@ export class ExtensionActionService {
       await previous.settled
       signal.throwIfAborted()
     }
-    signal.throwIfAborted()
     const context = this.#options.capture(conversationId, cause)
-    if (!context)
+    if (!context || context.branchId !== branchId)
       return { status: 'skipped' as const }
     const controller = new AbortController()
     const abort = AbortSignal.any([controller.signal, signal])

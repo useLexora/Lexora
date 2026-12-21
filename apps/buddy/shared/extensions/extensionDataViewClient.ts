@@ -1,12 +1,15 @@
 import type { EventSubscriber, EventSubscription } from '../events/eventTypes'
+import type { RepositoryAction, RepositoryActionResult } from '../spaces/repository'
 import type { JsonValue } from '../workbench/workbenchState'
-import type { ExtensionDataQuery, ExtensionDataSnapshot, ExtensionDataSource } from './extensionData'
+import type { ExtensionChangeMode, ExtensionDataQuery, ExtensionDataSnapshot, ExtensionDataSource } from './extensionData'
 import type { ExtensionDataEvents } from './extensionViewEvents'
 import { copyEventSnapshot } from '../events/eventSnapshot'
 import { extensionDataQuerySchema, extensionDataSnapshotSchema, projectExtensionDataSnapshot } from './extensionData'
 
 type Request = (method: string, params?: JsonValue) => Promise<unknown>
 export interface ExtensionDataViewClient {
+  applyChange: (action: RepositoryAction) => Promise<RepositoryActionResult>
+  openChange: (path: string, mode?: ExtensionChangeMode) => Promise<boolean>
   read: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>) => Promise<ExtensionDataSnapshot<Source>>
   observe: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>, listener: (snapshot: ExtensionDataSnapshot<Source>) => unknown) => EventSubscription
 }
@@ -25,6 +28,14 @@ export function createExtensionDataViewClient(
     return copyEventSnapshot(projectExtensionDataSnapshot(snapshot, allowed)) as ExtensionDataSnapshot<Source>
   }
   return Object.freeze({
+    async applyChange(action: RepositoryAction) {
+      signal.throwIfAborted()
+      return await request('data.applyChange', action) as RepositoryActionResult
+    },
+    async openChange(path: string, mode: ExtensionChangeMode = 'editor') {
+      signal.throwIfAborted()
+      return await request('data.openChange', { path, mode }) === true
+    },
     async read<Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>) {
       signal.throwIfAborted()
       const parsed = extensionDataQuerySchema.parse(query)

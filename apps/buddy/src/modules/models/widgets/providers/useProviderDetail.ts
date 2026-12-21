@@ -10,6 +10,7 @@ export function useProviderDetail(providerSettings: () => ModelProvidersStore, p
   const models = computed(() => providerSettings().registeredModels.value.filter(
     model => model.providerId === providerId(),
   ))
+  const tokenFormatter = computed(() => new Intl.NumberFormat(providerSettings().language.value))
   const savingManualModel = shallowRef(false)
   const manualFormKey = shallowRef(0)
   const showManualModelDialog = shallowRef(false)
@@ -96,7 +97,7 @@ export function useProviderDetail(providerSettings: () => ModelProvidersStore, p
   }
 
   function formatTokens(value: number | null): string {
-    return value === null ? '' : new Intl.NumberFormat(providerSettings().language.value).format(value)
+    return value === null ? '' : tokenFormatter.value.format(value)
   }
 
   async function removeUnavailableModel(modelId: string) {

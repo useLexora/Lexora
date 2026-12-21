@@ -6,10 +6,15 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerSourceOptions, createChatComposerSuggestions, getChatComposerResourceIds, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { useWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
+import { workspaceReferenceOf } from '../../model/composer/composerFileInput'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 
+function directoryPrefix(query: string) {
+  return query.slice(0, Math.max(query.lastIndexOf('/'), query.lastIndexOf('\\')) + 1)
+}
+
 export function useChatComposerSuggestions(
-  options: Pick<UseChatComposerOptions, 'composerContent' | 'draftId' | 'editorKey' | 'language' | 'loadContextOptions' | 'resources'>,
+  options: Pick<UseChatComposerOptions, 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'language' | 'loadContextOptions' | 'resources'>,
   onSelect: (option: ChatPromptContextOption | undefined, action?: 'complete' | 'select') => void,
   getImageLabel: (resourceId: string) => string | undefined,
 ) {
@@ -20,7 +25,7 @@ export function useChatComposerSuggestions(
   const activeSuggestionIndex = shallowRef(0)
   const isLoadingContext = shallowRef(false)
   const contextLoadFailed = shallowRef(false)
-  const deepSearch = shallowRef(false)
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
   const sessionScope = shallowRef<ChatComposerSessionScope>()
   let contextRequestId = 0
   let loadedSkillDraftId: string | null = null
@@ -30,16 +35,17 @@ export function useChatComposerSuggestions(
     const resources = new Map(options.resources.value.map(({ resource }) => [resource.resourceId, resource]))
     return getChatComposerResourceIds(options.composerContent.value).flatMap((id) => {
       const resource = resources.get(id)
+      const reference = resource && workspaceReferenceOf(resource)
       return resource?.draftId === options.draftId.value && resource.state === 'ready'
         ? [{
             category: 'current',
-            description: resource.localReference?.path ?? resource.sourcePath ?? null,
+            description: reference?.path ?? (options.isLinuxWorkspace?.value ? null : resource.localReference?.path ?? resource.sourcePath ?? null),
             entryKind: resource.kind === 'directory' ? 'directory' : 'file',
             fileName: resource.name,
             fileMetadata: { mimeType: resource.mimeType, sizeBytes: resource.sizeBytes, nameSource: resource.nameSource },
             kind: 'file',
             label: getImageLabel(resource.resourceId) ?? resource.name,
-            path: resource.localReference?.path ?? null,
+            path: reference?.path ?? (options.isLinuxWorkspace?.value ? null : resource.localReference?.path ?? null),
             resourceId: resource.resourceId,
             value: resource.resourceId,
           }]
@@ -71,22 +77,22 @@ export function useChatComposerSuggestions(
   const needsCommandChoice = computed(() => activeTrigger.value?.kind === 'slash' && suggestions.value.filter(({ option }) => option.value === `/${activeTrigger.value?.query}`).length > 1)
 
   function invalidateQuery() {
+    clearTimeout(refreshTimer)
     contextRequestId += 1
     isLoadingContext.value = false
   }
 
-  watch(activeTrigger, (trigger) => {
+  watch(activeTrigger, (trigger, previous) => {
+    if (trigger?.kind === 'mention' && previous?.kind === 'mention' && trigger.query === previous.query)
+      return
     activeSuggestionIndex.value = needsCommandChoice.value ? -1 : 0
     if (trigger?.kind !== 'mention')
       sessionScope.value = undefined
     if (!trigger || trigger.kind === 'slash') {
-      deepSearch.value = false
       loadedSkillDraftId = null
       invalidateQuery()
       return
     }
-    if (trigger.kind !== 'mention')
-      deepSearch.value = false
     const draftId = options.draftId.value
     const reusesSkillCatalog = trigger.kind === 'skill' && loadedSkillDraftId === draftId
     if (reusesSkillCatalog && !contextLoadFailed.value)
@@ -107,16 +113,20 @@ export function useChatComposerSuggestions(
   onScopeDispose(invalidateQuery)
 
   async function loadContextOptions(query: string | null): Promise<void> {
+    clearTimeout(refreshTimer)
     const requestId = ++contextRequestId
-    const directory = query === fileQuery.value ? contextOptions.value.directory : undefined
+    const directory = query !== null && !sessionScope.value && directoryPrefix(query) === directoryPrefix(fileQuery.value)
+      ? contextOptions.value.directory
+      : undefined
     fileQuery.value = query ?? ''
     isLoadingContext.value = true
     contextLoadFailed.value = false
     contextOptions.value = { files: [], skills: [], directory }
     try {
-      const context = await options.loadContextOptions(query, deepSearch.value, sessionScope.value)
+      const deep = activeTrigger.value?.kind === 'mention' && options.deepSearch.value
+      const context = await options.loadContextOptions(query, deep, sessionScope.value)
       if (requestId === contextRequestId)
-        contextOptions.value = context
+        applyContext(context, requestId)
     }
     catch {
       if (requestId === contextRequestId) {
@@ -130,13 +140,36 @@ export function useChatComposerSuggestions(
     }
   }
 
-  function setDeepSearch(value: boolean) {
-    if (activeTrigger.value?.kind !== 'mention')
+  function applyContext(context: ChatComposerContextOptions, requestId: number) {
+    const highlighted = activeSuggestionIndex.value > 0 ? suggestions.value[activeSuggestionIndex.value]?.option : undefined
+    contextOptions.value = context
+    if (highlighted)
+      activeSuggestionIndex.value = Math.max(0, suggestions.value.findIndex(({ option }) => option.kind === highlighted.kind && option.value === highlighted.value))
+    const refresh = context.refreshDirectory
+    if (!refresh)
       return
-    deepSearch.value = value
-    activeSuggestionIndex.value = 0
-    void loadContextOptions(activeTrigger.value.query)
+    refreshTimer = setTimeout(async () => {
+      try {
+        const next = await refresh()
+        if (requestId === contextRequestId)
+          applyContext(next, requestId)
+      }
+      catch {
+        if (requestId === contextRequestId) {
+          contextLoadFailed.value = true
+          contextOptions.value = { files: [], skills: [] }
+        }
+      }
+    }, 65)
   }
+
+  watch(options.deepSearch, () => {
+    const trigger = activeTrigger.value
+    if (trigger?.kind !== 'mention' || !trigger.query || sessionScope.value)
+      return
+    activeSuggestionIndex.value = 0
+    void loadContextOptions(trigger.query)
+  }, { flush: 'sync' })
 
   function handleKeydown(event: KeyboardEvent): boolean {
     if (event.isComposing || event.keyCode === 229)
@@ -178,8 +211,6 @@ export function useChatComposerSuggestions(
     contextOptions,
     sessionScope,
     contextLoadFailed,
-    deepSearch,
-    setDeepSearch,
     handleKeydown,
     isLoadingContext,
     loadContextOptions,

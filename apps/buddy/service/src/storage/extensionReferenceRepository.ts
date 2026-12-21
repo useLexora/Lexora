@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { BuddyMessageQuote, BuddyResourceQuote, BuddyViewQuote } from '../../../shared/conversation/buddyUserContent'
+import type { DesktopReference } from '../attachments/desktopReference'
 import type { ConversationBranchLineage } from './conversationHistoryRepository'
 import type { SessionReferenceScope } from './sessionReferenceRepository'
 import { isDeepStrictEqual } from 'node:util'
@@ -19,6 +20,10 @@ const inputProjectionSchema = z.object({
 })
 
 interface ReferenceRow { value: string, message_id: string }
+type AttachmentIdentity = { sourceMessageId: string, referenceId: string, sequence: number } & (
+  | { attachmentId: string, desktop?: never }
+  | { desktop: DesktopReference, attachmentId?: never }
+)
 export interface ExtensionReferenceSnapshot { sourceMessageId: string, quote: BuddyViewQuote }
 export type ReferenceSnapshot = { sourceMessageId: string } & (
   | { kind: 'message', quote: BuddyMessageQuote }
@@ -33,6 +38,7 @@ export interface ReferenceSnapshotQuery {
 }
 
 export function createExtensionReferenceRepository(database: DatabaseSync, lineage: ConversationBranchLineage) {
+  const managed = database.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'managed_files\'').get()
   const committed = `EXISTS (SELECT 1 FROM runs WHERE runs.triggering_message_id = messages.id AND runs.execution_kind = 'root')
     OR EXISTS (SELECT 1 FROM chat_queue WHERE chat_queue.id = messages.id AND chat_queue.state = 'sent')`
   function inputs(scope: SessionReferenceScope) {
@@ -57,10 +63,11 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
     inputProjection(conversationId: string, messageId: string) {
       const row = database.prepare(`SELECT
           json_extract(messages.content_json, '$.resourceSnapshots') AS resources_json,
-          json_extract(messages.content_json, '$.materialProjection') AS projection_json
+          json_extract(messages.content_json, '$.materialProjection') AS projection_json,
+          json_array_length(messages.content_json, '$.userContent.sessionReferences') AS session_count
         FROM messages JOIN conversations ON conversations.id = messages.conversation_id
         WHERE messages.id = ? AND messages.conversation_id = ? AND messages.role = 'user'
-          AND conversations.deleted_at IS NULL`).get(messageId, conversationId) as { resources_json: string | null, projection_json: string | null } | undefined
+          AND conversations.deleted_at IS NULL`).get(messageId, conversationId) as { resources_json: string | null, projection_json: string | null, session_count: number | null } | undefined
       if (!row)
         return null
       try {
@@ -68,32 +75,84 @@ export function createExtensionReferenceRepository(database: DatabaseSync, linea
           resourceSnapshots: row.resources_json === null ? null : JSON.parse(row.resources_json),
           materialProjection: row.projection_json === null ? undefined : JSON.parse(row.projection_json),
         })
-        return parsed.success ? parsed.data : null
+        if (!parsed.success)
+          return null
+        return { ...parsed.data, ...row.session_count ? { hasSessionReferences: true } : {} }
       }
       catch { return null }
     },
-    attachmentSnapshots(scope: SessionReferenceScope, input: { sourceMessageId?: string, referenceId?: string, offset?: number, limit?: number } = {}) {
+    attachmentSnapshots(scope: SessionReferenceScope, input: {
+      sourceMessageId?: string
+      referenceId?: string
+      offset?: number
+      limit?: number
+      attachmentId?: string
+      archiveOnly?: boolean
+      includeBinary?: boolean
+      includeDesktop?: boolean
+      selection?: { attachmentIds: readonly string[], messageIds: readonly string[] }
+    } = {}) {
       const { parameters, sql } = inputs(scope)
-      parameters.push(scope.conversationId, ...BUDDY_TEXT_ATTACHMENT_MIME_TYPES)
+      parameters.push(scope.conversationId)
+      const archive = '(attachments.mime_type IN (\'application/zip\', \'application/x-zip-compressed\', \'application/octet-stream\') OR attachments.name LIKE \'%.zip\')'
+      if (!input.includeBinary && !input.archiveOnly)
+        parameters.push(...BUDDY_TEXT_ATTACHMENT_MIME_TYPES)
+      if (input.selection)
+        parameters.push(JSON.stringify(input.selection.attachmentIds), JSON.stringify(input.selection.messageIds))
+      if (input.attachmentId)
+        parameters.push(input.attachmentId)
+      const desktop = input.includeDesktop && !input.attachmentId
+      if (desktop && input.selection)
+        parameters.push(JSON.stringify(input.selection.messageIds))
       if (input.sourceMessageId)
         parameters.push(input.sourceMessageId)
       if (input.referenceId)
         parameters.push(input.referenceId)
-      const selection = `WITH inputs AS (${sql})
+      const selection = `WITH inputs AS (${sql}), files AS (
         SELECT resource.value, inputs.message_id, sequence FROM inputs,
           json_each(inputs.content_json, '$.resourceSnapshots') AS resource
         JOIN attachments ON attachments.id = json_extract(resource.value, '$.attachmentId')
         JOIN messages owner ON owner.id = attachments.message_id
-        WHERE owner.conversation_id = ? AND attachments.draft_id IS NULL
-          AND (attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))
-          ${input.sourceMessageId ? 'AND inputs.message_id = ?' : ''}
-          ${input.referenceId ? 'AND json_extract(resource.value, \'$.resourceId\') = ?' : ''}`
+        ${managed ? 'JOIN managed_files ON managed_files.path = attachments.stored_path AND managed_files.state = \'ready\'' : ''}
+        WHERE owner.conversation_id = ? AND owner.id = inputs.message_id AND attachments.draft_id IS NULL
+          ${input.archiveOnly
+            ? `AND ${archive}`
+            : input.includeBinary
+              ? ''
+              : `AND (${archive} OR attachments.mime_type LIKE 'text/%' OR attachments.mime_type IN (${BUDDY_TEXT_ATTACHMENT_MIME_TYPES.map(() => '?').join(', ')}))`}
+          ${input.selection
+            ? `AND (attachments.id IN (SELECT value FROM json_each(?))
+              OR inputs.message_id IN (SELECT value FROM json_each(?)))`
+            : ''}
+          ${input.attachmentId ? 'AND attachments.id = ?' : ''}
+          ${desktop
+            ? `UNION ALL
+            SELECT resource.value, inputs.message_id, sequence FROM inputs,
+              json_each(inputs.content_json, '$.resourceSnapshots') AS resource
+            WHERE json_type(resource.value, '$.desktopVersion') = 'text'
+              AND json_extract(resource.value, '$.localReference.kind') = 'file'
+              AND json_type(resource.value, '$.attachmentId') IS NULL
+              ${input.selection ? 'AND inputs.message_id IN (SELECT value FROM json_each(?))' : ''}
+              ${input.archiveOnly
+                ? `AND (json_extract(resource.value, '$.localReference.name') LIKE '%.zip'
+                OR json_extract(resource.value, '$.localReference.mimeType') IN ('application/zip', 'application/x-zip-compressed', 'application/octet-stream'))`
+                : ''}`
+            : ''}
+        ) SELECT * FROM files WHERE 1
+          ${input.sourceMessageId ? 'AND message_id = ?' : ''}
+          ${input.referenceId ? 'AND json_extract(value, \'$.resourceId\') = ?' : ''}`
       const total = Number((database.prepare(`SELECT COUNT(*) AS total FROM (${selection})`).get(...parameters) as { total: number }).total)
       const rows = database.prepare(`${selection} ORDER BY sequence DESC, json_extract(value, '$.resourceId') LIMIT ? OFFSET ?`)
         .all(...parameters, input.limit ?? 20, input.offset ?? 0) as { value: string, message_id: string, sequence: number }[]
-      const items = rows.flatMap((row) => {
+      const items = rows.flatMap((row): AttachmentIdentity[] => {
         const parsed = buddyUserMessageResourceSnapshotSchema.safeParse(JSON.parse(row.value))
-        return parsed.success && parsed.data.attachmentId ? [{ sourceMessageId: row.message_id, referenceId: parsed.data.resourceId, attachmentId: parsed.data.attachmentId, sequence: row.sequence }] : []
+        if (!parsed.success)
+          return []
+        const { resourceId, attachmentId, localReference, desktopVersion } = parsed.data
+        const id = { sourceMessageId: row.message_id, referenceId: resourceId, sequence: row.sequence }
+        if (desktop && localReference && desktopVersion)
+          return [{ ...id, desktop: { localReference, desktopVersion } }]
+        return attachmentId ? [{ ...id, attachmentId }] : []
       })
       return { items, total }
     },

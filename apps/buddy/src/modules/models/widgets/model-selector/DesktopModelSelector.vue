@@ -7,12 +7,13 @@ import type {
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NPopover } from 'naive-ui'
-import { computed, useTemplateRef } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopModelPicker from '@/modules/models/widgets/model-selector/DesktopModelPicker.vue'
 import DesktopReasoningMeter from '@/modules/models/widgets/model-selector/DesktopReasoningMeter.vue'
 import DesktopReasoningPicker from '@/modules/models/widgets/model-selector/DesktopReasoningPicker.vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import WorkbenchControl from '@/shared/ui/contributions/WorkbenchControl.vue'
 import DesktopModelAdvancedPanel from './DesktopModelAdvancedPanel.vue'
 import DesktopModelMainPanel from './DesktopModelMainPanel.vue'
@@ -67,7 +68,9 @@ const selectedProviderIconId = computed(() => {
     return ''
   return provider?.builtinProviderId ?? model.providerId
 })
+const { overlayTarget } = useContentWindowScope()
 const root = useTemplateRef<HTMLElement>('root')
+const popover = useTemplateRef<InstanceType<typeof NPopover>>('popover')
 const {
   isOpen,
   activePanel,
@@ -90,8 +93,7 @@ const {
   toggle,
   clearModel,
   toggleFastMode,
-  openAdvancedPanel,
-  openMainPanel,
+  setPanel,
   toggleSecondaryPanel,
   selectModel,
   selectEffort,
@@ -104,6 +106,10 @@ const {
   updateModel: value => emit('updateModel', value),
   updateServiceTier: value => emit('updateServiceTier', value),
 })
+watch([activePanel, secondaryPanel], () => {
+  if (isOpen.value)
+    popover.value?.syncPosition()
+}, { flush: 'post' })
 function selectContributedEffort(value: string) {
   const option = reasoningLevelOptions.value.find(option => option.value === value)
   if (option && !props.disabled)
@@ -119,10 +125,11 @@ defineExpose({
 <template>
   <div ref="root" class="desktop-model-selector relative min-w-0" :aria-busy="busy">
     <NPopover
+      ref="popover"
       class="buddy-raw-popover"
       raw
       trigger="manual"
-      to=".buddy-app"
+      :to="overlayTarget ?? '.buddy-app'"
       :show="isOpen"
       :show-arrow="false"
       :animated="false"
@@ -133,7 +140,7 @@ defineExpose({
         <DesktopModelTrigger
           :language="language" :model-label="modelLabel" :selected-effort-label="selectedEffortLabel"
           :provider-id="selectedProviderIconId"
-          :is-effort-unavailable="isEffortUnavailable" :is-fast-mode="isFastMode" :is-open="isOpen"
+          :is-effort-unavailable="isEffortUnavailable" :is-fast-mode="isFastMode" :active-panel="isOpen ? activePanel : null"
           :can-open="canOpen" :can-clear-model="canClearModel" :surface="surface"
           @toggle="toggle" @clear="clearModel"
         />
@@ -150,7 +157,7 @@ defineExpose({
           :disabled="controlsDisabled"
           :effort-transition-direction="effortTransitionDirection" :displayed-effort="displayedEffort"
           :displayed-effort-label="displayedEffortLabel" :supports-fast-mode="supportsFastMode" :is-fast-mode="isFastMode"
-          @advanced="openAdvancedPanel" @toggle-fast="toggleFastMode"
+          @advanced="setPanel('advanced')" @toggle-fast="toggleFastMode"
         >
           <template v-if="reasoningLevelOptions.length" #default>
             <WorkbenchControl target="model.reasoning" :context-key="selectedModelId ?? ''" :value="selectedEffortValue" :options="reasoningLevelOptions" :disabled="controlsDisabled" @change="selectContributedEffort" @dismiss="close">
@@ -187,7 +194,7 @@ defineExpose({
           :supports-fast-mode="supportsFastMode"
           :is-fast-mode="isFastMode"
           :secondary-panel="secondaryPanel"
-          @back="openMainPanel"
+          @back="setPanel('main')"
           @panel="toggleSecondaryPanel"
           @toggle-fast="toggleFastMode"
         />

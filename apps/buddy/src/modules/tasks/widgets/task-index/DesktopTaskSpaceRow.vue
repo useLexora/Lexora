@@ -29,6 +29,7 @@ const props = defineProps<{
   dropPosition?: DesktopTaskPinnedDropPosition
   expanded: boolean
   language: BuddyLocale
+  locationHint?: string
   pinMode: 'pin' | 'unpin'
   space: LocalSpace
   reorderable?: boolean
@@ -37,7 +38,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   dragEnd: []
-  dragOver: [position: DesktopTaskPinnedDropPosition]
+  dragOver: [position: DesktopTaskPinnedDropPosition | null]
   dragStart: []
   drop: [position: DesktopTaskPinnedDropPosition]
   menu: [action: TaskSpaceMenuAction]
@@ -56,7 +57,7 @@ const menuOptions = computed<DropdownOption[]>(() => [
     icon: () => h(DesktopIcon, { component: FolderOpen20Regular, size: 14 }),
     key: 'open-directory',
     label: t('desktop.tasks.openSpaceWorkingDirectory'),
-    show: Boolean(props.space.primaryDirectory),
+    show: Boolean(props.space.primaryDirectory && !props.space.ssh),
   },
   { key: 'task-management-divider', type: 'divider' },
   {
@@ -166,6 +167,7 @@ useTaskHistoryDrag({
         :icon-color="space.iconColor"
       />
       <DesktopOverflowingLabel :paused="dragging" :text="space.name" />
+      <small v-if="locationHint" class="max-w-2/5 truncate text-[11px] text-muted" :title="locationHint">{{ locationHint }}</small>
     </button>
     <div class="desktop-task-space-row__actions flex flex-none items-center gap-[var(--buddy-task-sidebar-action-gap)] opacity-0 pr-[var(--buddy-task-sidebar-action-inset)] pointer-events-none">
       <NDropdown

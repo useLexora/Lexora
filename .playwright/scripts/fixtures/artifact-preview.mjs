@@ -19,7 +19,7 @@ export async function withArtifactPreview(buddy, options, verify) {
     const publishing = requests.length === 1
     const delta = publishing
       ? { tool_calls: [{ index: 0, id: 'present-fixtures', type: 'function', function: { name: 'lexora_output_present', arguments: JSON.stringify({ paths: options.bindDirectory === false ? names.map(name => path.join(directory, name)) : names }) } }] }
-      : { content: ['Preview fixtures are ready.', options.markdown].filter(Boolean).join('\n\n') }
+      : { content: ['Preview fixtures are ready.', typeof options.markdown === 'function' ? options.markdown(requests) : options.markdown].filter(Boolean).join('\n\n') }
     const common = { id: 'preview-fixture', model: 'preview-fixture', object: 'chat.completion.chunk', created: 1 }
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     response.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] })}\n\n`)
@@ -57,7 +57,7 @@ export async function withArtifactPreview(buddy, options, verify) {
       const dialog = page.locator('.desktop-space-dialog')
       await dialog.getByPlaceholder('输入空间名称').fill('文件产物验收')
       await dialog.getByRole('button', { name: '选择目录', exact: true }).click()
-      await dialog.getByRole('button', { name: '确定', exact: true }).click()
+      await dialog.getByRole('button', { name: '创建空间', exact: true }).click()
       await expect(dialog).toBeHidden()
     }
     await page.locator('.desktop-workbench-area__tasks .tiptap:visible').fill('Present the prepared files.')

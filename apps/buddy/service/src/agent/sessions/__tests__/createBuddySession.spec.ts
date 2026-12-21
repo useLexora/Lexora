@@ -6,8 +6,10 @@ import { join } from 'node:path'
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, InMemoryCredentialStore } from '@earendil-works/pi-ai'
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { createImageGenerationCapability } from '../../../images/imageGenerationExtension'
 import { OpenAiImageGenerationService } from '../../../images/OpenAiImageGenerationService'
+import { createLinuxShellCapability } from '../../../sandbox/linuxShellCapability'
 import { WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from '../../../sandbox/shellExecution'
 import { SkillService } from '../../../skills/SkillService'
 import { BuddyDataPaths } from '../../../storage/BuddyDataPaths'
@@ -16,6 +18,7 @@ import { createSkillRepository } from '../../../storage/skillRepository'
 import { createSpaceRepository } from '../../../storage/spaceRepository'
 import { createEstimatedContextUsage } from '../../context/contextUsageBreakdown'
 import { createToolDiscoveryCapability } from '../../extensions/discovery/toolDiscoveryExtension'
+import { createLinuxFileExtension } from '../../extensions/linuxFileExtension'
 import { createPermissionPrompt } from '../../resources/createBuddyResourceLoader'
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddySystemPrompt } from '../../resources/createBuddySystemPrompt'
 
@@ -95,6 +98,79 @@ describe('permission prompts', () => {
 })
 
 describe('createBuddySession', () => {
+  it.each(['workspace_write', 'read_only', 'full_access'] as const)('uses the selected WSL environment in the %s tool list, prompt and context preview', async (executionProfile) => {
+    const root = await createDirectory()
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
+    const model = modelRuntime.getModels()[0]!
+    await modelRuntime.setRuntimeApiKey(model.provider, 'offline-test-only')
+    const files = createLinuxFileExtension({
+      grep: async () => ({ entries: [], truncated: false }),
+      find: async () => ({ entries: [], truncated: false }),
+      edit: async () => {},
+      write: async () => {},
+      list: async () => ({ entries: [], nextCursor: null }),
+      async textPage(path) {
+        if (path !== 'note.txt')
+          throw new Error('FILE_NOT_FOUND')
+        const body = 'Linux workspace content'
+        return { body, metadata: { state: 'current', range: { unit: 'utf16', start: 0, end: body.length }, complete: true, next: null } }
+      },
+    })
+    const wsl = { distributionId: '15676d7b-527b-4e45-a5d0-caf792b3b4e7', distributionName: 'Test Linux', uid: 1000, user: 'guest', home: '/home/guest', cwd: '/home/guest/项目 01' }
+    const shell = createLinuxShellCapability({
+      workspace: {
+        environment: wsl,
+        binding: { spaceId: 'space', primaryDirectoryBinding: { id: 'main', revision: 1 }, additionalDirectoryBindings: [] },
+        shellTarget: async () => { throw new Error('Unconnected workspace') },
+      },
+      getRunContext: () => null,
+      getProfile: () => executionProfile,
+      mutations: new MutationCoordinator(),
+      assertExecutionAllowed: () => {},
+    })
+    const options = {
+      agentDir: join(root, 'agent'),
+      branchId: 'branch-1',
+      canonicalRoot: root,
+      conversationId: 'conversation-1',
+      conversationsDirectory: join(root, 'conversations'),
+      cwd: root,
+      ...createRuntimeOptions(),
+      executionProfile,
+      inProcessExtensions: [files, shell.extension, createToolDiscoveryCapability(shell.disclosure!).extension],
+      model,
+      modelRuntime,
+      platform: 'win32' as const,
+      resources: { ...emptyResources(), linux: wsl },
+    }
+    const result = await createBuddySession(options)
+    try {
+      const snapshot = await createBuddyContextSnapshot(options)
+      const requests: { prompt: string, usage: ReturnType<typeof createEstimatedContextUsage> }[] = []
+      observeModelRequest(modelRuntime, (prompt, usage) => requests.push({ prompt, usage }))
+      await result.session.prompt('Check the current environment')
+      const names = result.session.getActiveToolNames()
+      expect(names).toEqual(expect.arrayContaining(['ls', 'read', 'grep', 'find']))
+      expect(result.session.getAllTools().map(tool => tool.name)).not.toContain('bash')
+      expect(result.session.getAllTools().map(tool => tool.name)).not.toContain('powershell')
+      expect(names.includes('lexora_host_shell')).toBe(executionProfile !== 'read_only')
+      expect(names).not.toContain('powershell')
+      const request = requests[0]!
+      expect(request.prompt).toContain(`<cwd>\n${wsl.cwd}\n</cwd>`)
+      expect(request.prompt).toContain(wsl.distributionName)
+      expect(request.prompt.split(wsl.cwd)).toHaveLength(2)
+      expect(request.prompt).not.toMatch(/Windows|PowerShell|win32/i)
+      expect(request.prompt.includes('/bin/bash')).toBe(executionProfile !== 'read_only')
+      expect(request.prompt).not.toContain(root)
+      expect(request.prompt.includes('lexora_host_shell')).toBe(names.includes('lexora_host_shell'))
+      expect(snapshot?.systemPromptTokens).toBe(request.usage.systemPromptTokens)
+      const reader = result.session.agent.state.tools.find(tool => tool.name === 'read')!
+      const reply = await reader.execute('wsl-read', { path: 'note.txt' })
+      expect(reply.content).toEqual([{ type: 'text', text: expect.stringContaining('Linux workspace content') }])
+    }
+    finally { await result.shutdown('quit') }
+  })
+
   it('applies model-dependent tool availability on startup and model selection in a real session', async () => {
     const root = await createDirectory()
     const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
@@ -274,22 +350,7 @@ describe('createBuddySession', () => {
     try {
       const snapshot = await createBuddyContextSnapshot(options)
       const requests: { prompt: string, usage: ReturnType<typeof createEstimatedContextUsage> }[] = []
-      vi.spyOn(modelRuntime, 'streamSimple').mockImplementation((target, context) => {
-        requests.push({ prompt: getCurrentSystemPrompt(context.messages), usage: createEstimatedContextUsage(context) })
-        const stream = createAssistantMessageEventStream()
-        const message: AssistantMessage = {
-          role: 'assistant',
-          api: target.api,
-          model: target.id,
-          provider: target.provider,
-          timestamp: Date.now(),
-          stopReason: 'stop',
-          content: [{ type: 'text', text: 'Done' }],
-          usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        }
-        queueMicrotask(() => stream.push({ type: 'done', reason: 'stop', message }))
-        return stream
-      })
+      observeModelRequest(modelRuntime, (prompt, usage) => requests.push({ prompt, usage }))
       await result.session.prompt('Inspect the available tools')
       expect(result.session.getActiveToolNames().sort()).toEqual(['edit', 'find', 'grep', 'ls', 'powershell', 'read', 'write'])
       expect(requests).toHaveLength(1)
@@ -383,6 +444,25 @@ describe('createBuddySession', () => {
     })).rejects.toMatchObject({ code: 'SESSION_BINDING_INVALID' })
   })
 })
+
+function observeModelRequest(modelRuntime: ModelRuntime, inspect: (prompt: string, usage: ReturnType<typeof createEstimatedContextUsage>) => void) {
+  vi.spyOn(modelRuntime, 'streamSimple').mockImplementation((target, context) => {
+    inspect(getCurrentSystemPrompt(context.messages), createEstimatedContextUsage(context))
+    const stream = createAssistantMessageEventStream()
+    const message: AssistantMessage = {
+      role: 'assistant',
+      api: target.api,
+      model: target.id,
+      provider: target.provider,
+      timestamp: Date.now(),
+      stopReason: 'stop',
+      content: [{ type: 'text', text: 'Done' }],
+      usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    }
+    queueMicrotask(() => stream.push({ type: 'done', reason: 'stop', message }))
+    return stream
+  })
+}
 
 function createRuntimeOptions() {
   return {

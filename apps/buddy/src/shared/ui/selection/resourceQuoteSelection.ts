@@ -7,7 +7,7 @@ export function readResourceTextSelection(root: HTMLElement, selection: Selectio
   const range = selection.getRangeAt(0)
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer))
     return null
-  const excluded = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest(quoteExcludedSelector)
+  const excluded = (node: Node) => (node.nodeType === 1 ? node as Element : node.parentElement)?.closest(quoteExcludedSelector)
   if (excluded(range.startContainer) || excluded(range.endContainer)
     || Array.from(root.querySelectorAll(quoteExcludedSelector)).some(node => range.intersectsNode(node))) {
     return null

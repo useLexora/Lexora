@@ -48,6 +48,12 @@ const SPECIFIC_FAILURE_MESSAGE_KEYS: Readonly<Record<string, BuddyI18nKey>> = {
   PROVIDER_AUTHENTICATION_FAILED: 'desktop.chat.providerAuthenticationFailed',
   PROVIDER_RATE_LIMITED: 'desktop.chat.providerRateLimited',
   PROVIDER_UNAVAILABLE: 'desktop.error.providerUnavailable',
+  DIRECTORY_NOT_AUTHORIZED: 'desktop.error.directoryNotAuthorized',
+  WORKSPACE_CONNECTION_FAILED: 'desktop.error.workspaceConnectionFailed',
+  WORKSPACE_HOST_DISABLED: 'desktop.error.workspaceHostDisabled',
+  WORKSPACE_IDENTITY_CHANGED: 'desktop.error.workspaceIdentityChanged',
+  WORKSPACE_DIRECTORY_UNAVAILABLE: 'desktop.error.workspaceDirectoryUnavailable',
+  WORKSPACE_RUNTIME_UNAVAILABLE: 'desktop.error.workspaceRuntimeUnavailable',
   SESSION_STORAGE_UNAVAILABLE: 'desktop.chat.sessionStorageUnavailable',
 }
 

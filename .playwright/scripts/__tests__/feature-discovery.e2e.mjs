@@ -31,13 +31,13 @@ async function openFeatures(page) {
 async function readProfile(page) {
   return page.evaluate(async () => {
     const catalog = await window.lexoraDesktop.localChat.buddies.list()
-    return catalog.buddies.find(buddy => buddy.id === catalog.defaultBuddyId)
+    return window.lexoraDesktop.localChat.buddies.get(catalog.defaultBuddyId)
   })
 }
 
 test('0.22.0 lists only archive and Chinese input triggers with working tour destinations', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('feature-guides-022')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.21.0"\npending=[]\nnotified=[]\n[pet]\nenabled=false\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.21.0"\npending=[]\nnotified=[]\n')
   const { page } = await launchRelease(instance, '0.22.0')
   const discovery = () => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.featureDiscovery)
   await expect.poll(discovery).toMatchObject({ pending: ['task-archive', 'chinese-input-triggers'] })
@@ -85,7 +85,7 @@ test('0.22.0 lists only archive and Chinese input triggers with working tour des
 
 test('dismissed reminders and viewed features survive restart while individual guides leave controls usable', async ({ buddy }) => {
   const instance = await buddy.createInstance('feature-guides')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n[pet]\nenabled=false\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n')
   let { page, app } = await launchRelease(instance)
   const discovery = () => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.featureDiscovery)
   await expect.poll(discovery).toMatchObject({ version: '0.14.0', pending: ['navigation-layout', 'npc-team'], notified: [] })
@@ -124,7 +124,7 @@ test('dismissed reminders and viewed features survive restart while individual g
 
 test('new installations establish a release baseline without an extra introduction after onboarding', async ({ buddy }) => {
   const instance = await buddy.createInstance('feature-guides-new')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nonboarding_completed=false\nlanguage="zh-CN"\n[pet]\nenabled=false\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nonboarding_completed=false\nlanguage="zh-CN"\n')
   const { page } = await launchRelease(instance)
   await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.featureDiscovery)).toEqual({ version: '0.14.0', pending: [], notified: [] })
   const onboarding = page.getByTestId('desktop-onboarding')
@@ -140,7 +140,7 @@ test('new installations establish a release baseline without an extra introducti
 
 test('automatic feature reminders can be disabled across upgrades without losing manual access', async ({ buddy }) => {
   const instance = await buddy.createInstance('feature-guides-disabled')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n[pet]\nenabled=false\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n')
   let { page, app } = await launchRelease(instance)
   const settings = () => page.evaluate(() => window.lexoraDesktop.settings.get())
   await expect.poll(settings).toMatchObject({ desktop: { featureAnnouncementsEnabled: false, featureDiscovery: { version: '0.14.0', pending: ['navigation-layout', 'npc-team'], notified: [] } } })
@@ -168,7 +168,7 @@ test('automatic feature reminders can be disabled across upgrades without losing
 
 test('release tours preserve partial progress and unsaved buddy changes when returning or ending', async ({ buddy }) => {
   const instance = await buddy.createInstance('feature-tour')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n[pet]\nenabled=false\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\nfeature_announcements_enabled=false\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n')
   const { page } = await launchRelease(instance)
   const discovery = () => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.featureDiscovery)
   const before = await readProfile(page)

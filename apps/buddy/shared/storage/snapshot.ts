@@ -4,6 +4,7 @@ import { backupDirectoryAllowed, backupPathAllowed, backupSelectionSchema } from
 
 export const SNAPSHOT_CHUNK_BYTES = 4 * 1024 * 1024
 export const SNAPSHOT_MANIFEST_BYTES = 64 * 1024 * 1024
+export const SNAPSHOT_MAX_ENTRIES = 100000
 export const snapshotPathSchema = z.string().min(1).max(4096).refine(path => !path.includes('\\') && path.split('/').every(part => part && part !== '.' && part !== '..' && !Array.from(part).some(character => character.charCodeAt(0) < 32) && !/[:<>"|?*]/.test(part) && !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)))
 export const snapshotChunkSchema = z.object({ hash: z.string().regex(/^[a-f0-9]{64}$/), size: z.number().int().positive().max(SNAPSHOT_CHUNK_BYTES) }).strict()
 export const snapshotFileSchema = z.discriminatedUnion('kind', [
@@ -20,7 +21,7 @@ export const snapshotManifestSchema = z.object({
   createdAt: z.iso.datetime(),
   sourceRoot: z.string().min(1).max(32768),
   databaseVersion: z.number().int().positive(),
-  files: z.array(snapshotFileSchema).max(100000),
+  files: z.array(snapshotFileSchema).max(SNAPSHOT_MAX_ENTRIES),
   excludedLinks: z.number().int().nonnegative(),
 }).strict().superRefine((manifest, context) => {
   const paths = new Map<string, string>()

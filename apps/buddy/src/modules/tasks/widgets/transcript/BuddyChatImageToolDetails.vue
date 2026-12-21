@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import type { BuddyToolPresentation } from '@buddy-shared/runs/runEventPresentation'
+import type { Component } from 'vue'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { tryUseChatContent } from './chatContentContext'
 
 const props = defineProps<{
+  renderer?: Component
   language: BuddyLocale
   presentation: Extract<BuddyToolPresentation, { card: 'image' }>
   toolCallId?: string
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
-const imageRenderer = tryUseChatContent()?.toolImageRenderer
+const content = tryUseChatContent()
+const imageRenderer = computed(() => props.renderer ?? content?.toolImageRenderer)
 const failureText = computed(() => {
   const { status, failure } = props.presentation
   if (status === 'running' || status === 'completed')
@@ -37,19 +40,32 @@ const referenceLabel = computed(() => {
   return reference.mode === 'latest'
     ? t('desktop.chat.processToolImageReferenceLatest')
     : t('desktop.chat.processToolImageReferenceCount', {
-        count: reference.resourceIds.length,
+        count: reference.mode === 'sources' ? reference.sources.length : reference.resourceIds.length,
       })
 })
 </script>
 
 <template>
   <div class="buddy-chat-image-tool-details grid gap-[var(--buddy-chat-gap-block)]">
-    <section v-if="presentation.prompt" class="buddy-chat-image-tool-details__section min-w-0 overflow-hidden border-1 border-solid border-border rounded-micro bg-raised">
+    <section v-if="presentation.prompt || presentation.reference" class="buddy-chat-image-tool-details__section min-w-0 overflow-hidden border-1 border-solid border-border rounded-micro bg-raised">
       <header>{{ t('desktop.chat.processToolInput') }}</header>
-      <p>{{ presentation.prompt }}</p>
+      <p v-if="presentation.prompt">
+        {{ presentation.prompt }}
+      </p>
       <small v-if="referenceLabel">{{ referenceLabel }}</small>
+      <template v-if="presentation.reference?.mode === 'sources'">
+        <component
+          :is="imageRenderer" v-if="imageRenderer"
+          :sources="presentation.reference.sources" :tool-call-id="toolCallId" kind="reference"
+        />
+        <template v-else>
+          <small v-for="(source, index) in presentation.reference.sources" :key="index">
+            {{ index + 1 }}. {{ source.kind === 'file' ? source.name : t(source.kind === 'attachment' ? 'desktop.chat.outlineAttachment' : 'desktop.chat.sourcePickerArtifacts') }}
+          </small>
+        </template>
+      </template>
       <component
-        :is="imageRenderer" v-if="imageRenderer && presentation.reference?.mode === 'resources'"
+        :is="imageRenderer" v-else-if="imageRenderer && presentation.reference?.mode === 'resources'"
         :ids="presentation.reference.resourceIds" :tool-call-id="toolCallId" kind="reference"
       />
       <small v-if="presentation.source">

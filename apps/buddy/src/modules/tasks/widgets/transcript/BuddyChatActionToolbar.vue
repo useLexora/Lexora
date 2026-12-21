@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalRunTokenUsage } from '@buddy-shared/usage/runTokenUsage'
-
 import type { ChatMessageActions } from '../../model/transcript/chatMessageActions'
+
 import type { ChatMessageBranchNavigator } from '../../model/transcript/chatMessageBranches'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { useTimeoutFn } from '@vueuse/core'
-import { NButton, NTooltip, useMessage } from 'naive-ui'
+import { NButton, useMessage } from 'naive-ui'
 import { shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { SpeechReadAloud } from '@/modules/speech/ui'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { formatChatMessageTimeLabel } from '../../model/transcript/chatMessageTime'
-import BuddyChatTokenUsage from './BuddyChatTokenUsage.vue'
+import BuddyChatToolbarDetails from './BuddyChatToolbarDetails.vue'
 import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
@@ -21,6 +22,7 @@ const props = defineProps<{
   branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
   copyText: string
+  writeCopy?: () => Promise<void>
   createdAt: string
   language: BuddyLocale
   role: LocalMessage['role']
@@ -38,29 +40,30 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
-const { writeClipboardText } = useChatContent()
-const notification = useMessage()
+const { presentationOnly, writeClipboardText } = useChatContent()
+const notification = presentationOnly ? null : useMessage()
 const copied = shallowRef(false)
 const copyReset = useTimeoutFn(() => copied.value = false, 1_400, { immediate: false })
 
 async function copyContent() {
-  if (!props.copyText)
+  if (!props.writeCopy && !props.copyText)
     return
   try {
-    await writeClipboardText(props.copyText)
+    if (props.writeCopy)
+      await props.writeCopy()
+    else await writeClipboardText(props.copyText)
     copied.value = true
     copyReset.stop()
     copyReset.start()
   }
   catch {
-    notification.error(t('desktop.chat.copyFailed'))
+    notification?.error(t('desktop.chat.copyFailed'))
   }
 }
 </script>
 
 <template>
-  <div class="buddy-chat-action-toolbar flex flex-wrap min-h-6 items-center gap-[0.15rem]">
-    <WorkbenchMenu v-if="actions.showCopy" target="message.actions" :values="{ 'message.role': role }" :capture="() => ({ content: copyText })" />
+  <div class="buddy-chat-action-toolbar flex flex-wrap min-h-6 items-center gap-[0.15rem]" :class="{ 'w-full min-w-0': usage && role === 'assistant' }">
     <time
       v-if="actions.showTime && role === 'user'"
       class="buddy-chat-action-toolbar__time inline-flex h-6 items-center text-muted px-[0.2rem] whitespace-nowrap"
@@ -68,7 +71,7 @@ async function copyContent() {
     >
       {{ formatChatMessageTimeLabel(createdAt) }}
     </time>
-    <NTooltip v-if="actions.showCopy" placement="bottom">
+    <ContentWindowTooltip v-if="actions.showCopy" placement="bottom">
       <template #trigger>
         <NButton
           :data-testid="`copy-${targetKey}`"
@@ -85,9 +88,9 @@ async function copyContent() {
         </NButton>
       </template>
       {{ t(copied ? 'desktop.chat.copied' : 'desktop.chat.copy') }}
-    </NTooltip>
-    <SpeechReadAloud v-if="actions.showCopy && role === 'assistant' && copyText.trim()" :text="copyText" :owner="targetKey" :language="language" />
-    <NTooltip v-if="actions.showEdit" placement="bottom">
+    </ContentWindowTooltip>
+    <SpeechReadAloud v-if="!presentationOnly && actions.showCopy && role === 'assistant' && copyText.trim()" :text="copyText" :owner="targetKey" :language="language" />
+    <ContentWindowTooltip v-if="actions.showEdit" placement="bottom">
       <template #trigger>
         <NButton
           :data-testid="`edit-${targetKey}`"
@@ -104,8 +107,8 @@ async function copyContent() {
         </NButton>
       </template>
       {{ t('desktop.chat.editMessage') }}
-    </NTooltip>
-    <NTooltip v-if="actions.showRegenerate" placement="bottom">
+    </ContentWindowTooltip>
+    <ContentWindowTooltip v-if="actions.showRegenerate" placement="bottom">
       <template #trigger>
         <NButton
           :data-testid="`regenerate-${regenerateTargetKey ?? targetKey}`"
@@ -122,8 +125,8 @@ async function copyContent() {
         </NButton>
       </template>
       {{ t('desktop.chat.regenerate') }}
-    </NTooltip>
-    <NTooltip v-if="actions.showFollowup" placement="bottom">
+    </ContentWindowTooltip>
+    <ContentWindowTooltip v-if="actions.showFollowup" placement="bottom">
       <template #trigger>
         <NButton
           :data-testid="`followup-${regenerateTargetKey ?? targetKey}`"
@@ -142,9 +145,9 @@ async function copyContent() {
         </NButton>
       </template>
       {{ t('desktop.chat.followup') }}
-    </NTooltip>
+    </ContentWindowTooltip>
     <div v-if="branchNavigator" class="buddy-chat-action-toolbar__branch inline-flex items-center gap-[0.05rem] ml-[0.1rem] text-muted" role="group" :aria-label="t('desktop.chat.branchPosition', { index: branchNavigator.index, count: branchNavigator.count })">
-      <NTooltip placement="bottom">
+      <ContentWindowTooltip placement="bottom">
         <template #trigger>
           <NButton
             :disabled="branchNavigationDisabled || !branchNavigator.previousBranchId"
@@ -160,9 +163,9 @@ async function copyContent() {
           </NButton>
         </template>
         {{ t('desktop.chat.previousBranch') }}
-      </NTooltip>
+      </ContentWindowTooltip>
       <span class="whitespace-nowrap">{{ branchNavigator.index }} / {{ branchNavigator.count }}</span>
-      <NTooltip placement="bottom">
+      <ContentWindowTooltip placement="bottom">
         <template #trigger>
           <NButton
             :disabled="branchNavigationDisabled || !branchNavigator.nextBranchId"
@@ -178,7 +181,7 @@ async function copyContent() {
           </NButton>
         </template>
         {{ t('desktop.chat.nextBranch') }}
-      </NTooltip>
+      </ContentWindowTooltip>
     </div>
     <time
       v-if="actions.showTime && role === 'assistant'"
@@ -187,12 +190,13 @@ async function copyContent() {
     >
       {{ formatChatMessageTimeLabel(createdAt) }}
     </time>
-    <BuddyChatTokenUsage
-      v-if="usage && role === 'assistant'"
-      class="buddy-chat-action-toolbar__usage"
-      :language="language"
-      :usage="usage"
-    />
+    <WorkbenchMenu v-slot="{ menu }" :enabled="actions.showCopy" target="message.actions" :values="{ 'message.role': role }" :capture="() => ({ content: copyText })">
+      <BuddyChatToolbarDetails
+        v-if="branchNavigator || (role === 'assistant' && usage) || menu?.items.length"
+        :branch-navigator="branchNavigator" :branch-navigation-disabled="branchNavigationDisabled" :menu="menu"
+        :language="language" :usage="role === 'assistant' ? usage : null" @activate-branch="emit('activateBranch', $event)"
+      />
+    </WorkbenchMenu>
   </div>
 </template>
 
@@ -204,8 +208,15 @@ async function copyContent() {
   }
 }
 
-.buddy-chat-action-toolbar :deep(.buddy-chat-action-toolbar__usage) {
-  padding-inline-start: 0.75rem;
+@container (max-width: 20rem) {
+  .buddy-chat-action-toolbar {
+    column-gap: 0;
+  }
+}
+
+.buddy-chat-action-toolbar:has([aria-haspopup='dialog'][aria-expanded='true']) {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .buddy-chat-action-toolbar__branch {

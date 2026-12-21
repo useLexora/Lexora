@@ -1,6 +1,6 @@
 import type { ShellApprovalReason } from '../../../shared/permissions/approvalReviewPayload'
 import type { ShellCommandPolicy, ToolDecision } from '../approvals/toolPolicyContract'
-import type { PathClassification } from './classifyPath'
+import type { ClassifyPathOptions, PathClassification } from './classifyPath'
 import type { PermissionOutcome } from './decisionTable'
 import type {
   AccessKind,
@@ -39,6 +39,7 @@ const BUILTIN_TOOL_ACCESS: Record<string, AccessKind> = {
   find: 'read',
   grep: 'read',
   lexora_host_shell: 'execute',
+  lexora_desktop_shell: 'execute',
   lexora_shell: 'execute',
   ls: 'read',
   powershell: 'execute',
@@ -47,17 +48,20 @@ const BUILTIN_TOOL_ACCESS: Record<string, AccessKind> = {
 }
 
 export interface PermissionEngineOptions {
+  classifyPath?: typeof classifyPath
   platform?: NodeJS.Platform
   sensitive?: SensitivePathMatcher
   shellPolicies?: Partial<Record<ShellToolName, ShellCommandPolicy>>
 }
 
 export class PermissionEngine {
+  readonly #classifyPath: typeof classifyPath
   readonly #sensitive: SensitivePathMatcher
   readonly #hostShellToolName: ShellToolName
   readonly #shellPolicies: Readonly<Record<ShellToolName, ShellCommandPolicy>>
 
   constructor(options: PermissionEngineOptions = {}) {
+    this.#classifyPath = options.classifyPath ?? classifyPath
     const platform = options.platform ?? process.platform
     this.#sensitive = options.sensitive ?? createSensitivePathMatcher()
     this.#hostShellToolName = platform === 'win32' ? 'powershell' : 'bash'
@@ -68,20 +72,27 @@ export class PermissionEngine {
     }
   }
 
+  classify(options: Omit<ClassifyPathOptions, 'sensitive'>): Promise<PathClassification> {
+    return this.#classifyPath({ ...options, sensitive: this.#sensitive })
+  }
+
   async decide(request: PermissionRequest): Promise<PermissionDecision> {
+    return (await this.decideWithPaths(request)).decision
+  }
+
+  async decideWithPaths(request: PermissionRequest) {
+    const paths: PathClassification[] = []
     try {
-      return await this.#decide(request)
+      return { decision: await this.#decide(request, paths), paths }
     }
     catch (error) {
-      if (error instanceof PathClassificationError)
-        return deny(error.code, 'invalid')
-      if (error instanceof PermissionValidationError)
-        return deny('VALIDATION_FAILED', 'invalid')
+      if (error instanceof PathClassificationError || error instanceof PermissionValidationError)
+        return { decision: deny(error instanceof PathClassificationError ? error.code : 'VALIDATION_FAILED', 'invalid'), paths: [] }
       throw error
     }
   }
 
-  async #decide(request: PermissionRequest): Promise<PermissionDecision> {
+  async #decide(request: PermissionRequest, classifications: PathClassification[]): Promise<PermissionDecision> {
     const access = request.access ?? BUILTIN_TOOL_ACCESS[request.toolName] ?? null
     if (request.networkPermission === 'deny')
       return deny('NETWORK_PERMISSION_DENIED', 'profile')
@@ -91,11 +102,11 @@ export class PermissionEngine {
     }
     if (request.shellBoundary === 'sandbox' && request.toolName === 'lexora_authorize_directory')
       return this.#decideSandboxDirectory(request)
-    if (request.toolName === 'lexora_host_shell') {
+    if (request.toolName === 'lexora_host_shell' || request.toolName === 'lexora_desktop_shell') {
       if (request.profile === 'read_only')
         return deny('READ_ONLY_PROFILE', 'profile')
-      if (request.profile !== 'full_access')
-        return finalizeDecision(request, this.#forcedShellAsk(request, 'sandbox-bypass'))
+      readStringProperty(request.arguments, 'command')
+      return finalizeDecision(request, this.#forcedShellAsk(request, 'sandbox-bypass'))
     }
     if (request.shellBoundary === 'sandbox' && access === 'execute') {
       readStringProperty(request.arguments, 'command')
@@ -112,17 +123,14 @@ export class PermissionEngine {
           ...request.paths ?? [],
           ...shell.paths.map(path => ({ mode: 'existing' as const, path })),
         ],
-      })
+      }, classifications)
     }
     const paths = resolveRequestPaths(request, access)
-    const classifications: PathClassification[] = []
     for (const path of paths) {
-      classifications.push(await classifyPath({
+      classifications.push(await this.classify({
         cwd: request.cwd,
         grants: request.grants,
-        mode: path.mode,
-        path: path.path,
-        sensitive: this.#sensitive,
+        ...path,
       }))
     }
 
@@ -157,7 +165,7 @@ export class PermissionEngine {
     const input = parsed.data
     if (input.access === 'write' && request.profile === 'read_only')
       return deny('READ_ONLY_PROFILE', 'profile')
-    const path = await classifyPath({ cwd: request.cwd, grants: request.grants, mode: 'existing', path: input.path, sensitive: this.#sensitive })
+    const path = await this.classify({ cwd: request.cwd, grants: request.grants, mode: 'existing', path: input.path })
     if (path.zone === 'sensitive' && request.profile !== 'full_access')
       return deny('SENSITIVE_PATH', 'sensitive')
     if (!path.isDirectory)
@@ -207,12 +215,11 @@ export class PermissionEngine {
       const fileOnly = decision.readFiles?.includes(path) ?? false
       let classification: PathClassification
       try {
-        classification = await classifyPath({
+        classification = await this.classify({
           cwd: request.cwd,
           grants: request.grants,
           mode: 'create',
           path,
-          sensitive: this.#sensitive,
         })
       }
       catch (error) {

@@ -45,6 +45,15 @@ import { BUDDY_V41_USER_QUESTIONS_SCHEMA_SQL } from './migrations/v41UserQuestio
 import { BUDDY_V42_CONVERSATION_ARCHIVE_SCHEMA_SQL } from './migrations/v42ConversationArchive'
 import { BUDDY_V43_PERSISTENCE_SCHEMA_SQL } from './migrations/v43Persistence'
 
+import { BUDDY_V44_CHANGE_SNAPSHOT_PACKS_SQL } from './migrations/v44ChangeSnapshotPacks'
+
+import { BUDDY_V45_WSL_SPACES_SQL } from './migrations/v45WslSpaces'
+import { BUDDY_V46_TASK_HISTORY_SQL } from './migrations/v46TaskHistory'
+import { BUDDY_V47_TASK_ACTIVITY_SQL } from './migrations/v47TaskActivity'
+import { BUDDY_V48_AVATAR_IMAGES_SQL } from './migrations/v48BuddyAvatarImages'
+import { BUDDY_V49_EXECUTION_REVISION_SQL } from './migrations/v49BuddyExecutionRevision'
+import { BUDDY_V50_SSH_SPACES_SQL } from './migrations/v50SshSpaces'
+
 export interface BuddySchemaMigration {
   foreignKeys?: 'off'
   sql: string
@@ -52,7 +61,7 @@ export interface BuddySchemaMigration {
 }
 
 export const BUDDY_SCHEMA_VERSION = 42 as const
-export const BUDDY_MIGRATION_SCHEMA_VERSION = 43 as const
+export const BUDDY_MIGRATION_SCHEMA_VERSION = 50 as const
 export const BUDDY_STORAGE_WRITER_VERSION = 1 as const
 
 export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
@@ -99,4 +108,11 @@ export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
   { sql: BUDDY_V41_USER_QUESTIONS_SCHEMA_SQL, version: 41 },
   { sql: BUDDY_V42_CONVERSATION_ARCHIVE_SCHEMA_SQL, version: 42 },
   { sql: BUDDY_V43_PERSISTENCE_SCHEMA_SQL, version: 43 },
+  { sql: BUDDY_V44_CHANGE_SNAPSHOT_PACKS_SQL, version: 44 },
+  { sql: BUDDY_V45_WSL_SPACES_SQL, version: 45 },
+  { sql: BUDDY_V46_TASK_HISTORY_SQL, version: 46 },
+  { sql: BUDDY_V47_TASK_ACTIVITY_SQL, version: 47 },
+  { sql: BUDDY_V48_AVATAR_IMAGES_SQL, version: 48 },
+  { sql: BUDDY_V49_EXECUTION_REVISION_SQL, version: 49 },
+  { sql: BUDDY_V50_SSH_SPACES_SQL, version: 50 },
 ]

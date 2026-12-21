@@ -48,7 +48,7 @@ class ComposerMemory(private val store: LocalStore, private val transfers: Trans
             val panel = content?.optJSONArray("panelResourceIds")
             val draft = when {
                 edit.text.isEmpty() && !edit.keepSettings && (panel == null || panel.length() == 0) &&
-                    (previous == null || (!store.hasPendingDraftCommand(previous) && !hasAttachmentOwner(previous))) -> {
+                    (previous == null || (!store.hasPendingDraftCommand(previous) && store.pendingAttachments(previous, transfers).isEmpty())) -> {
                     if (previous != null) db.delete("drafts", "partition=? AND scope=?", arrayOf(partition, destination))
                     null
                 }
@@ -70,25 +70,8 @@ class ComposerMemory(private val store: LocalStore, private val transfers: Trans
         try {
             val current = store.draft(partition, scope) ?: throw ProtocolFailure("EMPTY_DRAFT")
             if (inputId.isNotEmpty() && current.value.optString("inputId") != inputId) throw ProtocolFailure("DRAFT_CONFLICT")
-            if (store.hasPendingDraftCommand(current)) throw ProtocolFailure("LOCAL_FILE_IN_USE")
-            if (!current.removeResource(resourceId)) throw ProtocolFailure("SOURCE_CHANGED")
-            val content = current.value.getJSONObject("content")
-            if (content.getJSONArray("panelResourceIds").length() == 0 && MobileContentAdapter.canEditAsText(content) &&
-                MobileContentAdapter.text(content).isEmpty() && !hasAttachmentOwner(current, resourceId))
-                db.delete("drafts", "partition=? AND scope=?", arrayOf(partition, scope))
-            else store.writeDraft(partition, scope, current, current.value, bodyChanged = false)
+            store.detachResource(current, resourceId, transfers)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-    }
-
-    private fun hasAttachmentOwner(draft: LocalDraft, removed: String? = null): Boolean = transfers.list(draft.partition).any { record ->
-        val inputId = record.optString("inputId")
-        val belongs = if (inputId.isNotEmpty()) inputId == draft.value.optString("inputId") else record.optString("scope") == draft.scope
-        belongs && when (record.optString("kind")) {
-            "capture" -> record.optString("state") == "captured"
-            "upload" -> record.optString("state") in setOf("staged", "receiving") ||
-                (record.optString("state") == "ready" && record.optString("resourceId") != removed && !store.uploadSubmitted(record))
-            else -> false
-        }
     }
 }

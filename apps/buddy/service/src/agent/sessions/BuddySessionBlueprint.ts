@@ -3,6 +3,7 @@ import type { BuddyExecutionProfile } from '../../../../shared/permissions/execu
 import type { BuddySessionMode } from '../../../../shared/permissions/sessionMode'
 import type { BuddyExecutionDefinition } from '../../buddies/BuddyExecutionDefinition'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
+import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { SpaceMemoryScope } from '../../storage/spaceRepository'
 import type { BuddySessionResources } from '../resources/BuddySessionResources'
 import { buddyExecutionFingerprint } from '../../buddies/BuddyExecutionDefinition'
@@ -33,6 +34,7 @@ export interface BuddySessionSpaceSnapshot {
 }
 
 export interface BuddySessionBlueprint {
+  linuxWorkspace?: LinuxSessionWorkspace
   threadId?: string
   actor?: BuddyExecutionDefinition
   approvalPolicy: BuddyApprovalPolicy

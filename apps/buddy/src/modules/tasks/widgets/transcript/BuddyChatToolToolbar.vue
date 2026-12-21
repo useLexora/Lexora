@@ -16,8 +16,8 @@ const props = defineProps<{
   copyLabel?: string
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const message = useMessage()
 const actions = useChatContent()
+const message = actions.presentationOnly ? null : useMessage()
 const copyState = shallowRef<'idle' | 'copied'>('idle')
 const copyReset = useTimeoutFn(() => copyState.value = 'idle', 1_400, { immediate: false })
 let disposed = false
@@ -40,7 +40,7 @@ async function copy() {
   catch {
     if (!disposed && props.copyText === text) {
       copyState.value = 'idle'
-      message.error(t('desktop.chat.copyFailed'))
+      message?.error(t('desktop.chat.copyFailed'))
     }
   }
 }

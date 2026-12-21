@@ -2,6 +2,8 @@ import type { Ref } from 'vue'
 import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
+
 export function useConversationDetailResize(container: Readonly<Ref<HTMLElement | null>>, visible: Readonly<Ref<boolean>>) {
   const { width: containerWidth } = useElementSize(container)
   const preferredWidth = shallowRef<number | null>(null)
@@ -18,10 +20,11 @@ export function useConversationDetailResize(container: Readonly<Ref<HTMLElement 
   }
 
   function begin(event: PointerEvent) {
-    if (event.button !== 0 || !event.isPrimary || !(event.currentTarget instanceof HTMLElement))
+    const element = event.currentTarget as HTMLElement | null
+    if (event.button !== 0 || !event.isPrimary || !element)
       return
-    drag.value = { x: event.clientX, width: width.value, pointerId: event.pointerId, element: event.currentTarget }
-    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.value = { x: event.clientX, width: width.value, pointerId: event.pointerId, element }
+    element.setPointerCapture(event.pointerId)
     event.preventDefault()
   }
 
@@ -38,15 +41,17 @@ export function useConversationDetailResize(container: Readonly<Ref<HTMLElement 
     event.preventDefault()
   }
 
-  useEventListener('pointermove', (event: PointerEvent) => {
+  const { ownerDocument } = useContentWindowScope()
+  const ownerWindow = () => ownerDocument.value.defaultView
+  useEventListener(ownerWindow, 'pointermove', (event: PointerEvent) => {
     if (drag.value?.pointerId === event.pointerId)
       preferredWidth.value = clamp(drag.value.width + drag.value.x - event.clientX)
   })
-  useEventListener(['pointerup', 'pointercancel'], (event: PointerEvent) => {
+  useEventListener(ownerWindow, ['pointerup', 'pointercancel'], (event: PointerEvent) => {
     if (drag.value?.pointerId === event.pointerId)
       stop()
   })
-  useEventListener('blur', stop)
+  useEventListener(ownerWindow, 'blur', stop)
   watch(visible, (value) => {
     if (!value)
       stop()

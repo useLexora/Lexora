@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
-import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -61,14 +60,13 @@ private fun SkinSection(home: SkinHome, slot: String, modifier: Modifier = Modif
 internal fun SkinnedWorkbench(
     home: SkinHome,
     state: MobileUiState,
-    tasks: List<JSONObject>,
     newTask: () -> Unit,
     filter: (MobileTaskFilter) -> Unit,
     devices: () -> Unit,
     settings: () -> Unit,
     act: (MobileAction) -> Unit,
 ) {
-    fun count(value: MobileTaskFilter) = taskFilterCount(tasks, value, state.tasksLoaded, state.markedTaskIds, state.marksLoaded)
+    fun count(value: MobileTaskFilter) = state.overview?.get(value)
     WithSkinTypography(home.typography) {
         Box(Modifier.fillMaxSize()) {
             SkinSurface(home["background"], Modifier.matchParentSize())
@@ -200,7 +198,7 @@ private fun SkinServiceSelector(home: SkinHome, state: MobileUiState, modifier: 
     val fonts = LocalSkinTypefaces.current
     val compact = home.layout.serviceLayout == "compact"
     SkinSurface(style, modifier.heightIn(min = home.layout.serviceHeight.dp).testTag("service-selector")
-        .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }, onClick) {
+        .semantics { contentDescription = state.serviceDescription }, onClick) {
         SkinContentRegion(home.layout.serviceContentBounds, home.layout.serviceHeight, Modifier.testTag("service-selector-surface")) {
             if (compact) {
                 Row(Modifier.fillMaxWidth().testTag("service-selector-content"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

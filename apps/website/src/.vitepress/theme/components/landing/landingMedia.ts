@@ -2,11 +2,11 @@ const scenes = [
   {
     id: 'overview',
     guide: 'quick-start',
-    width: 1760,
-    height: 1080,
+    width: 2400,
+    height: 1380,
     icon: 'split',
-    zh: { src: 'readme-overview-zh.webp', tab: '整个工作台', title: '聊到哪，就做到哪。', description: '写作提纲、配图讨论与开篇草稿并排打开。不用在窗口之间来回找，文件和进展就在任务旁。', caption: '实际工作台截图 · 写作、配图与草稿分屏', alt: 'Lexora 完整工作台：三个写作任务分屏显示，右侧预览山坡小屋插画' },
-    en: { src: 'readme-overview-en.webp', tab: 'The workspace', title: 'Keep the conversation and the work together.', description: 'A story outline, illustration notes, and an opening draft, side by side. Files and progress stay beside the task, not scattered across windows.', caption: 'App screenshot · Writing, illustration, and drafting in split views', alt: 'The Lexora workspace with three writing tasks in split views and a hillside cottage illustration beside them' },
+    zh: { src: 'readme-cover-zh.webp', tab: '整个工作台', title: '聊到哪，就做到哪。', description: '写作提纲、配图讨论与开篇草稿并排打开。不用在窗口之间来回找，文件和进展就在任务旁。', caption: '应用封面 · 桌面分屏工作台与已连接的移动端首页', alt: 'Lexora 桌面端与移动端封面：笔记本展示完整工作台（写作提纲、配图讨论、开篇草稿与山坡小屋插画），右侧手机端展示已连接电脑的移动端首页（新任务、审批、回答与任务入口）' },
+    en: { src: 'readme-cover-en.webp', tab: 'The workspace', title: 'Keep the conversation and the work together.', description: 'A story outline, illustration notes, and an opening draft, side by side. Files and progress stay beside the task, not scattered across windows.', caption: 'App cover · Desktop split workspace and connected mobile home screen', alt: 'Lexora across desktop and mobile: the laptop shows the full workspace with an outline, illustration notes, opening draft, and hillside cottage preview, while the companion phone shows the connected mobile home screen with New task, Approvals, Answers, and task queues' },
   },
   {
     id: 'local-image',

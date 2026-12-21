@@ -19,7 +19,7 @@ const resultSchema = z.object({
 export type ImageRequestResult = z.infer<typeof resultSchema>
 const identitySchema = z.object({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), destination: z.string().regex(/^[a-f0-9]{64}$/) })
 export type ImageRequestIdentity = z.infer<typeof identitySchema>
-const referenceSchema = z.object({ referenceId: z.string().min(1), mimeType: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) })
+const referenceSchema = z.object({ referenceId: z.string().min(1).optional(), mimeType: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) })
 export type ImageRequestReference = z.infer<typeof referenceSchema>
 const receiptSchema = z.object({
   version: z.literal(2).optional(),

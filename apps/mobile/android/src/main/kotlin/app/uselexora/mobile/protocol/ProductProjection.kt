@@ -7,6 +7,7 @@ class ProductProjection {
     private var sizes = mutableMapOf<String, Int>()
     private var size = 0L
     @Synchronized fun snapshot(topic: String, items: List<JSONObject>) {
+        if (topic.substringBefore(':') == "workbenchOverview" && items.size != 1) throw ProtocolFailure("SYNC_INVALID")
         val next = linkedMapOf<String, JSONObject>()
         for (item in items) next[key(topic, item)] = JSONObject(item.toString())
         val lengths = next.mapValues { it.value.toString().length }.toMutableMap()
@@ -15,6 +16,12 @@ class ProductProjection {
         records = next; sizes = lengths; size = total
     }
     @Synchronized fun apply(topic: String, changes: List<JSONObject>) {
+        if (topic.substringBefore(':') == "workbenchOverview") {
+            if (changes.isEmpty()) throw ProtocolFailure("SYNC_INVALID")
+            for (change in changes) key(topic, change)
+            snapshot(topic, listOf(changes.last()))
+            return
+        }
         val next = LinkedHashMap(records)
         val touched = mutableSetOf<String>()
         fun editable(id: String): JSONObject? {
@@ -63,6 +70,11 @@ class ProductProjection {
     @Synchronized fun items(): List<JSONObject> = records.values.map { JSONObject(it.toString()) }
     @Synchronized fun view(): List<JSONObject> = records.values.toList()
     private fun key(topic: String, value: JSONObject): String {
+        if (topic.substringBefore(':') == "workbenchOverview") {
+            val scope = when { !value.has("spaceId") -> null; value.isNull("spaceId") -> ""; else -> value.getString("spaceId") }
+            if (topic != workbenchOverviewTopic(scope)) throw ProtocolFailure("SYNC_INVALID")
+            return topic
+        }
         if (!topic.startsWith("conversation:")) return value.getString("id")
         val entity = value.getString("entity")
         return if (entity == "historyWindow") "$entity:$topic" else "$entity:${value.getJSONObject("value").getString("id")}"

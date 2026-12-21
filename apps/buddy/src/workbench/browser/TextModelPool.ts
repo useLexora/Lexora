@@ -5,7 +5,7 @@ import { filterEvent } from '@buddy-shared/events/Emitter'
 import { loadDesktopMonaco } from '@/shared/ui/monaco/desktopMonaco'
 import { resourceKey } from '../common/workbench'
 
-const languages: Record<string, string> = { md: 'markdown', ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', html: 'html', css: 'css', scss: 'scss', yaml: 'yaml', yml: 'yaml', py: 'python', rs: 'rust', sh: 'shell', sql: 'sql', xml: 'xml', vue: 'html' }
+const languages: Record<string, string> = { md: 'markdown', markdown: 'markdown', java: 'java', mjs: 'javascript', cjs: 'javascript', cts: 'typescript', mts: 'typescript', ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', html: 'html', css: 'css', scss: 'scss', yaml: 'yaml', yml: 'yaml', py: 'python', rs: 'rust', sh: 'shell', sql: 'sql', xml: 'xml', vue: 'html' }
 interface ModelEntry {
   resource: ResourceRef
   key: string

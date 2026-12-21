@@ -6,8 +6,8 @@ import type { NetworkOperation } from '../../../shared/permissions/networkPermis
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
 import type { SandboxDirectoryGrant, SandboxNetworkTarget } from '../../../shared/permissions/shellSandbox'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
-import type { ApprovalService } from '../approvals/ApprovalService'
-import type { BuddyToolClassification } from '../approvals/toolClassification'
+import type { ApprovalRequest, ApprovalService } from '../approvals/ApprovalService'
+import type { BuddyToolClassification, ToolExecutionTarget } from '../approvals/toolClassification'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { NetworkPermissionsStore } from './NetworkPermissionsClient'
 import type { GrantOwner, GrantProposal, PermissionDecision } from './permissionContract'
@@ -19,6 +19,7 @@ import { PathClassificationError } from './classifyPath'
 import { PermissionEngine } from './PermissionEngine'
 
 export interface ToolAuthorizationOptions {
+  linuxTarget?: ApprovalRequest['linuxTarget']
   networkPermissions?: NetworkPermissionsStore
   approvalService: Pick<ApprovalService, 'request'> & Partial<Pick<ApprovalService, 'clearRunAuthorizations'>>
   approvalAvailable: boolean
@@ -47,6 +48,7 @@ export interface ToolExecutionPermit {
   readonly classification: BuddyToolClassification
   readonly executionProfile: BuddyExecutionProfile
   readonly grants: readonly DirectoryGrant[]
+  readonly inputFiles?: readonly string[]
   readonly lifetime: AbortSignal
 }
 
@@ -81,6 +83,13 @@ export class ToolAuthorizationService {
   getExecutionPermit(event: ToolAuthorizationCall, run: BuddyExtensionRunContext): ToolExecutionPermit | null {
     const permit = this.#permits.get(run)?.get(event.toolCallId)
     return permit && permit.call.toolName === event.toolName && JSON.stringify(permit.call.input) === JSON.stringify(event.input) ? permit : null
+  }
+
+  assertShellDispatch(run: BuddyExtensionRunContext, toolCallId: string, toolName: string): ToolExecutionTarget {
+    const permit = this.#permits.get(run)?.get(toolCallId)
+    if (!permit || permit.call.toolName !== toolName || !this.isPermitCurrent(permit, run))
+      throw new Error('TOOL_AUTHORIZATION_EXPIRED')
+    return permit.classification.executionTarget ?? 'desktop'
   }
 
   isPermitCurrent(permit: ToolExecutionPermit, run: BuddyExtensionRunContext): boolean {
@@ -160,30 +169,69 @@ export class ToolAuthorizationService {
       if (resource.network && networkPermit?.settings === networkRevision && !networkPermit.lifetime.aborted)
         return null
       await run.flushProjectedEvents()
-      const decision = await this.#engine.decide({
+      const cwd = declared.executionCwd ?? options.cwd
+      const request = {
+        approvalAvailable: options.approvalAvailable,
+        approvalPolicy: settings.approvalPolicy,
+        arguments: event.input,
+        cwd,
+        grants: options.getGrants(),
+        owner: options.owner,
+        profile: settings.executionProfile,
+        fileAccessLimit: options.fileAccessLimit,
+        toolName: event.toolName,
+      }
+      const { decision, paths: targets } = await this.#engine.decideWithPaths({
+        ...request,
         access: declared.access,
         networkPermission,
-        approvalAvailable: options.approvalAvailable,
         approvalPolicy: declared.networkManaged && declared.access === 'network' ? 'policy' : settings.approvalPolicy,
         approval: declared.approval,
-        arguments: event.input,
-        cwd: options.cwd,
         forceAsk: declared.forceAsk,
         requireApproval: declared.requireApproval,
         shellBoundary: declared.shellBoundary,
         shellDialect: declared.shellDialect,
-        grants: options.getGrants(),
         sandboxDirectories: options.getSandboxDirectories?.(run),
-        owner: options.owner,
         paths: declared.paths,
-        profile: settings.executionProfile,
-        fileAccessLimit: options.fileAccessLimit,
-        toolName: event.toolName,
       })
       signal.throwIfAborted()
       if (decision.type === 'deny')
         return decision.code
 
+      let inputFiles = declared.access === 'read' && declared.paths?.length ? targets.map(target => target.canonicalPath) : undefined
+      if (!resource.network && declared.readPaths?.length) {
+        const { decision: read, paths } = await this.#engine.decideWithPaths({
+          ...request,
+          access: 'read',
+          paths: declared.readPaths.map(path => ({ mode: 'existing', path })),
+        })
+        signal.throwIfAborted()
+        if (read.type === 'deny')
+          return read.code
+        if (paths.length !== declared.readPaths.length || paths.some(path => !path.isFile))
+          return 'INVALID_PATH'
+        inputFiles = paths.map(path => path.canonicalPath)
+        if (new Set(inputFiles).size !== inputFiles.length)
+          return 'VALIDATION_FAILED'
+        if (read.type === 'ask') {
+          const approval = await options.approvalService.request({
+            linuxTarget: declared.executionTarget === 'desktop' ? undefined : options.linuxTarget,
+            arguments: event.input,
+            cwd,
+            kind: read.kind,
+            paths: toPathReview(read),
+            runId: run.runId,
+            runSignal: AbortSignal.any([run.signal, lifetime]),
+            signal,
+            summary: read.summary,
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+          })
+          signal.throwIfAborted()
+          if (approval.decision === 'denied')
+            return 'APPROVAL_DENIED'
+        }
+      }
       if (decision.type === 'ask') {
         const persistentDirectory = decision.grant ?? (decision.sandboxDirectory?.access === 'write'
           ? { owner: options.owner, root: decision.sandboxDirectory.path }
@@ -203,10 +251,11 @@ export class ToolAuthorizationService {
               }
             : undefined
         const approval = await options.approvalService.request({
+          linuxTarget: declared.executionTarget === 'desktop' ? undefined : options.linuxTarget,
           arguments: event.input,
           automation: declared.approval?.automation,
           browser: declared.approval?.browser,
-          cwd: options.cwd,
+          cwd,
           kind: decision.kind,
           network: resource.network,
           networkPermission: networkHost && resource.network
@@ -249,12 +298,12 @@ export class ToolAuthorizationService {
       if (!resource.network && executionPaths?.length) {
         try {
           await options.executionPermissions?.authorize(run, event.toolCallId, {
-            cwd: options.cwd,
+            cwd,
             grants: options.getGrants(),
             paths: executionPaths,
             profile: settings.executionProfile,
             reviewedPaths: decision.type === 'ask' ? decision.paths : undefined,
-          })
+          }, this.#engine)
         }
         catch (error) {
           if (error instanceof PathClassificationError)
@@ -295,6 +344,7 @@ export class ToolAuthorizationService {
           classification: { ...declared, paths: declared.paths ? copyEventSnapshot(declared.paths) : undefined },
           executionProfile: options.fileAccessLimit === 'read_only' ? 'read_only' : settings.executionProfile,
           grants: copyEventSnapshot(options.getGrants()),
+          inputFiles,
           lifetime,
         })
         this.#permits.set(run, permits)

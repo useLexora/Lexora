@@ -15,6 +15,7 @@ import { Type } from 'typebox'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as userHomePaths from '../../../../../../platform/filesystem/userHomePaths'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../../../shared/permissions/networkPermissions'
+import { readBuddyToolOptions } from '../../../../buddies/readBuddyToolOptions'
 import { MutationCoordinator } from '../../../../changes/MutationCoordinator'
 import { FileResourceCoordinator } from '../../../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../../../files/NativeFileEngine'
@@ -143,6 +144,18 @@ describe('role tool scope in real Pi sessions', () => {
     expect(await readFile(sensitivePath, 'utf8')).toBe('after restart')
   })
 
+  it('does not grant the local host shell when a role selects WSL / SSH Bash in settings', async () => {
+    const catalog = await readBuddyToolOptions(async () => [], tmpdir())
+    const selected = catalog.filter(tool => tool.name === 'lexora_host_shell')
+    expect(selected).toHaveLength(1)
+    const f = await fixture({ tools: { mode: 'selected', ids: selected.map(tool => tool.id) }, executionProfile: 'full_access' })
+    await f.turn(scriptCall('lexora_tool_search', { toolNames: ['lexora_host_shell'] }))
+    expect(f.lastResult()).toContain('"notFound":["lexora_host_shell"]')
+    await f.turn({ name: 'codemode', arguments: { code: 'text({host: "lexora_host_shell" in tools})' } })
+    expect(f.lastResult()).toContain('"host":false')
+    expect(f.approved).toEqual([])
+  })
+
   it('keeps none empty across declarations, search and native CodeMode catalogs', async () => {
     const f = await fixture({ tools: { mode: 'none' } })
     await f.turn(scriptCall('lexora_tool_search', { toolNames: [deniedMcp] }))
@@ -157,6 +170,21 @@ describe('role tool scope in real Pi sessions', () => {
     expect(f.requests.map(request => request.tools).join('\n')).not.toContain(marker)
     await f.turn({ name: 'write', arguments: { path: 'document.txt', content: 'not allowed' } })
     expect(await readFile(f.document, 'utf8')).toBe('original document')
+  })
+
+  it('keeps newly discovered tools script-only and limits the API catalog to the selected scope', async () => {
+    const f = await fixture({ codemode: 'only', tools: { mode: 'selected', ids: [stableId('mcp', 'scope-connector', 'remote-read')] } })
+    await f.turn(scriptCall('lexora_tool_search', { toolNames: [allowedMcp] }))
+    expect(f.lastResult()).toContain(allowedMcp)
+    expect(f.requests.at(-1)!.prompt).toContain('mcp_scope')
+    await f.turn({ name: 'codemode', arguments: { code: `text(await api("mcp_scope")); text(await tools.${allowedMcp}({}));` } })
+    expect(f.lastResult()).toContain('Read scope data')
+    expect(f.lastResult()).toContain('remote read completed')
+    expect(f.lastResult()).not.toContain(marker)
+    for (const request of f.requests) {
+      expect(request.names).toEqual(['codemode'])
+      expect(request.prompt).not.toContain(marker)
+    }
   })
 
   it('uses stable IDs to allow one deferred tool without leaking its siblings or enabling writes', async () => {

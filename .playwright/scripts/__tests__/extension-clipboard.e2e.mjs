@@ -12,8 +12,9 @@ async function install(app, page, plugin, granted) {
   const review = page.getByTestId('extension-install-review')
   await expect(review).toBeVisible()
   if (granted) {
-    await expect(review.getByText('读取系统剪贴板', { exact: true })).toBeVisible()
-    await expect(review.getByText('写入系统剪贴板', { exact: true })).toBeVisible()
+    const clipboard = review.locator('[data-permission="clipboard"]')
+    await expect(clipboard.getByText('剪贴板', { exact: true })).toBeVisible()
+    await expect(clipboard.getByRole('listitem')).toHaveText(['读取', '写入'])
   }
   await review.getByTestId('extension-confirm-install').click()
   await expect(review).toBeHidden()

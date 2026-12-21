@@ -42,19 +42,31 @@ const message = useMessage()
 const { t } = useBuddyI18n(language)
 watch([activeView, navigationLayout], () => historyDrawerOpen.value = false)
 
-async function togglePrimarySidebar() {
+async function toggleTaskHistory() {
+  if (!await bindings.taskIndex.sidebar.setLayout({ collapsed: !bindings.taskIndex.sidebar.collapsed.value }))
+    message.error(t('desktop.settings.saveFailed'))
+}
+function togglePrimarySidebar() {
   if (navigationLayout.value === 'full') {
     bindings.toggleAppSidebar()
   }
   else if (tasksVisible.value) {
-    if (!await bindings.taskIndex.sidebar.setCollapsed(!bindings.taskIndex.sidebar.collapsed.value))
-      message.error(t('desktop.settings.saveFailed'))
+    void toggleTaskHistory()
   }
   else {
     historyDrawerOpen.value = !historyDrawerOpen.value
   }
 }
+function openProfile() {
+  historyDrawerOpen.value = false
+  void bindings.navigation.navigate(desktopRouteLocations.settings('profile'))
+}
+
 function navigate(id: string) {
+  if (navigationLayout.value === 'full' && tasksVisible.value && id === activeView.value) {
+    void toggleTaskHistory()
+    return
+  }
   const entry = navigation.value.find(entry => entry.id === id)
   if (entry) {
     historyDrawerOpen.value = false
@@ -82,18 +94,18 @@ function showTasks() {
       @toggle-sidebar="togglePrimarySidebar"
     />
     <div class="desktop-shell__body relative">
-      <WorkbenchHost :keybindings="bindings.shortcuts.bindings.value" :platform="bindings.shortcuts.platform.value" :active="hasBeenReady && !onboardingPending && activeView === 'lexora.tasks'" :controller="bindings.workbench.controller" :copies="bindings.workbench.copies" :language="language" :backup-error="bindings.workbench.backupError.value" @drop-resource="bindings.workbench.dropResource" @retry-backup="bindings.workbench.persistence.flush()">
+      <WorkbenchHost :keybindings="bindings.shortcuts.bindings.value" :platform="bindings.shortcuts.platform.value" :active="hasBeenReady && !onboardingPending && activeView === 'lexora.tasks'" :controller="bindings.workbench.controller" :copies="bindings.workbench.copies" :auto-save="bindings.workbench.autoSave" :language="language" :backup-error="bindings.workbench.backupError.value" @drop-resource="bindings.workbench.dropResource" @retry-backup="bindings.workbench.persistence.flush()">
         <div class="desktop-shell__content" :class="{ 'is-starting': blocked }" :inert="blocked" :aria-hidden="blocked">
           <Transition name="desktop-app-sidebar">
             <DesktopAppSidebar
               v-if="navigationLayout === 'compact' || (navigationLayout === 'full' && !appSidebarCollapsed)"
-              :bindings="bindings" :compact="navigationLayout === 'compact'" @navigate="navigate"
+              :bindings="bindings" :compact="navigationLayout === 'compact'" @navigate="navigate" @open-profile="openProfile"
             />
           </Transition>
           <WorkbenchMountPoint target="workbench" class="desktop-shell__workbench" data-theme-surface="layout">
             <DesktopWorkbenchArea :bindings="bindings" :tasks-visible="tasksVisible">
               <template v-if="navigationLayout === 'immersive'" #sidebar-footer>
-                <DesktopImmersiveNavigation :bindings="bindings" :visible="!bindings.taskIndex.sidebar.collapsed.value" @navigate="navigate" />
+                <DesktopImmersiveNavigation :bindings="bindings" :visible="!bindings.taskIndex.sidebar.collapsed.value" @navigate="navigate" @open-profile="openProfile" />
               </template>
             </DesktopWorkbenchArea>
           </WorkbenchMountPoint>
@@ -101,11 +113,11 @@ function showTasks() {
         <NDrawer
           v-if="navigationLayout !== 'full' && !tasksVisible"
           v-model:show="historyDrawerOpen" class="desktop-history-drawer" placement="left" :width="historyDrawerWidth"
-          :style="{ '--buddy-workspace-sidebar-width': `${historyDrawerWidth}px` }" to=".desktop-shell__body"
+          to=".desktop-shell__body"
         >
           <DesktopTaskHistory :bindings="bindings" @navigate="showTasks">
             <template v-if="navigationLayout === 'immersive'" #footer>
-              <DesktopImmersiveNavigation :bindings="bindings" :visible="historyDrawerOpen" @navigate="navigate" />
+              <DesktopImmersiveNavigation :bindings="bindings" :visible="historyDrawerOpen" @navigate="navigate" @open-profile="openProfile" />
             </template>
           </DesktopTaskHistory>
         </NDrawer>

@@ -14,6 +14,7 @@ export function useWorkbenchResize(controller: WorkbenchController) {
   const hovered = shallowRef<readonly string[]>([])
   const active = shallowRef<readonly string[]>([])
   const cursor = shallowRef('')
+  const activeDocument = shallowRef<Document | null>(null)
   let end: (() => void) | null = null
 
   function register(id: string, element: HTMLElement, node: () => WorkbenchNode) {
@@ -44,7 +45,10 @@ export function useWorkbenchResize(controller: WorkbenchController) {
     event.preventDefault()
     event.stopPropagation()
     const target = event.currentTarget as HTMLElement
-    const listeners = new AbortController()
+    const owner = target.ownerDocument.defaultView
+    if (!owner)
+      return
+    const listeners = new owner.AbortController()
     const startX = event.clientX
     const startY = event.clientY
     let frame: number | null = null
@@ -57,16 +61,18 @@ export function useWorkbenchResize(controller: WorkbenchController) {
       pending = null
       controller.resizeMany(snapshots.map(item => ({ id: item.id, ratio: item.ratio + (item.axis === 'horizontal' ? x - startX : y - startY) / item.size })))
     }
+    activeDocument.value = target.ownerDocument
     active.value = snapshots.map(item => item.id)
     cursor.value = snapshots.length > 1 ? 'all-scroll' : snapshots[0]!.axis === 'horizontal' ? 'col-resize' : 'row-resize'
     target.setPointerCapture(event.pointerId)
     end = () => {
       if (frame !== null)
-        cancelAnimationFrame(frame)
+        owner.cancelAnimationFrame(frame)
       flush()
       listeners.abort()
       if (target.hasPointerCapture(event.pointerId))
         target.releasePointerCapture(event.pointerId)
+      activeDocument.value = null
       active.value = []
       cursor.value = ''
       end = null
@@ -76,23 +82,23 @@ export function useWorkbenchResize(controller: WorkbenchController) {
       controller.resizeMany(snapshots.map(item => ({ id: item.id, ratio: item.ratio })))
       end?.()
     }
-    window.addEventListener('pointermove', (move) => {
+    owner.addEventListener('pointermove', (move) => {
       if (move.pointerId !== event.pointerId)
         return
       pending = { x: move.clientX, y: move.clientY }
       if (frame === null)
-        frame = requestAnimationFrame(flush)
+        frame = owner.requestAnimationFrame(flush)
     }, { signal: listeners.signal })
-    window.addEventListener('pointerup', (up) => {
+    owner.addEventListener('pointerup', (up) => {
       if (up.pointerId !== event.pointerId)
         return
       pending = { x: up.clientX, y: up.clientY }
       end?.()
     }, { signal: listeners.signal })
-    window.addEventListener('pointercancel', cancelEvent => cancelEvent.pointerId === event.pointerId && cancel(), { signal: listeners.signal })
+    owner.addEventListener('pointercancel', cancelEvent => cancelEvent.pointerId === event.pointerId && cancel(), { signal: listeners.signal })
     target.addEventListener('lostpointercapture', () => end?.(), { signal: listeners.signal })
-    window.addEventListener('blur', () => end?.(), { signal: listeners.signal })
-    window.addEventListener('keydown', (key) => {
+    owner.addEventListener('blur', () => end?.(), { signal: listeners.signal })
+    owner.addEventListener('keydown', (key) => {
       if (key.key === 'Escape') {
         key.preventDefault()
         key.stopPropagation()
@@ -114,7 +120,7 @@ export function useWorkbenchResize(controller: WorkbenchController) {
     }
   }
   onScopeDispose(() => end?.())
-  return { active, cursor, register, begin, keyboard, hover: (ids: string[]) => hovered.value = ids, highlighted: (id: string) => active.value.includes(id) || hovered.value.includes(id), reset: (ids: string[]) => controller.resizeMany(ids.map(id => ({ id, ratio: 0.5 }))) }
+  return { active, activeDocument, cursor, register, begin, keyboard, hover: (ids: string[]) => hovered.value = ids, highlighted: (id: string) => active.value.includes(id) || hovered.value.includes(id), reset: (ids: string[]) => controller.resizeMany(ids.map(id => ({ id, ratio: 0.5 }))) }
 }
 
 export type WorkbenchResize = ReturnType<typeof useWorkbenchResize>

@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const BROWSER_NOTICE_KINDS = ['popup-blocked', 'download-blocked', 'tab-limit', 'unsupported-link'] as const
+
 export const BROWSER_ERROR_CODES = [
   'BROWSER_CERTIFICATE_ERROR',
   'BROWSER_CONTROL_REQUIRED',
@@ -10,22 +12,33 @@ export const BROWSER_ERROR_CODES = [
   'BROWSER_PAGE_CRASHED',
   'BROWSER_PAGE_FAILED',
   'BROWSER_PAGE_UNRESPONSIVE',
+  'BROWSER_PASSWORD_CANCELLED',
+  'BROWSER_PASSWORD_UNAVAILABLE',
   'BROWSER_PERMISSION_DENIED',
   'BROWSER_READ_INVALID_SELECTOR',
   'BROWSER_SESSION_EVICTED',
   'BROWSER_SESSION_LIMIT_REACHED',
   'BROWSER_SESSION_NOT_FOUND',
+  'BROWSER_TARGET_REQUIRED',
   'BROWSER_TARGET_STALE',
+  'BROWSER_TAB_REQUIRED',
+  'BROWSER_TAB_GONE',
+  'BROWSER_USER_CONTROLLED',
 ] as const
 
 export const BROWSER_RECOVERY_ACTIONS = [
+  'list_tabs',
   'read_again',
   'open_again',
   'request_human_control',
+  'request_human_input',
+  'wait_for_handback',
 ] as const
 
 export const BROWSER_FAILURE_REASONS = [
+  'DOCUMENT_CHANGED',
   'FILE_CHOOSER_GUARD_UNAVAILABLE',
+  'HOST_UNAVAILABLE',
   'INVALID_TARGET',
   'NETWORK_POLICY_BLOCKED',
   'TARGET_COVERED',
@@ -38,6 +51,7 @@ export const BROWSER_FAILURE_REASONS = [
   'TARGET_READ_ONLY',
   'TARGET_UNSTABLE',
   'UNSUPPORTED_PROTOCOL',
+  'WAIT_TIMEOUT',
 ] as const
 
 export const BROWSER_DEFAULT_OBSERVATION_ELEMENT_LIMIT = 160
@@ -47,6 +61,8 @@ export const BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT = 400
 export const BROWSER_MAX_OBSERVATION_TEXT_BYTES = 32 * 1_024
 
 export const BROWSER_MAX_SCREENSHOT_BYTES = 16 * 1_024 * 1_024
+
+export const BROWSER_MAX_VIEWPORT_COORDINATE = 32_768
 
 export const BROWSER_ACTION_TEXT_MAX_LENGTH = 16 * 1_024
 
@@ -59,7 +75,11 @@ export const BROWSER_ACTION_KINDS = [
   'reload',
   'stop',
   'click',
+  'clickAt',
+  'dblclick',
+  'hover',
   'fill',
+  'fillPassword',
   'type',
   'press',
   'select',

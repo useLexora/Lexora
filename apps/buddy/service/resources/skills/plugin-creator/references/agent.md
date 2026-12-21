@@ -77,11 +77,11 @@ context.agent.registerAction(`${context.extension.id}.inspect`, async (invocatio
 
 ## 模型与任务权限
 
-`permissions.models: true` 开放 `invocation.models.generateText({prompt,system?,model?,maxTokens?})`，返回 `{text,model}`。未指定模型时，工具继承原运行的模型，动作使用调用开始时的任务模型选择或对应输入的对话模型；没有可用模型时失败。请求仅有文本，没有工具或隐式对话历史；不允许自定义凭据、URL 或 Provider 参数。凭据留在宿主。工具用量计入原运行，动作用量属于独立调用，同样出现在任务用量统计中。每次调用最多 4 次模型请求，同时最多 1 次，每次最多 4096 输出 token；取消由调用任务或 AbortSignal 控制，不设整次调用的固定时长配额。
+`permissions.models: true` 开放 `invocation.models.generateText(request, preferences?)`，`request` 接受 `{prompt,system?,model?,maxTokens?}`，返回 `{text,model}`。标题等短文本任务可传第二参数 `{reasoning:'off'}` 优先关闭思考；不支持关闭时使用该模型最低可用档位，未指定则沿用默认行为。旧宿主忽略第二参数，输出预算仍有效。未指定模型时，工具继承原运行的模型，动作使用调用开始时的任务模型选择或对应输入的对话模型；没有可用模型时失败。请求仅有文本，没有工具或隐式对话历史；不允许自定义凭据、URL 或 Provider 参数。凭据留在宿主。工具用量计入原运行，动作用量属于独立调用，同样出现在任务用量统计中。每次调用最多 4 次模型请求，同时最多 1 次，每次最多 4096 输出 token；取消由调用任务或 AbortSignal 控制，不设整次调用的固定时长配额。
 
 模型输出达到长度上限时，Promise 拒绝，`error.message` 为 `EXTENSION_MODEL_TRUNCATED`，不会返回不完整的文本；模型返回失败或中止结果时为 `EXTENSION_MODEL_FAILED`。已产生的用量仍会记录。插件可捕获截断错误，在请求额度内调整 `maxTokens` 或缩短输入后重试；宿主不会自动重试。调用被取消或任务已失效时，以取消或失效结果为准。
 
-`permissions.tasks: "read"` 开放 `task.get()`，返回当前任务的 id/title/titleSource。titleSource 为 `fallback`（消息截取）、`generated`（生成）、`manual`（用户明确命名）或 `legacy`（历史来源未确认）。`"title"` 额外开放 `task.rename({title})`，标题为单行 1–80 字符，返回 `{applied}`。宿主捕获本次调用开始时的标题版本，只接受该版本上的更新；重新读取标题不会刷新写入资格。自动动作与工具不能覆盖 manual/legacy，只有从任务菜单显式发起的 user 动作可以替换，期间的并发修改仍受保护。改名不更新任务活动时间。
+`permissions.tasks: "read"` 开放 `task.get()`，返回当前任务的 id/title/titleSource。titleSource 为 `fallback`（消息截取）、`generated`（生成）、`manual`（用户明确命名）或 `legacy`（历史来源未确认）。`"title"` 额外开放 `task.rename({title})`，标题为单行 1–80 字符，返回 `{applied}`。宿主捕获本次调用开始时的标题版本，只接受该版本上的更新；重新读取标题不会刷新写入资格。自动动作与工具只能从创建任务的首条输入所在分支改名，不能覆盖 manual/legacy 标题。切换默认分支不会转移改名资格。从任务菜单显式发起的 user 动作可以替换任务标题，仍受版本保护。改名不更新任务活动时间。
 
 过期标题写入返回 `{applied:false}`，任务或调用已失效则拒绝请求。版本比较由宿主负责，插件不需要读取或传递版本号。
 

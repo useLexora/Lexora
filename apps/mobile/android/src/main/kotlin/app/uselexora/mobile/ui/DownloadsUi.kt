@@ -210,14 +210,23 @@ private fun DownloadControls(record: DownloadRecord, onAction: ((DownloadUiActio
         }
         OutlinedButton(onClick = { confirming = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("download-cancel"), shape = MaterialTheme.shapes.medium) { Text(mobileText(R.string.download_cancel)) }
     }
-    if (confirming && canCancel) AlertDialog(
-        onDismissRequest = { confirming = false }, title = { Text(mobileText(R.string.download_cancel_question)) },
-        text = { Text(mobileText(R.string.download_cancel_message, record.name), Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton(onClick = { confirming = false; perform(DownloadUiAction.Cancel) }, modifier = Modifier.testTag("confirm-download-cancel")) {
-            Text(mobileText(R.string.download_cancel), color = MaterialTheme.colorScheme.error)
-        } },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text(mobileText(R.string.download_keep)) } },
-    )
+    if (confirming && canCancel) SkinnedAlertDialog(
+        onDismissRequest = { confirming = false },
+        title = mobileText(R.string.download_cancel_question),
+        icon = Icons.Outlined.Cancel,
+        iconTone = MaterialTheme.colorScheme.error,
+        dismissLabel = mobileText(R.string.download_keep),
+        confirmLabel = mobileText(R.string.download_cancel),
+        confirmDestructive = true,
+        confirmTag = "confirm-download-cancel",
+        onConfirm = { confirming = false; perform(DownloadUiAction.Cancel) },
+    ) {
+        Text(
+            mobileText(R.string.download_cancel_message, record.name),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -233,7 +242,7 @@ internal fun ResourceActionsSheet(menu: ResourceMenuUi, records: List<DownloadRe
     val previewable = bytes <= PreviewPolicy.MAX_FILE_BYTES && PreviewPolicy.kind(name, mime) != null
     val installable = ApkInstall.matches(name, mime)
     val select: (Int) -> Unit = { action -> close(); menu.onSelect(action) }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    SkinnedBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 20.dp).testTag("resource-actions")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(mobileText(R.string.download_file_actions), Modifier.weight(1f).padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)

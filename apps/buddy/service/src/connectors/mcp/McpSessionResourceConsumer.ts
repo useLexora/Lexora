@@ -3,8 +3,9 @@ import type { EventSubscription } from '../../../../shared/events/eventTypes'
 import type { BuddyCapabilityResourceRevision } from '../../agent/extensions/BuddyCapability'
 import type { SessionResourceReconciler } from '../../agent/resources/SessionResourceReconciler'
 import type { BuddySessionRegistry, DisposableBuddySession } from '../../agent/sessions/BuddySessionRegistry'
-import type { McpConnectorService } from './McpConnectorService'
+import type { McpConnectorService, McpToolScope } from './McpConnectorService'
 import { safeDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
+import { mcpToolScope } from './McpConnectorService'
 
 export class McpSessionResourceConsumer<TSession extends DisposableBuddySession> {
   readonly #subscriptions: EventSubscription[]
@@ -39,12 +40,28 @@ export class McpSessionResourceConsumer<TSession extends DisposableBuddySession>
   async resync(): Promise<void> {
     if (this.#disposed)
       return
-    const revision = resourceKey(this.#service.resourceRevisions())
-    const sessionIds = this.#sessions.snapshot().filter(session => session.status === 'ready' && !session.invalidationPending && resourceKey(session.resourceRevisions.filter(resource => resource.source === 'connector')) !== revision).map(session => session.id)
-    if (!sessionIds.length)
-      return
+    const scopes = new Map<McpToolScope, { revision: string, sessionIds: string[] }>()
+    for (const session of this.#sessions.snapshot()) {
+      if (session.status !== 'ready' || session.invalidationPending)
+        continue
+      const installed = session.resourceRevisions.filter(resource => resource.source === 'connector')
+      const scope = mcpToolScope(installed)
+      if (!scope)
+        continue
+      let desired = scopes.get(scope)
+      if (!desired) {
+        desired = { revision: resourceKey(this.#service.resourceRevisions(scope)), sessionIds: [] }
+        scopes.set(scope, desired)
+      }
+      if (resourceKey(installed) !== desired.revision)
+        desired.sessionIds.push(session.id)
+    }
     try {
-      await this.#resources.reconcileInvalidation({ source: 'connector', scope: this.#service.sourceId, revision, sessionIds, matches: () => true, retry: true })
+      await Promise.all([...scopes].map(([scope, { revision, sessionIds }]) => {
+        if (!sessionIds.length)
+          return undefined
+        return this.#resources.reconcileInvalidation({ source: 'connector', scope: `${this.#service.sourceId}:${scope}`, revision, sessionIds, matches: () => true, retry: true })
+      }))
     }
     catch {
       this.#record({ event: 'connectors.sessions.reconciliation_failed', level: 'warn', errorCode: 'MCP_SESSION_RECONCILIATION_FAILED' })

@@ -1,13 +1,13 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
-import { getCurrentTools } from '@earendil-works/pi-ai'
+import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
 
 export function compactToolGuidelines(messages: AgentSession['messages']): AgentSession['messages'] {
-  const tools = getCurrentTools(messages.filter(message => message.role === 'system'))
-  const description = tools.find(tool => tool.name === 'codemode')?.description
-  if (!description)
+  const current = getCurrentSystemMessage(messages)
+  const catalog = current?.sections?.codemode
+  if (!catalog || !current.toolsAdded?.some(tool => tool.name === 'codemode'))
     return messages
 
-  const inlined = new Set(description.split('\n').filter(line => line.startsWith('- ')))
+  const inlined = new Set(catalog.split('\n').filter(line => line.startsWith('- ')))
   return messages.map((message) => {
     if (message.role !== 'system')
       return message

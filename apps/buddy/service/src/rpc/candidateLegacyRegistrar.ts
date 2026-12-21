@@ -15,6 +15,7 @@ const queries = new Set([
   'conversations.getModelControls',
   'conversations.listBranches',
   'conversations.listMessages',
+  'conversations.listOutline',
   'conversations.listTimeline',
   'conversations.listHistory',
   'conversations.getHistoryEntries',

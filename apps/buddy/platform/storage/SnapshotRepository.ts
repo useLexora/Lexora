@@ -1,9 +1,11 @@
 import type { SnapshotCatalog, SnapshotManifest } from '../../shared/storage/snapshot'
-import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { SNAPSHOT_MANIFEST_BYTES, snapshotManifestSchema, snapshotSummary } from '../../shared/storage/snapshot'
+import { rawFsPromises } from './rawFs'
 import { isMissing, readStorageJson, storageError, writeStorageJson } from './storageFiles'
+
+const { readdir, rm } = rawFsPromises
 
 export function parseSnapshotManifest(value: unknown, id?: string): SnapshotManifest {
   const result = snapshotManifestSchema.safeParse(value)
@@ -52,6 +54,19 @@ export class SnapshotRepository {
 
   async remove(id: string): Promise<void> {
     await rm(this.directory(id), { recursive: true, force: true })
+  }
+
+  async cleanupOrphanStages(signal?: AbortSignal): Promise<void> {
+    const entries = await readdir(this.root).catch((error) => {
+      if (!isMissing(error))
+        throw error
+      return []
+    })
+    for (const name of entries) {
+      signal?.throwIfAborted()
+      if (/^\.storage-[a-f0-9-]{36}$/i.test(name))
+        await rm(join(this.root, name), { recursive: true, force: true })
+    }
   }
 
   async list(): Promise<SnapshotCatalog> {

@@ -2,6 +2,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { observeDesktopMonacoTheme } from '@/shared/ui/monaco/desktopMonaco'
 
 interface EditorEntry {
+  document: Document
   host: HTMLElement
   editor: Monaco.editor.IStandaloneCodeEditor
   dispose: () => void
@@ -22,6 +23,10 @@ export class TextEditorPool {
       throw new Error('FILE_EDITOR_POOL_DISPOSED')
     let entry = this.#idle
     this.#idle = undefined
+    if (entry && entry.document !== container.ownerDocument) {
+      entry.dispose()
+      entry = undefined
+    }
     if (entry) {
       try {
         container.append(entry.host)
@@ -43,7 +48,7 @@ export class TextEditorPool {
       try {
         const editor = monaco.editor.create(host, options)
         const stopTheme = observeDesktopMonacoTheme(monaco, editor)
-        entry = { host, editor, dispose: () => {
+        entry = { document: host.ownerDocument, host, editor, dispose: () => {
           stopTheme()
           editor.dispose()
           host.remove()
@@ -65,7 +70,7 @@ export class TextEditorPool {
         return
       held.editor.setModel(null)
       held.host.remove()
-      if (this.#idle)
+      if (this.#idle || held.document !== document)
         held.dispose()
       else
         this.#idle = held

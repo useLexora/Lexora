@@ -55,6 +55,11 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
       return () => guestListener = () => {}
     },
     listGuests: async () => [...sessions.values()].map(state => ({ sessionId: state.sessionId, partition: 'test', owner: state.owner, conversationId: state.conversationId ?? undefined })),
+    listDetachedSessions: async () => [],
+    onChildTabOpened: () => () => {},
+    onDetachedPageClosed: () => () => {},
+    chooseHtml: async () => null,
+    setManualTabTask: async () => {},
     ensureSession: async (conversationId, key) => {
       const state = [...sessions.values()].find(state => state.conversationId === conversationId && state.owner && browserAgentTabId(state.owner.runId) === key)
       if (!state)
@@ -236,16 +241,21 @@ describe('agent browser resources', () => {
     expect(f.sessions.size).toBe(0)
   })
 
-  it.each(['absent', 'live', 'unavailable'] as const)('closes an unbound restored tab only when its owner is confirmed absent: %s', async (inspection) => {
+  it('restores agent pages from live guests only, never from persisted execution keys', async () => {
     const f = fixture()
-    f.panel.restoreTab({
-      id: tabId('restored'),
-      kind: 'browser',
-      scope: 'task:task',
-      conversationId: 'task',
-      browserKey: browserAgentTabId('restored'),
-      source: { conversationId: 'task', runId: 'restored' },
-    })
+    const stale = { id: tabId('stale'), kind: 'browser', scope: 'task:task', conversationId: 'task', browserKey: 'agent:stale', source: { conversationId: 'task', runId: 'stale' } }
+    f.panel.restoreSnapshot({ tabs: [stale], groups: [{ id: 'old', tabs: [stale.id] }], selections: [['task:task', stale.id]] })
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(f.panel.groupIds.value).toEqual([])
+    f.publish(agentState('live'))
+    await vi.waitFor(() => expect(f.panel.hasTab(tabId('live'))).toBe(true))
+    f.panel.selectTab(tabId('live'))
+    expect(f.panel.snapshot()).toEqual({ tabs: [], selections: [] })
+  })
+
+  it.each(['absent', 'live', 'unavailable'] as const)('closes an unbound live tab only when its owner is confirmed absent: %s', async (inspection) => {
+    const f = fixture()
+    f.panel.registerAgentBrowser({ conversationId: 'task', runId: 'restored' })
     f.browser.ensureSession = async () => {
       throw new Error('Lookup unavailable')
     }

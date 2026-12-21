@@ -17,7 +17,7 @@ export default {
   'applicationLogs.performance.scope': 'Collection details',
   'applicationLogs.performance.metrics': 'Updates every 5 seconds · CPU normalized to the whole machine',
   'applicationLogs.performance.privacy': 'Analysis adds brief overhead. Results stay on this device; no automatic uploads.',
-  'applicationLogs.performance.coverage': 'Only performance summaries are recorded, without conversations, file contents or raw stacks. Metrics exclude external children such as FFmpeg and the desktop pet.',
+  'applicationLogs.performance.coverage': 'Only performance summaries are recorded, without conversations, file contents or raw stacks. Metrics exclude external children such as FFmpeg.',
   'applicationLogs.performance.process': 'Process',
   'applicationLogs.performance.main': 'Main',
   'applicationLogs.performance.runtime': 'Task runtime',

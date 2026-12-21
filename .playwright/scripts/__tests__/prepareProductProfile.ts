@@ -5,6 +5,7 @@ export function prepareProductProfile(profileRoot: string) {
   openBuddySqliteDatabase({ databasePath: join(profileRoot, 'buddy/buddy.sqlite3') }).close()
 }
 
+export { ProductOutboxStore } from '../../../apps/buddy/electron/main/productProtocol/ProductOutboxStore'
 export { resolveBuddyProcessControl } from '../../../apps/buddy/platform/native/nativeHost'
 export { SessionServiceRegistration } from '../../../apps/buddy/platform/service/SessionServiceRegistration'
 

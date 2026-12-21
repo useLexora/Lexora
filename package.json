@@ -1,7 +1,7 @@
 {
   "name": "@uselexora/lexora",
   "type": "module",
-  "version": "0.23.0",
+  "version": "0.26.1",
   "private": true,
   "packageManager": "pnpm@12.5.1",
   "license": "AGPL-3.0-only",
@@ -27,7 +27,6 @@
     "build:website": "pnpm --filter @uselexora/lexora-website build",
     "preview:website": "pnpm --filter @uselexora/lexora-website preview",
     "package:buddy:deb": "RUST_MIN_STACK=16777216 pnpm --filter @uselexora/lexora-buddy package:deb",
-    "build:buddy:pet": "RUST_MIN_STACK=16777216 pnpm --filter @uselexora/lexora-buddy package:pet",
     "release:version:check": "node packaging/release/version.mjs --check",
     "release:version:set": "node packaging/release/version.mjs --set",
     "release:status": "node packaging/release/status.mjs",

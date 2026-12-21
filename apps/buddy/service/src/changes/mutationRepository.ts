@@ -3,6 +3,8 @@ import type { MutationClaim, MutationIdentity, MutationLifetime } from './Mutati
 import { z } from 'zod'
 import { withTransaction } from '../storage/database'
 
+export const UNSTARTED_LINUX_DISPATCH = 'LINUX_V3_DISPATCH_SEALED_BEFORE_NATIVE_PREPARATION'
+
 export type OwnedProcessSettlement = 'pending' | 'released' | 'unknown'
 
 export interface MutationExecutionUpdate {
@@ -20,8 +22,13 @@ export interface StoredMutation extends MutationIdentity {
   processes: readonly { processId: string, settlement: OwnedProcessSettlement }[]
 }
 
+export interface MutationToolCall {
+  toolCallId: string
+  toolName: string
+}
+
 export interface MutationRepository {
-  createLease: (lease: MutationIdentity & { segmentId: string, claims: readonly MutationClaim[], lifetime: MutationLifetime }) => void
+  createLease: (lease: MutationIdentity & { segmentId: string, claims: readonly MutationClaim[], lifetime: MutationLifetime }, toolCall?: MutationToolCall) => void
   settle: (invocationId: string, status: 'released' | 'hazard', reason: string | null) => void
   recordProcess: (invocationId: string, processId: string, settlement: OwnedProcessSettlement, execution?: MutationExecutionUpdate) => void
   listUnreleased: () => StoredMutation[]
@@ -55,8 +62,8 @@ interface MutationRow {
 
 export function createMutationRepository(database: DatabaseSync): MutationRepository {
   const insert = database.prepare(`
-    INSERT INTO run_mutation_leases (invocation_id, run_id, segment_id, claims_json, lifetime, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+    INSERT INTO run_mutation_leases (invocation_id, run_id, segment_id, claims_json, lifetime, status, created_at, updated_at, tool_call_id, tool_name, tool_call_sequence)
+    VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, CASE WHEN ? IS NOT NULL THEN (SELECT coalesce(max(sequence), 0) FROM run_events WHERE run_id = ?) END)
   `)
   const settle = database.prepare(`
     UPDATE run_mutation_leases SET status = ?, reason = ?, updated_at = ? WHERE invocation_id = ?
@@ -94,6 +101,8 @@ export function createMutationRepository(database: DatabaseSync): MutationReposi
           AND p.process_id <> run_mutation_processes.process_id
       )
   `)
+  const recordUnstarted = database.prepare(`INSERT INTO run_mutation_evidence (invocation_id, kind, outcome, actor, reason, process_id, created_at)
+    VALUES (?, 'constructive', 'applied', 'system', ?, ?, ?)`)
   return {
     releaseUnstartedLinuxSandboxDispatch(invocationId, processId) {
       let value: unknown
@@ -105,14 +114,20 @@ export function createMutationRepository(database: DatabaseSync): MutationReposi
       if (!identity.success)
         return false
       // Linux v3 must persist native preparation before starting its helper. A settled execution rejects late preparation.
-      return Number(releaseDispatch.run(new Date().toISOString(), invocationId, processId, identity.data.executionId, identity.data.dispatchId).changes) === 1
+      return withTransaction(database, () => {
+        const now = new Date().toISOString()
+        if (!releaseDispatch.run(now, invocationId, processId, identity.data.executionId, identity.data.dispatchId).changes)
+          return false
+        recordUnstarted.run(invocationId, UNSTARTED_LINUX_DISPATCH, processId, now)
+        return true
+      })
     },
     isReleased(invocationId) {
       return (findStatus.get(invocationId) as { status: string } | undefined)?.status === 'released'
     },
-    createLease(lease) {
+    createLease(lease, toolCall) {
       const now = new Date().toISOString()
-      insert.run(lease.invocationId, lease.runId, lease.segmentId, JSON.stringify(claimsSchema.parse(lease.claims)), lease.lifetime, now, now)
+      insert.run(lease.invocationId, lease.runId, lease.segmentId, JSON.stringify(claimsSchema.parse(lease.claims)), lease.lifetime, now, now, toolCall?.toolCallId ?? null, toolCall?.toolName ?? null, toolCall?.toolCallId ?? null, lease.runId)
     },
     settle(invocationId, status, reason) {
       if (Number(settle.run(status, reason, new Date().toISOString(), invocationId).changes) !== 1)

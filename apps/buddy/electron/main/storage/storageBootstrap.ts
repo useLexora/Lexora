@@ -82,6 +82,5 @@ export function unifiedStoragePaths(legacy: BuddyRuntimePaths, root: string): Bu
     logs: join(root, 'logs'),
     crashDumps: join(root, 'device', 'crashes'),
     windowState: join(root, 'device', 'state', 'window-state.json'),
-    nativePetState: legacy.nativePetState ? join(root, 'device', 'state', 'pet-state.json') : null,
   }
 }

@@ -14,156 +14,235 @@ import { useExtensionUiContributions } from '../../state/useExtensionUiContribut
 import DesktopExtensionFrameHost from '../DesktopExtensionFrameHost.vue'
 import { useExtensionViews } from '../useExtensionViews'
 
-const rect = { x: 0, y: 0, width: 100, height: 100 }
-const geometry = { visible: true, bounds: rect, clip: rect }
 const disposables: (() => void)[] = []
-afterEach(() => disposables.splice(0).forEach(dispose => dispose()))
+afterEach(() => {
+  disposables.splice(0).reverse().forEach(dispose => dispose())
+  vi.restoreAllMocks()
+})
 
-it('scopes broadcasts by extension and generation and header actions by exact view session', async () => {
-  const installed = shallowRef<ExtensionStatus[]>(['tests.first', 'tests.second'].map(id => ({ manifest: extensionManifestSchema.parse({ schemaVersion: 1, id, name: id, version: '1.0.0', apiVersion: 3, engines: { lexora: '*' }, contributes: {} }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] })))
+function fixture() {
+  const installed = shallowRef<ExtensionStatus[]>(['tests.first', 'tests.second'].map(id => ({ manifest: extensionManifestSchema.parse({ schemaVersion: 1, id, name: id, version: '1.0.0', apiVersion: 4, engines: { lexora: '*' }, contributes: {} }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] })))
+  const viewRequest = vi.fn<ExtensionApi['viewRequest']>().mockResolvedValue(null)
   const api: Partial<ExtensionApi> = {
     openView: async input => ({ id: input.viewId, extensionId: input.extensionId, generation: installed.value.find(item => item.manifest.id === input.extensionId)!.generation!, token: crypto.randomUUID(), url: 'about:blank' }),
     closeView: async () => {},
-  }
-  const layoutCallbacks: (() => void)[] = []
-  const layout: SurfaceLayout = { attach: (_element, options) => {
-    layoutCallbacks.push(() => options.onLayout?.(geometry))
-    return { update: () => {}, dispose: () => {} }
-  }, invalidate: () => {} }
-  const controller = new WorkbenchController(new ContributionRegistry())
-  let views!: ExtensionViews
-  const element = document.createElement('div')
-  document.body.append(element)
-  const app = createApp({
-    setup() {
-      views = useExtensionViews(api as ExtensionApi, installed, shallowRef({}))
-      useProvideExtensionContext({ settingsLocation: () => null, state: { installed, api } as ExtensionContext['state'], views, ui: useExtensionUiContributions(installed, controller.configuration), anchors: new SemanticAnchorRegistry(), workbench: shallowRef({ values: {}, pages: [] }), language: shallowRef('en-US'), themeColors: shallowRef({}), isDark: shallowRef(false), endInteraction: () => {}, focusView: () => {}, authoring: { author: shallowRef(''), save: async () => true }, startCreation: async () => {} })
-      return () => h(DesktopExtensionFrameHost, { layout })
-    },
-  })
-  app.mount(element)
-  disposables.push(() => {
-    app.unmount()
-    element.remove()
-  })
-  for (const extensionId of ['tests.first', 'tests.first', 'tests.second']) {
-    views.show({ extensionId, viewId: crypto.randomUUID(), viewType: `${extensionId}.view`, resource: null, state: {}, stateVersion: 1 }, element, true)
-  }
-  await nextTick()
-  await vi.waitFor(() => expect(element.querySelectorAll('iframe')).toHaveLength(3))
-  const frames = [...element.querySelectorAll('iframe')].map((frame) => {
-    const messages: unknown[] = []
-    const actions: unknown[] = []
-    const target = frame.contentWindow!
-    target.addEventListener('message', ({ data }) => {
-      if (data?.channel === 'lexora-extension' && data.event?.type === 'view:message:received')
-        messages.push(data)
-      if (data?.channel === 'lexora-extension' && data.event?.type === 'view:settings-header-action:activated')
-        actions.push(data)
-    })
-    return { target, messages, actions, session: views.surfaces.get(frame.dataset.extensionView!)!.session! }
-  })
-  const message = { action: 'increment', amount: 1 }
-  const plugin = installed.value[0]!
-  views.broadcast(plugin.manifest.id, crypto.randomUUID(), { action: 'obsolete' })
-  views.broadcast(plugin.manifest.id, plugin.generation!, message)
-  const flushMessages = () => Promise.all(frames.map(({ target }) => new Promise<void>((resolve) => {
-    const marker = crypto.randomUUID()
-    const receive = (event: MessageEvent) => {
-      if (event.data === marker) {
-        target.removeEventListener('message', receive)
-        resolve()
-      }
-    }
-    target.addEventListener('message', receive)
-    target.postMessage(marker, '*')
-  })))
-  await flushMessages()
-  expect(frames.map(frame => frame.messages)).toMatchObject([
-    [{ channel: 'lexora-extension', token: frames[0]!.session.token, streamId: expect.any(String), sequence: expect.any(Number), event: { type: 'view:message:received', data: { message } } }],
-    [{ channel: 'lexora-extension', token: frames[1]!.session.token, streamId: expect.any(String), sequence: expect.any(Number), event: { type: 'view:message:received', data: { message } } }],
-    [],
-  ])
-  for (const callback of layoutCallbacks) callback()
-  const session = frames[0]!.session
-  const surface = views.surfaces.get(session.id)!
-  surface.settingsHeaderActionsEnabled = true
-  surface.ready = true
-  expect(views.setSettingsHeaderActions(session.id, session.generation, session.token, [{ id: 'downloads', title: 'Downloads' }])).toBe(true)
-  expect(views.activateSettingsHeaderAction(session.id, session.generation, session.token, 'downloads')).toBe(true)
-  await flushMessages()
-  expect(frames.map(frame => frame.actions)).toMatchObject([
-    [{ token: session.token, event: { type: 'view:settings-header-action:activated', data: { id: 'downloads' } } }],
-    [],
-    [],
-  ])
-  surface.visible = false
-  expect(views.activateSettingsHeaderAction(session.id, session.generation, session.token, 'downloads')).toBe(false)
-  await flushMessages()
-  expect(frames[0]!.actions).toHaveLength(1)
-})
-
-it('allows clipboard writes only from a focused visible ready frame and preserves accepted results after focus changes', async () => {
-  const installed = shallowRef<ExtensionStatus[]>([{ manifest: extensionManifestSchema.parse({ schemaVersion: 1, id: 'tests.cleanup', name: 'Cleanup', version: '1.0.0', apiVersion: 5, engines: { lexora: '*' }, contributes: {} }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] }])
-  const viewRequest = vi.fn<ExtensionApi['viewRequest']>().mockResolvedValue(null)
-  const api: Partial<ExtensionApi> = {
-    openView: async input => ({ id: input.viewId, extensionId: input.extensionId, generation: installed.value[0]!.generation!, token: crypto.randomUUID(), url: 'about:blank' }),
-    closeView: async () => {},
     viewRequest,
   }
-  let layoutChanged = () => {}
-  const layout: SurfaceLayout = { attach: (_element, options) => {
-    layoutChanged = () => options.onLayout?.(geometry)
-    return { update: () => {}, dispose: () => {} }
+  const rect = { x: 0, y: 0, width: 100, height: 100 }
+  const leases = new Set<() => void>()
+  const layout: SurfaceLayout = { attach: (_, options) => {
+    const present = () => options.onLayout?.({ visible: true, bounds: rect, clip: rect })
+    leases.add(present)
+    return { update: () => {}, dispose: () => leases.delete(present) }
   }, invalidate: () => {} }
   const controller = new WorkbenchController(new ContributionRegistry())
+  const root = document.body.appendChild(document.createElement('div'))
+  const owner = shallowRef(document)
   let views!: ExtensionViews
-  const root = document.createElement('div')
-  document.body.append(root)
   const app = createApp({ setup() {
     views = useExtensionViews(api as ExtensionApi, installed, shallowRef({}))
     useProvideExtensionContext({ settingsLocation: () => null, state: { installed, api } as ExtensionContext['state'], views, ui: useExtensionUiContributions(installed, controller.configuration), anchors: new SemanticAnchorRegistry(), workbench: shallowRef({ values: {}, pages: [] }), language: shallowRef('en-US'), themeColors: shallowRef({}), isDark: shallowRef(false), endInteraction: () => {}, focusView: () => {}, authoring: { author: shallowRef(''), save: async () => true }, startCreation: async () => {} })
-    return () => h(DesktopExtensionFrameHost, { layout })
+    return () => h(DesktopExtensionFrameHost, { layout, resolveDocument: () => owner.value })
   } })
   app.mount(root)
   disposables.push(() => {
     app.unmount()
     root.remove()
+    expect(leases.size).toBe(0)
   })
-  views.show({ extensionId: 'tests.cleanup', viewId: crypto.randomUUID(), viewType: 'tests.cleanup.page', resource: null, state: {}, stateVersion: 1 }, root, true)
-  await vi.waitFor(() => expect(root.querySelector('iframe')).not.toBeNull())
-  const frame = root.querySelector('iframe')!
-  const surface = views.surfaces.get(frame.dataset.extensionView!)!
-  const session = surface.session!
-  const target = frame.contentWindow!
-  const request = () => new Promise<{ ok: boolean, value: unknown }>((resolve) => {
-    const id = crypto.randomUUID()
-    const receive = ({ data }: MessageEvent) => {
-      if (data.id === id) {
-        target.removeEventListener('message', receive)
-        resolve(data)
-      }
-    }
-    target.addEventListener('message', receive)
-    window.dispatchEvent(new MessageEvent('message', { source: target, data: { channel: 'lexora-extension', token: session.token, id, method: 'clipboard.write', params: { text: 'Clipboard fixture' } } }))
-  })
+  async function show(extensionId = 'tests.first') {
+    const input = { extensionId, viewId: crypto.randomUUID(), viewType: `${extensionId}.view`, resource: null, state: {}, stateVersion: 1 }
+    views.show(input, root, true)
+    const surface = views.surfaces.get(input.viewId)!
+    const frame = () => owner.value.querySelector<HTMLIFrameElement>(`iframe[data-extension-view="${input.viewId}"]`)!
+    await vi.waitFor(() => expect(frame()).toBeTruthy())
+    return { input, surface, frame, session: surface.session! }
+  }
+  return { show, root, views, owner, leases, viewRequest }
+}
+
+function post(target: Window, source: Window, token: string, method: string, ports: MessagePort[] = [], params = {}) {
+  const id = crypto.randomUUID()
+  target.dispatchEvent(new MessageEvent('message', { source, ports, data: { channel: 'lexora-extension', token, id, method, params } }))
+  return id
+}
+
+async function connect(frame: HTMLIFrameElement, token: string) {
+  const { port1, port2 } = new MessageChannel()
+  const replies: { id?: string, event?: { type: string } }[] = []
+  port1.onmessage = event => replies.push(event.data)
+  disposables.push(() => port1.close())
+  const request = async (method: string, ports?: MessagePort[], params = {}) => {
+    const id = post(frame.ownerDocument.defaultView!, frame.contentWindow!, token, method, ports, params)
+    return vi.waitFor(() => {
+      const result = replies.find(reply => reply.id === id)
+      expect(result).toBeDefined()
+      return result
+    })
+  }
+  expect(await request('bootstrap', [port2])).toMatchObject({ token, ok: true })
+  return { request, replies, close: () => port1.close(), events: (type: string) => replies.filter(reply => reply.event?.type === type) }
+}
+
+it('scopes broadcasts by extension and generation and header actions by exact view session', async () => {
+  const { views, show, leases } = fixture()
+  const first = await show()
+  const second = await show()
+  const other = await show('tests.second')
+  const clients = await Promise.all([first, second, other].map(({ frame, session }) => connect(frame(), session.token)))
+  const { extensionId, generation, id, token } = first.session
+  const message = { action: 'increment', amount: 1 }
+  views.broadcast(extensionId, crypto.randomUUID(), { action: 'obsolete' })
+  views.broadcast(extensionId, generation, message)
+  for (const present of leases) present()
+  first.surface.settingsHeaderActionsEnabled = true
+  first.surface.ready = true
+  expect(views.setSettingsHeaderActions(id, generation, token, [{ id: 'downloads', title: 'Downloads' }])).toBe(true)
+  expect(views.activateSettingsHeaderAction(id, generation, token, 'downloads')).toBe(true)
+  first.surface.visible = false
+  expect(views.activateSettingsHeaderAction(id, generation, token, 'downloads')).toBe(false)
+  await Promise.all(clients.map(client => client.request('events.snapshot')))
+  expect(clients.map(client => client.events('view:message:received'))).toMatchObject([
+    [{ channel: 'lexora-extension', token, streamId: expect.any(String), sequence: expect.any(Number), event: { data: { message } } }],
+    [{ token: second.session.token, event: { data: { message } } }],
+    [],
+  ])
+  expect(clients.map(client => client.events('view:settings-header-action:activated'))).toMatchObject([
+    [{ token, event: { data: { id: 'downloads' } } }],
+    [],
+    [],
+  ])
+})
+
+it('allows clipboard writes only from a focused visible ready frame and preserves accepted results after focus changes', async () => {
+  const { show, leases, viewRequest } = fixture()
+  const { frame, session, surface } = await show()
+  const client = await connect(frame(), session.token)
+  const write = () => client.request('clipboard.write')
+  viewRequest.mockClear()
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-  layoutChanged()
-  frame.focus()
-  expect(await request()).toMatchObject({ ok: false, value: 'EXTENSION_CLIPBOARD_UNAVAILABLE' })
+  for (const present of leases) present()
+  frame().focus()
+  const denied = { ok: false, value: 'EXTENSION_CLIPBOARD_UNAVAILABLE' }
+  expect(await write()).toMatchObject(denied)
   surface.ready = true
   surface.visible = false
-  expect(await request()).toMatchObject({ ok: false, value: 'EXTENSION_CLIPBOARD_UNAVAILABLE' })
+  expect(await write()).toMatchObject(denied)
   surface.visible = true
-  document.body.tabIndex = -1
-  document.body.focus()
-  expect(await request()).toMatchObject({ ok: false, value: 'EXTENSION_CLIPBOARD_UNAVAILABLE' })
+  frame().blur()
+  expect(await write()).toMatchObject(denied)
   expect(viewRequest).not.toHaveBeenCalled()
-  frame.focus()
+  frame().focus()
   viewRequest.mockImplementationOnce(async () => {
-    document.body.focus()
+    frame().blur()
     return null
   })
-  expect(await request()).toMatchObject({ ok: true, value: null })
+  expect(await write()).toMatchObject({ ok: true, value: null })
+})
+
+it('protects pending state and concurrent file transfers until completion or cancellation', async () => {
+  const { show, viewRequest, leases } = fixture()
+  const { frame, session, surface } = await show()
+  const { request } = await connect(frame(), session.token)
+  for (const present of leases) present()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const saving = Promise.withResolvers<null>()
+  viewRequest.mockReturnValueOnce(saving.promise)
+  const checkpoint = request('view.setState')
+  expect(surface.pendingWrites?.size).toBe(1)
+  saving.resolve(null)
+  await checkpoint
+  expect(surface.pendingWrites?.size).toBe(0)
+  viewRequest.mockResolvedValueOnce('export').mockResolvedValueOnce('document').mockResolvedValueOnce('created')
+  await request('resources.beginSave')
+  await request('documents.beginWrite')
+  await request('resources.beginCreate')
+  await request('resources.writeChunk', [], { id: 'created' })
+  await request('documents.writeChunk', [], { id: 'document' })
+  expect(surface.pendingWrites?.size).toBe(3)
+  await request('resources.cancelSave', [], { id: 'export' })
+  await request('resources.commitSave', [], { id: 'created' })
+  expect(surface.pendingWrites?.size).toBe(1)
+  await request('documents.commitWrite', [], { id: 'document' })
+  expect(surface.pendingWrites?.size).toBe(0)
+  viewRequest.mockRejectedValueOnce(new Error('EXTENSION_STATE_SAVE_FAILED'))
+  expect(await request('view.setState')).toMatchObject({ ok: false })
+  expect(surface.pendingWrites?.size).toBe(0)
+})
+
+it('reconnects after a document reload and drops late replies from the old port', async () => {
+  const { show, viewRequest } = fixture()
+  const { frame, session, surface } = await show()
+  const first = await connect(frame(), session.token)
+  await first.request('view.ready')
+  surface.documentInfo = { title: 'First', dirty: false }
+  const pending = Promise.withResolvers<null>()
+  viewRequest.mockReturnValueOnce(pending.promise)
+  const id = post(window, frame().contentWindow!, session.token, 'view.ready')
+  const creation = Promise.withResolvers<string>()
+  viewRequest.mockReturnValueOnce(creation.promise)
+  post(window, frame().contentWindow!, session.token, 'resources.beginCreate')
+  first.close()
+  await vi.waitFor(() => expect(surface.ready).toBe(false))
+  expect(surface.documentInfo).toBeUndefined()
+  const second = await connect(frame(), session.token)
+  pending.resolve(null)
+  creation.resolve('late-upload')
+  await second.request('events.snapshot')
+  expect(surface.pendingWrites?.size).toBe(0)
+  expect(viewRequest).toHaveBeenCalledWith(session.id, session.generation, session.token, 'resources.cancelSave', { id: 'late-upload' })
+  expect(surface.ready).toBe(false)
+  expect(second.replies.some(reply => reply.id === id)).toBe(false)
+  await second.request('view.ready')
+  expect(surface.ready).toBe(true)
+})
+
+it('routes only the current frame to its registered document and keeps inactive tabs there while parked', async () => {
+  const child = document.body.appendChild(document.createElement('iframe'))
+  disposables.push(() => child.remove())
+  const { owner, views, root, leases, show, viewRequest } = fixture()
+  const { input, surface, frame, session } = await show()
+  const original = frame()
+  const oldSource = original.contentWindow!
+  await connect(original, session.token)
+  surface.ready = true
+  owner.value = child.contentDocument!
+  await nextTick()
+  const current = frame()
+  expect(original.isConnected).toBe(false)
+  expect(current.ownerDocument).toBe(child.contentDocument)
+  expect(surface.ready).toBe(false)
+  expect(surface.session).toBe(session)
+  expect(leases.size).toBe(1)
+  viewRequest.mockClear()
+  const { port1, port2 } = new MessageChannel()
+  const host = child.contentWindow!
+  const source = current.contentWindow!
+  post(window, source, session.token, 'bootstrap', [port2])
+  post(host, oldSource, session.token, 'bootstrap', [port2])
+  post(host, source, crypto.randomUUID(), 'bootstrap', [port2])
+  post(host, source, session.token, 'test.request')
+  expect(viewRequest).not.toHaveBeenCalled()
+  const client = await connect(current, session.token)
+  post(host, source, session.token, 'bootstrap', [port2])
+  expect(await client.request('test.request')).toMatchObject({ token: session.token, ok: true })
+  port1.close()
+  port2.close()
+  surface.ready = true
+  views.show(input, root, false)
+  await nextTick()
+  expect(frame()).toBe(current)
+  expect(surface.ready).toBe(true)
+  owner.value = document
+  await nextTick()
+  expect(current.isConnected).toBe(false)
+  expect(frame().ownerDocument).toBe(document)
+  expect(surface.ready).toBe(false)
+  await connect(frame(), session.token)
+  viewRequest.mockClear()
+  post(window, source, session.token, 'test.request')
+  post(host, frame().contentWindow!, session.token, 'test.request')
+  expect(viewRequest).not.toHaveBeenCalled()
 })

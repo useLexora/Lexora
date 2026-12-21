@@ -43,6 +43,8 @@ async function fixture(ready = Promise.resolve()) {
     router,
     ready,
     getRun,
+    activeBranchId,
+    activeViewId: activeTaskId,
     activateRunBranch,
     notifications: { markSeen },
     openUpdate: async () => {},
@@ -69,16 +71,41 @@ function notification(id: string): LocalNotification {
 }
 
 describe('desktop navigation intent', () => {
-  it('opens the latest notification without waiting for mark-seen persistence', async () => {
+  it('opens an edit recovery directly even without a notification entry', async () => {
     const f = await fixture()
-    const marking = deferred<boolean>()
-    f.markSeen.mockReturnValueOnce(marking.promise)
+    const review = vi.fn()
+    const id = 'ab'.repeat(32)
+    const stop = f.navigation.registerNotificationAction('review-operation', review)
+    try {
+      await f.navigation.reviewOperation(id)
+      expect(review).toHaveBeenCalledWith({ type: 'review-operation', recoveryId: id })
+      expect(f.markSeen).not.toHaveBeenCalled()
+    }
+    finally { stop() }
+  })
+
+  it('replaces the previous result intent without writing either receipt on click', async () => {
+    const f = await fixture()
+
     await f.navigation.openNotification(notification('a'))
+    const old = f.navigation.resultIntent.value!
     await f.navigation.openNotification(notification('b'))
-    marking.resolve(true)
+    expect(old.current()).toBe(false)
+    expect(f.markSeen).not.toHaveBeenCalled()
     await nextTick()
     expect(f.activeTaskId.value).toBe('b')
-    expect(f.navigation.notificationTarget.value).toEqual({ conversationId: 'b', branchId: 'branch-b', messageId: 'message-b' })
+    expect(f.navigation.resultIntent.value).toMatchObject({ conversationId: 'b', resultRunId: 'b', location: { branchId: 'branch-b', triggeringMessageId: 'message-b' } })
+  })
+
+  it('uses the exact result path only for a native result notification', async () => {
+    const f = await fixture()
+    await f.navigation.openTarget({ conversationId: 'b', runId: 'b', reveal: 'result' })
+    expect(f.openTask).toHaveBeenCalledWith('b', expect.any(AbortSignal), 'branch-b')
+    expect(f.navigation.resultIntent.value?.resultRunId).toBe('b')
+    expect(f.navigation.notificationTarget.value).toBeNull()
+    await f.navigation.openTarget({ conversationId: 'b', runId: 'b' })
+    expect(f.navigation.resultIntent.value).toBeNull()
+    expect(f.navigation.notificationTarget.value?.messageId).toBe('message-b')
   })
 
   it('keeps only the latest target queued during initialization', async () => {
@@ -126,7 +153,8 @@ describe('desktop navigation intent', () => {
     const run = deferred<{ conversationId: string, branchId: string, triggeringMessageId: string }>()
     f.getRun.mockReturnValueOnce(run.promise)
     const a = f.navigation.openTask('a', 'a')
-    await vi.waitFor(() => expect(f.activeTaskId.value).toBe('a'))
+    await vi.waitFor(() => expect(f.getRun).toHaveBeenCalledWith('a'))
+    expect(f.openTask).not.toHaveBeenCalled()
     await f.navigation.openTask('b')
     await f.navigation.openTask('a')
     run.resolve({ conversationId: 'a', branchId: 'old-branch', triggeringMessageId: 'old-message' })
@@ -136,7 +164,7 @@ describe('desktop navigation intent', () => {
     expect(f.activeBranchId.value).toBeNull()
   })
 
-  it('reveals the notification message only after its branch has loaded', async () => {
+  it('provides the result location only after branch activation, without treating activation as a read', async () => {
     const f = await fixture()
     const loading = deferred<boolean>()
     f.activateRunBranch.mockImplementationOnce(async (run) => {
@@ -148,22 +176,30 @@ describe('desktop navigation intent', () => {
     const opening = f.navigation.openNotification(notification('a'))
     await vi.waitFor(() => expect(f.activeTaskId.value).toBe('a'))
     expect(f.navigation.notificationTarget.value).toBeNull()
+    expect(f.markSeen).not.toHaveBeenCalled()
     loading.resolve(true)
     await opening
     expect(f.activeBranchId.value).toBe('branch-a')
-    expect(f.navigation.notificationTarget.value).toEqual({ conversationId: 'a', branchId: 'branch-a', messageId: 'message-a' })
+    expect(f.navigation.notificationTarget.value).toBeNull()
+    expect(f.markSeen).not.toHaveBeenCalled()
+    expect(f.navigation.resultIntent.value).toMatchObject({ resultRunId: 'a', location: { branchId: 'branch-a', triggeringMessageId: 'message-a' } })
+    f.activeBranchId.value = 'other'
+    f.activeBranchId.value = 'branch-a'
+    expect(f.navigation.resultIntent.value).toBeNull()
   })
 
-  it('does not highlight a message when branch activation is unavailable', async () => {
+  it('does not highlight or mark seen when branch activation is unavailable', async () => {
     const f = await fixture()
     f.activeBranchId.value = 'running-branch'
     f.activateRunBranch.mockResolvedValueOnce(false)
     await f.navigation.openNotification(notification('a'))
     expect(f.activeBranchId.value).toBe('running-branch')
+    expect(f.navigation.resultIntent.value).toBeNull()
     expect(f.navigation.notificationTarget.value).toBeNull()
+    expect(f.markSeen).not.toHaveBeenCalled()
   })
 
-  it('does not highlight an old branch after a newer navigation', async () => {
+  it('does not highlight or mark seen for an old branch after a newer navigation', async () => {
     const f = await fixture()
     const loading = deferred<boolean>()
     f.activateRunBranch.mockReturnValueOnce(loading.promise)
@@ -174,6 +210,7 @@ describe('desktop navigation intent', () => {
     await opening
     expect(f.activeTaskId.value).toBe('b')
     expect(f.navigation.notificationTarget.value).toBeNull()
+    expect(f.markSeen).not.toHaveBeenCalled()
   })
 
   it('aborts a pending task lookup when the user leaves the task route', async () => {

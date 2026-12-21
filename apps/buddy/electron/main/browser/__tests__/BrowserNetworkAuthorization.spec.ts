@@ -2,7 +2,7 @@ import type { NetworkAuthorizer } from '../../../../shared/network/networkAuthor
 import { describe, expect, it } from 'vitest'
 import { createFixture } from './browserHostFixture'
 
-interface Request { webContentsId?: number, resourceType: string, url: string, uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>, responseHeaders?: Record<string, string[]> }
+interface Request { id?: number, method?: string, webContentsId?: number, resourceType: string, url: string, uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>, responseHeaders?: Record<string, string[]> }
 
 function fixture() {
   const fixture = createFixture()
@@ -10,13 +10,46 @@ function fixture() {
   const requests = fixture.webContents.session.webRequest
   const before = requests.onBeforeRequest.mock.calls[0]![1] as (details: Request, callback: (result: { cancel: boolean }) => void) => void
   const headers = requests.onHeadersReceived.mock.calls[0]![0] as typeof before
-  const request = (url: string, extra: Partial<Request> = {}) => new Promise<{ cancel: boolean }>(resolve => before({ resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, ...extra }, resolve))
+  const request = (url: string, extra: Partial<Request> = {}) => new Promise<{ cancel: boolean }>(resolve => before({ id: 1, method: 'GET', resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, ...extra }, resolve))
   const response = (url: string, responseHeaders: Record<string, string[]>) => new Promise<{ cancel: boolean }>(resolve => headers({ resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, responseHeaders }, resolve))
   const run = <T>(authorize: NetworkAuthorizer, operation: () => Promise<T>, signal?: AbortSignal) => fixture.host.withNetworkAuthorization(state.sessionId, authorize, signal, operation)
   return { ...fixture, state, request, response, run }
 }
 
 describe('browser actual request authorization', () => {
+  it('only exempts bundled resources of the native DevTools frontend from unregistered page rejection', async () => {
+    const f = fixture()
+    const headers = f.webContents.session.webRequest.onHeadersReceived.mock.calls[0]![0] as (details: object, callback: (result: { cancel: boolean }) => void) => void
+    const receive = (url: string, type: string) => new Promise(resolve => headers({ webContentsId: 42, webContents: { getType: () => type }, resourceType: 'mainFrame', url }, resolve))
+    try {
+      const bundled = 'devtools://devtools/bundled/devtools_app.html'
+      expect(await receive(bundled, 'remote')).toEqual({ cancel: false })
+      expect(await receive(bundled, 'browserView')).toEqual({ cancel: true })
+      expect(await receive('https://example.test/', 'remote')).toEqual({ cancel: true })
+      expect(await receive('devtools://devtools/remote/test', 'remote')).toEqual({ cancel: true })
+    }
+    finally { f.host.dispose() }
+  })
+
+  it('does not release buffered diagnostics when access to the current page is denied', async () => {
+    const f = createFixture()
+    const { host } = f
+    const owner = { runId: 'run', buddyId: 'actor' }
+    const { sessionId, pageId } = host.ensureAgentSession('task', owner)
+    const url = 'https://example.test/diagnostics'
+    try {
+      await host.navigate(sessionId, url)
+      f.webContents.emit('console-message', { level: 'info', message: 'sample', lineNumber: 1, sourceId: url })
+      const read = () => host.read({ sessionId, pageId, owner, mode: 'console' })
+      await expect(host.withNetworkAuthorization(sessionId, async (target) => {
+        if (target === url)
+          throw new Error('access denied')
+      }, undefined, read)).rejects.toThrow('access denied')
+      await expect(host.withNetworkAuthorization(sessionId, async () => {}, undefined, read)).resolves.toMatchObject({ items: [{ message: 'sample' }] })
+    }
+    finally { host.dispose() }
+  })
+
   it('authorizes each redirected or subresource target before allowing Chromium to connect', async () => {
     const f = fixture()
     const targets: string[] = []
@@ -100,6 +133,43 @@ describe('browser actual request authorization', () => {
     finally { f.host.dispose() }
   })
 
+  it('rechecks delayed requests between calls and discards pending decisions when a browser turn finishes', async () => {
+    const f = fixture()
+    const { sessionId } = f.state
+    const owner = { runId: 'run', buddyId: 'actor', turn: { branchId: 'main', generation: 1 } }
+    const scope = { conversationId: 'network-test', owner }
+    const started = Promise.withResolvers<void>()
+    const decision = Promise.withResolvers<void>()
+    try {
+      await f.host.navigate(sessionId, 'https://example.com/')
+      f.host.setSurface({ sessionId, visible: true })
+      const [tab] = f.host.workspace({ ...scope, action: 'begin', allowUserTabs: true }, async (url) => {
+        if (url.endsWith('/denied'))
+          throw new Error('denied')
+        if (url.endsWith('/pending')) {
+          started.resolve()
+          await decision.promise
+        }
+      })
+      if (!tab || !('target' in tab))
+        throw new Error('Missing user tab')
+      f.host.workspace({ ...scope, action: 'claim', tabId: tab.tabId, target: tab.target })
+      await f.run(async () => {}, async () => {})
+      const fetch = (name: string) => f.request(`https://example.com/${name}`, { resourceType: 'xhr' })
+      expect(await fetch('allowed')).toEqual({ cancel: false })
+      expect(await fetch('denied')).toEqual({ cancel: true })
+      const pending = fetch('pending')
+      await started.promise
+      f.host.workspace({ ...scope, action: 'finish' })
+      decision.resolve()
+      expect(await pending).toEqual({ cancel: true })
+      expect(await fetch('allowed')).toEqual({ cancel: true })
+      f.host.takeControl(sessionId)
+      expect(await fetch('manual')).toEqual({ cancel: false })
+    }
+    finally { f.host.dispose() }
+  })
+
   it('rejects a late grant after cancellation and never releases the pending network request', async () => {
     const f = fixture()
     const started = Promise.withResolvers<void>()
@@ -158,7 +228,7 @@ describe('browser actual request authorization', () => {
     finally { f.host.dispose() }
   })
 
-  it('keeps native file selection and browser download saving disabled', async () => {
+  it('keeps file selection and downloads without a user activation disabled', async () => {
     const f = fixture()
     try {
       await f.host.navigate(f.state.sessionId, 'https://example.com')
@@ -166,8 +236,39 @@ describe('browser actual request authorization', () => {
       let prevented = false
       f.webContents.session.emit('will-download', { preventDefault() {
         prevented = true
-      } }, {}, f.webContents)
+      } }, { getURLChain: () => ['https://example.com/file'] }, f.webContents)
       expect(prevented).toBe(true)
+      expect(f.host.downloads.list(f.state.sessionId)).toEqual([])
+    }
+    finally { f.host.dispose() }
+  })
+
+  it('cancels denied subresources without failing the enclosing main-frame operation and ignores non-document octet-stream responses', async () => {
+    const f = fixture()
+    const operations: string[] = []
+    try {
+      await expect(f.run(async (url, operation) => {
+        operations.push(`${operation}:${url}`)
+        if (url.includes('tracker.example'))
+          throw new Error('subresource denied')
+      }, async () => {
+        expect(await f.request('https://allowed.example/')).toEqual({ cancel: false })
+        expect(await f.request('https://tracker.example/beacon.js', { resourceType: 'script' })).toEqual({ cancel: true })
+        expect(await new Promise<{ cancel: boolean }>(resolve => (
+          f.webContents.session.webRequest.onHeadersReceived.mock.calls[0]![0] as (
+            details: Request,
+            callback: (result: { cancel: boolean }) => void,
+          ) => void
+        )({
+          resourceType: 'xhr',
+          webContentsId: f.webContents.id,
+          url: 'https://allowed.example/telemetry.bin',
+          responseHeaders: { 'Content-Type': ['application/octet-stream'] },
+        }, resolve))).toEqual({ cancel: false })
+        return 'ok'
+      })).resolves.toBe('ok')
+      expect(operations).toContain('access:https://tracker.example/beacon.js')
+      expect(operations).not.toContain('download:https://allowed.example/telemetry.bin')
     }
     finally { f.host.dispose() }
   })

@@ -1,7 +1,7 @@
 import type { BuddyRuntimeProfile } from '../../shared/runtime/profile'
 import { lstatSync, realpathSync } from 'node:fs'
 import process from 'node:process'
-import { resolveBuddyPlatform, supportsBuddyFeature } from '../../shared/platform'
+import { resolveBuddyPlatform } from '../../shared/platform'
 import { BUDDY_RUNTIME_PROFILES } from '../../shared/runtime/profile'
 import { runtimePathLayouts } from './platform/runtimePathLayouts'
 
@@ -15,8 +15,6 @@ export interface BuddyRuntimePathOptions {
   localAppData?: string
   platform?: NodeJS.Platform
   lexoraHomeOverride?: string
-  nativePetSocketOverride?: string
-  nativePetStateOverride?: string
   profileOverride?: string
   smokeTest?: boolean
   temporaryDirectory: string
@@ -40,8 +38,6 @@ export interface BuddyRuntimePaths {
   lexoraHome: string
   logs: string
   namespace: string
-  nativePetSocket: string | null
-  nativePetState: string | null
   profile: BuddyRuntimeProfile
   sessionData: string
   userData: string
@@ -65,20 +61,6 @@ export function resolveBuddyRuntimePaths(
   const joinPath = path.join
   const lexoraHome = resolveLexoraHome(identity.profile, options, path)
   const runtimeDirectories = layout.resolveDirectories(identity, lexoraHome, options)
-  const nativePetSocket = supportsBuddyFeature(platform, 'nativePet')
-    ? resolveAbsoluteOverride(
-      options.nativePetSocketOverride,
-      'LEXORA_BUDDY_PET_SOCKET',
-      path,
-    ) ?? runtimeDirectories.nativePetSocket
-    : null
-  const nativePetState = supportsBuddyFeature(platform, 'nativePet')
-    ? resolveAbsoluteOverride(
-      options.nativePetStateOverride,
-      'LEXORA_BUDDY_PET_STATE_PATH',
-      path,
-    ) ?? joinPath(runtimeDirectories.stateRoot, 'pet-state.json')
-    : null
   const userData = resolveAbsoluteOverride(
     options.userDataOverride,
     'Electron userData',
@@ -89,15 +71,15 @@ export function resolveBuddyRuntimePaths(
 
   if (identity.profile === 'test') {
     const canonical = (value: string) => canonicalTestPath(value, path, platform.id === process.platform)
-    const statePaths = [buddyHome, configPath, userData, runtimeDirectories.sessionData, runtimeDirectories.stateRoot, nativePetState].filter(value => value !== null)
-    const socketPaths = platform.id === 'win32' ? [] : [nativePetSocket, runtimeDirectories.browserAdapterSocket].filter(value => value !== null)
+    const statePaths = [buddyHome, configPath, userData, runtimeDirectories.sessionData, runtimeDirectories.stateRoot]
+    const socketPaths = platform.id === 'win32' ? [] : [runtimeDirectories.browserAdapterSocket]
     const protectedRoots = (['stable', 'development'] as const).flatMap((profile) => {
       const protectedIdentity = resolveBuddyRuntimeIdentity({ ...options, smokeTest: false, profileOverride: profile })
       const home = joinPath(options.userHome, profile === 'stable' ? '.lexora' : '.lexora-dev')
       return [options, { ...options, xdgCacheHome: undefined, xdgConfigHome: undefined, xdgStateHome: undefined }].flatMap((directoryOptions) => {
         const directories = layout.resolveDirectories(protectedIdentity, home, directoryOptions)
-        const sockets = platform.id === 'win32' ? [] : [directories.nativePetSocket, directories.browserAdapterSocket]
-        return [home, directories.userData, directories.sessionData, directories.stateRoot, ...sockets].filter(value => value !== null).map(canonical)
+        const sockets = platform.id === 'win32' ? [] : [directories.browserAdapterSocket]
+        return [home, directories.userData, directories.sessionData, directories.stateRoot, ...sockets].map(canonical)
       })
     })
     for (const candidate of [lexoraHome, ...statePaths, ...socketPaths]) {
@@ -120,8 +102,6 @@ export function resolveBuddyRuntimePaths(
     crashDumps: joinPath(runtimeDirectories.stateRoot, 'crashes'),
     lexoraHome,
     logs: joinPath(runtimeDirectories.stateRoot, 'logs'),
-    nativePetSocket,
-    nativePetState,
     sessionData: runtimeDirectories.sessionData,
     userData,
     windowState: joinPath(runtimeDirectories.stateRoot, 'window-state.json'),

@@ -1,3 +1,4 @@
+import type { ReleaseRoute } from '../../../platform/network/releaseAssets'
 import type { DownloadSettings } from '../../../shared/network/downloadSettings'
 import type { DesktopUpdateDeliveryState } from '../../shared/desktopUpdates'
 import type { DesktopUpdateCache } from './DesktopUpdateCache'
@@ -11,8 +12,9 @@ import { downloadDesktopUpdatePackage, verifyDesktopUpdatePackage } from './Desk
 interface DeliveryOptions {
   directory: string | null
   cache?: DesktopUpdateCache
-  get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
+  get: ReleaseRoute['get']
   getDownloadSettings?: () => DownloadSettings | undefined
+  isIncrementalEnabled?: () => boolean
   requestInstall: (prepare: () => Promise<(() => void) | void>) => Promise<boolean>
   launchInstaller: (path: string, update: DesktopUpdatePackage) => Promise<(() => void) | void>
   openPackage: (path: string) => Promise<void>
@@ -48,6 +50,8 @@ export class DesktopUpdateDelivery {
 
   get state(): DesktopUpdateDeliveryState { return copyEventSnapshot(this.#state) }
 
+  get #incrementalUpdates() { return this.#options.isIncrementalEnabled?.() ?? true }
+
   async restore(version: string | null): Promise<void> {
     const generation = this.#generation
     try {
@@ -56,7 +60,10 @@ export class DesktopUpdateDelivery {
         this.discover(plan)
         await this.#restoration
       }
-      await this.#options.cache?.cleanup(this.#plan, this.#download ? this.#update?.name : undefined)
+      await this.#options.cache?.cleanup(this.#plan, {
+        activeDownload: this.#download ? this.#update?.name : undefined,
+        retainBase: !!this.#download || this.#incrementalUpdates,
+      })
     }
     catch (error) {
       this.#options.reportFailure(error)
@@ -170,12 +177,13 @@ export class DesktopUpdateDelivery {
     const promise = downloadDesktopUpdatePackage({
       directory: this.#options.directory,
       update,
+      delta: this.#incrementalUpdates ? this.#plan.delta : undefined,
       get: this.#options.get,
       settings: this.#options.getDownloadSettings?.(),
       signal,
-      progress: (progressPercent, downloadedBytes) => {
+      progress: (progressPercent, downloadedBytes, totalBytes) => {
         if (this.#update === update && !this.#stopped && !controller.signal.aborted)
-          this.#setState({ status: 'downloading', version: update.version, progressPercent, downloadedBytes })
+          this.#setState({ status: 'downloading', version: update.version, progressPercent, downloadedBytes, totalBytes })
       },
     }).then(async (path) => {
       signal.throwIfAborted()
@@ -187,7 +195,7 @@ export class DesktopUpdateDelivery {
         return
       this.#ready = { path, update }
       this.#setState({ status: 'ready', version: update.version, progressPercent: 100 })
-      await this.#options.cache?.cleanup(this.#plan).catch(this.#options.reportFailure)
+      await this.#options.cache?.cleanup(this.#plan, { retainBase: this.#incrementalUpdates }).catch(this.#options.reportFailure)
     }).catch((error: unknown) => {
       if (this.#update === update && !this.#stopped)
         this.#setState({ status: controller.signal.aborted ? 'available' : 'error', version: update.version, progressPercent: 0, ...(controller.signal.aborted ? {} : { failure: readDesktopUpdateFailure(error).kind }) })
@@ -301,7 +309,7 @@ export class DesktopUpdateDelivery {
   }
 
   #setState(state: Omit<DesktopUpdateDeliveryState, 'mode' | 'reason'>): void {
-    this.#state = { ...state, totalBytes: this.#update?.size ?? null, downloadedBytes: ['ready', 'installing'].includes(state.status) ? this.#update?.size ?? 0 : state.downloadedBytes ?? 0, mode: this.#plan.mode, reason: this.#plan.reason }
+    this.#state = { ...state, totalBytes: state.totalBytes ?? this.#update?.size ?? null, downloadedBytes: ['ready', 'installing'].includes(state.status) ? this.#update?.size ?? 0 : state.downloadedBytes ?? 0, mode: this.#plan.mode, reason: this.#plan.reason }
     this.#changes.fire(this.state)
   }
 

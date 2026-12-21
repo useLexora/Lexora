@@ -22,7 +22,7 @@ Lexora is a personal AI agent that evolves through hands-on work on your desktop
 <p align="center"><a href="./README.md">中文</a> · <strong>English</strong></p>
 
 <p align="center">
-  <a href="apps/website/src/public/landing/screenshots/readme-overview-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-overview-en.webp" width="1200" alt="The complete Lexora app with Compact navigation, an outline on the left, illustration notes above right, a draft below, and a portrait cottage illustration in the context panel" /></a>
+  <a href="apps/website/src/public/landing/screenshots/readme-cover-en.webp"><img src="apps/website/src/public/landing/screenshots/readme-cover-en.webp" width="1200" alt="Lexora across desktop and mobile: the laptop shows the full workspace with an outline, illustration notes, opening draft, and hillside cottage preview, while the companion phone shows the connected mobile home screen with New task, Approvals, Answers, and task queues" /></a>
 </p>
 
 ## Keep working toward your goals
@@ -158,9 +158,13 @@ pnpm dev
 
 [Open an issue](https://github.com/useLexora/Lexora/issues) if you find a problem. If you have already put an idea into practice, we welcome a PR following the [contribution guide](CONTRIBUTING.md)—share what you have built with everyone.
 
-## License
+## License and commercial use
 
-[AGPL-3.0-only](LICENSE)
+Lexora is open source under [AGPL-3.0-only](LICENSE). **You can use it commercially without a separate license if you comply with the AGPL.** You can run it at home or at work, charge for customization and deployment, sell copies or offer paid hosting.
+
+When distributing Lexora, retain the copyright and license notices and provide corresponding source as the AGPL requires. If you modify Lexora and let users interact with it over a network, prominently offer all those users free access to the corresponding source for that version.
+
+To distribute a closed-source derivative or seek an exception to the AGPL’s source requirements, contact the Lexora developers at [heylexora@gmail.com](mailto:heylexora@gmail.com) for prior written permission. See [commercial use and closed-source distribution](LICENSING.md#english).
 
 ## Friendly links
 

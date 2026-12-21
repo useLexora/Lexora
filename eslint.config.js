@@ -11,7 +11,6 @@ export default antfu({
     '**/.output/**',
     'legacy/**',
     '**/native/target/**',
-    '**/native-pet/target/**',
   ],
 }, {
   files: ['apps/buddy/{src,shared,platform,service}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}'],

@@ -3,8 +3,9 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { desktopUpdateArtifactName } from '../../../apps/buddy/electron/shared/desktopDistribution.ts'
+import { archDeltaName, desktopUpdateArtifactName } from '../../../apps/buddy/electron/shared/desktopDistribution.ts'
 import { CPU_ARCHITECTURE } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { workspaceRuntimeArtifactName, workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { androidArtifact } from '../../mobile/release/apk.mjs'
 import { resolveBuddyOutputPaths } from './output-paths.mjs'
 import { readBuddyProductMetadata } from './release-metadata.mjs'
@@ -56,14 +57,43 @@ export function desktopArtifact(target, format, { cwd } = {}) {
   }
 }
 
+export function workspaceRuntimeArtifact(targetId, { cwd } = {}) {
+  if (!workspaceRuntimeTargets.includes(targetId))
+    throw new Error(`Unsupported workspace runtime target: ${targetId}`)
+  const { version } = readBuddyProductMetadata(cwd)
+  const name = workspaceRuntimeArtifactName(version, targetId)
+  return {
+    targetId,
+    name,
+    artifact: `lexora-workspace-runtime-${targetId}`,
+    path: join(resolveBuddyOutputPaths(cwd).artifacts.workspaceRuntime, name),
+  }
+}
+
 export function readBuddyReleaseMetadata(cwd) {
   const artifacts = releasePackages.map(({ targetId, format }) => desktopArtifact(resolveBuildTarget(targetId), format, { cwd }))
   return { ...readBuddyProductMetadata(cwd), artifacts }
 }
 
-export function readLexoraReleaseMetadata(cwd) {
+export function readLexoraReleaseMetadata(cwd, assetNames = []) {
   const desktop = readBuddyReleaseMetadata(cwd)
-  const artifacts = [...desktop.artifacts, androidArtifact(cwd)]
+  const workspaces = workspaceRuntimeTargets.map(id => workspaceRuntimeArtifact(id, { cwd }))
+  const updates = []
+  for (const { target, name, path } of desktop.artifacts) {
+    if (target === 'nsis')
+      updates.push({ name: `${name}.blockmap`, path: `${path}.blockmap` })
+    if (target === 'pacman') {
+      const matches = assetNames.filter((asset) => {
+        const hash = /\.from-([a-f\d]{64})\.delta\.zst$/.exec(asset)?.[1]
+        return hash && asset === archDeltaName(name, hash)
+      })
+      if (matches.length > 1)
+        throw new Error(`Multiple deltas for ${name}`)
+      if (matches.length)
+        updates.push({ name: matches[0], path: join(resolveBuddyOutputPaths(cwd).artifacts.arch, matches[0]) })
+    }
+  }
+  const artifacts = [...desktop.artifacts, ...workspaces, androidArtifact(cwd), ...updates]
   return {
     ...desktop,
     artifacts,
@@ -80,6 +110,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { values } = parseArgs({ options: { 'format': { type: 'string' }, 'github-output': { type: 'string' } } })
   if (!values.format || !values['github-output'])
     throw new Error('Usage: artifacts.mjs --format <format> --github-output <path>')
-  const artifact = desktopArtifact(resolveBuildTarget(), values.format)
+  const target = resolveBuildTarget()
+  const artifact = values.format === 'workspace-runtime' ? workspaceRuntimeArtifact(target.id) : desktopArtifact(target, values.format)
   appendFileSync(values['github-output'], `name=${artifact.name}\npath=${artifact.path}\nartifact=${artifact.artifact}\n`)
 }

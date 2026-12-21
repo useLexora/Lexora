@@ -79,14 +79,25 @@ export function useConversationNodeDetail(options: {
         loading.value = false
     }
   }
+  function sameTarget(left: ConversationNodeDetailRequest | null, right: ConversationNodeDetailRequest) {
+    if (!left || left.conversationId !== right.conversationId || left.kind !== right.kind)
+      return false
+    return left.kind === 'question' && right.kind === 'question'
+      ? left.messageId === right.messageId
+      : left.kind === 'answer' && right.kind === 'answer' && left.runId === right.runId
+  }
+
   function open(node: LocalConversationTreeNode) {
     const conversationId = options.conversationId.value
     if (!conversationId || (node.kind === 'question' ? !node.messageId : !node.runId))
       return
-    generation++
-    target.value = node.kind === 'question'
+    const nextTarget: ConversationNodeDetailRequest = node.kind === 'question'
       ? { conversationId, kind: 'question', messageId: node.messageId! }
       : { conversationId, kind: 'answer', runId: node.runId! }
+    if (visible.value && data.value && !error.value && sameTarget(target.value, nextTarget))
+      return
+    generation++
+    target.value = nextTarget
     data.value = null
     buckets.value = new Map()
     visible.value = true

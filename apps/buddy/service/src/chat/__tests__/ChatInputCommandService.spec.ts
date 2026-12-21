@@ -3,6 +3,8 @@ import type { PreparedTurnAttachments } from '../persistPreparedTurn'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { CommandAdmissionService, createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
+import { projectCommandReceipt } from '../../productProtocol/projectCommandReceipt'
+import { BuddyServiceError } from '../../rpc/runtimeRequest'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
@@ -185,6 +187,20 @@ describe('chat input command admission', () => {
     f.database.prepare('UPDATE conversations SET deleted_at = NULL WHERE id = ?').run('conversation')
     expect(await f.service.execute(method, input)).toEqual({ created: false, receipt: result.receipt })
     expect(f.launched).toEqual(['run'])
+  })
+
+  it('records preflight validation failure without consuming the draft or leaving command acceptance unknown', async () => {
+    const f = fixture()
+    const gate = Promise.withResolvers<void>()
+    f.hold(gate.promise)
+    const result = f.service.execute('chat.startTurn', f.input)
+    await vi.waitFor(() => expect(f.prepareCount()).toBe(1))
+    gate.reject(new BuddyServiceError('VALIDATION_FAILED'))
+    const { receipt } = await result
+    expect(projectCommandReceipt(receipt)).toMatchObject({ decision: 'rejected', errorCode: 'VALIDATION_FAILED' })
+    expect(f.admission.lookup({ dataGeneration: f.input.dataGeneration, commandId: f.input.commandId })).toEqual({ lookup: 'decided', receipt })
+    expect(f.repository.findById('draft')?.revision).toBe(0)
+    expect(f.launched).toEqual([])
   })
 
   it('retains prepared files after an uncertain commit and never dispatches from that connection', async () => {

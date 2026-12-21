@@ -20,8 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,31 +52,24 @@ private fun paperPalette(): PaperPalette = if (MaterialTheme.colorScheme.backgro
 @Composable
 internal fun PaperWorkbench(
     state: MobileUiState,
-    tasks: List<JSONObject>,
     onAction: (MobileAction, JSONObject?) -> Unit,
     devices: () -> Unit,
     settings: () -> Unit,
 ) {
     val palette = paperPalette()
     val skinHome = currentSkinHome()
-    var connectionPrompt by remember { mutableStateOf(false) }
     fun connectedAction(action: MobileAction, payload: JSONObject? = null) {
-        val cachedDiscovery = state.tasksLoaded && action == MobileAction.ShowTaskFilter
+        val cachedDiscovery = state.devices.any { it.selected } && action == MobileAction.ShowTaskFilter
         val localInput = action == MobileAction.NewTask && state.devices.any { it.selected }
         val allTasks = action == MobileAction.ShowTaskFilter && payload?.optString("filter") == MobileTaskFilter.All.name
-        if (state.connected || cachedDiscovery || localInput || allTasks) onAction(action, payload) else connectionPrompt = true
+        if (state.connected || cachedDiscovery || localInput || allTasks) onAction(action, payload) else devices()
     }
     val filter: (MobileTaskFilter) -> Unit = { connectedAction(MobileAction.ShowTaskFilter, JSONObject().put("filter", it.name)) }
-    LaunchedEffect(state.connected) { if (state.connected) connectionPrompt = false }
-    if (connectionPrompt) PaperConnectionPrompt(palette, { connectionPrompt = false }) {
-        connectionPrompt = false
-        if (state.devices.isEmpty()) onAction(MobileAction.ScanDevice, null) else devices()
-    }
     if (skinHome != null) {
-        SkinnedWorkbench(skinHome, state, tasks, { connectedAction(MobileAction.NewTask) }, filter, devices, settings) { onAction(it, null) }
+        SkinnedWorkbench(skinHome, state, { connectedAction(MobileAction.NewTask) }, filter, devices, settings) { onAction(it, null) }
         return
     }
-    fun count(value: MobileTaskFilter) = taskFilterCount(tasks, value, state.tasksLoaded, state.markedTaskIds, state.marksLoaded)
+    fun count(value: MobileTaskFilter) = state.overview?.get(value)
     LazyColumn(
         state = rememberLazyListState(),
         modifier = Modifier.fillMaxSize().testTag("workbench-list"),
@@ -136,7 +127,7 @@ private fun PaperWorkbenchHeader(state: MobileUiState, palette: PaperPalette, de
 private fun PaperServiceSelector(state: MobileUiState, modifier: Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Box(modifier.heightIn(min = 48.dp).testTag("service-selector")
-        .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }
+        .semantics { contentDescription = state.serviceDescription }
         .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.CenterStart) {
         Row(Modifier.testTag("service-selector-surface").clip(RoundedCornerShape(6.dp)).indication(interaction, ripple()).padding(horizontal = 4.dp, vertical = 6.dp),
@@ -165,33 +156,6 @@ private fun PaperSpaceFilter(state: MobileUiState, palette: PaperPalette, modifi
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(6.dp))
                 Icon(Icons.Outlined.ExpandMore, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PaperConnectionPrompt(palette: PaperPalette, dismiss: () -> Unit, connect: () -> Unit) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-            PaperSurface(PaperFoldShape(22.dp), Modifier.widthIn(max = 380.dp).fillMaxWidth(), palette.sheet, 6.dp) {
-                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        PaperSurface(RoundedCornerShape(11.dp), Modifier.matchParentSize(), palette.folder, 1.dp) {}
-                        Icon(Icons.Outlined.Link, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Text(mobileText(R.string.connection_not_connected), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                    Text(mobileText(R.string.label_connect_to_a_lexora_service_to_start_tasks_and_follow_progress), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = dismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(mobileText(R.string.label_later)) }
-                        PaperSurface(RoundedCornerShape(9.dp), Modifier.weight(1f).heightIn(min = 48.dp), palette.ribbon, 2.dp, onClick = connect) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), contentAlignment = Alignment.Center) {
-                                Text(mobileText(R.string.label_connect_service), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-                }
-                PaperCurl(Modifier.size(23.dp).align(Alignment.BottomEnd))
             }
         }
     }

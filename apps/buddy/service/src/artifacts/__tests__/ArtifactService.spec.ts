@@ -1,25 +1,31 @@
 import type { Model } from '@earendil-works/pi-ai'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CapturedFileWriter } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ArtifactEvent } from '../ArtifactService'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { MutationCoordinator } from '../../changes/MutationCoordinator'
+import { RunEventProjector } from '../../events/RunEventProjector'
 import { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../files/NativeFileEngine'
 import { ImageGenerationMaterialStore } from '../../images/ImageGenerationMaterialStore'
 import { ImageGenerationService } from '../../images/ImageGenerationService'
 import { createArtifactRepository } from '../../storage/artifactRepository'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationDirectoryGrantRepository } from '../../storage/conversationDirectoryGrantRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
-import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT } from '../ArtifactService'
+import { createRunRepository } from '../../storage/runRepository'
+import { ArtifactService, BUDDY_ARTIFACT_TEXT_BYTES_LIMIT, BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT } from '../ArtifactService'
+import { classifyOutputPresentTool, isOutputPresentToolInput, outputPresentParameters } from '../artifactToolContract'
+import { createOutputPresentationExtension } from '../outputPresentationExtension'
 
 const databases: DatabaseSync[] = []
 const directories: string[] = []
@@ -31,6 +37,131 @@ afterEach(async () => {
   for (const database of databases.splice(0))
     database.close()
   await Promise.all(directories.splice(0).map(path => rm(path, { force: true, recursive: true })))
+})
+
+describe('transferred Linux output snapshots', () => {
+  it('transfers only requested bytes, keeps duplicate names distinct and never resolves remote paths on the host', async () => {
+    const f = await createFixture()
+    const decoy = join(f.workspace, 'report.txt')
+    await writeFile(decoy, 'host only')
+    const tools: ToolDefinition[] = []
+    const options = {
+      artifactService: f.service,
+      conversationId: 'conversation-1',
+      cwd: f.workspace,
+      grants: f.grants,
+      getRunId: () => 'run-1',
+      linuxWorkspace: { alias: 'dev', identity: 'a'.repeat(64), home: '/home/dev', uid: 1000, user: 'dev' },
+    }
+    const register = async (bytes?: (path: string, maxBytes: number) => Promise<Buffer>) => {
+      const extension = createOutputPresentationExtension({ ...options, linuxSessionWorkspace: bytes ? { bytes } : undefined })
+      await extension.factory({ registerTool: (tool: ToolDefinition) => tools.push(tool), on() {} } as unknown as ExtensionAPI)
+      return (paths: string[]) => tools.at(-1)!.execute('call', { paths }, undefined, undefined, {} as ExtensionToolContext)
+    }
+    const disabled = await register()
+    await expect(disabled([decoy])).resolves.toMatchObject({ details: { artifactIds: [], code: 'BUDDY_CAPABILITY_UNAVAILABLE' } })
+    const failed = await register(async () => {
+      throw Object.assign(new Error('private diagnostic'), { code: 'FILE_CHANGED' })
+    })
+    const denied = await failed([decoy])
+    expect(denied.details).toEqual({ artifactIds: [], code: 'FILE_CHANGED' })
+    expect(JSON.stringify(denied)).not.toContain('private diagnostic')
+    expect(f.repository.listForConversation(options.conversationId)).toEqual([])
+    const first = Buffer.from('Linux data')
+    const second = Buffer.from([0, 1, 255])
+    const transfer = await register(async (path, maxBytes) => {
+      if (path === decoy)
+        return first
+      expect(maxBytes).toBe(BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT - first.length)
+      return second
+    })
+    const result = await transfer([decoy, 'other/report.txt'])
+    const { artifactIds } = result.details as { artifactIds: string[] }
+    expect(new Set(artifactIds).size).toBe(2)
+    expect(JSON.stringify(result)).not.toContain(f.root)
+    const outputs = artifactIds.map(id => f.repository.findById(id)!)
+    expect(outputs.map(file => file.relativePath)).toEqual(['report.txt', 'report.txt'])
+    expect(outputs[0]!.directoryRoot).not.toBe(outputs[1]!.directoryRoot)
+    const restarted = new ArtifactService({ repository: f.repository })
+    for (const [index, file] of outputs.entries()) {
+      const { bytes } = await restarted.materializeConversationArtifact(options.conversationId, file.id)
+      expect(bytes).toEqual(index ? second : first)
+      expect(await readdir(file.directoryRoot)).toEqual(['report.txt'])
+    }
+    expect(await readFile(decoy, 'utf8')).toBe('host only')
+    await restarted.dispose()
+  })
+
+  it('rejects generated snapshot paths, out-of-bounds and incomplete streams without retaining failed files', async () => {
+    const f = await createFixture()
+    const paths = new BuddyDataPaths(f.root)
+    const conversationId = 'conversation-1'
+    const publish = (name: string, size: number, task = conversationId) => f.service.registerGeneratedSnapshot({
+      conversationId: task,
+      name,
+      size,
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      bytes: (async function* () {
+        yield Uint8Array.of(0, 1)
+        yield Uint8Array.of(255)
+      })(),
+    })
+    for (const name of ['../escape.txt', '/tmp/invalid', 'C:\\invalid', 'NUL.txt'])
+      await expect(publish(name, 3)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    for (const size of [-1, 1.5, 64 * 1024 * 1024 + 1, 2])
+      await expect(publish('report.bin', size)).rejects.toMatchObject({ code: 'ARTIFACT_SIZE_LIMIT' })
+    await expect(publish('report.bin', 64 * 1024 * 1024)).rejects.toMatchObject({ code: 'FILE_CHANGED' })
+    expect(await readdir(paths.conversationArtifactsDirectory(conversationId))).toEqual([])
+    await expect(publish('report.bin', 3, 'deleted-task')).rejects.toMatchObject({ receipt: { stage: 'catalogue', written: 1, artifactIds: [] } })
+    expect(await readdir(paths.conversationArtifactsDirectory('deleted-task'))).toEqual([])
+    expect(f.repository.listForConversation(conversationId)).toEqual([])
+  })
+
+  it('cleans only uncommitted snapshots when part of the catalogue was saved', async () => {
+    const f = await createFixture()
+    const paths = new BuddyDataPaths(f.root)
+    const conversationId = 'conversation-1'
+    const service = new ArtifactService({ paths, repository: { ...f.repository, save(record) {
+      if (record.name === 'second.txt')
+        throw new Error('storage failed')
+      return f.repository.save(record)
+    } } })
+    try {
+      await expect(service.presentLinuxOutputs({ conversationId, paths: ['first.txt', 'second.txt'], workspace: { bytes: async path => Buffer.from(path) } })).rejects.toMatchObject({ receipt: { stage: 'catalogue', written: 2, artifactIds: [expect.any(String)] } })
+      const records = f.repository.listForConversation(conversationId)
+      expect(records).toHaveLength(1)
+      expect(await readFile(records[0]!.currentPath, 'utf8')).toBe('first.txt')
+      expect(await readdir(paths.conversationArtifactsDirectory(conversationId))).toEqual([`linux-${records[0]!.directoryGrantId}`])
+    }
+    finally { await service.dispose() }
+  })
+
+  it('rejects unsafe names, limits and interrupted batches before publishing, and blocks redirected storage', async () => {
+    const f = await createFixture()
+    const conversationId = 'conversation-1'
+    const paths = new BuddyDataPaths(f.root)
+    const controller = new AbortController()
+    const request = {
+      conversationId,
+      signal: controller.signal,
+      paths: ['report.txt'],
+      workspace: { bytes: async () => Buffer.from('snapshot') },
+    }
+    for (const path of ['.', '..', 'report.txt:stream', 'folder\\file', 'NUL.txt'])
+      await expect(f.service.presentLinuxOutputs({ ...request, paths: [path] })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    await expect(f.service.presentLinuxOutputs({ ...request, paths: ['first', 'second'], workspace: { bytes: async path => path === 'first' ? Buffer.alloc(BUDDY_ARTIFACT_TOTAL_BYTES_LIMIT) : Buffer.from('overflow') } })).rejects.toMatchObject({ code: 'FILE_TOO_LARGE' })
+    const interrupted = f.service.presentLinuxOutputs({ ...request, workspace: { bytes: async () => {
+      controller.abort()
+      return Buffer.from('unused')
+    } } })
+    await expect(interrupted).rejects.toMatchObject({ receipt: { written: 0, artifactIds: [] } })
+    await mkdir(paths.conversationDirectory(conversationId), { recursive: true })
+    await symlink(f.workspace, paths.conversationArtifactsDirectory(conversationId), 'junction')
+    await expect(f.service.presentLinuxOutputs({ ...request, signal: undefined })).rejects.toMatchObject({ code: 'FILE_CHANGED' })
+    expect(await readdir(f.workspace)).toEqual([])
+    expect(f.repository.listForConversation(conversationId)).toEqual([])
+  })
 })
 
 describe('artifactService', () => {
@@ -46,7 +177,7 @@ describe('artifactService', () => {
       grants: f.grants,
       artifactService: f.service,
       attachmentService: { materializeConversationImages: async () => ({ images: [], records: [] }) },
-      referenceAccess: { authorize: () => {} },
+      referenceAccess: { resolve: () => [] },
       imageGenerationGateway: { supports: () => true, generate: async (input) => {
         await expect(readFile(join(f.workspace, 'output'))).rejects.toMatchObject({ code: 'ENOENT' })
         await input.onSubmitting?.()
@@ -212,6 +343,38 @@ describe('artifactService', () => {
     await expect(service.resolveMedia(artifact!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
   })
 
+  it('resolves only images published within the viewing branch and its inherited history', async () => {
+    const fixture = await createFixture()
+    const imagePath = join(fixture.workspace, 'screenshot.png')
+    const textPath = join(fixture.workspace, 'note.txt')
+    await writeFile(imagePath, Uint8Array.of(137, 80, 78, 71))
+    await writeFile(textPath, 'note')
+    const grants = [{ root: fixture.workspace, canonicalRoot: fixture.workspace, grantId: 'run:run-1:call-1:0', kind: 'granted' as const }]
+    const [image, text] = await fixture.service.presentOutputs({ conversationId: 'conversation-1', cwd: fixture.workspace, grants, paths: [imagePath, textPath] })
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-08-27T01:00:00.000Z'
+    const conversations = createConversationRepository(fixture.database)
+    createRunRepository(fixture.database).create({ id: 'run-1', conversationId, branchId, triggeringMessageId: 'before', provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'completed', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'workspace_write', startedAt: createdAt })
+    const fork = (id: string) => {
+      conversations.createMessage({ id, conversationId, branchId, runId: 'run-1', role: 'assistant', content: { text: id }, createdAt })
+      conversations.createBranch({ id: `fork-${id}`, conversationId, parentBranchId: branchId, forkedFromMessageId: id, createdAt, activate: false })
+    }
+    const read = (branch: string) => fixture.service.resolveInlineImage(conversationId, branch, image!.id)
+    await expect(read(branchId)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    fork('before')
+    new RunEventProjector(fixture.database).project([{ type: 'output.produced', runId: 'run-1', sequence: 1, createdAt, payload: { artifactIds: [image!.id, text!.id], sourceToolName: 'lexora_output_present', sourceToolCallId: 'call' } }])
+    fork('after')
+    await expect(read(branchId)).resolves.toMatchObject({ path: imagePath, mimeType: 'image/png' })
+    await expect(read('missing-branch')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(read('fork-before')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(read('fork-after')).resolves.toMatchObject({ path: imagePath })
+    await expect(fixture.service.resolveInlineImage('another-conversation', branchId, image!.id)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(fixture.service.resolveInlineImage(conversationId, branchId, text!.id)).rejects.toMatchObject({ code: 'FILE_UNSUPPORTED' })
+    await rm(imagePath)
+    await expect(read(branchId)).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' })
+  })
+
   it('retains written files and committed catalogue rows when a later row fails', async () => {
     const fixture = await createFixture()
     let saves = 0
@@ -374,6 +537,34 @@ describe('artifactService', () => {
       .resolves
       .toEqual(Buffer.from([7, 8, 9]))
   })
+
+  it('accepts multi-character output paths without schema patterns and rejects whitespace-only paths at runtime', async () => {
+    expect((outputPresentParameters.properties.paths.items as { pattern?: string }).pattern).toBeUndefined()
+    expect(isOutputPresentToolInput({ paths: ['D:\\my outputs\\frame 1.png', '/tmp/frame 2.png'] })).toBe(true)
+    expect(isOutputPresentToolInput({ paths: ['   '] })).toBe(false)
+    expect(classifyOutputPresentTool({ input: { paths: ['   '] }, toolName: 'lexora_output_present' })).toEqual({ blocked: true, reason: 'VALIDATION_FAILED' })
+
+    let tool: { execute: (id: string, params: unknown) => Promise<{ details: unknown }> } | undefined
+    const presentOutputs = async () => {
+      throw new Error('should not be called')
+    }
+    createOutputPresentationExtension({
+      artifactService: { presentOutputs },
+      conversationId: 'conversation-1',
+      cwd: '/workspace',
+      getRunId: () => 'run-1',
+      grants: [],
+    }).factory({
+      on() {},
+      registerTool(registered: typeof tool) {
+        tool = registered
+      },
+    } as never)
+
+    await expect(tool!.execute('call-1', { paths: ['   '] })).resolves.toMatchObject({
+      details: { artifactIds: [], code: 'VALIDATION_FAILED' },
+    })
+  })
 })
 
 async function createFixture() {
@@ -408,7 +599,7 @@ async function createFixture() {
     repository,
     writeFiles: publication.writeFiles,
     root,
-    service: new ArtifactService({ repository }),
+    service: new ArtifactService({ repository, paths: new BuddyDataPaths(root) }),
     workspace,
   }
 }

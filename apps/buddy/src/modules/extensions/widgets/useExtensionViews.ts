@@ -23,6 +23,7 @@ export interface ExtensionControlBinding {
 }
 export interface ExtensionSurface {
   documentInfo?: ExtensionDocumentInfo
+  pendingWrites?: Map<string | symbol, (() => void) | null>
   settingsHeaderActions?: readonly ExtensionSettingsHeaderAction[]
   settingsHeaderActionsEnabled?: boolean
   input: ExtensionViewInput
@@ -76,6 +77,7 @@ export function useExtensionViews(api: ExtensionApi, installed: Readonly<Ref<Ext
     surface.active = true
     surface.error = ''
     delete surface.documentInfo
+    delete surface.pendingWrites
     surface.settingsHeaderActions = []
     surface.regions = []
   }

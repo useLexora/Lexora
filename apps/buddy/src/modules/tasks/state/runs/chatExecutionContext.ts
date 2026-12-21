@@ -24,7 +24,7 @@ export function useExecutionEnvironment() {
   return inject(environmentKey, null)
 }
 
-export function provideExecutionTree(tree: ReturnType<typeof useChatExecutionTree>) {
+export function provideExecutionTree(tree: ReturnType<typeof useChatExecutionTree>, loadActivityDetail: (details: readonly { runId: string, sequence: number }[]) => Promise<void>) {
   const environment = useExecutionEnvironment()
   const expandedProcesses = shallowReactive(new Set<string>())
   const processKey = (target: ExecutionTarget) => JSON.stringify([target.conversationId, target.branchId, target.rootRunId, target.runId])
@@ -38,6 +38,7 @@ export function provideExecutionTree(tree: ReturnType<typeof useChatExecutionTre
         expandedProcesses.delete(key)
     },
     ...tree,
+    loadActivityDetail,
     selectedRunId: computed(() => {
       const selected = environment?.selectedTarget.value
       return selected?.conversationId === tree.conversationId.value && selected?.branchId === tree.branchId.value ? selected.runId : null

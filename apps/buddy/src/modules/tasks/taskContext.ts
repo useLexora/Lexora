@@ -1,6 +1,6 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
-import type { TaskCapability, TaskResourcePanel } from './contracts'
+import type { TaskCapability, TaskResourcePanel, TaskResultIntent } from './contracts'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { createInjectionState } from '@vueuse/core'
 
@@ -9,6 +9,8 @@ export interface TaskEnvironment {
   browserGuests: DesktopBrowserGuestSurfaceHost
   clipboard: LexoraDesktopApi['clipboard']
   notificationTarget: Readonly<Ref<{ conversationId: string, branchId: string, messageId: string } | null>>
+  resultIntent: Readonly<Ref<TaskResultIntent | null>>
+  unseenAutomationRuns: Readonly<Ref<ReadonlyMap<string, ReadonlySet<string>>>>
   resources: TaskResourcePanel
 }
 

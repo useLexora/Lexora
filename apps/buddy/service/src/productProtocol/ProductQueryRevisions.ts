@@ -13,6 +13,9 @@ export function productQueryRevision(database: DatabaseSync, method: string, inp
   const add = (scope: string, ...tables: string[]) => dependencies.push(...tables.map(table => [table, scope] as [string, string]))
   const addVisibility = (conversationId: unknown) => add(task(conversationId), 'conversation_visibility')
   switch (method) {
+    case 'attention.list':
+      add(input.conversationId ? task(input.conversationId) : '', 'conversations', 'conversation_visibility', 'conversation_branches', 'run_summaries', 'approvals', 'approval_reviews', 'approval_decisions', 'user_questions', 'task_attention', 'publication_summaries', 'message_summaries')
+      break
     case 'spaces.list':
       add('', 'spaces')
       break
@@ -52,8 +55,11 @@ export function productQueryRevision(database: DatabaseSync, method: string, inp
       for (const ancestor of ancestors) add(branch(input.conversationId, ancestor.id), 'conversation_branches')
       break
     }
+    case 'conversations.listBranchVersions':
     case 'conversations.listBranches':
       addVisibility(input.conversationId)
+      if (method === 'conversations.listBranchVersions')
+        add(task(input.conversationId), 'message_summaries', 'publication_summaries')
       add(task(input.conversationId), 'conversation_branches', 'user_questions', 'approvals', 'run_summaries', 'chat_queue')
       break
     case 'questions.list':

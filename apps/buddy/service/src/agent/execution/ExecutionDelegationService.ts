@@ -1,6 +1,7 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolOption } from '../../../../shared/buddies/buddyApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
+import type { ToolExecutionTarget } from '../../approvals/toolClassification'
 import type { BuddiesService } from '../../buddies/BuddiesService'
 import type { BuddyDefinitionResolver } from '../../buddies/BuddyDefinitionResolver'
 import type { ConversationMemberRepository } from '../../storage/conversationMemberRepository'
@@ -16,6 +17,7 @@ import { executionBriefSchema, executionContextModeSchema, executionReviewSchema
 import { readAvailableBuddy } from '../../buddies/readAvailableBuddy'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
 import { ExecutionAdmissionError, executionFence, hashChildAdmissionRequest, MAX_CHILD_ATTEMPTS_PER_ROOT } from '../../storage/executionRepository'
+import { canInheritRunTarget } from '../../storage/runExecutionContext'
 import { getRoleToolDenial } from '../extensions/discovery/SessionToolScope'
 import { isPiShellToolName, isShellToolName } from '../extensions/piBuiltinTools'
 import { BuddySessionStorageError } from '../sessions/BuddySessionErrors'
@@ -58,6 +60,15 @@ export type DelegationInput = z.infer<typeof delegationInputSchema>
 interface DelegationCaller {
   run: BuddyExtensionRunContext
   getPermissions: () => BuddyPermissionSettings
+  getLinuxToolOptions?: () => readonly BuddyToolOption[]
+}
+
+function matchesDelegationTarget(caller: DelegationCaller, source: ExecutionStateRecord, previous: ExecutionStateRecord | null): boolean {
+  const linux = Boolean(caller.getLinuxToolOptions)
+  const context = source.run.executionContext
+  if (linux && !context?.primaryDirectoryBinding)
+    return false
+  return !previous || canInheritRunTarget({ context, linux }, previous.run.executionContext)
 }
 
 export interface ExecutionDelegationServiceOptions {
@@ -80,8 +91,8 @@ export class ExecutionDelegationService {
     this.#options = options
   }
 
-  assertShellExecutionAllowed(runId: string): void {
-    this.#options.coordinator.assertShellExecutionAllowed(runId)
+  assertShellExecutionAllowed(runId: string, target?: ToolExecutionTarget): void {
+    this.#options.coordinator.assertShellExecutionAllowed(runId, target)
   }
 
   async execute(caller: DelegationCaller, requestKey: string, value: unknown, signal: AbortSignal, entries: readonly SessionEntry[] = []): Promise<unknown> {
@@ -111,7 +122,8 @@ export class ExecutionDelegationService {
         phase: record.phase,
         review: record.work.review ? { verdict: record.work.review.verdict, reason: record.work.review.reason.slice(0, 160) } : null,
         task: record.initialInput?.prompt.slice(0, 300) ?? '',
-        resumable: record.phase === 'closed' && record.cleanupState === 'clean',
+        resumable: record.phase === 'closed' && record.cleanupState === 'clean'
+          && matchesDelegationTarget(caller, source, record),
       })) }
     }
     if (input.operation === 'context') {
@@ -284,7 +296,8 @@ export class ExecutionDelegationService {
     const self = { id: identity.id, name: identity.name, description: identity.description, kind: identity.kind, executionKind: source.run.executionKind }
     if (!catalog.actors.length && !catalog.npcs.length)
       return { self, ...catalog }
-    const toolOptions = await this.#options.readToolOptions(signal)
+    const toolOptions = caller.getLinuxToolOptions ? caller.getLinuxToolOptions() : await this.#options.readToolOptions(signal)
+    const isDesktopShell = (name: string) => caller.getLinuxToolOptions ? name === 'lexora_desktop_shell' : isShellToolName(name)
     signal.throwIfAborted()
     const permissions = caller.getPermissions()
     const describe = (target: (typeof catalog.npcs)[number]) => {
@@ -295,18 +308,24 @@ export class ExecutionDelegationService {
         || source.run.actorSnapshot?.settings.limits.fileAccess === 'read_only' || buddy.settings.limits.fileAccess === 'read_only'
       const executionProfile = permissions.executionProfile
       const roleTools = toolOptions.filter(tool => !getRoleToolDenial(tool.name, tool, selected, readOnly ? 'read_only' : 'inherit')
-        && (currentPlatform.hostShellSupervision || !isShellToolName(tool.name)))
+        && (currentPlatform.hostShellSupervision || !isDesktopShell(tool.name)))
       const unifiedShell = roleTools.some(tool => tool.name === 'lexora_shell')
       const tools = unifiedShell ? roleTools.filter(tool => !isPiShellToolName(tool.name)) : roleTools
-      const shell = resolveShellExecution(readOnly ? 'read_only' : executionProfile)
+      const desktopShell = caller.getLinuxToolOptions ? null : resolveShellExecution(readOnly ? 'read_only' : executionProfile)
+      const shell = desktopShell
+        ? { tool: unifiedShell ? 'lexora_shell' : desktopShell.dialect, boundary: desktopShell.boundary, readOnly: desktopShell.readOnly }
+        : { tool: 'lexora_host_shell', boundary: 'host', readOnly: false, target: 'linux', dialect: 'bash' }
       return {
         ...target,
-        revision: buddy.revision,
+        revision: buddy.executionRevision ?? buddy.revision,
         tools: tools.map(tool => tool.name),
         unavailableToolIds: [...selected ?? []].filter(id => !toolOptions.some(tool => tool.id === id)),
         executionProfile,
         fileAccessLimit: readOnly ? 'read_only' : 'inherit',
-        shell: unifiedShell || tools.some(tool => tool.name === shell.dialect) ? { tool: unifiedShell ? 'lexora_shell' : shell.dialect, boundary: shell.boundary, readOnly: shell.readOnly } : null,
+        shell: tools.some(tool => tool.name === shell.tool) ? shell : null,
+        ...tools.some(tool => tool.name === 'lexora_desktop_shell')
+          ? { desktopShell: { tool: 'lexora_desktop_shell', boundary: 'host', readOnly: false, target: 'desktop', dialect: currentPlatform.shell } }
+          : {},
       }
     }
     const currentCatalog = this.#catalog(source)
@@ -315,6 +334,8 @@ export class ExecutionDelegationService {
 
   async #delegate(caller: DelegationCaller, source: ExecutionStateRecord, requestKey: string, input: Exclude<DelegationInput, { operation: 'forward' }>, signal: AbortSignal, entries: readonly SessionEntry[]) {
     const previous = input.operation === 'resume' && input.runId ? this.#require(input.runId) : null
+    if (!matchesDelegationTarget(caller, source, previous))
+      throw new ExecutionAdmissionError('stale')
     const targetId = previous?.run.buddyId ?? input.targetId
     if (!targetId || (!input.text && !input.brief) || source.run.actorSnapshot?.kind !== 'actor' || !caller.run.requestModel
       || (input.operation === 'resume' && !previous)) {

@@ -9,5 +9,5 @@ export const backupScopeLabels: Record<BackupScope, { zh: string, en: string, hi
   skills: { zh: 'Skills', en: 'Skills', hint: '全局与空间 Skills 的文件和安装信息', hintEn: 'Global and space skill files and installation records' },
   plugins: { zh: '插件与插件数据', en: 'Plugins and plugin data', hint: '安装包、插件设置、保存的数据及定时任务', hintEn: 'Packages, settings, saved data and schedules' },
   automations: { zh: '自动化', en: 'Automations', hint: '自动化定义与计划，恢复后暂停', hintEn: 'Automation definitions and schedules, paused after restore' },
-  settings: { zh: '应用设置', en: 'Application settings', hint: '外观、快捷键、通知、桌宠与使用偏好', hintEn: 'Appearance, shortcuts, notifications, pet and preferences' },
+  settings: { zh: '应用设置', en: 'Application settings', hint: '外观、快捷键、通知与使用偏好', hintEn: 'Appearance, shortcuts, notifications and preferences' },
 }

@@ -1,0 +1,5 @@
+<resources>
+    <string name="notification_attention_unsupported">已连接。更新服务后可接收任务提醒。</string>
+    <string name="notification_branch_missing">这条提醒对应的分支已不可用。</string>
+    <string name="notification_action_inactive">此事项已无需处理。</string>
+</resources>

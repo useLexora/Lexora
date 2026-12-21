@@ -29,7 +29,8 @@ await context.setSettingsHeaderActions([
 `contributes.settings` 包含三个可选数组：
 
 - `modules: [{id,title,order?,section?,view?,experimental?}]`：设置侧栏中的独立模块。`section` 默认为 `plugins`，也可放入 `integrations`。`view` 可引用本插件 `location: page`、`resource: none` 的隔离视图，填满右侧内容区；此时模块不能再包含声明式分组。`experimental: { platforms: ['darwin'] }` 仅在匹配系统的侧栏入口显示轻量「实验性」标签，不附带说明，不改变权限或执行能力；省略则无标签。`platforms` 为 `darwin`、`linux`、`win32` 中非空且不重复的列表。
-- `groups: [{id,module,title,order?}]`：模块中的分组。module 引用自己的模块或能力目录列出的内置模块。
+- `groups: [{id,module,title,order?,program?}]`：模块中的分组。module 引用自己的模块或能力目录列出的内置模块。
+- 声明仓库数据权限的插件可在自己的 `integrations` 模块中给分组设置 `program: "git"`，由桌面端显示 Git 自动检测、选择可执行文件和恢复自动检测控件。路径保存在本机，插件不能指定可执行文件或读取该路径。
 - `items: [{id,key,group,title,description?,type,default,order?,enabledWhen?}]`：分组中的单项。group 引用自己的分组或能力目录开放的内置分组。
 
 所有 id 以插件 ID 加 `.` 开头且全包唯一；key 在本插件内唯一，使用以小写字母开头的字母数字名称。order 范围 -1000–1000，默认 0。插件不能覆写宿主设置或插入其他插件的设置。
@@ -39,3 +40,23 @@ type 支持 boolean、string（最长 8192 字符）、number（可声明 min/ma
 宿主自动保存设置，插件用 `context.configuration.get()` 读取，使用 `configuration.onChange` 注册可等待的热应用处理器；`context.events.on('configuration:changed', listener)` 仅观察已经保存的配置；订阅与失败回退见 [作用域事件](events.md)。修改设置取消当前插件调用，Agent 贡献变化从下一轮生效；关闭功能后旧工具也被拒绝。配置与 storage 私有业务数据独立，不维护第二份持久设置真源。已发布 key 保持类型和含义稳定，新增 key 使用 default。升级后不符合新选项或范围的旧值会被保留并在设置中标记，用户可以逐项修改或恢复默认值；修复前 Agent 贡献不可用。禁用和普通卸载保留配置；用户选择“卸载并清理”时删除配置、私有数据和视图状态。
 
 设置项的 `enabledWhen: {condition,params?}` 引用插件注册的[条件函数](conditions.md)。关闭条件仅禁用输入并保留原值；控制开关自身保持可编辑。
+
+## 设置译文
+
+在[清单顶层的语言条目](protocol.md#多语言文案)里添加 `settings`。键是本插件已声明的模块、分组或设置项的完整 `id`，不是配置 `key`。例如，以下是 `localizations["en-US"]` 的内容：
+
+```json
+{
+  "settings": {
+    "example.local.models": { "title": "Local Models" },
+    "example.local.inference": { "title": "Inference" },
+    "example.local.mode": {
+      "title": "Mode",
+      "description": "Choose an inference mode.",
+      "optionLabels": { "auto": "Automatic", "fast": "Fast" }
+    }
+  }
+}
+```
+
+模块和分组仅支持 `title`（分别最多 40、100 字符）。设置项支持 `title`（最多 100 字符）和 `description`（最多 500 字符）；仅 `select` 可加 `optionLabels`，键为已声明的选项 `value`，标签最多 100 字符。未翻译的选项沿用原标签，顺序和保存值不变。自定义设置页用 `context.environment.language` 初次渲染，通过 `context.onEnvironmentChange` 更新内容和标题动作，释放视图时取消订阅。

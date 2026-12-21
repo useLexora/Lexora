@@ -1,12 +1,15 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
+import type { BuddyCapabilityContext } from '../../agent/extensions/BuddyCapability'
 import { Buffer } from 'node:buffer'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PhotonImage } from '@silvia-odwyer/photon-node'
 import { afterEach, expect, it } from 'vitest'
+import { BUDDY_AVATAR_MAX_BYTES } from '../../../../shared/buddies/buddyApi'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
+import { BuddyServiceError } from '../../rpc/runtimeRequest'
 import { createBuddyRepository } from '../../storage/buddyRepository'
 import { openBuddyDatabase } from '../../storage/database'
 import { createBuddiesCapability } from '../buddiesExtension'
@@ -22,13 +25,13 @@ afterEach(async () => {
     await rm(root, { force: true, recursive: true })
 })
 
-async function fixture() {
+async function fixture(options: Pick<BuddyCapabilityContext, 'linuxWorkspace' | 'linuxSessionWorkspace'> = {}) {
   root = await mkdtemp(join(tmpdir(), 'lexora-buddies-tools-'))
   const workspace = join(root, 'workspace')
   await mkdir(workspace)
   database = openBuddyDatabase({ databasePath: ':memory:' })
   service = new BuddiesService(createBuddyRepository(database))
-  const context = { conversationId: 'test', cwd: workspace, executionProfile: 'workspace_write' as const, grants: [{ kind: 'workspace' as const, root: workspace, canonicalRoot: workspace, grantId: 'test' }], getRunId: () => 'run', sessionMode: 'interactive' as const, signal: new AbortController().signal }
+  const context = { ...options, conversationId: 'test', cwd: workspace, executionProfile: 'workspace_write' as const, grants: [{ kind: 'workspace' as const, root: workspace, canonicalRoot: workspace, grantId: 'test' }], getRunId: () => 'run', sessionMode: 'interactive' as const, signal: new AbortController().signal }
   const capability = createBuddiesCapability(context, service, () => 'default')
   const tools = new Map<string, ToolDefinition>()
   await capability.extension.factory({
@@ -61,7 +64,10 @@ it('edits through the registered tools, hides avatar bytes and preserves concurr
   expect(service.get('default').customAvatars).toEqual([avatar])
   const snapshot = await f.call('get', { buddyId: 'default' })
   expect(JSON.stringify(snapshot)).toContain('hasCustomAvatar')
-  for (const result of [updated, snapshot, await f.call('list', {})]) {
+  const list = await f.call('list', {})
+  expect(JSON.stringify(list)).not.toContain('base64')
+  expect(JSON.stringify(list)).not.toContain('instructions')
+  for (const result of [updated, snapshot]) {
     expect(JSON.stringify(result)).toContain('customAvatarCount')
     expect(JSON.stringify(result)).not.toContain('base64')
     expect(JSON.stringify(result)).not.toContain('customAvatars')
@@ -95,6 +101,41 @@ it('keeps mutations behind write permission and rejects avatar symlinks outside 
   const result = await f.call('update', { buddyId: 'default', expectedRevision: f.initial.revision, name: 'Denied', avatarPath: 'linked.png' })
   expect(result.details).toMatchObject({ ok: false, code: 'PATH_OUTSIDE_GRANTED_DIRECTORY' })
   expect(service.get('default')).toMatchObject({ name: 'Lexora', avatar: null, revision: f.initial.revision })
+})
+
+it('uses bounded Linux avatar bytes, never a same-name host file even when the remote read fails', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
+  const f = await fixture({
+    linuxWorkspace: { alias: 'project', identity: 'a'.repeat(64), user: 'guest', uid: 1000, home: '/home/guest' },
+    linuxSessionWorkspace: {
+      async bytes(path, limit, signal) {
+        signal!.throwIfAborted()
+        if (path !== 'avatar.png' || limit !== BUDDY_AVATAR_MAX_BYTES)
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+        return png
+      },
+      async classify() { throw new Error('Unexpected classification outside the permission engine') },
+      async writeBytes() { throw new Error('Unexpected Linux write') },
+    },
+  })
+  await writeFile(join(f.workspace, 'avatar.png'), 'invalid host image')
+  await writeFile(join(f.workspace, 'host.png'), png)
+  const input = { buddyId: 'default', expectedRevision: f.initial.revision, avatarPath: 'avatar.png' }
+  expect(await f.capability.classify({ type: 'tool_call', toolCallId: 'call', toolName: 'lexora_buddy_update', input } as never, f.context.signal)).toEqual({ access: 'write', paths: [{ path: 'avatar.png', mode: 'existing' }] })
+  expect((await f.call('update', input)).details).toEqual({ ok: true })
+  expect(service.get('default').customAvatars).toHaveLength(1)
+  expect((await f.call('create', { name: 'Denied', avatarPath: 'host.png' })).details).toEqual({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' })
+  expect(service.list().buddies.some(buddy => buddy.name === 'Denied')).toBe(false)
+})
+
+it('keeps Core profile changes but refuses avatar paths when a Linux reader is unavailable', async () => {
+  const f = await fixture({ linuxWorkspace: { distributionId: '15676d7b-527b-4e45-a5d0-caf792b3b4e7', distributionName: 'Test Linux', user: 'guest', uid: 1000, home: '/home/guest' } })
+  const input = { name: 'Reviewer', avatarPath: 'avatar.png' }
+  expect(await f.capability.classify({ type: 'tool_call', toolCallId: 'call', toolName: 'lexora_buddy_create', input } as never, f.context.signal)).toEqual({ blocked: true, reason: 'DIRECTORY_NOT_AUTHORIZED' })
+  expect((await f.call('create', input)).details).toEqual({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' })
+  expect((await f.call('create', { ...input, avatarPath: null })).details).toEqual({ ok: true })
+  expect((await f.call('update', { buddyId: 'default', expectedRevision: f.initial.revision, name: 'Updated' })).details).toEqual({ ok: true })
+  expect(service.get('default').name).toBe('Updated')
 })
 
 it('supports the companion lifecycle through tools without exposing avatar payloads', async () => {

@@ -1,15 +1,8 @@
 import type { LocalExecution } from '@buddy-shared/executions/executionPresentationApi'
-import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
+import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { translateBuddy } from '@/i18n/buddyI18n'
+import { chatRunProgressLabel } from '../../model/transcript/chatCurrentActivity'
 import { executionLabels } from './executionLabels'
-
-export function executionPriority(execution: LocalExecution): number {
-  if (execution.waitingFor === 'user_answer' || execution.questions.some(question => question.open && question.audience === 'user') || execution.waitingFor === 'approval')
-    return 0
-  if (execution.cleanup === 'degraded' || execution.status === 'failed')
-    return 1
-  return execution.phase === 'closed' ? 3 : 2
-}
 
 export function executionStatus(execution: LocalExecution, language: BuddyLocale, now = Date.now()): string {
   const labels = executionLabels(language)
@@ -36,17 +29,7 @@ export function executionStatus(execution: LocalExecution, language: BuddyLocale
     const seconds = retry.retryAt ? Math.max(0, Math.ceil((Date.parse(retry.retryAt) - now) / 1000)) : 0
     return translateBuddy(language, seconds ? 'desktop.chat.retryWaiting' : 'desktop.chat.retryRequesting', { seconds })
   }
-  const keys = {
-    idle: 'desktop.chat.activity',
-    model_requesting: 'desktop.chat.progressModelRequesting',
-    model_streaming: 'desktop.chat.activity',
-    model_thinking: 'desktop.chat.processReasoningRunning',
-    model_responding: 'desktop.chat.progressModelResponding',
-    preparing: 'desktop.chat.progressPreparing',
-    awaiting_approval: 'desktop.chat.progressApproval',
-    tool_executing: 'desktop.chat.progressToolExecuting',
-  } as const satisfies Record<NonNullable<LocalExecution['progress']>['phase'], BuddyI18nKey>
-  const action = translateBuddy(language, keys[execution.progress.phase])
+  const action = chatRunProgressLabel(execution.progress, language)
   return execution.progress.phase === 'tool_executing' && execution.progress.toolName ? `${action} · ${execution.progress.toolName}` : action
 }
 
@@ -64,5 +47,7 @@ export function executionPhaseLabel(execution: LocalExecution, language: BuddyLo
     const retryAt = execution.progress.retry.retryAt
     return retryAt && Date.parse(retryAt) > now ? labels.retryWaiting : labels.retrying
   }
+  if (execution.kind !== 'npc_child' && execution.status === 'running' && execution.phase === 'working' && execution.progress)
+    return chatRunProgressLabel(execution.progress, language)
   return labels[execution.phase]
 }

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { browserReadOptionsSchema } from '../../../../shared/browser/reading'
 import { BrowserContentReader } from '../BrowserContentReader'
 import { BrowserDebugger } from '../BrowserDebugger'
+import { BrowserPageDiagnostics } from '../BrowserPageDiagnostics'
 
 const PAGE_ID = 'ed312709-baf9-44b3-a292-108055838477'
 const SESSION_ID = '6f828cc1-6549-4245-b26e-43b2917c9281'
@@ -30,7 +31,7 @@ function fixture(source: BrowserReadSource) {
       return {}
     }),
   })
-  const context = { assertCurrent() {}, connection, documentRevision: 0, resolveTarget: () => ({ actions: [], backendDOMNodeId: 9, frameId: 'main-frame', name: '', role: 'heading' }) }
+  const context = { assertCurrent() {}, connection, diagnostics: new BrowserPageDiagnostics(), documentRevision: 0, resolveTarget: () => ({ actions: [], backendDOMNodeId: 9, frameId: 'main-frame', name: '', role: 'heading' }) }
   const read = (options: BrowserReadOptions = {}) => reader.read({ ...identity, ...options }, context)
   return { context, read, reader, advance: () => {
     now += 1_001
@@ -71,6 +72,54 @@ describe('browser content reading', () => {
       await expect(reader.read({ ...identity, pageId: OBSERVATION_ID, cursor: first.cursor }, context)).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
       advance()
       await expect(read({ cursor: first.cursor })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
+    }
+    finally { reader.clear() }
+  })
+
+  it('limits and sanitizes the active page log before filtering and freezes paged request summaries', async () => {
+    const { context, read, reader } = fixture({ items: [], sourceTruncated: false, url: identity.url })
+    const { diagnostics } = context
+    const log = (message: string) => diagnostics.log({ level: 'warning', lineNumber: 7, sourceId: 'https://app.example/site.js?name=private', message })
+    try {
+      log('before capture')
+      diagnostics.setRecording(true)
+      expect((await read({ mode: 'console' })).items).toEqual([])
+      for (let n = 0; n < 205; n++)
+        log(`Event ${n}`)
+      log('session_id=private')
+      log('Authorization: Bearer private')
+      log('{"access_token":"private"}')
+      log('password%3Dprivate')
+      log('Fetch https://user:private@app.example/path?x=private#private')
+      const logs = await reader.read({ ...identity, title: 'Page https://example.com/report?user=private#anchor', mode: 'console', maxItems: 5 }, context)
+      expect(logs).toMatchObject({
+        sourceTruncated: true,
+        truncated: true,
+        recordingSince: expect.any(Number),
+        title: 'Page https://example.com/report',
+        items: [{ message: 'Fetch https://app.example/path', line: 7, source: 'https://app.example/site.js' }, ...Array.from({ length: 4 }, () => ({ message: '[redacted]' }))],
+      })
+      expect(JSON.stringify(logs)).not.toContain('private')
+      expect((await read({ mode: 'console', filter: 'PRIVATE' })).items).toEqual([])
+      expect((await read({ mode: 'console', filter: 'event 204' })).items).toHaveLength(1)
+
+      const request = { id: 1, method: 'GET', url: 'https://app.example/api?x=private', resourceType: 'xhr' }
+      diagnostics.startRequest(request)
+      diagnostics.finishRequest(1, 'redirected', { status: 302 })
+      diagnostics.startRequest({ ...request, url: 'https://app.example/next#private' })
+      diagnostics.startRequest({ ...request, id: 2 })
+      diagnostics.finishRequest(2, 'failed', { error: 'net::ERR_ABORTED' })
+      const first = await read({ mode: 'network', maxItems: 1 })
+      expect(first.items).toMatchObject([{ kind: 'network', state: 'failed', error: 'net::ERR_ABORTED', url: 'https://app.example/api' }])
+      diagnostics.finishRequest(1, 'completed', { status: 200, fromCache: false })
+      expect((await read({ cursor: first.cursor })).items).toMatchObject([
+        { state: 'pending', url: 'https://app.example/next' },
+        { state: 'redirected', status: 302 },
+      ])
+      expect((await read({ mode: 'network', filter: '200' })).items).toMatchObject([{ state: 'completed', status: 200 }])
+      diagnostics.reset()
+      diagnostics.finishRequest(1, 'failed', { error: 'net::ERR_ABORTED' })
+      expect((await read({ mode: 'network' })).items).toEqual([])
     }
     finally { reader.clear() }
   })

@@ -101,6 +101,64 @@ describe('useChatTurnExecution cancellation ownership', () => {
   })
 })
 
+describe('action command submission', () => {
+  it('refuses /compact while the draft still carries materials the run cannot consume', async () => {
+    const f = createFixture()
+    f.projectedRuns.value = []
+    f.selectedModel.value = { modelId: 'model-a', providerId: 'provider-a' } as LocalRuntimeModelOption
+    const content = { ...createBuddyUserContent('/compact'), sessionReferences: [{ id: 'session-a', title: 'Other task' }] }
+    f.drafts.setUserContent(content)
+
+    expect(await f.execution.send({ content: '/compact', userContent: content })).toBe(false)
+    expect(f.api.chat.executeCommand.mock.calls).toEqual([])
+    expect(f.error.value).toBe('Command unavailable')
+  })
+
+  it('saves the id-less built-in directive and then executes the compact command', async () => {
+    const f = createFixture()
+    f.projectedRuns.value = []
+    f.selectedModel.value = { modelId: 'model-a', providerId: 'provider-a' } as LocalRuntimeModelOption
+    const key = 'conversation:conversation-a:branch-a'
+    const saved: BuddyUserContentV1[] = []
+    f.persistWorkspaceState.mockImplementation(async () => {
+      const pending = f.drafts.snapshot(key)
+      saved.push(pending.content)
+      f.drafts.confirmSave(pending, {
+        content: pending.content,
+        draftId: pending.draftId,
+        executionConfig: { approvalPolicy: pending.approvalPolicy, executionProfile: pending.executionProfile },
+        modelSelection: null,
+        revision: 1,
+        scope: { kind: 'conversation_branch', conversationId: 'conversation-a', branchId: 'branch-a' },
+        updatedAt: '2026-10-13T00:00:00.000Z',
+      })
+      return true
+    })
+    f.api.chat.executeCommand.mockResolvedValue({
+      branchId: 'branch-a',
+      conversationId: 'conversation-a',
+      draftReceipt: { committedRevision: 2, draftId: f.drafts.snapshot(key).draftId, sourceRevision: 1 },
+      run: { ...f.run, status: 'queued' },
+      runId: f.run.id,
+    })
+
+    expect(await f.execution.send({ content: '/compact focus', userContent: createBuddyUserContent('/compact focus') })).toBe(true)
+    expect(saved[0]).toEqual({
+      body: [{
+        content: [
+          { commandMode: 'action', directive: 'slash_command', type: 'prompt_directive', value: '/compact' },
+          { text: ' focus', type: 'text' },
+        ],
+        type: 'paragraph',
+      }],
+      panelResourceIds: [],
+      version: 1,
+    })
+    expect(f.api.chat.executeCommand.mock.calls[0]![0]).toMatchObject({ expectedRevision: 1 })
+    expect(f.error.value).toBeNull()
+  })
+})
+
 describe('turn submission conflicts', () => {
   it('submits a reference-only draft without requiring a question or comment', async () => {
     const f = createFixture()
@@ -338,18 +396,29 @@ describe('addressed role input', () => {
     expect(f.drafts.draft.value).toBe('')
   })
 
-  it('retries the same delivery and request id when the preference changes after an unclear acknowledgement', async () => {
+  it.each(['startTurn', 'enqueue'] as const)('retains the original %s route and delivery until IPC confirms it was not applied', async (method) => {
     const f = prepare()
+    const target = f.actorInput.delivery.value!.target
+    const busy = method === 'enqueue'
     f.actorInput.mailboxTarget.value = null
-    f.api.chat.enqueue.mockRejectedValue(new Error('Offline'))
-    expect(await f.execution.send({ content: '@Partner Continue this work', userContent: f.content })).toBe(false)
-    const first = f.api.chat.enqueue.mock.calls[0]![0]
+    f.projectedRuns.value = busy ? [f.run] : []
+    f.actorInput.delivery.value = { actorId: 'partner', mode: busy ? 'next' : 'current', target: busy ? target : null }
+    const other = f.api.chat[busy ? 'startTurn' : 'enqueue']
+    f.api.chat[method].mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'DRAFT_CONFLICT', retryable: false, disposition: 'indeterminate' })))
+      .mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'SOURCE_CHANGED', retryable: false, disposition: 'not_applied' })))
+    other.mockRejectedValue(new Error('Offline'))
+    const submit = () => f.execution.send({ content: '@Partner Continue this work', userContent: f.content })
+    expect(await submit()).toBe(false)
+    const first = f.api.chat[method].mock.calls[0]![0]
     expect(first.delivery).toEqual(f.actorInput.delivery.value)
-    f.actorInput.delivery.value = { ...f.actorInput.delivery.value!, mode: 'next' }
-    expect(await f.execution.send({ content: '@Partner Continue this work', userContent: f.content })).toBe(false)
-    const second = f.api.chat.enqueue.mock.calls[1]![0]
-    expect(second.requestId).toBe(first.requestId)
-    expect(second.delivery).toEqual(first.delivery)
+    f.projectedRuns.value = busy ? [] : [f.run]
+    f.actorInput.delivery.value = { actorId: 'partner', mode: busy ? 'current' : 'next', target: busy ? null : target }
+    expect(await submit()).toBe(false)
+    expect(f.api.chat[method].mock.calls[1]![0]).toEqual(first)
+    expect(await submit()).toBe(false)
+    const fresh = other.mock.calls[0]![0]
+    expect(fresh.delivery).toEqual(f.actorInput.delivery.value)
+    expect(fresh.requestId).not.toBe(first.requestId)
     expect(f.drafts.snapshot(f.key).content).toEqual(f.content)
   })
 
@@ -359,7 +428,7 @@ describe('addressed role input', () => {
     f.actorInput.mailboxTarget.value = null
     f.actorInput.delivery.value = { mode: 'current', actorId: 'partner', target: null }
     f.projectedRuns.value = []
-    const rejected = new Error(formatLocalChatPublicError({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE', retryable: false }))
+    const rejected = new Error(formatLocalChatPublicError({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE', retryable: false, disposition: 'not_applied' }))
     f.api.chat.startTurn.mockRejectedValue(rejected)
     const payload = { content: '@Partner Continue this work', userContent: f.content }
     expect(await f.execution.send(payload)).toBe(false)
@@ -367,6 +436,21 @@ describe('addressed role input', () => {
     const [first, second] = f.api.chat.startTurn.mock.calls
     expect(second![0]).toEqual({ ...first![0], requestId: expect.any(String) })
     expect(second![0].requestId).not.toBe(first![0].requestId)
+    expect(f.drafts.snapshot(f.key).content).toEqual(f.content)
+  })
+
+  it('releases a mailbox target on a legacy definitive delivery error', async () => {
+    const f = prepare()
+    f.api.executions.sendDraft.mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE', retryable: false })))
+    const submit = () => f.execution.send({ content: '@Partner Continue this work', userContent: f.content })
+    expect(await submit()).toBe(false)
+    f.projectedRuns.value = []
+    f.actorInput.target.value = null
+    f.actorInput.mailboxTarget.value = null
+    f.actorInput.delivery.value = { actorId: 'partner', mode: 'current', target: null }
+    f.api.chat.startTurn.mockRejectedValueOnce(new Error('Offline'))
+    expect(await submit()).toBe(false)
+    expect(f.api.chat.startTurn.mock.calls[0]![0].delivery).toEqual(f.actorInput.delivery.value)
     expect(f.drafts.snapshot(f.key).content).toEqual(f.content)
   })
 

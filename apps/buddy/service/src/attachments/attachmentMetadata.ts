@@ -2,7 +2,7 @@ import type { AttachmentRecord } from '../storage/attachmentRepository'
 import type { AttachmentDocumentReference } from './AttachmentDocumentReference'
 import type { AttachmentImageReference } from './AttachmentImageReference'
 import { extname } from 'node:path'
-import { BUDDY_MEDIA_EXTENSIONS, BUDDY_MEDIA_FILE_BYTES_LIMIT, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { BUDDY_MEDIA_EXTENSIONS, BUDDY_MEDIA_FILE_BYTES_LIMIT, isDocumentMimeType, normalizeAttachmentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_EXTENSIONS, getAttachmentKind, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { AttachmentError } from './AttachmentError'
 
@@ -24,9 +24,6 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.yaml': 'application/yaml',
   '.yml': 'application/yaml',
 }
-const SUPPORTED_IMAGE_MIME_TYPES = new Set(
-  Object.values(MIME_TYPES).filter(mimeType => mimeType.startsWith('image/')),
-)
 const textExtensions = new Set<string>(BUDDY_TEXT_ATTACHMENT_EXTENSIONS)
 
 export function toImageReference(record: AttachmentRecord): AttachmentImageReference {
@@ -55,15 +52,17 @@ export function validateTotalBytes(
     throw new AttachmentError(errorCode)
 }
 
+export function storedAttachmentMetadata({ name, mimeType, sizeBytes, nameSource, sourcePath }: AttachmentRecord) {
+  return { name, mimeType, sizeBytes, nameSource, sourcePath }
+}
+
 export function normalizeAttachmentMetadata(input: { mimeType: string, name: string, sizeBytes: number }) {
   const name = input.name.trim()
   const mimeType = extname(name).toLowerCase() === '.pdf' || Object.hasOwn(BUDDY_MEDIA_EXTENSIONS, extname(name).toLowerCase()) || textExtensions.has(extname(name).slice(1).toLowerCase())
     ? inferMimeType(name)
-    : input.mimeType.trim() || inferMimeType(name)
+    : normalizeAttachmentMimeType(input.mimeType.trim() || inferMimeType(name))
   if (!name || /[/\\\0]/.test(name) || !Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0)
     throw new AttachmentError('VALIDATION_FAILED')
-  if (!isDocumentMimeType(mimeType) && !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType) && !isTextAttachmentMimeType(mimeType))
-    throw new AttachmentError('ATTACHMENT_UNSUPPORTED')
   const byteLimit = isTextAttachmentMimeType(mimeType)
     ? BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT
     : isDocumentMimeType(mimeType) && mimeType !== 'application/pdf'

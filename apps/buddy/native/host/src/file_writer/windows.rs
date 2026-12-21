@@ -9,8 +9,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_WRITE_PROTECT,
-        GetLastError,
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+        ERROR_WRITE_PROTECT, GetLastError,
     },
     Storage::FileSystem::{
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, MoveFileExW, ReplaceFileW,
@@ -100,6 +100,23 @@ pub fn write(request: &WriteBytesRequest<'_>) -> Result<(), WriteError> {
         if replaced == 0 {
             // SAFETY: GetLastError has no preconditions and immediately follows ReplaceFileW.
             let error = unsafe { GetLastError() };
+            if error == ERROR_NOT_SUPPORTED && windows_fs::is_wsl_share(&actual_path) {
+                // The WSL redirector cannot preserve Linux metadata through ReplaceFileW.
+                let unchanged = OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)
+                    .is_ok_and(|file| {
+                        windows_fs::identity(&file).ok() == Some(original_identity)
+                            && check_content(&file, request.expected).is_ok()
+                    });
+                return Err(if unchanged && backup.try_exists().ok() == Some(false) {
+                    WriteError::Unsupported
+                } else {
+                    WriteError::OutcomeUnknown
+                });
+            }
             let outcome = replacement_failure(error);
             if matches!(outcome, WriteError::Failed) {
                 return Err(outcome);

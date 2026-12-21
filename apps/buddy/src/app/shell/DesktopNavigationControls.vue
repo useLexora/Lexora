@@ -1,16 +1,16 @@
 <script setup lang="ts">
+import type { DesktopCommandId } from '@buddy-electron/shared/desktopCommands'
 import type { DesktopShellBindings } from './desktopShellBindings'
 import { Alert20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
-import { NBadge, NButton, NPopover, NTooltip } from 'naive-ui'
+import { NBadge, NButton, NPopover, NTooltip, useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopNotificationCenter } from '@/modules/notifications/ui'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopAccountAvatar from './DesktopAccountAvatar.vue'
-import DesktopAccountDialog from './DesktopAccountDialog.vue'
-import { resolveUserProfile } from './userProfile'
+import DesktopAccountAvatar from '@/shared/ui/profile/DesktopAccountAvatar.vue'
+import DesktopAccountMenu from './DesktopAccountMenu.vue'
 
 type NavigationPanel = 'account' | 'plugins' | 'notifications'
 
@@ -19,19 +19,25 @@ const props = withDefaults(defineProps<{
   presentation: 'full' | 'compact' | 'immersive'
   visible?: boolean
 }>(), { visible: true })
+const emit = defineEmits<{ openProfile: [] }>()
 defineSlots<{
   default?: (props: { openPanel: NavigationPanel | null, setPanel: (panel: NavigationPanel, show: boolean) => void, closePanel: () => void }) => unknown
 }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const openPanel = shallowRef<NavigationPanel | null>(null)
-const showAccountDialog = shallowRef(false)
-const profile = computed(() => resolveUserProfile(props.bindings.profileConfig.value, props.bindings.appInfo.value))
+const message = useMessage()
+const profile = computed(() => props.bindings.userProfile.value)
 const iconOnly = computed(() => props.presentation !== 'full')
 const controlOrder = computed(() => props.presentation === 'compact'
   ? ['notifications', 'account'] as const
   : ['account', 'notifications'] as const)
 const popoverThemeOverrides = { padding: '0' } as const
+const accountTheme = {
+  ...popoverThemeOverrides,
+  borderRadius: 'var(--buddy-menu-radius)',
+  boxShadow: '0 0 0 1px var(--buddy-border-subtle), var(--buddy-shadow-raised)',
+}
 let panelTrigger: HTMLElement | null = null
 
 function setPanel(panel: NavigationPanel, show: boolean) {
@@ -48,9 +54,18 @@ function setPanel(panel: NavigationPanel, show: boolean) {
 function closePanel() {
   openPanel.value = null
 }
-function editProfile() {
+function openProfile() {
   closePanel()
-  showAccountDialog.value = true
+  emit('openProfile')
+}
+async function executeCommand(id: DesktopCommandId) {
+  closePanel()
+  try {
+    await props.bindings.workbench.controller.commands.execute(id, { source: 'menu' })
+  }
+  catch {
+    message.error(t('desktop.command.failed'))
+  }
 }
 watch([() => props.visible, () => props.bindings.pages.current.value], closePanel)
 useEventListener(window, 'keydown', (event) => {
@@ -68,17 +83,19 @@ useEventListener(window, 'keydown', (event) => {
 <template>
   <div class="desktop-navigation-controls flex flex-none items-center" :class="presentation === 'compact' ? 'flex-col gap-1 py-2' : presentation === 'immersive' ? 'is-immersive min-h-12 gap-0 px-1' : 'min-h-12 gap-1 px-2'">
     <template v-for="control in controlOrder" :key="control">
-      <NPopover v-if="control === 'account'" :show="openPanel === 'account'" :disabled="!iconOnly" trigger="click" placement="top-start" :width="256" to=".buddy-app" @update:show="setPanel('account', $event)">
+      <NPopover
+        v-if="control === 'account'" :show="openPanel === 'account'" trigger="click" placement="top-start" :show-arrow="false"
+        to=".buddy-app" :theme-overrides="accountTheme" @update:show="setPanel('account', $event)"
+      >
         <template #trigger>
           <NTooltip class="pointer-events-none" :disabled="!iconOnly || openPanel === 'account'" :placement="presentation === 'compact' ? 'right' : 'top'">
             <template #trigger>
               <button
-                class="desktop-app-sidebar__profile flex min-w-0 items-center border-0 rounded-icon bg-transparent cursor-pointer ui-focus-ring transition-state-colors hover:bg-hover"
-                :class="iconOnly ? [presentation === 'immersive' ? 'size-7' : 'size-8', 'flex-none justify-center p-0'] : 'min-h-8 flex-1 gap-2 py-[2px] px-1 text-left'"
+                class="desktop-app-sidebar__profile flex min-w-0 items-center border-0 rounded-icon cursor-pointer ui-focus-ring transition-state-colors hover:bg-hover"
+                :class="[iconOnly ? [presentation === 'immersive' ? 'size-7' : 'size-8', 'flex-none justify-center p-0'] : 'min-h-8 flex-1 gap-2 py-[2px] px-1 text-left', openPanel === 'account' ? 'bg-hover' : 'bg-transparent']"
                 type="button"
                 :aria-label="iconOnly ? profile.userName : undefined"
-                :aria-expanded="iconOnly ? openPanel === 'account' : undefined"
-                @click="!iconOnly && editProfile()"
+                :aria-expanded="openPanel === 'account'"
               >
                 <DesktopAccountAvatar size="compact" :avatar-url="profile.avatarUrl" :name="profile.userName" :initials="profile.initials" />
                 <strong v-if="!iconOnly" class="truncate text-app-sidebar-fg text-sidebar-account [font-weight:var(--buddy-sidebar-account-font-weight)]">{{ profile.userName }}</strong>
@@ -87,18 +104,7 @@ useEventListener(window, 'keydown', (event) => {
             {{ profile.userName }}
           </NTooltip>
         </template>
-        <div class="desktop-navigation-controls__account grid gap-3 p-1">
-          <div class="flex min-w-0 items-center gap-3">
-            <DesktopAccountAvatar size="medium" :avatar-url="profile.avatarUrl" :name="profile.userName" :initials="profile.initials" />
-            <div class="min-w-0">
-              <strong class="block truncate text-fg">{{ profile.userName }}</strong>
-              <span class="block truncate text-[12px] text-muted">{{ profile.deviceName }}</span>
-            </div>
-          </div>
-          <NButton block secondary @click="editProfile">
-            {{ t('desktop.account.dialogTitle') }}
-          </NButton>
-        </div>
+        <DesktopAccountMenu v-if="openPanel === 'account'" :profile="profile" :version="bindings.appInfo.value?.version" @open-profile="openProfile" @command="executeCommand" />
       </NPopover>
       <NPopover
         v-else
@@ -132,7 +138,6 @@ useEventListener(window, 'keydown', (event) => {
       </NPopover>
       <slot v-if="control === 'account'" :open-panel="openPanel" :set-panel="setPanel" :close-panel="closePanel" />
     </template>
-    <DesktopAccountDialog v-model:show="showAccountDialog" :language="language" :custom-profile="bindings.profileConfig.value" :resolved-profile="profile" :update-profile="bindings.updateProfile" />
   </div>
 </template>
 

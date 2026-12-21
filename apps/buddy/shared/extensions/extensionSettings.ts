@@ -1,7 +1,7 @@
 import type { EventSnapshot } from '../events/eventTypes'
 import { z } from 'zod'
 import { OPERATING_SYSTEM } from '../platform/identifiers.ts'
-import { builtinSettingsModuleIds, publicSettingsGroups } from '../settings/settingsCatalog.ts'
+import { builtinSettingsModuleIds, publicSettingsGroups, relocatedSettingsModules } from '../settings/settingsCatalog.ts'
 import { extensionConditionReferenceSchema } from './extensionConditions.ts'
 
 export const extensionSettingIdSchema = z.string().max(180).regex(/^[a-z][a-z0-9.-]+$/)
@@ -22,7 +22,7 @@ export const extensionConfigurationAppliedSchema = z.object({
 }).strict()
 export const extensionConfigurationSnapshotSchema = z.object({ values: extensionConfigurationSchema, invalidKeys: z.array(extensionSettingKeySchema).max(64) }).strict()
 export type ExtensionConfigurationSnapshot = z.infer<typeof extensionConfigurationSnapshotSchema>
-export const extensionSettingsModules = builtinSettingsModuleIds
+export const extensionSettingsModules = [...builtinSettingsModuleIds, ...relocatedSettingsModules]
 export const extensionSettingsGroups = publicSettingsGroups
 const itemBase = { enabledWhen: extensionConditionReferenceSchema.optional(), id: extensionSettingIdSchema, key: extensionSettingKeySchema, group: extensionSettingIdSchema, title: z.string().min(1).max(100), description: z.string().max(500).default(''), order: z.number().int().min(-1000).max(1000).default(0) }
 export const extensionSettingItemSchema = z.discriminatedUnion('type', [
@@ -46,7 +46,7 @@ export const extensionSettingsSchema = z.object({
     order: z.number().int().min(-1000).max(1000).default(0),
     experimental: extensionSettingsExperimentalSchema.optional(),
   }).strict()).max(8).default([]),
-  groups: z.array(z.object({ id: extensionSettingIdSchema, module: extensionSettingIdSchema, title: z.string().min(1).max(100), order: z.number().int().min(-1000).max(1000).default(0) }).strict()).max(32).default([]),
+  groups: z.array(z.object({ id: extensionSettingIdSchema, module: extensionSettingIdSchema, program: z.literal('git').optional(), title: z.string().min(1).max(100), order: z.number().int().min(-1000).max(1000).default(0) }).strict()).max(32).default([]),
   items: z.array(extensionSettingItemSchema).max(64).default([]),
 }).strict()
 

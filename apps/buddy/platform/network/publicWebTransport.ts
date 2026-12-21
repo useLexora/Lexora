@@ -25,7 +25,7 @@ blocked.addSubnet('2001:db8::', 32, 'ipv6')
 blocked.addSubnet('2002::', 16, 'ipv6')
 blocked.addSubnet('3fff::', 20, 'ipv6')
 
-function isPublicWebAddress(address: string): boolean {
+export function isPublicWebAddress(address: string): boolean {
   if (isIP(address) === 4)
     return !blocked.check(address, 'ipv4')
   if (isIP(address) !== 6)
@@ -59,15 +59,22 @@ export function publicWebUrl(raw: string): URL {
   return url
 }
 
-export async function readResponseBytes(response: { body: ReadableStream<Uint8Array> | null }, limit: number): Promise<Uint8Array> {
+export async function readResponseBytes(response: { body: ReadableStream<Uint8Array> | null }, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted()
   if (!response.body)
     return new Uint8Array()
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let length = 0
+  const cancel = () => {
+    void reader.cancel().catch(() => {})
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
   try {
     while (true) {
+      signal?.throwIfAborted()
       const chunk = await reader.read()
+      signal?.throwIfAborted()
       if (chunk.done)
         break
       length += chunk.value.byteLength
@@ -78,6 +85,7 @@ export async function readResponseBytes(response: { body: ReadableStream<Uint8Ar
     return Buffer.concat(chunks, length)
   }
   finally {
+    signal?.removeEventListener('abort', cancel)
     await reader.cancel().catch(() => {})
     reader.releaseLock()
   }

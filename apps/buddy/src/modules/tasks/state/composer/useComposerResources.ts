@@ -2,14 +2,16 @@ import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { BuddyComposerResource, BuddyComposerSource, BuddySpaceFileSource } from '@buddy-shared/conversation/composerResource'
 import type { Ref } from 'vue'
 import type { ComposerResourcesState, ComposerResourceView } from './typing'
-import { BUDDY_MEDIA_EXTENSIONS } from '@buddy-shared/conversation/attachmentFormats'
-
-import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, getAttachmentKind } from '@buddy-shared/conversation/attachmentPolicy'
+import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '@buddy-shared/conversation/attachmentPolicy'
+import { localResourcePathSchema } from '@buddy-shared/conversation/localResource'
 import { formatLocalChatPublicError, parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { computed, shallowReactive } from 'vue'
+import { composerFileKind, exceedsSnapshotLimit, isInvalidDesktopReference, localReferenceOf, workspaceReferenceOf } from '../../model/composer/composerFileInput'
 
 interface UseComposerResourcesOptions {
   api: LocalChatApi['composerResources']
+  isLinuxWorkspace: Readonly<Ref<boolean>>
+  onLocalReferenceRejected: () => void
   draftId: Readonly<Ref<string>>
   getReferencedIds: (draftId: string) => readonly string[]
   onError: (error: unknown) => void
@@ -20,7 +22,6 @@ interface UseComposerResourcesOptions {
 export function useComposerResources(options: UseComposerResourcesOptions): ComposerResourcesState {
   const entries = shallowReactive(new Map<string, ComposerResourceView>())
   const sources = new Map<string, File>()
-  const localReferenceIds = new Set<string>()
   const accepting = new Set<Promise<void>>()
   const pendingResourceIds = new Set<string>()
   const rejectedIds = shallowReactive(new Set<string>())
@@ -83,11 +84,12 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
   }
 
   function update(resource: BuddyComposerResource, accepted = true, authoritative = false) {
-    if (disposed)
+    if (disposed || rejectedIds.has(resource.resourceId))
       return
     if (resource.state === 'ready')
       sources.delete(resource.resourceId)
-    entries.set(resource.resourceId, { accepted, canRetry: sources.has(resource.resourceId), resource })
+    const canRetry = sources.has(resource.resourceId) || (!accepted && Boolean(resource.sourcePath))
+    entries.set(resource.resourceId, { accepted, canRetry, resource })
     if (accepted && !authoritative && revisions.has(resource.draftId))
       refresh(resource.draftId)
   }
@@ -97,14 +99,17 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
     if (!file)
       return
     try {
+      const bytes = await file.arrayBuffer().catch(() => {
+        throw attachmentImportFailure()
+      })
       const completed = await options.api.complete({
-        bytes: new Uint8Array(await file.arrayBuffer()),
+        bytes: new Uint8Array(bytes),
         draftId: resource.draftId,
         resourceId: resource.resourceId,
       })
       update(completed)
       if (completed.state === 'failed')
-        options.onError(new Error(formatLocalChatPublicError({ code: 'ATTACHMENT_IMPORT_FAILED', retryable: true })))
+        options.onError(attachmentImportFailure())
     }
     catch (error) {
       try {
@@ -117,27 +122,44 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
     }
   }
 
+  function rejectBatch(draftId: string, incoming: readonly BuddyComposerResource[]) {
+    const ids = incoming.map(resource => resource.resourceId)
+    for (const id of ids) {
+      rejectedIds.add(id)
+      entries.delete(id)
+      sources.delete(id)
+    }
+    options.onRejected(draftId, ids)
+  }
+
   async function accept(draftId: string, incoming: readonly BuddyComposerResource[], waitForCompletion = false) {
+    const linux = options.isLinuxWorkspace.value
     let accepted: readonly BuddyComposerResource[]
     try {
       accepted = await options.api.accept({
         draftId,
-        resources: incoming.map(({ resourceId, name, nameSource, mimeType, sizeBytes, sourcePath }) => ({ resourceId, name, nameSource, mimeType, sizeBytes, sourcePath, storage: localReferenceIds.has(resourceId) ? 'reference' as const : 'snapshot' as const })),
+        resources: incoming.map(({ resourceId, name, nameSource, mimeType, sizeBytes, sourcePath }) => ({
+          resourceId,
+          name,
+          nameSource,
+          mimeType,
+          sizeBytes,
+          ...sourcePath ? { sourcePath, storage: 'reference' as const } : { storage: 'snapshot' as const },
+        })),
       })
     }
     catch (error) {
       const persisted = await options.api.list(draftId)
       accepted = incoming.flatMap(resource => persisted.filter(item => item.resourceId === resource.resourceId))
       if (accepted.length !== incoming.length) {
-        const ids = incoming.map(resource => resource.resourceId)
-        for (const id of ids) {
-          rejectedIds.add(id)
-          entries.delete(id)
-          sources.delete(id)
-        }
-        options.onRejected(draftId, ids)
+        rejectBatch(draftId, incoming)
         throw error
       }
+    }
+    if (linux && accepted.some(isInvalidDesktopReference)) {
+      rejectBatch(draftId, incoming)
+      options.onLocalReferenceRejected()
+      return
     }
     const completing: Promise<void>[] = []
     for (const resource of accepted) {
@@ -149,36 +171,64 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       await Promise.all(completing)
   }
 
-  function startImport(files: readonly File[], origin: 'file' | 'clipboard', waitForCompletion = false) {
+  function startImport(files: readonly File[], origin: 'file' | 'clipboard', mode: 'auto' | 'snapshot' = 'auto') {
     const currentIds = new Set([
       ...options.getReferencedIds(options.draftId.value),
       ...[...pendingResourceIds].filter(id => entries.get(id)?.resource.draftId === options.draftId.value),
     ])
-    const currentBytes = totalBytes(currentIds)
+    const empty = { ids: [], pending: Promise.resolve() }
+    if (options.isLinuxWorkspace.value && (!files.length || files.some(file => file.webkitRelativePath || !file.name.trim() || /[/\\\0]/.test(file.name)))) {
+      options.onLocalReferenceRejected()
+      return empty
+    }
     if (!files.length)
-      return { ids: [], pending: Promise.resolve() }
-    if (
-      currentIds.size + files.length > BUDDY_ATTACHMENT_COUNT_LIMIT
-      || currentBytes + files.reduce((total, file) => total + (window.lexoraDesktop?.clipboard.getFilePath(file) ? 0 : file.size), 0) > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT
-    ) {
+      return empty
+    if (currentIds.size + files.length > BUDDY_ATTACHMENT_COUNT_LIMIT) {
       options.onLimitExceeded()
-      return { ids: [], pending: Promise.resolve() }
+      return empty
+    }
+    const selected: { file: File, sourcePath?: string }[] = []
+    let snapshotBytes = totalBytes(currentIds)
+    for (const file of files) {
+      let sourcePath: string | undefined
+      try {
+        if (mode === 'auto')
+          sourcePath = window.lexoraDesktop?.clipboard.getFilePath(file) || undefined
+      }
+      catch {
+        options.onError(attachmentImportFailure())
+        return empty
+      }
+      if (sourcePath && !localResourcePathSchema.safeParse(sourcePath).success) {
+        options.onLocalReferenceRejected()
+        return empty
+      }
+      if (!sourcePath) {
+        if (exceedsSnapshotLimit(file)) {
+          options.onError(new Error(formatLocalChatPublicError({ code: 'ATTACHMENT_TOO_LARGE', retryable: false })))
+          return empty
+        }
+        snapshotBytes += file.size
+      }
+      selected.push({ file, sourcePath })
+    }
+    if (snapshotBytes > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT) {
+      options.onLimitExceeded()
+      return empty
     }
     const draftId = options.draftId.value
-    const incoming = files.map((file): BuddyComposerResource => {
+    const incoming = selected.map(({ file, sourcePath }): BuddyComposerResource => {
       const resourceId = crypto.randomUUID()
       pendingResourceIds.add(resourceId)
-      sources.set(resourceId, file)
-      const sourcePath = window.lexoraDesktop?.clipboard.getFilePath(file) || undefined
-      if (sourcePath)
-        localReferenceIds.add(resourceId)
+      if (!sourcePath)
+        sources.set(resourceId, file)
       const resource: BuddyComposerResource = {
         draftId,
-        kind: getAttachmentKind(file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : BUDDY_MEDIA_EXTENSIONS[`.${file.name.split('.').at(-1)?.toLowerCase()}` as keyof typeof BUDDY_MEDIA_EXTENSIONS] ?? file.type),
+        kind: composerFileKind(file),
         mimeType: file.type,
         name: file.name,
         nameSource: origin === 'clipboard' && !sourcePath ? 'clipboard' : 'file',
-        sourcePath,
+        ...sourcePath ? { sourcePath } : {},
         resourceId,
         sizeBytes: file.size,
         state: 'importing',
@@ -186,7 +236,7 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       update(resource, false)
       return resource
     })
-    const pending = accept(draftId, incoming, waitForCompletion).catch((error) => {
+    const pending = accept(draftId, incoming, mode === 'snapshot').catch((error) => {
       for (const resource of incoming) {
         if (entries.get(resource.resourceId)?.accepted === false)
           update({ ...metadata(resource), errorCode: 'IMPORT_INTERRUPTED', state: 'failed' }, false)
@@ -227,24 +277,35 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
     }
   }
 
+  async function importSnapshot(file: File, origin: 'file' | 'clipboard') {
+    const { ids, pending } = startImport([file], origin, 'snapshot')
+    await pending
+    const id = ids[0]
+    return !disposed && id && entries.get(id)?.resource.state === 'ready' ? id : null
+  }
+
   return {
-    async importFileSnapshot(file: File) {
-      const transfer = startImport([file], 'file', true)
-      await transfer.pending
-      const id = transfer.ids[0]
-      return id && entries.get(id)?.resource.state === 'ready' ? id : null
-    },
+    importFileSnapshot: file => importSnapshot(file, 'file'),
     dispose() {
       disposed = true
       stopChanges()
       dirtyDrafts.clear()
     },
-    async selectSource(source: BuddyComposerSource, draftId = options.draftId.value) {
+    async selectSource(source: BuddyComposerSource, draftId = options.draftId.value, pending: readonly string[] = []) {
+      const linux = options.isLinuxWorkspace.value
+      if (linux && 'localPath' in source) {
+        options.onLocalReferenceRejected()
+        return null
+      }
       try {
         const resource = await options.api.selectSource(
           { draftId, resourceId: crypto.randomUUID(), source },
-          options.getReferencedIds(draftId),
+          [...new Set([...options.getReferencedIds(draftId), ...pending])],
         )
+        if (linux && isInvalidDesktopReference(resource)) {
+          options.onLocalReferenceRejected()
+          return null
+        }
         update(resource)
         return resource.resourceId
       }
@@ -268,12 +329,9 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       }
     },
     begin: (files, origin = 'file') => startImport(files, origin).ids,
-    async importText(text) {
+    importText(text) {
       const file = new File([text], `pasted-text-${crypto.randomUUID().slice(0, 8)}.txt`, { type: 'text/plain' })
-      const { ids, pending } = startImport([file], 'clipboard', true)
-      await pending
-      const id = ids[0]
-      return !disposed && id && entries.get(id)?.resource.state === 'ready' ? id : null
+      return importSnapshot(file, 'clipboard')
     },
     readText(resourceId) {
       const resource = entries.get(resourceId)?.resource
@@ -291,8 +349,13 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       }
     },
     async selectFiles(draftId: string) {
+      const linux = options.isLinuxWorkspace.value
       try {
         const selected = await options.api.selectFiles(draftId, options.getReferencedIds(draftId))
+        if (linux && selected.some(isInvalidDesktopReference)) {
+          options.onLocalReferenceRejected()
+          return []
+        }
         for (const resource of selected)
           update(resource)
         return selected.map(resource => resource.resourceId)
@@ -313,10 +376,12 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
   }
 
   function totalBytes(ids: ReadonlySet<string>): number {
-    return [...ids].reduce(
-      (total, id) => total + (entries.get(id)?.resource.localReference || localReferenceIds.has(id) ? 0 : entries.get(id)?.resource.sizeBytes ?? 0),
-      0,
-    )
+    return [...ids].reduce((total, id) => {
+      const entry = entries.get(id)
+      if (!entry || localReferenceOf(entry.resource) || workspaceReferenceOf(entry.resource) || (!entry.accepted && entry.resource.sourcePath))
+        return total
+      return total + entry.resource.sizeBytes
+    }, 0)
   }
 
   function handleSelectionError(error: unknown) {
@@ -325,6 +390,10 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
     else
       options.onError(error)
   }
+}
+
+function attachmentImportFailure() {
+  return new Error(formatLocalChatPublicError({ code: 'ATTACHMENT_IMPORT_FAILED', retryable: true }))
 }
 
 function isAttachmentLimitError(error: unknown): boolean {

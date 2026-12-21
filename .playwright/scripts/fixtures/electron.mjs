@@ -32,6 +32,7 @@ async function startDevelopmentRenderer(cacheDir) {
 
 export const test = base.extend({
   passwordStore: [undefined, { option: true }],
+  startLinuxDisplay: [undefined, { option: true }],
   developmentRenderer: [process.env.LEXORA_TEST_DEV_RENDERER === '1', { option: true }],
   rendererUrl: async ({ developmentRenderer }, use, testInfo) => {
     const server = developmentRenderer ? await startDevelopmentRenderer(testInfo.outputPath('vite-cache')) : undefined
@@ -42,8 +43,8 @@ export const test = base.extend({
       await server?.close()
     }
   },
-  buddy: [async ({ playwright: _playwright, passwordStore, rendererUrl }, use, testInfo) => {
-    const run = await createBuddyTestRun({ artifactRoot: testInfo.outputPath('desktop'), passwordStore, rendererUrl })
+  buddy: [async ({ playwright: _playwright, passwordStore, rendererUrl, startLinuxDisplay }, use, testInfo) => {
+    const run = await createBuddyTestRun({ artifactRoot: testInfo.outputPath('desktop'), passwordStore, rendererUrl, startLinuxDisplay })
     try {
       await use(run)
     }

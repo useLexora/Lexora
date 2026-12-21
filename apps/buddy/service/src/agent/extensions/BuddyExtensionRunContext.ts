@@ -7,6 +7,7 @@ import type { ConversationModelSelection } from '../../storage/conversationRecor
 export interface BuddyExtensionRunContext {
   actorIdentity?: BuddyExecutionIdentity
   imagePreferences?: ImagePreferencesSnapshot
+  inputMessageIds?: Set<string>
   deferQueuedInputs?: boolean
   requestModel?: Readonly<ConversationModelSelection>
   flushProjectedEvents: () => Promise<void>
@@ -21,6 +22,10 @@ export interface BuddyExtensionRunContext {
     toolCallId: string
     toolName: string
   }) => Promise<void>
+  branchId?: string
+  generation?: number
+  onRelease?: Set<() => Promise<void>>
+  cleanupDegraded?: boolean
   runId: string
   retryModelChanged?: boolean
   serviceTier?: BuddyServiceTier | null

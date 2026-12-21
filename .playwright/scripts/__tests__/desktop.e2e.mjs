@@ -6,6 +6,61 @@ import process from 'node:process'
 import { inspectWindowsPrivateDirectory as inspect } from '../../../apps/buddy/platform/filesystem/__tests__/windowsPrivateDirectoryFixture.ts'
 import { expect, test } from '../fixtures/electron.mjs'
 
+test('title bar keeps workbench buttons inside the available window controls area', async ({ buddy }) => {
+  const instance = await buddy.createInstance('title-bar')
+  const { page } = await instance.launch()
+  const panel = page.getByTestId('context-panel-toggle')
+  await expect(panel).toBeVisible()
+  const mode = { win32: 'windows-overlay', darwin: 'macos-traffic-lights' }[process.platform] ?? 'custom'
+  const native = mode !== 'custom'
+  const controls = page.locator('.desktop-title-bar [data-window-control-icon]')
+  await expect(controls).toHaveCount(native ? 0 : 3)
+  const geometry = await panel.evaluate((button) => {
+    const rect = button.getBoundingClientRect()
+    const sidebar = document.querySelector('.desktop-window-menu__sidebar-trigger').getBoundingClientRect()
+    const overlay = navigator.windowControlsOverlay
+    return {
+      mode: window.lexoraDesktop.window.controls,
+      nativeArea: overlay?.visible ? overlay.getTitlebarAreaRect().toJSON() : null,
+      left: sidebar.left,
+      right: rect.right,
+      heightDifference: Math.abs(rect.height - sidebar.height),
+      viewportWidth: document.documentElement.clientWidth,
+    }
+  })
+  expect(geometry.mode).toBe(mode)
+  expect(geometry.heightDifference).toBeLessThanOrEqual(1)
+  if (native) {
+    expect(geometry.nativeArea).not.toBeNull()
+    expect(geometry.nativeArea.width).toBeLessThan(geometry.viewportWidth)
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.nativeArea.left - 1)
+    expect(geometry.right).toBeLessThanOrEqual(geometry.nativeArea.right + 1)
+  }
+  const expanded = await panel.getAttribute('aria-expanded')
+  await panel.click()
+  await expect(panel).toHaveAttribute('aria-expanded', expanded === 'true' ? 'false' : 'true')
+})
+
+test('macOS fullscreen releases the traffic light area and closes back to a visible desktop window', async ({ buddy }) => {
+  test.skip(process.platform !== 'darwin' || !!process.env.LEXORA_TEST_EXECUTABLE_PATH, 'Requires a macOS Electron main-process fixture')
+  const instance = await buddy.createInstance('mac-fullscreen')
+  const { app, page } = await instance.launch()
+  const main = await app.browserWindow(page)
+  const area = page.locator('.desktop-title-bar__safe-area')
+  const reservedWidth = () => area.evaluate(element => document.documentElement.clientWidth - element.getBoundingClientRect().width)
+  await expect.poll(reservedWidth).toBeGreaterThan(1)
+  await main.evaluate(window => new Promise((resolve) => {
+    window.once('enter-full-screen', () => resolve(true))
+    window.setFullScreen(true)
+  }))
+  await expect.poll(reservedWidth).toBeLessThanOrEqual(1)
+  await main.evaluate(window => window.close())
+  await expect.poll(() => main.evaluate(window => [window.isFullScreen(), window.isVisible()])).toEqual([false, false])
+  await main.evaluate(window => window.show())
+  await expect.poll(reservedWidth).toBeGreaterThan(1)
+  await page.getByTestId('context-panel-toggle').click()
+})
+
 for (const firstResult of ['ready', 'cancelled']) {
   test(`sandbox setup keeps one active operation and settles its ${firstResult} result without a loading gap`, async ({ buddy }) => {
     const instance = await buddy.createInstance('sandbox-setup')

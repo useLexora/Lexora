@@ -34,7 +34,9 @@ import { seedBundledThemes } from '../../../platform/themes/bundledThemes'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { EXTENSION_IPC, extensionError, extensionManagementSchema } from '../../../shared/extensions/extensionApi'
 import { ExtensionCompatibilityError } from '../../../shared/extensions/extensionCompatibility'
+import { extensionDisplay } from '../../../shared/extensions/extensionDisplay'
 import { extensionReferenceCaptureSchema } from '../../../shared/extensions/extensionReferences'
+import { bindExtensionViewNavigation } from '../contentWindows'
 import { assertTrustedSender } from '../ipc'
 import { createCredentialVault } from '../secrets/CredentialVault'
 import { compileExtension } from './compileExtension'
@@ -42,6 +44,7 @@ import { createExtensionSpeechBackend } from './createExtensionSpeechBackend'
 import { createExtensionClipboard } from './ExtensionClipboard'
 import { processExtensionPackageInBackground } from './ExtensionPackageWorker'
 import { ExtensionProtocol } from './ExtensionProtocol'
+import { createExtensionPickers } from './ExtensionViewWindow'
 import { createInferenceHardwareProvider } from './inferenceHardware'
 import { SandboxedExtensionHost } from './SandboxedExtensionHost'
 
@@ -63,6 +66,7 @@ export function registerExtensionIpc(options: {
   get: (url: string, init: { signal: AbortSignal }) => Promise<Response>
   getDownloadSettings?: () => import('../../../shared/network/downloadSettings').DownloadSettings | undefined
   developmentDirectory?: string
+  getLanguage: () => string
   notificationsEnabled?: () => boolean
   taskActions: () => Promise<ExtensionTaskAction[]>
   invokeTaskAction: (input: ExtensionTaskActionInput) => Promise<ExtensionTaskActionResult>
@@ -92,9 +96,9 @@ export function registerExtensionIpc(options: {
   const stopProtocol = protocol.install(session.defaultSession, 'view')
   const hosts = new Set<SandboxedExtensionHost>()
   const replies = new Map<string, { kind: ExtensionWorkbenchEvent['kind'], finish: (result: ExtensionWorkbenchResult) => void }>()
-  const bound = new Map<BrowserWindow, { hide: () => void, reset: () => void, navigate: (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => void }>()
+  const bound = new Map<BrowserWindow, { unbindNavigation: () => void, hide: () => void, reset: () => void, navigate: (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => void }>()
   let desktopOwner: BrowserWindow | null = null
-  let resourcePickerOpen = false
+  const getDesktopOwner = () => desktopOwner === options.getWindow() ? desktopOwner : null
   let initializing = true
   const vault = createCredentialVault({ buddyHome: options.home, reportDiagnostic: options.record })
   const credentials = new ExtensionInferenceCredentials({
@@ -110,7 +114,8 @@ export function registerExtensionIpc(options: {
   const service = new ExtensionService(store, {
     desktopAvailable: () => false,
     documents: options.documents,
-    clipboard: createExtensionClipboard(options.getWindow),
+    clipboard: createExtensionClipboard(getDesktopOwner),
+    ...createExtensionPickers(getDesktopOwner),
     taskCleanup: options.conversationCleanup ? createExtensionTaskCleanup(options.conversationCleanup) : undefined,
     shellsChanged: options.shellsChanged,
     skillsChanged: options.skillsChanged,
@@ -150,57 +155,16 @@ export function registerExtensionIpc(options: {
     conditionRuntime: options.conditionRuntime,
     get: options.get,
     getDownloadSettings: options.getDownloadSettings,
+    getLanguage: options.getLanguage,
     compile: compileExtension,
-    selectResources: async (name, selection, signal) => {
-      const owner = window()
-      if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || resourcePickerOpen)
-        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
-      signal.throwIfAborted()
-      resourcePickerOpen = true
-      try {
-        const result = await dialog.showOpenDialog(owner, {
-          title: name,
-          properties: selection.directory ? ['openDirectory'] : selection.multiple ? ['openFile', 'multiSelections'] : ['openFile'],
-          ...(selection.directory || !selection.filters.length ? {} : { filters: selection.filters }),
-        })
-        signal.throwIfAborted()
-        return result.canceled ? [] : result.filePaths
-      }
-      finally { resourcePickerOpen = false }
-    },
-    selectShellExecutable: async (name) => {
-      const owner = window()
-      if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || resourcePickerOpen)
-        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
-      resourcePickerOpen = true
-      try {
-        const result = await dialog.showOpenDialog(owner, { title: name, properties: ['openFile'] })
-        if (owner.isDestroyed() || window() !== owner)
-          throw new Error('EXTENSION_WINDOW_UNAVAILABLE')
-        return result.canceled ? null : result.filePaths[0] ?? null
-      }
-      finally { resourcePickerOpen = false }
-    },
-    selectSavePath: async (name, suggestedName, signal) => {
-      const owner = window()
-      if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || resourcePickerOpen)
-        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
-      signal.throwIfAborted()
-      resourcePickerOpen = true
-      try {
-        const result = await dialog.showSaveDialog(owner, { title: name, defaultPath: suggestedName, properties: ['showOverwriteConfirmation', 'createDirectory'] })
-        signal.throwIfAborted()
-        return result.canceled ? null : result.filePath ?? null
-      }
-      finally { resourcePickerOpen = false }
-    },
     notify: (id, notification) => {
       if (!Notification.isSupported() || options.notificationsEnabled?.() === false)
         return false
       const record = store.installed[id]
       if (!record?.enabled)
         return false
-      const native = new Notification({ title: `${record.current.manifest.name} · ${notification.title}`, body: notification.body })
+      const { name } = extensionDisplay(record.current.manifest, options.getLanguage())
+      const native = new Notification({ title: `${name} · ${notification.title}`, body: notification.body })
       native.show()
       return true
     },
@@ -279,13 +243,15 @@ export function registerExtensionIpc(options: {
         if (desktopOwner === current)
           service.cancelUnconfirmedTaskCleanup()
       }
-      bound.set(current, { hide, reset, navigate })
+      const unbindNavigation = bindExtensionViewNavigation(current, url => getDesktopOwner() === current && protocol.validViewUrl(url))
+      bound.set(current, { unbindNavigation, hide, reset, navigate })
       current.on('hide', hide)
       const contents = current.webContents
       contents.on('will-frame-navigate', guardNavigation)
       contents.on('did-start-navigation', navigate)
       contents.on('render-process-gone', reset)
       contents.once('destroyed', () => {
+        unbindNavigation()
         bound.delete(current)
         if (desktopOwner === current) {
           for (const reply of replies.values()) reply.finish(null)
@@ -425,6 +391,7 @@ export function registerExtensionIpc(options: {
       for (const subscription of subscriptions) subscription.dispose()
       for (const reply of replies.values()) reply.finish(null)
       for (const [current, binding] of bound) {
+        binding.unbindNavigation()
         if (current.isDestroyed())
           continue
         current.off('hide', binding.hide)

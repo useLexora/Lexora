@@ -5,10 +5,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import app.uselexora.mobile.i18n.mobileText
+import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.ui.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,11 +32,11 @@ class TaskDiscoveryInstrumentedTest {
 
     @Test fun cachedHomeOpensTaskDiscoveryWithoutExposingTaskDetails() {
         val state = MobileUiState().apply {
-            tasksLoaded = true; connected = false; deviceLabel = "Fixture service"
-            tasks = listOf(JSONObject().put("id", "task").put("title", "Private task title").put("activity", "idle"))
+            taskPage.loaded = true; connected = false; deviceLabel = "Fixture service"
+            taskPage.rows = listOf(JSONObject().put("id", "task").put("title", "Private task title").put("activity", "idle"))
         }
         val actions = mutableListOf<MobileAction>()
-        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { PaperWorkbench(state, state.tasks, { action, _ -> actions.add(action) }, {}, {}) } } }
+        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { PaperWorkbench(state, { action, _ -> actions.add(action) }, {}, {}) } } }
         compose.onNodeWithText("Private task title").assertDoesNotExist()
         compose.onNodeWithTag("home-all-tasks").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.ShowTaskFilter), actions) }
@@ -42,14 +45,18 @@ class TaskDiscoveryInstrumentedTest {
     @Test fun offlineConversationShowsCachedContentOrOneConnectionHint() {
         val state = MobileUiState().apply {
             screen = MobileScreen.Conversation
-            selectedTask = JSONObject().put("title", "Offline task")
+            selectedTask = JSONObject().put("id", "one").put("title", "Offline task")
+            devices = listOf(MobileDeviceItem("fixture", "Service", "", selected = true))
+            modelLabel = "Service model"
+            configEnabled = false
             notice = mobileText(R.string.error_not_connected)
             historyHasMore = true
         }
+        val actions = mutableListOf<MobileAction>()
         compose.setContent {
             val context = androidx.compose.ui.platform.LocalContext.current
             val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
-            LexoraTheme { MobileShell(state, input, { _, _ -> }) { modifier ->
+            LexoraTheme { MobileShell(state, input, { action, _ -> actions.add(action) }) { modifier ->
                 androidx.compose.material3.Text("Cached message", modifier)
             } }
         }
@@ -59,6 +66,70 @@ class TaskDiscoveryInstrumentedTest {
         compose.runOnIdle { state.messages = listOf(JSONObject().put("id", "cached")) }
         compose.onNodeWithText("Cached message").assertIsDisplayed()
         compose.onNodeWithText(mobileText(R.string.mobile_connect_to_view_conversation)).assertDoesNotExist()
+        val reconnect = compose.onNodeWithTag("header-reconnect")
+        val model = compose.onNodeWithTag("model")
+        model.assertTextEquals("Service model").assertIsNotEnabled()
+        val position = model.fetchSemanticsNode().boundsInRoot
+        for (phase in listOf(MobileConnectionPhase.Idle, MobileConnectionPhase.Unavailable)) {
+            compose.runOnIdle { state.connectionPhase = phase }
+            reconnect.assertIsDisplayed().assertContentDescriptionEquals(mobileText(R.string.label_reconnect))
+            assertTrue(reconnect.fetchSemanticsNode().boundsInRoot.right <= compose.onNodeWithTag("task-information").fetchSemanticsNode().boundsInRoot.left)
+        }
+        reconnect.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(MobileAction.Reconnect), actions)
+            state.devices = emptyList()
+        }
+        reconnect.assertDoesNotExist()
+        assertEquals(position, model.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test fun reconnectSweepsAcrossRetryIntervalsAndLeavesTheComposerInPlace() {
+        val state = MobileUiState().apply {
+            screen = MobileScreen.Conversation
+            devices = listOf(MobileDeviceItem("fixture", "Service", "", selected = true))
+            selectedTask = JSONObject().put("id", "one").put("title", "Task")
+            messages = listOf(JSONObject().put("id", "sent"))
+            modelLabel = "Service model"
+            connected = true
+        }
+        compose.setContent {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
+            LexoraTheme { MobileShell(state, input, { _, _ -> }) { Box(it) } }
+        }
+        val model = compose.onNodeWithTag("model")
+        val line = compose.onNodeWithTag("header-reconnect-line")
+        val original = model.fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread {
+                state.connected = false
+                state.connectionPhase = MobileConnectionPhase.Connecting
+                state.showingAcceptedInput = true
+            }
+            compose.mainClock.advanceTimeBy(240)
+            line.assertDoesNotExist()
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            compose.runOnUiThread { state.connectionPhase = MobileConnectionPhase.Retrying }
+            compose.mainClock.advanceTimeBy(800)
+            line.assertIsDisplayed().assertContentDescriptionEquals(mobileText(R.string.connection_reconnecting))
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            compose.onNodeWithTag("header-sync-line").assertDoesNotExist()
+            model.assertTextEquals("Service model")
+            assertEquals(original, model.fetchSemanticsNode().boundsInRoot)
+            compose.mainClock.advanceTimeBy(3600)
+            val before = line.captureToImage().asAndroidBitmap()
+            compose.mainClock.advanceTimeBy(500)
+            val after = line.captureToImage().asAndroidBitmap()
+            try { assertFalse("The signal must still move after two cycles", before.sameAs(after)) }
+            finally { before.recycle(); after.recycle() }
+            compose.runOnUiThread { state.connected = true; state.connectionPhase = MobileConnectionPhase.Idle }
+            compose.mainClock.advanceTimeBy(320)
+            line.assertDoesNotExist()
+            compose.onNodeWithTag("header-reconnect").assertDoesNotExist()
+            assertEquals(original, model.fetchSemanticsNode().boundsInRoot)
+        } finally { compose.mainClock.autoAdvance = true }
     }
 
     @Test fun messageOnlyCacheWaitsForOnlineStructureButRemainsReadableOnFailure() {
@@ -127,9 +198,9 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText(check).assertDoesNotExist()
     }
 
-    @Test fun allTasksPrioritizeLiveWorkAndKeepPreviewsSeparateFromOutcomes() {
+    @Test fun taskRowsPreservePageOrderAndKeepPreviewsSeparateFromOutcomes() {
         val state = MobileUiState().apply {
-            tasksLoaded = true; connected = true
+            taskPage.loaded = true; connected = true
             spaces = listOf(JSONObject().put("id", "s").put("name", "Fixture space"))
         }
         val now = java.time.Instant.now()
@@ -139,13 +210,13 @@ class TaskDiscoveryInstrumentedTest {
         val running = task("Running", 25).put("activity", "running").put("previewText", "**Checking** files").put("unread", true)
         val answer = task("Answer", 35).put("activity", "running").put("pendingQuestionCount", 1)
         val both = task("Both", 45).put("activity", "awaiting_approval").put("pendingQuestionCount", 1)
-        state.tasks = listOf(idle, failed, running, answer, both)
-        compose.setContent { LexoraTheme { TaskDiscoveryPage(state, state.tasks) { _, _ -> } } }
+        state.taskPage.rows = listOf(idle, failed, running, answer, both)
+        compose.setContent { LexoraTheme { TaskDiscoveryPage(state) { _, _ -> } } }
         fun assertOrder(vararg titles: String) {
             val offsets = titles.map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
             assertTrue(offsets.zipWithNext().all { (above, below) -> above < below })
         }
-        assertOrder("Answer", "Both", "Running", "Done", "Failed")
+        assertOrder("Done", "Failed", "Running", "Answer", "Both")
         val approvalLabel = mobileText(R.string.task_pending_approval)
         val answerLabel = mobileText(R.string.task_pending_answer)
         compose.onNodeWithText("Fixture space · $approvalLabel · $answerLabel").assertIsDisplayed()
@@ -158,23 +229,23 @@ class TaskDiscoveryInstrumentedTest {
         capture("discovery-task-states.png")
         compose.runOnIdle {
             state.selectedSpaceId = "s"
-            state.tasks = listOf(JSONObject(answer.toString()).put("activity", "idle").put("pendingQuestionCount", 0).put("lastRunStatus", "cancelled").put("lastActivityAt", now.toString()), idle, failed, running, both)
+            state.taskPage.rows = listOf(JSONObject(answer.toString()).put("activity", "idle").put("pendingQuestionCount", 0).put("lastRunStatus", "cancelled").put("lastActivityAt", now.toString()), idle, failed, running, both)
         }
-        assertOrder("Both", "Running", "Answer", "Done", "Failed")
+        assertOrder("Answer", "Done", "Failed", "Running", "Both")
         compose.onNodeWithText("Fixture space", substring = true).assertDoesNotExist()
         compose.onNodeWithText(mobileText(R.string.task_last_run_stopped)).assertIsDisplayed()
         compose.onNodeWithText("PR #718").assertIsDisplayed()
     }
 
     @Test fun partialEmptySearchKeepsContinuationAndOfflineSearchDeclaresItsScope() {
-        val state = MobileUiState().apply { connected = true; tasksLoaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
+        val state = MobileUiState().apply { connected = true; taskPage.loaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
         var continued = false
         compose.setContent {
             LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) {
-                TaskDiscoveryPage(state, emptyList()) { action, payload ->
+                TaskDiscoveryPage(state) { action, payload ->
                     if (action == MobileAction.SearchTasks) {
                         state.discovery.query = payload!!.getString("query")
-                        state.discovery.resultScope = "false:null"
+                        state.discovery.resultScope = "false:workbenchOverview"
                         state.discovery.partial = true
                         state.discovery.cursor = "next-page"
                         state.discovery.loading = false
@@ -194,13 +265,43 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText(mobileText(R.string.mobile_search_cached_summaries)).assertIsDisplayed()
     }
 
+    @Test fun continuationLoadsNearTheEndAndFailureWaitsForExplicitRetry() {
+        val state = MobileUiState().apply {
+            connected = true
+            taskPage.loaded = true
+            taskPage.nextCursor = "second-page"
+            taskPage.rows = (1..50).map { JSONObject().put("id", "task-$it").put("title", "Task $it") }
+        }
+        var continuations = 0
+        compose.setContent { LexoraTheme { Box(Modifier.width(360.dp).height(600.dp)) {
+            TaskDiscoveryPage(state) { action, _ ->
+                when (action) {
+                    MobileAction.LoadTaskPage -> { continuations++; state.taskPage.error = "Page failed" }
+                    MobileAction.RetryTaskPage -> {
+                        state.taskPage.error = ""; state.taskPage.nextCursor = null
+                        state.taskPage.rows = state.taskPage.rows + JSONObject().put("id", "next").put("title", "Next task")
+                    }
+                    else -> Unit
+                }
+            }
+        } } }
+        compose.runOnIdle { assertEquals(0, continuations) }
+        compose.onNodeWithTag("task-list").performScrollToIndex(49)
+        compose.onNodeWithText("Page failed").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, continuations); assertEquals(50, state.taskPage.rows.size) }
+        compose.onNodeWithText(mobileText(R.string.label_retry)).performClick()
+        compose.onNodeWithTag("task-list").performScrollToIndex(50)
+        compose.onNodeWithText("Next task").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, continuations) }
+    }
+
     @Test fun archivedReadAndRestoreRemainSeparateActions() {
         val state = MobileUiState().apply {
-            connected = true; tasksLoaded = true; discovery.archiveSupported = true; discovery.archived = true; discovery.archiveLoaded = true
-            discovery.archiveItems = listOf(JSONObject().put("id", "archived-task").put("title", "Archived fixture").put("revision", "7"))
+            connected = true; taskPage.loaded = true; discovery.archiveSupported = true; discovery.archived = true
+            taskPage.rows = listOf(JSONObject().put("id", "archived-task").put("title", "Archived fixture").put("revision", "7"))
         }
         val actions = mutableListOf<MobileAction>()
-        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { TaskDiscoveryPage(state, emptyList()) { action, _ -> actions.add(action) } } } }
+        compose.setContent { LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) { TaskDiscoveryPage(state) { action, _ -> actions.add(action) } } } }
         capture("discovery-archived.png")
         compose.onNodeWithText("Archived fixture").performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.OpenArchivedTask), actions) }
@@ -246,15 +347,21 @@ class TaskDiscoveryInstrumentedTest {
     }
 
     @Test fun pairedButUnsynchronizedServiceRetriesDataWithoutAnotherScan() {
-        val state = MobileUiState().apply { pairingPhase = "syncing"; connected = true; syncFailure = "Fixture sync failed" }
+        val state = MobileUiState().apply { pairingPhase = "syncing"; connected = true; syncFailure = "Fixture sync failed"; overviewError = "Other sync error" }
         val actions = mutableListOf<MobileAction>()
         compose.setContent { LexoraTheme { PairingStatusPanel(state) { actions.add(it) } } }
-        compose.onNodeWithText(mobileText(R.string.mobile_pairing_sync)).assertIsDisplayed()
+        val panelText = SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and hasAnyAncestor(hasTestTag("pairing-status"))
+        compose.onAllNodes(panelText, useUnmergedTree = true).assertCountEquals(4)
+        compose.onNodeWithText(mobileText(R.string.mobile_service_paired)).assertIsDisplayed()
         compose.onNodeWithText("Fixture sync failed").assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.review_close)).assertIsDisplayed()
         capture("pairing-sync-failed.png")
         compose.onNodeWithText(mobileText(R.string.label_scan_to_connect)).assertDoesNotExist()
         compose.onNodeWithText(mobileText(R.string.label_retry)).performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.Refresh), actions); state.pairingPhase = "ready"; state.syncFailure = "" }
         compose.onNodeWithText(mobileText(R.string.mobile_pairing_done)).assertIsDisplayed()
+        compose.onAllNodes(panelText, useUnmergedTree = true).assertCountEquals(3)
+        compose.onNodeWithText(mobileText(R.string.review_close)).performClick()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.Refresh, MobileAction.ClosePairing), actions) }
     }
 }

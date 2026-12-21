@@ -102,7 +102,6 @@ class SettingsUiInstrumentedTest {
         val state = MobileUiState().apply {
             screen = MobileScreen.Conversation
             connected = true
-            connectionLabel = "已连接服务"
             deviceLabel = "设计工作室"
             selectedTask = JSONObject().put("id", "task").put("title", "整理移动端体验与接续方案：完整任务标题")
             selectedTaskSpaceLabel = "移动产品体验与日常创作工作空间：长名称保持单行显示"

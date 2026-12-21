@@ -36,6 +36,16 @@ class MobileSkinModelsTest {
                 }
                 assertEquals(palette.getJSONObject("colors").getString("canvas"), palette.getJSONObject("variables").getString("--buddy-surface-canvas"))
                 assertEquals(palette.getJSONObject("colors").getString("link"), palette.getJSONObject("variables").getString("--link-color"))
+                val variant = skin.variant(dark)
+                val latest = requireNotNull(variant.returnToLatest)
+                assertEquals(skin.id == "mecha-armor", latest.cutCorners)
+                assertEquals(skin.id == "paper", latest.softShadow)
+                assertEquals(skin.id == "mecha-armor", latest.accentBar != null)
+                val readerVars = variant.readerAppearance().getJSONObject("variables")
+                assertEquals(if (latest.cutCorners) "cut" else "rounded", readerVars.getString("--reader-latest-shape"))
+                assertEquals(latest.border, readerVars.getString("--reader-latest-border"))
+                assertEquals(latest.icon, readerVars.getString("--reader-latest-icon"))
+                assertFalse(palette.getJSONObject("variables").has("--reader-latest-shape"))
             }
         }
         assertNull(skins.single { it.id == "paper" }.variant(false).home)
@@ -84,6 +94,9 @@ class MobileSkinModelsTest {
             { it.getJSONObject("variants").getJSONObject("light").getJSONObject("palette").getJSONObject("colors").remove("accent") },
             { it.getJSONObject("variants").getJSONObject("light").getJSONObject("palette").getJSONObject("colors").put("accent", "#fff") },
             { it.getJSONObject("variants").getJSONObject("dark").getJSONObject("palette").getJSONObject("variables").remove("--ms-background") },
+            { it.getJSONObject("variants").getJSONObject("light").getJSONObject("returnToLatest").put("offset", 3.5) },
+            { it.getJSONObject("variants").getJSONObject("light").getJSONObject("returnToLatest").put("shadow", "glow") },
+            { it.getJSONObject("variants").getJSONObject("light").getJSONObject("returnToLatest").put("icon", "#fff") },
         )
         for (change in cases) assertThrows(IllegalArgumentException::class.java) { BuiltinSkin.parse(paper().apply(change)) }
     }

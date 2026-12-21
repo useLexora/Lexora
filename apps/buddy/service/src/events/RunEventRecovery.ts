@@ -1,5 +1,5 @@
 export const RUN_EVENT_PROJECTION_VERSION = 3
-export const RUN_EVENT_COMPACTION_VERSION = 1
+export const RUN_EVENT_COMPACTION_VERSION = 2
 
 export interface RunEventCheckpoint {
   fileFingerprint: string

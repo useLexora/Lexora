@@ -3,7 +3,6 @@ import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '.
 import type { ExtensionSkillDescriptor } from '../../../shared/extensions/extensionSkills'
 import type { ImagePreferences } from '../../../shared/images/imagePreferences'
 import type { BuddyPermissionMode } from '../../../shared/permissions/permissionMode'
-import type { PetExecuteSequenceParams, PetExecuteSequenceResult } from '../../../shared/runtime/petProtocol'
 import type { RuntimePreferences } from '../../../shared/runtime/runtimePreferences'
 import type { DesktopOpenIntent, DesktopOpenResult } from '../../../shared/service/localServiceProtocol'
 import type { SkillInstallPreview } from '../../../shared/skills/skillApi'
@@ -36,6 +35,7 @@ export interface WebSecretStore {
 
 export interface RuntimePlatform {
   openDesktop?: (intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>
+  sshPasswords?: { read: (id: string) => Promise<string>, available: (id: string) => Promise<boolean> }
   privateNetworkSecrets?: { read: (id: string) => Promise<unknown | null>, write: (id: string, value: unknown) => Promise<void> }
   createCredentials: () => Pick<HostCredentialStore, keyof HostCredentialStore>
   connectorSecrets: ConnectorSecretStore
@@ -68,7 +68,6 @@ export interface RuntimePlatform {
   getFollowUpBehavior?: () => Promise<'queue' | 'steer'>
   openExternal: (url: string) => Promise<void>
   presentBrowser?: (source: BrowserPresentationSource) => Promise<void>
-  executePetSequence: (input: PetExecuteSequenceParams) => Promise<PetExecuteSequenceResult>
   subscribeWake: (wake: () => void) => () => void
   bindInternal: (services: {
     attachments: Parameters<typeof registerAttachmentRpc>[0]['service']

@@ -7,10 +7,12 @@ import type { BuddyToolDisclosurePolicy } from '../../agent/extensions/discovery
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { ConnectorRepository, McpServerRecord, McpServerWrite } from '../../storage/connectorRepository'
 import type { ManagedCapabilityRecord, ManagedCapabilityRepository } from '../../storage/managedCapabilityRepository'
+import type { SessionToolResults } from '../../toolResults/SessionToolResults'
 import type { ConnectorSecretStore } from './McpCredentialChanges'
 import type { McpConnectionEvent, McpConnectorDetails, McpConnectorEvent } from './mcpEvents'
 import type { McpServerConfig } from './mcpSchemas'
 import type { McpResultWriter } from './mcpToolResults'
+import type { McpToolScope } from './mcpToolScope'
 import { createHash, randomUUID } from 'node:crypto'
 import { connectorCredentialSchema } from '../../../../shared/connectors/connectorCredentials'
 import { managedMcpCredentialTarget } from '../../../../shared/connectors/managedMcp'
@@ -26,6 +28,15 @@ import { McpToolNames } from './mcpToolNames'
 import { waitForMcpOperation } from './waitForMcpOperation'
 
 export type { ConnectorSecretStore } from './McpCredentialChanges'
+
+export type { McpToolScope } from './mcpToolScope'
+
+const MCP_SCOPE_RESOURCE_ID = 'mcp:scope'
+
+export function mcpToolScope(resources: readonly BuddyCapabilityResourceRevision[]): McpToolScope | undefined {
+  const scope = resources.find(resource => resource.source === 'connector' && resource.id === MCP_SCOPE_RESOURCE_ID)?.revision
+  return scope === 'all' || scope === 'workspace' || scope === 'http-only' ? scope : undefined
+}
 
 export interface McpConnectorServiceOptions {
   connectors: ConnectorRepository
@@ -100,11 +111,11 @@ export class McpConnectorService {
   readonly onDidChangeConnection: Event<McpConnectionEvent> = (listener, options) => this.#manager.onDidChange(listener, options)
 
   start(): void { this.#manager.start() }
-  async prepareForRun(signal: AbortSignal): Promise<void> {
+  async prepareForRun(signal: AbortSignal, scope: McpToolScope = 'all'): Promise<void> {
     if (this.#quiescing)
       throw new McpClientError('MCP_SERVER_UNAVAILABLE')
     signal.throwIfAborted()
-    const pending = this.list().filter(record => this.#manager.available(record.id, this.#manager.generation(record.id)) && this.state(record.id).updatedAt === null).map(record => this.#manager.refresh(record.id))
+    const pending = this.#availableConnectors(scope).filter(record => this.state(record.id).updatedAt === null).map(record => this.#manager.refresh(record.id))
     await waitForMcpOperation(Promise.allSettled(pending), signal)
     signal.throwIfAborted()
   }
@@ -422,27 +433,40 @@ export class McpConnectorService {
     this.#manager.setState(id, 'needs_auth', 'MCP_AUTHENTICATION_CANCELLED')
   }
 
-  resourceRevisions(): readonly BuddyCapabilityResourceRevision[] {
-    return copyEventSnapshot(this.list().filter(record => this.#manager.available(record.id, this.#manager.generation(record.id))).map(record => ({
-      source: 'connector' as const,
-      id: record.id,
-      revision: createHash('sha256').update(JSON.stringify([this.#manager.generation(record.id), this.#manager.catalogRevision(record.id), record.name, record.toolNamespace, record.toolExposure])).digest('hex'),
-    })))
+  #availableConnectors(scope: McpToolScope, connectors = this.list()) {
+    return connectors.filter(record => record.enabled && (scope === 'all' || scope === 'workspace' || record.transport === 'streamable-http')
+      && this.#manager.available(record.id, this.#manager.generation(record.id)))
   }
 
-  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter): BuddyMcpTools {
+  resourceRevisions(scope: McpToolScope = 'all'): readonly BuddyCapabilityResourceRevision[] {
+    return this.#resourceRevisions(scope, this.#availableConnectors(scope))
+  }
+
+  #resourceRevisions(scope: McpToolScope, connectors: readonly McpServerRecord[]): readonly BuddyCapabilityResourceRevision[] {
+    return copyEventSnapshot([
+      { source: 'connector' as const, id: MCP_SCOPE_RESOURCE_ID, revision: scope },
+      ...connectors.map(record => ({
+        source: 'connector' as const,
+        id: record.id,
+        revision: createHash('sha256').update(JSON.stringify([this.#manager.generation(record.id), this.#manager.catalogRevision(record.id), record.transport, record.name, record.toolNamespace, record.toolExposure])).digest('hex'),
+      })),
+    ])
+  }
+
+  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter, scope: McpToolScope = 'all', results?: SessionToolResults): BuddyMcpTools {
     const classifications = new Map<string, BuddyToolClassification>()
     const diagnostics: BuddyMcpTools['diagnostics'] = []
     const tools: ToolDefinition[] = []
     const disclosure: BuddyToolDisclosurePolicy[] = []
     const availability = new Map<string, () => boolean>()
-    const resourceRevisions = this.resourceRevisions()
     const connectors = this.list()
+    const selected = this.#availableConnectors(scope, connectors)
+    const resourceRevisions = this.#resourceRevisions(scope, selected)
     const names = this.#toolNames.assign(connectors.map(connector => ({ serverId: connector.id, namespace: connector.toolNamespace, toolNames: this.#manager.catalog(connector.id).map(tool => tool.name) })))
-    for (const connector of connectors.filter(record => record.enabled)) {
+    for (const connector of selected) {
       const generation = this.#manager.generation(connector.id)
-      if (!this.#manager.available(connector.id, generation))
-        continue
+      const binding = { generation, exposure: connector.toolExposure, transport: connector.transport }
+      const available = () => this.#manager.toolAvailable(connector.id, binding)
       const result = createMcpTools({
         serverId: connector.id,
         serverName: connector.name,
@@ -451,22 +475,21 @@ export class McpConnectorService {
         generation,
         tools: this.#manager.catalog(connector.id),
         toolNames: names.get(connector.id),
-        callTool: (tool, parameters, signal, onProgress) => this.#manager.callTool(connector.id, { generation, exposure: connector.toolExposure }, tool, parameters, signal, onProgress),
-        writeResult,
+        callTool: (tool, parameters, signal, onProgress) => this.#manager.callTool(connector.id, binding, tool, parameters, signal, onProgress),
+        writeResult: scope === 'all' ? writeResult : undefined,
+        workspaceTransport: scope === 'all' ? undefined : connector.transport,
+        stdioCwd: connector.cwd,
+        sessionResultWriter: scope !== 'all' && results ? () => results.writer(available) : undefined,
       })
-      for (const tool of result.tools) {
-        availability.set(tool.name, () => {
-          const current = this.#connectors.findById(connector.id)
-          return connector.toolExposure !== 'hidden' && this.#manager.available(connector.id, generation) && current?.toolExposure === connector.toolExposure
-        })
-      }
+      for (const tool of result.tools)
+        availability.set(tool.name, available)
       tools.push(...result.tools)
       disclosure.push(result.disclosure)
       diagnostics.push(...result.diagnostics)
       for (const [name, classification] of result.classifications)
         classifications.set(name, classification)
     }
-    return { resourceRevisions: copyEventSnapshot(resourceRevisions), classifications, diagnostics, tools, disclosure, available: name => availability.get(name)?.() ?? false }
+    return { resourceRevisions, classifications, diagnostics, tools, disclosure, available: name => availability.get(name)?.() ?? false }
   }
 
   async suspendPlatform(): Promise<void> {

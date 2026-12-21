@@ -34,7 +34,7 @@ export function useModelProvidersStore(options: UseModelProvidersStoreOptions): 
   const syncingProviderId = shallowRef<string | null>(null)
   const modelProviderError = shallowRef<string | null>(null)
 
-  const models = computed(() => filterAvailableModels(providers.value, registeredModels.value))
+  const chatModels = computed(() => filterAvailableChatModels(providers.value, registeredModels.value))
   const defaultModelId = computed(() => defaultModelSelection.value
     ? modelKey(defaultModelSelection.value)
     : null)
@@ -115,8 +115,8 @@ export function useModelProvidersStore(options: UseModelProvidersStoreOptions): 
       registeredModels.value = nextModels
       defaultModelSelection.value = nextDefaultModel
       modelSnapshot.value = nextSnapshot
-      if (!nextDefaultModel && models.value[0]) {
-        const model = models.value[0]
+      if (!nextDefaultModel && chatModels.value[0]) {
+        const model = chatModels.value[0]
         const reasoning = resolveConcreteEffort(model, null)
         await persistDefaultModel({
           modelId: model.modelId,
@@ -488,7 +488,7 @@ export function useModelProvidersStore(options: UseModelProvidersStoreOptions): 
     loadModelCatalog,
     loginProvider,
     logoutProvider,
-    models: readonly(models),
+    chatModelCatalog: { models: readonly(chatModels), providers: readonly(providers) },
     modelSnapshot: readonly(modelSnapshot),
     mutatingProviderId: readonly(mutatingProviderId),
     openModelSnapshotDirectory,
@@ -517,7 +517,7 @@ export function useModelProvidersStore(options: UseModelProvidersStoreOptions): 
   }
 }
 
-export function filterAvailableModels(
+export function filterAvailableChatModels(
   providers: ReadonlyArray<LocalProvider>,
   models: ReadonlyArray<LocalRuntimeModelOption>,
 ): ReadonlyArray<LocalRuntimeModelOption> {

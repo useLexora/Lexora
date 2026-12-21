@@ -3,18 +3,22 @@ import type { LocalSkill, LocalSkillCatalog, SkillDetail, SkillDirectoryRequest,
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { SkillRepository } from '../storage/skillRepository'
 import type { SpaceRepository } from '../storage/spaceRepository'
+import type { LinuxSkillFiles } from './linuxSkillSource'
 import type { PluginSkillSource } from './PluginSkillSource'
 import { readdir, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { inferFileMimeType, isImageMimeType } from '../../../shared/files/fileMimeTypes'
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
+import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { readFilePreview } from '../files/readFilePreview'
 import { resolveMediaPreview } from '../files/resolveMediaPreview'
+import { isLinuxSkillPath, linuxSkillSource, skillScopeKey } from './linuxSkillSource'
 import { isWithin, readSkillDocument, requireSkillPath, SkillError } from './skillFiles'
 
 interface InspectionOptions {
   agentDirectory: string
+  files?: LinuxSkillFiles
   builtinSkillsDirectories?: readonly string[]
   paths: BuddyDataPaths
   repository: SkillRepository
@@ -24,6 +28,7 @@ interface InspectionOptions {
 }
 
 interface InspectionTarget {
+  linux?: NonNullable<ReturnType<typeof linuxSkillSource>>
   skill: LocalSkill
   spaceId: string | null
   scopeKey: string
@@ -46,7 +51,7 @@ export class SkillInspector {
 
   async get(spaceId: string | null, id: string): Promise<SkillDetail> {
     const target = await this.#target(spaceId, id)
-    const document = await readSkillDocument(target.filePath, target.root)
+    const document = target.linux ? await target.linux.readDocument(target.filePath) : await readSkillDocument(target.filePath, target.root)
     await this.#assertCurrent(target)
     return copyEventSnapshot({
       skill: { ...target.skill, name: document.name, description: document.description },
@@ -63,6 +68,11 @@ export class SkillInspector {
       if (input.path)
         throw new SkillError('SKILL_INVALID')
       return { entries: [{ name: basename(target.filePath), path: basename(target.filePath), kind: 'file', unavailable: false }], nextCursor: null }
+    }
+    if (target.linux) {
+      const page = await target.linux.listFiles(target.filePath, input.path, input.cursor)
+      await this.#assertCurrent(target)
+      return page
     }
     const path = await this.#filePath(target, input.path)
     const entries = (await readdir(path, { withFileTypes: true }))
@@ -88,6 +98,11 @@ export class SkillInspector {
 
   async readFile(input: SkillFileTarget) {
     const target = await this.#target(input.spaceId, input.id)
+    if (target.linux) {
+      const preview = await target.linux.readFile(target.filePath, input.path)
+      await this.#assertCurrent(target)
+      return preview
+    }
     const path = await this.#filePath(target, input.path)
     const query = new URLSearchParams({ spaceId: input.spaceId ?? '', id: input.id, path: input.path })
     const preview = await readFilePreview(target.root, path, { image: `lexora-file://skill-preview/?${query}` })
@@ -113,6 +128,8 @@ export class SkillInspector {
   }
 
   async #filePath(target: InspectionTarget, path: string) {
+    if (target.linux)
+      throw new SkillError('SKILL_SOURCE_UNAVAILABLE')
     if (isAbsolute(path) || path.includes('\\') || path.split('/').includes('..') || path.includes('\0'))
       throw new SkillError('SKILL_INVALID')
     if (basename(target.filePath) !== 'SKILL.md' && path !== basename(target.filePath))
@@ -140,9 +157,16 @@ export class SkillInspector {
       allowedRoot = (await this.#options.plugins.assertCurrent(entry, false)).root
     }
     else if (entry.managedBy === 'directory') {
-      const directory = spaceId ? this.#options.spaces.findById(spaceId)?.primaryDirectory : null
+      const space = spaceId ? this.#options.spaces.findById(spaceId) : null
+      const directory = space?.primaryDirectory
       if (!directory?.resourcesTrustedAt || directory.revokedAt)
         throw new SkillError('SKILL_NOT_FOUND')
+      if (linuxWorkspaceOf(space)) {
+        const linux = linuxSkillSource(space, this.#options.files)
+        if (!linux || !isLinuxSkillPath(directory.canonicalRoot, skill.filePath))
+          throw new SkillError('SKILL_SOURCE_UNAVAILABLE')
+        return { skill, spaceId, scopeKey, linux, root: posix.dirname(skill.filePath), filePath: skill.filePath, installationPath }
+      }
       const sourceRoot = ['.agents', '.pi'].map(name => join(directory.canonicalRoot, name, 'skills')).find(root => isWithin(root, entry.filePath))
       if (sourceRoot)
         allowedRoot = await requireSkillPath(directory.canonicalRoot, sourceRoot)
@@ -179,7 +203,7 @@ export class SkillInspector {
     const space = spaceId ? this.#options.spaces.findById(spaceId) : null
     if (spaceId && (!space || space.revokedAt))
       throw new SkillError('SKILL_NOT_FOUND')
-    return JSON.stringify(space?.primaryDirectory ?? null)
+    return skillScopeKey(space)
   }
 
   async #assertCurrent(target: InspectionTarget) {

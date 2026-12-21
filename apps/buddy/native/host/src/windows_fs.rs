@@ -141,3 +141,10 @@ pub fn extended_path(path: &Path) -> io::Result<Vec<u16>> {
     };
     Ok(path.as_os_str().encode_wide().chain(Some(0)).collect())
 }
+
+pub fn is_wsl_share(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _)
+            if server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")))
+}

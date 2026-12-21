@@ -55,13 +55,13 @@ provide(markdownHtmlContextKey, {
 
 const smoothStreamingOptions = {
   minCharsPerSecond: 30,
-  maxCharsPerSecond: 180,
-  targetLatencyMs: 1_200,
-  catchUpLatencyMs: 800,
-  catchUpThreshold: 480,
+  maxCharsPerSecond: 1_000,
+  targetLatencyMs: 300,
+  catchUpLatencyMs: 160,
+  catchUpThreshold: 120,
   maxCommitFps: 30,
   startDelayMs: 40,
-  maxCharsPerCommit: 6,
+  maxCharsPerCommit: 40,
 } satisfies SmoothMarkdownStreamOptions
 
 const reducedMotion = usePreferredReducedMotion()
@@ -218,6 +218,16 @@ const animateStreaming = computed(() => (
   height: auto;
   vertical-align: middle;
 }
+
+.buddy-chat-markdown-host :deep(.buddy-remote-image-trigger) {
+  margin-inline-start: 0.5em;
+  background: transparent;
+  color: var(--buddy-accent-solid);
+  border: 0;
+  cursor: pointer;
+  font-size: 0.85em;
+}
+.buddy-chat-markdown-host :deep(.buddy-remote-image-trigger:hover) { text-decoration: underline; }
 
 .buddy-chat-markdown-host :deep(.buddy-markdown-html-img-fallback),
 .buddy-chat-markdown-host :deep(.buddy-markdown-html-img-blocked),

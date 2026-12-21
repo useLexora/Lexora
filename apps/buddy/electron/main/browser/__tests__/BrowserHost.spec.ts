@@ -30,11 +30,17 @@ describe('browserHost sessions and navigation', () => {
       expect(fixture.host.getState(session.sessionId)).toMatchObject({
         status: 'loading',
         documentVersion: (ready.documentVersion ?? 0) + 1,
+        url: ready.url,
+        pendingUrl: 'https://example.com/next',
       })
+      fixture.webContents.emit('did-redirect-navigation', {}, 'https://different.test/', false, true)
+      fixture.webContents.emit('did-redirect-navigation', {}, 'https://frame.test/', false, false)
+      expect(fixture.host.getState(session.sessionId)).toMatchObject({ pendingUrl: 'https://different.test/', url: ready.url, security: ready.security })
       fixture.webContents.currentUrl = 'https://example.com/next'
       fixture.webContents.emit('did-navigate', {}, fixture.webContents.currentUrl)
       fixture.webContents.emit('did-stop-loading')
       expect(fixture.host.getState(session.sessionId)).toMatchObject({ status: 'ready', url: 'https://example.com/next' })
+      expect(fixture.host.getState(session.sessionId).pendingUrl).toBeUndefined()
     }
     finally {
       fixture.host.dispose()
@@ -48,7 +54,7 @@ describe('browserHost sessions and navigation', () => {
     const navigation = fixture.host.navigate(session.sessionId, 'https://example.com/docs')
 
     expect(fixture.host.getState(session.sessionId)).toMatchObject({ status: 'loading', error: null })
-    expect(fixture.onStateChanged).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'loading' }))
+    expect(fixture.onStateChanged).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'loading', pendingUrl: 'https://example.com/docs', url: 'about:blank' }))
 
     const page = fixture.createPage(fixture.host.getGuestDescriptor(session.sessionId))
     const guard = createDeferred<unknown>()
@@ -63,6 +69,27 @@ describe('browserHost sessions and navigation', () => {
     guard.resolve({})
     await expect(navigation).resolves.toMatchObject({ status: 'ready', url: 'https://example.com/docs' })
     fixture.host.dispose()
+  })
+
+  it('keeps the first submitted destination provisional and blocks it if the prewarmed chooser guard fails', async () => {
+    const fixture = createFixture()
+    try {
+      fixture.createPage.mockReturnValueOnce(undefined as never)
+      const { sessionId } = fixture.host.ensureSession(null, 'address')
+      const page = fixture.createPage(fixture.host.getGuestDescriptor(sessionId))
+      page.currentUrl = ''
+      const guard = createDeferred<unknown>()
+      page.debugger.sendCommand.mockImplementationOnce(() => guard.promise)
+      fixture.host.attachGuest(sessionId, page as never)
+      await vi.waitFor(() => expect(page.currentUrl).toBe('about:blank'))
+      const opening = fixture.host.navigate(sessionId, 'https://example.test/slow')
+      expect(fixture.host.getState(sessionId)).toMatchObject({ url: 'about:blank', pendingUrl: 'https://example.test/slow', security: { kind: 'blank' } })
+      guard.reject(new Error('interception unavailable'))
+      await expect(opening).rejects.toMatchObject({ code: 'BROWSER_NAVIGATION_BLOCKED', reason: 'FILE_CHOOSER_GUARD_UNAVAILABLE' })
+      expect(page.currentUrl).toBe('about:blank')
+      expect(fixture.host.getState(sessionId).pendingUrl).toBeUndefined()
+    }
+    finally { fixture.host.dispose() }
   })
 
   it('publishes attachment timeout errors and allows retry after a late guest attachment', async () => {

@@ -29,7 +29,6 @@ export function useDesktopShellState(settings: ApplicationSettings, api: LexoraD
     appInfo: readonly(appInfo),
     appSidebarCollapsed,
     navigationLayout,
-    platformCapabilities: computed(() => appInfo.value?.capabilities ?? null),
     initialize,
     setAppSidebarCollapsed,
   }

@@ -78,7 +78,7 @@ async function mountSidebar(platform: DesktopAppInfo['platform'] | null, experim
   return { root, appInfo, installed, language, entry }
 }
 
-const badgeSelector = '[data-testid="settings-experimental-tag"]'
+const badgeSelector = `a[href="/plugins/${moduleId}"] [data-testid="settings-experimental-tag"]`
 
 describe('settings experimental entry', () => {
   it.each(['linux', 'win32', null] as const)('keeps the entry unmarked on %s', async (platform) => {

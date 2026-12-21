@@ -16,20 +16,22 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
           }
         : undefined,
       canUpdatePermissionSettings: composer.canUpdatePermissionSettings.value,
-      canSend: execution.canSend.value && !execution.isMutatingBranch.value,
+      canSend: !props.workspaceUnavailable && execution.canSend.value && !execution.isMutatingBranch.value,
       composerContent: composer.composerContent.value,
       contextUsage: composer.contextUsage.value,
       draft: composer.draft.value,
       draftId: composer.draftId.value,
       editorKey: composer.editorKey.value,
       resources: composer.resources.value,
+      isLinuxWorkspace: composer.isLinuxWorkspace.value,
       rejectedResourceIds: composer.rejectedResourceIds,
       beginImport: composer.beginImport,
       importPastedText: composer.importPastedText,
+      restoreHistoryInput: composer.restoreHistoryInput,
       readResourceText: composer.readResourceText,
       selectSource: composer.selectSource,
-      isRunning: Boolean(execution.inputExecution.value || execution.activeRun.value || execution.stoppingRunId.value),
-      isStopping: Boolean(execution.stoppingRunId.value || execution.inputExecution.value?.stopping),
+      isRunning: composer.target.value.kind === 'conversation_branch' && Boolean(execution.inputExecution.value || execution.activeRun.value || execution.stoppingRunId.value),
+      isStopping: composer.target.value.kind === 'conversation_branch' && Boolean(execution.stoppingRunId.value || execution.inputExecution.value?.stopping),
       isSelectingFiles: composer.isSelectingFiles.value,
       isSending: execution.isSending.value || execution.isMutatingBranch.value,
       isUpdatingPermissionSettings: composer.isUpdatingPermissionSettings.value,
@@ -49,6 +51,8 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
   })
 
   async function sendMessage(payload: ChatComposerSubmitPayload): Promise<void> {
+    if (props.checkWorkspace && !await props.checkWorkspace())
+      return
     const execution = props.execution
     await (execution.editingMessageId.value ? execution.submitEditedMessage(payload) : execution.send(payload))
   }

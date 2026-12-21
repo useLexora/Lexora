@@ -1,9 +1,12 @@
 import type { Event, ListenerErrorHandler } from '../../../shared/events/Emitter'
 import type { LocalSkill, LocalSkillCatalog, SkillDirectoryRequest, SkillFileTarget, SkillInstallPreview, SkillOrigin, SkillPreviewInput, SkillReference } from '../../../shared/skills/skillApi'
+import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { RuntimeRequestRegistrar } from '../rpc/runtimeRequest'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { SkillInstallation, SkillRepository } from '../storage/skillRepository'
-import type { SpaceRepository } from '../storage/spaceRepository'
+import type { SpaceRecord, SpaceRepository } from '../storage/spaceRepository'
+import type { DesktopSkillReference } from './desktopSkill'
+import type { LinuxSkillFiles } from './linuxSkillSource'
 import type { PluginSkillProvider } from './PluginSkillSource'
 import type { SkillEvent, SkillEventDetails } from './skillEvents'
 import type { LoadedSkill } from './skillFiles'
@@ -11,12 +14,15 @@ import type { ResolvedSkill, SkillMetadata } from './SkillPackageCache'
 import type { SkillSourceVersion } from './SkillSourceCache'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, join, posix, relative } from 'node:path'
 import { Emitter, filterEvent } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { extensionCommandNamespace } from '../../../shared/extensions/extensionCommands'
 import { isSkillAvailable, skillInvocationName, skillsRpc } from '../../../shared/skills/skillApi'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { registerRuntimeRequest } from '../rpc/runtimeRequest'
+import { assertDesktopSkillEntry, assertDesktopSkillText, isDesktopSkillPath } from './desktopSkill'
+import { linuxSkillSource, skillScopeKey } from './linuxSkillSource'
 import { pluginSkillReferenceRevision, PluginSkillSource } from './PluginSkillSource'
 import { validateSkillForAuthoring } from './skillAuthoringValidation'
 import { discoverSkillFiles, readSkill, requireSkillPath, SkillError, skillIdentity } from './skillFiles'
@@ -26,6 +32,7 @@ import { SkillPackageCache } from './SkillPackageCache'
 import { SkillSourceCache } from './SkillSourceCache'
 
 export interface BuddySkillResolution {
+  readonly desktopSkills?: readonly DesktopSkillReference[]
   readonly diagnostics: LocalSkillCatalog['diagnostics']
   readonly paths: readonly string[]
   readonly readRoots: readonly string[]
@@ -35,15 +42,24 @@ export interface BuddySkillResolution {
 }
 
 export interface BuddyMaterializedSkill {
-  baseDirectory: string
+  baseDirectory: string | null
   body: string
-  filePath: string
+  filePath: string | null
   name: string
   reference: SkillReference
 }
 
+type SkillSelection = string | SkillReference | { requiredId: string }
+type SkillTarget = (LinuxWorkspace & { cwd?: string, scopeKey?: string }) | null
+
+export function skillTargetForSpace(space: SpaceRecord | null): SkillTarget {
+  const workspace = linuxWorkspaceOf(space)
+  return workspace ? { ...workspace, scopeKey: skillScopeKey(space) } : null
+}
+
 interface SkillServiceOptions {
   agentDirectory: string
+  files?: LinuxSkillFiles
   builtinSkillsDirectories?: readonly string[]
   pluginSkills?: PluginSkillProvider
   spaces: SpaceRepository
@@ -53,6 +69,8 @@ interface SkillServiceOptions {
 }
 
 interface Candidate {
+  unavailableOnLinux?: boolean
+  pluginRoot?: string
   allowedRoot: string | null
   entry: LocalSkill
   loaded: SkillMetadata | null
@@ -61,6 +79,8 @@ interface Candidate {
 }
 
 interface ResolvedCatalog {
+  readonly linux: boolean
+  readonly projectError?: SkillError['code']
   readonly candidates: readonly Readonly<Candidate>[]
   readonly catalog: LocalSkillCatalog
   readonly sources: readonly SkillSourceVersion[]
@@ -148,58 +168,156 @@ export class SkillService {
     })
   }
 
-  loadForSpace(spaceId: string | null): Promise<BuddySkillResolution> {
-    return this.#track(async () => this.#sessionResolution(await this.#resolve(spaceId, true)))
+  loadForSpace(spaceId: string | null, expected?: SkillTarget): Promise<BuddySkillResolution> {
+    return this.#track(async () => {
+      const target = skillTargetForSpace(this.#requireSpace(spaceId))
+      const catalog = await this.#resolve(spaceId, true, expected)
+      const resolution = this.#sessionResolution(catalog)
+      if (!target || !spaceId || !catalog.linux || catalog.projectError)
+        return resolution
+      const desktopSkills = catalog.candidates
+        .filter(({ entry }) => entry.managedBy !== 'directory' && isSkillAvailable(entry))
+        .map(({ entry }) => this.#desktopSkill(spaceId, target, entry))
+      return Object.freeze({ ...resolution, desktopSkills: Object.freeze(desktopSkills) })
+    })
   }
 
-  materializeForSpace(spaceId: string | null, selections: readonly (string | SkillReference)[]): Promise<BuddyMaterializedSkill[]> {
+  #desktopSkill(spaceId: string, target: NonNullable<SkillTarget>, entry: LocalSkill): DesktopSkillReference {
+    let packageRevision: string | undefined
+    const owner: DesktopSkillReference['owner'] = entry.plugin ? `plugin:${entry.plugin.extensionId}` : entry.managedBy === 'application' ? 'application' : entry.spaceId ? 'space' : 'global'
+    return Object.freeze({
+      ...reference(entry),
+      description: entry.description,
+      owner,
+      manualOnly: entry.status === 'manual_only',
+      read: (path: string, signal: AbortSignal) => this.#track(async () => {
+        signal.throwIfAborted()
+        if (this.#quiescing)
+          throw new SkillError('SKILL_CHANGED')
+        if (!isDesktopSkillPath(path))
+          throw new SkillError('SKILL_INVALID')
+        const { candidates, linux, projectError } = await this.#resolve(spaceId, true, target, true)
+        const candidate = candidates.find(item => item.entry.id === entry.id)
+        if (!linux || projectError || !candidate || !isSkillAvailable(candidate.entry)
+          || candidate.entry.managementRevision !== entry.managementRevision || candidate.entry.status !== entry.status) {
+          throw new SkillError('SKILL_CHANGED')
+        }
+        const state = this.#resolutionKey(spaceId, true)
+        const generation = this.#currentGeneration(spaceId)
+        const loaded = await this.#loadInstalledSkill(candidate, true)
+        if (loaded.referenceRevision !== candidate.loaded?.referenceRevision)
+          throw new SkillError('SKILL_CHANGED')
+        const text = path === 'SKILL.md' ? loaded.body : await this.#packages.readDesktopResource(loaded, path, signal)
+        assertDesktopSkillText(text, this.#privateRoots(candidate))
+        if (entry.plugin)
+          await this.#plugins.assertCurrent(entry, true)
+        signal.throwIfAborted()
+        if (this.#quiescing || this.#currentGeneration(spaceId) !== generation || this.#resolutionKey(spaceId, true) !== state || (packageRevision && packageRevision !== loaded.revision))
+          throw new SkillError('SKILL_CHANGED')
+        packageRevision = loaded.revision
+        return text
+      }),
+    })
+  }
+
+  #privateRoots({ entry, allowedRoot, pluginRoot }: Readonly<Candidate>): string[] {
+    const roots = [this.#options.paths.root, this.#options.agentDirectory]
+    if (allowedRoot)
+      roots.push(allowedRoot)
+    if (entry.origin?.kind === 'directory')
+      roots.push(entry.origin.location)
+    if (pluginRoot)
+      roots.push(pluginRoot)
+    return roots
+  }
+
+  async #loadInstalledSkill(candidate: Readonly<Candidate>, linux: boolean) {
+    const { entry, allowedRoot } = candidate
+    if (!allowedRoot)
+      throw new SkillError('SKILL_NOT_FOUND')
+    if (entry.plugin)
+      await this.#plugins.assertCurrent(entry, true)
+    if (await realpath(allowedRoot) !== allowedRoot)
+      throw new SkillError('SKILL_CHANGED')
+    if (linux)
+      await assertDesktopSkillEntry(entry, allowedRoot)
+    const loaded = await this.#packages.load(entry.filePath, allowedRoot)
+    if (linux) {
+      if (entry.managedBy === 'user') {
+        const installation = this.#record(entry.id)
+        if (!installation.enabled || installation.revision !== loaded.revision || installation.path !== loaded.path
+          || dirname(dirname(dirname(loaded.path))) !== join(allowedRoot, entry.id)) {
+          throw new SkillError('SKILL_CHANGED')
+        }
+      }
+      assertDesktopSkillText(loaded.body, this.#privateRoots(candidate))
+    }
+    return loaded
+  }
+
+  materializeForSpace(spaceId: string | null, selections: readonly SkillSelection[], expected?: SkillTarget): Promise<BuddyMaterializedSkill[]> {
     if (this.#quiescing)
       return Promise.reject(new SkillError('SKILL_CHANGED'))
     const request = copyEventSnapshot(selections)
-    return this.#track(() => this.#materializeForSpace(spaceId, request))
+    return this.#track(() => this.#materializeForSpace(spaceId, request, expected))
   }
 
-  async #materializeForSpace(spaceId: string | null, selections: readonly (string | SkillReference)[]): Promise<BuddyMaterializedSkill[]> {
+  async #materializeForSpace(spaceId: string | null, selections: readonly SkillSelection[], expected?: SkillTarget): Promise<BuddyMaterializedSkill[]> {
     if (!selections.length)
       return []
-    const { candidates } = await this.#resolve(spaceId, true)
+    const scope = skillScopeKey(this.#requireSpace(spaceId))
+    const { candidates, linux, projectError } = await this.#resolve(spaceId, true, expected, true)
+    const space = this.#requireSpace(spaceId)
+    if (scope !== skillScopeKey(space))
+      throw new SkillError('SKILL_CHANGED')
     const state = this.#resolutionKey(spaceId, true)
+    const project = linux ? linuxSkillSource(space, this.#options.files) : null
     const selected = new Map<string, BuddyMaterializedSkill>()
     for (const selection of selections) {
       const matches = candidates.filter(item => typeof selection === 'string'
-        ? isSkillAvailable(item.entry) && skillInvocationName(item.entry) === selection
-        : item.entry.id === selection.id)
+        ? (isSkillAvailable(item.entry) || (item.unavailableOnLinux && item.entry.status === 'invalid')) && skillInvocationName(item.entry) === selection
+        : item.entry.id === ('requiredId' in selection ? selection.requiredId : selection.id))
       if (matches.length > 1)
         throw new SkillError('SKILL_NAME_COLLISION')
       const candidate = matches[0]
-      if (candidate && !isSkillAvailable(candidate.entry))
-        throw new SkillError('SKILL_CHANGED')
-      if (!candidate?.allowedRoot)
+      if (projectError && (typeof selection === 'string' || !candidate))
+        throw new SkillError(projectError)
+      if (!candidate)
         throw new SkillError('SKILL_NOT_FOUND')
+      if (candidate.unavailableOnLinux)
+        throw new SkillError('SKILL_SOURCE_UNAVAILABLE')
+      if (!isSkillAvailable(candidate.entry))
+        throw new SkillError('SKILL_CHANGED')
       const name = skillInvocationName(candidate.entry)
+      const remote = linux && candidate.entry.managedBy === 'directory'
       let loaded: ResolvedSkill
       try {
-        if (candidate.entry.plugin)
-          await this.#plugins.assertCurrent(candidate.entry, true)
-        if (await realpath(candidate.allowedRoot) !== candidate.allowedRoot)
-          throw new SkillError('SKILL_CHANGED')
-        loaded = await this.#packages.load(candidate.entry.filePath, candidate.allowedRoot)
+        if (remote) {
+          if (!project)
+            throw new SkillError('SKILL_SOURCE_UNAVAILABLE')
+          loaded = await project.readDocument(candidate.entry.filePath)
+        }
+        else {
+          loaded = await this.#loadInstalledSkill(candidate, linux)
+        }
       }
       catch (error) {
-        this.#sources.clear()
+        if (!linux)
+          this.#sources.clear()
         this.#invalidateResolutions(spaceId)
         throw error
       }
       if (loaded.referenceRevision !== (candidate.loaded?.referenceRevision ?? candidate.referenceRevision)) {
-        this.#sources.clear()
+        if (!remote)
+          this.#sources.clear()
         this.#invalidateResolutions(spaceId)
         throw new SkillError('SKILL_CHANGED')
       }
-      if (typeof selection !== 'string' && (
+      if (typeof selection !== 'string' && !('requiredId' in selection) && (
         selection.id !== candidate.entry.id
         || selection.name !== name
         || (selection.revision !== candidate.referenceRevision && (candidate.entry.plugin || selection.revision !== loaded.revision))
-        || (selection.packageRevision && selection.packageRevision !== loaded.revision)
+        || (selection.packageRevision && (remote || selection.packageRevision !== loaded.revision))
       )) {
         throw new SkillError('SKILL_CHANGED')
       }
@@ -208,9 +326,9 @@ export class SkillService {
       selected.set(candidate.entry.id, {
         name,
         body: loaded.body,
-        filePath: candidate.entry.filePath,
-        baseDirectory: loaded.baseDirectory,
-        reference: reference(candidate.entry, candidate.referenceRevision, loaded.revision),
+        filePath: linux && !remote ? null : candidate.entry.filePath,
+        baseDirectory: linux && !remote ? null : loaded.baseDirectory,
+        reference: reference(candidate.entry, candidate.referenceRevision, remote ? undefined : loaded.revision),
       })
     }
     if (this.#resolutionKey(spaceId, true) !== state)
@@ -474,19 +592,25 @@ export class SkillService {
     this.#events.dispose()
   }
 
-  async #resolve(spaceId: string | null, lightweight = false): Promise<ResolvedCatalog> {
+  async #resolve(spaceId: string | null, lightweight = false, expected?: SkillTarget, reuseLinuxCatalog = false): Promise<ResolvedCatalog> {
     if (this.#disposed)
       throw new SkillError('SKILL_CHANGED')
     const space = this.#requireSpace(spaceId)
-    const scope = JSON.stringify(space?.primaryDirectory ?? null)
+    const linux = linuxWorkspaceOf(space)
+    const scope = skillScopeKey(space)
+    if (expected !== undefined && (!sameLinuxWorkspace(linux, expected ?? undefined)
+      || (expected?.cwd && expected.cwd !== space?.primaryDirectory?.canonicalRoot)
+      || (expected?.scopeKey && expected.scopeKey !== scope))) {
+      throw new SkillError('SKILL_CHANGED')
+    }
     await this.#plugins.refresh()
-    if (JSON.stringify(this.#requireSpace(spaceId)?.primaryDirectory ?? null) !== scope)
+    if (skillScopeKey(this.#requireSpace(spaceId)) !== scope)
       throw new SkillError('SKILL_CHANGED')
     const cacheId = this.#resolutionCacheId(spaceId, lightweight)
     const state = this.#resolutionKey(spaceId, lightweight)
     const generation = this.#currentGeneration(spaceId)
     const key = JSON.stringify([state, generation])
-    const cached = this.#resolved.get(cacheId)
+    const cached = linux && !reuseLinuxCatalog ? undefined : this.#resolved.get(cacheId)
     if (cached?.key === key && this.#sources.isCurrent(cached.result.sources)) {
       if (this.#resolutionKey(spaceId, lightweight) !== state)
         throw new SkillError('SKILL_CHANGED')
@@ -494,22 +618,24 @@ export class SkillService {
         return cached.result
     }
     if (this.#currentGeneration(spaceId) !== generation)
-      return this.#resolve(spaceId, lightweight)
+      return this.#resolve(spaceId, lightweight, expected)
     const pending = this.#resolutions.get(key)
     if (pending)
       return pending
     const resolving = this.#resolveCatalog(spaceId, lightweight).then((result) => {
       if (this.#disposed)
         throw new SkillError('SKILL_CHANGED')
-      if (JSON.stringify(this.#requireSpace(spaceId)?.primaryDirectory ?? null) !== scope)
+      if (skillScopeKey(this.#requireSpace(spaceId)) !== scope)
         throw new SkillError('SKILL_CHANGED')
       if (this.#currentGeneration(spaceId) !== generation)
-        return this.#resolve(spaceId, lightweight)
+        return this.#resolve(spaceId, lightweight, expected)
       if (this.#resolutionKey(spaceId, lightweight) !== state)
         throw new SkillError('SKILL_CHANGED')
       const accepted = copyEventSnapshot(result)
-      if (lightweight)
+      if (lightweight && !result.projectError)
         this.#resolved.set(cacheId, { key, result: accepted })
+      else if (result.projectError)
+        this.#resolved.delete(cacheId)
       this.#acceptCatalog(spaceId, lightweight, scope, accepted)
       return accepted
     }).finally(() => {
@@ -546,15 +672,17 @@ export class SkillService {
     clearTimeout(this.#refreshTimer)
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = undefined
-      for (const scope of this.#resources.keys())
-        void this.#track(() => this.#resolve(scope, true)).catch(() => {})
+      for (const scope of this.#resources.keys()) {
+        if (!scope || !linuxWorkspaceOf(this.#options.spaces.findById(scope)))
+          void this.#track(() => this.#resolve(scope, true)).catch(() => {})
+      }
     }, 30)
     this.#refreshTimer.unref()
   }
 
   #resolutionKey(spaceId: string | null, lightweight: boolean) {
     const space = this.#requireSpace(spaceId)
-    return JSON.stringify([spaceId, space?.primaryDirectory ?? null, this.#options.repository.list().filter(record => record.spaceId === null || record.spaceId === spaceId), this.#options.repository.hasActiveRuns(null), spaceId && this.#options.repository.hasActiveRuns(spaceId), lightweight, this.#plugins.revision])
+    return JSON.stringify([spaceId, skillScopeKey(space), this.#options.repository.list().filter(record => record.spaceId === null || record.spaceId === spaceId), this.#options.repository.hasActiveRuns(null), spaceId && this.#options.repository.hasActiveRuns(spaceId), lightweight, this.#plugins.revision])
   }
 
   async #resolveCatalog(spaceId: string | null, lightweight = false) {
@@ -562,12 +690,14 @@ export class SkillService {
     const diagnostics: Array<{ code: 'SKILL_INVALID' | 'SKILL_NAME_COLLISION' | 'SKILL_PATH_OUTSIDE_SOURCE' | 'SKILL_SOURCE_UNREADABLE', message: string, path?: string }> = []
     const candidates: Candidate[] = []
     const sourceVersions: SkillSourceVersion[] = []
+    const linux = !!linuxWorkspaceOf(space)
     const legacyRoot = join(this.#options.agentDirectory, 'skills')
-    await mkdir(legacyRoot, { recursive: true, mode: 0o700 })
+    if (!linux)
+      await mkdir(legacyRoot, { recursive: true, mode: 0o700 })
     const sources = [
       ...(this.#options.builtinSkillsDirectories ?? []).map(root => ({ root, allowedRoot: root, kind: 'application' as const })),
-      { root: legacyRoot, allowedRoot: this.#options.agentDirectory, kind: 'external' as const },
-      ...(space?.primaryDirectory?.resourcesTrustedAt
+      ...linux ? [] : [{ root: legacyRoot, allowedRoot: this.#options.agentDirectory, kind: 'external' as const }],
+      ...(!linux && space?.primaryDirectory?.resourcesTrustedAt
         ? ['.agents', '.pi'].map(name => ({ root: join(space.primaryDirectory!.canonicalRoot, name, 'skills'), allowedRoot: space.primaryDirectory!.canonicalRoot, kind: 'directory' as const }))
         : []),
     ]
@@ -586,7 +716,7 @@ export class SkillService {
         for (const { path, skill } of entries) {
           try {
             const loaded = lightweight ? skill : await this.#packages.load(path, root)
-            if (!loaded)
+            if (!loaded || (linux && (loaded.path !== path || root !== source.root)))
               throw new SkillError('SKILL_INVALID')
             const discoveredId = skillIdentity(source.kind === 'application' ? `application:${loaded.name}` : `${source.kind}:${path}`)
             const installation = source.kind === 'external'
@@ -594,24 +724,7 @@ export class SkillService {
               : undefined
             const id = installation?.id ?? discoveredId
             if (source.kind === 'directory') {
-              candidates.push({ allowedRoot: root, loaded, priority: 1, referenceRevision: loaded.referenceRevision, entry: {
-                id,
-                name: loaded.name,
-                description: loaded.description,
-                source: 'directory',
-                spaceId,
-                managedBy: 'directory',
-                enabled: true,
-                status: loaded.manualOnly ? 'manual_only' : 'available',
-                shadowedBy: null,
-                revision: loaded.revision,
-                referenceRevision: loaded.referenceRevision,
-                filePath: path,
-                origin: null,
-                canRemove: false,
-                canUpdate: false,
-                busy: false,
-              } })
+              candidates.push(directoryCandidate(id, spaceId, path, loaded.name, loaded, root))
             }
             else {
               const existing = existingRecords.get(id)
@@ -668,24 +781,7 @@ export class SkillService {
             diagnostics.push({ code: 'SKILL_INVALID', message: 'Skill metadata or bundled resources are invalid.', path })
             if (source.kind === 'directory') {
               const name = basename(path) === 'SKILL.md' ? basename(dirname(path)) : basename(path, '.md')
-              candidates.push({ allowedRoot: root, loaded: null, priority: 1, referenceRevision: 'invalid', entry: {
-                id: skillIdentity(`directory:${path}`),
-                name,
-                description: '',
-                source: 'directory',
-                spaceId,
-                managedBy: 'directory',
-                enabled: true,
-                status: 'invalid',
-                shadowedBy: null,
-                revision: 'invalid',
-                referenceRevision: 'invalid',
-                filePath: path,
-                origin: null,
-                canRemove: false,
-                canUpdate: false,
-                busy: false,
-              } })
+              candidates.push(directoryCandidate(skillIdentity(`directory:${path}`), spaceId, path, name, null, root))
             }
           }
         }
@@ -696,7 +792,24 @@ export class SkillService {
         diagnostics.push({ code: error instanceof SkillError ? 'SKILL_PATH_OUTSIDE_SOURCE' : 'SKILL_SOURCE_UNREADABLE', message: 'A skill source could not be read within its allowed directory.', path: source.root })
       }
     }
-    const records = this.#options.repository.list().filter(record => !record.spaceId || record.spaceId === spaceId)
+    const project = linuxSkillSource(space, this.#options.files)
+    let projectError: SkillError['code'] | undefined
+    if (project) {
+      const documents = await project.discover().catch((error: unknown) => {
+        if (!(error instanceof SkillError))
+          throw error
+        projectError = error.code
+        diagnostics.push({ code: 'SKILL_SOURCE_UNREADABLE', message: 'The Linux project skill directory could not be fully inspected.' })
+        return []
+      })
+      for (const { id, loaded, path } of documents) {
+        if (!loaded)
+          diagnostics.push({ code: 'SKILL_INVALID', message: 'The Linux skill document could not be read.', path })
+        const name = loaded?.name ?? (posix.basename(path) === 'SKILL.md' ? posix.basename(posix.dirname(path)) : posix.basename(path, '.md'))
+        candidates.push(directoryCandidate(id, spaceId, path, name, loaded, null))
+      }
+    }
+    const records = this.#options.repository.list().filter(record => (!record.spaceId || record.spaceId === spaceId) && !(linux && record.managedBy === 'external'))
     const installedDocuments = new Map<string, SkillMetadata | null>()
     if (lightweight) {
       for (const scope of new Set(records.filter(record => record.managedBy === 'user').map(record => record.spaceId))) {
@@ -775,6 +888,7 @@ export class SkillService {
       const revision = pluginSkillReferenceRevision(descriptor.revision, loaded?.referenceRevision ?? 'invalid')
       candidates.push({
         allowedRoot,
+        pluginRoot: descriptor.root,
         loaded,
         priority: 3,
         referenceRevision: revision,
@@ -803,9 +917,9 @@ export class SkillService {
     await this.#plugins.refresh()
     const winners = new Map<string, string>()
     for (const candidate of candidates.sort((a, b) => a.priority - b.priority || a.entry.filePath.localeCompare(b.entry.filePath))) {
-      if (candidate.entry.plugin)
+      const winner = winners.get(skillInvocationName(candidate.entry))
+      if (candidate.entry.plugin && (!linux || !winner))
         continue
-      const winner = winners.get(candidate.entry.name)
       if (winner) {
         candidate.entry = { ...candidate.entry, status: 'shadowed', shadowedBy: winner }
         diagnostics.push({ code: 'SKILL_NAME_COLLISION', message: 'A higher-priority skill with the same name takes precedence.', path: candidate.entry.filePath })
@@ -814,6 +928,17 @@ export class SkillService {
     }
     const installations = new Map(this.#options.repository.list().map(record => [record.id, record]))
     for (const candidate of candidates) {
+      if (linux && candidate.entry.managedBy !== 'directory' && isSkillAvailable(candidate.entry)) {
+        try {
+          await assertDesktopSkillEntry(candidate.entry, candidate.allowedRoot)
+          assertDesktopSkillText(`${skillInvocationName(candidate.entry)}\n${candidate.entry.description}`, this.#privateRoots(candidate))
+        }
+        catch {
+          candidate.unavailableOnLinux = true
+          candidate.entry = { ...candidate.entry, status: 'invalid' }
+          diagnostics.push({ code: 'SKILL_SOURCE_UNREADABLE', message: 'This desktop Skill cannot be safely read from a Linux session.' })
+        }
+      }
       const { entry } = candidate
       const installation = installations.get(entry.id)
       const managementRevision = createHash('sha256').update(JSON.stringify([entry.id, entry.filePath, candidate.referenceRevision, installation?.revision ?? null])).digest('hex')
@@ -822,7 +947,7 @@ export class SkillService {
     const skills = [...candidates].sort((a, b) => a.entry.name.localeCompare(b.entry.name) || a.priority - b.priority || a.entry.id.localeCompare(b.entry.id)).map(candidate => candidate.entry)
     const revision = createHash('sha256').update(JSON.stringify(skills.map(({ id, revision, managementRevision, status, enabled }) => ({ id, revision, managementRevision, status, enabled })))).digest('hex')
     const catalog = { skills, diagnostics, revision }
-    return { candidates, catalog, sources: sourceVersions }
+    return { candidates, catalog, sources: sourceVersions, linux, projectError }
   }
 
   async #currentSkill(spaceId: string | null, id: string, revision: string, action: 'enable' | 'remove') {
@@ -973,27 +1098,57 @@ export class SkillService {
     this.#events.fireBatch(events)
   }
 
-  #sessionResolution({ catalog, candidates }: ResolvedCatalog): BuddySkillResolution {
+  #sessionResolution({ catalog, candidates, linux, projectError }: ResolvedCatalog): BuddySkillResolution {
     const effective = candidates.filter(candidate => isSkillAvailable(candidate.entry))
-    const revision = createHash('sha256').update(JSON.stringify(effective.map(candidate => ({
+    const discoverable = linux ? effective.filter(candidate => candidate.entry.managedBy === 'directory') : effective
+    const revision = createHash('sha256').update(projectError ?? '').update(JSON.stringify(effective.map(candidate => ({
       id: candidate.entry.id,
       revision: candidate.referenceRevision,
       status: candidate.entry.status,
       enabled: candidate.entry.enabled,
       filePath: candidate.entry.filePath,
+      managementRevision: linux && candidate.entry.managedBy !== 'directory' ? candidate.entry.managementRevision : undefined,
     })))).digest('hex')
     return copyEventSnapshot({
-      diagnostics: catalog.diagnostics,
-      paths: effective.map(candidate => candidate.entry.filePath),
-      readRoots: [...new Set(effective.map(candidate => dirname(candidate.entry.filePath)))],
+      diagnostics: linux ? catalog.diagnostics.map(({ code, message }) => ({ code, message })) : catalog.diagnostics,
+      paths: discoverable.map(candidate => candidate.entry.filePath),
+      readRoots: linux ? [] : [...new Set(effective.map(candidate => dirname(candidate.entry.filePath)))],
       references: effective.map(candidate => reference(candidate.entry, candidate.referenceRevision)),
       revision,
-      skills: effective.map(candidate => candidate.entry).sort((a, b) => a.name.localeCompare(b.name)),
+      skills: discoverable.map(candidate => candidate.entry).sort((a, b) => a.name.localeCompare(b.name)),
     })
   }
 
   #event(spaceId: string | null, detail: SkillEventDetails): SkillEvent {
     return copyEventSnapshot({ ...detail, sourceId: this.sourceId, sequence: ++this.#sequence, generation: this.#currentGeneration(spaceId), spaceId })
+  }
+}
+
+function directoryCandidate(id: string, spaceId: string | null, path: string, name: string, loaded: SkillMetadata | null, allowedRoot: string | null): Candidate {
+  const referenceRevision = loaded?.referenceRevision ?? 'invalid'
+  return {
+    allowedRoot,
+    loaded,
+    priority: 1,
+    referenceRevision,
+    entry: {
+      id,
+      name,
+      description: loaded?.description ?? '',
+      source: 'directory',
+      spaceId,
+      managedBy: 'directory',
+      enabled: true,
+      status: !loaded ? 'invalid' : loaded.manualOnly ? 'manual_only' : 'available',
+      shadowedBy: null,
+      revision: loaded?.revision ?? 'invalid',
+      referenceRevision,
+      filePath: path,
+      origin: null,
+      canRemove: false,
+      canUpdate: false,
+      busy: false,
+    },
   }
 }
 
@@ -1005,9 +1160,34 @@ function reference(
   return { id: skill.id, name: skillInvocationName(skill), revision, ...(packageRevision ? { packageRevision } : {}) }
 }
 
+function escapeSkillAttribute(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+export function hasFrozenSkillPrompt(prompt: string, skill: BuddyMaterializedSkill): boolean {
+  if (prompt.includes(formatBuddySkillPrompt(skill)))
+    return true
+  return skill.filePath === null && prompt.includes([
+    `<skill name="${escapeSkillAttribute(skill.name)}">`,
+    'These are instructions only. No Skill directory or supporting files are available on the Linux target.',
+    '',
+    skill.body,
+    '</skill>',
+  ].join('\n'))
+}
+
 export function formatBuddySkillPrompt(skill: BuddyMaterializedSkill): string {
-  const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  return [`<skill name="${escape(skill.name)}" location="${escape(skill.filePath)}">`, `References are relative to ${skill.baseDirectory}.`, '', skill.body, '</skill>'].join('\n')
+  const name = escapeSkillAttribute(skill.name)
+  if (skill.filePath === null) {
+    return [
+      `<skill name="${name}" id="${escapeSkillAttribute(skill.reference.id)}">`,
+      'Desktop Core instructions only. This package is not on the Linux target. If available, use lexora_skill_read with this skillId for relative references. Do not copy, upload, run scripts or reinterpret desktop commands on Linux without separate user authorization.',
+      '',
+      skill.body,
+      '</skill>',
+    ].join('\n')
+  }
+  return [`<skill name="${name}" location="${escapeSkillAttribute(skill.filePath)}">`, `References are relative to ${skill.baseDirectory}.`, '', skill.body, '</skill>'].join('\n')
 }
 
 export function registerSkillCatalogRpc(rpc: RuntimeRequestRegistrar, service: SkillService): () => void {

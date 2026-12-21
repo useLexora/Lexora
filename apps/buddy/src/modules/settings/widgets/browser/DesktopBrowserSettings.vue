@@ -2,19 +2,20 @@
 import type { DesktopBrowserApi, LexoraConfigPatch } from '@buddy-electron/shared/desktopApi'
 import type { ApplicationSettingsProps } from '../app/typing'
 import { BROWSER_ZOOM_FACTORS } from '@buddy-shared/browser/browserPreferences'
-import { NButton, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
-import { computed, shallowRef } from 'vue'
+import { NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
-import DesktopBrowserClearDataDialog from './DesktopBrowserClearDataDialog.vue'
+import DesktopBrowserDataSettings from './DesktopBrowserDataSettings.vue'
+import DesktopBrowserDownloadSettings from './DesktopBrowserDownloadSettings.vue'
+import DesktopBrowserPasswordSettings from './DesktopBrowserPasswordSettings.vue'
 import DesktopNetworkPermissions from './DesktopNetworkPermissions.vue'
 
-const props = defineProps<ApplicationSettingsProps & { browser: Pick<DesktopBrowserApi, 'getDataSummary' | 'clearData'> }>()
+const props = defineProps<ApplicationSettingsProps & { browser: DesktopBrowserApi }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
-const clearing = shallowRef(false)
 const { pending: pendingFields, save } = useSettingMutation<'browser'>(
   patch => props.updateSettings(patch),
   () => message.error(t('desktop.settings.saveFailed')),
@@ -23,10 +24,6 @@ const pending = computed(() => pendingFields.value.has('browser'))
 const linkOpeningOptions = computed(() => [
   { label: t('desktop.browser.linkOpeningInApp'), value: 'in-app' },
   { label: t('desktop.browser.linkOpeningSystem'), value: 'system' },
-])
-const screenshotOptions = computed(() => [
-  { label: t('desktop.browser.screenshotFile'), value: 'file' },
-  { label: t('desktop.browser.screenshotClipboard'), value: 'clipboard' },
 ])
 const zoomOptions = BROWSER_ZOOM_FACTORS.map(value => ({ label: `${Math.round(value * 100)}%`, value }))
 
@@ -42,17 +39,17 @@ function update(patch: LexoraConfigPatch) {
         {{ t('desktop.browser.preferences') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.linkOpening')" :description="t('desktop.browser.linkOpeningDescription')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.linkOpening')">
           <NSelect v-bind="controlAttrs" :value="config.browser.linkOpening" :options="linkOpeningOptions" :disabled="pending" @update:value="update({ browser: { linkOpening: $event } })" />
         </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.screenshotDestination')" :description="t('desktop.browser.screenshotDescription')">
-          <NSelect v-bind="controlAttrs" :value="config.browser.screenshotDestination" :options="screenshotOptions" :disabled="pending" @update:value="update({ browser: { screenshotDestination: $event } })" />
-        </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.defaultZoom')" :description="t('desktop.browser.defaultZoomDescription')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.defaultZoom')">
           <NSelect v-bind="controlAttrs" :value="config.browser.defaultZoomFactor" :options="zoomOptions" :disabled="pending" @update:value="update({ browser: { defaultZoomFactor: $event } })" />
         </DesktopSettingRow>
       </DesktopSettingsGroup>
     </section>
+    <DesktopBrowserDownloadSettings :language="language" :browser="browser" :value="config.browser" :pending="pending" :save="browser => update({ browser })" />
+    <DesktopBrowserPasswordSettings :language="language" :api="browser.passwords" />
+    <DesktopBrowserDataSettings :language="language" :browser="browser" />
     <DesktopNetworkPermissions :value="config.browser.networkPermissions" :language="language" :pending="pending" :save="networkPermissions => update({ browser: { networkPermissions } })" />
     <section class="grid gap-[0.8rem]">
       <h2 class="m-0 text-[0.92rem]">
@@ -77,18 +74,5 @@ function update(patch: LexoraConfigPatch) {
         </DesktopSettingRow>
       </DesktopSettingsGroup>
     </section>
-    <section class="grid gap-[0.8rem]">
-      <h2 class="m-0 text-[0.92rem]">
-        {{ t('desktop.browser.data') }}
-      </h2>
-      <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.clearData')" :description="t('desktop.browser.clearDataDescription')" toggle>
-          <NButton v-bind="controlAttrs" @click="clearing = true">
-            {{ t('desktop.browser.clearData') }}
-          </NButton>
-        </DesktopSettingRow>
-      </DesktopSettingsGroup>
-    </section>
-    <DesktopBrowserClearDataDialog v-if="clearing" :language="language" :browser="browser" @close="clearing = false" />
   </section>
 </template>

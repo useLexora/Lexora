@@ -2,6 +2,8 @@
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { ShallowRef } from 'vue'
+import type { RestoreHistoryInput } from '../../../state/composer/restoreHistoryInput'
 import type { ComposerResourceView } from '../../../state/composer/typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCommands'
@@ -13,8 +15,10 @@ import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, getChatComposerResourceIds } from '@/modules/prompt-input'
 import { replaceChatComposerDocument } from '@/modules/prompt-input/editor/chatComposerResourceEditing'
 import { CHAT_COMPOSER_CLIPBOARD_TYPE, insertChatComposerResources, insertChatComposerSessionReferences } from '@/modules/prompt-input/ui'
+import { contentWindowScopeKey } from '@/platform/desktop/useContentWindowScope'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { copyReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
+import { writeChatUserClipboard } from '../../../model/transcript/chatUserClipboard'
 import { useChatComposer } from '../useChatComposer'
 
 const cleanups: (() => void)[] = []
@@ -46,11 +50,14 @@ function skillOption(name: string, description: string): ChatPromptContextOption
 }
 
 async function mountComposer(options: {
+  restoreHistoryInput?: RestoreHistoryInput
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   selectSource?: (source: BuddyComposerSource) => Promise<string | null>
   model?: LocalRuntimeModelOption
   commands?: WorkbenchCommandPort
+  ownerDocument?: ShallowRef<Document>
 } = {}) {
+  const deepSearch = shallowRef(false)
   const chineseInputTriggers = shallowRef(false)
   const canSend = shallowRef(true)
   const content = shallowRef(createChatComposerContentFromText(''))
@@ -69,8 +76,10 @@ async function mountComposer(options: {
   const component = defineComponent({
     setup() {
       composer = useChatComposer({
+        restoreHistoryInput: options.restoreHistoryInput,
         pasteTextAsAttachment: shallowRef(true),
         chineseInputTriggers,
+        deepSearch,
         canSend,
         composerContent: content,
         draft,
@@ -108,6 +117,8 @@ async function mountComposer(options: {
       return () => h(component)
     },
   }))
+  if (options.ownerDocument)
+    app.provide(contentWindowScopeKey, { ownerDocument: options.ownerDocument })
   app.mount(root)
   await nextTick()
   await nextTick()
@@ -128,10 +139,70 @@ async function mountComposer(options: {
     editor.view.dom.dispatchEvent(event)
     return event
   }
-  return { chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
+  return { root, deepSearch, chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
 
 describe('chat composer editing', () => {
+  it('reattaches the document-bound editor and submits the same draft from a second document', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const child = iframe.contentDocument!
+    const ownerDocument = shallowRef(document)
+    const flow = await mountComposer({ ownerDocument })
+    flow.editor.commands.insertContent('before')
+    ownerDocument.value = child
+    child.body.append(flow.root)
+    await nextTick()
+    expect(flow.editor.view.root).toBe(child)
+    flow.editor.commands.insertContent(' after')
+    flow.keydown('Enter')
+    expect(flow.sent).toEqual(['before after'])
+    expect(flow.draft.value).toBe('before after')
+    ownerDocument.value = document
+    document.body.append(flow.root)
+    await nextTick()
+    expect(flow.editor.view.root).toBe(document)
+    expect(flow.editor.getText()).toBe('before after')
+    iframe.remove()
+  })
+
+  it.each(['unavailable', 'draft-switch'] as const)('does not lose the readable paste or attach it to a different draft: %s', async (mode) => {
+    const waiting = deferred<null>()
+    const flow = await mountComposer({ restoreHistoryInput: () => waiting.promise })
+    const clipboard: Record<string, string> = {}
+    await writeChatUserClipboard({
+      id: 'source',
+      role: 'user',
+      conversationId: 'task',
+      branchId: 'branch',
+      createdAt: '2026-01-01T00:00:00Z',
+      runId: null,
+      attachments: [],
+      content: { resourceSnapshots: [], userContent: { version: 1, panelResourceIds: [], body: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(1700) }, { type: 'session_ref', sessionId: 'session' }] }], sessionReferences: [{ id: 'session', title: 'Source task' }] } },
+    }, 'branch', 'zh-CN', async (text, html) => {
+      clipboard['text/plain'] = text
+      clipboard['text/html'] = html!
+    })
+    flow.editor.commands.insertContent('before')
+    expect(flow.paste(clipboard).defaultPrevented).toBe(true)
+    expect(flow.composer.canSubmit.value).toBe(false)
+    flow.keydown('Enter')
+    expect(flow.sent).toHaveLength(0)
+    if (mode === 'draft-switch')
+      flow.draftId.value = 'another'
+    waiting.resolve(null)
+    if (mode === 'unavailable') {
+      await vi.waitFor(() => expect(flow.editor.getText()).toBe(`before${clipboard['text/plain']}`))
+      expect(flow.composer.pasteIssueMessage.value).toContain('已粘贴为文本')
+      expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
+      flow.editor.commands.undo()
+      expect(flow.editor.getText()).toBe('before')
+    }
+    else {
+      await nextTick()
+      expect(flow.editor.getText()).not.toContain('Source task')
+    }
+  })
   it.each([
     { name: 'browser address with an HTML title', text: 'https://example.com/docs', html: '<a href="https://example.com/docs">Documentation</a>' },
     { name: 'URL query and fragment', text: 'https://example.com/search?q=a%20b&lang=zh#result', html: '<a href="https://example.com/search?q=a%20b&amp;lang=zh#result">Search results</a>' },
@@ -360,9 +431,9 @@ describe('chat composer editing', () => {
     flow.editor.view.dom.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(flow.editor.getJSON()).toEqual(before)
-    expect(flow.composer.quotePasteLimitMessage.value).toContain('每条消息最多 16 条引用')
+    expect(flow.composer.pasteIssueMessage.value).toContain('每条消息最多 16 条引用')
     flow.draftId.value = 'another-draft'
-    expect(flow.composer.quotePasteLimitMessage.value).toBeNull()
+    expect(flow.composer.pasteIssueMessage.value).toBeNull()
   })
 
   it('keeps two plugin skills with the same invocation bound to their selected sources', async () => {
@@ -552,7 +623,7 @@ describe('chat composer editing', () => {
     expect(content?.quotes).toEqual([quote])
   })
 
-  it('uses working-directory-relative navigation, keeps external paths absolute and resets deep search between mentions', async () => {
+  it('uses working-directory-relative navigation, keeps external paths absolute and retains deep search between mentions', async () => {
     const queries: Array<{ query: string | null, deep: boolean | undefined }> = []
     const folder = { ...fileOption('apps'), path: '/work/apps', entryKind: 'directory' as const }
     const flow = await mountComposer({ loadContextOptions: async (query, deep) => {
@@ -562,13 +633,13 @@ describe('chat composer editing', () => {
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@ap')
     await nextTick()
-    flow.composer.setDeepSearch(true)
+    flow.deepSearch.value = true
     await nextTick()
-    expect(queries.at(-1)).toEqual({ query: 'ap', deep: true })
+    expect(queries).toEqual([{ query: 'ap', deep: false }, { query: 'ap', deep: true }])
     flow.keydown('Tab')
     await nextTick()
     expect(flow.editor.getText()).toBe('@apps/')
-    expect(flow.composer.deepSearch.value).toBe(true)
+    expect(flow.deepSearch.value).toBe(true)
     expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual([])
     flow.keydown('ArrowLeft', { altKey: true })
     await nextTick()
@@ -577,10 +648,10 @@ describe('chat composer editing', () => {
     await nextTick()
     expect(flow.editor.getText()).toBe('@"/downloads/media folder/')
     flow.keydown('Escape')
-    expect(flow.composer.deepSearch.value).toBe(false)
+    expect(flow.deepSearch.value).toBe(true)
     flow.editor.commands.insertContent('" @')
     await nextTick()
-    expect(queries.at(-1)).toEqual({ query: '', deep: false })
+    expect(queries.at(-1)).toEqual({ query: '', deep: true })
     expect(flow.sent).toEqual([])
   })
 
@@ -588,14 +659,44 @@ describe('chat composer editing', () => {
     const deep = deferred<ChatComposerContextOptions>()
     const flow = await mountComposer({ loadContextOptions: (_query, recursive) => recursive ? deep.promise : Promise.resolve({ files: [fileOption('direct')], skills: [] }) })
     flow.editor.view.dom.focus()
-    flow.editor.commands.insertContent('@')
+    flow.editor.commands.insertContent('@d')
     await nextTick()
-    flow.composer.setDeepSearch(true)
-    flow.composer.setDeepSearch(false)
+    flow.deepSearch.value = true
+    flow.deepSearch.value = false
     await nextTick()
     deep.resolve({ files: [fileOption('nested')], skills: [] })
     await nextTick()
     expect(flow.composer.suggestions.value.map(item => item.option.label)).toEqual(['direct'])
+  })
+
+  it('keeps the highlighted result during discovery and rejects a late refresh after editing', async () => {
+    const next = deferred<ChatComposerContextOptions>()
+    const waiting = deferred<void>()
+    const flow = await mountComposer({ loadContextOptions: async query => query === 'doc'
+      ? {
+          files: [fileOption('doc1'), fileOption('doc2')],
+          skills: [],
+          refreshDirectory: async () => ({
+            files: [fileOption('doc0'), fileOption('doc1'), fileOption('doc2')],
+            skills: [],
+            refreshDirectory: () => {
+              waiting.resolve()
+              return next.promise
+            },
+          }),
+        }
+      : { files: [fileOption('docs')], skills: [] } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@doc')
+    await nextTick()
+    flow.keydown('ArrowDown')
+    await waiting.promise
+    expect(flow.composer.activeSuggestionIndex.value).toBe(2)
+    flow.editor.commands.insertContent('s')
+    await nextTick()
+    next.resolve({ files: [fileOption('doc3')], skills: [] })
+    await nextTick()
+    expect(flow.composer.suggestions.value.map(item => item.option.label)).toEqual(['docs'])
   })
 
   it('shares clipboard image labels across @ candidates, repeated references and removal', async () => {

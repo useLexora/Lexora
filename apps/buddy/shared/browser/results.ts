@@ -1,14 +1,46 @@
 import { z } from 'zod'
 import { browserWaitOutcomeSchema } from './actions'
 import { browserObservationSchema, browserScreenshotImageSchema } from './observation'
-import { browserActionKindSchema, browserErrorSchema } from './primitives'
+import { BROWSER_NOTICE_KINDS, browserActionKindSchema, browserErrorSchema } from './primitives'
 import { browserReadContentSchema } from './reading'
-import { browserControlLeaseSchema, browserStateSnapshotSchema } from './session'
+import { browserClaimTargetSchema, browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
 
 export const browserFailureResultSchema = z.object({
   error: browserErrorSchema,
   ok: z.literal(false),
 }).strict()
+
+const taskTab = z.object({
+  tabId: browserTabIdSchema,
+  visible: z.boolean(),
+  workState: z.enum(['idle', 'working', 'user_controlled']),
+}).strict()
+
+const browserTabSummarySchema = z.union([
+  taskTab.extend({
+    canControl: z.literal(true),
+    userTab: z.literal(true).optional(),
+    workState: z.enum(['idle', 'working']),
+    ...browserStateSnapshotSchema.pick({ title: true, url: true, status: true }).shape,
+  }),
+  taskTab.extend({
+    canControl: z.literal(false),
+    reason: z.literal('user_tab'),
+    target: browserClaimTargetSchema,
+    ...browserStateSnapshotSchema.pick({ title: true, url: true, status: true }).shape,
+  }),
+  taskTab.extend({
+    canControl: z.literal(false),
+    reason: z.enum(['user_controlled', 'other_owner', 'unavailable', 'busy']),
+  }),
+])
+export type BrowserTabSummary = z.infer<typeof browserTabSummarySchema>
+
+export const browserTabsResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), tabs: z.array(browserTabSummarySchema) }).strict(),
+  browserFailureResultSchema,
+])
+export type BrowserTabsResult = z.infer<typeof browserTabsResultSchema>
 
 export const browserOpenResultSchema = z.discriminatedUnion('ok', [
   z.object({
@@ -34,9 +66,16 @@ export const browserReadResultSchema = z.discriminatedUnion('ok', [
 
 export type BrowserReadResult = z.infer<typeof browserReadResultSchema>
 
+export const browserActionOutcomeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('opened-tab'), tabId: browserTabIdSchema }).strict(),
+  z.object({ kind: z.literal('blocked'), reason: z.enum(BROWSER_NOTICE_KINDS), requiresUser: z.boolean() }).strict(),
+])
+export type BrowserActionOutcome = z.infer<typeof browserActionOutcomeSchema>
+
 export const browserActResultSchema = z.discriminatedUnion('ok', [
   z.object({
     actionKind: browserActionKindSchema,
+    outcome: browserActionOutcomeSchema.optional(),
     observation: browserObservationSchema,
     ok: z.literal(true),
     state: browserStateSnapshotSchema,

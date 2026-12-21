@@ -38,6 +38,7 @@
 | 提供由宿主管理认证与启用的远端连接 | `contributes.mcpConnectors`，可独立声明 | [MCP 连接](mcp-connectors.md) |
 | 提供可由伙伴调用的专业 NPC | `contributes.subagents`，可独立声明 | [伙伴：NPC](buddies.md) |
 | 自定义设置页标题按钮 | `settings.header-actions`、`ViewContext.setSettingsHeaderActions/onSettingsHeaderAction` | [设置](settings.md#设置页标题动作) |
+| 插件中心和原生设置的中英文文案 | 清单顶层 `localizations` | [清单](protocol.md#多语言文案)、[设置](settings.md#设置译文) |
 | 原生设置与实时生效条件 | `settings`、`configuration`、`conditions` | [设置](settings.md)、[条件](conditions.md) |
 | 关闭页面后仍通知或定时执行 | 后台命令、`notifications`、`schedules` | [命令](commands.md#通知与定时命令) |
 | 检测用户已有命令解释器 | 声明式 `shells`；运行仍归宿主 | [Shell](shells.md) |

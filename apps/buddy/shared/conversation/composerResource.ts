@@ -5,7 +5,7 @@ import {
   BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT,
 } from './attachmentPolicy'
 import { buddyResourceIdSchema } from './buddyUserContent'
-import { buddyLocalResourceSchema, localResourcePathSchema } from './localResource'
+import { buddyLocalResourceSchema, buddyWorkspaceResourceSchema, desktopVersionSchema, localResourcePathSchema } from './localResource'
 
 export const buddyComposerResourceMetadataSchema = z.object({
   mimeType: z.string().trim().max(255),
@@ -24,6 +24,7 @@ const resourceBaseSchema = buddyComposerResourceMetadataSchema.extend({
 
 export const buddySpaceFileSourceSchema = z.object({
   bindingId: buddyResourceIdSchema,
+  bindingRevision: z.number().int().positive().optional(),
   relativePath: z.string().min(1).max(4096),
   spaceId: buddyResourceIdSchema,
 }).strict()
@@ -57,14 +58,16 @@ export const buddyArtifactOriginSchema = buddyArtifactSourceSchema
 
 export const buddyLocalResourceOriginSchema = z.object({
   localReference: buddyLocalResourceSchema,
+  desktopVersion: desktopVersionSchema.optional(),
   origin: z.union([buddySpaceFileOriginSchema, buddyArtifactOriginSchema, buddyMessageResourceSourceSchema]).optional(),
-}).strict()
+}).strict().refine(source => !source.desktopVersion || source.localReference.kind === 'file')
 
 export const buddyComposerSourceOriginSchema = z.union([
   buddySpaceFileOriginSchema,
   buddyMessageInputOriginSchema,
   buddyArtifactOriginSchema,
   buddyLocalResourceOriginSchema,
+  z.object({ workspaceReference: buddyWorkspaceResourceSchema }).strict(),
 ])
 
 export const buddyComposerResourceSchema = z.union([
@@ -119,6 +122,7 @@ export const buddyComposerSourceListSchema = z.object({
   draftId: buddyResourceIdSchema,
   query: z.string().trim().max(512),
   deepSearch: z.boolean().optional(),
+  directoryOnly: z.boolean().optional(),
   spaceId: buddyResourceIdSchema.nullable(),
 }).strict()
 
@@ -139,7 +143,7 @@ export const buddyComposerSourceOptionSchema = z.object({
   }).strict().optional(),
   path: z.string().nullable(),
   kind: z.enum(['file', 'directory']).optional(),
-  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
   source: buddyComposerSourceSchema,
 }).strict()
 
@@ -149,6 +153,7 @@ export const buddyComposerDirectorySchema = z.object({
   query: z.string().optional(),
   status: z.enum(['ready', 'missing', 'unavailable']),
   hasMore: z.boolean(),
+  scan: z.enum(['scanning', 'limited']).optional(),
 }).strict()
 
 export type BuddyComposerDirectory = z.infer<typeof buddyComposerDirectorySchema>

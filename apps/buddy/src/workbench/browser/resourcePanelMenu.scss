@@ -1,0 +1,100 @@
+.resource-panel-menu.n-dropdown-menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  min-width: min(var(--buddy-menu-width), calc(100vw - 12px));
+  max-width: min(var(--buddy-menu-max-width), calc(100vw - 12px));
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: var(--buddy-menu-radius);
+  box-shadow: var(--buddy-shadow-overlay);
+  padding: 5px;
+  box-sizing: border-box;
+
+  .n-dropdown-divider {
+    grid-column: 1 / -1;
+    margin: 4px 8px;
+  }
+
+  .n-dropdown-option:not(:has(.resource-menu-pin, .resource-menu-move)) {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .n-dropdown-option-body {
+    align-items: center;
+    padding-inline: 9px;
+    gap: 8px;
+    height: calc(var(--buddy-menu-row-height) - var(--buddy-menu-row-gap));
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+
+    &::before {
+      inset-inline: 0;
+    }
+  }
+
+  .n-dropdown-option-body__prefix {
+    flex: 0 0 var(--buddy-menu-icon-size);
+
+    .n-icon {
+      font-size: var(--buddy-menu-icon-size);
+    }
+  }
+
+  .n-dropdown-option-body__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .n-dropdown-option-body .n-dropdown-option-body__suffix:empty {
+    display: none;
+  }
+
+  .resource-menu-move {
+    justify-content: center;
+    width: var(--buddy-menu-row-height);
+    padding: 0;
+
+    &.resource-menu-move-left .n-dropdown-option-body__label {
+      right: calc(-1 * var(--buddy-menu-row-height));
+    }
+
+    .n-dropdown-option-body__label {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 4px);
+      padding: 2px 7px;
+      font-size: 0.75rem;
+      background: var(--buddy-text-primary);
+      color: var(--buddy-surface-raised);
+      border-radius: var(--buddy-menu-item-radius);
+      pointer-events: none;
+      z-index: 2;
+      visibility: hidden;
+    }
+
+    &.n-dropdown-option-body--pending .n-dropdown-option-body__label {
+      visibility: visible;
+      transition: visibility 0s 350ms;
+    }
+  }
+
+  .resource-menu-batch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .resource-menu-count {
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--buddy-text-muted);
+  }
+
+  .resource-menu-close.n-dropdown-option-body--pending :is(.n-dropdown-option-body__prefix, .resource-menu-count) {
+    color: var(--buddy-status-warning-text);
+  }
+}

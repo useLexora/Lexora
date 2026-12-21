@@ -3,7 +3,7 @@ import type { z } from 'zod'
 import type { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import type { DesktopEnvironment } from './typing'
 import process from 'node:process'
-import { app, nativeTheme, powerMonitor } from 'electron'
+import { app, powerMonitor } from 'electron'
 import { z as schema } from 'zod'
 import { currentPlatform } from '../../../platform/currentPlatform'
 import { localTransports } from '../../../platform/ipc/localTransport'
@@ -17,6 +17,7 @@ import { runsRpc } from '../../../shared/runs/runApi'
 import { BrowserIntegration } from '../browser/BrowserIntegration'
 import { connectPlatformHost } from '../runtime/platformHostBootstrap'
 import { RemoteServiceClient } from '../runtime/RemoteServiceClient'
+import { createCredentialVault } from '../secrets/CredentialVault'
 import { INSTALLER_EXIT_ARGUMENT, isInstallerExitRequest, resolveDesktopLaunchIntent } from '../startupIntent'
 import { showStorageMigration } from '../storage/StorageMigrationWindow'
 import { showStorageUnavailable, StorageUnavailableError } from '../storage/storageUnavailable'
@@ -59,14 +60,17 @@ class DesktopApplication {
     ]
     this.#windows = new DesktopWindowHost(environment)
     this.#browser = new BrowserIntegration({
+      vault: createCredentialVault({ buddyHome: environment.paths.buddyHome, reportDiagnostic: environment.events.publish }),
       report: event => environment.events.publish(event),
       isTaskLinked: () => this.#runtime.config?.desktop.contextPanelMode === 'task',
       onActivityError: () => environment.events.publish({ level: 'warn', event: 'browser.activity.failed', errorCode: 'BROWSER_ACTIVITY_FAILED' }),
       endpoint: localTransports[currentPlatform.transport](environment.paths.browserAdapterSocket, { ownsProfileLease: () => true }),
+      getLanguage: () => this.#runtime.language,
       getPreferences: () => this.#runtime.config?.browser ?? DEFAULT_BROWSER_PREFERENCES,
+      notificationsEnabled: () => this.#runtime.config?.desktop.notificationsEnabled ?? true,
       testBrokerSocketPath: environment.paths.profile === 'test' ? process.env.LEXORA_BUDDY_BROWSER_ADAPTER_TEST_BROKER_SOCKET : undefined,
     })
-    this.#runtime = new DesktopRuntimeHost(environment, this.#windows, this.#browser)
+    this.#runtime = new DesktopRuntimeHost(environment, this.#browser)
     this.#runtime.openDesktop = (intent, signal) => this.#openDesktopTarget(intent, signal)
     this.#quit = createDesktopQuitLifecycle({
       events: environment.events,
@@ -126,7 +130,6 @@ class DesktopApplication {
         processExit: describeProcessExit(details.type === 'GPU' ? 'gpu' : details.type === 'Utility' ? 'utility' : 'other', details),
       })
     })
-    nativeTheme.on('updated', () => this.#windows.updateAppearance())
     process.once('SIGINT', () => {
       void this.#quit.request({ discardDraftsOnFailure: true }).catch(async (error) => {
         if (!this.#quit.quitting)
@@ -254,7 +257,6 @@ class DesktopApplication {
         throw new Error('CONVERSATION_NOT_FOUND')
     }
     const window = await (this.#openingDesktop ??= (async () => {
-      await this.#runtime.setDesktopAvailable(true)
       this.#integrations.attachDesktop()
       if (this.#windows.window) {
         this.#windows.show()

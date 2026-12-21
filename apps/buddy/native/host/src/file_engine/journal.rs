@@ -21,9 +21,16 @@ impl Journal {
             std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
         }
         let connection = Connection::open(directory.join("operations.sqlite"))?;
-        connection.execute_batch(
-            "PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT;",
-        )?;
+        connection
+            .execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT;",
+            )
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                    Error::JournalBusy
+                }
+                _ => Error::Journal(error),
+            })?;
         let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > JOURNAL_VERSION {
             return Err(Error::Invalid);

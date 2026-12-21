@@ -1,3 +1,7 @@
+export function desktopRendererDocumentUrl(rendererUrl: string | null): string {
+  return rendererUrl ? new URL('/', rendererUrl).href : 'lexora-app://renderer/index.html'
+}
+
 export function isAllowedRendererNavigation(targetUrl: string, rendererUrl: string): boolean {
   const target = parseUrl(targetUrl)
   const renderer = parseUrl(rendererUrl)
@@ -8,6 +12,10 @@ export function isAllowedRendererNavigation(targetUrl: string, rendererUrl: stri
     && target.host === renderer.host
     && target.pathname === renderer.pathname
     && target.search === renderer.search
+}
+
+export function matchesExtensionViewUrl(url: string, registeredUrl: string): boolean {
+  return url === registeredUrl || url.startsWith(`${registeredUrl}#`)
 }
 
 export function isAllowedExternalUrl(targetUrl: string): boolean {

@@ -3,7 +3,7 @@ import type { BrowserGuestSurface, DesktopBrowserGuestSurfaceHost } from '@/plat
 import { readonly, shallowRef, watch } from 'vue'
 
 export function useBrowserSurface(options: {
-  guestHost: DesktopBrowserGuestSurfaceHost
+  guestHost: Pick<DesktopBrowserGuestSurfaceHost, 'show' | 'hide'>
   sessionId: Readonly<Ref<string | null>>
   pageId: Readonly<Ref<string | null>>
   element: Readonly<Ref<HTMLElement | null>>
@@ -14,10 +14,14 @@ export function useBrowserSurface(options: {
     if (!sessionId || !pageId || !element || !visible)
       return
     let current = true
-    const surface: BrowserGuestSurface = { pageId, element, onPresented: () => {
-      if (current)
-        presented.value = true
-    } }
+    const surface: BrowserGuestSurface = {
+      pageId,
+      element,
+      onPresented: () => {
+        if (current)
+          presented.value = true
+      },
+    }
     onCleanup(() => {
       current = false
       presented.value = false

@@ -31,6 +31,9 @@ struct Request {
     command_transport: Transport,
     cwd: String,
     environment: BTreeMap<String, String>,
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    wsl_environment: bool,
     execution_id: Option<String>,
     dispatch_id: Option<String>,
 }

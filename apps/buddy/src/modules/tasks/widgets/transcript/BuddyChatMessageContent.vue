@@ -6,21 +6,26 @@ import type { BuddyMessageQuote, BuddyPromptDirective } from '@buddy-shared/conv
 import type { LocalMessage } from '@buddy-shared/conversation/conversationApi'
 import type { InputMaterialView } from '../../model/materials/inputMaterialView'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { WebLinkOpenMode } from '@/shared/ui/markdown/fileLinkMenu'
+import { inlineArtifactImageRef } from '@buddy-shared/artifacts/inlineArtifactImage'
 import { isRetiredBuddyPromptCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 import { buddyPromptDirectiveToText } from '@buddy-shared/conversation/buddyUserContent'
+import { isImageMimeType } from '@buddy-shared/files/fileMimeTypes'
 import { computed, useTemplateRef } from 'vue'
 import { useBuddyIdentity } from '@/modules/buddies'
 import BuddyChatMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
-import { resolveBuddyAttachmentPreviewUrl, resolveMessageResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
+import { resolveBuddyAttachmentPreviewUrl } from '../../model/attachments/chatAttachmentView'
+import { messageReferenceView } from '../../model/composer/composerFileInput'
 import { getInputMaterialViews, inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { getChatMessageDisplayText, getChatMessageImageLabels, getChatMessageUserContent } from '../../model/transcript/chatMessageContent'
+import { resolveChatArtifactTarget } from '../../model/transcript/chatToolFileTarget'
 import { useArtifactActions } from '../artifacts/artifactActionsContext'
 import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
 import BuddyChatResourceReference from './BuddyChatResourceReference.vue'
 import BuddyChatUserBubble from './BuddyChatUserBubble.vue'
 import { useChatBuddyId } from './chatBuddyIdentity'
-import { tryUseChatContent } from './chatContentContext'
+import { tryUseChatContent, useChatImageResolver } from './chatContentContext'
 
 const props = withDefaults(defineProps<{
   final?: boolean
@@ -58,8 +63,25 @@ const fileLinkMenu = computed(() => {
   const source = fileLinkSource.value
   return provider ? (href: string) => provider(href, source) : undefined
 })
-const conversationId = computed(() => props.message.conversationId)
-const resolveImage = computed(() => chatContent?.createImageResolver?.(conversationId.value))
+const webLinkMenu = computed(() => {
+  const provider = chatContent?.webLinkMenu
+  const source = fileLinkSource.value
+  return provider ? (href: string) => provider(href, source) : undefined
+})
+const resolveImage = useChatImageResolver(() => props.message.conversationId)
+const imageReference = computed(() => {
+  if (props.message.role !== 'assistant')
+    return
+  const images = props.hiddenArtifacts.filter(artifact =>
+    artifact.conversationId === props.message.conversationId && artifact.kind === 'file' && isImageMimeType(artifact.mimeType),
+  )
+  if (!images.length)
+    return
+  return (src: string) => {
+    const image = resolveChatArtifactTarget(images, src)
+    return image ? inlineArtifactImageRef(image.artifactId) : undefined
+  }
+})
 const materialStrip = useTemplateRef('materialStrip')
 const text = computed(() => getChatMessageDisplayText(
   props.message,
@@ -68,13 +90,16 @@ const text = computed(() => getChatMessageDisplayText(
 const hasText = computed(() => text.value.trim().length > 0)
 const structuredUserContent = computed(() => getChatMessageUserContent(props.message))
 const imageLabels = computed(() => getChatMessageImageLabels(props.message))
-const attachmentByResourceId = computed(() => {
+const resourceViews = computed(() => {
   const attachmentsById = new Map(
     props.message.attachments.map(attachment => [attachment.attachmentId, attachment]),
   )
   return new Map(structuredUserContent.value?.resourceSnapshots.flatMap((snapshot) => {
-    const attachment = attachmentsById.get(snapshot.attachmentId ?? '') ?? snapshot.localReference
-    return attachment ? [[snapshot.resourceId, attachment] as const] : []
+    const attachment = attachmentsById.get(snapshot.attachmentId ?? '')
+    const view = attachment
+      ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveBuddyAttachmentPreviewUrl(attachment) }
+      : messageReferenceView(snapshot, props.message.conversationId)
+    return view ? [[snapshot.resourceId, view] as const] : []
   }) ?? [])
 })
 const materials = computed(() => {
@@ -82,8 +107,8 @@ const materials = computed(() => {
   if (!structured)
     return props.message.attachments.map(attachment => ({ kind: 'resource' as const, id: attachment.attachmentId, resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveBuddyAttachmentPreviewUrl(attachment), imageLabel: imageLabels.value.get(attachment.attachmentId) }))
   return getInputMaterialViews(structured.userContent, (id) => {
-    const attachment = attachmentByResourceId.value.get(id)
-    return attachment ? { resource: { ...attachment, state: 'ready' as const }, previewUrl: resolveMessageResourcePreviewUrl(attachment, props.message.conversationId), imageLabel: imageLabels.value.get(id) } : undefined
+    const view = resourceViews.value.get(id)
+    return view && { ...view, imageLabel: imageLabels.value.get(id) }
   })
 })
 const hasStructuredBody = computed(() => hasText.value || structuredUserContent.value?.userContent.body.some(paragraph => paragraph.content.some(node => node.type === 'quote_ref' || node.type === 'session_ref')))
@@ -122,6 +147,10 @@ function handleMarkdownLink(href: string) {
   if (!chatContent)
     return
   chatContent.previewFile(href, fileLinkSource.value)
+}
+
+function handleWebLink(url: string, mode?: WebLinkOpenMode) {
+  chatContent?.openWebLink(url, mode, fileLinkSource.value)
 }
 </script>
 
@@ -171,8 +200,8 @@ function handleMarkdownLink(href: string) {
             :data-actor-id="node.actorId"
           >@{{ node.name }}</span>
           <BuddyChatResourceReference
-            v-else-if="node.type === 'resource_ref' && attachmentByResourceId.get(node.resourceId)"
-            :attachment="attachmentByResourceId.get(node.resourceId)!"
+            v-else-if="node.type === 'resource_ref' && resourceViews.has(node.resourceId)"
+            :attachment="resourceViews.get(node.resourceId)!.resource"
             :image-label="imageLabels.get(node.resourceId)"
             :language="language"
             :resource-id="node.resourceId"
@@ -196,9 +225,11 @@ function handleMarkdownLink(href: string) {
       :final="final"
       :language="language"
       :write-clipboard-text="writeClipboardText"
-      :open-web-link="chatContent?.openWebLink"
+      :open-web-link="chatContent ? handleWebLink : undefined"
       :file-link-menu="fileLinkMenu"
+      :web-link-menu="webLinkMenu"
       :resolve-image="resolveImage"
+      :image-reference="imageReference"
       :on-link-error="chatContent?.onLinkError"
       @open-link="handleMarkdownLink"
     />

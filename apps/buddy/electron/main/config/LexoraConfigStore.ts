@@ -85,6 +85,7 @@ const desktopConfigSchema = z.object({
   }).passthrough().prefault({}),
   images: imagePreferencesSchema.optional(),
   speech: speechPreferencesSchema.optional(),
+  git_executable: z.string().min(1).max(4096).optional(),
   plugin_author: extensionAuthorSchema.default(''),
   background_close_notice_shown: z.boolean().default(false),
   chat: z.object({
@@ -93,6 +94,7 @@ const desktopConfigSchema = z.object({
     reading_width: z.enum(DESKTOP_CHAT_READING_WIDTHS).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth),
     paste_text_as_attachment: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment),
     chinese_input_triggers: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers),
+    deep_search: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.deepSearch),
     permission_mode: z.enum(BUDDY_PERMISSION_MODES).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode),
     welcome: z.string().max(64).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome).transform(val => val === 'orchestrating' ? 'writing' : val),
     welcome_items: z.preprocess(migrateWelcomeItems, desktopChatWelcomeItemsSchema.default([...DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS])),
@@ -129,6 +131,7 @@ const desktopConfigSchema = z.object({
   subtask_notifications_enabled: z.boolean().default(true),
   update_notifications_enabled: z.boolean().default(true),
   auto_download_updates: z.boolean().default(true),
+  incremental_updates: z.boolean().default(true),
   update_channel: desktopUpdateChannelSchema.default('stable'),
   local_backup_limit: localBackupLimitSchema.default(DEFAULT_LOCAL_BACKUP_LIMIT),
   notify_when_focused: z.boolean().default(false),
@@ -150,6 +153,7 @@ const desktopConfigSchema = z.object({
     reading_width: DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth,
     paste_text_as_attachment: DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment,
     chinese_input_triggers: DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers,
+    deep_search: DEFAULT_DESKTOP_CHAT_PREFERENCES.deepSearch,
     permission_mode: DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode,
     welcome: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome,
     welcome_items: [...DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS],
@@ -175,6 +179,7 @@ const desktopConfigSchema = z.object({
   subtask_notifications_enabled: true,
   update_notifications_enabled: true,
   auto_download_updates: true,
+  incremental_updates: true,
   update_channel: 'stable',
   local_backup_limit: DEFAULT_LOCAL_BACKUP_LIMIT,
   notify_when_focused: false,
@@ -183,16 +188,6 @@ const desktopConfigSchema = z.object({
   file_icon_theme: { id: BUILTIN_FILE_ICON_THEME },
   theme: 'system',
   accent_color: 'default',
-})
-
-const petConfigSchema = z.object({
-  always_on_top: z.boolean().default(true),
-  enabled: z.boolean().default(true),
-  remember_position: z.boolean().default(true),
-}).passthrough().default({
-  always_on_top: true,
-  enabled: true,
-  remember_position: true,
 })
 
 const lexoraConfigFileSchema = z.object({
@@ -215,6 +210,9 @@ const lexoraConfigFileSchema = z.object({
   browser: z.object({
     link_opening: browserPreferencesSchema.shape.linkOpening.default(DEFAULT_BROWSER_PREFERENCES.linkOpening),
     screenshot_destination: browserPreferencesSchema.shape.screenshotDestination.default(DEFAULT_BROWSER_PREFERENCES.screenshotDestination),
+    download_directory: browserPreferencesSchema.shape.downloadDirectory.default(DEFAULT_BROWSER_PREFERENCES.downloadDirectory),
+    ask_download_location: browserPreferencesSchema.shape.askDownloadLocation.default(DEFAULT_BROWSER_PREFERENCES.askDownloadLocation),
+    notify_download_complete: browserPreferencesSchema.shape.notifyDownloadComplete.default(DEFAULT_BROWSER_PREFERENCES.notifyDownloadComplete),
     default_zoom_factor: browserPreferencesSchema.shape.defaultZoomFactor.default(DEFAULT_BROWSER_PREFERENCES.defaultZoomFactor),
     freeze_background: browserPreferencesSchema.shape.freezeBackground.default(DEFAULT_BROWSER_PREFERENCES.freezeBackground),
     freeze_foreground: browserPreferencesSchema.shape.freezeForeground.default(DEFAULT_BROWSER_PREFERENCES.freezeForeground),
@@ -224,7 +222,6 @@ const lexoraConfigFileSchema = z.object({
   proxy: proxySettingsSchema.default(DEFAULT_PROXY_SETTINGS),
   downloads: downloadSettingsSchema.prefault({}),
   desktop: desktopConfigSchema,
-  pet: petConfigSchema,
 }).passthrough()
 
 export class LexoraConfigError extends Error {
@@ -323,6 +320,10 @@ export class LexoraConfigStore {
         },
       }
     }, apply, () => {})
+  }
+
+  updateGitExecutable(executable: string | undefined, apply: (config: LexoraConfig) => Promise<void>) {
+    return this.#update(current => ({ ...current, desktop: { ...current.desktop, gitExecutable: executable } }), apply, () => {})
   }
 
   updateImages(transform: (current: ImagePreferences) => ImagePreferences, apply?: (config: LexoraConfig) => Promise<void> | void): Promise<LexoraConfig> {
@@ -457,6 +458,9 @@ function decodeConfig(value: unknown): LexoraConfig {
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
+      downloadDirectory: config.browser.download_directory,
+      askDownloadLocation: config.browser.ask_download_location,
+      notifyDownloadComplete: config.browser.notify_download_complete,
       defaultZoomFactor: config.browser.default_zoom_factor,
       freezeBackground: config.browser.freeze_background,
       freezeForeground: config.browser.freeze_foreground,
@@ -472,12 +476,14 @@ function decodeConfig(value: unknown): LexoraConfig {
       backgroundCloseNoticeShown: config.desktop.background_close_notice_shown,
       images: config.desktop.images,
       speech: config.desktop.speech,
+      gitExecutable: config.desktop.git_executable,
       pluginAuthor: config.desktop.plugin_author,
       chat: {
         outlinePosition: config.desktop.chat.outline_position,
         readingWidth: config.desktop.chat.reading_width,
         pasteTextAsAttachment: config.desktop.chat.paste_text_as_attachment,
         chineseInputTriggers: config.desktop.chat.chinese_input_triggers,
+        deepSearch: config.desktop.chat.deep_search,
         followUpBehavior: config.desktop.chat.follow_up_behavior,
         permissionMode: config.desktop.chat.permission_mode,
         welcome: normalizeDesktopChatWelcomePreference(config.desktop.chat.welcome, config.desktop.chat.welcome_items),
@@ -513,6 +519,7 @@ function decodeConfig(value: unknown): LexoraConfig {
       subtaskNotificationsEnabled: config.desktop.subtask_notifications_enabled,
       updateNotificationsEnabled: config.desktop.update_notifications_enabled,
       autoDownloadUpdates: config.desktop.auto_download_updates,
+      incrementalUpdates: config.desktop.incremental_updates,
       updateChannel: config.desktop.update_channel,
       localBackupLimit: config.desktop.local_backup_limit,
       notifyWhenFocused: config.desktop.notify_when_focused,
@@ -527,11 +534,6 @@ function decodeConfig(value: unknown): LexoraConfig {
         bodySize: config.desktop.typography.body_size,
       },
     },
-    pet: {
-      alwaysOnTop: config.pet.always_on_top,
-      enabled: config.pet.enabled,
-      rememberPosition: config.pet.remember_position,
-    },
   }
 }
 
@@ -541,6 +543,9 @@ function encodeConfig(config: LexoraConfig) {
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
+      download_directory: config.browser.downloadDirectory,
+      ask_download_location: config.browser.askDownloadLocation,
+      notify_download_complete: config.browser.notifyDownloadComplete,
       default_zoom_factor: config.browser.defaultZoomFactor,
       freeze_background: config.browser.freezeBackground,
       freeze_foreground: config.browser.freezeForeground,
@@ -556,12 +561,14 @@ function encodeConfig(config: LexoraConfig) {
       background_close_notice_shown: config.desktop.backgroundCloseNoticeShown,
       images: config.desktop.images,
       speech: config.desktop.speech,
+      git_executable: config.desktop.gitExecutable,
       plugin_author: config.desktop.pluginAuthor,
       chat: {
         outline_position: config.desktop.chat.outlinePosition,
         reading_width: config.desktop.chat.readingWidth,
         paste_text_as_attachment: config.desktop.chat.pasteTextAsAttachment,
         chinese_input_triggers: config.desktop.chat.chineseInputTriggers,
+        deep_search: config.desktop.chat.deepSearch,
         follow_up_behavior: config.desktop.chat.followUpBehavior,
         permission_mode: config.desktop.chat.permissionMode,
         welcome: config.desktop.chat.welcome,
@@ -597,6 +604,7 @@ function encodeConfig(config: LexoraConfig) {
       subtask_notifications_enabled: config.desktop.subtaskNotificationsEnabled,
       update_notifications_enabled: config.desktop.updateNotificationsEnabled,
       auto_download_updates: config.desktop.autoDownloadUpdates,
+      incremental_updates: config.desktop.incrementalUpdates,
       update_channel: config.desktop.updateChannel,
       local_backup_limit: config.desktop.localBackupLimit,
       notify_when_focused: config.desktop.notifyWhenFocused,
@@ -610,11 +618,6 @@ function encodeConfig(config: LexoraConfig) {
         code_font: config.desktop.typography.codeFont,
         body_size: config.desktop.typography.bodySize,
       },
-    },
-    pet: {
-      always_on_top: config.pet.alwaysOnTop,
-      enabled: config.pet.enabled,
-      remember_position: config.pet.rememberPosition,
     },
   }
 }
@@ -674,17 +677,12 @@ function mergeConfig(current: LexoraConfig, patch: LexoraConfigPatch): LexoraCon
         ...patch.desktop?.profile,
       },
     },
-    pet: {
-      ...current.pet,
-      ...patch.pet,
-    },
   }
 }
 
 function mergeConfigFile(file: unknown, config: LexoraConfig): Record<string, unknown> {
   const root = asRecord(file)
   const desktop = asRecord(root.desktop)
-  const pet = asRecord(root.pet)
   const encoded = encodeConfig(config)
   const nextDesktop: Record<string, unknown> = {
     ...desktop,
@@ -713,10 +711,6 @@ function mergeConfigFile(file: unknown, config: LexoraConfig): Record<string, un
     proxy: encoded.proxy,
     downloads: encoded.downloads,
     desktop: nextDesktop,
-    pet: {
-      ...pet,
-      ...encoded.pet,
-    },
   }
   delete next.agent
   return next

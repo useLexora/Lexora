@@ -43,6 +43,7 @@ export interface ChatDrafts {
   acknowledgeSend: (receipt: ComposerDraftReceipt, targetKey: string) => boolean
   appendResourcePanel: (draftId: string, resourceIds: readonly string[], editorSessionId?: string) => void
   beginIsolated: (targetKey: string, content: BuddyUserContentV1) => boolean
+  openSavedEdit: (remote: LocalComposerDraft) => boolean
   resumeIsolated: (targetKey: string) => void
   cancelIsolated: (targetKey: string) => boolean
   completeIsolated: (receipt: ComposerDraftReceipt, targetKey: string, sourceKey: string) => boolean

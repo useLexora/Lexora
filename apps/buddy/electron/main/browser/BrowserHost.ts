@@ -1,4 +1,4 @@
-import type { BrowserWindow, Event as ElectronEvent, WebPreferences } from 'electron'
+import type { BrowserWindow, ContextMenuParams, DownloadItem, Event as ElectronEvent, HandlerDetails, WebContents, WebPreferences, WindowOpenHandlerResponse } from 'electron'
 import type {
   BrowserAcquireControlParams,
   BrowserAction,
@@ -15,13 +15,20 @@ import type {
   BrowserWaitSpec,
 } from '../../../shared/browser'
 import type {
+  DesktopBrowserChildTab,
   DesktopBrowserGuestDescriptor,
+  DesktopBrowserPageIdentity,
   DesktopBrowserProfileMode,
   DesktopBrowserSetSurfaceInput,
   DesktopBrowserState,
 } from '../../../shared/browser/browserDesktopApi'
+import type { BrowserDownloadAction } from '../../../shared/browser/browserDownloads'
+import type { BrowserFindInput, BrowserFindResult, BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
+import type { BrowserActionOutcome, BrowserTabSummary } from '../../../shared/browser/results'
+import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
+import type { BrowserDownloadCaller, BrowserDownloadRetryTarget } from './BrowserDownloads'
 import type { BrowserHostChange, BrowserHostFact } from './BrowserHostEvents'
 import type { BrowserLocalFileGrant } from './BrowserNavigation'
 import type { BrowserPage } from './BrowserPageSession'
@@ -29,12 +36,18 @@ import type { BrowserSessionTeardownReason } from './BrowserSessionRegistry'
 import type { SemanticBrowserDriver, SemanticBrowserScreenshot, SemanticBrowserScreenshotReference } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
 import { BROWSER_WAIT_DEFAULT_QUIET_MS, browserAgentTabId } from '../../../shared/browser'
+import { INCOGNITO_TAB_PREFIX } from '../../../shared/browser/browserDesktopApi'
+import { isBrowserDiagnosticMode } from '../../../shared/browser/reading'
+import { sameBrowserExecution } from '../../../shared/browser/session'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserHostError } from './BrowserHostError'
 import { BrowserNavigation } from './BrowserNavigation'
 import { BrowserOperationGuard } from './BrowserOperationGuard'
 import { BrowserPageSession, snapshot } from './BrowserPageSession'
+import { projectBrowserTab, projectUserTab } from './browserRuntimeProjection'
+import { browserNavigationTarget, browserPagePreferences } from './BrowserSecurityPolicy'
 import {
   BrowserSessionRegistry,
   BrowserSessionRegistryError,
@@ -43,21 +56,31 @@ import {
   SemanticBrowserDriverError,
 } from './SemanticBrowserDriver'
 
-export const BROWSER_DEFAULT_PARTITION = 'persist:buddy-browser-default-v1'
+export { BrowserHostError } from './BrowserHostError'
 const BROWSER_GUEST_ATTACH_TIMEOUT_MS = 10_000
 const BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS = 15_000
+const BROWSER_REQUEST_DRAIN_TIMEOUT_MS = 500
 const BROWSER_ACTION_NAVIGATION_DETECTION_MS = 50
 const BROWSER_WAIT_STATE_INTERVAL_MS = 50
 const BROWSER_WAIT_PROBE_INTERVAL_MS = 150
 
 interface BrowserHostOptions {
   maxSessions?: number
+  isContextSurface?: (sessionId: string) => boolean
+  onHumanInput?: (sessionId: string) => void
+  onPageShortcut?: (state: DesktopBrowserState, command: BrowserPageCommand) => void
+  onPageMenu?: (state: DesktopBrowserState, params: ContextMenuParams) => void
+  isDetachedSurface?: (sessionId: string) => boolean
   getFreezeDelay?: (visible: boolean) => number | null
   onActivityError?: () => void
   getDefaultZoomFactor?: () => number
   operations?: BrowserOperationGuard
   createId?: () => string
-  createPage?: (descriptor: DesktopBrowserGuestDescriptor) => BrowserPage
+  createPage?: (descriptor: DesktopBrowserGuestDescriptor, contents?: WebContents) => BrowserPage
+  onChildTabOpened?: (child: DesktopBrowserChildTab) => void
+  onChildTabClosed?: (page: DesktopBrowserPageIdentity) => void
+  downloads?: BrowserDownloads
+  openExternal?: (url: string, source: DesktopBrowserPageIdentity) => void
   requestGuestAttachment?: () => void
   revokeSession?: (sessionId: string) => void
   window?: BrowserWindow
@@ -74,6 +97,7 @@ export interface BrowserScreenshotReadInput extends SemanticBrowserScreenshotRef
 
 export interface BrowserHostActionResult {
   actionKind: BrowserAction['kind']
+  outcome?: BrowserActionOutcome
   observation: BrowserObservation
   state: DesktopBrowserState
 }
@@ -83,16 +107,29 @@ export interface BrowserPageScreenshot {
   title: string
 }
 
+export const BROWSER_DEFAULT_PARTITION = 'persist:buddy-browser-default-v1'
+
 export class BrowserHost {
   readonly #changes = new Emitter<BrowserHostChange>(() => console.error('BROWSER_OBSERVER_FAILED'))
   readonly onDidChange = this.#changes.event
   #revision = 0
+  readonly #isContextSurface: (sessionId: string) => boolean
+  readonly #onHumanInput: BrowserHostOptions['onHumanInput']
+  readonly #onPageShortcut: BrowserHostOptions['onPageShortcut']
+  readonly #onPageMenu: BrowserHostOptions['onPageMenu']
+  readonly #isDetachedSurface: (sessionId: string) => boolean
   readonly #getFreezeDelay: (visible: boolean) => number | null
   readonly #onActivityError: () => void
   readonly #getDefaultZoomFactor: () => number
   readonly #operations: BrowserOperationGuard
   readonly #createId: () => string
-  readonly #createPage: ((descriptor: DesktopBrowserGuestDescriptor) => BrowserPage) | null
+  readonly downloads: BrowserDownloads
+  readonly #createPage: BrowserHostOptions['createPage']
+  readonly #onChildTabOpened: BrowserHostOptions['onChildTabOpened']
+  readonly #onChildTabClosed: BrowserHostOptions['onChildTabClosed']
+  readonly #openExternal: BrowserHostOptions['openExternal']
+  readonly #childSources = new WeakMap<BrowserPageSession, DesktopBrowserPageIdentity>()
+  readonly #turns = new Map<string, BrowserPageOwner & { conversationId: string, authorize?: NetworkAuthorizer, allowUserTabs?: boolean }>()
   readonly #evictedConversationIds = new Set<string>()
   readonly #navigation: BrowserNavigation
   readonly #requestGuestAttachment: () => void
@@ -108,16 +145,24 @@ export class BrowserHost {
 
   readonly #cancelledSessions = new WeakSet<BrowserPageSession>()
   readonly #cleanup = new Set<Promise<void>>()
-  readonly #activeRequests = new WeakMap<BrowserPageSession, number>()
   #disposed = false
   #drained: Promise<void> = Promise.resolve()
   constructor(options: BrowserHostOptions) {
+    this.#isContextSurface = options.isContextSurface ?? (() => false)
+    this.#onHumanInput = options.onHumanInput
+    this.#onPageShortcut = options.onPageShortcut
+    this.#onPageMenu = options.onPageMenu
+    this.#isDetachedSurface = options.isDetachedSurface ?? (() => false)
     this.#getFreezeDelay = options.getFreezeDelay ?? (() => null)
     this.#onActivityError = options.onActivityError ?? (() => {})
     this.#operations = options.operations ?? new BrowserOperationGuard()
     this.#getDefaultZoomFactor = options.getDefaultZoomFactor ?? (() => 1)
     this.#createId = options.createId ?? randomUUID
-    this.#createPage = options.createPage ?? null
+    this.#createPage = options.createPage
+    this.downloads = options.downloads ?? new BrowserDownloads()
+    this.#onChildTabOpened = options.onChildTabOpened
+    this.#onChildTabClosed = options.onChildTabClosed
+    this.#openExternal = options.openExternal
     this.#requestGuestAttachment = options.requestGuestAttachment ?? (() => {})
     this.#revokeSession = options.revokeSession ?? (() => {})
     this.#sessions = new BrowserSessionRegistry({
@@ -159,6 +204,54 @@ export class BrowserHost {
     await Promise.all(this.#sessions.values().map(session => session.updateActivity()))
   }
 
+  async findInPage(input: BrowserFindInput): Promise<BrowserFindResult | null> {
+    const session = this.#requireSession(input.sessionId)
+    this.#assertCurrentPage(session, input.pageId, 'before finding text')
+    if (input.documentVersion !== session.documentVersion)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser document changed')
+    const page = session.requirePage()
+    const finder = session.pageFind
+    if (input.action === 'dismiss' || input.action === 'close') {
+      const restoreFocus = finder.active && input.action === 'close' && session.state.visible && session.state.controller === 'human'
+      finder.stop(page)
+      if (restoreFocus)
+        page.focus()
+      return null
+    }
+    this.#operations.assertCanMutate()
+    if (!session.state.visible || session.state.status !== 'ready' || session.agentActionDepth > 0)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Find requires a visible browser document')
+    if (input.action === 'open') {
+      this.#acceptHumanPageInput(session)
+      session.markActive()
+      finder.start(input.documentVersion)
+      return null
+    }
+    if (!finder.isCurrent(input.documentVersion) || session.state.controller !== 'human' || session.state.workState === 'working')
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser find session ended')
+    session.markActive()
+    if ('text' in input)
+      return finder.search(page, input, () => session.resumePage())
+    finder.stop(page, true)
+    return null
+  }
+
+  setDevToolsOpen(sessionId: string, pageId: string, open: boolean): void {
+    this.#operations.assertCanMutate()
+    const session = this.#requireSession(sessionId)
+    this.#assertCurrentPage(session, pageId, 'before toggling developer tools')
+    const page = session.requirePage()
+    if (page.isDevToolsOpened() === open)
+      return
+    if (!open) {
+      page.closeDevTools()
+      return
+    }
+    if (!session.state.visible || this.#isDetachedSurface(sessionId))
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Developer tools require a visible workbench page')
+    page.openDevTools({ mode: 'detach' })
+  }
+
   async setZoomFactor(sessionId: string, factor: number | null): Promise<DesktopBrowserState> {
     this.#operations.assertCanMutate()
     const session = this.#requireSession(sessionId)
@@ -170,8 +263,10 @@ export class BrowserHost {
   async pickElement(sessionId: string, requestId: string): Promise<BrowserPickResult> {
     this.#operations.assertCanMutate()
     const session = this.#requireSession(sessionId)
+    if (this.#isDetachedSurface(sessionId))
+      return { status: 'unavailable' }
     const result = await session.pickElement(requestId)
-    if (result.status === 'selected' && (this.#sessions.get(sessionId) !== session || session.documentVersion !== result.source.documentVersion))
+    if (result.status === 'selected' && (this.#isDetachedSurface(sessionId) || this.#sessions.get(sessionId) !== session || session.documentVersion !== result.source.documentVersion))
       return { status: 'cancelled' }
     return result
   }
@@ -181,47 +276,231 @@ export class BrowserHost {
   }
 
   async locateElement(input: BrowserLocateElementInput): Promise<boolean> {
-    const session = this.#sessions.get(input.source.sessionId)
-    return session ? session.locateElement(input) : false
+    const id = input.source.sessionId
+    const session = this.#sessions.get(id)
+    if (!session || this.#isDetachedSurface(id))
+      return false
+    return session.locateElement(input, () => this.#sessions.get(id) === session && !this.#isDetachedSurface(id))
   }
 
-  ensureSession(conversationId: string | null, tabId?: string): DesktopBrowserState {
+  ensureSession(conversationId: string | null, tabId?: string, manualTaskId?: string): DesktopBrowserState {
     if (tabId?.startsWith('agent:')) {
       const session = this.#sessions.getByTab(conversationId, tabId)
       if (!session)
         throw this.#sessionNotFound(tabId)
       return snapshot(session.state)
     }
-    return this.#ensureSession(conversationId, 'default', tabId)
+    const privateTab = conversationId === null && tabId?.startsWith(INCOGNITO_TAB_PREFIX)
+    if (manualTaskId && conversationId && manualTaskId !== conversationId)
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser task does not match')
+    return this.#ensureSession(conversationId, privateTab ? 'incognito' : 'default', tabId, undefined, { manualTaskId })
+  }
+
+  manualTabTask(sessionId: string) {
+    return this.#requireSession(sessionId).manualTaskId
+  }
+
+  setManualTabTask(sessionId: string, conversationId: string) {
+    const session = this.#sessions.get(sessionId)
+    if (!session)
+      return
+    if (session.state.owner || session.state.conversationId !== null || (session.manualTaskId && session.manualTaskId !== conversationId))
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser tab already belongs to another task')
+    session.manualTaskId = conversationId
+  }
+
+  #canClaim(session: BrowserPageSession, conversationId: string) {
+    const { state, page } = session
+    const task = state.conversationId ?? session.manualTaskId
+    return !session.owner && (!task || task === conversationId)
+      && !state.workState && state.controller === 'human' && !session.pendingRequests.size
+      && state.profileMode === 'default' && state.status === 'ready' && !state.error
+      && /^https?:/.test(state.url) && !!page && !page.isDestroyed()
+      && !this.#isDetachedSurface(state.sessionId) && !this.#isContextSurface(state.sessionId)
+  }
+
+  #claim({ conversationId, owner, tabId, target }: Extract<BrowserWorkspaceParams, { action: 'claim' }>): BrowserTabSummary {
+    this.#operations.assertCanMutate()
+    const session = this.#sessions.get(target.sessionId)
+    if (!session || session.tabId !== tabId || session.state.pageId !== target.pageId)
+      throw new BrowserHostError('BROWSER_TAB_GONE', 'User tab unavailable')
+    if (session.state.workState === 'user_controlled')
+      throw new BrowserHostError('BROWSER_USER_CONTROLLED', 'Return control before continuing')
+    if (session.documentVersion !== target.documentVersion || session.locationRevision !== target.locationRevision
+      || session.state.controlEpoch !== target.controlEpoch || !this.#canClaim(session, conversationId)) {
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'User tab changed')
+    }
+    this.#advanceControlEpoch(session)
+    session.cancelElementPick()
+    session.semanticDriver?.invalidateDocument()
+    session.manualClaim = { conversationId, owner: { ...owner, tabId } }
+    session.networkAuthorization.requireAgentAuthorization()
+    this.#authorizeTurn(session)
+    this.#markWorking(session)
+    return projectBrowserTab(session.state, tabId)
+  }
+
+  workspace(input: BrowserWorkspaceParams, authorize?: NetworkAuthorizer): BrowserTabSummary[] {
+    this.#assertActive()
+    const { conversationId, owner, action } = input
+    const key = workspaceKey(conversationId, owner)
+    const active = this.#turns.get(key)
+    if (action === 'finish') {
+      if (sameBrowserExecution(active, owner)) {
+        this.#turns.delete(key)
+        for (const session of this.#sessions.values()) {
+          if (session.conversationId === conversationId && sameBrowserExecution(session.owner, owner))
+            this.#endWork(session)
+        }
+      }
+      return []
+    }
+    if (active && !sameBrowserExecution(active, owner))
+      throw new BrowserHostError('BROWSER_IN_USE', 'Browser workspace is busy')
+    if (action === 'begin') {
+      this.#operations.assertCanMutate()
+      this.#turns.set(key, { ...owner, conversationId, authorize, allowUserTabs: input.allowUserTabs })
+    }
+    this.#assertTurn(conversationId, owner)
+    const allowUserTabs = this.#turns.get(key)?.allowUserTabs
+    if (action === 'claim') {
+      if (!allowUserTabs)
+        throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'User tabs require an interactive task')
+      return [this.#claim(input)]
+    }
+    const tabs: BrowserTabSummary[] = []
+    for (const session of this.#sessions.values()) {
+      const { state, tabId, owner: previous } = session
+      if (!previous) {
+        if (allowUserTabs && this.#canClaim(session, conversationId))
+          tabs.push(projectUserTab(session))
+        else if (allowUserTabs && state.profileMode === 'default' && state.workState === 'user_controlled' && (state.conversationId ?? session.manualTaskId ?? conversationId) === conversationId)
+          tabs.push(projectBrowserTab(state, tabId, 'user_controlled'))
+        continue
+      }
+      if (session.conversationId !== conversationId)
+        continue
+      if (!previous.tabId || workspaceKey(conversationId, previous) !== key)
+        tabs.push(projectBrowserTab(state, tabId, 'other_owner'))
+      else if (!this.#canUse(session, owner))
+        tabs.push(projectBrowserTab(state, tabId, 'unavailable'))
+      else if (!sameBrowserExecution(previous, owner) && (session.pendingRequests.size || state.controller === 'agent'))
+        tabs.push(projectBrowserTab(state, tabId, 'busy'))
+      else
+        tabs.push(projectBrowserTab(state, tabId))
+    }
+    return tabs
+  }
+
+  #canUse(session: BrowserPageSession, owner: BrowserPageOwner) {
+    if (session.state.profileMode !== 'default')
+      return false
+    if (sameBrowserExecution(session.owner, owner))
+      return !this.#cancelledSessions.has(session)
+    return Boolean(owner.turn && /^https?:/.test(session.state.url) && session.page && !session.page.isDestroyed() && session.state.status !== 'error')
+  }
+
+  #assertTurn(conversationId: string, owner: BrowserPageOwner): void {
+    if (owner.turn && !sameBrowserExecution(this.#turns.get(workspaceKey(conversationId, owner)), owner))
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution is no longer active')
+  }
+
+  #endWork(session: BrowserPageSession) {
+    session.diagnostics.setRecording(false)
+    session.networkAuthorization.endTurn()
+    delete session.manualClaim
+    void session.feedback?.clear('cursor')
+    if (session.state.controller === 'agent')
+      this.#returnHumanControl(session)
+    session.semanticDriver?.invalidateDocument()
+    if (session.state.workState === 'working') {
+      delete session.state.workState
+      this.#sessions.setProtected(session.state.sessionId, 'workspace', false)
+      this.#publish(session)
+    }
+  }
+
+  #markWorking(session: BrowserPageSession) {
+    if (!session.owner?.turn || session.state.workState)
+      return
+    session.state.workState = 'working'
+    this.#sessions.setProtected(session.state.sessionId, 'workspace', true)
+    this.#publish(session)
   }
 
   ensureAgentSession(conversationId: string, owner: BrowserPageOwner): DesktopBrowserState {
-    const state = this.#ensureSession(conversationId, 'default', browserAgentTabId(owner.runId), owner)
+    this.#assertTurn(conversationId, owner)
+    const state = this.#ensureSession(conversationId, 'default', browserAgentTabId(owner.runId, owner.tabId), owner)
     this.assertOwner(state.sessionId, owner)
     return state
   }
 
+  #findTab(conversationId: string, owner: BrowserPageOwner) {
+    const agent = this.#sessions.getByTab(conversationId, browserAgentTabId(owner.runId, owner.tabId))
+    if (agent || !owner.turn || !owner.tabId)
+      return agent
+    return this.#sessions.values().find(session => session.tabId === owner.tabId && session.manualClaim?.conversationId === conversationId
+      && sameBrowserExecution(session.manualClaim.owner, owner))
+  }
+
+  findAgentSession(conversationId: string, owner: BrowserPageOwner): DesktopBrowserState | null {
+    this.#assertActive()
+    this.#assertTurn(conversationId, owner)
+    const session = this.#findTab(conversationId, owner)
+    if (!session || !this.#canUse(session, owner))
+      return null
+    if (session.manualClaim) {
+      this.assertOwner(session.state.sessionId, owner)
+      return session.runtimeState()
+    }
+    const expected = session.state.owner
+    if (!expected || expected.tabId !== owner.tabId || workspaceKey(conversationId, expected) !== workspaceKey(conversationId, owner))
+      return null
+    if (!sameBrowserExecution(expected, owner)) {
+      if (session.pendingRequests.size || session.state.controller === 'agent')
+        throw new BrowserHostError('BROWSER_IN_USE', 'Previous browser operation is still settling')
+      session.semanticDriver?.invalidateDocument()
+      this.#cancelledSessions.delete(session)
+      session.descriptor.owner = session.state.owner = { ...owner }
+      this.#publish(session)
+    }
+    return this.getState(session.state.sessionId)
+  }
+
   assertOwner(sessionId: string, owner?: BrowserPageOwner): void {
     const session = this.#requireSession(sessionId)
-    if (this.#cancelledSessions.has(session))
-      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution was cancelled')
-    const expected = session.state.owner
-    if (expected?.runId !== owner?.runId || expected?.buddyId !== owner?.buddyId)
-      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser page belongs to another execution')
+    const expected = session.owner
+    if (owner && session.conversationId)
+      this.#assertTurn(session.conversationId, owner)
+    if (this.#cancelledSessions.has(session) || !sameBrowserExecution(expected, owner) || expected?.tabId !== owner?.tabId)
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser page belongs to another execution or was cancelled')
+    if (session.state.workState === 'user_controlled')
+      throw new BrowserHostError('BROWSER_USER_CONTROLLED', 'Return control before continuing')
+    if (owner?.turn && session.state.profileMode !== 'default')
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Private tabs are not available to this task')
   }
 
   async cancelExecution(conversationId: string, owner: BrowserPageOwner): Promise<void> {
-    const session = this.#sessions.getByTab(conversationId, browserAgentTabId(owner.runId))
+    const session = this.#findTab(conversationId, owner)
     if (!session)
       return
-    if (session.state.owner?.runId !== owner.runId || session.state.owner.buddyId !== owner.buddyId)
+    if (!sameBrowserExecution(session.owner, owner) || session.owner?.tabId !== owner.tabId)
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser page belongs to another execution')
+    if (session.manualClaim) {
+      this.#endWork(session)
+      return
+    }
     this.#cancelledSessions.add(session)
+    const drain = owner.turn && session.state.status === 'ready' && session.pendingRequests.size > 0
     this.stop(session.state.sessionId)
     if (!session.page)
       session.pageReady.reject(new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution was cancelled'))
-    if (session.state.controller === 'agent')
-      this.#returnHumanControl(session, true)
+    this.#endWork(session)
+    if (drain) {
+      await Promise.race([Promise.all(session.pendingRequests), wait(BROWSER_REQUEST_DRAIN_TIMEOUT_MS)])
+      if (!sameBrowserExecution(session.owner, owner) || !session.pendingRequests.size)
+        return
+    }
     await session.abortOperations(new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution was cancelled'))
   }
 
@@ -233,8 +512,8 @@ export class BrowserHost {
     const current = this.#requireSession(sessionId)
     if (current.state.profileMode === profileMode)
       return snapshot(current.state)
-    if (current.state.controller === 'agent')
-      this.#returnHumanControl(current, true)
+    if (current.state.controller === 'agent' || current.state.workState === 'working')
+      this.takeControl(sessionId)
     return this.#replaceSessionProfile(current, profileMode)
   }
 
@@ -243,6 +522,11 @@ export class BrowserHost {
     profileMode: DesktopBrowserProfileMode,
     tabId?: string,
     owner?: BrowserPageOwner,
+    { child, previous, manualTaskId }: {
+      manualTaskId?: string
+      child?: { partition: string, contents?: WebContents }
+      previous?: BrowserPageSession
+    } = {},
   ): DesktopBrowserState {
     this.#operations.assertCanMutate()
     this.#assertActive()
@@ -250,13 +534,15 @@ export class BrowserHost {
     try {
       const session = this.#sessions.ensure(conversationId, ({ sessionId }) => {
         wasCreated = true
-        const session = this.#createSession(conversationId, sessionId, profileMode, owner)
+        const session = this.#createSession(conversationId, sessionId, profileMode, owner, child?.partition)
+        if (!conversationId && manualTaskId)
+          session.manualTaskId = manualTaskId
         return {
           session,
           teardown: reason => this.#teardownSession(session, reason),
         }
       }, tabId)
-      if (wasCreated && conversationId && this.#evictedConversationIds.delete(conversationId)) {
+      if (wasCreated && !owner?.tabId && conversationId && this.#evictedConversationIds.delete(conversationId)) {
         session.state.error = {
           code: 'BROWSER_SESSION_EVICTED',
           message: 'Inactive browser session was released',
@@ -264,10 +550,25 @@ export class BrowserHost {
         session.state.status = 'error'
       }
       if (wasCreated) {
+        if (previous) {
+          session.manualTaskId = previous.manualTaskId
+          if (previous.state.workState === 'user_controlled') {
+            session.state.workState = 'user_controlled'
+            this.#sessions.setProtected(session.state.sessionId, 'workspace', true)
+          }
+        }
         this.#emit({ kind: 'session', status: 'opened', state: snapshot(session.state) })
-        const page = this.#createPage?.(session.descriptor)
-        if (page)
-          session.attach(page)
+        try {
+          const page = this.#createPage?.(session.descriptor, child?.contents)
+          if (page) {
+            const { pageId } = session.state
+            session.attach(page, child ? () => this.#closeChild(session, pageId) : undefined)
+          }
+        }
+        catch (error) {
+          this.#sessions.remove(session.state.sessionId)
+          throw error
+        }
         this.#publish(session)
       }
       return snapshot(session.state)
@@ -276,11 +577,146 @@ export class BrowserHost {
       if (error instanceof BrowserSessionRegistryError) {
         throw new BrowserHostError(
           error.code,
-          'Every browser session is currently protected',
+          'BROWSER_SESSION_LIMIT_REACHED',
         )
       }
       throw error
     }
+  }
+
+  #openChild(source: BrowserPageSession, details: HandlerDetails, agent: boolean): WindowOpenHandlerResponse {
+    try {
+      this.#operations.assertCanMutate()
+      if (!this.#createPage || this.#sessions.get(source.state.sessionId) !== source)
+        return source.interactions.blocked('popup-blocked')
+      if (!this.#sessions.hasCapacity)
+        return source.interactions.blocked('tab-limit')
+      if (agent)
+        return this.#openAgentTab(source, details.url)
+      if (!this.#onChildTabOpened)
+        return source.interactions.blocked('popup-blocked')
+      const { sessionId, pageId, controlEpoch } = source.state
+      const { partition } = source.descriptor
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences: browserPagePreferences(partition) },
+        createWindow: (options) => {
+          const { webContents } = options as { webContents?: WebContents }
+          if (this.#sessions.get(sessionId) !== source || source.state.pageId !== pageId || source.state.controlEpoch !== controlEpoch) {
+            webContents?.close()
+            throw new BrowserHostError('BROWSER_TARGET_STALE', 'Opener changed')
+          }
+          const child = this.#createManualChild(source, details.url, details.disposition === 'background-tab', webContents)
+          return child.requirePage() as WebContents
+        },
+      }
+    }
+    catch {
+      return source.interactions.blocked('popup-blocked')
+    }
+  }
+
+  #createManualChild(source: BrowserPageSession, url: string, background: boolean, contents?: WebContents): BrowserPageSession {
+    const { sessionId, pageId, profileMode } = source.state
+    const browserKey = profileMode === 'incognito' ? INCOGNITO_TAB_PREFIX + randomUUID() : randomUUID()
+    const state = this.#ensureSession(null, profileMode, browserKey, undefined, { child: { partition: source.descriptor.partition, contents } })
+    const child = this.#requireSession(state.sessionId)
+    child.requirePage()
+    child.manualTaskId = source.manualTaskId ?? source.state.conversationId ?? undefined
+    this.#childSources.set(child, { sessionId, pageId })
+    const target = browserNavigationTarget(url)
+    if (target)
+      child.interactions.activate(target, source.state.url)
+    this.#onChildTabOpened?.({ source: { sessionId, pageId }, browserKey, state, background })
+    return child
+  }
+
+  async openMenuLink(state: DesktopBrowserState, url: string): Promise<void> {
+    this.#operations.assertCanMutate()
+    const source = this.#requireSession(state.sessionId)
+    this.#assertCurrentPage(source, state.pageId, 'before opening a link')
+    const current = source.state
+    const target = browserNavigationTarget(url)
+    if (!target || target.length > 32_768 || !browserNavigationTarget(current.url) || !current.visible || current.controller !== 'human'
+      || source.agentActionDepth > 0 || current.url !== state.url || current.status !== state.status
+      || current.workState === 'working' || current.controlEpoch !== state.controlEpoch || source.documentVersion !== state.documentVersion
+      || !this.#createPage || !this.#onChildTabOpened) {
+      source.interactions.blocked('popup-blocked')
+      return
+    }
+    if (!this.#sessions.hasCapacity) {
+      source.interactions.blocked('tab-limit')
+      return
+    }
+    const child = this.#createManualChild(source, target, false)
+    await this.navigate(child.state.sessionId, target)
+  }
+
+  #openAgentTab(source: BrowserPageSession, url: string): WindowOpenHandlerResponse {
+    const { owner, conversationId } = source
+    if (!owner?.turn || !conversationId || !this.#turns.get(workspaceKey(conversationId, owner))?.authorize)
+      return source.interactions.blocked('popup-blocked')
+    const tabId = `t${randomUUID().replaceAll('-', '').slice(0, 12)}`
+    const childOwner = { ...owner, tabId }
+    const { sessionId, controlEpoch } = this.ensureAgentSession(conversationId, childOwner)
+    const child = this.#requireSession(sessionId)
+    child.networkAuthorization.requireAgentAuthorization()
+    this.#authorizeTurn(child)
+    this.#markWorking(child)
+    const assertCurrent = () => {
+      this.assertOwner(sessionId, childOwner)
+      if (child.state.controlEpoch !== controlEpoch || child.state.workState !== 'working')
+        throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser tab control changed')
+    }
+    void this.navigate(sessionId, url, 'document-ready', assertCurrent).catch(() => {
+      if (child.state.status === 'idle' && child.state.workState === 'working')
+        this.#sessions.remove(sessionId)
+    })
+    source.interactions.opened(tabId)
+    return { action: 'deny' }
+  }
+
+  #closeChild(child: BrowserPageSession, pageId: string) {
+    const { sessionId } = child.state
+    if (this.#sessions.get(sessionId) !== child || child.state.pageId !== pageId)
+      return
+    this.#sessions.remove(sessionId)
+    this.#onChildTabClosed?.({ sessionId, pageId })
+  }
+
+  #downloadContext(session: BrowserPageSession) {
+    const conversationId = session.conversationId ?? session.manualTaskId
+    return {
+      profileMode: session.state.profileMode,
+      ...(session.state.profileMode === 'default' && conversationId ? { conversationId } : {}),
+      pageUrl: session.state.url,
+    }
+  }
+
+  #startDownload(session: BrowserPageSession, item: DownloadItem) {
+    this.#operations.assertCanMutate()
+    const parent = this.#childSources.get(session)
+    if (parent && session.state.url === 'about:blank' && this.hasPage(parent)) {
+      const parentSession = this.#sessions.get(parent.sessionId) ?? session
+      this.downloads.start(parent.sessionId, item, this.#downloadContext(parentSession))
+      const { pageId } = session.state
+      item.once('done', () => {
+        if (session.state.pageId === pageId && session.state.url === 'about:blank')
+          this.#closeChild(session, pageId)
+      })
+      return
+    }
+    this.downloads.start(session.state.sessionId, item, this.#downloadContext(session))
+  }
+
+  getRuntimeState(sessionId: string, owner?: BrowserPageOwner): DesktopBrowserState {
+    this.assertOwner(sessionId, owner)
+    return this.#requireSession(sessionId).runtimeState()
+  }
+
+  hasPage({ sessionId, pageId }: DesktopBrowserPageIdentity): boolean {
+    return this.#sessions.get(sessionId)?.state.pageId === pageId
   }
 
   getState(sessionId: string): DesktopBrowserState {
@@ -323,9 +759,19 @@ export class BrowserHost {
     return { ...this.#requireSession(sessionId).descriptor }
   }
 
+  #authorizeTurn(session: BrowserPageSession) {
+    if (session.owner?.turn && session.conversationId) {
+      const turn = this.#turns.get(workspaceKey(session.conversationId, session.owner))
+      if (turn?.authorize && sameBrowserExecution(turn, session.owner))
+        session.networkAuthorization.continueDuringTurn(turn.authorize)
+    }
+  }
+
   async withNetworkAuthorization<T>(sessionId: string, authorize: NetworkAuthorizer, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
     const session = this.#requireSession(sessionId)
-    this.#activeRequests.set(session, (this.#activeRequests.get(session) ?? 0) + 1)
+    this.#authorizeTurn(session)
+    const pending = Promise.withResolvers<void>()
+    session.pendingRequests.add(pending.promise)
     this.#sessions.setProtected(sessionId, 'operation', true)
     try {
       return await session.networkAuthorization.run(authorize, signal, async () => {
@@ -337,14 +783,14 @@ export class BrowserHost {
       }, () => {
         if (this.#sessions.get(sessionId) === session && session.state.status === 'loading')
           this.stop(sessionId)
-        else if (session.page && !session.page.isDestroyed())
+        else if (!session.owner?.turn && session.page && !session.page.isDestroyed())
           session.page.stop()
       })
     }
     finally {
-      const remaining = (this.#activeRequests.get(session) ?? 1) - 1
-      this.#activeRequests.set(session, remaining)
-      this.#sessions.setProtected(sessionId, 'operation', remaining > 0)
+      session.pendingRequests.delete(pending.promise)
+      pending.resolve()
+      this.#sessions.setProtected(sessionId, 'operation', session.pendingRequests.size > 0)
     }
   }
 
@@ -354,7 +800,7 @@ export class BrowserHost {
     const session = this.#requireSession(input.sessionId)
     if (session.state.controller === 'agent')
       throw new BrowserHostError('BROWSER_IN_USE', 'Browser page already has an active controller')
-    if (!session.state.conversationId)
+    if (!session.conversationId)
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Standalone browser sessions remain under human control')
     this.#assertCurrentPage(session, input.pageId, 'before acquiring control')
     session.cancelElementPick()
@@ -362,10 +808,13 @@ export class BrowserHost {
     this.#advanceControlEpoch(session)
     session.state.controller = 'agent'
     this.#sessions.setProtected(input.sessionId, 'runtime', true)
-    this.#publish(session)
+    if (session.owner?.turn && !session.state.workState)
+      this.#markWorking(session)
+    else
+      this.#publish(session)
     this.#emit({ kind: 'control', sessionId: input.sessionId, pageId: session.state.pageId, controller: 'agent', controlEpoch: session.state.controlEpoch })
     return {
-      ...(session.state.owner ? { owner: session.state.owner } : {}),
+      ...(session.owner ? { owner: session.owner } : {}),
       controller: 'agent',
       controlEpoch: session.state.controlEpoch,
       pageId: session.state.pageId,
@@ -388,10 +837,37 @@ export class BrowserHost {
     return this.#returnHumanControl(session)
   }
 
+  respondToPassword(sessionId: string, requestId: string, password: string | null): boolean {
+    const session = this.#sessions.get(sessionId)
+    if (!session?.state.visible || session.state.controller !== 'agent')
+      return false
+    return session.respondToPassword(requestId, password)
+  }
+
   takeControl(sessionId: string): DesktopBrowserState {
     const session = this.#requireSession(sessionId)
     session.networkAuthorization.useHumanControl()
+    void session.feedback?.clear('cursor')
+    if (session.owner?.turn && session.state.profileMode === 'default') {
+      session.state.workState = 'user_controlled'
+      this.#sessions.setProtected(sessionId, 'workspace', true)
+    }
     return this.#returnHumanControl(session, true)
+  }
+
+  returnToAgent(sessionId: string, epoch: number): DesktopBrowserState {
+    const session = this.#requireSession(sessionId)
+    if (session.state.profileMode !== 'default' || session.state.workState !== 'user_controlled' || session.state.controlEpoch !== epoch)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser handoff has changed')
+    delete session.state.workState
+    this.#sessions.setProtected(sessionId, 'workspace', false)
+    return this.#returnHumanControl(session, true)
+  }
+
+  #assertReadingControl(session: BrowserPageSession, input: BrowserObserveParams | BrowserReadParams, epoch: number) {
+    this.assertOwner(input.sessionId, input.owner)
+    if (session.state.controlEpoch !== epoch)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser control changed while reading')
   }
 
   async observe(input: BrowserObserveParams): Promise<BrowserObservation> {
@@ -413,6 +889,8 @@ export class BrowserHost {
         session.state.error.reason ?? null,
       ))
     }
+    const controlEpoch = session.state.controlEpoch
+    this.#markWorking(session)
     this.#sessions.touch(input.sessionId)
     await this.#waitForPage(session)
     if (recoverablePageError)
@@ -421,6 +899,7 @@ export class BrowserHost {
       await this.#waitForPostActionSettlement(session, false)
       const driver = this.#requireSemanticDriver(session)
       await driver.waitForObservationReady()
+      this.#assertReadingControl(session, input, controlEpoch)
       this.#assertCurrentPage(session, input.pageId, 'before capturing observation')
       session.refreshPageState()
       return driver.observe({
@@ -437,6 +916,7 @@ export class BrowserHost {
         url: session.state.url,
       })
     })
+    this.#assertReadingControl(session, input, controlEpoch)
     this.#assertCurrentPage(session, input.pageId, 'after capturing observation')
     if (recoverablePageError) {
       session.state.error = null
@@ -471,12 +951,20 @@ export class BrowserHost {
     this.assertOwner(input.sessionId, input.owner)
     const session = this.#requireSession(input.sessionId)
     this.#assertCurrentPage(session, input.pageId, 'before reading content')
+    const diagnostic = isBrowserDiagnosticMode(input.mode)
+    if (diagnostic && (!input.owner || session.state.profileMode !== 'default'))
+      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Tab diagnostics require an owned browser page')
+    const controlEpoch = session.state.controlEpoch
+    this.#markWorking(session)
     await this.#waitForPage(session)
     this.#sessions.touch(input.sessionId)
     const content = await session.runWhileActive(async () => {
-      await this.#waitForPostActionSettlement(session, false)
       const driver = this.#requireSemanticDriver(session)
-      await driver.waitForObservationReady()
+      if (!diagnostic && !input.cursor) {
+        await this.#waitForPostActionSettlement(session, false)
+        await driver.waitForObservationReady()
+      }
+      this.#assertReadingControl(session, input, controlEpoch)
       this.#assertCurrentPage(session, input.pageId, 'before reading settled content')
       session.refreshPageState()
       return driver.read({
@@ -484,13 +972,52 @@ export class BrowserHost {
         status: session.state.status === 'loading' ? 'loading' : 'ready',
         title: session.state.title,
         url: session.state.url,
-      })
+      }, session.diagnostics)
     })
+    this.#assertReadingControl(session, input, controlEpoch)
     this.#assertCurrentPage(session, input.pageId, 'after reading content')
     return content
   }
 
-  async act(input: BrowserActParams): Promise<BrowserHostActionResult> {
+  async #fillPassword(session: BrowserPageSession, driver: SemanticBrowserDriver, input: BrowserActParams, signal?: AbortSignal) {
+    const { sessionId, owner } = input
+    const { conversationId, documentVersion, locationRevision } = session
+    const page = session.requirePage()
+    const source = URL.parse(page.getURL())
+    if (!source || !['https:', 'http:'].includes(source.protocol) || !owner?.turn || !conversationId
+      || !this.#turns.get(workspaceKey(conversationId, owner))?.allowUserTabs) {
+      throw new BrowserHostError('BROWSER_PASSWORD_UNAVAILABLE', 'Password entry requires an interactive browser tab')
+    }
+
+    const assertCurrent = () => {
+      signal?.throwIfAborted()
+      this.assertControl(input)
+      if (page !== session.page || documentVersion !== session.documentVersion || locationRevision !== session.locationRevision
+        || session.state.status !== 'ready' || page.getURL() !== source.href) {
+        throw new BrowserHostError('BROWSER_TARGET_STALE', 'Login page changed', 'DOCUMENT_CHANGED')
+      }
+      if (!session.state.visible || this.#isDetachedSurface(sessionId) || this.#isContextSurface(sessionId))
+        throw new BrowserHostError('BROWSER_PASSWORD_UNAVAILABLE', 'Show the browser tab in the workbench first')
+    }
+    assertCurrent()
+    const cancel = () => session.cancelPasswordRequest()
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      await session.runWhileActive(() => driver.fillPassword(
+        input,
+        source.origin,
+        () => session.requestPassword(source.origin),
+        assertCurrent,
+      ), { timeoutMs: null })
+      this.assertControl(input)
+    }
+    finally {
+      signal?.removeEventListener('abort', cancel)
+      cancel()
+    }
+  }
+
+  async act(input: BrowserActParams, signal?: AbortSignal): Promise<BrowserHostActionResult> {
     this.#operations.assertCanMutate()
     this.assertOwner(input.sessionId, input.owner)
     const queuedSession = this.#requireSession(input.sessionId)
@@ -529,6 +1056,7 @@ export class BrowserHost {
       }
       let mayStartNavigation = false
       effect = 'unknown'
+      session.interactions.beginAction(['click', 'clickAt', 'dblclick', 'press'].includes(input.action.kind))
       this.#emit({ kind: 'action', ...identity, phase: 'dispatched', effect })
       switch (input.action.kind) {
         case 'navigate':
@@ -560,8 +1088,14 @@ export class BrowserHost {
             reference,
           )
           break
+        case 'fillPassword':
+          await this.#fillPassword(session, semanticDriver, input, signal)
+          semanticDriver.invalidateDocument()
+          break
         default:
           mayStartNavigation = input.action.kind === 'click'
+            || input.action.kind === 'clickAt'
+            || input.action.kind === 'dblclick'
             || input.action.kind === 'press'
             || input.action.kind === 'select'
           session.agentActionDepth += 1
@@ -572,15 +1106,6 @@ export class BrowserHost {
               ...(input.frameId ? { frameId: input.frameId } : {}),
               observationId: input.observationId,
             }, assertControl))
-          }
-          catch (error) {
-            if (
-              error instanceof SemanticBrowserDriverError
-              && error.code === 'BROWSER_HUMAN_INPUT_REQUIRED'
-            ) {
-              this.#returnHumanControl(session, true)
-            }
-            throw error
           }
           finally {
             session.agentActionDepth -= 1
@@ -601,8 +1126,9 @@ export class BrowserHost {
       this.#emit({ kind: 'action', ...identity, phase: 'verified', effect })
       return {
         actionKind: input.action.kind,
+        ...(session.interactions.outcome && { outcome: session.interactions.outcome }),
         observation,
-        state: snapshot(session.state),
+        state: session.runtimeState(),
       }
     }
     catch (error) {
@@ -611,6 +1137,7 @@ export class BrowserHost {
       throw error
     }
     finally {
+      queuedSession.interactions.endAction()
       releaseQueue()
     }
   }
@@ -634,11 +1161,125 @@ export class BrowserHost {
       throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Screenshots require a visible browser page')
     const page = await this.#waitForPage(session)
     this.#sessions.touch(sessionId)
-    const screenshot = await session.runWhileActive(() => page.capturePage())
+    const feedback = session.feedback
+    const version = session.documentVersion
+    if (!feedback || session.page !== page)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser page changed before screenshot')
+    const screenshot = await session.runWhileActive(() => feedback.capture(() => page.capturePage()))
+    if (session.page !== page || session.documentVersion !== version)
+      throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser page changed during screenshot')
     return {
       bytes: screenshot.toPNG(),
       title: page.getTitle().slice(0, 512),
     }
+  }
+
+  #downloadCaller(sessionId?: string): BrowserDownloadCaller | null {
+    if (!sessionId)
+      return { profileMode: 'default' }
+    const session = this.#sessions.get(sessionId)
+    if (session) {
+      return {
+        sessionId,
+        profileMode: session.state.profileMode,
+      }
+    }
+    return null
+  }
+
+  listDownloads(sessionId?: string) {
+    const caller = this.#downloadCaller(sessionId)
+    return caller ? this.downloads.list(caller) : []
+  }
+
+  actDownload(
+    sessionId: string | undefined,
+    id: string,
+    action: BrowserDownloadAction,
+    useTarget: (target: string, record: BrowserDownloadRetryTarget) => boolean | Promise<boolean>,
+  ): boolean | Promise<boolean> {
+    const caller = this.#downloadCaller(sessionId)
+    if (!caller)
+      return false
+    return this.downloads.act(caller, id, action, useTarget)
+  }
+
+  clearDownloads(sessionId?: string): void {
+    const caller = this.#downloadCaller(sessionId)
+    if (caller)
+      this.downloads.clear(caller)
+  }
+
+  readDownloadAttachment(id: string) {
+    return this.downloads.readCompletedRegularFile(id)
+  }
+
+  retryDownloadForTarget(
+    callerSessionId: string | undefined,
+    url: string,
+    record: BrowserDownloadRetryTarget,
+  ): boolean {
+    this.#operations.assertCanMutate()
+    if (!browserNavigationTarget(url))
+      return false
+    if (record.profileMode === 'incognito')
+      return callerSessionId === record.sessionId && this.retryDownload(record.sessionId, url)
+    if (callerSessionId !== undefined) {
+      const caller = this.#sessions.get(callerSessionId)
+      if (!caller || caller.state.profileMode !== 'default')
+        return false
+      if (this.retryDownload(callerSessionId, url))
+        return true
+      if (record.sessionId !== callerSessionId) {
+        const origin = this.#sessions.get(record.sessionId)
+        if (origin && origin.state.profileMode === 'default')
+          return this.retryDownload(record.sessionId, url)
+      }
+      return false
+    }
+    const candidates = [
+      this.#sessions.get(record.sessionId),
+      ...this.#sessions.values().filter(s => s.state.sessionId !== record.sessionId),
+    ]
+    const matching = candidates.filter((s): s is BrowserPageSession => !!s
+      && s.state.profileMode === 'default'
+      && s.state.controller === 'human'
+      && s.state.workState !== 'working'
+      && !!s.page?.downloadURL
+      && !s.page.isDestroyed())
+    const chosen = matching.find(s => s.state.visible) ?? matching[0]
+    if (!chosen)
+      return false
+    chosen.interactions.activate(url)
+    try {
+      chosen.page!.downloadURL!(url)
+      return true
+    }
+    catch {
+      chosen.interactions.clearActivation()
+      return false
+    }
+  }
+
+  retryDownload(sessionId: string, url: string): boolean {
+    this.#operations.assertCanMutate()
+    const { page, state, interactions } = this.#requireSession(sessionId)
+    if (!page?.downloadURL || page.isDestroyed() || !state.visible || state.controller !== 'human' || state.workState === 'working' || !browserNavigationTarget(url))
+      return false
+    interactions.activate(url)
+    try {
+      page.downloadURL(url)
+      return true
+    }
+    catch {
+      interactions.clearActivation()
+      return false
+    }
+  }
+
+  navigateFromAddress(sessionId: string, url: string) {
+    this.#requireSession(sessionId).interactions.activate(browserNavigationTarget(url))
+    return this.navigate(sessionId, url, 'document-ready')
   }
 
   navigate(sessionId: string, rawUrl: string, readiness: 'load' | 'document-ready' = 'load', assertControl: () => void = () => {}): Promise<DesktopBrowserState> {
@@ -658,13 +1299,13 @@ export class BrowserHost {
     profileMode: DesktopBrowserProfileMode,
   ): Promise<DesktopBrowserState> {
     const conversationId = current.state.conversationId
-    const restoreVisibility = current.state.visible
+    const restoreVisibility = current.state.visible && !this.#isContextSurface(current.state.sessionId)
     const restoreUrl = current.state.url.startsWith('file:') ? null : current.state.url
     const tabId = this.#sessions.getTabId(current.state.sessionId)
     this.#sessions.remove(current.state.sessionId)
     await current.whenIdle()
 
-    const state = this.#ensureSession(conversationId, profileMode, tabId, current.state.owner)
+    const state = this.#ensureSession(conversationId, profileMode, tabId, current.state.owner, { previous: current })
     if (restoreVisibility) {
       this.setSurface({
         sessionId: state.sessionId,
@@ -683,18 +1324,27 @@ export class BrowserHost {
     return this.getState(state.sessionId)
   }
 
-  setSurface(input: DesktopBrowserSetSurfaceInput): void {
+  setSurface(input: DesktopBrowserSetSurfaceInput, source: 'workbench' | 'presentation' = 'workbench'): void {
     if (!input.visible && !this.#sessions.get(input.sessionId))
       return
     const session = this.#requireSession(input.sessionId)
+    const detached = this.#isDetachedSurface(input.sessionId)
+    const context = this.#isContextSurface(input.sessionId)
+    if ((context || detached) && source !== 'presentation')
+      return
     if (!input.visible) {
-      this.#hide(session)
+      this.#hide(session, detached || context)
       return
     }
 
-    for (const other of this.#sessions.values()) {
-      if (other !== session)
-        this.#hide(other)
+    if (detached) {
+      session.cancelElementPick()
+    }
+    else if (!context) {
+      for (const other of this.#sessions.values()) {
+        if (other !== session && !this.#isDetachedSurface(other.state.sessionId) && !this.#isContextSurface(other.state.sessionId))
+          this.#hide(other)
+      }
     }
     this.#sessions.setProtected(session.state.sessionId, 'surface', true)
     if (!session.state.visible) {
@@ -718,6 +1368,7 @@ export class BrowserHost {
       throw new BrowserHostError(
         'BROWSER_PAGE_FAILED',
         'Browser wait condition timed out',
+        'WAIT_TIMEOUT',
       )
     }
   }
@@ -862,9 +1513,10 @@ export class BrowserHost {
   releaseRuntimeControl(): void {
     if (this.#disposed)
       return
+    this.#turns.clear()
     for (const session of this.#sessions.values()) {
-      if (session.state.controller === 'agent')
-        this.#returnHumanControl(session, true)
+      if (session.manualClaim || session.state.controller === 'agent' || session.state.workState === 'working')
+        this.#endWork(session)
     }
   }
 
@@ -875,6 +1527,7 @@ export class BrowserHost {
     this.#window?.off('closed', this.#windowClosedListener)
     this.#window?.webContents.off('will-attach-webview', this.#willAttachWebviewListener)
     const pending = this.#sessions.values().map(session => session.actionTail)
+    this.downloads.dispose()
     this.#sessions.dispose()
     this.#evictedConversationIds.clear()
     this.#drained = Promise.allSettled([...pending, ...this.#cleanup]).then(() => this.#changes.dispose())
@@ -894,14 +1547,16 @@ export class BrowserHost {
     sessionId: string,
     profileMode: DesktopBrowserProfileMode,
     owner?: BrowserPageOwner,
+    partition?: string,
   ): BrowserPageSession {
     const descriptor: DesktopBrowserGuestDescriptor = {
       ...(owner && conversationId ? { owner: { ...owner }, conversationId } : {}),
-      partition: profileMode === 'default'
+      partition: partition ?? (profileMode === 'default'
         ? BROWSER_DEFAULT_PARTITION
-        : `buddy-browser-incognito:${sessionId}`,
+        : `buddy-browser-incognito:${sessionId}`),
       sessionId,
     }
+    let devToolsOpen = false
     const session: BrowserPageSession = new BrowserPageSession({
       getFreezeDelay: this.#getFreezeDelay,
       onActivityError: this.#onActivityError,
@@ -909,9 +1564,26 @@ export class BrowserHost {
       createId: this.#createId,
       getDefaultZoomFactor: this.#getDefaultZoomFactor,
       operations: this.#operations,
-      onStateChanged: state => this.#emit({ kind: 'state', state }),
+      onStateChanged: (state) => {
+        if (session.page && session.pageFind.active && (!state.visible || state.controller !== 'human' || state.workState === 'working'
+          || state.status !== 'ready' || !session.pageFind.isCurrent(session.documentVersion))) {
+          session.pageFind.stop(session.page)
+        }
+        if (devToolsOpen !== !!state.devToolsOpen) {
+          devToolsOpen = !!state.devToolsOpen
+          this.#sessions.setProtected(sessionId, 'devtools', devToolsOpen)
+        }
+        this.#emit({ kind: 'state', state })
+      },
       onGuestChanged: status => this.#emit({ kind: 'guest', status, sessionId, pageId: session.state.pageId }),
       onHumanInput: () => this.#acceptHumanPageInput(session),
+      onPageShortcut: this.#onPageShortcut,
+      onPageMenu: this.#onPageMenu,
+      interactions: {
+        openWindow: (details, agent) => this.#openChild(session, details, agent),
+        openExternal: this.#openExternal ? url => this.#openExternal?.(url, { sessionId, pageId: session.state.pageId }) : undefined,
+        download: item => this.#startDownload(session, item),
+      },
       isCurrent: () => this.#sessions.get(sessionId) === session,
       state: {
         ...(owner ? { owner: { ...owner } } : {}),
@@ -939,7 +1611,7 @@ export class BrowserHost {
     reason: BrowserSessionTeardownReason,
   ): void | Promise<void> {
     if (reason === 'evicted') {
-      if (session.state.conversationId)
+      if (session.state.conversationId && !session.state.owner?.tabId)
         this.#evictedConversationIds.add(session.state.conversationId)
       session.state.error = {
         code: 'BROWSER_SESSION_EVICTED',
@@ -948,6 +1620,7 @@ export class BrowserHost {
       session.state.status = 'error'
     }
     session.state.visible = false
+    this.downloads.release(session.state.sessionId)
     this.#navigation.release(session)
     this.#revokeSession(session.state.sessionId)
     session.releasePage()
@@ -959,10 +1632,13 @@ export class BrowserHost {
     return session.page ? cleanup : undefined
   }
 
-  #hide(session: BrowserPageSession): void {
+  #hide(session: BrowserPageSession, retainSurface = false): void {
+    void session.feedback?.clear('cursor')
     session.cancelElementPick()
-    this.#sessions.setProtected(session.state.sessionId, 'surface', false)
+    this.#sessions.setProtected(session.state.sessionId, 'surface', retainSurface)
     if (session.state.visible) {
+      session.cancelPasswordRequest()
+      session.interactions.clearActivation()
       session.state.visible = false
       session.markActive()
       this.#publish(session)
@@ -1010,18 +1686,22 @@ export class BrowserHost {
         'Browser control epoch is exhausted',
       )
     }
+    session.cancelPasswordRequest()
     session.state.controlEpoch += 1
   }
 
   #acceptHumanPageInput(session: BrowserPageSession): void {
     if (!session.state.visible)
       return
+    this.#onHumanInput?.(session.state.sessionId)
     session.networkAuthorization.useHumanControl()
     this.#sessions.touch(session.state.sessionId)
-    if (session.state.controller === 'agent') {
-      this.#returnHumanControl(session, true)
+    if (session.state.workState === 'working' || session.state.controller === 'agent') {
+      this.takeControl(session.state.sessionId)
       return
     }
+    if (!session.owner && !session.state.workState)
+      this.#advanceControlEpoch(session)
     session.semanticDriver?.invalidateDocument()
   }
 
@@ -1137,6 +1817,8 @@ function wait(durationMs: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, durationMs))
 }
 
-export { BrowserHostError } from './BrowserHostError'
-
 export type { BrowserLocalFileGrant } from './BrowserNavigation'
+
+function workspaceKey(conversationId: string, owner: BrowserPageOwner) {
+  return JSON.stringify([conversationId, owner.turn?.branchId, owner.buddyId])
+}

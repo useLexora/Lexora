@@ -1,3 +1,4 @@
+use super::watch::DirectoryWatches;
 use super::{
     io,
     journal::Journal,
@@ -5,7 +6,6 @@ use super::{
     protocol::{Command, Error, MAX_FRAME, Request, Result, Status, VERSION},
     resources::{Claim, Roots, contains, identity, overlap, path_key},
 };
-use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -83,29 +83,17 @@ pub fn serve(directory: &Path) -> Result<()> {
         let _ = reader_sender.send(Input::Closed);
     });
     let changed = Arc::new(Mutex::new(Vec::new()));
-    let watcher_changes = changed.clone();
-    let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        if result
-            .as_ref()
-            .is_ok_and(|event| matches!(event.kind, notify::EventKind::Access(_)))
-        {
-            return;
+    let watcher = DirectoryWatches::new(changed.clone());
+    let (searches, jobs) = mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(16);
+    std::thread::spawn(move || {
+        for job in jobs {
+            job();
         }
-        if let Ok(mut changes) = watcher_changes.lock() {
-            if changes.len() >= 256 {
-                changes.clear();
-                changes.push(std::path::PathBuf::new());
-            } else {
-                changes.extend(
-                    result
-                        .map(|event| event.paths)
-                        .unwrap_or_else(|_| vec![std::path::PathBuf::new()]),
-                );
-            }
-        }
-    })
-    .ok();
+    });
     let mut engine = Engine {
+        searches,
+        sessions: HashMap::new(),
+        listings: io::ListingCache::default(),
         roots: Roots::default(),
         journal,
         controls,
@@ -118,7 +106,7 @@ pub fn serve(directory: &Path) -> Result<()> {
     };
     send(
         &engine.output,
-        json!({ "event": "ready", "version": VERSION }),
+        json!({ "event": "ready", "version": VERSION, "search": true, "repository": true }),
     )?;
     loop {
         match receiver.recv_timeout(Duration::from_millis(250)) {
@@ -166,11 +154,14 @@ pub fn serve(directory: &Path) -> Result<()> {
 }
 
 struct Engine {
+    searches: mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
+    sessions: HashMap<String, std::sync::Weak<AtomicBool>>,
+    listings: io::ListingCache,
     roots: Roots,
     journal: Journal,
     controls: Arc<Mutex<Controls>>,
     output: Output,
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: DirectoryWatches,
     subscriptions: HashSet<String>,
     watched: HashMap<PathBuf, String>,
     pending: VecDeque<Request>,
@@ -184,9 +175,6 @@ impl Engine {
         }
         let root = self.roots.get(key)?;
         let directory = root.resolve(path)?;
-        let Some(watcher) = &mut self.watcher else {
-            return Ok(());
-        };
         for directory in directory
             .ancestors()
             .take_while(|path| path.starts_with(&root.path))
@@ -204,12 +192,9 @@ impl Engine {
                 continue;
             }
             if self.watched.remove(directory).is_some() {
-                let _ = watcher.unwatch(directory);
+                self.watcher.unwatch(directory);
             }
-            if watcher
-                .watch(directory, RecursiveMode::NonRecursive)
-                .is_ok()
-            {
+            if self.watcher.watch(directory) {
                 self.watched.insert(directory.to_owned(), current);
             }
         }
@@ -224,15 +209,83 @@ impl Engine {
                     !root.revoked.load(Ordering::SeqCst) && path.starts_with(&root.path)
                 })
             });
-            if !retained && let Some(watcher) = &mut self.watcher {
-                let _ = watcher.unwatch(path);
+            if !retained {
+                self.watcher.unwatch(path);
             }
             retained
         });
     }
 
     fn dispatch(&mut self, request: &Request) -> Result<bool> {
-        match self.handle(&request.command) {
+        let result = if let Command::GitProgram { executable } = &request.command {
+            let executable = executable.clone();
+            match self.schedule(request.id, move || {
+                super::git::program(executable.as_deref())
+            }) {
+                Ok(()) => return Ok(true),
+                Err(error) => Err(error),
+            }
+        } else if let Command::Repository {
+            root,
+            history,
+            executable,
+        } = &request.command
+        {
+            let executable = executable.clone();
+            let history = *history;
+            match self.roots.get(root).and_then(|root| {
+                self.schedule(request.id, move || {
+                    super::git::snapshot(&root, history, executable.as_deref())
+                })
+            }) {
+                Ok(()) => return Ok(true),
+                Err(error) => Err(error),
+            }
+        } else if let Command::RepositoryDiff {
+            root,
+            executable,
+            path,
+            group,
+        } = &request.command
+        {
+            let executable = executable.clone();
+            let path = path.clone();
+            let group = *group;
+            match self.roots.get(root).and_then(|root| {
+                self.schedule(request.id, move || {
+                    super::git::diff(&root, executable.as_deref(), &path, group)
+                })
+            }) {
+                Ok(()) => return Ok(true),
+                Err(error) => Err(error),
+            }
+        } else if let Command::RepositoryAction {
+            root,
+            executable,
+            stamp,
+            action,
+        } = &request.command
+        {
+            let executable = executable.clone();
+            let stamp = stamp.clone();
+            let action = action.clone();
+            match self.roots.get(root).and_then(|root| {
+                self.schedule(request.id, move || {
+                    super::git::apply(&root, executable.as_deref(), &stamp, &action)
+                })
+            }) {
+                Ok(()) => return Ok(true),
+                Err(error) => Err(error),
+            }
+        } else if let Command::Search { root, options } = &request.command {
+            match self.schedule_search(request.id, root, options) {
+                Ok(()) => return Ok(true),
+                Err(error) => Err(error),
+            }
+        } else {
+            self.handle(&request.command)
+        };
+        match result {
             Ok(Some(result)) => send(&self.output, json!({ "id": request.id, "result": result }))?,
             Ok(None) => return Ok(false),
             Err(error) => send(
@@ -241,6 +294,54 @@ impl Engine {
             )?,
         }
         Ok(true)
+    }
+
+    fn schedule(
+        &self,
+        id: u64,
+        job: impl FnOnce() -> Result<Value> + Send + 'static,
+    ) -> Result<()> {
+        let output = self.output.clone();
+        self.searches
+            .try_send(Box::new(move || {
+                let response = match job() {
+                    Ok(result) => json!({"id":id, "result":result}),
+                    Err(error) => json!({"id":id, "error":error.to_string()}),
+                };
+                let _ = send(&output, response);
+            }))
+            .map_err(|_| Error::Cancelled)
+    }
+
+    fn schedule_search(
+        &mut self,
+        id: u64,
+        key: &str,
+        options: &super::protocol::SearchOptions,
+    ) -> Result<()> {
+        let root = self.roots.get(key)?;
+        self.sessions
+            .retain(|_, session| session.strong_count() != 0);
+        if let Some(previous) = self
+            .sessions
+            .remove(&options.session)
+            .and_then(|weak| weak.upgrade())
+        {
+            previous.store(true, Ordering::Relaxed);
+        }
+        if options.query.is_empty() {
+            return send(
+                &self.output,
+                json!({"id": id, "result": {"hits":[], "limited":false}}),
+            );
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.sessions
+            .insert(options.session.clone(), Arc::downgrade(&cancelled));
+        let options = options.clone();
+        self.schedule(id, move || {
+            super::search::search(&root, &options, &cancelled)
+        })
     }
 
     fn available(&self, claims: &[Claim], own: Option<&str>) -> Result<bool> {
@@ -291,7 +392,8 @@ impl Engine {
             }
             Command::List { root, path, cursor } => {
                 self.watch_directory(root, path)?;
-                io::list(self.roots.get(root)?.as_ref(), path, cursor.as_deref())?
+                self.listings
+                    .list(self.roots.get(root)?, path, cursor.as_deref())?
             }
             Command::Read { root, path } => {
                 let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
@@ -476,6 +578,13 @@ impl Engine {
                 }
                 self.pending = retained;
                 Value::Null
+            }
+            Command::Search { .. }
+            | Command::GitProgram { .. }
+            | Command::Repository { .. }
+            | Command::RepositoryDiff { .. }
+            | Command::RepositoryAction { .. } => {
+                return Err(Error::Invalid);
             }
             Command::Shutdown => Value::Null,
         };

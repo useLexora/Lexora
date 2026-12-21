@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
-import { Pulse20Regular } from '@vicons/fluent'
-import { NButton, NPopover } from 'naive-ui'
+import { PlugDisconnected20Regular } from '@vicons/fluent'
+import { NButton } from 'naive-ui'
 import { computed, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -10,6 +10,7 @@ import { DesktopMcpDialog } from '@/modules/settings/ui'
 import { provideSpeechScope } from '@/modules/speech'
 import { createChatImageResolver } from '@/modules/tasks/state/artifacts/createChatImageResolver'
 import { createFileLinkMenu } from '@/modules/tasks/state/artifacts/createFileLinkMenu'
+import { createWebLinkMenu } from '@/modules/tasks/state/context-panel/createWebLinkMenu'
 import { provideConversationMcpPanel } from '@/modules/tasks/state/runs/conversationMcpPanel'
 import { provideConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
 import { useConversationStatus } from '@/modules/tasks/state/runs/useConversationStatus'
@@ -21,14 +22,19 @@ import { useProvideChatContent } from '@/modules/tasks/widgets/transcript/chatCo
 import DesktopChatWorkspace from '@/modules/tasks/widgets/workspace/DesktopChatWorkspace.vue'
 import DesktopChatWorkspaceHeader from '@/modules/tasks/widgets/workspace/DesktopChatWorkspaceHeader.vue'
 import DesktopConversationStatusPanel from '@/modules/tasks/widgets/workspace/DesktopConversationStatusPanel.vue'
+import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import SshSessionDialog from '@/shared/ui/ssh/SshSessionDialog.vue'
 import DesktopTaskArchiveNotice from '../task-index/DesktopTaskArchiveNotice.vue'
+import DesktopTaskEditorFrame from './DesktopTaskEditorFrame.vue'
 import DesktopTaskPartners from './DesktopTaskPartners.vue'
+import DesktopTaskStatusButton from './DesktopTaskStatusButton.vue'
+import { useLinuxWorkspaceConnection } from './useLinuxWorkspaceConnection'
 
-const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean, viewId?: string }>(), { active: true })
 const emit = defineEmits<{ ready: [] }>()
 const router = useRouter()
 const {
@@ -36,6 +42,8 @@ const {
   clipboard,
   tasks,
   notificationTargetMessageId,
+  resultIntent,
+  unseenAutomationRuns,
   startTask: navigateDraft,
 } = useTaskContext()
 const { language } = useDesktopUi()
@@ -50,6 +58,15 @@ const { t } = useBuddyI18n(language)
 const { workspace } = tasks
 const { spaces, ...indexActions } = tasks.index
 const { activeSpace, activeTaskId, currentTitle } = tasks.session
+const { connectionError, target, binding, checking, showBinding, checkWorkspace, requestPassword } = useLinuxWorkspaceConnection(() => activeSpace.value, () => props.active)
+const connectionMessage = computed(() => {
+  const reason = connectionError.value
+  if (!reason || !target.value)
+    return ''
+  if (target.value.kind === 'ssh')
+    return t(`desktop.ssh.error.${reason}`)
+  return t(reason === 'identity' || reason === 'replaced' || reason === 'directory' ? `desktop.wsl.error.${reason}` : 'desktop.wsl.offline', { name: target.value.name })
+})
 const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
   task: () => ({
     taskId: activeTaskId.value,
@@ -65,7 +82,7 @@ const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
 })
 const startTask = navigateDraft ?? tasks.session.startTask
 const chatSession = workspace.session
-const viewMode = shallowRef<'chat' | 'canvas'>('chat')
+const viewMode = defineModel<'chat' | 'canvas'>('viewMode', { required: true })
 provideSpeechScope({ active: () => props.active, key: () => [chatSession.activeConversationId.value, chatSession.activeBranchId.value, workspace.composer.editorKey.value, viewMode.value].join(':') })
 const statusPanelOpen = shallowRef(false)
 const mcpPanelOpen = shallowRef(false)
@@ -81,31 +98,35 @@ provideConversationStatusPanel({
     void loadStatus()
   },
 })
-watch(chatSession.activeConversationId, () => {
-  viewMode.value = 'chat'
+const unreadRunsOnBranch = computed(() => {
+  const ids = activeTaskId.value && unseenAutomationRuns.value.get(activeTaskId.value)
+  return new Set(ids ? workspace.transcript.runs.value.filter(run => ids.has(run.id) && run.branchId === chatSession.activeBranchId.value).map(run => run.id) : [])
 })
-watch(notificationTargetMessageId, (messageId) => {
-  if (messageId)
+const taskResultIntent = computed(() => resultIntent.value?.conversationId === activeTaskId.value ? resultIntent.value : null)
+watch([notificationTargetMessageId, () => taskResultIntent.value?.location], ([messageId, location]) => {
+  if (messageId || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
     viewMode.value = 'chat'
-}, { flush: 'sync' })
+}, { flush: 'sync', immediate: true })
 useProvideChatContent({
-  openWebLink: contextActions.openWebLink,
+  openWebLink: (url, mode, source) => {
+    void contextActions.openWebLink(url, source, mode)
+  },
   canPreviewFile: contextActions.canPreviewFile,
   previewFile: contextActions.previewFile,
   fileLinkMenu: createFileLinkMenu({ resources: contextActions, task: () => tasks, artifacts: artifactActions, files: requireDesktopApi().localChat.taskFiles, opening: useFileOpening()!, language: () => language.value, writeClipboardText: clipboard.writeText }),
-  createImageResolver: conversationId => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve),
+  webLinkMenu: createWebLinkMenu({ resources: contextActions, conversationId: () => tasks.session.activeTaskId.value, language: () => language.value, writeClipboardText: clipboard.writeText }),
+  createImageResolver: (conversationId, branchId) => createChatImageResolver(conversationId ?? chatSession.activeConversationId.value, requireDesktopApi().localChat.taskFiles.resolve, branchId),
   onLinkError: contextActions.onFileError,
-  writeClipboardText: text => clipboard.writeText(text),
+  writeClipboardText: clipboard.writeText,
 })
 </script>
 
 <template>
-  <div class="desktop-task-editor flex flex-1 min-w-0 min-h-0 flex-col">
+  <DesktopTaskEditorFrame v-slot="{ height: paneHeight }">
     <DesktopMcpDialog v-if="mcpPanelOpen" @close="mcpPanelOpen = false" />
     <DesktopChatWorkspaceHeader
       :task-id="activeTaskId"
       :view-mode="viewMode"
-      :can-toggle-canvas="activeTaskId !== null"
       :language="language"
       :title="currentTitle"
       @toggle-canvas="viewMode = viewMode === 'chat' ? 'canvas' : 'chat'"
@@ -115,7 +136,7 @@ useProvideChatContent({
       </template>
       <template #leadingActions>
         <DesktopTaskPartners :workspace="workspace" />
-        <NPopover
+        <ContentWindowPopover
           v-model:show="statusPanelOpen"
           placement="bottom-end"
           trigger="click"
@@ -123,19 +144,8 @@ useProvideChatContent({
           :style="{ padding: 0 }"
           @update:show="show => show && loadStatus()"
         >
-          <template #trigger>
-            <NButton
-              class="buddy-icon-button"
-              quaternary
-              :theme-overrides="{ heightMedium: '2rem' }"
-              :aria-expanded="statusPanelOpen"
-              :aria-label="t('desktop.chat.status.title')"
-              data-testid="conversation-status-toggle"
-            >
-              <template #icon>
-                <DesktopIcon :class="{ 'text-accent-on-surface': statusPanelOpen }" :component="Pulse20Regular" :size="18" />
-              </template>
-            </NButton>
+          <template #trigger="triggerProps">
+            <DesktopTaskStatusButton v-bind="triggerProps" :open="statusPanelOpen" :aria-label="t('desktop.chat.status.title')" />
           </template>
           <DesktopConversationStatusPanel
             :current-model-id="workspace.composer.selectedModelId.value"
@@ -145,7 +155,7 @@ useProvideChatContent({
             :status="conversationStatus"
             @refresh="loadStatus"
           />
-        </NPopover>
+        </ContentWindowPopover>
       </template>
       <template #actions>
         <slot name="actions" :options="taskActions" :select="selectTaskAction" :label="t('desktop.tasks.moreActions')" />
@@ -154,19 +164,40 @@ useProvideChatContent({
     <DesktopTaskArchiveNotice v-if="tasks.session.activeTask.value?.archivedAt" :task="tasks.session.activeTask.value" :actions="tasks.index.archive" :language="language" />
     <DesktopChatWorkspace
       :active="active"
+      :pane-height="paneHeight"
+      :view-id="viewId"
       :reading-positions="readingPositions"
       :view-mode="viewMode"
+      :unseen-run-ids="unreadRunsOnBranch"
+      :result-intent="taskResultIntent"
       :reveal-message-id="notificationTargetMessageId"
       :workspace="workspace"
+      :workspace-unavailable="!!connectionError || checking"
+      :check-workspace="binding ? checkWorkspace : undefined"
       @ready="emit('ready')"
       @show-canvas="viewMode = 'canvas'"
-      @show-chat="viewMode = 'chat'"
       @open-settings="router.push(desktopRouteLocations.settings($event))"
       @open-artifact="contextActions.openArtifact"
       @open-node-artifact="contextActions.openArtifact"
       @open-node-changes="contextActions.openChanges"
       @open-changes="contextActions.openChanges"
     >
+      <template v-if="connectionError && activeSpace && binding && target" #connectionNotice>
+        <div class="mb-[7px] flex flex-wrap items-center gap-2 rounded-menu border border-solid border-warning-border bg-warning-surface px-[9px] py-[6px] text-[13px] text-warning" role="status">
+          <SshSessionDialog v-if="requestPassword && target" :key="target.id" :language="language" :alias="target.id" :name="target.name" @close="requestPassword = false" @connected="requestPassword = false; checkWorkspace()" />
+          <DesktopIcon :component="PlugDisconnected20Regular" :size="16" />
+          <span class="min-w-0 flex-1">{{ connectionMessage }}</span>
+          <NButton v-if="connectionError === 'identity' || connectionError === 'replaced'" size="tiny" text :aria-expanded="showBinding" @click="showBinding = !showBinding">
+            {{ t('desktop.wsl.binding') }}
+          </NButton>
+          <NButton class="font-600" type="warning" size="small" text :loading="checking" @click="checkWorkspace">
+            {{ t('desktop.wsl.reconnect') }}
+          </NButton>
+          <div v-if="showBinding" class="basis-full break-all text-muted">
+            {{ target.name }} · {{ binding.user }} (UID {{ binding.uid }})<br><code>{{ activeSpace.primaryDirectory?.root }}</code>
+          </div>
+        </div>
+      </template>
       <template v-if="activeTaskId === null" #composerLeadingContext>
         <DesktopTaskSpaceSelector
           :active-space="activeSpace"
@@ -178,9 +209,5 @@ useProvideChatContent({
         />
       </template>
     </DesktopChatWorkspace>
-  </div>
+  </DesktopTaskEditorFrame>
 </template>
-
-<style scoped lang="scss">
-.desktop-task-editor { container: task-pane / size; }
-</style>

@@ -29,9 +29,9 @@ import ComposerTextPreview from './ComposerTextPreview.vue'
 import DesktopComposerSubmitActions from './DesktopComposerSubmitActions.vue'
 import DesktopComposerSuggestions from './DesktopComposerSuggestions.vue'
 import DesktopComposerToolbar from './DesktopComposerToolbar.vue'
+import { useComposerFileTransfer } from './useComposerFileTransfer'
 
 const props = defineProps<DesktopChatComposerProps>()
-
 const emit = defineEmits<{
   attach: []
   retryResource: [resourceId: string]
@@ -44,11 +44,13 @@ const emit = defineEmits<{
   updateModel: [value: string]
   updateServiceTier: [value: BuddyServiceTier | null]
 }>()
+
 defineSlots<{
   decoration?: () => unknown
   leadingContext?: () => unknown
-  accessory?: () => unknown
 }>()
+
+const deepSearch = defineModel<boolean>('deepSearch', { required: true })
 
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
@@ -74,15 +76,13 @@ const {
   isLoadingContext,
   contextLoadFailed,
   contextOptions,
-  deepSearch,
-  setDeepSearch,
   navigateDirectory,
   leaveSessions,
   sessionScope,
   loadContextOptions,
   modelInputIssue,
   mentionActor,
-  quotePasteLimitMessage,
+  pasteIssueMessage,
   materials,
   removeMaterial,
   pastedText,
@@ -93,8 +93,10 @@ const {
   sourceOptions,
   suggestions,
 } = useChatComposer({
+  isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
+  deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
   draft: toRef(props, 'draft'),
@@ -111,6 +113,7 @@ const {
   loadContextOptions: (query, deepSearch, scope) => props.loadContextOptions(query, deepSearch, scope),
   beginImport: (files, origin) => props.beginImport(files, origin),
   importPastedText: text => props.importPastedText(text),
+  restoreHistoryInput: (source, isCurrent) => props.restoreHistoryInput?.(source, isCurrent) ?? Promise.resolve(null),
   readResourceText: id => props.readResourceText(id),
   selectSource: source => props.selectSource(source),
   onSend: payload => emit('send', payload),
@@ -119,6 +122,7 @@ const {
   onLocateMaterial: material => resourceStrip.value?.highlightMaterial(material),
 })
 
+const { captureFileTransfer } = useComposerFileTransfer(props, attachFiles)
 const inputDelivery = computed(() => isLocalCommand.value ? undefined : props.inputDelivery)
 const queuesSubmission = computed(() => {
   if (isLocalCommand.value)
@@ -156,6 +160,10 @@ const chooserVisible = computed(() => !sourceMenuOpen.value && Boolean(
   activeTrigger.value && (activeTrigger.value.kind === 'mention' || activeTrigger.value.kind === 'skill' || suggestions.value.length || isLoadingContext.value),
 ))
 const modelInputIssueMessage = computed(() => {
+  if (modelInputIssue.value === 'local_file_reference')
+    return t('desktop.chat.localReferenceUnavailable')
+  if (modelInputIssue.value === 'reference_tools_unsupported')
+    return t('desktop.chat.referenceToolsUnsupported')
   if (modelInputIssue.value === 'reasoning_unsupported')
     return t('desktop.chat.modelReasoningUnsupported', { value: props.selectedEffort ?? '' })
   if (modelInputIssue.value === 'service_tier_unsupported')
@@ -220,15 +228,6 @@ function handleFileDragover(event: DragEvent) {
     event.preventDefault()
 }
 
-function handleFileDrop(event: DragEvent) {
-  const files = [...(event.dataTransfer?.files ?? [])]
-  if (!files.length)
-    return
-
-  event.preventDefault()
-  attachFiles(files, 'panel')
-}
-
 async function selectConversationFile(option: ChatPromptContextOption) {
   if (await selectPanelResource(option))
     sourceMenuOpen.value = false
@@ -261,11 +260,11 @@ function captureDraft(): WorkbenchMenuSelection {
     single-line-toolbar
     :welcome-layout="welcomeLayout"
     @dragover="handleFileDragover"
-    @drop="handleFileDrop"
+    @drop.capture="captureFileTransfer"
+    @paste.capture="captureFileTransfer"
   >
     <template #attachments>
       <WorkbenchSlot target="composer.accessory" class="desktop-chat-composer__accessory max-h-[min(240px,30vh)] overflow-auto" />
-      <slot name="accessory" />
       <ChatInputMaterialStrip
         ref="resourceStrip"
         class="desktop-chat-composer__materials"
@@ -297,7 +296,7 @@ function captureDraft(): WorkbenchMenuSelection {
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
             :context-options="contextOptions" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
-            @leave-sessions="leaveSessions" @deep-search-change="setDeepSearch" @navigate="navigateDirectory"
+            @leave-sessions="leaveSessions" @deep-search-change="deepSearch = $event" @navigate="navigateDirectory"
             @select="selectSuggestion" @manage-skills="manageSkills?.()"
           />
         </template>
@@ -308,6 +307,12 @@ function captureDraft(): WorkbenchMenuSelection {
       <div v-if="editor" ref="inputSurface" class="desktop-chat-composer__surface relative" data-theme-surface="layout">
         <EditorContent :editor="editor" />
       </div>
+      <p v-if="pasteIssueMessage" role="status" class="m-0 py-1 text-xs text-muted">
+        {{ pasteIssueMessage }}
+      </p>
+      <p v-if="modelInputIssue === 'local_file_reference' || modelInputIssue === 'reference_tools_unsupported'" role="alert" class="m-0 py-1 text-xs text-danger">
+        {{ modelInputIssueMessage }}
+      </p>
       <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ speechError }}
       </p>
@@ -319,6 +324,7 @@ function captureDraft(): WorkbenchMenuSelection {
         <template #leading>
           <WorkbenchMenu target="composer.actions" :disabled="isSending" :capture="captureDraft" />
           <ChatComposerSourceMenu
+            :key="editorKey"
             v-model:show="sourceMenuOpen"
             :disabled="isSelectingFiles || isSending"
             :language="language"
@@ -391,7 +397,7 @@ function captureDraft(): WorkbenchMenuSelection {
             :is-stopping="isStopping"
             :is-sending="isSending"
             :is-local-command="isLocalCommand"
-            :issue-message="quotePasteLimitMessage ?? modelInputIssueMessage"
+            :issue-message="pasteIssueMessage ?? modelInputIssueMessage"
             @submit="submit"
             @stop="emit('stop')"
           />

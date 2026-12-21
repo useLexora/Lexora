@@ -6,6 +6,30 @@ internal fun needsFreshCachedStructure(hasTurnWindow: Boolean, messages: List<JS
     !hasTurnWindow && (supports("conversations.getTurnWindow") || supports("runs.listTranscriptEvents")) &&
         messages.any { it.optString("role") == "assistant" && !it.isNull("runId") }
 
+internal fun isVisibleReaderMessage(message: JSONObject): Boolean {
+    val body = message.getJSONObject("body")
+    return message.optString("role") != "assistant" || body.optString("kind") != "text" || body.optString("text").isNotBlank() ||
+        body.optBoolean("interrupted") || body.optBoolean("truncated") || message.optJSONArray("resources")?.length() != 0
+}
+
+internal fun readerRunsWithPendingAuthors(runs: List<JSONObject>, hiddenMessages: List<JSONObject>): List<JSONObject> {
+    if (hiddenMessages.isEmpty()) return runs
+    val authors = mutableMapOf<String, JSONObject>()
+    for (message in hiddenMessages) {
+        val runId = message.opt("runId") as? String ?: continue
+        val author = message.optJSONObject("author") ?: continue
+        authors[runId] = author
+    }
+    if (authors.isEmpty()) return runs
+    return runs.map { run ->
+        val author = authors[run.getString("id")] ?: return@map run
+        JSONObject().apply {
+            for (key in run.keys()) put(key, run.get(key))
+            put("pendingAuthor", author)
+        }
+    }
+}
+
 internal data class ConversationPage(
     val messages: List<JSONObject> = emptyList(),
     val groups: List<JSONObject> = emptyList(),

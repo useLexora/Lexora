@@ -7,6 +7,7 @@ export type DesktopSettingsCategory = BuiltinSettingsCategory | 'extensions'
 
 export const DESKTOP_ROUTE_NAMES = {
   buddies: 'desktop.buddies',
+  connections: 'desktop.connections',
   extensions: 'desktop.extensions',
   extensionPage: 'desktop.extension-page',
   automations: 'desktop.automations',
@@ -31,7 +32,6 @@ export const DESKTOP_ROUTE_NAMES = {
   settingsWeb: 'desktop.settings.web',
   settingsBrowser: 'desktop.settings.browser',
   settingsModels: 'desktop.settings.models',
-  settingsPet: 'desktop.settings.pet',
   settingsProvider: 'desktop.settings.models.provider',
   settingsPlugin: 'desktop.settings.plugin',
   tasks: 'desktop.tasks',
@@ -44,6 +44,7 @@ const AUTOMATION_ROUTE_NAMES: Record<DesktopAutomationSection, string> = {
 
 export const desktopRouteLocations = {
   buddies: (buddyId?: string): RouteLocationRaw => ({ name: DESKTOP_ROUTE_NAMES.buddies, params: { buddyId } }),
+  connections: (): RouteLocationRaw => ({ name: DESKTOP_ROUTE_NAMES.connections }),
   extensions: (): RouteLocationRaw => ({ name: DESKTOP_ROUTE_NAMES.extensions }),
   extensionPage: (extensionId: string): RouteLocationRaw => ({ name: DESKTOP_ROUTE_NAMES.extensionPage, params: { extensionId } }),
   automationCreate: (): RouteLocationRaw => ({

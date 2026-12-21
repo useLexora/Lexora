@@ -13,6 +13,7 @@ import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { getProductMethod } from '../../../shared/productProtocol/methods'
 import { productCommandReceiptSchema } from '../../../shared/productProtocol/receipts'
 import { productIdSchema, productRevisionSchema } from '../../../shared/productProtocol/scalars'
+import { isDraftSubmissionMethod } from '../../../shared/runtime/productRecovery'
 
 const ownerSchema = productIdentitySchema.pick({ serviceId: true, profileId: true, dataGeneration: true, deviceId: true })
 const envelopeSchema = z.object({ dataGeneration: productIdSchema, commandId: productIdSchema, expectedServiceInstanceId: productIdSchema, intent: z.unknown() }).strict()
@@ -25,6 +26,7 @@ const recordSchema = z.object({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   createdAt: z.iso.datetime(),
   state: z.enum(['prepared', 'uncertain', 'not_accepted', 'decided']),
+  absenceCheckSafe: z.literal(true).optional(),
   envelope: envelopeSchema.nullable(),
   recovery: recoverySchema.nullable(),
   mergedCommandIds: z.array(productIdSchema).optional(),
@@ -34,6 +36,8 @@ export type ProductOutboxRecord = z.infer<typeof recordSchema>
 export type ProductOutboxOwner = z.infer<typeof ownerSchema>
 export type ProductRecoveryInput = z.infer<typeof recoverySchema>
 export type ProductOutboxEnvelope = z.infer<typeof envelopeSchema>
+export type ProductRecoverySource = ProductRecoveryInput | (() => Promise<ProductRecoveryInput | undefined>)
+interface ExistingAdmission { status: 'existing' | 'blocked', record: ProductOutboxRecord }
 const maxRecordBytes = PRODUCT_LIMITS.frameBytes * 2
 
 export class ProductOutboxStore {
@@ -45,7 +49,7 @@ export class ProductOutboxStore {
     this.directory = directory
   }
 
-  create(input: { identity: ProductIdentity, method: ProductCommandMethod, envelope: ProductOutboxEnvelope, recovery?: ProductRecoveryInput }): Promise<{ created: boolean, record: ProductOutboxRecord }> {
+  async create(input: { identity: ProductIdentity, method: ProductCommandMethod, envelope: ProductOutboxEnvelope, recovery?: ProductRecoverySource }): Promise<ExistingAdmission | { status: 'created', record: ProductOutboxRecord }> {
     const method = getProductMethod(input.method)
     if (!method?.command)
       throw new Error('OUTBOX_INVALID_METHOD')
@@ -54,17 +58,48 @@ export class ProductOutboxStore {
     if (envelope.dataGeneration !== owner.dataGeneration)
       throw new Error('OUTBOX_IDENTITY_CHANGED')
     const fingerprint = digest({ method: input.method, dataGeneration: envelope.dataGeneration, commandId: envelope.commandId, intent: envelope.intent })
-    const record = recordSchema.parse({ version: 1, owner, commandId: envelope.commandId, method: input.method, fingerprint, createdAt: new Date().toISOString(), state: 'prepared', envelope, recovery: input.recovery ?? null, receipt: null })
-    return this.#serial(async () => {
-      const existing = await this.#read(owner, envelope.commandId)
-      if (existing) {
-        if (existing.fingerprint !== fingerprint)
-          throw new Error('OUTBOX_COMMAND_ID_REUSED')
-        return { created: false, record: existing }
+    const draftId = submissionDraftId(input.method, envelope.intent)
+    const prior = () => this.#admission(owner, envelope.commandId, fingerprint, draftId)
+    let recovery = input.recovery
+    if (typeof recovery === 'function') {
+      const existing = await this.#serial(prior)
+      if (existing)
+        return existing
+      try {
+        recovery = await recovery()
       }
+      catch (error) {
+        const competing = await this.#serial(prior)
+        if (competing)
+          return competing
+        throw error
+      }
+    }
+    return this.#serial(async () => {
+      const existing = await prior()
+      if (existing)
+        return existing
+      const record = recordSchema.parse({ version: 1, owner, commandId: envelope.commandId, method: input.method, fingerprint, createdAt: new Date().toISOString(), state: 'prepared', envelope, recovery: recovery ?? null, receipt: null })
       await this.#write(record)
-      return { created: true, record }
+      return { status: 'created', record }
     })
+  }
+
+  async #admission(owner: ProductOutboxOwner, commandId: string, fingerprint: string, draftId?: string): Promise<ExistingAdmission | undefined> {
+    const existing = await this.#read(owner, commandId)
+    if (existing) {
+      if (existing.fingerprint !== fingerprint)
+        throw new Error('OUTBOX_COMMAND_ID_REUSED')
+      return { status: 'existing', record: existing }
+    }
+    if (draftId) {
+      for await (const record of this.#activeRecords()) {
+        if (isProductOutboxOwner(record.owner, owner) && submissionDraftId(record.method, record.envelope?.intent) === draftId
+          && !isConfirmedAbsent(record) && record.receipt?.decision !== 'rejected') {
+          return { status: 'blocked', record }
+        }
+      }
+    }
   }
 
   read(owner: ProductOutboxOwner, commandId: string): Promise<ProductOutboxRecord | null> {
@@ -73,31 +108,40 @@ export class ProductOutboxStore {
 
   list(): Promise<ProductOutboxRecord[]> {
     return this.#serial(async () => {
-      const names = await readdir(this.directory).catch((error) => {
-        if (!isMissing(error))
-          throw error
-        return []
-      })
       const records: ProductOutboxRecord[] = []
-      for (const name of names.sort()) {
-        if (!/^[a-f0-9]{64}\.json$/.test(name))
-          continue
-        const record = recordSchema.parse(await readStorageJson(join(this.directory, name), maxRecordBytes))
-        if (name !== recordName(record.owner, record.commandId))
-          throw new Error('OUTBOX_IDENTITY_CHANGED')
-        validateRecord(record)
+      for await (const record of this.#activeRecords())
         records.push(record)
-      }
       return records
     })
+  }
+
+  async* #activeRecords() {
+    const names = await readdir(this.directory).catch((error) => {
+      if (!isMissing(error))
+        throw error
+      return []
+    })
+    for (const name of names.sort()) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name))
+        continue
+      const record = recordSchema.parse(await readStorageJson(join(this.directory, name), maxRecordBytes))
+      if (name !== recordName(record.owner, record.commandId))
+        throw new Error('OUTBOX_IDENTITY_CHANGED')
+      validateRecord(record)
+      yield record
+    }
   }
 
   markUncertain(record: ProductOutboxRecord): Promise<ProductOutboxRecord> {
     return this.#update(record, current => current.state === 'prepared' ? { ...current, state: 'uncertain' } : current)
   }
 
+  observeDispatch(record: ProductOutboxRecord): Promise<ProductOutboxRecord> {
+    return this.#update(record, current => current.state === 'decided' || current.absenceCheckSafe ? current : { ...current, state: 'uncertain', absenceCheckSafe: true })
+  }
+
   confirmAbsent(record: ProductOutboxRecord): Promise<ProductOutboxRecord> {
-    return this.#update(record, current => current.state === 'decided' ? current : { ...current, state: 'not_accepted' })
+    return this.#update(record, current => current.state === 'decided' || isConfirmedAbsent(current) ? current : { ...current, state: 'not_accepted', absenceCheckSafe: true })
   }
 
   decide(record: ProductOutboxRecord, receipt: z.infer<typeof productCommandReceiptSchema>): Promise<ProductOutboxRecord> {
@@ -105,9 +149,13 @@ export class ProductOutboxStore {
     if (parsed.dataGeneration !== record.owner.dataGeneration || parsed.commandId !== record.commandId || parsed.method !== record.method)
       throw new Error('OUTBOX_RECEIPT_MISMATCH')
     return this.#update(record, (current) => {
-      if (current.receipt && digest(current.receipt) !== digest(parsed))
-        throw new Error('OUTBOX_RECEIPT_CHANGED')
-      return { ...current, state: 'decided', receipt: parsed }
+      if (current.receipt) {
+        if (digest(current.receipt) !== digest(parsed))
+          throw new Error('OUTBOX_RECEIPT_CHANGED')
+        return current
+      }
+      const { absenceCheckSafe: _, ...original } = current
+      return { ...original, state: 'decided', receipt: parsed }
     })
   }
 
@@ -152,12 +200,12 @@ export class ProductOutboxStore {
   }
 
   async #archive(current: ProductOutboxRecord): Promise<ProductOutboxRecord> {
-    if (current.state !== 'decided' && current.state !== 'not_accepted')
+    if (current.state !== 'decided' && !isConfirmedAbsent(current))
       throw new Error('OUTBOX_NOT_RECONCILED')
     const { mergedCommandIds: _, ...original } = current
     const archived = recordSchema.parse({ ...original, envelope: null, recovery: null })
     const name = recordName(current.owner, current.commandId)
-    await writeStorageJson(join(this.directory, 'archive', name), archived)
+    await this.#write(archived)
     await unlink(join(this.directory, name))
     await syncStorageDirectory(this.directory)
     return archived
@@ -168,10 +216,8 @@ export class ProductOutboxStore {
       const current = await this.#read(record.owner, record.commandId)
       if (!current || current.fingerprint !== record.fingerprint)
         throw new Error('OUTBOX_RECORD_CHANGED')
-      if (!current.envelope && !current.recovery)
-        return current
       const updated = update(current)
-      if (updated === current)
+      if (updated === current || (!current.envelope && !current.recovery && updated.state !== 'decided'))
         return current
       const next = recordSchema.parse(updated)
       await this.#write(next)
@@ -195,7 +241,8 @@ export class ProductOutboxStore {
     validateRecord(record)
     if (Buffer.byteLength(JSON.stringify(record)) > maxRecordBytes)
       throw new Error('OUTBOX_INPUT_TOO_LARGE')
-    await writeStorageJson(join(this.directory, recordName(record.owner, record.commandId)), record)
+    const directory = record.envelope || record.recovery ? this.directory : join(this.directory, 'archive')
+    await writeStorageJson(join(directory, recordName(record.owner, record.commandId)), record)
   }
 
   #serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -205,7 +252,16 @@ export class ProductOutboxStore {
   }
 }
 
-export function isProductOutboxOwner(owner: ProductOutboxOwner, identity: ProductIdentity): boolean {
+function submissionDraftId(method: string, intent: unknown): string | undefined {
+  if (isDraftSubmissionMethod(method) && intent && typeof intent === 'object' && 'draftId' in intent && typeof intent.draftId === 'string')
+    return intent.draftId
+}
+
+export function isConfirmedAbsent(record: ProductOutboxRecord): boolean {
+  return record.state === 'not_accepted' && record.absenceCheckSafe === true
+}
+
+export function isProductOutboxOwner(owner: ProductOutboxOwner, identity: ProductOutboxOwner): boolean {
   return owner.serviceId === identity.serviceId && owner.profileId === identity.profileId && owner.dataGeneration === identity.dataGeneration && owner.deviceId === identity.deviceId
 }
 

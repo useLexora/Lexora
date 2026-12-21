@@ -41,6 +41,7 @@ const webOperations = {
 } as const satisfies Record<string, ChatToolRegistration>
 
 const browserOperations = {
+  tabs: { ...cards.browser, label: 'desktop.chat.processToolBrowserTabs' },
   open: { ...cards.browser, icon: 'browser-open', label: 'desktop.chat.processToolBrowserOpen' },
   read: { ...cards.browser, icon: 'file', label: 'desktop.chat.processToolBrowserRead' },
   snapshot: { ...cards.browser, icon: 'browser-snapshot', label: 'desktop.chat.processToolBrowserSnapshot' },
@@ -52,6 +53,12 @@ const builtins: Readonly<Record<string, ChatToolRegistration>> = {
   bash: cards.terminal,
   lexora_shell: cards.terminal,
   lexora_host_shell: cards.terminal,
+  lexora_desktop_shell: { ...cards.terminal, label: 'desktop.chat.processToolDesktopCommand' },
+  lexora_desktop_read: { ...cards.read, label: 'desktop.chat.processToolDesktopRead' },
+  lexora_result_read: { ...cards.read, label: 'desktop.chat.processToolResultRead' },
+  lexora_result_copy: { ...fileOperations.created, label: 'desktop.chat.processToolResultCopy' },
+  lexora_skill_read: skillRead,
+  lexora_workspace_preview: { category: 'other', icon: 'browser', label: 'desktop.chat.processToolWorkspacePreview' },
   lexora_authorize_directory: cards['directory-authorization'],
   powershell: cards.terminal,
   read: cards.read,
@@ -64,6 +71,7 @@ const builtins: Readonly<Record<string, ChatToolRegistration>> = {
   lexora_web_fetch: webOperations.fetch,
   lexora_browser_open: browserOperations.open,
   lexora_browser_read: browserOperations.read,
+  lexora_browser_task_tabs: browserOperations.tabs,
   lexora_browser_snapshot: browserOperations.snapshot,
   lexora_browser_act: browserOperations.act,
   lexora_buddy_pet: cards.pet,

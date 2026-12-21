@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
-
 import type { BuddySessionMode } from '@buddy-shared/permissions/sessionMode'
+
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import {
   ArrowClockwise20Regular,
@@ -11,10 +11,11 @@ import {
   ShieldTask20Regular,
   Warning20Regular,
 } from '@vicons/fluent'
-import { NButton, NModal, NPopover, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopFullAccessConfirmationDialog from '@/modules/prompt-input/components/DesktopFullAccessConfirmationDialog.vue'
+import { ContentWindowModal, ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useShellSandboxStatus } from '../state/useShellSandboxStatus'
 
@@ -112,18 +113,18 @@ async function confirmSetup() {
 </script>
 
 <template>
-  <NPopover
+  <ContentWindowPopover
     placement="top-start"
     trigger="click"
     :show="popoverOpen"
     :show-arrow="false"
     @update:show="popoverOpen = $event"
   >
-    <template #trigger>
-      <NTooltip :disabled="popoverOpen || boundaryWarning">
+    <template #trigger="triggerProps">
+      <ContentWindowTooltip :disabled="popoverOpen || boundaryWarning">
         <template #trigger>
           <NButton
-            class="desktop-permission-mode-selector__trigger"
+            class="desktop-permission-mode-selector__trigger" v-bind="triggerProps"
             :class="{ 'is-full-access': isFullAccess, 'has-warning': boundaryWarning }"
             quaternary
             size="small"
@@ -135,7 +136,7 @@ async function confirmSetup() {
             <span class="desktop-permission-mode-selector__trigger-label translate-y-px">
               {{ t(selected.label) }}
             </span>
-            <NTooltip v-if="boundaryWarning" placement="top" :disabled="popoverOpen">
+            <ContentWindowTooltip v-if="boundaryWarning" placement="top" :disabled="popoverOpen">
               <template #trigger>
                 <span
                   class="desktop-permission-mode-selector__warning absolute top-[-0.1rem] right-[-0.1rem] z-1 inline-flex w-[0.875rem] h-[0.875rem] items-center justify-center text-warning"
@@ -149,11 +150,11 @@ async function confirmSetup() {
                 <strong>{{ t(`desktop.chat.shellSandboxStatus.${sandboxStatus}`) }}</strong>
                 <span>{{ t(`desktop.chat.shellSandboxHint.${sandboxStatus}`) }}</span>
               </div>
-            </NTooltip>
+            </ContentWindowTooltip>
           </NButton>
         </template>
         {{ t(selected.label) }}
-      </NTooltip>
+      </ContentWindowTooltip>
     </template>
 
     <section class="w-[min(18rem,_calc(100vw_-_1rem))]">
@@ -199,7 +200,7 @@ async function confirmSetup() {
         </NButton>
       </footer>
     </section>
-  </NPopover>
+  </ContentWindowPopover>
 
   <DesktopFullAccessConfirmationDialog
     v-model:show="confirmationOpen"
@@ -207,7 +208,7 @@ async function confirmSetup() {
     @confirm="confirmFullAccess"
   />
 
-  <NModal
+  <ContentWindowModal
     :show="setupOpen"
     preset="dialog"
     type="info"
@@ -230,7 +231,7 @@ async function confirmSetup() {
         {{ t(isSettingUp ? 'desktop.chat.shellSandboxSetup.waiting' : 'desktop.chat.shellSandboxSetup.confirm') }}
       </NButton>
     </template>
-  </NModal>
+  </ContentWindowModal>
 </template>
 
 <style scoped lang="scss">

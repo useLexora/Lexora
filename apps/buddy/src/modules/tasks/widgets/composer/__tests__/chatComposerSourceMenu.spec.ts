@@ -60,7 +60,9 @@ describe('chat composer source menu', () => {
     const menu = await mountMenu()
     await menu.open()
     expect(menu.trigger.getAttribute('aria-expanded')).toBe('true')
-    document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!.click()
+    const action = document.querySelector<HTMLButtonElement>('.desktop-chat-composer__source-action')!
+    expect(action.textContent).toContain('从本机添加')
+    action.click()
     await nextTick()
     expect(menu.attachmentRequests).toBe(1)
     expect(menu.show.value).toBe(false)

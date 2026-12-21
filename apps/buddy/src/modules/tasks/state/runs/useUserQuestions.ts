@@ -21,7 +21,7 @@ export function useUserQuestions(options: {
     const entry = projectUserQuestionHistory(record)
     return entry ? [entry] : []
   }).toReversed())
-  const { drafts, expandedIds, selectedByScope, selectedQuestionIds, resolvingIds, errors } = options.interaction ?? createUserQuestionInteractionState()
+  const { drafts, expansion, selectedByScope, selectedQuestionIds, resolvingIds, errors } = options.interaction ?? createUserQuestionInteractionState()
   const loadError = shallowRef(false)
   const scopeKey = computed(() => JSON.stringify([options.conversationId.value, options.branchId.value]))
   const selected = computed(() => pending.value.find(request => request.id === selectedByScope.value.get(scopeKey.value)) ?? pending.value[0] ?? null)
@@ -53,22 +53,21 @@ export function useUserQuestions(options: {
     })
     const nextDrafts = new Map(drafts.value)
     const nextQuestionIds = new Map(selectedQuestionIds.value)
+    const nextExpansion = new Map(expansion.value)
     for (const record of value) {
       if (record.status !== 'pending') {
         nextDrafts.delete(record.id)
         nextQuestionIds.delete(record.id)
         toggle(errors, record.id, false)
-        toggle(expandedIds, record.id, false)
+        nextExpansion.delete(record.id)
         continue
       }
       if (!record.questions.some(question => question.id === nextQuestionIds.get(record.id)) && record.questions[0])
         nextQuestionIds.set(record.id, record.questions[0].id)
-      if (!nextDrafts.has(record.id)) {
+      if (!nextDrafts.has(record.id))
         nextDrafts.set(record.id, record.questions.map(question => ({ questionId: question.id, selectedOptionIds: [], text: '' })))
-        if (record.status === 'pending')
-          toggle(expandedIds, record.id, true)
-      }
     }
+    expansion.value = nextExpansion
     drafts.value = nextDrafts
     selectedQuestionIds.value = nextQuestionIds
     records.value = value
@@ -116,7 +115,7 @@ export function useUserQuestions(options: {
   }
   async function resolve(requestId: string, answer: boolean): Promise<boolean> {
     const request = pending.value.find(record => record.id === requestId)
-    if (!request || resolvingIds.value.has(requestId) || !options.ready.value)
+    if (!request || request.conversationId !== options.conversationId.value || request.branchId !== options.branchId.value || resolvingIds.value.has(requestId) || !options.ready.value)
       return false
     toggle(resolvingIds, requestId, true)
     toggle(errors, requestId, false)
@@ -149,6 +148,9 @@ export function useUserQuestions(options: {
     catch { await refresh() }
     finally { toggle(resolvingIds, requestId, false) }
   }
-  return { retry, records, pending, history, drafts, expandedIds, selectedQuestionIds, selectQuestion, resolvingIds, errors, loadError, selected, select, ready: options.ready, updateAnswer, toggleExpanded: (id: string) => toggle(expandedIds, id), resolve, refresh }
+  function setExpanded(requestId: string, expanded: boolean) {
+    expansion.value = new Map(expansion.value).set(requestId, expanded)
+  }
+  return { retry, records, pending, history, drafts, expansion, setExpanded, selectedQuestionIds, selectQuestion, resolvingIds, errors, loadError, selected, select, ready: options.ready, updateAnswer, resolve, refresh }
 }
 export type UserQuestionsController = ReturnType<typeof useUserQuestions>

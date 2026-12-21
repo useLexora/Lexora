@@ -14,9 +14,9 @@ import { attachPageDiagnostics, ROOT, serializeError } from './shared.mjs'
 const repoRoot = ROOT
 const buddyRoot = path.join(repoRoot, 'apps/buddy')
 const require = createRequire(path.join(buddyRoot, 'package.json'))
-const defaultConfig = '[desktop]\nlanguage = "zh-CN"\ntheme = "light"\nfeature_announcements_enabled = false\nnotifications_enabled = false\nlaunch_at_login = false\n[pet]\nenabled = false\n[proxy]\nmode = "direct"\nserver = ""\n'
+const defaultConfig = '[desktop]\nlanguage = "zh-CN"\ntheme = "light"\nfeature_announcements_enabled = false\nnotifications_enabled = false\nlaunch_at_login = false\n[proxy]\nmode = "direct"\nserver = ""\n'
 
-export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP_PATH ?? buddyRoot, executablePath = process.env.LEXORA_TEST_EXECUTABLE_PATH, rendererUrl, runId = process.env.LEXORA_TEST_RUN_ID, dataRoot = path.join(homedir(), '.lexora-test'), artifactRoot, passwordStore } = {}) {
+export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP_PATH ?? buddyRoot, executablePath = process.env.LEXORA_TEST_EXECUTABLE_PATH, rendererUrl, runId = process.env.LEXORA_TEST_RUN_ID, dataRoot = path.join(homedir(), '.lexora-test'), artifactRoot, passwordStore, startLinuxDisplay = startDisplay } = {}) {
   if (rendererUrl) {
     const url = new URL(rendererUrl)
     assert(!executablePath && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname), 'Development renderer requires a local development application')
@@ -84,7 +84,7 @@ export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP
     instances.push(instance)
     return instance
 
-    async function launch({ maintenance = false, profileRoot = home, expectedRoot = profileRoot, startupStatus = 'ready', storageAuthority = 'legacy_jsonl', serviceMode = 'utility', beforeDesktopOpen } = {}) {
+    async function launch({ maintenance = false, profileRoot = home, expectedRoot = profileRoot, startupStatus = 'ready', storageAuthority = 'legacy_jsonl', serviceMode = 'utility', beforeDesktopOpen, readinessTimeout = 45000 } = {}) {
       assert(['ready', 'failed'].includes(startupStatus), 'Unsupported startup expectation')
       assert(contains(instancesRoot, await canonicalPath(expectedRoot)), 'Expected root must stay in this isolated test run')
       const { _electron: electron, expect } = await import('@playwright/test')
@@ -98,14 +98,18 @@ export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP
       if (rendererUrl)
         environment.ELECTRON_RENDERER_URL = rendererUrl
       if (process.platform === 'linux') {
-        display = await startDisplay()
-        environment.DISPLAY = display.address
+        display = await startLinuxDisplay()
+        if (display.address)
+          environment.DISPLAY = display.address
+        else
+          delete environment.DISPLAY
+        Object.assign(environment, display.environment)
       }
       launchRecord = { startedAt: new Date().toISOString(), diagnostics: undefined, stderr: '' }
       record.launches.push(launchRecord)
       launchNumber += 1
       try {
-        const args = [...(process.platform === 'linux' ? ['--ozone-platform=x11', '--disable-setuid-sandbox'] : []), ...(passwordStore ? [`--password-store=${passwordStore}`] : []), '--disable-gpu']
+        const args = [...(process.platform === 'linux' ? [`--ozone-platform=${display.platform ?? 'x11'}`, '--disable-setuid-sandbox'] : []), ...(passwordStore ? [`--password-store=${passwordStore}`] : []), '--disable-gpu']
         application = serviceMode === 'daemon'
           ? await launchDaemonDesktop({ home: profileRoot, buddyRoot, hostExecutable: require('electron'), hostArguments: args, environment, artifactDirectory, beforeDesktopOpen })
           : instanceExecutablePath
@@ -114,19 +118,19 @@ export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP
         applicationProcess = application.process()
         launchRecord.pid = applicationProcess.pid
         applicationProcess.stderr?.on('data', (chunk) => {
-          launchRecord.stderr = `${launchRecord.stderr}${chunk}`.slice(-65536)
+          launchRecord.stderr = `${launchRecord.stderr}${display?.filterStderr ? display.filterStderr(chunk) : chunk}`.slice(-65536)
         })
         await application.context().tracing.start({ screenshots: true, snapshots: true })
         page = await application.firstWindow({ timeout: 45000 })
         launchRecord.diagnostics = attachPageDiagnostics(page)
         page.setDefaultTimeout(30000)
-        await page.waitForFunction(rendererUrl => location.protocol === 'lexora-app:' || location.protocol === 'data:' || (rendererUrl && location.origin === new URL(rendererUrl).origin), rendererUrl, { timeout: 45000 })
+        await page.waitForURL(url => url.protocol === 'lexora-app:' || url.protocol === 'data:' || Boolean(rendererUrl && url.origin === new URL(rendererUrl).origin), { timeout: readinessTimeout, waitUntil: 'commit' })
         if (maintenance) {
           assert.equal(new URL(page.url()).protocol, 'data:')
           return { app: application, page, diagnostics: launchRecord.diagnostics }
         }
         assert.equal(rendererUrl ? new URL(page.url()).origin : new URL(page.url()).protocol, rendererUrl ? new URL(rendererUrl).origin : 'lexora-app:')
-        await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop?.app.startup.getState())?.status), { timeout: 45000 }).toBe(startupStatus)
+        await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop?.app.startup.getState())?.status), { timeout: readinessTimeout }).toBe(startupStatus)
         const info = await page.evaluate(() => window.lexoraDesktop.app.getInfo())
         assert.equal(info.runtimeProfile, 'test')
         if (instanceExecutablePath)
@@ -300,21 +304,17 @@ async function launchInstalled(executablePath, args, environment, { maintenance,
   try {
     while (Date.now() < deadline) {
       try {
-        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 1000 })
+        if (!browser?.isConnected())
+          browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 1000 })
       }
       catch {
         await new Promise(resolve => setTimeout(resolve, 200))
         continue
       }
-      page = browser.contexts().flatMap(context => context.pages())[0]
+      const pages = browser.contexts().flatMap(context => context.pages()).filter(candidate => !candidate.isClosed())
+      page = pages.find(candidate => candidate.url().startsWith('lexora-app:')) ?? pages.find(candidate => candidate.url().startsWith('data:'))
       if (!page) {
-        await browser.close()
         await new Promise(resolve => setTimeout(resolve, 200))
-        continue
-      }
-      await page.waitForFunction(() => location.protocol === 'lexora-app:' || location.protocol === 'data:', undefined, { timeout: 45000 }).catch(() => {})
-      if (page.isClosed()) {
-        await browser.close()
         continue
       }
       if (!maintenance && page.url().startsWith('data:')) {

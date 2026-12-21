@@ -118,6 +118,21 @@ describe('workbench resizing', () => {
     expect(f.revisions).toHaveLength(2)
   })
 
+  it('uses the separator’s owning window when a detached layout is resized', async () => {
+    const f = await fixture()
+    const frame = document.createElement('iframe')
+    document.body.append(frame)
+    cleanups.push(() => frame.remove())
+    frame.contentDocument!.body.append(f.element)
+    f.begin()
+    expect(f.resize.activeDocument.value).toBe(frame.contentDocument)
+    f.up(250)
+    expect(f.resize.active.value).toEqual([f.horizontal().id])
+    frame.contentWindow!.dispatchEvent(f.pointer('pointerup', 150))
+    expect(f.horizontal().ratio).toBeCloseTo(0.65)
+    expect(f.resize.activeDocument.value).toBeNull()
+  })
+
   it('ignores other pointers and retains the owning drag', async () => {
     const f = await fixture()
     f.begin()

@@ -12,7 +12,7 @@ export function useTaskModelSelection(catalog: ModelProvidersStore, options: { r
   const configuration = computed<ConversationModelSelection>(() => {
     if (override.value)
       return override.value
-    const model = catalog.models.value.find(item => modelKey(item) === catalog.defaultModelId.value)
+    const model = catalog.chatModelCatalog.models.value.find(item => modelKey(item) === catalog.defaultModelId.value)
     return model
       ? {
           modelId: model.modelId,
@@ -25,7 +25,7 @@ export function useTaskModelSelection(catalog: ModelProvidersStore, options: { r
   const selectedModelId = computed(() => configuration.value ? modelKey(configuration.value) : null)
   const selectedEffort = computed(() => configuration.value?.reasoning ?? null)
   const selectedServiceTier = computed(() => configuration.value?.serviceTier ?? null)
-  const selectedModel = computed(() => catalog.models.value.find(model => modelKey(model) === selectedModelId.value) ?? null)
+  const selectedModel = computed(() => catalog.chatModelCatalog.models.value.find(model => modelKey(model) === selectedModelId.value) ?? null)
   const selectedModelOption = computed(() => catalog.registeredModels.value.find(model => modelKey(model) === selectedModelId.value) ?? null)
 
   function selectDefaultModel() {
@@ -37,7 +37,7 @@ export function useTaskModelSelection(catalog: ModelProvidersStore, options: { r
   }
 
   async function selectModel(value: string): Promise<boolean> {
-    const model = catalog.models.value.find(item => modelKey(item) === value)
+    const model = catalog.chatModelCatalog.models.value.find(item => modelKey(item) === value)
     if (!model)
       return false
     override.value = {

@@ -11,6 +11,7 @@ import BuddyChatPanelGroup from './BuddyChatPanelGroup.vue'
 import { useChatTranscriptValue } from './chatTranscriptPresentation'
 
 const props = defineProps<{
+  awaitingOutput?: boolean
   failureDetailText: string | null
   language: BuddyLocale
   nodes: ReadonlyArray<ChatAgentTurnNode>
@@ -34,6 +35,7 @@ const rows = computed(() => rowProjector.project(props.nodes))
       <BuddyChatActivityGroup
         v-if="row.kind === 'activity-group'"
         :group="row"
+        :awaiting-output="awaitingOutput && row === rows.at(-1)"
         :language="language"
         :open-entries="openEntries"
         @toggle-entry="toggleEntry"

@@ -1,10 +1,13 @@
+mod git;
 mod io;
 mod journal;
 mod operations;
 pub mod protocol;
 mod resources;
+mod search;
 mod server;
 mod trash;
+mod watch;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -15,3 +18,7 @@ pub use server::serve;
 #[cfg(test)]
 #[path = "../../__tests__/file_engine_interrupt.rs"]
 mod interruption;
+
+#[cfg(test)]
+#[path = "../../__tests__/file_engine_staged.rs"]
+mod staged;

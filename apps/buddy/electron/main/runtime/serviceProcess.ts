@@ -4,11 +4,13 @@ import { z } from 'zod'
 import { establishWindowsRuntimeGuard } from '../../../platform/windows/runtimeGuard'
 import { readRuntimeProxy } from '../../../service/src/network/runtimeNetwork'
 import { createRpcRuntimePlatform } from '../../../service/src/platform/createRpcRuntimePlatform'
+import { captureHostShellDirectories } from '../../../service/src/platform/hostShellDirectories'
 import { prepareRuntimeEnvironment } from '../../../service/src/platform/prepareRuntimeEnvironment'
 import { createBuddyService, notifyBuddyServiceFailure, notifyBuddyServiceReady } from '../../../service/src/rpc/BuddyServiceRpcServer'
 import { readBuddyServiceFailureCode, startServiceRuntime } from '../../../service/src/startServiceRuntime'
 import { ApplicationEvents } from '../../../shared/observability/ApplicationEvents'
 
+captureHostShellDirectories()
 const port = process.parentPort
 if (!port) {
   process.stderr.write('Buddy Local Service requires an Electron utility process parent\n')
@@ -34,6 +36,8 @@ else {
   async function start() {
     const buddyHome = z.string().refine(isAbsolute).parse(process.env.LEXORA_BUDDY_HOME)
     const builtinSkillsDirectories = z.array(z.string().refine(isAbsolute)).parse(JSON.parse(process.env.LEXORA_BUDDY_SKILLS_DIRS ?? '[]'))
+    const workspaceRuntimeDevelopmentDirectory = z.string().refine(isAbsolute).optional().parse(process.env.LEXORA_DEV_WORKSPACE_RUNTIME_DIR)
+    delete process.env.LEXORA_DEV_WORKSPACE_RUNTIME_DIR
     if (process.platform === 'win32')
       await establishWindowsRuntimeGuard()
     await prepareRuntimeEnvironment()
@@ -41,6 +45,7 @@ else {
       events,
       buddyHome,
       builtinSkillsDirectories,
+      workspaceRuntimeDevelopmentDirectory,
       proxy: readRuntimeProxy(process.env),
       forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full',
       storageAuthority: z.enum(['legacy_jsonl', 'sqlite']).optional().parse(process.env.LEXORA_BUDDY_STORAGE_AUTHORITY),

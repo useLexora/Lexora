@@ -4,9 +4,11 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
 import { Add20Regular, ArrowLeft16Regular, ArrowUpload20Regular, ChatMultiple20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
-import { NButton, NInput, NPopover } from 'naive-ui'
+import { NButton, NInput } from 'naive-ui'
 import { nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import ChatComposerSourcePicker from './ChatComposerSourcePicker.vue'
 
@@ -33,9 +35,11 @@ watch(show, (visible) => {
   if (visible)
     sourcePickerQuery.value = ''
 })
-useEventListener(document, 'keydown', handleDocumentKeydown)
+useEventListener(useContentWindowScope().ownerDocument, 'keydown', handleDocumentKeydown)
 
 function chooseLocalFiles() {
+  if (props.disabled)
+    return
   show.value = false
   emit('attach')
 }
@@ -66,7 +70,7 @@ function handleDocumentKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <NPopover
+  <ContentWindowPopover
     placement="top-start"
     :show="show"
     :show-arrow="false"
@@ -74,9 +78,9 @@ function handleDocumentKeydown(event: KeyboardEvent) {
     trigger="click"
     @update:show="handleSourceMenuVisibility"
   >
-    <template #trigger>
+    <template #trigger="triggerProps">
       <NButton
-        ref="sourceTrigger"
+        ref="sourceTrigger" v-bind="triggerProps"
         class="buddy-icon-button desktop-chat-composer__source-trigger"
         :class="{ 'is-open': show }"
         quaternary
@@ -144,7 +148,7 @@ function handleDocumentKeydown(event: KeyboardEvent) {
         />
       </template>
     </div>
-  </NPopover>
+  </ContentWindowPopover>
 </template>
 
 <style scoped lang="scss">

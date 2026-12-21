@@ -100,7 +100,7 @@ function createFixture(overrides: Partial<InputModel> = {}) {
       : null },
     tree: { preview: async (_conversationId, _branchId, _cwd, threadId) => threads.get(threadId ?? '') ?? history, snapshot: async () => history },
     runs: { findById: () => null },
-    runInputs: { findByTriggeringMessageId: () => null },
+    runInputs: { findByMessageId: () => null },
   })
   return { service, history, threads, active, attach(mimeType: string, sizeBytes: number) {
     const record: AttachmentRecord = { id: `file-${records.size}`, mimeType, sizeBytes, name: 'Fixture file', storedPath: '/fixture/input', messageId: 'message-1', conversationId: 'conversation-1', draftId: null, createdAt: '2026-09-12T00:00:00.000Z' }

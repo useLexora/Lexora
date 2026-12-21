@@ -5,41 +5,17 @@ import type { PrepareResourceQuote } from '@/shared/ui/selection/useResourceSele
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { loadDesktopMonaco, observeDesktopMonacoTheme } from '@/shared/ui/monaco/desktopMonaco'
+import { monacoFileLanguage } from '@/shared/ui/monaco/monacoFileLanguage'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
 import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoResourceQuote'
 
-const props = defineProps<{ text: string, path: string, wrap: boolean, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
+const props = defineProps<{ text: string, path: string, wrap: boolean, viewState?: Monaco.editor.ICodeEditorViewState | null, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
+const emit = defineEmits<{ viewState: [state: Monaco.editor.ICodeEditorViewState | null] }>()
 const { t } = useBuddyI18n(() => props.language)
 const activeEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor>()
 defineExpose({ ready: computed(() => !!activeEditor.value), reveal: (quote: BuddyTextQuote) => !!activeEditor.value && revealMonacoQuote(activeEditor.value, quote) })
 const container = useTemplateRef<HTMLElement>('container')
 const failed = shallowRef(false)
-const languages: Record<string, string> = {
-  css: 'css',
-  html: 'html',
-  vue: 'html',
-  svelte: 'html',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  json: 'javascript',
-  jsonc: 'javascript',
-  ts: 'typescript',
-  tsx: 'typescript',
-  jsx: 'javascript',
-  md: 'markdown',
-  markdown: 'markdown',
-  py: 'python',
-  rs: 'rust',
-  scss: 'scss',
-  ps1: 'powershell',
-  sh: 'shell',
-  bash: 'shell',
-  zsh: 'shell',
-  xml: 'xml',
-  yaml: 'yaml',
-  yml: 'yaml',
-}
 watch(container, async (element, _previous, onCleanup) => {
   let active = true
   let editor: Monaco.editor.IStandaloneCodeEditor | undefined
@@ -56,6 +32,8 @@ watch(container, async (element, _previous, onCleanup) => {
   }
   onCleanup(() => {
     active = false
+    if (editor)
+      emit('viewState', editor.saveViewState())
     dispose()
   })
   if (!element)
@@ -89,11 +67,13 @@ watch(container, async (element, _previous, onCleanup) => {
         return
       if (model.getValue() !== text)
         model.setValue(text)
-      monaco.editor.setModelLanguage(model, languages[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'plaintext')
+      monaco.editor.setModelLanguage(model, monacoFileLanguage(path))
       editor.updateOptions({ wordWrap: wrap ? 'on' : 'off' })
       if (path !== previous?.[1])
         editor.setScrollTop(0)
     }, { immediate: true })
+    if (props.viewState)
+      editor.restoreViewState(props.viewState)
   }
   catch {
     dispose()

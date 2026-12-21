@@ -25,7 +25,7 @@ const state = useExecutionDetail(target, computed(() => props.visible))
 const detail = state.detail
 const execution = computed(() => detail.value?.execution)
 const displayName = computed(() => execution.value ? executionDisplayName(execution.value) : null)
-const labels = computed(() => executionLabels(props.language, execution.value?.errorCode))
+const labels = computed(() => executionLabels(props.language))
 const supplementLabels = computed(() => execution.value?.kind === 'actor_child'
   ? { title: labels.value.actorSupplement, placeholder: labels.value.actorSupplementPlaceholder, send: labels.value.actorSend }
   : { title: labels.value.supplement, placeholder: labels.value.supplementPlaceholder, send: labels.value.send })
@@ -109,6 +109,9 @@ async function answer(questionId: string, text: string) {
           {{ labels.reload }}
         </NButton>
       </p>
+      <p v-if="state.incompleteHistory.value" class="m-0 text-warning text-[12px]" role="alert">
+        {{ labels.incompleteHistory }}
+      </p>
       <template v-if="detail && execution">
         <header class="grid grid-cols-1 min-w-0 gap-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -129,12 +132,6 @@ async function answer(questionId: string, text: string) {
         <p v-if="execution.waitingFor === 'approval'" class="m-0 text-warning text-[12px]" role="status">
           {{ labels.approvalHint }}
         </p>
-        <div v-if="execution.cleanup === 'degraded'" class="grid grid-cols-1 min-w-0 gap-1 text-warning text-[12px]" role="alert">
-          <p class="m-0">
-            {{ labels.cleanup }}
-          </p>
-          <span v-for="resource in execution.affectedResources" :key="resource.kind === 'host' ? 'host' : resource.path" class="min-w-0 [overflow-wrap:anywhere]">{{ resource.kind === 'host' ? labels.host : resource.path }}</span>
-        </div>
         <BuddyExecutionProcess :rows="state.rows.value" :language="language">
           <p class="m-0 text-muted text-[12px]">
             {{ labels.processEmpty }}

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { MediaReadingPosition } from '../DesktopMediaPreview.vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, shallowRef } from 'vue'
 import { deferred } from '../../../../../__tests__/deferred'
@@ -12,12 +13,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountMedia(src = 'lexora-artifact://media/first?v=1') {
+function mountMedia(src = 'lexora-artifact://media/first?v=1', position?: MediaReadingPosition, onPosition?: (value: MediaReadingPosition) => void) {
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   const source = shallowRef(src)
   const root = document.createElement('div')
   document.body.append(root)
-  const app = createApp(() => h(DesktopMediaPreview, { kind: 'video', src: source.value, name: 'clip.mp4', language: 'zh-CN' }))
+  const app = createApp(() => h(DesktopMediaPreview, { kind: 'video', src: source.value, name: 'clip.mp4', language: 'zh-CN', position, onPosition }))
   app.mount(root)
   let mounted = true
   const stop = () => {
@@ -81,6 +82,23 @@ it('cancels stale diagnostics on source change, retry and unmount', async () => 
   third.resolve(new Response(null, { status: 413 }))
   await nextTick()
   expect(document.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('restores the previous playback time and controls on a new presentation without starting playback', () => {
+  let position: MediaReadingPosition | undefined
+  const a = mountMedia(undefined, undefined, value => position = value)
+  const player = a.root.querySelector('video')!
+  player.dispatchEvent(new Event('loadedmetadata'))
+  player.currentTime = 17.25
+  player.playbackRate = 1.5
+  player.volume = 0.3
+  player.muted = true
+  a.stop()
+  expect(position).toEqual({ time: 17.25, rate: 1.5, muted: true, volume: 0.3 })
+  const b = mountMedia(undefined, position)
+  const restored = b.root.querySelector('video')!
+  restored.dispatchEvent(new Event('loadedmetadata'))
+  expect([restored.currentTime, restored.playbackRate, restored.volume, restored.muted, restored.paused]).toEqual([17.25, 1.5, 0.3, true, true])
 })
 
 it('retains the playback fallback without probing external media', async () => {

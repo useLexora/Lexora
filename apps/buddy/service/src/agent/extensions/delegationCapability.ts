@@ -1,7 +1,9 @@
+import type { BuddyToolOption } from '../../../../shared/buddies/buddyApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import type { ExecutionDelegationService } from '../execution/ExecutionDelegationService'
 import type { BuddyCapability } from './BuddyCapability'
 import type { BuddyExtensionRunContextStore } from './BuddyExtensionRunContext'
+import type { BuddyToolExposureContext } from './discovery/toolDiscoveryContract'
 import { Type } from 'typebox'
 import { ZodError } from 'zod'
 import { EXECUTION_DELEGATION_TOOL_NAME } from '../../../../shared/executions/executionApi'
@@ -12,6 +14,7 @@ export function createDelegationCapability(options: {
   service: Pick<ExecutionDelegationService, 'execute'>
   runContext: BuddyExtensionRunContextStore
   getPermissions: () => BuddyPermissionSettings
+  getLinuxToolOptions?: (context: BuddyToolExposureContext) => readonly BuddyToolOption[]
   actorKind: 'actor' | 'npc'
 }): BuddyCapability {
   const operations = ['status', 'result', 'submit', 'report', 'send', 'wait', 'question', 'answer', ...options.actorKind === 'actor' ? ['list', 'context', 'forward', 'history', 'delegate', 'resume', 'review', 'cancel'] : []]
@@ -89,7 +92,8 @@ export function createDelegationCapability(options: {
               throw new Error('RUN_CONTEXT_UNAVAILABLE')
             const signal = toolSignal ? AbortSignal.any([run.signal, toolSignal]) : run.signal
             try {
-              const details = await options.service.execute({ run, getPermissions: options.getPermissions }, toolCallId, input, signal, ctx.sessionManager.getBranch())
+              const getOptions = options.getLinuxToolOptions
+              const details = await options.service.execute({ run, getPermissions: options.getPermissions, getLinuxToolOptions: getOptions && (() => getOptions({ model: ctx.model })) }, toolCallId, input, signal, ctx.sessionManager.getBranch())
               return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
             }
             catch (error) {
@@ -109,9 +113,7 @@ export function createDelegationCapability(options: {
                       ? 'The requested execution is busy, closing, closed, or no longer current. Use context to locate the exact existing public work and inspect it; do not create a replacement or resume unrelated work.'
                       : code === 'SHELL_SUPERVISION_UNAVAILABLE'
                         ? 'This platform cannot supervise shell descendants during delegation. Use file tools in a new delegated task, or continue shell work directly in this task.'
-                        : code === 'MUTATION_RESOURCE_UNSAFE'
-                          ? 'Cleanup of an owned process is unresolved. Do not retry writes or delegate this task until the affected resource is safe.'
-                          : 'Inspect current targets and execution state before retrying.'
+                        : 'Inspect current targets and execution state before retrying.'
               return { content: [{ type: 'text', text: `Collaboration request rejected: ${code}. ${guidance}` }], details: { code }, isError: true }
             }
           },

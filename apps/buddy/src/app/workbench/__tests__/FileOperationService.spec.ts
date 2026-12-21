@@ -71,6 +71,21 @@ function fixture(confirm: boolean) {
 }
 
 describe('file operations protect all physical aliases before disk mutation', () => {
+  it('isolates identical local and SSH paths during rename and rejects cross-host moves', async () => {
+    const { spaces, copies, controller, operations, rename } = fixture(false)
+    const ssh = { alias: 'build', identity: 'a'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' }
+    spaces[0] = { ...spaces[0]!, ssh }
+    spaces[2] = { ...spaces[2]!, ssh: { ...ssh, alias: 'another' } }
+    const local = resource('two', 'a.txt')
+    await copies.open(local)
+    copies.edit(local, 'local draft')
+    const viewId = (await controller.open(local, 'a.txt'))!
+    await expect(operations.execute({ ...target('one', 'a.txt'), operationId: crypto.randomUUID(), action: { kind: 'move', destination: target('other', 'a.txt') } })).rejects.toThrow('FILE_UNSUPPORTED')
+    expect((await operations.execute(rename()))?.status).toBe('applied')
+    expect(copies.get(local)).toMatchObject({ text: 'local draft', dirty: true, blocked: false })
+    expect(controller.layout.views[viewId]?.resource.data.path).toBe('a.txt')
+  })
+
   it('moves an additional-directory working copy and rejects the binding after removal', async () => {
     const f = fixture(true)
     const base = f.spaces[0]!

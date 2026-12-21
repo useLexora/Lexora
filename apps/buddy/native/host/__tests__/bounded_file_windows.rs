@@ -22,6 +22,7 @@ fn read(root: &Path, path: &Path) -> Result<Vec<u8>, lexora_buddy_host::file_rea
         root: root.to_str().unwrap().into(),
         path: path.to_str().unwrap().into(),
         max_bytes: 1024,
+        strict: false,
     })
 }
 

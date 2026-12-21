@@ -12,23 +12,22 @@ internal fun taskFilterTitle(filter: MobileTaskFilter): String = when (filter) {
     MobileTaskFilter.Marked -> mobileText(R.string.label_marked)
 }
 
-internal fun matchesTaskFilter(task: JSONObject, filter: MobileTaskFilter, markedTaskIds: Set<String>): Boolean = when (filter) {
-    MobileTaskFilter.All -> true
-    MobileTaskFilter.Approvals -> task.optString("activity") == "awaiting_approval"
-    MobileTaskFilter.Questions -> task.optInt("pendingQuestionCount") > 0
-    MobileTaskFilter.Unread -> task.optBoolean("unread")
-    MobileTaskFilter.Marked -> task.optString("id") in markedTaskIds
-}
-
-internal fun taskFilterCount(tasks: List<JSONObject>, filter: MobileTaskFilter, loaded: Boolean, markedTaskIds: Set<String>, marksLoaded: Boolean): Int? {
-    if (!loaded) return null
-    val field = when (filter) {
-        MobileTaskFilter.Approvals -> "activity"
-        MobileTaskFilter.Questions -> "pendingQuestionCount"
-        MobileTaskFilter.Unread -> "unread"
-        else -> null
+internal data class WorkbenchCounts(val all: Int, val approvals: Int, val questions: Int, val unread: Int, val marked: Int) {
+    operator fun get(filter: MobileTaskFilter) = when (filter) {
+        MobileTaskFilter.All -> all
+        MobileTaskFilter.Approvals -> approvals
+        MobileTaskFilter.Questions -> questions
+        MobileTaskFilter.Unread -> unread
+        MobileTaskFilter.Marked -> marked
     }
-    if (field != null && tasks.any { !it.has(field) || it.isNull(field) }) return null
-    if (filter == MobileTaskFilter.Marked && !marksLoaded) return null
-    return tasks.count { matchesTaskFilter(it, filter, markedTaskIds) }
+    companion object {
+        fun from(item: JSONObject, spaceId: String?): WorkbenchCounts? {
+            if (when (spaceId) {
+                null -> item.has("spaceId")
+                "" -> !item.has("spaceId") || !item.isNull("spaceId")
+                else -> item.opt("spaceId") != spaceId
+            }) return null
+            return WorkbenchCounts(item.getInt("all"), item.getInt("approvals"), item.getInt("questions"), item.getInt("unread"), item.getInt("marked"))
+        }
+    }
 }

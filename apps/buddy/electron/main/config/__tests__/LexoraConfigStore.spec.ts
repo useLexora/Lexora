@@ -24,16 +24,28 @@ async function createConfigStore(content?: string) {
 }
 
 describe('lexoraConfigStore', () => {
-  it('keeps Chinese input triggers opt-in and persists the choice across unrelated updates and restarts', async () => {
+  it('persists the selected Git program across unrelated edits and clears the override on reset', async () => {
+    const { store, configPath } = await createConfigStore('[desktop]\nfuture=true\n')
+    const program = '/opt/Git Tools/bin/git'
+    await store.updateGitExecutable(program, async () => {})
+    await store.update({ desktop: { language: 'en-US' } })
+    const reopened = new LexoraConfigStore({ configPath })
+    expect((await reopened.read()).desktop.gitExecutable).toBe(program)
+    await reopened.updateGitExecutable(undefined, async () => {})
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.gitExecutable).toBeUndefined()
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { future: true, language: 'en-US' } })
+  })
+
+  it('keeps composer preferences opt-in and persists the choice across unrelated updates and restarts', async () => {
     const content = '[desktop.chat]\npaste_text_as_attachment=false\nfuture=true\n'
     const { store, configPath } = await createConfigStore(content)
-    expect((await store.read()).desktop.chat.chineseInputTriggers).toBe(false)
+    expect((await store.read()).desktop.chat).toMatchObject({ chineseInputTriggers: false, deepSearch: false })
     expect(await readFile(configPath, 'utf8')).toBe(content)
-    await store.update({ desktop: { chat: { chineseInputTriggers: true } } })
+    await store.update({ desktop: { chat: { chineseInputTriggers: true, deepSearch: true } } })
     await store.update({ desktop: { language: 'en-US' } })
-    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat.chineseInputTriggers).toBe(true)
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat).toMatchObject({ chineseInputTriggers: true, deepSearch: true })
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
-      desktop: { chat: { chinese_input_triggers: true, paste_text_as_attachment: false, future: true } },
+      desktop: { chat: { chinese_input_triggers: true, deep_search: true, paste_text_as_attachment: false, future: true } },
     })
   })
 
@@ -70,11 +82,11 @@ describe('lexoraConfigStore', () => {
   it('defaults existing installations to stable and preserves explicit Beta choice across writes and restarts', async () => {
     const content = '[desktop]\nauto_download_updates=false\nfuture=true\n'
     const { store, configPath } = await createConfigStore(content)
-    expect((await store.read()).desktop).toMatchObject({ updateChannel: 'stable', autoDownloadUpdates: false })
+    expect((await store.read()).desktop).toMatchObject({ updateChannel: 'stable', autoDownloadUpdates: false, incrementalUpdates: true })
     expect(await readFile(configPath, 'utf8')).toBe(content)
-    await store.update({ desktop: { updateChannel: 'beta' } })
+    await store.update({ desktop: { updateChannel: 'beta', incrementalUpdates: false } })
     await store.update({ desktop: { language: 'en-US' } })
-    expect((await new LexoraConfigStore({ configPath }).read()).desktop).toMatchObject({ updateChannel: 'beta', autoDownloadUpdates: false })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop).toMatchObject({ updateChannel: 'beta', autoDownloadUpdates: false, incrementalUpdates: false })
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { update_channel: 'beta', future: true } })
     await store.update({ desktop: { updateChannel: 'stable' } })
     expect((await new LexoraConfigStore({ configPath }).read()).desktop.updateChannel).toBe('stable')
@@ -135,10 +147,11 @@ describe('lexoraConfigStore', () => {
   it('preserves independent preferences, ordered pins and unknown fields across partial writes and restart', async () => {
     const { configPath, store } = await createConfigStore('[api]\nbase_url="https://lexora.example"\n[desktop]\nnotify_when_focused=true\nsidebar_collapsed=true\nfuture_setting=true\n[desktop.chat]\nwelcome="none"\nfuture=true\n[desktop.typography]\nfuture=true\n[desktop.task_sidebar]\nfuture=true\n[browser]\nfuture=true\n')
     expect((await store.read()).runtime).toMatchObject({ codemode: 'on', modelRetryLimit: 3 })
+    expect((await store.read()).browser).toMatchObject({ downloadDirectory: '', askDownloadLocation: true, notifyDownloadComplete: true })
     const profile = { userName: 'Alice', deviceName: 'Alice-Laptop', avatar: 'data:image/png;base64,abc' }
     const preferences = {
       runtime: { cacheWarming: 'streaming', codemode: 'off' },
-      browser: { linkOpening: 'system', screenshotDestination: 'clipboard', defaultZoomFactor: 1.25, freezeBackground: false, freezeForeground: true, freezeDelaySeconds: 120 },
+      browser: { linkOpening: 'system', screenshotDestination: 'clipboard', downloadDirectory: '/sample/downloads', askDownloadLocation: false, notifyDownloadComplete: false, defaultZoomFactor: 1.25, freezeBackground: false, freezeForeground: true, freezeDelaySeconds: 120 },
       proxy: { mode: 'custom', server: 'http://127.0.0.1:7890' },
       desktop: {
         localBackupLimit: 1,
@@ -158,7 +171,6 @@ describe('lexoraConfigStore', () => {
         contextPanelGlobal: true,
         theme: { id: 'lexora.themes.classic-dark' },
       },
-      pet: { alwaysOnTop: false, enabled: false, rememberPosition: false },
     } satisfies LexoraConfigPatch
     await store.update(preferences)
     await store.update({

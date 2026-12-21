@@ -9,7 +9,8 @@ import { completeCommittedDraftSlots } from './migrations/committedDraftSlots'
 import { CONTENT_REFERENCE_OWNERSHIP_TRIGGER_NAMES } from './migrations/contentReferenceOwnershipSchema'
 import { completeDeviceProfileSchema } from './migrations/deviceProfileSchema'
 import { MANAGED_FILES_INDEX_NAMES, MANAGED_FILES_TRIGGER_NAMES } from './migrations/managedFilesSchema'
-import { PRIVATE_NETWORK_TABLE_COLUMNS, PRIVATE_NETWORK_TRIGGER_NAMES } from './migrations/privateNetworkSchema'
+import { completeMutationCallIdentitySchema } from './migrations/mutationCallIdentitySchema'
+import { completePrivateNetworkChannels, PRIVATE_NETWORK_TABLE_COLUMNS, PRIVATE_NETWORK_TRIGGER_NAMES } from './migrations/privateNetworkSchema'
 import { PRODUCT_CONTENT_REFERENCES_TRIGGER_NAMES } from './migrations/productContentReferencesSchema'
 import { SCOPED_QUERY_REVISION_SOURCES, SCOPED_QUERY_REVISION_TRIGGER_NAMES } from './migrations/productQueryRevisionsSchema'
 import { completeProviderAuthenticationSchema } from './migrations/providerAuthenticationSchema'
@@ -21,6 +22,8 @@ import { BUDDY_PROVIDER_RESOLUTION_TRIGGER_NAMES } from './migrations/v39Provide
 import { BUDDY_EVENT_MAINTENANCE_TRIGGER_NAMES } from './migrations/v40EventMaintenance'
 import { BUDDY_ARCHIVE_TRIGGER_NAMES, BUDDY_SCHEMA_LINEAGE } from './migrations/v42ConversationArchive'
 import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from './migrations/v43Persistence'
+import { TASK_HISTORY_TRIGGERS } from './migrations/v46TaskHistory'
+import { migrateBuddyAvatars } from './migrations/v48BuddyAvatarImages'
 
 import {
   BUDDY_MIGRATION_SCHEMA_VERSION,
@@ -210,7 +213,7 @@ function validateRecoverableDatabase(databasePath: string, targetVersion: number
     const recovered = new NodeDatabaseSync(copy)
     try {
       const version = validateDatabaseVersion(recovered, targetVersion, sqliteAuthority)
-      if (version >= BUDDY_MIGRATION_SCHEMA_VERSION)
+      if (version >= 43)
         assertForeignKeysIntact(recovered)
     }
     finally { recovered.close() }
@@ -230,6 +233,16 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertCurrentSchema(database)
   if (currentVersion >= 43)
     assertMigrationSchema(database)
+  if (currentVersion >= 44)
+    assertChangeSnapshotSchema(database)
+  if (currentVersion >= 45)
+    assertSpaceWorkspaceSchema(database, currentVersion)
+  if (currentVersion >= 46)
+    assertHistorySchema(database)
+  if (currentVersion >= 48)
+    assertAvatarSchema(database)
+  if (currentVersion >= 49)
+    assertBuddyExecutionSchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -248,15 +261,66 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
   }
   completeProviderAuthenticationSchema(database)
   completeClassifierModelTypeSchema(database)
+  completeMutationCallIdentitySchema(database)
   assertSchemaLineage(database, targetVersion === 42 ? BUDDY_SCHEMA_LINEAGE : BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
   assertCurrentSchema(database)
-  if (targetVersion >= BUDDY_MIGRATION_SCHEMA_VERSION) {
+  if (targetVersion >= 44)
+    assertChangeSnapshotSchema(database)
+  if (targetVersion >= 45)
+    assertSpaceWorkspaceSchema(database, targetVersion)
+  if (targetVersion >= 46)
+    assertHistorySchema(database)
+  if (targetVersion >= 48)
+    assertAvatarSchema(database)
+  if (targetVersion >= 49)
+    assertBuddyExecutionSchema(database)
+  if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
     completeDeviceProfileSchema(database)
+    completePrivateNetworkChannels(database)
     if (currentVersion < targetVersion || verifyExistingForeignKeys)
       assertForeignKeysIntact(database)
   }
+}
+
+export function buddyExecutionColumn(database: DatabaseSync) {
+  return database.prepare('SELECT 1 FROM pragma_table_info(\'buddies\') WHERE name = \'execution_revision\'').get() ? 'execution_revision' : 'revision'
+}
+
+function assertBuddyExecutionSchema(database: DatabaseSync): void {
+  if (buddyExecutionColumn(database) !== 'execution_revision')
+    throw new BuddyDatabaseVersionError('incomplete buddy execution schema')
+}
+
+function assertAvatarSchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(buddy_avatar_images)').all().map(row => row.name)
+  if (!['id', 'mime_type', 'bytes'].every(name => columns.includes(name)))
+    throw new BuddyDatabaseVersionError('incomplete buddy avatar schema')
+}
+
+function assertHistorySchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(task_history_order)').all().map(row => row.name)
+  const triggers = new Set(database.prepare('SELECT name FROM sqlite_master WHERE type = \'trigger\' AND name LIKE \'task_history_%\'').all().map(row => row.name))
+  if (!['conversation_id', 'space_id', 'created_at', 'activity_at'].every(name => columns.includes(name)) || !TASK_HISTORY_TRIGGERS.every(name => triggers.has(name)))
+    throw new BuddyDatabaseVersionError('incomplete task history schema')
+}
+
+function assertSpaceWorkspaceSchema(database: DatabaseSync, version: number): void {
+  const columns = database.prepare('PRAGMA table_info(spaces)').all().map(row => row.name)
+  if (!columns.includes('wsl_workspace'))
+    throw new BuddyDatabaseVersionError('incomplete WSL space schema')
+  if (version >= 50 && (!columns.includes('ssh_workspace') || !database.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'spaces_workspace_immutable' AND tbl_name = 'spaces'
+  `).get())) {
+    throw new BuddyDatabaseVersionError('incomplete SSH space schema')
+  }
+}
+
+function assertChangeSnapshotSchema(database: DatabaseSync): void {
+  const columns = database.prepare('PRAGMA table_info(change_snapshot_cleanup)').all().map(row => row.name)
+  if (!['change_set_id', 'name', 'content_hash'].every(name => columns.includes(name)))
+    throw new BuddyDatabaseVersionError('incomplete change snapshot schema')
 }
 
 function assertMigrationSchema(database: DatabaseSync): void {
@@ -388,6 +452,8 @@ function applyMigration(database: DatabaseSync, migration: BuddySchemaMigration)
   try {
     withTransaction(database, () => {
       database.exec(migration.sql)
+      if (migration.version === 48)
+        migrateBuddyAvatars(database)
       if (migration.version === 43) {
         assertSchemaLineage(database, BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
         assertCurrentSchema(database)

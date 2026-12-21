@@ -1,14 +1,19 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { TaskChangeRecovery, TaskChatWorkspace, TaskComposer, TaskDraftRestoration, TaskExecution, TaskStatus } from '../../contracts'
+import type { TaskChatWorkspace, TaskComposer, TaskExecution, TaskResultIntent, TaskStatus } from '../../contracts'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 
 export interface ChatWorkspaceProps {
+  workspaceUnavailable?: boolean
+  checkWorkspace?: () => Promise<boolean>
   active?: boolean
+  viewId?: string
   readingPositions?: ChatReadingPositions
   viewMode?: 'chat' | 'canvas'
+  unseenRunIds?: ReadonlySet<string>
+  resultIntent?: TaskResultIntent | null
   revealMessageId: string | null
   workspace: TaskChatWorkspace
 }
@@ -16,7 +21,6 @@ export interface ChatWorkspaceProps {
 export interface ChatWorkspaceEmits {
   ready: []
   showCanvas: []
-  showChat: []
   openNodeArtifact: [artifact: LocalArtifact]
   openNodeChanges: [changes: LocalChangeSetSummary]
   openArtifact: [artifact: LocalArtifact]
@@ -25,6 +29,8 @@ export interface ChatWorkspaceEmits {
 }
 
 export interface TaskComposerHostProps {
+  workspaceUnavailable?: boolean
+  checkWorkspace?: () => Promise<boolean>
   inlineMaterials?: boolean
   welcomeLayout?: boolean
   skillScopeId?: string | null
@@ -35,9 +41,7 @@ export interface TaskComposerHostProps {
 }
 
 export interface TaskNoticesProps {
-  changeRecovery: TaskChangeRecovery
-  execution: Pick<TaskExecution, 'approvalViews' | 'editingMessageId' | 'resolvingApprovalActions' | 'cancelEditUserMessage' | 'resolveApproval'>
+  execution: Pick<TaskExecution, 'editingMessageId' | 'editRecovery' | 'cancelEditUserMessage'>
   language: BuddyLocale
-  restoration: TaskDraftRestoration
   status: TaskStatus
 }

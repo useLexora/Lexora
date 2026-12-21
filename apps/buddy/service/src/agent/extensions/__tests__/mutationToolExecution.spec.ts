@@ -14,6 +14,7 @@ import { runSupervisedShellProcess } from '../../../../../platform/process/super
 import { createCapturedFileWriter } from '../../../changes/CapturedFileWriter'
 import { ChangeCaptureService } from '../../../changes/ChangeCaptureService'
 import { createChangeSetRepository } from '../../../changes/changeSetRepository'
+import { createInterruptedToolEvidenceReader } from '../../../changes/interruptedToolEvidence'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { createMutationRepository } from '../../../changes/mutationRepository'
 import { ToolAuthorizationService } from '../../../permissions/ToolAuthorizationService'
@@ -105,11 +106,16 @@ describe('authorized mutation execution', () => {
     try {
       const reader = fixture.actor('run-2', async () => {
         expect(fixture.mutations.getRunState('run-1').active).toBe(1)
-        expect(fixture.mutationRepository.listUnreleased()).toMatchObject([{ claims: expect.any(Array) }, { claims: [] }])
+        const leases = fixture.mutationRepository.listUnreleased().sort((a, b) => a.runId.localeCompare(b.runId))
+        expect(leases).toMatchObject([
+          { runId: 'run-1', claims: [{ kind: 'tree', canonicalPath: fixture.root }] },
+          { runId: 'run-2', lifetime: 'external', claims: [] },
+        ])
         expect(await readFile(fixture.path, 'utf8')).toBe('A')
       }, 'bash', { readOnly: true })
       await reader.execute({ path: fixture.path, content: '' })
       expect(fixture.repository.listCaptures('run-2')).toEqual([])
+      expect(fixture.evidence('run-2')).toEqual({ calls: [{ toolCallId: 'same-provider-id', toolName: 'bash', paths: [], execution: 'unknown', process: 'none-recorded' }], recorded: [], hasUnattributed: false, truncated: false })
       expect((await fixture.changes.getForRuns(['run-2'])).coverage).toBe('complete')
       expect(fixture.mutations.getRunState('run-2')).toEqual({ pending: 0, active: 0, hazards: [] })
     }
@@ -431,5 +437,5 @@ async function setup(options: { afterCapture?: () => void, beforeFinish?: () => 
       execute: (input: { path: string, content: string, timeout?: number }) => wrapped.execute('same-provider-id', input, run.signal, undefined, {} as Parameters<ToolDefinition['execute']>[4]),
     }
   }
-  return { root, path, changes, repository, mutationRepository, mutations, actor }
+  return { root, path, changes, repository, mutationRepository, mutations, actor, evidence: createInterruptedToolEvidenceReader(database) }
 }

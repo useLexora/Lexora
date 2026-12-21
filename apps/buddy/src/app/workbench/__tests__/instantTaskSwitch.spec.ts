@@ -63,7 +63,6 @@ async function fixture() {
   const index = { data: {
     conversations: shallowRef(['a', 'b', 'c'].map(id => ({ id }))),
     applyConversation: () => {},
-    ensureConversation: async () => {},
   } }
   let inputs: ReturnType<typeof useTaskInputLifecycle>
   const controller = new WorkbenchController(new ContributionRegistry(), async (view) => {
@@ -76,6 +75,7 @@ async function fixture() {
     }
   })
   registerDesktopContributions(controller, new ViewRendererRegistry(), {} as WorkingCopyService, () => 'en-US')
+  expect(controller.configuration.get('files.autoSave')).toBe('afterDelay')
   const pool = new TaskWorkspacePool({ conversations: api.localChat.conversations, index: index.data, createTask }, (previous, _task, resource) => {
     for (const view of Object.values(controller.layout.views)) {
       if (resourceKey(view.resource) === resourceKey(previous))
@@ -116,6 +116,21 @@ async function fixture() {
 }
 
 describe('instant task switching', () => {
+  it('cycles focus and moves to the next pane inside the invoking window, leaving the main task untouched', async () => {
+    const { controller, first } = await fixture()
+    const second = controller.detachToWindow('secondary', { scheme: 'task', id: 'b', data: {} }, 'B')!
+    const main = controller.layout.root
+    const third = (await controller.open({ scheme: 'task', id: 'c', data: {} }, 'C', { paneId: controller.owner(second)!.id, direction: 'down' }))!
+    await controller.commands.execute('view.focusNext')
+    expect(controller.context.view?.id).toBe(second)
+    expect(controller.commands.isEnabled('view.close', { viewId: first })).toBe(false)
+    await controller.commands.execute('view.moveNext')
+    expect(controller.layout.root).toBe(main)
+    expect(controller.layout.views[third]).toBeUndefined()
+    expect(controller.windowRoot('secondary')).toEqual(controller.owner(second))
+    expect(controller.commands.isEnabled('view.close', { viewId: second })).toBe(true)
+  })
+
   it('keeps two branch views independent and pins legacy task layouts to the locally opened branch', async () => {
     const f = await fixture()
     expect(f.controller.layout.views[f.first]?.resource).toEqual({ scheme: 'task', id: 'a', data: { branchId: 'a-branch' } })
@@ -171,14 +186,14 @@ describe('instant task switching', () => {
     expect(f.controller.layout.views[view]?.resource).toEqual(resource)
   })
 
-  it('rejects an unavailable initial draft instead of treating it as a recoverable conflict', async () => {
+  it('keeps the task readable with an unavailable initial draft', async () => {
     const f = await fixture()
     f.restoreAs('failed')
     const view = (await f.open('b'))!
-    expect(await f.loads.get(view)).toBeNull()
-    expect(f.pool.peek(f.controller.layout.views[view]!.resource)).toBeUndefined()
-    expect(f.disposed.has('b')).toBe(true)
-    expect(f.projection.current.value).toBeNull()
+    const task = await f.loads.get(view)
+    expect(task?.workspace.restoration.state.value).toBe('failed')
+    expect(f.pool.peek(f.controller.layout.views[view]!.resource)).toBe(task)
+    expect(f.disposed.has('b')).toBe(false)
   })
 
   it('selects the target immediately and supersedes its load without allowing the late result to replace the next task', async () => {
@@ -232,6 +247,8 @@ describe('instant task switching', () => {
     const navigation = scope.run(() => useDesktopNavigation({
       router,
       ready: Promise.resolve(),
+      activeBranchId: branch,
+      activeViewId: f.projection.viewId,
       notifications: { markSeen: async () => true },
       openUpdate: async () => {},
       onError: error => f.errors.push(error),

@@ -9,6 +9,7 @@ export interface UseTaskContextPanelOptions {
   mode: Readonly<Ref<DesktopContextPanelMode>>
   scopeSpaceIds: Readonly<Ref<ReadonlyMap<string, string | null>>>
   control: ContextPanelApi
+  focusContextGroup?: (id: string) => void
   onError: () => void
   activeBranchId: Readonly<Ref<string | null>>
   activeRunId: Readonly<Ref<string | null>>

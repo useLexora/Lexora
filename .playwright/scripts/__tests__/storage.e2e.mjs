@@ -147,6 +147,58 @@ test('storage settings keep the active path and block backups until a pending mo
   await expect(page.getByRole('button', { name: '创建备份', exact: true })).toBeEnabled()
 })
 
+test('cloud snapshots round-trip a real ASAR archive through an in-memory remote', async ({ buddy }, testInfo) => {
+  const { createHash } = await import('node:crypto')
+  const { mkdir, readFile, writeFile } = await import('node:fs/promises')
+  const { createRequire } = await import('node:module')
+  const { dirname, join } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const require = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))
+  const { build } = createRequire(require.resolve('electron-vite'))('esbuild')
+  const bundle = testInfo.outputPath('snapshot-transfer.mjs')
+  await build({ entryPoints: [fileURLToPath(new URL('../fixtures/snapshot-transfer.mjs', import.meta.url))], outfile: bundle, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+
+  const source = await buddy.createInstance('archive-source')
+  const destination = await buddy.createInstance('archive-restore')
+  const { page, app } = await source.launch({ storageAuthority: 'sqlite' })
+  const space = await page.evaluate(() => window.lexoraDesktop.localChat.spaces.create({ name: 'Archive workspace', memoryScope: 'space_only', primaryDirectory: null }))
+  const archive = `buddy/spaces/${space.id}/workspace/deliverable.asar`
+  const cache = `buddy/spaces/${space.id}/workspace/node_modules/cache.txt`
+  const original = await readFile(join(await app.evaluate(() => process.resourcesPath), 'default_app.asar'))
+  await mkdir(dirname(join(source.home, cache)), { recursive: true })
+  await writeFile(join(source.home, cache), 'not part of this backup')
+  await writeFile(join(source.home, archive), original)
+  const innerFiles = await app.evaluate((_electron, path) => process.getBuiltinModule('node:fs').readdirSync(path), join(source.home, archive))
+  expect(innerFiles).toContain('package.json')
+  const snapshot = await page.evaluate(() => window.lexoraDesktop.storage.snapshot({ scopes: ['tasks', 'workspaces'], credentials: false }))
+  const result = await app.evaluate(async ({ app }, { bundle, ...options }) => {
+    const { transferSnapshot } = process.getBuiltinModule('node:module').createRequire(bundle)(bundle)
+    return transferSnapshot({ ...options, app: { appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged } })
+  }, { bundle, source: source.home, destination: destination.home, id: snapshot.id, archive })
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+  expect(result.paths).toContain(archive)
+  expect(result.paths).not.toContain(cache)
+  expect(result.hash).toEqual(digest(original))
+  expect(result.downloaded).toEqual(snapshot)
+  const stored = await readFile(join(destination.home, 'exports/snapshots', snapshot.id, 'files', archive))
+  expect(digest(stored)).toBe(result.storedHash)
+  await source.stop()
+
+  const receiving = await destination.launch({ storageAuthority: 'sqlite' })
+  await receiving.page.evaluate(id => window.lexoraDesktop.storage.restore(id, { scopes: ['tasks', 'workspaces'], credentials: false }), snapshot.id)
+  await destination.stop()
+  const maintenance = await destination.launch({ storageAuthority: 'sqlite', maintenance: true })
+  const child = maintenance.app.process()
+  await maintenance.app.evaluate(({ app }) => {
+    app.relaunch = () => {}
+  })
+  await expect.poll(() => child.exitCode).toBe(0)
+  const restored = await readFile(join(destination.home, archive))
+  expect(restored.equals(original)).toBe(true)
+  await expect(readFile(join(destination.home, cache))).rejects.toMatchObject({ code: 'ENOENT' })
+  await testInfo.attach('archive-digests', { contentType: 'application/json', body: JSON.stringify({ bytes: original.length, original: digest(original), remoteStored: result.storedHash, downloaded: digest(stored), restored: digest(restored) }) })
+})
+
 test('local backup limits defer deletion until confirmation or the next successful backup', async ({ buddy }) => {
   test.setTimeout(180000)
   const instance = await buddy.createInstance('backup-retention')

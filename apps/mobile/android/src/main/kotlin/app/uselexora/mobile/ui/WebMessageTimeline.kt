@@ -28,6 +28,7 @@ import app.uselexora.mobile.protocol.MobileMessagePresentation
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun WebMessageTimeline(
@@ -43,7 +44,8 @@ fun WebMessageTimeline(
     transcripts: Map<String, JSONObject> = emptyMap(),
     onLoadTranscript: (String, Boolean) -> Unit = { _, _ -> },
     resultRunId: String? = null,
-    onReadResult: (String) -> Unit = {},
+    resultReadToken: String? = null,
+    onReadResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> },
     avatarContext: ReaderAvatars? = null,
     anchorMessageId: String? = null,
     anchorRequestId: String? = null,
@@ -54,19 +56,20 @@ fun WebMessageTimeline(
     branches: List<JSONObject> = emptyList(),
     selectedBranchId: String? = null,
     onBranch: (JSONObject) -> Unit = {},
-    onMessageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null,
+    onMessageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null,
     turn: ReaderTurnContext = ReaderTurnContext(),
     onOlder: (Boolean) -> Unit = {},
     artifactDownloadLevels: Map<ReaderArtifactKey, Double> = emptyMap(),
 ) {
     val dark = LocalMobileDarkTheme.current
+    val exposed = LocalReaderExposed.current
     val fontScale = LocalConfiguration.current.fontScale
     val language = MobileAppearance.language
     val skinId = MobileAppearance.skinId
     AndroidView(
         factory = { ReaderView(it) }, modifier = modifier.testTag("message-list"),
         onRelease = { it.dispose() },
-        update = { it.update(messages, topic, details, runs, dark, fontScale, onMessageAction, onResource, onLoadDetail, onQuickAction, language, transcripts, onLoadTranscript, resultRunId, onReadResult, avatarContext, anchorMessageId, anchorRequestId, hasLaterMessages, onLatest, artifactContext, onResourceActions, branches, selectedBranchId, onBranch, onMessageMenu, turn, onOlder, skinId, artifactDownloadLevels) },
+        update = { it.update(messages, topic, details, runs, dark, fontScale, onMessageAction, onResource, onLoadDetail, onQuickAction, language, transcripts, onLoadTranscript, resultRunId.takeIf { exposed }, resultReadToken.takeIf { exposed }, onReadResult, avatarContext, anchorMessageId, anchorRequestId, hasLaterMessages, onLatest, artifactContext, onResourceActions, branches, selectedBranchId, onBranch, onMessageMenu, turn, onOlder, skinId, artifactDownloadLevels) },
     )
 }
 
@@ -96,7 +99,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
     private var appearanceSkin: BuiltinSkin? = null
     private var fontScale = 1f
     private var messageAction: (JSONObject) -> Unit = {}
-    private var messageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null
+    private var messageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null
     private var branches = emptyList<JSONObject>()
     private var selectedBranchId: String? = null
     private var sentBranches: List<JSONObject>? = null
@@ -127,7 +130,10 @@ class ReaderView(context: Context) : FrameLayout(context) {
     }
     private var recoveryAttempts = 0
     private var resultRunId: String? = null
-    private var readResult: (String) -> Unit = {}
+    private var resultReadToken: String? = null
+    private var readResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> }
+    private val visibleResults = mutableMapOf<Pair<String, String?>, AtomicBoolean>()
+    private fun revokeResultVisibility() { visibleResults.values.forEach { it.set(false) }; visibleResults.clear() }
     private var anchorMessageId: String? = null
     private var anchorRequestId: String? = null
     private var hasLaterMessages = false
@@ -157,7 +163,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     private fun restartBrowser() {
         if (disposed) return
-        stepReads.reset()
+        revokeResultVisibility(); stepReads.reset()
         ready = false; port?.close(); port = null
         browser?.let { removeView(it); it.destroy() }; browser = null
         recoveryAttempts = 0
@@ -186,7 +192,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse = localAsset(request.url)
                 override fun onPageFinished(view: WebView, url: String) {
                     if (view !== browser || url != PAGE) return
-                    stepReads.reset(); port?.close()
+                    revokeResultVisibility(); stepReads.reset(); port?.close()
                     val channel = view.createWebMessageChannel()
                     port = channel[0]
                     ready = false
@@ -204,7 +210,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     if (view === browser) {
                         turn.onComposerActivity(null)
-                        stepReads.reset(); ready = false; port?.close(); port = null
+                        revokeResultVisibility(); stepReads.reset(); ready = false; port?.close(); port = null
                         removeView(view); view.destroy(); browser = null
                         if (recoveryAttempts++ == 0) post { createBrowser() }
                         else showLoadFailure()
@@ -245,7 +251,8 @@ class ReaderView(context: Context) : FrameLayout(context) {
         transcripts: Map<String, JSONObject> = emptyMap(),
         onLoadTranscript: (String, Boolean) -> Unit = { _, _ -> },
         resultRunId: String? = null,
-        onReadResult: (String) -> Unit = {},
+        resultReadToken: String? = null,
+        onReadResult: (String, String?, String?, () -> Boolean) -> Unit = { _, _, _, _ -> },
         avatarContext: ReaderAvatars? = null,
         anchorMessageId: String? = null,
         anchorRequestId: String? = null,
@@ -256,7 +263,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
         branches: List<JSONObject> = emptyList(),
         selectedBranchId: String? = null,
         onBranch: (JSONObject) -> Unit = {},
-        onMessageMenu: ((JSONObject, IntRect?, Boolean) -> Unit)? = null,
+        onMessageMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null,
         turn: ReaderTurnContext = ReaderTurnContext(),
         onOlder: (Boolean) -> Unit = {},
         skinId: String = MobileAppearance.skinId,
@@ -283,10 +290,10 @@ class ReaderView(context: Context) : FrameLayout(context) {
         if (artifactContext != null) {
             if (artifacts == null) {
                 artifacts = ReaderArtifacts(context) { toolImages?.invalidateImages(); schedulePublish() }
-                toolImages = ReaderToolImages(artifacts!!) { schedulePublish() }
+                toolImages = ReaderToolImages(artifacts!!, steps) { schedulePublish() }
             }
             artifacts?.update(topic, artifactContext, runs, turnRunIds)
-            toolImages?.update(topic, artifactContext, runs, transcripts)
+            toolImages?.update(topic, artifactContext, runs, turnRunIds, if (turn.enabled) null else transcripts)
         } else if (artifacts != null) {
             toolImages?.close(); toolImages = null; artifacts?.close(); artifacts = null; schedulePublish()
         }
@@ -309,13 +316,15 @@ class ReaderView(context: Context) : FrameLayout(context) {
         messageAction = onMessageAction; resourceAction = onResource; detailAction = onLoadDetail
         val levelsChanged = this.artifactDownloadLevels != artifactDownloadLevels
         this.artifactDownloadLevels = artifactDownloadLevels
-        if (!levelsChanged && !turnChanged && this.messages === messages && this.topic == topic && this.details === details && this.runs === runs && this.dark == dark && this.appearanceRevision == appearanceRevision && this.fontScale == fontScale && this.language == language && this.transcripts === transcripts && this.resultRunId == resultRunId && this.anchorMessageId == anchorMessageId && this.anchorRequestId == anchorRequestId && this.hasLaterMessages == hasLaterMessages && this.branches === branches && this.selectedBranchId == selectedBranchId) return
+        if (!levelsChanged && !turnChanged && this.messages === messages && this.topic == topic && this.details === details && this.runs === runs && this.dark == dark && this.appearanceRevision == appearanceRevision && this.fontScale == fontScale && this.language == language && this.transcripts === transcripts && this.resultRunId == resultRunId && this.resultReadToken == resultReadToken && this.anchorMessageId == anchorMessageId && this.anchorRequestId == anchorRequestId && this.hasLaterMessages == hasLaterMessages && this.branches === branches && this.selectedBranchId == selectedBranchId) return
         this.branches = branches
         this.selectedBranchId = selectedBranchId
         this.anchorMessageId = anchorMessageId
         this.anchorRequestId = anchorRequestId
         this.hasLaterMessages = hasLaterMessages
+        if (this.topic != topic || this.resultReadToken != resultReadToken || this.resultRunId != resultRunId) revokeResultVisibility()
         this.resultRunId = resultRunId
+        this.resultReadToken = resultReadToken
         this.transcripts = transcripts
         this.messages = messages; this.topic = topic; this.details = details; this.runs = runs
         this.dark = dark; this.appearanceRevision = appearanceRevision; this.appearanceSkin = skin; this.fontScale = fontScale; this.language = language
@@ -327,14 +336,19 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (ready && !disposed) publish()
+        if (ready && !disposed) {
+            if (!hasWindowFocus) revokeResultVisibility()
+            publish()
+        }
     }
+
+    private fun readerVisible() = isShown && hasWindowFocus() && windowVisibility == View.VISIBLE
 
     private fun publish(bodyPage: JSONObject? = null) {
         if (!ready || disposed) return
         val snapshot = ReaderSnapshot(messages, topic, details, runs, transcripts, dark, fontScale, language,
-            resultRunId?.takeIf { hasWindowFocus() && isShown }, avatarSources, anchorMessageId, anchorRequestId, hasLaterMessages, artifacts?.imageEpoch, turn, steps.wire, appearanceRevision, buddyNames = buddyNames)
-        val update = projection.encode(snapshot, { (appearanceSkin ?: BuiltinSkins.current(context)).variant(dark).palette }, { MobileTheme.typography(context) }) {
+            resultRunId?.takeIf { readerVisible() }, avatarSources, anchorMessageId, anchorRequestId, hasLaterMessages, artifacts?.imageEpoch, turn, steps.wire, appearanceRevision, buddyNames = buddyNames, resultReadToken = resultReadToken?.takeIf { readerVisible() })
+        val update = projection.encode(snapshot, { (appearanceSkin ?: BuiltinSkins.current(context)).variant(dark).readerAppearance() }, { MobileTheme.typography(context) }) {
             artifacts?.photoState(it) ?: ReaderPhotoState("unavailable")
         }
         if (update.optBoolean("reset") || branches !== sentBranches || selectedBranchId != sentSelectedBranchId) {
@@ -406,7 +420,6 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 turn.onComposerActivity(ComposerActivity(topic, source, data.getString("label"), data.getBoolean("active"), data.getBoolean("warning")))
             return
         }
-        if (turn.enabled && data.optString("action") in setOf("photo-thumbnail", "artifact-thumbnail", "tool-image")) return
         if (data.optString("action") == "branch") {
             branches.firstOrNull { it.optString("id") == data.optString("branchId") }?.let(selectBranch)
             return
@@ -442,7 +455,16 @@ class ReaderView(context: Context) : FrameLayout(context) {
         }
         if (data.optString("action") == "read-result") {
             val id = data.optString("runId")
-            if (id == resultRunId && isShown && hasWindowFocus() && runs.any { it.optString("id") == id && it.optString("status") in setOf("completed", "failed", "cancelled") }) readResult(id)
+            val token = data.opt("token") as? String
+            val messageId = data.opt("messageId") as? String
+            val key = id to messageId
+            if (token != resultReadToken) return
+            if (data.optBoolean("hidden")) { visibleResults.remove(key)?.set(false); return }
+            if (readerVisible() && (id == resultRunId || (resultRunId == null && token != null))) {
+                val lease = AtomicBoolean(true)
+                visibleResults.put(key, lease)?.set(false)
+                readResult(id, messageId, token, lease::get)
+            }
             return
         }
         if (data.optString("action") in setOf("outputs", "artifact", "artifact-actions", "artifact-thumbnail")) {
@@ -450,7 +472,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
             if (runId !in turnRunIds && runs.none { it.optString("id") == runId }) return
             when (data.getString("action")) {
                 "outputs" -> artifacts?.request(runId, data.optString("retry") == "true")
-                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"))
+                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"), localOnly = turn.enabled)
                 else -> artifacts?.resource(runId, data.optString("resourceId"))?.let { if (data.getString("action") == "artifact") resourceAction(it) else resourceOptions(it) }
             }
             return
@@ -476,7 +498,12 @@ class ReaderView(context: Context) : FrameLayout(context) {
                     val top = location[1] + (rect.getDouble("y") * height).toInt()
                     IntRect(left, top, left + (rect.getDouble("width") * width).toInt(), top + (rect.getDouble("height") * height).toInt())
                 }
-                messageMenu?.invoke(source, anchor, data.optBoolean("contextual")) ?: messageAction(source)
+                val group = data.optJSONObject("branchGroup")?.let { value ->
+                    val ids = value.getJSONArray("ids").let { array -> List(array.length(), array::getString) }
+                    val known = branches.mapTo(hashSetOf()) { it.getString("id") }
+                    MessageBranchGroup(ids, value.getInt("index")).takeIf { it.index in 1..ids.size && ids.all(known::remove) }
+                }
+                messageMenu?.invoke(source, anchor, data.optBoolean("contextual"), group) ?: messageAction(source)
             }
             "edit", "regenerate", "followup" -> message?.let { quickAction(it, data.getString("action")) }
             "detail" -> if (message != null) detailAction(message) else steps.detail(data.getString("id"))
@@ -485,8 +512,11 @@ class ReaderView(context: Context) : FrameLayout(context) {
                 artifacts?.requestPhoto(resource, data.optBoolean("retry"))
             }
             "resource" -> {
+                val options = data.optBoolean("options")
+                if (options && message?.optString("role") != "user") return
+                val open = if (options) resourceOptions else resourceAction
                 if (data.has("revision")) {
-                    ReaderMessagePhotos.resolve(message, data)?.takeIf { MobileReadingPolicy.resource(it).available }?.let(resourceAction)
+                    ReaderMessagePhotos.resolve(message, data)?.takeIf { MobileReadingPolicy.resource(it).available }?.let(open)
                     return
                 }
                 if (message == null) {
@@ -494,9 +524,9 @@ class ReaderView(context: Context) : FrameLayout(context) {
                     return
                 }
                 val presentation = MobileMessagePresentation.message(message)
-                val detail = MobileMessagePresentation.matchingDetail(message, details[presentation.id])
-                val resource = (presentation.resources + listOfNotNull(detail?.resource)).firstOrNull { it.optString("resourceId") == data.optString("resourceId") }
-                resource?.let(resourceAction)
+                val detail = if (options) null else MobileMessagePresentation.matchingDetail(message, details[presentation.id])
+                val resource = (presentation.resources + listOfNotNull(detail?.resource)).firstOrNull { it.optString("resourceId") == data.optString("resourceId") } ?: return
+                if (!options || MobileReadingPolicy.resource(resource).available) open(resource)
             }
             "copy" -> {
                 if (message == null && runs.none { it.optString("id") == data.optString("runId") }) return
@@ -517,7 +547,7 @@ class ReaderView(context: Context) : FrameLayout(context) {
 
     fun dispose() {
         turn.onComposerActivity(null)
-        disposed = true; ready = false; stepReads.reset(); steps.close()
+        disposed = true; ready = false; revokeResultVisibility(); stepReads.reset(); steps.close()
         avatars?.remove(this); avatars = null; avatarUrls = emptySet()
         toolImages?.close(); toolImages = null
         artifacts?.close(); artifacts = null

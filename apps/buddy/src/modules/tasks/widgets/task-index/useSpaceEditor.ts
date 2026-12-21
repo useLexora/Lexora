@@ -1,11 +1,12 @@
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { TaskSpaceInput, TaskSpacePrimaryDirectoryInput } from '../../state/task-index/typing'
+import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { computed, onScopeDispose, reactive, readonly, shallowRef, watch } from 'vue'
 
 interface SpaceEditorOptions {
   show: () => boolean
   space: () => LocalSpace | null
-  selectDirectory: () => Promise<string | null>
+  selectDirectory: (purpose: 'primary' | 'additional') => Promise<string | null>
   save: (input: TaskSpaceInput) => Promise<boolean>
   onSaved: () => void
 }
@@ -16,9 +17,11 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
   const saving = shallowRef(false)
   const selectingDirectory = shallowRef(false)
   const failed = shallowRef(false)
+  let suggestedName = ''
   let session = 0
   watch([options.show, () => options.space()?.id], ([show]) => {
     session += 1
+    suggestedName = ''
     saving.value = false
     selectingDirectory.value = false
     failed.value = false
@@ -27,6 +30,8 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     const space = options.space()
     initialAdditionalDirectoryIds = space?.additionalDirectories.map(directory => directory.id) ?? []
     Object.assign(form, {
+      wsl: space?.wsl,
+      ssh: space?.ssh,
       additionalDirectories: space?.additionalDirectories.map(directory => ({ id: directory.id, root: directory.root })) ?? [],
       icon: space?.icon ?? 'folder',
       iconColor: space?.iconColor ?? 'default',
@@ -52,21 +57,30 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
   const directoryChangeBlocked = computed(() => directoryEditingDisabled.value && directoryConfigurationChanged.value)
   const canSave = computed(() => Boolean(form.name.trim()) && !saving.value && !selectingDirectory.value && !directoryChangeBlocked.value)
 
+  function setPrimaryDirectory(root: string | null, rootName?: string) {
+    if (directoryEditingDisabled.value || saving.value)
+      return
+    const space = options.space()
+    const usesSuggestion = !form.name.trim() || form.name === suggestedName
+    const existing = [space?.primaryDirectory, ...space?.additionalDirectories ?? []].find(item => item?.root === root)
+    form.primaryDirectory = root ? { id: existing?.id ?? null, root } : null
+    form.additionalDirectories = form.additionalDirectories.filter(item => item.root !== root)
+    suggestedName = root ? absolutePathBasename(root) || rootName || root : ''
+    if (!space && usesSuggestion)
+      form.name = suggestedName
+  }
+
   async function selectPrimaryDirectory() {
-    if (form.primaryDirectory || directoryEditingDisabled.value || selectingDirectory.value || saving.value)
+    if (directoryEditingDisabled.value || selectingDirectory.value || saving.value)
       return
     const current = session
     selectingDirectory.value = true
     failed.value = false
     try {
-      const selected = await options.selectDirectory()
+      const selected = await options.selectDirectory('primary')
       if (!selected || current !== session || directoryEditingDisabled.value)
         return
-      const existing = options.space()?.additionalDirectories.find(directory => directory.root === selected)
-      form.primaryDirectory = { id: existing?.id ?? null, root: selected }
-      form.additionalDirectories = form.additionalDirectories.filter(directory => directory.root !== selected)
-      if (!options.space() && !form.name.trim())
-        form.name = selected.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
+      setPrimaryDirectory(selected)
     }
     catch {
       if (current === session)
@@ -85,13 +99,9 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     selectingDirectory.value = true
     failed.value = false
     try {
-      const selected = await options.selectDirectory()
-      if (!selected || current !== session || directoryEditingDisabled.value
-        || selected === form.primaryDirectory?.root || form.additionalDirectories.some(directory => directory.root === selected)) {
-        return
-      }
-      const existing = options.space()?.additionalDirectories.find(directory => directory.root === selected)
-      form.additionalDirectories.push({ id: existing?.id ?? null, root: selected })
+      const selected = await options.selectDirectory('additional')
+      if (selected && current === session)
+        addDirectory(selected)
     }
     catch {
       if (current === session)
@@ -101,6 +111,15 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
       if (current === session)
         selectingDirectory.value = false
     }
+  }
+
+  function addDirectory(root: string) {
+    if (directoryEditingDisabled.value || saving.value || root === form.primaryDirectory?.root
+      || form.additionalDirectories.some(item => item.root === root) || form.additionalDirectories.length + Number(Boolean(form.primaryDirectory)) >= 32) {
+      return
+    }
+    const existing = options.space()?.additionalDirectories.find(item => item.root === root)
+    form.additionalDirectories.push({ id: existing?.id ?? null, root })
   }
 
   function removeAdditionalDirectory(index: number) {
@@ -113,6 +132,8 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
       return
     const current = session
     const input: TaskSpaceInput = {
+      ...(form.wsl ? { wsl: { ...form.wsl } } : {}),
+      ...(form.ssh ? { ssh: { ...form.ssh } } : {}),
       additionalDirectoryChanges: { add: [...additionalDirectoryChanges.value.add], remove: [...additionalDirectoryChanges.value.remove] },
       icon: form.icon,
       iconColor: form.iconColor,
@@ -141,5 +162,5 @@ export function useSpaceEditor(options: SpaceEditorOptions) {
     }
   }
 
-  return { canSave, directoryChangeBlocked, directoryEditingDisabled, failed: readonly(failed), form, save, saving: readonly(saving), selectingDirectory: readonly(selectingDirectory), selectPrimaryDirectory, selectAdditionalDirectory, removeAdditionalDirectory }
+  return { addDirectory, setPrimaryDirectory, canSave, directoryChangeBlocked, directoryEditingDisabled, failed: readonly(failed), form, save, saving: readonly(saving), selectingDirectory: readonly(selectingDirectory), selectPrimaryDirectory, selectAdditionalDirectory, removeAdditionalDirectory }
 }

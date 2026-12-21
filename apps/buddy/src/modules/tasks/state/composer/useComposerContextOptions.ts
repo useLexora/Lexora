@@ -1,4 +1,5 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
+import type { BuddyComposerSourceListResponse } from '@buddy-shared/conversation/composerResource'
 import type { Ref } from 'vue'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatPromptContextOption } from '@/modules/prompt-input'
 import { isSkillAvailable, skillInvocationName } from '@buddy-shared/skills/skillApi'
@@ -44,29 +45,10 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
     ])
     if (current !== scopeVersion)
       return { files: [], skills: [] }
-    return {
-      directory: sources?.directory,
+    const context: Omit<ChatComposerContextOptions, 'files'> = {
       actors: createActorContextOptions((buddies?.buddies ?? []).filter(buddy => options.memberIds.value.includes(buddy.id)), fileQuery ?? ''),
       sessions: sessions.slice(0, 100),
       hasMoreSessions: sessions.length > 100,
-      files: (sources?.files ?? []).map(file => ({
-        category: file.category,
-        description: null,
-        fileName: file.name,
-        fileMetadata: {
-          mimeType: file.mimeType,
-          sizeBytes: file.sizeBytes,
-          createdAt: file.history?.createdAt,
-          messageNumber: file.history?.messageNumber,
-          nameSource: file.nameSource,
-        },
-        kind: 'file' as const,
-        entryKind: file.kind,
-        label: file.label,
-        path: file.path,
-        value: JSON.stringify(file.source),
-        source: file.source,
-      })),
       skills: (catalog?.skills ?? [])
         .filter(isSkillAvailable)
         .map(skill => ({
@@ -84,6 +66,41 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
           },
         })),
     }
+    const conversationFiles = sources?.files.filter(file => file.category === 'artifact' || file.category === 'history') ?? []
+    function withDirectory(result?: BuddyComposerSourceListResponse): ChatComposerContextOptions {
+      const directoryFiles = result?.files.filter(file => file.category === 'space' || file.category === 'external') ?? []
+      return {
+        ...context,
+        directory: result?.directory,
+        refreshDirectory: result?.directory?.scan === 'scanning'
+          ? async () => {
+            const next = await options.listSources({ ...request, directoryOnly: true })
+            return current === scopeVersion ? withDirectory(next) : { files: [], skills: [] }
+          }
+          : undefined,
+        files: [...directoryFiles, ...conversationFiles].map(file => ({
+          category: file.category,
+          description: null,
+          fileName: file.name,
+          fileMetadata: file.sizeBytes === null
+            ? undefined
+            : {
+                mimeType: file.mimeType,
+                sizeBytes: file.sizeBytes,
+                createdAt: file.history?.createdAt,
+                messageNumber: file.history?.messageNumber,
+                nameSource: file.nameSource,
+              },
+          kind: 'file' as const,
+          entryKind: file.kind,
+          label: file.label,
+          path: file.path,
+          value: JSON.stringify(file.source),
+          source: file.source,
+        })),
+      }
+    }
+    return withDirectory(sources ?? undefined)
   }
 
   return { listContextOptions }

@@ -1,5 +1,6 @@
 import type { DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
+import type { TaskSidebarLayoutPatch } from '../../contracts'
 import { computed, readonly, shallowRef, watch } from 'vue'
 
 interface TaskSidebarPreferencesConfig {
@@ -29,23 +30,7 @@ interface TaskSidebarPreferencesSettings {
   updateSettings: (patch: TaskSidebarPreferencesPatch) => Promise<boolean>
 }
 
-export interface TaskSidebarPreferences {
-  collapsed: Readonly<Ref<boolean>>
-  collapsedSections: Readonly<Ref<ReadonlySet<DesktopTaskSidebarSection>>>
-  collapsedSpaceIds: Readonly<Ref<ReadonlySet<string>>>
-  width: Readonly<Ref<number | null>>
-  isSectionExpanded: (section: DesktopTaskSidebarSection) => boolean
-  isSpaceExpanded: (spaceId: string) => boolean
-  pruneSpaces: (validSpaceIds: ReadonlySet<string>) => void
-  setCollapsed: (collapsed: boolean) => Promise<boolean>
-  setSectionExpanded: (section: DesktopTaskSidebarSection, expanded: boolean) => Promise<boolean>
-  setSpaceExpanded: (spaceId: string, expanded: boolean) => Promise<boolean>
-  setWidth: (width: number | null) => Promise<boolean>
-}
-
-export function useTaskSidebarPreferences(
-  settings: TaskSidebarPreferencesSettings,
-): TaskSidebarPreferences {
+export function useTaskSidebarPreferences(settings: TaskSidebarPreferencesSettings) {
   const persisted = computed(() => ({
     collapsed: settings.config.value?.desktop.taskSidebar.collapsed ?? false,
     collapsedSections: settings.config.value?.desktop.taskSidebar.collapsedSections ?? [],
@@ -59,7 +44,10 @@ export function useTaskSidebarPreferences(
   let pendingWrites = 0
   let writeQueue: Promise<unknown> = Promise.resolve()
 
-  watch(persisted, applyPersisted, { immediate: true })
+  watch(persisted, (value) => {
+    if (pendingWrites === 0)
+      applyPersisted(value)
+  }, { immediate: true })
 
   function applyPersisted(value: typeof persisted.value): void {
     collapsedSections.value = new Set(value.collapsedSections)
@@ -126,16 +114,16 @@ export function useTaskSidebarPreferences(
     )
   }
 
-  function setCollapsed(value: boolean): Promise<boolean> {
-    return commit(
-      { desktop: { taskSidebar: { collapsed: value } } },
-      () => collapsed.value = value,
-    )
-  }
-
-  function setWidth(value: number | null): Promise<boolean> {
-    const next = value === null ? null : Math.round(value)
-    return commit({ desktop: { taskSidebar: { width: next } } }, () => width.value = next)
+  function setLayout(layout: TaskSidebarLayoutPatch): Promise<boolean> {
+    const patch = { ...layout }
+    if (typeof patch.width === 'number')
+      patch.width = Math.round(patch.width)
+    return commit({ desktop: { taskSidebar: patch } }, () => {
+      if (patch.collapsed !== undefined)
+        collapsed.value = patch.collapsed
+      if (patch.width !== undefined)
+        width.value = patch.width
+    })
   }
 
   function pruneSpaces(validSpaceIds: ReadonlySet<string>): void {
@@ -157,10 +145,9 @@ export function useTaskSidebarPreferences(
     isSectionExpanded,
     isSpaceExpanded,
     pruneSpaces,
-    setCollapsed,
+    setLayout,
     setSectionExpanded,
     setSpaceExpanded,
-    setWidth,
     width: readonly(width),
   }
 }

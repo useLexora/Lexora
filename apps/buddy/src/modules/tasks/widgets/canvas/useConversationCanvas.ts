@@ -2,8 +2,9 @@ import type { Ref } from 'vue'
 import type { ConversationCanvasDirection, ConversationCanvasNode } from '../../model/canvas/conversationCanvasLayout'
 import type { ConversationCanvasData } from './conversationCanvasContext'
 import { Graph, Snapline } from '@antv/x6'
-import { useResizeObserver } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { desktopThemeSnapshot } from '@/theme/desktopThemeState'
 import { conversationCanvasConnection } from '../../model/canvas/conversationCanvasConnections'
 import { createCanvasInteraction, resolveCanvasSimplifiedMode } from '../../model/canvas/conversationCanvasInteraction'
@@ -23,6 +24,7 @@ export function useConversationCanvas(options: {
   minimapVisible: Readonly<Ref<boolean>>
   active: Readonly<Ref<boolean>>
   canMutate: Readonly<Ref<boolean>>
+  bottomInset?: Readonly<Ref<number>>
 }) {
   const graph = shallowRef<Graph | null>(null)
   const zoom = shallowRef(100)
@@ -86,8 +88,8 @@ export function useConversationCanvas(options: {
   }
 
   function isCanvasInput(event: Event) {
-    const target = event.target
-    return target instanceof Node && (options.container.value?.contains(target) || options.minimapContainer.value?.contains(target))
+    const target = event.target as Node | null
+    return !!target && (options.container.value?.contains(target) || options.minimapContainer.value?.contains(target))
   }
 
   function onWheel(event: WheelEvent) {
@@ -127,9 +129,13 @@ export function useConversationCanvas(options: {
     const controls = options.controls.value?.getBoundingClientRect()
     const right = controls ? controls.right - container.left + 24 : 32
     const below = controls ? controls.bottom - container.top + 24 : 32
+    const rawBottomInset = options.bottomInset?.value ?? 0
+    const bottom = rawBottomInset > 0
+      ? Math.min(Math.max(32, container.height * 0.45), rawBottomInset + 20)
+      : 32
     const areas = [
-      { x: right, y: 32, width: container.width - right - 32, height: container.height - 64 },
-      { x: 32, y: below, width: container.width - 64, height: container.height - below - 32 },
+      { x: right, y: 32, width: Math.max(80, container.width - right - 32), height: Math.max(80, container.height - 32 - bottom) },
+      { x: 32, y: below, width: Math.max(80, container.width - 64), height: Math.max(80, container.height - below - bottom) },
     ]
     const scaleFor = (area: typeof areas[number]) => Math.min(area.width / bounds.width, area.height / bounds.height)
     const area = areas.reduce((best, area) => scaleFor(area) > scaleFor(best) ? area : best)
@@ -137,12 +143,13 @@ export function useConversationCanvas(options: {
     const center = (start: number, extent: number, size: number, preferred: number) => size > extent
       ? start + extent / 2
       : Math.min(start + extent - size / 2, Math.max(start + size / 2, preferred))
+    const preferredCenterY = (container.height - bottom + 32) / 2
     placeViewport(() => {
       value.zoomTo(scale)
       value.positionPoint(
         { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         center(area.x, area.width, bounds.width * scale, container.width / 2),
-        center(area.y, area.height, bounds.height * scale, container.height / 2),
+        center(area.y, area.height, bounds.height * scale, preferredCenterY),
       )
     })
   }
@@ -407,9 +414,6 @@ export function useConversationCanvas(options: {
     inputSurface = options.container.value!.parentElement
     inputSurface?.addEventListener('wheel', onWheel, { capture: true, passive: true })
     inputSurface?.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('pointerup', onPointerEnd, true)
-    window.addEventListener('pointercancel', onPointerEnd, true)
-    window.addEventListener('blur', finishInteraction)
     value.use(new Snapline({ enabled: true, tolerance: 8 }))
     syncMinimap()
     value.on('node:change:position', ({ node }) => {
@@ -421,6 +425,10 @@ export function useConversationCanvas(options: {
     })
     sync()
   })
+  const { ownerDocument } = useContentWindowScope()
+  const ownerWindow = () => ownerDocument.value.defaultView
+  useEventListener(ownerWindow, ['pointerup', 'pointercancel'], onPointerEnd, true)
+  useEventListener(ownerWindow, 'blur', finishInteraction)
   watch(geometry, scheduleLayout, { flush: 'post' })
   watch(() => desktopThemeSnapshot.value.active.colors['canvas-grid'], (color) => {
     graph.value?.drawGrid({ args: { color, thickness: 1 } })
@@ -465,9 +473,6 @@ export function useConversationCanvas(options: {
   onBeforeUnmount(() => {
     inputSurface?.removeEventListener('wheel', onWheel, true)
     inputSurface?.removeEventListener('pointerdown', onPointerDown, true)
-    window.removeEventListener('pointerup', onPointerEnd, true)
-    window.removeEventListener('pointercancel', onPointerEnd, true)
-    window.removeEventListener('blur', finishInteraction)
     interaction.dispose()
     interacting.value = false
     cancelAnimationFrame(frame)

@@ -11,6 +11,8 @@ const { PACKAGED_SERVICE_RESOURCES } = require('./platform/service/serviceResour
 const { resolveInferenceEnvironment } = require('./shared/extensions/inferencePlatform.ts')
 const { OPERATING_SYSTEM } = require('./shared/platform/identifiers.ts')
 
+const { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } = require('./shared/releases/workspaceRuntime.ts')
+
 const target = resolveBuildTarget()
 const resources = [
   ...desktopHostResources(target),
@@ -63,6 +65,9 @@ module.exports = withDesktopNativeVersion({
     '.output/build/electron/**/*',
     'package.json',
     'resources/icons/**/*.png',
+    ...(target.platform === OPERATING_SYSTEM.Windows
+      ? workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(version, id)}.sha256`)
+      : []),
     '!**/__tests__/**',
     '!node_modules/**/*.map',
     ...excludedDependencyFiles(target),
@@ -120,7 +125,7 @@ module.exports = withDesktopNativeVersion({
     },
     executableName: 'lexora-buddy',
     icon: 'resources/icons/app-icon.png',
-    synopsis: 'Lexora Buddy local personal AI companion and native desktop pet',
+    synopsis: 'Lexora Buddy local personal AI companion',
     syncDesktopName: true,
     target: ['deb'],
   },
@@ -141,8 +146,6 @@ module.exports = withDesktopNativeVersion({
       'libatspi2.0-0',
       'libuuid1',
       'libsecret-1-0',
-      'libgtk-layer-shell0',
-      'webp-pixbuf-loader',
     ],
   },
   rpm: {
@@ -154,7 +157,6 @@ module.exports = withDesktopNativeVersion({
       'alsa-lib',
       'at-spi2-core',
       'gtk3',
-      'gtk-layer-shell',
       'libcap',
       'libnotify',
       'libsecret',
@@ -166,7 +168,6 @@ module.exports = withDesktopNativeVersion({
       'git',
       'socat',
       'which',
-      'webp-pixbuf-loader',
       'xdg-utils',
     ],
   },
@@ -186,7 +187,6 @@ module.exports = withDesktopNativeVersion({
       'glib2',
       'glibc',
       'git',
-      'gtk-layer-shell',
       'gtk3',
       'hicolor-icon-theme',
       'libcups',
@@ -212,6 +212,7 @@ module.exports = withDesktopNativeVersion({
       'util-linux-libs',
       'which',
       'xdg-utils',
+      'zstd',
     ],
   },
   artifactName: desktopArtifactName(target, packageFormat, macro('version')),

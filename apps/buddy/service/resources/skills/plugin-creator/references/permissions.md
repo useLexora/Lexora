@@ -14,6 +14,8 @@
 | `tasks: "read" / "title"` | 读取当前任务标题元数据；title 额外允许安全改名 |
 | `data: ["task.metrics"]` | 仅读取宿主为当前视图绑定的任务与分支统计；包含任务、分支标识，不含正文、日志或凭据。见 [数据来源](data.md) |
 | `data: ["context.usage"]` | 仅读取宿主为当前视图绑定的角色上下文用量；包含任务、分支、角色和可空运行标识，不授予任意任务读取。可与其他已知来源组合，默认均不授予。见 [数据来源](data.md) |
+| `data: ["repository.changes", "repository.history"]` | 按需读取绑定目录的变更路径和状态、提交历史，见[仓库数据](data.md) |
+| `repositoryWrite: true` | API 4，需同时声明 `repository.changes` 和 `files.sidebar` 入口。暂存、取消暂存、丢弃和提交由宿主执行，后两项需用户确认 |
 | `taskMessages: true` | 工具或动作调用期间读取原任务可见分支的有限消息文本，详见 [任务权限](agent.md#模型与任务权限) |
 | `windowEffects: true` | 窗口 CSS、锚点装饰、窗口效果与无内容的对话输入活动 |
 | `controls: ["model.reasoning"]` | 提供可由用户选用的思考等级控件 |

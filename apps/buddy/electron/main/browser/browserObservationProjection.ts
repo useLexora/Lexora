@@ -16,7 +16,7 @@ export interface SemanticBrowserTarget {
   readonly backendDOMNodeId: number
   readonly description?: string
   readonly frameId: string
-  readonly inputMode?: 'human'
+  readonly inputMode?: BrowserObservedElement['inputMode']
   readonly name: string
   readonly role: string
 }
@@ -83,11 +83,34 @@ const STATUS_ROLES = new Set([
 const FIELD_METADATA_ATTRIBUTES = new Set([
   'aria-label',
   'autocomplete',
+  'contenteditable',
   'id',
   'name',
   'placeholder',
+  'role',
   'type',
+  'value',
 ])
+
+const FORM_CONTROL_TAG_NAMES = new Set([
+  'INPUT',
+  'SELECT',
+  'TEXTAREA',
+])
+
+const FORM_CONTROL_ROLES = new Set([
+  'combobox',
+  'listbox',
+  'searchbox',
+  'spinbutton',
+  'textbox',
+])
+
+export interface DomFieldMetadataEntry {
+  attributes: DomFieldMetadata
+  hasNonEmptyValue: boolean
+  isFormControl: boolean
+}
 
 const INTERNAL_VALUE_DESCENDANT_ROLES = new Set([
   'search-box',
@@ -198,6 +221,7 @@ export function createTruncation(
 export function createScreenshotRef(
   screenshot: {
     bytes: Uint8Array
+    clipped?: boolean
     height: number
     screenshotId: string
     width: number
@@ -206,6 +230,7 @@ export function createScreenshotRef(
 ): BrowserScreenshotRef {
   return {
     byteLength: screenshot.bytes.byteLength,
+    ...(screenshot.clipped ? { clipped: true } : {}),
     height: screenshot.height,
     mimeType: 'image/png',
     reasons: [...reasons],
@@ -234,9 +259,10 @@ export function projectElements(
   observationHeader: BrowserObservationHeader,
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: ReadonlyMap<number, DomFieldMetadata>,
-  filter: { query?: string, region?: { frameId: string, nodes: ReadonlySet<number> } } = {},
+  filter: { query?: string, region?: { frameId: string, nodes: ReadonlySet<number> }, passwordFields?: ReadonlySet<number> } = {},
 ): {
   containsSensitiveInputs: boolean
+  containsVisibleSensitiveValues: boolean
   elements: BrowserObservedElement[]
   targets: Map<string, SemanticBrowserTarget>
   truncationReason: 'element-limit' | 'text-limit' | null
@@ -254,17 +280,28 @@ export function projectElements(
       mainFrameId,
       viewportNodeIds,
       fieldMetadata.get(node.backendDOMNodeId ?? 0),
+      filter.passwordFields?.has(node.backendDOMNodeId ?? 0),
     ))
     .filter((node): node is ProjectedNode => node !== null)
   const containsSensitiveInputs = projectedNodes.some(
-    node => node.element.inputMode === 'human',
+    node => !!node.element.inputMode,
   )
+  const containsVisibleSensitiveValues = projectedNodes.some((node) => {
+    if (node.element.valueState !== 'redacted')
+      return false
+    if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
+      return false
+    return node.element.frameId !== mainFrameId || viewportNodeIds.size === 0 || node.inViewport
+  })
   const tokens = filter.query?.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean) ?? []
   const filteredNodes = projectedNodes.filter((node) => {
     if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
       return false
+    if (tokens.length === 0)
+      return true
     const text = [node.element.name, node.element.description, node.element.role, node.element.value].filter(Boolean).join(' ').normalize('NFKC').toLowerCase()
-    return tokens.every(token => text.includes(token))
+    const compactText = text.replace(/\s+/g, '')
+    return tokens.every(token => text.includes(token) || compactText.includes(token))
   })
   const focusedIndex = filteredNodes.findIndex(node => node.focused)
   const rankedNodes = filteredNodes
@@ -282,6 +319,7 @@ export function projectElements(
     if (elements.length === maxElements) {
       return {
         containsSensitiveInputs,
+        containsVisibleSensitiveValues,
         elements,
         targets,
         truncationReason: 'element-limit',
@@ -298,6 +336,7 @@ export function projectElements(
     ) {
       return {
         containsSensitiveInputs,
+        containsVisibleSensitiveValues,
         elements,
         targets,
         truncationReason: 'text-limit',
@@ -316,6 +355,7 @@ export function projectElements(
   }
   return {
     containsSensitiveInputs,
+    containsVisibleSensitiveValues,
     elements,
     targets,
     truncationReason: null,
@@ -327,6 +367,7 @@ export function projectElement(
   mainFrameId: string,
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: DomFieldMetadata | undefined,
+  passwordField = false,
 ): ProjectedNode | null {
   if (node.ignored || !node.backendDOMNodeId)
     return null
@@ -345,13 +386,17 @@ export function projectElement(
     description,
     hasValue: node.value !== undefined,
     name,
-    protectedField: readAxBooleanish(properties.get('protected')),
+    protectedField: passwordField || readAxBooleanish(properties.get('protected')),
     role,
     value: node.value?.value,
   })
-  const actions = observedValue.inputMode === 'human'
-    ? []
-    : projectActions(role, properties)
+  if (observedValue.inputMode && observedValue.valueState === 'empty' && role === 'textbox'
+    && (node.frameId ?? mainFrameId) === mainFrameId && fieldMetadata?.get('type')?.toLowerCase() === 'password'
+    && !/\b(?:new-password|one-time-code|cc-\w+)\b/i.test(fieldMetadata.get('autocomplete') ?? '')
+    && !states.includes('disabled') && !states.includes('readonly')) {
+    observedValue.inputMode = 'password'
+  }
+  const actions = observedValue.inputMode === 'password' ? ['fillPassword'] : observedValue.inputMode ? [] : projectActions(role, properties)
   if (
     !name
     && !description
@@ -463,6 +508,15 @@ export function collectDomFieldMetadata(
   snapshot: z.infer<typeof cdpDomSnapshotSchema>,
 ): Map<number, DomFieldMetadata> {
   const metadata = new Map<number, DomFieldMetadata>()
+  for (const [nodeId, entry] of collectDomFieldEntries(snapshot))
+    metadata.set(nodeId, entry.attributes)
+  return metadata
+}
+
+export function collectDomFieldEntries(
+  snapshot: z.infer<typeof cdpDomSnapshotSchema>,
+): Map<number, DomFieldMetadataEntry> {
+  const entries = new Map<number, DomFieldMetadataEntry>()
   for (const document of snapshot.documents) {
     for (let nodeIndex = 0; nodeIndex < document.nodes.backendNodeId.length; nodeIndex += 1) {
       const backendNodeId = document.nodes.backendNodeId[nodeIndex]
@@ -476,27 +530,58 @@ export function collectDomFieldMetadata(
         if (name && value !== undefined && FIELD_METADATA_ATTRIBUTES.has(name))
           attributes.set(name, value)
       }
-      if (attributes.size > 0)
-        metadata.set(backendNodeId, attributes)
+      if (attributes.size === 0)
+        continue
+      const tagNameIndex = document.nodes.nodeName?.[nodeIndex]
+      const tagName = tagNameIndex !== undefined ? snapshot.strings[tagNameIndex]?.toUpperCase() : undefined
+      const inputType = attributes.get('type')?.trim().toLowerCase()
+      const role = attributes.get('role')?.trim().toLowerCase()
+      const contentEditable = attributes.get('contenteditable')?.trim().toLowerCase()
+      const isHiddenInput = tagName === 'INPUT' && inputType === 'hidden'
+      const isFormControl = !isHiddenInput && (
+        tagName === undefined
+        || FORM_CONTROL_TAG_NAMES.has(tagName)
+        || (role !== undefined && FORM_CONTROL_ROLES.has(role))
+        || (contentEditable !== undefined && contentEditable !== 'false')
+      )
+      const rawValue = attributes.get('value')
+      entries.set(backendNodeId, {
+        attributes,
+        hasNonEmptyValue: Boolean(rawValue && rawValue.length > 0),
+        isFormControl,
+      })
     }
   }
-  return metadata
+  return entries
 }
 
-export function containsSensitiveFieldMetadata(
-  metadata: ReadonlyMap<number, DomFieldMetadata>,
+export function containsVisibleSensitiveFieldMetadata(
+  entries: ReadonlyMap<number, DomFieldMetadataEntry>,
+  visibleNodeIds: ReadonlySet<number>,
+  regionNodeIds?: ReadonlySet<number>,
 ): boolean {
-  return [...metadata.values()].some(attributes => (
-    projectBrowserObservedValue({
-      attributes,
-      description: '',
-      hasValue: false,
-      name: '',
-      protectedField: false,
-      role: 'textbox',
-      value: undefined,
-    }).inputMode === 'human'
-  ))
+  for (const [nodeId, entry] of entries) {
+    if (!entry.isFormControl || !entry.hasNonEmptyValue)
+      continue
+    if (visibleNodeIds.size > 0 && !visibleNodeIds.has(nodeId))
+      continue
+    if (regionNodeIds && !regionNodeIds.has(nodeId))
+      continue
+    if (
+      projectBrowserObservedValue({
+        attributes: entry.attributes,
+        description: '',
+        hasValue: true,
+        name: '',
+        protectedField: false,
+        role: 'textbox',
+        value: entry.attributes.get('value'),
+      }).inputMode === 'human'
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 export function collectViewportNodeIds(

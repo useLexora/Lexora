@@ -3,13 +3,17 @@ import type { ExtensionSettingValue } from '@buddy-shared/extensions/extensionSe
 import type { PluginSettingField } from '../../model/settingsRegistry'
 import { computed, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useChatModelCatalog } from '@/modules/models'
+import { pluginSettingDisplay } from '../../model/settingsRegistry'
 import { useSettingsContext } from '../../settingsContext'
 import DesktopPluginSettingField from './DesktopPluginSettingField.vue'
 
 const props = defineProps<{ field: PluginSettingField, compact?: boolean }>()
-const { pluginSettings, providerSettings, applicationSettings } = useSettingsContext()
+const { pluginSettings, applicationSettings } = useSettingsContext()
+const { models, providers } = useChatModelCatalog()
 const { conditions, configurations, invalidKeys, pending } = pluginSettings
-const { t } = useBuddyI18n(applicationSettings.language)
+const { t, locale } = useBuddyI18n(applicationSettings.language)
+const displayItem = computed(() => pluginSettingDisplay(props.field, locale.value))
 const error = shallowRef<string | null>(null)
 watch(() => props.field, (field, _old, cleanup) => cleanup(conditions.observe(field)), { immediate: true })
 const condition = computed(() => props.field.item.enabledWhen ? conditions.states.value[conditions.key(props.field)] : { status: 'ready' as const, value: true })
@@ -27,7 +31,7 @@ async function save(value: ExtensionSettingValue) {
 
 <template>
   <DesktopPluginSettingField
-    :item="field.item"
+    :item="displayItem"
     :compact="compact"
     :error="error"
     :value="configurations[field.extensionId]?.[field.item.key] === undefined ? field.item.default : configurations[field.extensionId]![field.item.key]!"
@@ -37,8 +41,8 @@ async function save(value: ExtensionSettingValue) {
     :condition-reason="reason"
     :condition-unavailable="condition?.status === 'unavailable'"
     :invalid="invalid"
-    :models="providerSettings.models.value"
-    :providers="providerSettings.providers.value"
+    :models="models"
+    :providers="providers"
     :language="applicationSettings.language.value"
     @change="save"
     @draft="conditions.draft(field, $event)"

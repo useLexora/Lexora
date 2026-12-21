@@ -1,19 +1,18 @@
 <script setup lang="ts">
+import type { ChatMessageBranchNavigator } from '../modules/tasks/reader'
 import type { ReaderMessage } from './readerBridge'
 import { MoreHorizontal20Regular } from '@vicons/fluent'
 import { computed } from 'vue'
 import DesktopIcon from '../shared/ui/icon/DesktopIcon.vue'
 import ReaderBranchNavigation from './ReaderBranchNavigation.vue'
 import { useReaderStrings } from './readerStrings'
-import { useReaderBranch } from './useReaderBranches'
 import { useReaderCopyFeedback } from './useReaderCopyFeedback'
 
-const props = defineProps<{ message: ReaderMessage, language?: string }>()
+const props = defineProps<{ message: ReaderMessage, language?: string, navigator?: ChatMessageBranchNavigator }>()
 const emit = defineEmits<{ copy: [], more: [event: MouseEvent], edit: [], branch: [id: string] }>()
 const copiedMessageId = useReaderCopyFeedback()
 const copied = computed(() => copiedMessageId.value === props.message.id)
 const labels = useReaderStrings()
-const navigator = useReaderBranch(() => props.message)
 const timestamp = computed(() => {
   const date = props.message.createdAt ? new Date(props.message.createdAt) : null
   return date && !Number.isNaN(date.getTime()) ? date.toLocaleTimeString(props.language === 'en' ? 'en-GB' : 'zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : ''
@@ -33,7 +32,7 @@ const timestamp = computed(() => {
     <button v-else-if="message.returnToComposer === undefined && message.canEdit" :aria-label="labels.edit" @click="emit('edit')">
       <DesktopIcon name="edit" :size="15" />
     </button>
-    <button v-if="message.returnToComposer === undefined && (message.canRegenerate || message.canFollowup)" :aria-label="labels.more" @click="emit('more', $event)">
+    <button v-if="message.returnToComposer === undefined && (navigator || message.canRegenerate || message.canFollowup)" :aria-label="labels.more" @click="emit('more', $event)">
       <MoreHorizontal20Regular class="reader-icon" />
     </button>
 

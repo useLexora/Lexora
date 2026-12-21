@@ -4,6 +4,7 @@ import type { SpaceFileMutation, SpaceFileOperation, SpaceFileTarget } from '@bu
 import type { ResourceRef } from '@/workbench/common/workbench'
 import type { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import type { WorkingCopyService } from '@/workbench/services/WorkingCopyService'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { shallowRef } from 'vue'
@@ -16,7 +17,7 @@ interface Options {
   controller: WorkbenchController
   flush: () => Promise<unknown>
   confirmSave: (paths: readonly string[]) => Promise<boolean>
-  updateSelection: (source: string, destination: string | null) => void
+  updateSelection: (source: string, destination: string | null, spaceId: string) => void
 }
 
 export class FileOperationService {
@@ -41,6 +42,20 @@ export class FileOperationService {
     await this.#pending.catch(() => {})
   }
 
+  environment(spaceId: string) {
+    const space = this.#options.spaces().find(space => space.id === spaceId)
+    return !space ? undefined : space.ssh ? 'ssh' : space.wsl ? 'wsl' : 'local'
+  }
+
+  sameEnvironment(left: string, right: string): boolean {
+    if (left === right)
+      return true
+    const spaces = this.#options.spaces()
+    const source = spaces.find(space => space.id === left)
+    const destination = spaces.find(space => space.id === right)
+    return !!source && !!destination && sameLinuxWorkspace(linuxWorkspaceOf(source), linuxWorkspaceOf(destination))
+  }
+
   root(target: SpaceFileTarget): string {
     const space = this.#options.spaces().find(space => space.id === target.spaceId)
     const directory = getActiveSpaceDirectories(space).find(directory => directory.id === target.directoryId)
@@ -49,11 +64,11 @@ export class FileOperationService {
     return directory.canonicalRoot
   }
 
-  #physical(resource: ResourceRef): string | null {
+  #physical(resource: ResourceRef, spaceId: string): string | null {
     if (resource.scheme !== 'file' && resource.scheme !== 'file-preview')
       return null
     const parsed = spaceFileTargetSchema.strip().safeParse(resource.data)
-    if (!parsed.success)
+    if (!parsed.success || !this.sameEnvironment(spaceId, parsed.data.spaceId))
       return null
     try {
       return absolute(typeof resource.data.canonicalRoot === 'string' ? resource.data.canonicalRoot : this.root(parsed.data), parsed.data.path)
@@ -62,7 +77,7 @@ export class FileOperationService {
   }
 
   #relocate(resource: ResourceRef, source: string, destination: string, target: SpaceFileTarget): ResourceRef {
-    const path = this.#physical(resource)!
+    const path = this.#physical(resource, target.spaceId)!
     const nextPath = destination + path.slice(source.length)
     const oldTarget = spaceFileTargetSchema.strip().parse(resource.data)
     const oldRoot = typeof resource.data.canonicalRoot === 'string' ? resource.data.canonicalRoot : this.root(oldTarget)
@@ -78,10 +93,12 @@ export class FileOperationService {
     const target = action.kind === 'rename'
       ? { ...input, path: action.destination }
       : action.kind === 'move' || action.kind === 'copy' ? action.destination : null
+    if (target && !this.sameEnvironment(input.spaceId, target.spaceId))
+      throw new Error('FILE_UNSUPPORTED')
     const destination = target ? absolute(this.root(target), target.path) : null
     const changesSource = action.kind === 'rename' || action.kind === 'move' || action.kind === 'trash'
     const affected = (resource: ResourceRef) => {
-      const path = this.#physical(resource)
+      const path = this.#physical(resource, input.spaceId)
       return path !== null && ((changesSource && contains(source, path)) || (destination !== null && contains(destination, path)))
     }
     const release = copies.guard(affected)
@@ -97,7 +114,7 @@ export class FileOperationService {
       if (destination && target && changesSource) {
         const targets = new Set<string>()
         for (const copy of copies.copies.values()) {
-          const path = this.#physical(copy.resource)
+          const path = this.#physical(copy.resource, input.spaceId)
           if (!path || !contains(source, path))
             continue
           const key = resourceKey(this.#relocate(copy.resource, source, destination, target))
@@ -115,7 +132,7 @@ export class FileOperationService {
           throw new Error('FILE_UNSAVED_CONFLICT')
       }
       if (destination && changesSource && [...copies.copies.values()].some((copy) => {
-        const path = this.#physical(copy.resource)
+        const path = this.#physical(copy.resource, input.spaceId)
         return path !== null && contains(destination, path) && !contains(source, path)
       })) {
         throw new Error('FILE_VIEW_CONFLICT')
@@ -130,7 +147,7 @@ export class FileOperationService {
         for (const view of Object.values(controller.layout.views)) resources.set(resourceKey(view.resource), view.resource)
         const closed: string[] = []
         for (const [key, resource] of resources) {
-          const path = this.#physical(resource)
+          const path = this.#physical(resource, input.spaceId)
           if (!path || !contains(source, path))
             continue
           const views = Object.values(controller.layout.views).filter(view => resourceKey(view.resource) === key)
@@ -145,7 +162,7 @@ export class FileOperationService {
             closed.push(...views.map(view => view.id))
           }
         }
-        this.#options.updateSelection(source, destination)
+        this.#options.updateSelection(source, destination, input.spaceId)
         unlock()
         if (closed.length)
           await controller.closeMany(closed)

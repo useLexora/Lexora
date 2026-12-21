@@ -23,6 +23,7 @@ export interface AttachmentRepository {
   findById: (id: string) => AttachmentRecord | null
   findVisibleById: (id: string) => AttachmentRecord | null
   listAll: () => AttachmentRecord[]
+  listComposerDraftIds: () => string[]
   listDraftsBefore: (createdBefore: string) => AttachmentRecord[]
   listForConversation: (conversationId: string) => AttachmentRecord[]
   removeDraft: (id: string) => boolean
@@ -107,6 +108,9 @@ export function createAttachmentRepository(database: DatabaseSync): AttachmentRe
     },
     listAll() {
       return (listAll.all() as unknown as AttachmentRow[]).map(toAttachment)
+    },
+    listComposerDraftIds() {
+      return (database.prepare('SELECT id FROM composer_drafts').all() as { id: string }[]).map(row => row.id)
     },
     listDraftsBefore(createdBefore) {
       return (listDraftsBefore.all(createdBefore) as unknown as AttachmentRow[])

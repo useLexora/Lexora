@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from '../fixtures/electron.mjs'
+import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
 test('quotes file and Markdown snapshots while preserving native editor actions and explicit draft routing', async ({ buddy }) => {
   const instance = await buddy.createInstance('selection-reference')
@@ -16,11 +17,7 @@ test('quotes file and Markdown snapshots while preserving native editor actions 
   await expect(page.locator('.desktop-workbench-area__tasks .tiptap:visible')).toBeVisible()
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-add').dispatchEvent('click')
-  const spaceDialog = page.locator('.desktop-space-dialog')
-  await spaceDialog.getByPlaceholder('输入空间名称').fill('引用验收')
-  await spaceDialog.getByRole('button', { name: '选择目录', exact: true }).click()
-  await spaceDialog.getByRole('button', { name: '确定', exact: true }).click()
-  await expect(spaceDialog).toBeHidden()
+  await submitLocalSpace(page, '引用验收', directory)
   await expect(page.locator('.desktop-workbench-area__tasks').getByRole('button', { name: '引用验收', exact: true })).toBeVisible()
   const input = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
   await input.fill('Keep my latest question.')

@@ -73,14 +73,14 @@ it('keeps compact artifact images as actionable references until a local thumbna
   await nextTick()
   expect(root.textContent).toContain('portrait.png')
   expect(root.querySelector('img')).toBeNull()
-  expect(actions).toEqual([])
+  expect(actions).toEqual([{ action: 'artifact-thumbnail', runId: 'run', resourceId: 'artifact:file' }])
   const thumbnail = `https://appassets.androidplatform.net/artifacts/${'a'.repeat(64)}.png`
   output.value = { failed: false, items: [{ ...output.value.items[0]!, thumbnail }] }
   await nextTick()
   expect(root.querySelector('img')?.src).toBe(thumbnail)
   root.querySelector<HTMLButtonElement>('.artifact-open')!.click()
   root.querySelector<HTMLButtonElement>('.artifact-more')!.click()
-  expect(actions).toEqual([
+  expect(actions.slice(1)).toEqual([
     { action: 'artifact', runId: 'run', resourceId: 'artifact:file' },
     { action: 'artifact-actions', runId: 'run', resourceId: 'artifact:file' },
   ])

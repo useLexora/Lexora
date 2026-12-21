@@ -2,7 +2,7 @@
 import type { NodeRendererProps } from 'markstream-vue'
 import MarkdownRender from 'markstream-vue'
 import { computed, inject, shallowRef, useTemplateRef, watch } from 'vue'
-import { markdownImageContextKey } from './markdownImage'
+import { markdownImageContextKey, remoteImagePromptKey } from './markdownImage'
 import { resolveMarkdownHtmlImages } from './resolveMarkdownHtmlImages'
 import { isAllowedMarkdownHtmlTag, markdownHtmlContextKey, sanitizeMarkdownHtmlAttrs, sanitizeMarkdownHtmlFragment } from './safeMarkdownHtml'
 
@@ -23,6 +23,7 @@ interface HtmlBlockNodeLike {
   loading?: boolean
 }
 
+const prompt = inject(remoteImagePromptKey, undefined)
 const htmlContext = inject(markdownHtmlContextKey, undefined)
 const imageContext = inject(markdownImageContextKey, undefined)
 const host = useTemplateRef<HTMLElement>('host')
@@ -72,13 +73,15 @@ const nestedProps = computed(() => ({
 }))
 
 watch(
-  [host, isStructured, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value],
-  ([element, structured, raw, images, remotePolicy, resolve, loading, language], _, onCleanup) => {
+  [host, isStructured, () => props.node.content, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value, () => imageContext?.reference.value],
+  ([element, structured, raw, images, remotePolicy, resolve, loading, language, reference], _, onCleanup) => {
     if (!element || structured)
       return
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
+      prompt: loading ? undefined : prompt,
+      reference,
       language,
     })
     empty.value = !result.hasContent
@@ -93,13 +96,15 @@ watch(
 )
 
 watch(
-  [summaryHost, summaryInnerHtml, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value],
-  ([element, raw, images, remotePolicy, resolve, loading, language], _, onCleanup) => {
+  [summaryHost, summaryInnerHtml, allowImages, remoteImages, () => imageContext?.resolve.value, () => props.node.loading, () => imageContext?.language.value, () => imageContext?.reference.value],
+  ([element, raw, images, remotePolicy, resolve, loading, language, reference], _, onCleanup) => {
     if (!element)
       return
     const result = sanitizeMarkdownHtmlFragment(raw, {
       allowImages: images,
       remoteImages: remotePolicy,
+      prompt: loading ? undefined : prompt,
+      reference,
       language,
     })
     element.replaceChildren(result.fragment)

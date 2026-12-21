@@ -4,6 +4,22 @@ pub const VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 128 * 1024 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RepositoryGroup {
+    Index,
+    Working,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RepositoryAction {
+    Stage { path: String },
+    Unstage { path: String },
+    Discard { path: String },
+    Commit { message: String },
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
@@ -32,6 +48,30 @@ pub enum Command {
         root: String,
         path: String,
         cursor: Option<String>,
+    },
+    GitProgram {
+        executable: Option<String>,
+    },
+    Repository {
+        root: String,
+        history: bool,
+        executable: Option<String>,
+    },
+    RepositoryDiff {
+        root: String,
+        executable: Option<String>,
+        path: String,
+        group: RepositoryGroup,
+    },
+    RepositoryAction {
+        root: String,
+        executable: Option<String>,
+        stamp: String,
+        action: RepositoryAction,
+    },
+    Search {
+        root: String,
+        options: SearchOptions,
     },
     Read {
         root: String,
@@ -69,6 +109,29 @@ pub enum Command {
     },
     Leases,
     Shutdown,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchOptions {
+    pub session: String,
+    pub query: String,
+    pub names: bool,
+    pub case_sensitive: bool,
+    pub regexp: bool,
+    #[serde(default)]
+    pub whole_word: bool,
+    #[serde(default)]
+    pub include: String,
+    #[serde(default)]
+    pub exclude: String,
+    #[serde(default)]
+    pub disregard_ignore: bool,
+    pub paths: Option<Vec<String>>,
+    pub replacement: Option<String>,
+    #[serde(default)]
+    pub preserve_case: bool,
+    pub excluded: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +246,8 @@ pub enum Error {
     NotApplied(Box<Error>),
     #[error("FILE_IO_FAILED")]
     Io(#[from] std::io::Error),
+    #[error("FILE_JOURNAL_BUSY")]
+    JournalBusy,
     #[error("FILE_JOURNAL_FAILED")]
     Journal(#[from] rusqlite::Error),
     #[error("FILE_PROTOCOL_FAILED")]

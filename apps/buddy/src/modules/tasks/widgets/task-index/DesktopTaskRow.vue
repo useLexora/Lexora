@@ -3,8 +3,9 @@ import type { LocalTaskMark, LocalTaskMarkState } from '@buddy-shared/conversati
 import type { DropdownOption } from 'naive-ui'
 import type { TaskActivity } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
+
+import type { ContentDragMove, PinnedInsertion } from '@/platform/desktop/contentWindowDrop'
 import {
   Archive20Regular,
   MoreHorizontal20Regular,
@@ -12,8 +13,12 @@ import {
 import { NDropdown, NTooltip } from 'naive-ui'
 import { computed, h, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useTaskWindowActions } from '@/modules/tasks/taskWindowActions'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { DetachWindowIcon, ReturnToMainWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
+import { useTaskTitleDrag } from '@/workbench/browser/useTaskTitleDrag'
 import BuddyChatActivitySpinner from '../transcript/BuddyChatActivitySpinner.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
 import DesktopTaskMarkSwatch from './DesktopTaskMarkSwatch.vue'
@@ -39,6 +44,7 @@ const props = withDefaults(defineProps<{
   spaceTask?: boolean
   reorderable?: boolean
   reorderTarget?: boolean
+  pinnedInsertion?: PinnedInsertion
   title: string
 }>(), {
   moveToSpaceAvailable: undefined,
@@ -53,7 +59,7 @@ const emit = defineEmits<{
   manageMarks: []
   moveToSpace: []
   dragEnd: []
-  dragOver: [position: DesktopTaskPinnedDropPosition]
+  dragOver: [position: DesktopTaskPinnedDropPosition | null]
   dragStart: []
   drop: [position: DesktopTaskPinnedDropPosition]
   open: []
@@ -62,6 +68,45 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const taskWindows = useTaskWindowActions()
+const resource = computed(() => ({ scheme: 'task', id: props.taskId, data: {} }))
+const location = computed(() => taskWindows?.locate(resource.value))
+const detached = computed(() => location.value?.windowId)
+const moveWindow = computed<ContentDragMove | undefined>(() => {
+  const task = resource.value
+  return taskWindows ? (target, zone) => taskWindows.move({ resource: task }, target, zone) : undefined
+})
+const relativeTimeLabel = computed(() => (
+  formatTaskRelativeTime(props.occurredAt, props.now, props.language)
+))
+const { pointerDown, dragStart, startPointer, native: useNativeHistoryDrag } = useTaskTitleDrag(
+  () => moveWindow.value,
+  () => props.title,
+  () => {
+    const source = location.value?.source
+    return source && 'viewId' in source ? source.viewId : ''
+  },
+  findTaskPreviewElement,
+  {
+    get pinnedInsertion() { return props.pinnedInsertion },
+    get subtitle() { return relativeTimeLabel.value },
+  },
+)
+function findTaskPreviewElement() {
+  const source = location.value?.source
+  if (!source || !('viewId' in source))
+    return null
+  const selector = `.workbench__view[data-view-id="${CSS.escape(source.viewId)}"][data-resource-id="${CSS.escape(props.taskId)}"]`
+  const inMain = document.querySelector<HTMLElement>(selector)
+  if (inMain)
+    return inMain
+  for (const entry of contentWindows.windows.value) {
+    const found = entry.root.querySelector<HTMLElement>(selector)
+    if (found)
+      return found
+  }
+  return null
+}
 const opening = shallowRef(false)
 watch(() => props.loading, (loading, _, cleanup) => {
   opening.value = false
@@ -70,9 +115,6 @@ watch(() => props.loading, (loading, _, cleanup) => {
     cleanup(() => clearTimeout(timer))
   }
 }, { immediate: true })
-const relativeTimeLabel = computed(() => (
-  formatTaskRelativeTime(props.occurredAt, props.now, props.language)
-))
 const pinLabel = computed(() => props.pinMode === 'pin'
   ? t('desktop.tasks.pin')
   : t('desktop.tasks.unpin'))
@@ -90,6 +132,13 @@ const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
 })
 const actions = computed<DropdownOption[]>(() => [
   ...taskActions.value,
+  ...(taskWindows
+    ? [{
+        key: 'move-window',
+        label: t(detached.value ? 'desktop.tasks.returnToMain' : 'desktop.tasks.moveToWindow'),
+        icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': detached.value ? ReturnToMainWindowIcon : DetachWindowIcon }),
+      }]
+    : []),
   { icon: () => h(DesktopIcon, { name: 'edit' }), key: 'rename', label: t('desktop.tasks.renameTask') },
   { icon: () => h(DesktopIcon, { component: Archive20Regular }), key: 'archive', label: t('desktop.archive.archive') },
   { type: 'divider', key: 'delete-divider' },
@@ -97,6 +146,10 @@ const actions = computed<DropdownOption[]>(() => [
 ])
 
 function handleAction(action: string | number) {
+  if (action === 'move-window') {
+    void moveWindow.value?.(detached.value ? 'main' : null, {})
+    return
+  }
   selectTaskAction(action)
   if (action === 'rename')
     emit('rename')
@@ -132,9 +185,10 @@ useTaskHistoryDrag({
   type: 'workbench-task',
   data: () => ({
     title: props.title,
-    resource: { scheme: 'task', id: props.taskId, data: {} },
+    resource: resource.value,
+    startPointer,
   }),
-  disabled: () => false,
+  keyboardOnly: () => useNativeHistoryDrag.value,
   reorderable: () => !!props.reorderable,
   reorderTarget: () => !!props.reorderTarget,
   start: () => emit('dragStart'),
@@ -189,10 +243,13 @@ useTaskHistoryDrag({
       </span>
       <button
         ref="handle"
-        class="desktop-task-sidebar__task flex min-w-0 flex-1 items-center text-[length:var(--buddy-task-sidebar-item-font-size,_var(--buddy-sidebar-item-font-size))] [font-weight:var(--buddy-sidebar-item-font-weight)] leading-[20px] pt-0 pr-2 pb-0 pl-[4px] text-left text-inherit ui-focus-ring focus-visible:rounded-micro border-0 bg-transparent cursor-pointer"
+        :draggable="useNativeHistoryDrag"
+        class="desktop-task-sidebar__task flex h-full min-w-0 flex-1 items-center text-[length:var(--buddy-task-sidebar-item-font-size,_var(--buddy-sidebar-item-font-size))] [font-weight:var(--buddy-sidebar-item-font-weight)] leading-[20px] pt-0 pr-2 pb-0 pl-[4px] text-left text-inherit ui-focus-ring focus-visible:rounded-micro border-0 bg-transparent cursor-pointer"
         :class="{ 'is-active': active }"
         type="button"
         :aria-busy="loading || undefined"
+        @pointerdown.capture="pointerDown"
+        @dragstart="dragStart"
         @click="emit('open')"
       >
         <span v-if="opening" class="desktop-task-row__opening flex flex-none items-center mr-[6px]" aria-hidden="true"><BuddyChatActivitySpinner /></span>

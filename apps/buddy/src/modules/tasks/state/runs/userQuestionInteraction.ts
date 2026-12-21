@@ -6,7 +6,7 @@ export type UserQuestionFormDefinition = Pick<UserQuestionRequest, 'id' | 'runId
 export function createUserQuestionInteractionState() {
   return {
     drafts: shallowRef(new Map<string, UserQuestionAnswer[]>()),
-    expandedIds: shallowRef(new Set<string>()),
+    expansion: shallowRef(new Map<string, boolean>()),
     selectedByScope: shallowRef(new Map<string, string>()),
     selectedQuestionIds: shallowRef(new Map<string, string>()),
     resolvingIds: shallowRef(new Set<string>()),

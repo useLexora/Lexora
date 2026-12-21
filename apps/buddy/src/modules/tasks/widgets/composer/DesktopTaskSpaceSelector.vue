@@ -1,21 +1,26 @@
 <script setup lang="ts">
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
-
 import type { InputInst } from 'naive-ui'
+
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskSpaceInput } from '@/modules/tasks/state/task-index/typing'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import {
   Checkmark16Regular,
   ChevronDown16Regular,
   FolderAdd16Regular,
   Search16Regular,
+  WindowConsole20Regular,
 } from '@vicons/fluent'
-import { NButton, NInput, NPopover, NTooltip } from 'naive-ui'
+import { NButton, NInput } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSpaceIcon from '@/modules/tasks/widgets/space/DesktopSpaceIcon.vue'
+import { linuxTarget, spaceLocationHints } from '@/modules/tasks/widgets/space/spaceLocationHints'
 import DesktopSpaceDialog from '@/modules/tasks/widgets/task-index/DesktopSpaceDialog.vue'
+import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import SshHostIcon from '@/shared/ui/icon/SshHostIcon.vue'
 
 const props = defineProps<{
   activeSpace: LocalSpace | null
@@ -34,7 +39,10 @@ const panelOpen = shallowRef(false)
 const spaceDialogOpen = shallowRef(false)
 const query = shallowRef('')
 const searchInput = useTemplateRef<InputInst>('searchInput')
+const workspace = computed(() => linuxWorkspaceOf(props.activeSpace))
+const target = computed(() => workspace.value && linuxTarget(workspace.value))
 const activeSpaces = computed(() => props.spaces.filter(space => space.revokedAt === null))
+const spaceHints = computed(() => spaceLocationHints(activeSpaces.value, t('desktop.wsl.local')))
 const visibleSpaces = computed(() => {
   const normalizedQuery = query.value.trim().toLocaleLowerCase()
   if (!normalizedQuery)
@@ -64,7 +72,7 @@ function clearSpace() {
   emit('selectSpace', null)
 }
 
-function openSpaceCreator() {
+function openSpaceDialog() {
   panelOpen.value = false
   spaceDialogOpen.value = true
 }
@@ -72,21 +80,20 @@ function openSpaceCreator() {
 
 <template>
   <div class="desktop-task-space-selector inline-flex min-w-0 flex-none items-center">
-    <NPopover
+    <ContentWindowPopover
       class="buddy-raw-popover"
       raw
       :show="panelOpen"
       :show-arrow="false"
-      placement="top-start"
-      to=".buddy-app"
+      placement="top-start" to=".buddy-app"
       trigger="click"
       @update:show="panelOpen = $event"
     >
-      <template #trigger>
-        <NTooltip :disabled="panelOpen">
+      <template #trigger="triggerProps">
+        <ContentWindowTooltip :disabled="panelOpen">
           <template #trigger>
             <NButton
-              class="desktop-task-space-selector__trigger"
+              class="desktop-task-space-selector__trigger" :class="{ 'is-remote': target }" v-bind="triggerProps"
               quaternary
               size="small"
               aria-haspopup="dialog"
@@ -95,6 +102,7 @@ function openSpaceCreator() {
             >
               <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="activeSpace?.icon" :icon-color="activeSpace?.iconColor" :size="16" />
               <span class="desktop-task-space-selector__label">{{ triggerLabel }}</span>
+              <small v-if="target" class="desktop-task-space-selector__environment">{{ target.kind.toUpperCase() }}</small>
               <DesktopIcon
                 class="desktop-task-space-selector__chevron"
                 :class="{ 'is-open': panelOpen }"
@@ -104,14 +112,21 @@ function openSpaceCreator() {
             </NButton>
           </template>
           {{ triggerLabel }}
-        </NTooltip>
+        </ContentWindowTooltip>
       </template>
 
       <section
-        class="w-[min(12rem,_calc(100vw_-_2rem))] overflow-hidden border-1 border-solid border-border rounded-menu bg-raised shadow-overlay text-strong p-[8px]"
+        class="max-w-[calc(100vw_-_2rem)] overflow-hidden border-1 border-solid border-border rounded-menu bg-raised shadow-overlay text-strong p-[8px]"
+        :class="target ? 'w-[17.75rem]' : 'w-[12rem]'"
         role="dialog"
         :aria-label="t('desktop.tasks.spaceSelect')"
       >
+        <div v-if="target && workspace && activeSpace" class="mb-1 grid gap-1 border-b border-border px-2 pb-2 pt-1">
+          <strong class="flex min-w-0 items-center gap-2 text-[13px] font-550">
+            <DesktopIcon class="shrink-0" :component="target.kind === 'ssh' ? SshHostIcon : WindowConsole20Regular" :size="16" /><span class="min-w-0 break-words">{{ target.name }} · {{ workspace.user }}</span>
+          </strong>
+          <code class="break-all font-mono text-[12px] text-muted">{{ activeSpace.primaryDirectory?.root }}</code>
+        </div>
         <div class="desktop-task-space-selector__search pb-[5px]">
           <NInput
             ref="searchInput"
@@ -138,7 +153,7 @@ function openSpaceCreator() {
             @click="selectSpace(space.id)"
           >
             <DesktopSpaceIcon class="desktop-task-space-selector__icon" :icon="space.icon" :icon-color="space.iconColor" :size="16" />
-            <span>{{ space.name }}</span>
+            <span>{{ space.name }} <small v-if="spaceHints.has(space.id) || linuxWorkspaceOf(space)" class="text-muted">{{ spaceHints.get(space.id) ?? (space.ssh ? 'SSH' : 'WSL') }}</small></span>
             <DesktopIcon
               v-if="activeSpace?.id === space.id"
               class="desktop-task-space-selector__icon"
@@ -152,15 +167,10 @@ function openSpaceCreator() {
         </div>
 
         <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
-        <button
-          class="desktop-task-space-selector__action desktop-task-space-selector__create grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]"
-          type="button"
-          @click="openSpaceCreator"
-        >
+        <button class="desktop-task-space-selector__action desktop-task-space-selector__create grid-cols-[var(--buddy-menu-icon-size)_minmax(0,_1fr)]" type="button" @click="openSpaceDialog">
           <DesktopIcon class="desktop-task-space-selector__icon" :component="FolderAdd16Regular" :size="16" />
           <span>{{ t('desktop.tasks.createSpaceTitle') }}</span>
         </button>
-
         <template v-if="activeSpace">
           <div class="h-[1px] bg-border my-[5px] mx-[6px]" role="separator" />
           <button
@@ -173,7 +183,7 @@ function openSpaceCreator() {
           </button>
         </template>
       </section>
-    </NPopover>
+    </ContentWindowPopover>
 
     <DesktopSpaceDialog
       v-model:show="spaceDialogOpen"
@@ -199,6 +209,11 @@ function openSpaceCreator() {
   transition:
     background-color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing),
     color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing);
+
+  &.is-remote {
+    background: var(--buddy-accent-surface-subtle);
+    color: var(--buddy-accent-text);
+  }
 
   &.n-button:not(.n-button--disabled):hover,
   &.n-button:not(.n-button--disabled):focus-visible {
@@ -229,6 +244,13 @@ function openSpaceCreator() {
   }
 }
 
+.desktop-task-space-selector__environment {
+  border-inline-start: 1px solid var(--buddy-accent-border);
+  padding-inline-start: 6px;
+  font-size: 11px;
+}
+
+.desktop-task-space-selector__environment,
 .desktop-task-space-selector__label,
 .desktop-task-space-selector__chevron {
   display: var(--composer-space-label-display, inline);

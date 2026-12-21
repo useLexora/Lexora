@@ -10,7 +10,10 @@ import { DEFAULT_NETWORK_PERMISSIONS, upsertNetworkPermission } from '../../../.
 import { SessionToolScope } from '../../agent/extensions/discovery/SessionToolScope'
 import { ApprovalService } from '../../approvals/ApprovalService'
 import { resolveGrantedPath } from '../../directories/resolveGrantedPath'
+import { classifyImageGenerationTool } from '../../images/imageGenerationToolContract'
 import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
+import { PathClassificationError } from '../classifyPath'
+import { PermissionEngine } from '../PermissionEngine'
 import { ToolAuthorizationService } from '../ToolAuthorizationService'
 import { ToolExecutionPermissions } from '../ToolExecutionPermissions'
 
@@ -93,6 +96,72 @@ describe('harness tool authorization', () => {
     }
     return { failNextResolution, approvals, approve, authorization, call, controller, directories, events, executionPermissions, grants, options, records, repository, run }
   }
+
+  it('keeps multiple external image reads out of the output authorization and its reusable write scope', async () => {
+    const f = fixture()
+    const inputs = [join(outside, 'one.png'), join(root, 'two.png')]
+    await Promise.all(inputs.map(path => writeFile(path, 'fixture')))
+    const edit = (outputPath: string, images = inputs, authorization = f.authorization) => {
+      const call = f.call('lexora_image_generate', { images, outputPath, prompt: 'Edit' })
+      const declared = classifyImageGenerationTool({ toolName: call.toolName, input: { images, outputPath, prompt: 'Edit' } })
+      if (!declared || 'blocked' in declared)
+        throw new Error('Unexpected image tool classification')
+      return { call, authorized: authorization.authorize(call, f.run, declared) }
+    }
+    const local = edit('edited.png')
+    await expect(local.authorized).resolves.toBeNull()
+    expect(f.authorization.getExecutionPermit(local.call, f.run)?.inputFiles).toEqual(inputs)
+    expect(f.executionPermissions.get(f.run, local.call.toolCallId)).toEqual([])
+    expect(f.records.size).toBe(0)
+    const destination = join(root, 'exports')
+    await mkdir(destination)
+    const external = edit(join(destination, 'edited.png'))
+    const output = await f.approve('approved_for_source')
+    await expect(external.authorized).resolves.toBeNull()
+    expect(JSON.stringify(output.payload)).not.toContain('one.png')
+    expect(f.executionPermissions.get(f.run, external.call.toolCallId).map(item => item.root)).toEqual([destination])
+    const unrelated = f.authorization.authorize(f.call('write', { path: join(outside, 'other.txt'), content: 'other' }), f.run)
+    await f.approve('denied')
+    await expect(unrelated).resolves.toBe('APPROVAL_DENIED')
+    const sensitiveFile = join(outside, '.env')
+    const restricted = new ToolAuthorizationService({ ...f.options, engine: new PermissionEngine({ sensitive: { matches: path => path === sensitiveFile } }) })
+    const inspect = f.call('lexora_image_read', { images: [sensitiveFile], question: 'Inspect' })
+    const reading = restricted.authorize(inspect, f.run, { access: 'read', paths: [{ mode: 'existing', path: sensitiveFile }] })
+    await f.approve('approved')
+    await expect(reading).resolves.toBeNull()
+    expect(restricted.getExecutionPermit(inspect, f.run)?.inputFiles).toEqual([sensitiveFile])
+    expect(f.executionPermissions.get(f.run, inspect.toolCallId)).toEqual([])
+    const sensitive = edit('edited.png', [sensitiveFile], restricted)
+    const read = await f.approve('denied')
+    expect(read.kind).toBe('read')
+    await expect(sensitive.authorized).resolves.toBe('APPROVAL_DENIED')
+    expect(restricted.getExecutionPermit(sensitive.call, f.run)).toBeNull()
+    await expect(edit('result.png', [inputs[0]!, '../outside/one.png']).authorized).resolves.toBe('VALIDATION_FAILED')
+    f.authorization.updatePermissionSettings({ executionProfile: 'read_only', approvalPolicy: 'policy' })
+    await expect(edit('result.png').authorized).resolves.toBe('READ_ONLY_PROFILE')
+  })
+
+  it('rechecks a Linux file in the bound workspace after review even when the Windows host has no such path', async () => {
+    const f = fixture()
+    const root = '/home/guest/fixture'
+    const path = `${root}/中文 note.txt`
+    let accessible = true
+    const engine = new PermissionEngine({
+      classifyPath: async (request) => {
+        if (!accessible || request.path !== path)
+          throw new PathClassificationError('PATH_NOT_FOUND')
+        return { canonicalPath: path, requestedPath: path, grantRoot: root, grantId: 'fixture', isFile: true, isDirectory: false, zone: 'workspace' }
+      },
+    })
+    const authorization = new ToolAuthorizationService({ ...f.options, cwd: root, engine })
+    const read = (forceAsk = false) => authorization.authorize(f.call('read', { path }), f.run, { access: 'read', forceAsk })
+    await expect(read()).resolves.toBeNull()
+    const revoked = read(true)
+    await vi.waitFor(() => expect(f.repository.listPending()).toHaveLength(1))
+    accessible = false
+    await f.approve('approved')
+    await expect(revoked).resolves.toBe('PATH_NOT_FOUND')
+  })
 
   it.each([
     ['ask', 'policy', 'workspace_write', 'APPROVAL_UNAVAILABLE_IN_BACKGROUND'],
@@ -359,6 +428,22 @@ describe('harness tool authorization', () => {
     await f.approve('denied')
     await expect(next).resolves.toBe('APPROVAL_DENIED')
     expect(f.records.size).toBe(2)
+  })
+
+  it.each(['lexora_host_shell', 'lexora_desktop_shell'])('revokes a prepared %s dispatch even when the original permission profile is restored', async (toolName) => {
+    const f = fixture()
+    const event = f.call(toolName, { command: 'echo test' })
+    const full = { approvalPolicy: 'manual', executionProfile: 'full_access' } as const
+    f.authorization.updatePermissionSettings(full)
+    const executionTarget = toolName === 'lexora_host_shell' ? 'workspace' : 'desktop'
+    await expect(f.authorization.authorize(event, f.run, { access: 'execute', executionTarget })).resolves.toBeNull()
+    expect(f.authorization.assertShellDispatch(f.run, event.toolCallId, toolName)).toBe(executionTarget)
+    expect(() => f.authorization.assertShellDispatch(f.run, event.toolCallId, 'other')).toThrow('TOOL_AUTHORIZATION_EXPIRED')
+    f.authorization.updatePermissionSettings({ approvalPolicy: 'policy', executionProfile: 'read_only' })
+    f.authorization.updatePermissionSettings(full)
+    expect(() => f.authorization.assertShellDispatch(f.run, event.toolCallId, toolName)).toThrow('TOOL_AUTHORIZATION_EXPIRED')
+    expect(f.records.size).toBe(0)
+    await f.approvals.dispose()
   })
 
   it('rechecks a pending host command after full access is enabled and revokes the old approval', async () => {

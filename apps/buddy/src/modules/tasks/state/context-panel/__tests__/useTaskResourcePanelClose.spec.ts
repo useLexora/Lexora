@@ -1,9 +1,15 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
+import type { TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
+import { registerResourceContributions } from '@/app/workbench/registerResourceContributions'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
+import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
+import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
+import { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { useTaskResourcePanel } from '../useTaskResourcePanel'
 import { contextPanelFixture } from './contextPanelFixture'
 
@@ -22,6 +28,11 @@ function fixture(overrides: Partial<PanelOptions> = {}) {
       onStateChanged: () => () => {},
       onGuestsChanged: () => () => {},
       listGuests: async () => [],
+      listDetachedSessions: async () => [],
+      onChildTabOpened: () => () => {},
+      onDetachedPageClosed: () => () => {},
+      chooseHtml: async () => null,
+      setManualTabTask: async () => {},
       ensureSession: async conversationId => state('session', conversationId),
       close: async () => {},
       openFile: async () => { throw new Error('Unexpected file link') },
@@ -37,7 +48,7 @@ function fixture(overrides: Partial<PanelOptions> = {}) {
 }
 
 function state(sessionId: string, conversationId: string | null = null) {
-  return { sessionId, conversationId } as DesktopBrowserState
+  return { sessionId, conversationId, profileMode: 'default', url: 'about:blank', status: 'idle' } as DesktopBrowserState
 }
 
 function manualBrowser(panel: ReturnType<typeof useTaskResourcePanel>) {
@@ -66,6 +77,89 @@ function artifact(artifactId = 'report'): LocalArtifact {
   }
 }
 
+describe('terminal tab ownership', () => {
+  it('keeps a deferred open with its original task, and restores only an opaque session reference', async () => {
+    const id = crypto.randomUUID()
+    const gate = deferred<{ id: string, cwd: string }>()
+    const task = shallowRef<string | null>('a')
+    const f = fixture({ activeConversationId: task })
+    const targets: TerminalTarget[] = []
+    f.options.terminal.api.create = async (target) => {
+      targets.push(target)
+      return gate.promise
+    }
+    const opening = f.panel.addTerminal()
+    task.value = 'b'
+    gate.resolve({ id, cwd: '/example/private' })
+    await opening
+    expect(targets).toEqual([{ kind: 'conversation', id: 'a' }])
+    expect(f.panel.tabs.value).toEqual([])
+    task.value = 'a'
+    expect(f.panel.activeTab.value).toMatchObject({ scope: 'task:a', kind: 'terminal', cwd: '/example/private' })
+    const saved = JSON.parse(JSON.stringify(f.panel.snapshot()))
+    expect(saved.tabs).toEqual([{ kind: 'terminal', scope: 'task:a', id: `terminal:${id}`, sessionId: id }])
+    const restored = fixture({ activeConversationId: task })
+    restored.options.terminal.api.create = () => {
+      throw new Error('restore must not launch a shell')
+    }
+    restored.panel.restoreSnapshot(saved)
+    expect(restored.panel.activeTab.value).toEqual(saved.tabs[0])
+    expect(await restored.panel.closeTab(`terminal:${id}`)).toBe(true)
+    expect(restored.panel.tabs.value).toEqual([])
+  })
+
+  it('protects running shells; switching to independent mode does not reparent a draft terminal', async () => {
+    const mode = shallowRef<'task' | 'independent'>('task')
+    const f = fixture({ activeConversationId: shallowRef(null), activeDraftId: shallowRef('d'), mode, scopeSpaceIds: shallowRef(new Map([['draft:d', 'space']])) })
+    const targets: TerminalTarget[] = []
+    const sessions = new Set<string>()
+    f.options.terminal.api.create = async (target) => {
+      targets.push(target)
+      const id = crypto.randomUUID()
+      sessions.add(id)
+      return { id, cwd: '/example/dir' }
+    }
+    f.options.terminal.api.snapshot = async id => sessions.has(id) ? { seq: 0, cols: 80, rows: 24, data: '', exitCode: null } : null
+    f.options.terminal.api.close = async (id) => {
+      sessions.delete(id)
+    }
+    await f.panel.addTerminal()
+    const first = f.panel.activeTab.value!
+    expect(await f.panel.closeTab(first.id)).toBe(false)
+    expect(f.panel.hasTab(first.id)).toBe(true)
+    mode.value = 'independent'
+    await f.panel.addTerminal()
+    expect(targets).toEqual([{ kind: 'draft', id: 'd', spaceId: 'space' }, { kind: 'directory' }])
+    expect(await f.panel.confirmTerminalDiscard('draft:d')).toBe(false)
+    f.options.terminal.confirmClose = async count => count === 1
+    expect(await f.panel.confirmTerminalDiscard('draft:d')).toBe(true)
+    const independent = f.panel.activeTab.value!
+    const release = f.panel.discardDraft('d')
+    expect(f.panel.allTabs.value).toEqual([independent])
+    await release()
+    expect(sessions.size).toBe(1)
+    expect(await f.panel.closeTab(independent.id)).toBe(true)
+    expect(sessions.size).toBe(0)
+  })
+
+  it('releases a session created after its owner was discarded without resurrecting a tab', async () => {
+    const f = fixture()
+    const id = crypto.randomUUID()
+    const gate = deferred<{ id: string, cwd: string }>()
+    const sessions = new Set<string>([id])
+    f.options.terminal.api.create = () => gate.promise
+    f.options.terminal.api.close = async (id) => {
+      sessions.delete(id)
+    }
+    const opening = f.panel.addTerminal()
+    f.panel.discardConversation('task-a')
+    gate.resolve({ id, cwd: '/example' })
+    await opening
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(sessions.size).toBe(0)
+  })
+})
+
 describe('resource panel close', () => {
   it('keeps pins when reopening resources and restoring snapshots, and isolates bulk close to visible tabs', async () => {
     const activeConversationId = shallowRef<string | null>('task-a')
@@ -87,8 +181,96 @@ describe('resource panel close', () => {
     expect(restored.panel.allTabs.value.map(tab => tab.id)).toEqual(['hidden'])
   })
 
+  it('keeps the whole native group until terminal and workbench consent, then releases only its resources including pins', async () => {
+    const f = fixture()
+    const { panel } = f
+    const windows = new Set<string>()
+    let close!: (id: string) => Promise<boolean>
+    panel.connectGroupWindows({
+      open: async (id) => { windows.add(id) },
+      has: id => windows.has(id),
+      close: (id) => { windows.delete(id) },
+      focus: () => {},
+      onCloseRequest: (listener) => {
+        close = listener
+        return () => {}
+      },
+      onClosing: () => () => {},
+      canPresent: () => true,
+      canMove: () => true,
+    })
+    const browser = manualBrowser(panel)
+    panel.retainBrowserSession(state('guest'), browser.browserKey)
+    panel.setTabPinned(browser.id, true)
+    panel.openView('first', 'First', undefined, true)
+    panel.openView('second', 'Second', undefined, true)
+    const pty = { kind: 'terminal', id: 'terminal:pty', sessionId: 'pty', cwd: '/fixture', scope: 'task:task-a' } as const
+    panel.registerTerminal(pty, true)
+    await panel.transferGroup('main', 'new')
+    const group = panel.groupOf(pty.id)
+    const released: string[] = []
+    f.options.browser.close = async (id) => {
+      released.push(id)
+    }
+    f.options.terminal.api.close = async (id) => {
+      released.push(id)
+    }
+    f.options.terminal.api.snapshot = async () => ({ seq: 0, cols: 80, rows: 24, data: 'interactive', exitCode: null })
+    let confirm = false
+    f.options.terminal.confirmClose = async (count, windowId) => count === 1 && windowId === group && confirm
+    f.panel.openView('keep', 'Keep')
+    const outside = manualBrowser(panel)
+    panel.retainBrowserSession(state('outside'), outside.browserKey)
+    await panel.transferTab(outside.id, 'new')
+    const before = panel.snapshot()
+    let workbench: 'cancel' | 'close' = 'cancel'
+    const deciding = deferred<void>()
+    f.options.closeContextViews = async (ids, signal, windowId) => {
+      expect(ids).toEqual(['first', 'second'])
+      expect(windowId).toBe(group)
+      await deciding.promise
+      if (workbench === 'cancel' || signal?.aborted)
+        return false
+      ids.forEach(panel.removeView)
+      return true
+    }
+    expect(await close(group)).toBe(false)
+    confirm = true
+    const veto = close(group)
+    const duplicate = panel.closeTab(pty.id)
+    expect(await panel.transferTab(pty.id, 'main')).toBe(false)
+    expect(await panel.transferTab('keep', group)).toBe(false)
+    deciding.resolve()
+    expect(await Promise.all([veto, duplicate])).toEqual([false, false])
+    expect(panel.snapshot()).toEqual(before)
+    expect(windows.has(group)).toBe(true)
+    expect(released).toEqual([])
+    workbench = 'close'
+    const preparing = deferred<void>()
+    const resume = deferred<void>()
+    const closeViews = f.options.closeContextViews
+    f.options.closeContextViews = async (...args) => {
+      preparing.resolve()
+      await resume.promise
+      return closeViews(...args)
+    }
+    const stale = close(group)
+    await preparing.promise
+    panel.updateView('first', 'New revision', true)
+    resume.resolve()
+    expect(await stale).toBe(false)
+    expect(panel.groupTabs(group).map(tab => tab.id)).toEqual([browser.id, 'first', 'second', pty.id])
+    expect(released).toEqual([])
+    expect(await close(group)).toBe(true)
+    expect(windows.has(group)).toBe(true) // The native request owns shell destruction.
+    expect(released.sort()).toEqual(['guest', 'pty'])
+    expect(panel.groupTabs('main').map(tab => tab.id)).toEqual(['keep'])
+    expect(panel.groupTabs(panel.groupOf(outside.id)).map(tab => tab.id)).toEqual([outside.id])
+    expect(panel.snapshot().tabs.map(tab => tab.id)).toEqual(['keep', outside.id])
+  })
+
   it('stops a batch at a cancelled save and preserves the remaining views', async () => {
-    const f = fixture({ closeView: async id => id !== 'dirty' })
+    const f = fixture({ closeContextViews: async ids => !ids.includes('dirty') })
     for (const id of ['clean', 'dirty', 'after'])
       f.panel.openView(id, id)
     await f.panel.closeTabs(['clean', 'dirty', 'after'])
@@ -97,7 +279,7 @@ describe('resource panel close', () => {
 
   it('preserves tabs opened or pinned while a batch waits for a close', async () => {
     const gate = deferred<boolean>()
-    const f = fixture({ closeView: () => gate.promise })
+    const f = fixture({ closeContextViews: () => gate.promise })
     for (const id of ['first', 'second'])
       f.panel.openView(id, id)
     const closing = f.panel.closeTabs(['first', 'second'])
@@ -111,7 +293,7 @@ describe('resource panel close', () => {
   it('stops the remaining batch after switching away and back to the scope', async () => {
     const gate = deferred<boolean>()
     const activeConversationId = shallowRef<string | null>('task-a')
-    const f = fixture({ activeConversationId, closeView: () => gate.promise })
+    const f = fixture({ activeConversationId, closeContextViews: () => gate.promise })
     for (const id of ['first', 'second'])
       f.panel.openView(id, id)
     const closing = f.panel.closeTabs(['first', 'second'])
@@ -153,13 +335,13 @@ describe('resource panel close', () => {
   })
 
   it('preserves a cancelled close and allows the view owner to remove its tab on retry', async () => {
-    const f = fixture({ closeView: async () => false })
+    const f = fixture({ closeContextViews: async () => false })
     f.panel.openView('view', 'View', { conversationId: 'task-a', runId: 'source-run-a' })
     expect(await f.panel.closeTab('view')).toBe(false)
     expect(f.panel.tabs.value.map(tab => tab.id)).toEqual(['view'])
     expect(f.host.getState().open).toBe(true)
-    f.options.closeView = async (id) => {
-      f.panel.removeView(id)
+    f.options.closeContextViews = async (ids) => {
+      for (const id of ids) f.panel.removeView(id)
       return true
     }
     expect(await f.panel.closeTab('view')).toBe(true)
@@ -169,7 +351,7 @@ describe('resource panel close', () => {
 
   it('preserves a manual reopen while a view close is pending', async () => {
     const gate = deferred<boolean>()
-    const f = fixture({ closeView: () => gate.promise })
+    const f = fixture({ closeContextViews: () => gate.promise })
     f.panel.openView('view', 'View')
     const closing = f.panel.closeTab('view')
     f.panel.toggle()
@@ -183,7 +365,7 @@ describe('resource panel close', () => {
   it('checks the current switch value after asynchronous close preparation', async () => {
     const gate = deferred<boolean>()
     const autoCollapse = shallowRef(true)
-    const f = fixture({ autoCollapse, closeView: () => gate.promise })
+    const f = fixture({ autoCollapse, closeContextViews: () => gate.promise })
     f.panel.openView('view', 'View')
     const closing = f.panel.closeTab('view')
     autoCollapse.value = false
@@ -195,7 +377,7 @@ describe('resource panel close', () => {
   it('does not collapse after leaving and returning to the same empty scope', async () => {
     const gate = deferred<boolean>()
     const activeConversationId = shallowRef<string | null>('task-a')
-    const f = fixture({ activeConversationId, closeView: () => gate.promise })
+    const f = fixture({ activeConversationId, closeContextViews: () => gate.promise })
     f.panel.openView('view', 'View')
     const closing = f.panel.closeTab('view')
     activeConversationId.value = 'task-b'
@@ -289,5 +471,210 @@ describe('resource panel close', () => {
     expect(await closingFirst).toBe(false)
     expect(f.panel.tabs.value.map(tab => tab.id)).toEqual([first.id])
     expect(f.host.getState().open).toBe(true)
+  })
+})
+
+function multiDirSpace(): LocalSpace {
+  const now = '2026-10-14T00:00:00.000Z'
+  return {
+    id: 'space-a',
+    name: 'Workspace',
+    icon: 'folder',
+    iconColor: 'default',
+    memoryScope: 'space_only',
+    activeRunCount: 0,
+    revokedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    primaryDirectory: {
+      id: 'dir-1',
+      spaceId: 'space-a',
+      root: '/workspace/one',
+      canonicalRoot: '/workspace/one',
+      revision: 1,
+      accessGrantedAt: now,
+      resourcesTrustedAt: now,
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    additionalDirectories: [{
+      id: 'dir-2',
+      spaceId: 'space-a',
+      root: '/workspace/two',
+      canonicalRoot: '/workspace/two',
+      revision: 1,
+      accessGrantedAt: now,
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }],
+  }
+}
+
+describe('standalone context window resource creation', () => {
+  function connectHost(panel: ReturnType<typeof useTaskResourcePanel>, canMove: (tab: ReturnType<typeof useTaskResourcePanel>['allTabs']['value'][number]) => boolean = tab => tab.kind !== 'view') {
+    const windows = new Set<string>()
+    const focused: string[] = []
+    let closeRequest: ((id: string) => Promise<boolean>) | undefined
+    panel.connectGroupWindows({
+      open: async (id) => { windows.add(id) },
+      has: id => windows.has(id),
+      close: (id) => { windows.delete(id) },
+      focus: (id) => { focused.push(id) },
+      onCloseRequest: (listener) => {
+        closeRequest = listener
+        return () => {
+          closeRequest = undefined
+        }
+      },
+      onClosing: () => () => {},
+      canPresent: canMove,
+      canMove,
+    })
+    return {
+      windows,
+      focused,
+      async requestClose(id: string) {
+        const ok = await closeRequest?.(id)
+        if (ok)
+          windows.delete(id)
+        return !!ok
+      },
+    }
+  }
+
+  it('adopts pending launcher targets on draft commit and invalidates discarded drafts and tasks', async () => {
+    const { panel } = fixture()
+    const context = { groupId: 'main', scope: 'draft:pending' } as const
+    panel.adoptDraft('pending', 'a')
+    expect(panel.resolveContextTarget(context)).toEqual({ groupId: 'main', scope: 'task:a' })
+    panel.discardConversation('a')
+    expect(panel.resolveContextTarget(context)).toBeNull()
+    await panel.discardDraft('other')()
+    expect(panel.resolveContextTarget({ groupId: 'main', scope: 'draft:other' })).toBeNull()
+  })
+
+  it('opens built-in resources in the initiating window without opening main and closes with the last tab', async () => {
+    const space = multiDirSpace()
+    const singleDirSpace: LocalSpace = { ...space, additionalDirectories: [] }
+    const spaces = shallowRef<readonly LocalSpace[]>([singleDirSpace])
+    const activeSpace = shallowRef<LocalSpace | null>(singleDirSpace)
+    const f = fixture({ spaces, activeSpace })
+    const host = connectHost(f.panel)
+
+    expect(await f.panel.transferGroup('main', 'new')).toBe(true)
+    const groupId = f.panel.groupIds.value[0]!
+    expect(f.host.getState().open).toBe(false)
+
+    const controller = new WorkbenchController(new ContributionRegistry(), undefined, undefined, f.panel.resolveContextTarget)
+    registerResourceContributions(controller.registry, () => f.panel, () => 'en-US')
+    const { launch } = f.scope.run(() => useWorkbenchLaunchers(controller, () => ({ groupId, scope: f.panel.scope.value })))!
+    f.options.terminal.api.create = async () => ({ id: 'pty', cwd: '/workspace/one' })
+    const kinds = ['browser', 'changes', 'files', 'terminal']
+    for (const kind of kinds) {
+      expect(await launch(kind)).toBe(true)
+      expect(f.panel.groupActiveTab(groupId)?.kind).toBe(kind)
+      expect(f.panel.tabs.value).toEqual([])
+      expect(f.host.getState().open).toBe(false)
+    }
+    const tabs = f.panel.groupTabs(groupId)
+    expect(tabs.map(tab => tab.kind)).toEqual(kinds)
+    for (const tab of tabs)
+      expect(await f.panel.closeTab(tab.id)).toBe(true)
+    await nextTick()
+    expect(f.panel.groupIds.value).toEqual([])
+    expect(host.windows.size).toBe(0)
+    expect(await launch('browser')).toBe(false)
+    expect(f.panel.allTabs.value).toEqual([])
+    await controller.dispose()
+  })
+
+  it('disposes a late terminal instead of inserting it into main after its window closed', async () => {
+    const f = fixture()
+    const host = connectHost(f.panel)
+    await f.panel.transferGroup('main', 'new')
+    const groupId = f.panel.groupIds.value[0]!
+    const gate = deferred<{ id: string, cwd: string }>()
+    const closed: string[] = []
+    f.options.terminal.api.create = () => gate.promise
+    f.options.terminal.api.close = async (id) => {
+      closed.push(id)
+    }
+    const pending = f.panel.addTerminal(groupId)
+    expect(await host.requestClose(groupId)).toBe(true)
+    gate.resolve({ id: 'late', cwd: '/workspace' })
+    await pending
+    f.panel.addBrowser(groupId)
+    expect(closed).toEqual(['late'])
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(f.host.getState().open).toBe(false)
+  })
+
+  it('remembers the initiating standalone window across asynchronous terminal creation and file space picker selection', async () => {
+    const space = multiDirSpace()
+    const task = shallowRef<string | null>('task-a')
+    const f = fixture({
+      activeConversationId: task,
+      spaces: shallowRef([space]),
+      activeSpace: shallowRef(space),
+    })
+    const host = connectHost(f.panel)
+    expect(await f.panel.transferGroup('main', 'new')).toBe(true)
+    const groupId = f.panel.groupIds.value[0]!
+
+    // 1. Async terminal resolves after switching main task -> still lands and activates in groupId without opening main.
+    const firstGate = deferred<{ id: string, cwd: string }>()
+    const secondGate = deferred<{ id: string, cwd: string }>()
+    let count = 0
+    f.options.terminal.api.create = () => (++count === 1 ? firstGate.promise : secondGate.promise)
+    const firstTerminal = f.panel.addTerminal(groupId)
+    task.value = 'task-b'
+    firstGate.resolve({ id: 'pty-1', cwd: '/workspace/one' })
+    await firstTerminal
+    expect(f.panel.groupActiveTab(groupId)?.id).toBe('terminal:pty-1')
+    expect(f.host.getState().open).toBe(false)
+
+    // 2. Second async terminal resolves after another tab is added to the same standalone window -> lands in groupId without stealing selection.
+    const secondTerminal = f.panel.addTerminal(groupId)
+    f.panel.addBrowser(groupId)
+    const activeBrowser = f.panel.groupActiveTab(groupId)!
+    secondGate.resolve({ id: 'pty-2', cwd: '/workspace/one' })
+    await secondTerminal
+    expect(f.panel.groupTabs(groupId).map(tab => tab.id)).toContain('terminal:pty-2')
+    expect(f.panel.groupActiveTab(groupId)?.id).toBe(activeBrowser.id)
+    expect(f.host.getState().open).toBe(false)
+
+    // 3. File space picker remembers initiating groupId and places selected directory into that window.
+    f.panel.requestFiles(groupId)
+    expect(f.panel.fileSpacePickerOpen.value).toBe(true)
+    expect(f.panel.fileSpacePickerGroup.value).toBe(groupId)
+    f.panel.openFiles(space.id, 'dir-2', f.panel.fileSpacePickerGroup.value)
+    f.panel.setFileSpacePickerOpen(false)
+    expect(f.panel.groupActiveTab(groupId)).toMatchObject({ kind: 'files', rootName: 'two' })
+    expect(f.host.getState().open).toBe(false)
+
+    // 4. Closing the standalone window while picker is open dismisses the picker and resets target group.
+    f.panel.requestFiles(groupId)
+    expect(f.panel.fileSpacePickerOpen.value).toBe(true)
+    f.options.terminal.confirmClose = async () => true
+    expect(await host.requestClose(groupId)).toBe(true)
+    await nextTick()
+    expect(f.panel.fileSpacePickerOpen.value).toBe(false)
+    expect(f.panel.fileSpacePickerGroup.value).toBe('main')
+  })
+
+  it('uses main only for resources that cannot be presented in the requested window', async () => {
+    const f = fixture()
+    const host = connectHost(f.panel, tab => tab.kind !== 'view')
+    expect(await f.panel.transferGroup('main', 'new')).toBe(true)
+    const groupId = f.panel.groupIds.value[0]!
+    host.focused.length = 0
+
+    f.panel.openView('ext-view', 'Extension View', undefined, false, groupId)
+    expect(f.panel.groupTabs(groupId)).toEqual([])
+    expect(f.panel.activeTab.value?.id).toBe('ext-view')
+    expect(f.host.getState().open).toBe(true)
+    expect(host.focused).toEqual(['main'])
   })
 })

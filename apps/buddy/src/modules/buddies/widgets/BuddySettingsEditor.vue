@@ -3,6 +3,7 @@ import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
 import type { BuddySettings } from '@buddy-shared/buddies/buddySettings'
 import { NAlert, NButton, NSelect } from 'naive-ui'
 import { computed, shallowRef, useId } from 'vue'
+import { useChatModelCatalog } from '@/modules/models'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import { useBuddiesContext } from '../buddiesContext'
 import { buddyLabels } from '../buddyLabels'
@@ -19,9 +20,10 @@ const props = defineProps<{ buddy: LocalBuddy, disabled: boolean }>()
 const definitionDisabled = computed(() => props.disabled || !!props.buddy.managed)
 const { language } = useDesktopUi()
 const { buddies } = useBuddiesContext()
+const { models, providers } = useChatModelCatalog()
 const labels = computed(() => buddyLabels(language.value))
 const settings = defineModel<BuddySettings>('settings', { required: true })
-const { models, providers, skillCatalog, toolCatalog, failed, refresh } = useBuddySettingsOptions()
+const { skillCatalog, toolCatalog, failed, refresh } = useBuddySettingsOptions()
 
 const showToolDialog = shallowRef(false)
 const showSkillDialog = shallowRef(false)
@@ -67,9 +69,6 @@ const toolTags = computed(() => {
 
 function updateToolMode(mode: 'all' | 'selected' | 'none') {
   if (mode === 'selected') {
-    const existingIds = settings.value.tools.mode === 'selected' ? settings.value.tools.ids : []
-    const initialIds = existingIds.length ? existingIds : toolCatalog.value.map(t => t.id)
-    settings.value.tools = { mode: 'selected', ids: initialIds }
     showToolDialog.value = true
   }
   else {
@@ -83,6 +82,18 @@ function onSaveTools(ids: string[]) {
   else
     settings.value.tools = { mode: 'selected', ids }
 }
+
+const initialTools = computed(() => {
+  const tools = settings.value.tools
+  return tools.mode === 'selected' ? tools.ids : tools.mode === 'all' ? toolCatalog.value.map(tool => tool.id) : []
+})
+const initialSkills = computed(() => {
+  const skills = settings.value.skills
+  if (skills.mode !== 'all')
+    return skills.mode === 'selected' ? skills.ids : []
+  const available = skillCatalog.value.filter(skill => skill.status === 'available').map(skill => skill.id)
+  return [...new Set([...available, ...settings.value.requiredSkills])]
+})
 
 const skillSummary = computed(() => {
   if (settings.value.skills.mode === 'all')
@@ -104,9 +115,6 @@ const skillTags = computed(() => {
 
 function updateSkillMode(mode: 'all' | 'selected' | 'none') {
   if (mode === 'selected') {
-    const existingIds = settings.value.skills.mode === 'selected' ? settings.value.skills.ids : []
-    const initialIds = existingIds.length ? existingIds : skillCatalog.value.filter(s => s.status === 'available').map(s => s.id)
-    settings.value.skills = { mode: 'selected', ids: initialIds }
     showSkillDialog.value = true
   }
   else {
@@ -117,19 +125,8 @@ function updateSkillMode(mode: 'all' | 'selected' | 'none') {
 }
 
 function onSaveSkills(selectedIds: string[], requiredIds: string[]) {
-  if (settings.value.skills.mode === 'all') {
-    settings.value.requiredSkills = requiredIds
-  }
-  else {
-    if (!selectedIds.length) {
-      settings.value.skills = { mode: 'none' }
-      settings.value.requiredSkills = []
-    }
-    else {
-      settings.value.skills = { mode: 'selected', ids: selectedIds }
-      settings.value.requiredSkills = requiredIds.filter(id => selectedIds.includes(id))
-    }
-  }
+  settings.value.skills = selectedIds.length ? { mode: 'selected', ids: selectedIds } : { mode: 'none' }
+  settings.value.requiredSkills = requiredIds.filter(id => selectedIds.includes(id))
 }
 </script>
 
@@ -158,6 +155,7 @@ function onSaveSkills(selectedIds: string[], requiredIds: string[]) {
           <BuddyModelSelection
             v-model="settings.model"
             :kind="buddy.kind"
+            :language="language"
             :models="models"
             :providers="providers"
             :disabled="disabled"
@@ -219,7 +217,7 @@ function onSaveSkills(selectedIds: string[], requiredIds: string[]) {
     <BuddyToolSelectionDialog
       v-model:show="showToolDialog"
       :tool-catalog="toolCatalog"
-      :selected-ids="settings.tools.mode === 'selected' ? settings.tools.ids : []"
+      :selected-ids="initialTools"
       :disabled="definitionDisabled"
       @save="onSaveTools"
     />
@@ -227,7 +225,7 @@ function onSaveSkills(selectedIds: string[], requiredIds: string[]) {
     <BuddySkillSelectionDialog
       v-model:show="showSkillDialog"
       :skill-catalog="skillCatalog"
-      :selected-skill-ids="settings.skills.mode === 'selected' ? settings.skills.ids : skillCatalog.map(s => s.id)"
+      :selected-skill-ids="initialSkills"
       :required-skill-ids="settings.requiredSkills"
       :disabled="definitionDisabled"
       @save="onSaveSkills"

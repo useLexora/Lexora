@@ -64,7 +64,7 @@ export class ProductRpcClient {
 
   async request(method: string, params: unknown): Promise<unknown> {
     if (!this.#identity)
-      throw new Error('PRODUCT_NOT_INITIALIZED')
+      throw new ProductRequestNotSentError('PRODUCT_NOT_INITIALIZED')
     const contract = getProductMethod(method)
     if (contract)
       return contract.output.parse(await this.#request(method, contract.input.parse(params)))
@@ -93,13 +93,19 @@ export class ProductRpcClient {
     this.#listeners.clear()
   }
 
-  #request(method: string, params: unknown): Promise<unknown> {
+  async #request(method: string, params: unknown): Promise<unknown> {
     if (this.#closed)
-      return Promise.reject(new Error('PRODUCT_CONNECTION_CLOSED'))
+      throw new ProductRequestNotSentError('PRODUCT_CONNECTION_CLOSED')
     if (this.#pending.size >= PRODUCT_LIMITS.inFlightRequests)
-      return Promise.reject(new Error('PRODUCT_REQUEST_LIMIT'))
+      throw new ProductRequestNotSentError('PRODUCT_REQUEST_LIMIT')
     const id = randomUUID()
-    const frame = encodeProductFrame({ jsonrpc: '2.0', id, method, params })
+    let frame: string
+    try {
+      frame = encodeProductFrame({ jsonrpc: '2.0', id, method, params })
+    }
+    catch (cause) {
+      throw new ProductRequestNotSentError('PRODUCT_FRAME_ENCODING_FAILED', { cause })
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id)
@@ -146,6 +152,8 @@ export class ProductRpcClient {
     catch { this.close() }
   }
 }
+
+export class ProductRequestNotSentError extends Error {}
 
 export class ProductResponseError extends Error {
   readonly code: ProductError['code']

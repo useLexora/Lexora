@@ -63,9 +63,16 @@ it('accepts an existing identical object but reports conflicting bytes', async (
   }
 })
 
-it.each([[401, 'SYNC_AUTHENTICATION_FAILED'], [403, 'SYNC_PERMISSION_DENIED'], [404, 'SYNC_BUCKET_MISSING'], [301, 'SYNC_REDIRECT_REFUSED']] as const)('reports an actionable error for status %s', async (status, error) => {
+it.each([[400, 'SYNC_S3_UNAVAILABLE'], [401, 'SYNC_AUTHENTICATION_FAILED'], [403, 'SYNC_PERMISSION_DENIED'], [404, 'SYNC_BUCKET_MISSING'], [301, 'SYNC_REDIRECT_REFUSED'], [503, 'SYNC_NETWORK_ERROR']] as const)('reports an actionable error for status %s', async (status, error) => {
   const adapter = new S3Adapter(connection, 'fixture-secret', async () => new Response(null, { status }))
   await expect(adapter.test(signal)).rejects.toThrow(error)
+})
+
+it('reports a retryable network error when the bucket probe cannot reach the service', async () => {
+  const adapter = new S3Adapter(connection, 'fixture-secret', async () => {
+    throw new TypeError('fetch failed')
+  })
+  await expect(adapter.prepare(signal)).rejects.toThrow('SYNC_NETWORK_ERROR')
 })
 
 it('reads bounded object streams and closes an oversized response', async () => {

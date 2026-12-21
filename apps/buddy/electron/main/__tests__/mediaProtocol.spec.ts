@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveMediaPreview } from '../../../service/src/files/resolveMediaPreview'
+import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { taskFileMediaUrl } from '../../../shared/files/mediaPreview'
 import { taskFilesRpc } from '../../../shared/files/taskFileApi'
@@ -93,6 +94,24 @@ describe('controlled media protocol', () => {
     expect(response.headers.get('content-security-policy')).toBe('default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; sandbox')
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+  })
+
+  it('streams inline artifact images with their conversation and viewing branch', async () => {
+    const bytes = Buffer.from('image bytes')
+    const f = await fixture(bytes, 'screenshot.png')
+    const runtime = {
+      request: async (method: string, input: unknown) => {
+        expect(method).toBe(artifactsRpc.resolveInlineImage.method)
+        expect(input).toEqual({ conversationId: 'task', branchId: 'branch', artifactId: 'screenshot' })
+        return f.resolve()
+      },
+    }
+    const url = 'lexora-artifact://inline-image/?conversationId=task&branchId=branch&artifactId=screenshot'
+    const response = await handleMediaRequest(new Request(url), runtime)
+    expect(response.status).toBe(200)
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+    const malformed = await handleMediaRequest(new Request(`${url}&path=/tmp/screenshot.png`), runtime)
+    expect(malformed.status).toBe(400)
   })
 
   it('rejects non-image artifacts on the existing image endpoint', async () => {
@@ -269,4 +288,31 @@ describe('controlled media protocol', () => {
       expect([400, 404]).toContain(response.status)
     }
   })
+})
+
+it('limits the image session reader to images and exposes only an encoded leaf name', async () => {
+  const clip = await fixture()
+  const request = (path: string) => new Request(taskFileMediaUrl({ conversationId: 'task', path }))
+  const denied = await handleMediaRequest(request(clip.path), { request: clip.resolve }, undefined, true)
+  expect(denied.status).toBe(415)
+  expect(denied.body).toBeNull()
+  const image = await fixture(Buffer.from('image'), '封面 #1.png')
+  const allowed = await handleMediaRequest(request(image.path), { request: image.resolve }, undefined, true)
+  expect(allowed.headers.get('x-lexora-image-name')).toBe(encodeURIComponent('封面 #1.png'))
+  expect(await allowed.text()).toBe('image')
+})
+
+it.each([
+  ['lexora-file://skill-preview/?id=skill&path=missing.png', 'ENOENT'],
+  ['lexora-file://skill-preview/?id=skill&path=missing.png', 'SKILL_NOT_FOUND'],
+  ['lexora-file://media/?spaceId=space&directoryId=dir&revision=1&path=a.png', 'VALIDATION_FAILED'],
+])('maps a lost preview target to 404 for %s (%s)', async (url, code) => {
+  const response = await handleMediaRequest(new Request(url), {
+    request: async () => {
+      throw Object.assign(new Error('RPC failed'), { code: -32000, data: { code } })
+    },
+  })
+  expect(response.status).toBe(404)
+  expect(response.headers.get('x-lexora-error-code')).toBe('FILE_NOT_FOUND')
+  expect(response.body).toBeNull()
 })

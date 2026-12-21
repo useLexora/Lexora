@@ -55,7 +55,7 @@ class HistoryInstrumentedTest {
                 fun openReplyMenu(text: String) = MobileUiTestDriver.openReplyMenu(scenario, text)
                 fun input(value: String) { scenario.onActivity { it.findViewById<EditText>(MainActivity.INPUT_ID).setText(value) } }
                 fun inputIs(value: String): Boolean { var actual = ""; scenario.onActivity { actual = it.findViewById<EditText>(MainActivity.INPUT_ID)?.text?.toString().orEmpty() }; return actual == value }
-                waitFor { MobileUiTestDriver.connected() }
+                waitFor { MobileUiTestDriver.existsTag("home-all-tasks") && text(" · 已连接") }
                 MobileUiTestDriver.clickTag("home-all-tasks")
                 MobileUiTestDriver.setTextTag("task-search", "历史回复 1")
                 waitFor { MobileUiTestDriver.existsTag("search-results") && text("历史回复 1") }
@@ -69,7 +69,10 @@ class HistoryInstrumentedTest {
                 val originalScope = "conversation:$conversationId:$originalBranch"
                 waitFor { store.draft(partition, originalScope)?.value?.getJSONObject("content")?.let { MobileContentAdapter.text(it) } == "原分支保留输入" }
                 val source = messages(originalBranch).single { it.optString("role") == "assistant" && it.getJSONObject("body").optString("text").contains("历史回复 1") }
-                openReplyMenu("历史回复 1 😀"); click("从这条回复继续")
+                openReplyMenu("历史回复 1 😀")
+                waitFor { text("从这条回复继续") }
+                assertFalse(text("跳转到分支"))
+                click("从这条回复继续")
                 waitFor { text("接续选中的历史回复") && inputIs("") }
                 input("从第一条回复继续 😀")
                 val followupScope = "message-followup:$conversationId:$originalBranch:${source.getString("id")}"
@@ -105,8 +108,15 @@ class HistoryInstrumentedTest {
                 signal("regenerated", regeneratedTarget)
                 awaitSignal("original-active")
                 waitFor { task().getString("activeBranchId") == originalBranch }
-                MobileUiTestDriver.openTaskSettings(); click("刷新任务"); MobileUiTestDriver.returnToConversation()
+                scenario.recreate()
                 waitFor { text("历史回复 5") && inputIs("") }
+                openReplyMenu("历史回复 5 😀")
+                waitFor { text("当前 2/2") }
+                MobileUiTestDriver.setComposerText("1")
+                click("跳转")
+                waitFor { text("历史回复 4 😀") && inputIs("") }
+                assertEquals(originalBranch, task().getString("activeBranchId"))
+                MobileUiTestDriver.selectBranch(scenario, "历史回复 4 😀", BranchStep.Next, "历史回复 5 😀", "")
                 MobileUiTestDriver.selectBranch(scenario, "历史回复 5 😀", BranchStep.Previous, "历史回复 4 😀", "")
                 MobileUiTestDriver.selectBranch(scenario, "编辑后的接续输入 😀", BranchStep.Previous, "历史回复 3 😀", "")
                 MobileUiTestDriver.selectBranch(scenario, "从第一条回复继续 😀", BranchStep.Previous, "历史回复 2 😀", "原分支保留输入")

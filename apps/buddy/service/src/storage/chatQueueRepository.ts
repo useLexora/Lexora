@@ -3,12 +3,15 @@ import type { LocalChatQueueItem, LocalChatQueueReceipt, LocalChatQueueScope, Lo
 import type { BuddyExecutionProfile } from '../../../shared/permissions/executionProfile'
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
 import type { PrepareTurnRequestInput } from './turnRequestRepository'
+import { isDeepStrictEqual } from 'node:util'
 import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../../shared/conversation/buddyUserContent'
 import { buddyExecutionDefinitionSchema, buddyExecutionFingerprint } from '../buddies/BuddyExecutionDefinition'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createAttachmentRepository } from './attachmentRepository'
 import { createComposerDraftCommitter } from './commitComposerDraft'
-import { withTransaction } from './database'
+import { buddyExecutionColumn, withTransaction } from './database'
+import { resolveTurnExecutionContext } from './runExecutionContext'
+import { readRunExecutionContext } from './runRecord'
 import { assertTurnAttachmentBindings, assertTurnInputDelivery, findTurnInputDeliveryTarget, TurnRequestAttachmentError } from './turnRequestRepository'
 
 interface QueueRow {
@@ -29,6 +32,7 @@ export interface QueuedTurnRequestInput extends PrepareTurnRequestInput {
 }
 
 export function createChatQueueRepository(database: DatabaseSync) {
+  const executionColumn = buddyExecutionColumn(database)
   const attachments = createAttachmentRepository(database)
   const commitDraft = createComposerDraftCommitter(database)
   const find = (id: string) => database.prepare('SELECT * FROM chat_queue WHERE id = ?').get(id) as QueueRow | undefined
@@ -56,7 +60,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
     if (current.buddyId !== input.buddyId || current.approvalPolicy !== input.approvalPolicy || current.executionProfile !== input.executionProfile || JSON.stringify(current.queueActorBinding) !== JSON.stringify(input.queueActorBinding))
       return false
     if (input.actorSnapshot) {
-      const buddy = database.prepare('SELECT revision, enabled, deleted_at FROM buddies WHERE id = ?').get(input.buddyId!)
+      const buddy = database.prepare(`SELECT ${executionColumn} AS revision, enabled, deleted_at FROM buddies WHERE id = ?`).get(input.buddyId!)
       if (!buddy || !buddy.enabled || buddy.deleted_at || buddy.revision !== input.actorSnapshot.revision)
         return false
     }
@@ -86,6 +90,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
         const conversation = database.prepare('SELECT space_id FROM conversations WHERE id = ?').get(input.conversationId)
         if (conversation?.space_id !== input.spaceId)
           throw new BuddyServiceError('CONVERSATION_SPACE_CONFLICT')
+        const executionContext = resolveTurnExecutionContext(database, input)
         assertTurnAttachmentBindings(input)
         const id = input.userMessageId
         if (input.followup)
@@ -103,6 +108,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
         }
         const prepared: QueuedTurnRequestInput = {
           ...input,
+          executionContext,
           actorSnapshot: undefined,
           queueRouting: routing(input),
           buddyId: input.buddyId ?? (database.prepare('SELECT buddy_id FROM conversations WHERE id = ?').get(input.conversationId) as { buddy_id: string }).buddy_id,
@@ -146,9 +152,10 @@ export function createChatQueueRepository(database: DatabaseSync) {
         WHERE q.conversation_id = ? AND q.branch_id = ? AND c.deleted_at IS NULL AND q.state IN ('waiting', 'paused') LIMIT 1`).get(scope.conversationId, scope.branchId) as LocalChatQueueScope | undefined ?? null
     },
     latestRun(scope: LocalChatQueueScope, actorId?: string) {
-      return database.prepare(`SELECT id, status FROM runs WHERE conversation_id = ? AND branch_id = ?
-        AND ((? IS NOT NULL AND buddy_id = ?) OR (? IS NULL AND scheduling_lane = 'conversation' AND execution_kind IN ('root', 'maintenance')))
-        ORDER BY rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string } | undefined
+      return database.prepare(`SELECT r.id, r.status, e.cleanup_state AS cleanupState FROM runs r
+        LEFT JOIN execution_state e ON e.run_id = r.id WHERE r.conversation_id = ? AND r.branch_id = ?
+        AND ((? IS NOT NULL AND r.buddy_id = ?) OR (? IS NULL AND r.scheduling_lane = 'conversation' AND r.execution_kind IN ('root', 'maintenance')))
+        ORDER BY r.rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string, cleanupState: string | null } | undefined
     },
     pending(target: LocalChatQueueTarget) {
       assertScope(target)
@@ -202,14 +209,20 @@ export function createChatQueueRepository(database: DatabaseSync) {
           throw new BuddyServiceError('BUDDY_CONFLICT')
         const queued = find(input.queuedMessageId!)
         const originalDelivery = promoteNext && input.delivery?.mode === 'current' ? { ...input.delivery, mode: 'next' } : input.delivery
-        if (!queued || !['waiting', 'paused'].includes(queued.state) || JSON.stringify(decode(queued).delivery) !== JSON.stringify(originalDelivery))
+        if (!queued || queued.conversation_id !== input.conversationId || queued.branch_id !== input.branchId || !['waiting', 'paused'].includes(queued.state))
+          throw new BuddyServiceError('VALIDATION_FAILED')
+        const prepared = decode(queued)
+        if (prepared.spaceId !== input.spaceId || !isDeepStrictEqual(prepared.delivery, originalDelivery))
           throw new BuddyServiceError('VALIDATION_FAILED')
         assertTurnInputDelivery(database, input, 'in_run', runId)
-        const run = database.prepare(`SELECT r.id, r.actor_snapshot_json FROM runs r JOIN conversations c ON c.id = r.conversation_id
+        const executionContext = resolveTurnExecutionContext(database, input, prepared.executionContext ?? null)
+        const run = database.prepare(`SELECT r.id, r.actor_snapshot_json, r.execution_context_json, c.space_id FROM runs r JOIN conversations c ON c.id = r.conversation_id
           WHERE r.id = ? AND r.conversation_id = ? AND r.branch_id = ? AND r.status = 'running' AND r.purpose = 'chat' AND r.execution_kind IN ('root', 'actor_child')
           AND c.approval_policy = ? AND c.execution_profile = ? AND r.buddy_id = ?`).get(runId, input.conversationId, input.branchId, input.approvalPolicy, input.executionProfile, input.buddyId!)
         if (!run || runPermissionCeiling !== input.runExecutionProfile)
           throw new BuddyServiceError('VALIDATION_FAILED')
+        if (run.space_id !== input.spaceId || !isDeepStrictEqual(readRunExecutionContext(run.execution_context_json as string | null), executionContext))
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
         const snapshot = run.actor_snapshot_json ? buddyExecutionDefinitionSchema.parse(JSON.parse(String(run.actor_snapshot_json))) : null
         if (snapshot && input.actorSnapshot ? buddyExecutionFingerprint(snapshot) !== buddyExecutionFingerprint(input.actorSnapshot) : !!snapshot !== !!input.actorSnapshot)
           throw new BuddyServiceError('BUDDY_CONFLICT')
@@ -224,7 +237,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
           if (Number(database.prepare('UPDATE attachments SET draft_id = NULL, message_id = ? WHERE id = ? AND draft_id = ?').run(input.userMessageId, binding.id, input.queuedMessageId!).changes) !== 1)
             throw new TurnRequestAttachmentError()
         }
-        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ?, prepared_json = ? WHERE id = ?').run(runId, JSON.stringify({ ...decode(queued), delivery: input.delivery }), input.queuedMessageId!)
+        database.prepare('UPDATE chat_queue SET state = \'sent\', run_id = ?, prepared_json = ? WHERE id = ?').run(runId, JSON.stringify({ ...prepared, delivery: input.delivery }), input.queuedMessageId!)
       })
     },
   }

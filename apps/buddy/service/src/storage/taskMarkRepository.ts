@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput } from '../../../shared/conversation/taskMarkApi'
+import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../../shared/conversation/taskMarkApi'
+import type { RunNotificationChange } from './automationRunNotification'
 import { randomUUID } from 'node:crypto'
 import { SYSTEM_UNREAD_MARK_ID } from '../../../shared/conversation/taskMarkApi'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
-import { withTransaction } from './database'
+import { acknowledgeAutomationRun } from './automationRunNotification'
+import { afterTransactionCommit, withTransaction } from './transaction'
 
 interface MarkRow {
   revision?: number
@@ -26,20 +28,22 @@ interface StateRow {
   read_revision: number
 }
 
+const RESULT_RUN = `runs.execution_kind = 'root' AND runs.status IN ('completed', 'failed') AND runs.purpose <> 'conversation.compaction'`
+
 const STATE_QUERY = `
   SELECT conversations.id AS conversation_id, attention.mark_id, attention.seen_run_id,
     COALESCE(attention.forced_unread, 0) AS forced_unread,
     COALESCE(attention.read_revision, 0) AS read_revision,
     (SELECT runs.id FROM runs
       WHERE runs.conversation_id = conversations.id
-        AND runs.execution_kind = 'root' AND runs.status IN ('completed', 'failed') AND runs.purpose <> 'conversation.compaction'
+        AND ${RESULT_RUN}
       ORDER BY runs.completed_at DESC, runs.rowid DESC LIMIT 1) AS result_run_id
   FROM conversations
   LEFT JOIN task_attention AS attention ON attention.conversation_id = conversations.id
   WHERE conversations.deleted_at IS NULL
 `
 
-export function createTaskMarkRepository(database: DatabaseSync) {
+export function createTaskMarkRepository(database: DatabaseSync, onRunSeen?: (change: RunNotificationChange) => void) {
   const hasRevisions = database.prepare('PRAGMA table_info(task_attention)').all().some(column => column.name === 'assignment_revision')
   const stateQuery = hasRevisions ? STATE_QUERY.replace('attention.mark_id,', 'attention.mark_id, COALESCE(attention.assignment_revision, 0) AS assignment_revision,') : STATE_QUERY
   const listMarks = database.prepare(`
@@ -61,9 +65,18 @@ export function createTaskMarkRepository(database: DatabaseSync) {
   const setRead = database.prepare(`
     INSERT INTO task_attention (conversation_id, seen_run_id, forced_unread, read_revision) VALUES (?, ?, ?, 1)
     ON CONFLICT(conversation_id) DO UPDATE SET
-      seen_run_id = excluded.seen_run_id, forced_unread = excluded.forced_unread,
+      seen_run_id = CASE WHEN excluded.forced_unread = 1 THEN task_attention.seen_run_id ELSE excluded.seen_run_id END,
+      forced_unread = excluded.forced_unread,
       read_revision = task_attention.read_revision + 1
   `)
+
+  function acknowledgeNotification(conversationId: string, runId: string | null): void {
+    if (!runId)
+      return
+    const change = acknowledgeAutomationRun(database, conversationId, runId, new Date().toISOString())
+    if (change && onRunSeen)
+      afterTransactionCommit(database, () => onRunSeen(change), () => console.error('NOTIFICATION_OBSERVER_FAILED'))
+  }
 
   function list(): LocalTaskMark[] {
     return (listMarks.all() as unknown as MarkRow[]).map(row => ({
@@ -104,6 +117,7 @@ export function createTaskMarkRepository(database: DatabaseSync) {
   }
 
   return {
+    database,
     list,
     getState,
     allStates(): LocalTaskMarkState[] {
@@ -139,21 +153,48 @@ export function createTaskMarkRepository(database: DatabaseSync) {
         return getState(conversationId)
       })
     },
+    acknowledgeRunResult(input: TaskResultReadInput): LocalTaskMarkState {
+      return withTransaction(database, () => {
+        const state = getState(input.conversationId)
+        if (state.resultRunId !== input.resultRunId) {
+          if (!database.prepare(`SELECT 1 FROM runs WHERE id = ? AND conversation_id = ? AND ${RESULT_RUN}`).get(input.resultRunId, input.conversationId))
+            throw new BuddyServiceError('VALIDATION_FAILED')
+        }
+        else if (state.unread) {
+          if (state.readRevision !== input.readRevision)
+            throw new BuddyServiceError('VALIDATION_FAILED')
+          setRead.run(input.conversationId, input.resultRunId, 0)
+        }
+        acknowledgeNotification(input.conversationId, input.resultRunId)
+        return getState(input.conversationId)
+      })
+    },
     clear(input: TaskMarkClearInput): LocalTaskMarkState {
       return withTransaction(database, () => {
         const state = getState(input.conversationId)
-        assign.run(input.conversationId, null)
-        if (state.resultRunId === input.resultRunId && state.readRevision === input.readRevision)
-          setRead.run(input.conversationId, state.resultRunId, 0)
+        if (state.markId !== null)
+          assign.run(input.conversationId, null)
+        if (state.resultRunId === input.resultRunId && state.readRevision === input.readRevision) {
+          if (state.unread)
+            setRead.run(input.conversationId, state.resultRunId, 0)
+          acknowledgeNotification(input.conversationId, state.resultRunId)
+        }
         return getState(input.conversationId)
       })
     },
     setRead(input: TaskMarkReadInput): LocalTaskMarkState {
       return withTransaction(database, () => {
         const state = getState(input.conversationId)
-        if (input.read && (state.resultRunId !== input.resultRunId || state.readRevision !== input.readRevision))
-          return state
-        setRead.run(input.conversationId, input.read ? state.resultRunId : null, input.read ? 0 : 1)
+        if (input.read) {
+          if (state.resultRunId !== input.resultRunId || state.readRevision !== input.readRevision)
+            return state
+          if (state.unread)
+            setRead.run(input.conversationId, state.resultRunId, 0)
+          acknowledgeNotification(input.conversationId, state.resultRunId)
+        }
+        else {
+          setRead.run(input.conversationId, null, 1)
+        }
         return getState(input.conversationId)
       })
     },

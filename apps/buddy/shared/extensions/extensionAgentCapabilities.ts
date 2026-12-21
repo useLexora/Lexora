@@ -42,6 +42,7 @@ export const extensionAgentCapabilities = {
     system: z.string().max(8192).default(''),
     prompt: z.string().min(1).max(32768),
     maxTokens: z.number().int().min(16).max(4096).default(256),
+    reasoning: z.literal('off').optional(),
   }).strict(), z.object({ text: z.string(), model: extensionModelSelectionSchema }).strict(), permissions => permissions.models, { calls: 4, concurrent: 1, error: 'EXTENSION_MODEL_LIMIT' }),
 } as const
 

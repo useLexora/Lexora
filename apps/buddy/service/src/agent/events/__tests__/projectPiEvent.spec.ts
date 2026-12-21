@@ -1,4 +1,4 @@
-import type { AssistantMessage, Usage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, AssistantMessageEvent, ToolCall, Usage } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
 import { publicRunEventSchema, toPublicRunEvent } from '../../../../../shared/runs/publicRunEvent'
@@ -48,7 +48,7 @@ describe('projectPiEvent retries', () => {
   it.each([
     ['thinking_delta', 'model_thinking'],
     ['text_delta', 'model_responding'],
-    ['toolcall_delta', 'preparing'],
+    ['toolcall_delta', 'tool_input_generating'],
   ] as const)('restores live activity on the first nonempty %s before the retried response finishes', (type, phase) => {
     const state = createPiEventProjectionState()
     const partial: AssistantMessage = {
@@ -71,10 +71,8 @@ describe('projectPiEvent retries', () => {
       message: partial,
       assistantMessageEvent: { type, contentIndex: 0, delta, partial },
     }, state)
-    expect(update('').events.filter(event => event.type === 'run.progress')).toEqual([{
-      type: 'run.progress',
-      payload: { phase, toolName: null, retry: { attempt: 1, maxAttempts: 3, retryAt: null } },
-    }])
+    expect(update('').events.filter(event => event.type === 'run.progress')).toEqual([])
+    expect(state.progress).toMatchObject({ phase: 'model_streaming', retry: { attempt: 1, maxAttempts: 3, retryAt: null } })
     const recovered = update('Recovered content')
     expect(recovered.events.at(-1)).toEqual({
       type: 'run.progress',
@@ -103,6 +101,63 @@ describe('projectPiEvent retries', () => {
       type: 'run.progress',
       payload: { phase: 'model_requesting', toolName: null },
     }])
+  })
+})
+
+describe('pi tool input progress', () => {
+  function fixture() {
+    const state = createPiEventProjectionState()
+    const partial: AssistantMessage = { role: 'assistant', api: 'openai-responses', provider: 'fixture', model: 'fixture', content: [], stopReason: 'pending', usage: emptyUsage(), timestamp: 1 }
+    const update = (event: AssistantMessageEvent, now = 0) => projectPiEvent({ type: 'message_update', message: partial, assistantMessageEvent: event }, state, now).events
+    return { state, partial, update }
+  }
+
+  it('keeps interleaved call counts independent and never fabricates a target or a size from complete arguments', () => {
+    const { partial, update } = fixture()
+    const edit: ToolCall = { type: 'toolCall', id: '', name: 'edit', arguments: { path: 'secret\nbody', edits: [{ newText: 'private' }] } }
+    const code: ToolCall = { type: 'toolCall', id: 'code-call', name: 'codemode', arguments: { path: 'not-a-target', code: 'private' } }
+    partial.content = [edit, code]
+    const delta = (contentIndex: number, delta: string) => update({ type: 'toolcall_delta', contentIndex, delta, partial })
+    expect(delta(0, 'abc')).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: 'edit' } }])
+    edit.id = 'edit-call'
+    expect(delta(1, '123')).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: 'codemode', toolInput: { toolCallId: 'code-call', argumentChars: 3 } } }])
+    expect(delta(0, 'de')).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: 'edit', toolInput: { toolCallId: 'edit-call', argumentChars: 5 } } }])
+    expect(delta(1, '4')).toEqual([])
+    expect(delta(0, 'f')).toEqual([])
+    const ready = (contentIndex: number, toolCall: ToolCall) => update({ type: 'toolcall_end', contentIndex, toolCall, partial })
+    expect(ready(0, edit)).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_ready', toolName: 'edit', toolInput: { toolCallId: 'edit-call', argumentChars: 6 } } }])
+    expect(ready(1, code)).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_ready', toolName: 'codemode', toolInput: { toolCallId: 'code-call', argumentChars: 4 } } }])
+    expect(ready(2, { ...code, id: 'full-only' })).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_ready', toolName: 'codemode', toolInput: { toolCallId: 'full-only' } } }])
+    expect(ready(3, { ...code, name: 'read' })).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_ready', toolName: 'read' } }])
+    expect(ready(4, { ...code, id: 'x'.repeat(1025) })).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_ready', toolName: 'codemode' } }])
+  })
+
+  it.each(['argumentsError', 'length', 'aborted', 'error'] as const)('does not declare known %s input ready or disclose its source', (reason) => {
+    const { partial, update, state } = fixture()
+    const toolCall: ToolCall = { type: 'toolCall', id: 'call', name: 'write', arguments: {} }
+    partial.content = [toolCall]
+    update({ type: 'toolcall_start', contentIndex: 0, partial })
+    if (reason === 'argumentsError')
+      toolCall.argumentsError = 'private raw input'
+    else
+      partial.stopReason = reason
+    expect(update({ type: 'toolcall_end', contentIndex: 0, toolCall, partial })).toEqual([{ type: 'run.progress', payload: { phase: 'model_streaming', toolName: null } }])
+    expect(state.progress?.toolInput).toBeUndefined()
+  })
+
+  it('discards interrupted input on retry and settles abandoned input without creating a tool history record', () => {
+    const { state, partial, update } = fixture()
+    const toolCall: ToolCall = { type: 'toolCall', id: 'call', name: 'write', arguments: { path: 'file' } }
+    partial.content = [toolCall]
+    update({ type: 'toolcall_delta', contentIndex: 0, delta: 'old-input', partial })
+    projectPiEvent({ type: 'auto_retry_start', attempt: 1, maxAttempts: 2, delayMs: 10, errorMessage: 'failure' }, state)
+    expect(update({ type: 'toolcall_delta', contentIndex: 0, delta: 'new', partial })).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: 'write', toolInput: { toolCallId: 'call', target: 'file', argumentChars: 3 } } }])
+    update({ type: 'toolcall_end', contentIndex: 0, toolCall, partial })
+    const interrupted = projectPiEvent({ type: 'message_end', message: { ...partial, stopReason: 'aborted' } }, state)
+    expect(interrupted.failureCode).toBe('MODEL_REQUEST_ABORTED')
+    expect(interrupted.events.map(event => event.type)).toEqual(['message.completed', 'run.progress'])
+    expect(state.progress).toEqual({ phase: 'idle', toolName: null })
+    expect(projectPiEvent({ type: 'agent_settled', aborted: true }, state)).toEqual({ events: [], failureCode: 'MODEL_REQUEST_ABORTED' })
   })
 })
 
@@ -221,8 +276,8 @@ describe('projectPiEvent product messages', () => {
           type: 'run.progress',
           payload: { phase: 'model_streaming', toolName: null },
         }])
-    const preparing = projectPiEvent({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'toolcall_start', contentIndex: 1, partial } }, state)
-    expect(preparing.events).toEqual([{ type: 'run.progress', payload: { phase: 'preparing', toolName: null } }])
+    const generating = projectPiEvent({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'toolcall_start', contentIndex: 1, partial } }, state)
+    expect(generating.events).toEqual([{ type: 'run.progress', payload: { phase: 'tool_input_generating', toolName: null } }])
   })
 
   it('bounds and deduplicates generated Artifact facts without treating file changes as outputs', () => {

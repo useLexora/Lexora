@@ -3,12 +3,12 @@ import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { BUDDY_SYSTEM_SECTION_NAMES, buildBuddySystemSections } from '../context/buddySystemSections'
 
-export function installBuddySystemSections(session: AgentSession, getInputMessages?: () => AgentSession['messages'], getPermissionPrompt?: (activeToolNames: readonly string[]) => string, getActorPrompt?: () => string): void {
+export function installBuddySystemSections(session: AgentSession, getInputMessages?: () => AgentSession['messages'], getPermissionPrompt?: (activeToolNames: readonly string[]) => string, getActorPrompt?: () => string, linuxWorkspace = false): void {
   function changesFor(context: { messages: AgentSession['messages'] }) {
     const current = getCurrentSystemMessage(context.messages)?.sections ?? {}
     const active = new Set(session.getActiveToolNames())
     const tools = session.model && supportsModelToolCalls(session.model) ? session.getAllTools().filter(tool => active.has(tool.name)) : []
-    const sections = buildBuddySystemSections([...context.messages, ...getInputMessages?.() ?? []], tools)
+    const sections = buildBuddySystemSections([...context.messages, ...getInputMessages?.() ?? []], tools, linuxWorkspace)
     const names: readonly string[] = getPermissionPrompt ? [...BUDDY_SYSTEM_SECTION_NAMES, 'buddy_permissions'] : BUDDY_SYSTEM_SECTION_NAMES
     sections.buddy_actor = getActorPrompt?.() ?? ''
     if (getPermissionPrompt)

@@ -18,13 +18,22 @@ export class SurfaceLayoutController implements SurfaceLayout {
   #queued = false
   #started = false
   #frame = 0
+  readonly #documents = new Map<Document, SurfaceLayoutController>()
+  readonly #window: Window & typeof globalThis
+
+  constructor(owner: Window & typeof globalThis = window) {
+    this.#window = owner
+  }
 
   start(): void {
     if (this.#started)
       return
     this.#started = true
-    this.#resize = new ResizeObserver(this.invalidate)
-    this.#mutation = new MutationObserver(this.invalidate)
+    for (const layout of this.#documents.values()) layout.start()
+    const window = this.#window
+    const { document } = window
+    this.#resize = new window.ResizeObserver(this.invalidate)
+    this.#mutation = new window.MutationObserver(this.invalidate)
     for (const element of this.#observed.keys()) this.#resize.observe(element)
     window.addEventListener('resize', this.invalidate)
     document.addEventListener('scroll', this.invalidate, true)
@@ -35,6 +44,24 @@ export class SurfaceLayoutController implements SurfaceLayout {
   }
 
   attach(element: HTMLElement, options: SurfaceLayoutOptions): SurfaceLayoutLease {
+    const doc = element.ownerDocument
+    if (doc !== this.#window.document && doc.defaultView) {
+      let layout = this.#documents.get(doc)
+      if (!layout) {
+        layout = new SurfaceLayoutController(doc.defaultView)
+        this.#documents.set(doc, layout)
+        if (this.#started)
+          layout.start()
+      }
+      const lease = layout.attach(element, options)
+      return { update: lease.update, dispose: () => {
+        lease.dispose()
+        if (layout.#entries.size === 0 && this.#documents.get(doc) === layout) {
+          layout.dispose()
+          this.#documents.delete(doc)
+        }
+      } }
+    }
     if (this.#entries.has(element))
       throw new Error('Surface is already attached')
     const entry: SurfaceEntry = { element, options, observed: [] }
@@ -49,7 +76,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
           return
         entry.options = next
         this.#observe(entry)
-        if (!next.visible || !next.anchor)
+        if (!next.visible || next.anchor?.ownerDocument !== element.ownerDocument)
           this.#park(element, next.retainSizeWhenHidden)
         this.invalidate()
       },
@@ -79,6 +106,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
         this.#observationChanged = false
       }
       for (const entry of this.#entries.values()) this.#layout(entry)
+      for (const layout of this.#documents.values()) layout.invalidate()
     })
   }
 
@@ -102,20 +130,20 @@ export class SurfaceLayoutController implements SurfaceLayout {
     if (target.parentElement)
       this.#layoutScopes([target.parentElement])
     if (!this.#transitions.size) {
-      cancelAnimationFrame(this.#frame)
+      this.#window.cancelAnimationFrame(this.#frame)
       this.#frame = 0
     }
   }
 
   #layoutTransitionTarget(event: Event): Element | null {
     const { propertyName, pseudoElement } = event as TransitionEvent
-    return !pseudoElement && event.target instanceof Element && event.target.getAttribute('data-workbench-layout-transition') === propertyName ? event.target : null
+    return !pseudoElement && event.target instanceof this.#window.Element && event.target.getAttribute('data-workbench-layout-transition') === propertyName ? event.target : null
   }
 
   #follow(): void {
     if (this.#frame || !this.#started)
       return
-    this.#frame = requestAnimationFrame(() => {
+    this.#frame = this.#window.requestAnimationFrame(() => {
       this.#frame = 0
       const scopes = new Set<Element>()
       for (const element of this.#transitions.keys()) {
@@ -139,12 +167,16 @@ export class SurfaceLayoutController implements SurfaceLayout {
 
   dispose(): void {
     this.#started = false
+    for (const layout of this.#documents.values()) layout.dispose()
+    this.#documents.clear()
+    const window = this.#window
+    const { document } = window
     window.removeEventListener('resize', this.invalidate)
     document.removeEventListener('scroll', this.invalidate, true)
     document.removeEventListener('transitionrun', this.#transitionStarted, true)
     document.removeEventListener('transitionend', this.#transitionStopped, true)
     document.removeEventListener('transitioncancel', this.#transitionStopped, true)
-    cancelAnimationFrame(this.#frame)
+    window.cancelAnimationFrame(this.#frame)
     this.#frame = 0
     this.#transitions.clear()
     this.#resize?.disconnect()
@@ -160,7 +192,8 @@ export class SurfaceLayoutController implements SurfaceLayout {
 
   #observe(entry: SurfaceEntry): void {
     const parents: HTMLElement[] = []
-    for (let element = entry.options.anchor; element; element = element.parentElement) parents.push(element)
+    const anchor = entry.options.anchor
+    for (let element = anchor?.ownerDocument === entry.element.ownerDocument ? anchor : null; element; element = element.parentElement) parents.push(element)
     if (parents.length === entry.observed.length && parents.every((element, index) => element === entry.observed[index]))
       return
     this.#unobserve(entry)
@@ -191,6 +224,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
   }
 
   #park(element: HTMLElement, retainSize = false): void {
+    const window = this.#window
     const width = retainSize ? element.style.width || `${window.innerWidth}px` : '1px'
     const height = retainSize ? element.style.height || `${window.innerHeight}px` : '1px'
     Object.assign(element.style, { position: 'fixed', visibility: retainSize ? 'visible' : 'hidden', opacity: retainSize ? '0' : '1', pointerEvents: 'none', left: retainSize ? '0' : '-10000px', top: '0', width, height, clipPath: 'none' })
@@ -200,8 +234,9 @@ export class SurfaceLayoutController implements SurfaceLayout {
   }
 
   #layout({ element, options }: SurfaceEntry): void {
+    const window = this.#window
     const anchor = options.anchor
-    if (!options.visible || !anchor?.isConnected || anchor.closest('[hidden], [inert]') || getComputedStyle(anchor).visibility === 'hidden') {
+    if (!options.visible || !anchor?.isConnected || anchor.ownerDocument !== element.ownerDocument || anchor.closest('[hidden], [inert]') || window.getComputedStyle(anchor).visibility === 'hidden') {
       this.#park(element, options.retainSizeWhenHidden)
       options.onLayout?.(hiddenSurfaceGeometry)
       return
@@ -210,7 +245,7 @@ export class SurfaceLayoutController implements SurfaceLayout {
     const clip = { left: Math.max(0, bounds.left), top: Math.max(0, bounds.top), right: Math.min(window.innerWidth, bounds.right), bottom: Math.min(window.innerHeight, bounds.bottom) }
     let layer = 0
     for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
-      const style = getComputedStyle(parent)
+      const style = window.getComputedStyle(parent)
       layer = Math.max(layer, Number.parseInt(style.zIndex, 10) || 0)
       const rect = parent.getBoundingClientRect()
       const scaleX = parent.offsetWidth ? rect.width / parent.offsetWidth : 1

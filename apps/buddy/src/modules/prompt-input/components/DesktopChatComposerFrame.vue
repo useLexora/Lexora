@@ -67,13 +67,13 @@ withDefaults(defineProps<{
   min-height: var(--welcome-companion-height);
 }
 
-@container task-pane (max-height: 620px) {
+@container task-pane style(--task-pane-short: 1) {
   .desktop-chat-composer__header.has-welcome {
-    --welcome-companion-height: clamp(2rem, 12cqh, 4.55rem);
+    --welcome-companion-height: clamp(2rem, calc(var(--task-pane-height) * 0.12), 4.55rem);
   }
 }
 
-@container task-pane (max-height: 340px) {
+@container task-pane style(--task-pane-tiny: 1) {
   .desktop-chat-composer__header.has-welcome {
     min-height: 0;
   }
@@ -84,6 +84,7 @@ withDefaults(defineProps<{
 }
 
 :deep(.desktop-chat-composer__editor-scrollbar) {
+  height: auto;
   --editor-height-limit: max(calc(1lh + var(--desktop-chat-composer-editor-padding-top) + var(--desktop-chat-composer-editor-padding-bottom)), var(--desktop-chat-composer-editor-max-height, 100vh));
   min-height: min(calc(3lh + var(--desktop-chat-composer-editor-padding-top) + var(--desktop-chat-composer-editor-padding-bottom)), var(--editor-height-limit));
   max-height: min(calc(8lh + var(--desktop-chat-composer-editor-padding-top) + var(--desktop-chat-composer-editor-padding-bottom)), var(--editor-height-limit));

@@ -21,6 +21,21 @@ class ReaderToolImageIdTest {
             assertTrue(unknown.resources(source).isEmpty())
         }
     }
+    @Test fun orderedImageSourcesResolveOnlyTheDeclaredResourceKind() {
+        val sources = JSONArray()
+            .put(JSONObject().put("kind", "file").put("name", "local.png"))
+            .put(JSONObject().put("kind", "artifact").put("id", "pose"))
+            .put(JSONObject().put("kind", "attachment").put("id", "character"))
+        val card = presentation().put("reference", JSONObject().put("mode", "sources").put("sources", sources))
+        val events = transcript(event(card))
+        val input = ReaderToolImageId("run", "tool", "reference", "character")
+        assertEquals(listOf("attachment:character"), input.resources(events))
+        assertEquals(listOf("artifact:pose"), input.copy(id = "pose").resources(events))
+        assertTrue(input.copy(id = "local.png").resources(events).isEmpty())
+        assertTrue(input.copy(id = "input").resources(events).isEmpty())
+        assertTrue(input.copy(id = "output").resources(events).isEmpty())
+    }
+
     @Test fun newerPresentationsAndDenialsInvalidatePreviousImageAccess() {
         val id = ReaderToolImageId("run", "tool", "artifact", "output")
         assertTrue(id.resources(transcript(event(presentation()), event(presentation("replacement")))).isEmpty())

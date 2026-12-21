@@ -84,6 +84,114 @@ describe('activity disclosure', () => {
     expect(root.querySelector('.buddy-chat-run-activity')).toBeNull()
   })
 
+  it('keeps the same long-call row visible while its group is closed and never previews a draft', async () => {
+    const history = readTool('prior', 'completed')
+    const input: ChatAgentToolNode = {
+      id: 'tool:draft',
+      kind: 'tool',
+      toolCallId: 'draft',
+      toolName: 'write',
+      progressPlacement: 'inline',
+      status: 'tool_input_generating',
+      toolInput: { toolCallId: 'draft', argumentChars: 6 },
+      isError: false,
+      description: null,
+      presentation: { card: 'generic', description: null, argumentNames: [], output: null, truncated: false },
+    }
+    const { root, turn, stopping } = mountTurn([history, input])
+    const row = root.querySelector('[data-tool-call-id="draft"]')!
+    expect(root.querySelector('.buddy-chat-activity-group__header')?.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector('[data-tool-call-id="prior"]')).toBeNull()
+    const groupHeader = root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!
+    expect(groupHeader.textContent).toContain('1 项待调用')
+    expect(groupHeader.textContent).not.toContain('创建')
+    expect(row.textContent).toContain('写入文件')
+    expect(row.textContent).toContain('正在生成参数 · 6 字符')
+    const update = async (node: ChatAgentToolNode) => {
+      turn.value = { ...turn.value, nodes: [history, node], progress: node.toolInput ? { phase: node.status === 'tool_input_ready' ? 'tool_input_ready' : 'tool_input_generating', toolName: 'write', toolInput: node.toolInput } : null }
+      await nextTick()
+      expect(root.querySelector('[data-tool-call-id="draft"]')).toBe(row)
+      expect(root.querySelectorAll('[data-tool-call-id="draft"]')).toHaveLength(1)
+    }
+    const ready = { ...input, status: 'tool_input_ready' as const, toolInput: { toolCallId: 'draft', target: 'docs/new.md', argumentChars: 1234 } }
+    await update(ready)
+    expect(row.textContent).toContain('docs/new.md')
+    expect(row.textContent).toContain('待执行 · 1,234 字符')
+    expect(row.querySelector('button')?.disabled).toBe(true)
+    const footer = root.querySelector('.buddy-chat-run-activity')!
+    expect(footer.textContent).toMatch(/待执行\s*已用/)
+    expect(footer.textContent).not.toMatch(/docs\/new\.md|字符/)
+    stopping.value = true
+    await nextTick()
+    expect(root.querySelector('.buddy-chat-run-activity')?.textContent).toContain('正在停止')
+    stopping.value = false
+    await update({ ...input, status: 'preparing', toolInput: undefined, presentation: { card: 'diff', operation: 'created', path: 'docs/new.md', firstChangedLine: null, diff: null, description: null, output: null, truncated: false } })
+    expect(row.textContent).toContain('准备执行')
+    expect(row.textContent).not.toContain('字符')
+
+    const next = { ...input, id: 'tool:next', toolCallId: 'next', toolInput: { toolCallId: 'next', argumentChars: 32 } }
+    turn.value = { ...turn.value, nodes: [history, ready, next] }
+    await nextTick()
+    expect(groupHeader.textContent).toContain('2 项待调用')
+    expect(root.querySelector('[data-tool-call-id="draft"]')).toBe(row)
+    const latest = root.querySelector('[data-tool-call-id="next"]')!
+    expect(latest.textContent).toContain('32 字符')
+    const done = { ...next, toolInput: undefined, status: 'completed' as const }
+    turn.value = { ...turn.value, nodes: [history, { ...ready, status: 'completed', toolInput: undefined }, done], progress: { phase: 'model_requesting', toolName: null } }
+    await vi.waitFor(() => expect(root.querySelector('.buddy-chat-tool')).toBeNull())
+    expect(footer.textContent).toContain('等待模型响应')
+    groupHeader.click()
+    await nextTick()
+    expect(root.querySelectorAll('.buddy-chat-tool.is-completed')).toHaveLength(3)
+    expect(root.querySelector('[data-tool-call-id="next"]')?.textContent).not.toContain('32 字符')
+  })
+
+  it('shows only live tools below a collapsed summary and keeps thinking in the footer until expanded', async () => {
+    const edit: ChatAgentToolNode = {
+      ...readTool('edit', 'completed'),
+      toolName: 'edit',
+      progressPlacement: 'inline',
+      presentation: { card: 'diff', operation: 'edited', path: 'src/Row.vue', firstChangedLine: 1, diff: '+1 value', description: null, output: null, truncated: false },
+    }
+    const thought: ChatAgentTurnNode = { id: 'check', kind: 'reasoning', messageId: 'reply', contentIndex: 0, status: 'running', text: 'Check the changes' }
+    const command = (id: string, status: ChatAgentToolNode['status']): ChatAgentToolNode => ({
+      ...readTool(id, status),
+      toolName: 'bash',
+      presentation: { card: 'terminal', command: `pnpm ${id}`, cwd: '.', description: null, output: null, exitCode: null, signal: null, truncated: false },
+    })
+    const prior = readTool('prior', 'completed')
+    const history = [prior, edit]
+    const { root, turn } = mountTurn([prior, { ...edit, status: 'running' }])
+    const header = root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!
+    const visibleTools = () => [...root.querySelectorAll<HTMLElement>('[data-tool-call-id]')].map(row => row.dataset.toolCallId)
+    expect(visibleTools()).toEqual(['edit'])
+    turn.value = { ...turn.value, nodes: [...history, thought] }
+    await vi.waitFor(() => expect(visibleTools()).toEqual([]))
+    expect(header.textContent).toContain('思考')
+    expect(root.querySelector('.buddy-chat-reasoning-entry__header')).toBeNull()
+    expect(root.querySelector('.buddy-chat-run-activity')?.textContent).toContain('正在思考')
+    header.click()
+    await nextTick()
+    expect(root.querySelector('.buddy-chat-reasoning-entry__header')?.textContent).toBe('正在思考')
+    header.click()
+    await vi.waitFor(() => expect(root.querySelector('.buddy-chat-reasoning-entry__header')).toBeNull())
+    const steps: ChatAgentTurnNode[] = [...history, { ...thought, status: 'completed' }]
+    const checks = [...steps, command('test', 'running')]
+    turn.value = { ...turn.value, nodes: [...checks, command('lint', 'running')] }
+    await nextTick()
+    expect(visibleTools()).toEqual(['test', 'lint'])
+    turn.value = { ...turn.value, nodes: [...checks, command('lint', 'completed')] }
+    await nextTick()
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(visibleTools()).toEqual(['test'])
+    expect(root.querySelector('.buddy-chat-tool')?.textContent).toMatch(/运行命令.*pnpm test.*运行中/)
+    turn.value = { ...turn.value, nodes: [...steps, command('test', 'completed'), command('lint', 'completed')], progress: { phase: 'model_requesting', toolName: null } }
+    await vi.waitFor(() => expect(visibleTools()).toEqual([]))
+    header.click()
+    await nextTick()
+    expect(visibleTools()).toEqual(['prior', 'edit', 'test', 'lint'])
+  })
+
   it('keeps execution, approval, issues and stopping distinct through tool and model progress', async () => {
     const first = readTool('one', 'preparing')
     const second = readTool('two', 'failed')
@@ -345,7 +453,7 @@ function mountTurn(nodes: ChatAgentTurnNode[], status: ChatAgentTurn['status'] =
       })
       useProvideChatContent({ openWebLink: () => {}, canPreviewFile: () => false, previewFile: () => {}, writeClipboardText: async () => {} })
       return () => h(NMessageProvider, null, { default: () => [
-        h(BuddyChatAgentTurn, { language: 'zh-CN', turn: turn.value }),
+        h(BuddyChatAgentTurn, { language: 'zh-CN', turn: turn.value, awaitingOutput: true }),
         h(BuddyChatRunActivity, { language: 'zh-CN', turn: turn.value, stopping: stopping.value }),
       ] })
     },

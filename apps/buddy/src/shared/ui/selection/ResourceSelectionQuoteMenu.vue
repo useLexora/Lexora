@@ -5,14 +5,19 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NDropdown } from 'naive-ui'
 import { computed, h, nextTick, onBeforeUnmount, useId, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useContentWindowPopup } from '@/platform/desktop/useContentWindowPopup'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { getDirectSelectionReferenceTarget } from './workbenchSelectionReferences'
 
 const props = defineProps<{ selection: ResourceSelectionQuote, language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
+const { ownerDocument } = useContentWindowScope()
+const { overlayTarget, marker } = useContentWindowPopup(computed(() => props.selection.pending.value !== null), () => props.selection.close(), undefined, true)
+const menuDocument = computed(() => overlayTarget.value?.ownerDocument ?? ownerDocument.value)
 const menuId = useId()
 let returnFocus: HTMLElement | null = null
 function restoreFocus() {
-  if (document.getElementById(menuId)?.contains(document.activeElement) && returnFocus?.isConnected)
+  if (menuDocument.value.getElementById(menuId)?.contains(menuDocument.value.activeElement) && returnFocus?.isConnected)
     returnFocus.focus({ preventScroll: true })
   returnFocus = null
 }
@@ -21,17 +26,20 @@ watch(() => props.selection.pending.value, async (request) => {
     restoreFocus()
     return
   }
-  const active = document.activeElement
-  if (active instanceof HTMLElement && active.id !== menuId)
+  const active = ownerDocument.value.activeElement as HTMLElement | null
+  if (active?.focus && active.id !== menuId)
     returnFocus = active
   await nextTick()
   if (props.selection.pending.value === request)
-    document.getElementById(menuId)?.focus({ preventScroll: true })
+    menuDocument.value.getElementById(menuId)?.focus({ preventScroll: true })
 }, { flush: 'post' })
 onBeforeUnmount(restoreFocus)
-const options = computed<DropdownOption[]>(() => {
+const options = computed<DropdownOption[]>((previous) => {
   const request = props.selection.pending.value
-  if (!request?.targets.length)
+  // The dropdown still renders its options during the leave transition.
+  if (!request)
+    return previous ?? []
+  if (!request.targets.length)
     return [{ key: 'unavailable', label: t('desktop.chat.quoteNoTarget'), disabled: true }]
   const preferred = request.targets.find(target => target.id === request.defaultId)
   const others = request.targets.filter(target => target.id !== preferred?.id)
@@ -49,6 +57,7 @@ function renderLabel(option: DropdownOption) {
 }
 function menuProps(option?: DropdownOption) {
   return {
+    ...marker,
     'id': option ? undefined : menuId,
     'tabindex': -1,
     'class': 'buddy-selection-menu resource-selection-menu',
@@ -61,6 +70,7 @@ function menuProps(option?: DropdownOption) {
 
 <template>
   <NDropdown
+    :to="overlayTarget"
     trigger="manual" placement="bottom-start" :show="selection.pending.value !== null" :x="selection.position.value.x" :y="selection.position.value.y" :options="options"
     size="small" :menu-props="menuProps" :render-label="renderLabel"
     :node-props="option => ({ 'role': 'menuitem', 'aria-label': String(option.label ?? '') })"

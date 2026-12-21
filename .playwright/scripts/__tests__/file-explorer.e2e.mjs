@@ -1,20 +1,102 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+import process from 'node:process'
+import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
+import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
-async function createSpace(app, page, directory) {
-  await app.evaluate(({ dialog }, directory) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
-  }, directory)
+async function createSpace(app, page, directory, name = '文件树验收', additional = []) {
+  await app.evaluate(({ dialog }, roots) => {
+    dialog.showOpenDialog = async () => {
+      const root = roots.shift()
+      return { canceled: !root, filePaths: root ? [root] : [] }
+    }
+  }, [directory, ...additional])
   const section = page.locator('[data-row-key="section:spaces"]')
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
-  const spaceDialog = page.locator('.desktop-space-dialog')
-  await spaceDialog.getByPlaceholder('输入空间名称').fill('文件树验收')
-  await spaceDialog.getByRole('button', { name: '选择目录', exact: true }).click()
-  await spaceDialog.getByRole('button', { name: '确定', exact: true }).click()
-  await expect(spaceDialog).toBeHidden()
+  await submitLocalSpace(page, name, directory, additional)
 }
+
+test('directory picker groups complete paths by space and opens the selected binding', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('directory-picker')
+  const docs = path.join(instance.home, 'handbook')
+  const primary = path.join(instance.home, 'console')
+  const workflow = path.join(instance.home, 'services', 'workflow', 'CustomerServiceManagementDashboardResources')
+  const web = path.join(instance.home, 'frontend', 'web')
+  await Promise.all([docs, primary, workflow, web].map(root => fs.mkdir(root, { recursive: true })))
+  await fs.writeFile(path.join(workflow, 'workflow.txt'), 'Additional directory')
+  const { app, page } = await instance.launch()
+  await createSpace(app, page, docs)
+  await createSpace(app, page, primary, '服务项目', [workflow, web])
+
+  const toggle = page.getByTestId('context-panel-toggle')
+  if (await toggle.getAttribute('aria-expanded') === 'false')
+    await toggle.click()
+  const files = page.getByTestId('task-context-open-files')
+  const picker = page.getByTestId('file-space-picker')
+  const project = picker.getByRole('group', { name: '服务项目' })
+  const dialog = page.getByRole('dialog', { name: '选择目录' })
+  const additional = project.getByRole('button', { name: /附加目录/ })
+  const choice = additional.filter({ hasText: path.basename(workflow) })
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(1)
+  await expect(project.getByRole('button', { name: /主目录/ })).toHaveText(primary)
+  await expect(additional).toHaveCount(2)
+  await expect(choice).toHaveText(workflow)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-task.png') })
+  const layout = await choice.evaluate((button) => {
+    const label = button.firstElementChild
+    return {
+      wrapped: label.clientHeight > Number.parseFloat(getComputedStyle(label).lineHeight),
+      fits: label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight,
+    }
+  })
+  expect(layout).toEqual({ wrapped: true, fits: true })
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeHidden()
+
+  await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { contextPanelMode: 'independent', theme: { id: 'lexora.themes.classic-dark' } } }))
+  const desktopWindow = await app.browserWindow(page)
+  await desktopWindow.evaluate(window => window.setSize(980, 640))
+  await files.click()
+  await expect(picker.getByRole('group')).toHaveCount(2)
+  await expect(picker.getByRole('button', { name: /文件树验收/ })).toHaveText(docs)
+  await dialog.screenshot({ animations: 'disabled', path: testInfo.outputPath('directory-independent.png') })
+  await choice.press('Enter')
+  await expect(picker).toBeHidden()
+  await expect(page.getByTestId('context-file-tree').locator('[data-path="workflow.txt"]')).toBeVisible()
+})
+
+test('deep search persists across restart and lets the composer reference a nested file by initials', async ({ buddy }) => {
+  const instance = await buddy.createInstance('composer-file-search')
+  const directory = path.join(instance.home, 'documents')
+  const name = 'useChatComposerSuggestions.ts'
+  await fs.mkdir(path.join(directory, 'src', 'composer'), { recursive: true })
+  await fs.writeFile(path.join(directory, 'src', 'composer', name), 'export {}')
+  const { app, page } = await instance.launch()
+  await createSpace(app, page, directory)
+  const editor = '.desktop-workbench-area__tasks .tiptap:visible'
+  const toggle = '.chat-composer-source-picker__deep-search .n-switch'
+  await page.locator(editor).fill('@uccs')
+  await expect(page.locator(toggle)).toHaveAttribute('aria-checked', 'false')
+  await expect(page.getByText('没有匹配的内容', { exact: true })).toBeVisible()
+  await page.locator(toggle).click()
+  await expect(page.getByRole('option').filter({ hasText: name })).toBeVisible()
+  await instance.stop()
+
+  const { page: reopened } = await instance.launch()
+  const input = reopened.locator(editor)
+  await input.fill('@')
+  await expect(reopened.locator(toggle)).toHaveAttribute('aria-checked', 'true')
+  await expect(reopened.getByRole('option').filter({ hasText: name })).toHaveCount(0)
+  await reopened.keyboard.insertText('uccs')
+  await expect(reopened.getByRole('option').filter({ hasText: name })).toBeVisible()
+  await reopened.keyboard.press('Enter')
+  await expect(input.locator('[data-type="chat-resource-reference"]')).toContainText(name)
+})
 
 test('file explorer preserves edits and undo through rename, rejects copy conflicts and watches external changes', async ({ buddy }) => {
   const instance = await buddy.createInstance('file-explorer')
@@ -112,6 +194,413 @@ test('file explorer preserves edits and undo through rename, rejects copy confli
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
+function renderChanges(context, root) {
+  context.data.observe({ source: 'repository.changes', scope: 'bound' }, ({ value }) => {
+    root.replaceChildren()
+    if (!value)
+      return
+    for (const path of ['README.md', ...value.changes.map(item => item.path)]) {
+      const button = document.createElement('button')
+      button.textContent = path
+      button.onclick = async () => {
+        button.dataset.opened = String(await context.data.openChange(path))
+      }
+      root.append(button)
+    }
+  })
+}
+
+async function renderHistory(context, root) {
+  const { value } = await context.data.read({ source: 'repository.history', scope: 'bound' })
+  root.textContent = value.commits.map(commit => commit.summary).join(', ')
+}
+
+async function writeRepositoryPlugin(file) {
+  const { strToU8, zipSync } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('fflate/node')
+  const manifest = {
+    schemaVersion: 1,
+    id: 'tests.repository',
+    name: 'Repository',
+    version: '1.0.0',
+    apiVersion: 4,
+    engines: { lexora: '*' },
+    permissions: { data: ['repository.changes', 'repository.history'] },
+    contributes: {
+      views: [
+        { id: 'tests.repository.status', title: 'Status', entry: 'status.js', resource: 'none' },
+        { id: 'tests.repository.history', title: 'History', entry: 'history.js', resource: 'none' },
+      ],
+      launchers: [
+        { id: 'tests.repository.changes', title: 'Changes', view: 'tests.repository.status', target: 'files.sidebar' },
+        { id: 'tests.repository.graph', title: 'Graph', view: 'tests.repository.history', target: 'resource.header' },
+      ],
+    },
+  }
+  await fs.writeFile(file, zipSync({
+    'extension.json': strToU8(JSON.stringify(manifest)),
+    'status.js': strToU8(`export const render = ${renderChanges.toString()}`),
+    'history.js': strToU8(`export const render = ${renderHistory.toString()}`),
+  }))
+}
+
+test('chat opens bound files in one directory, and an installed extension can only open listed changes', async ({ buddy }, testInfo) => {
+  await withArtifactPreview(buddy, {
+    label: 'git-workbench',
+    markdown: '[Settings](settings.ts#L3)\n\n[Model](model.ts)\n\nSee [Notes](README.md) for details.',
+    async prepare(directory) {
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', ...args], { cwd: directory })
+      await fs.writeFile(path.join(directory, 'README.md'), '# Notes\n')
+      await fs.writeFile(path.join(directory, 'settings.ts'), 'export const wrap = true\n\nexport const preview = false\n')
+      git('init', '--quiet', '--initial-branch=main', '--template=')
+      git('add', 'README.md', 'settings.ts')
+      git('commit', '--quiet', '-m', 'Start workspace')
+      git('switch', '--quiet', '-c', 'model')
+      await fs.writeFile(path.join(directory, 'model.ts'), 'export const version = 1\n')
+      git('add', 'model.ts')
+      git('commit', '--quiet', '-m', 'Add model')
+      git('switch', '--quiet', 'main')
+      git('merge', '--no-ff', '--quiet', 'model', '-m', 'Merge model')
+      await fs.appendFile(path.join(directory, 'model.ts'), 'export const editable = true\n')
+      await fs.mkdir(path.join(directory, 'src', 'models'), { recursive: true })
+      await fs.writeFile(path.join(directory, 'src', 'models', 'user.ts'), 'export const id = 1\n')
+      git('add', 'src')
+      await fs.writeFile(path.join(directory, 'src', 'models', 'account.ts'), 'export const name = "account"\n')
+      return ['README.md']
+    },
+  }, async ({ app, page, directory }) => {
+    const link = name => page.locator('.buddy-chat-markdown a').filter({ hasText: name })
+    const tabs = page.locator('[data-file-tab]')
+    await page.locator('.buddy-chat-markdown a').filter({ hasText: /^(?:Settings|Model)$/ }).evaluateAll(links => links.forEach(link => link.click()))
+    await expect(tabs).toHaveCount(2)
+    await link('Notes').click()
+    await expect(tabs).toHaveCount(3)
+    await expect(tabs.last()).toHaveAttribute('data-file-tab', 'README.md')
+    await expect(page.locator('.desktop-artifact-context-surface:visible')).toHaveCount(0)
+    await link('Settings').click()
+    await expect(tabs.first()).toHaveAttribute('data-file-tab', 'settings.ts')
+    await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+    await page.getByTestId('task-context-panel').screenshot({ path: testInfo.outputPath('chat-files.png') })
+    await expect(tabs).toHaveCount(3)
+    await page.getByTestId('context-panel-maximize').click()
+    const index = path.join(directory, '.git', 'index')
+    const before = await fs.readFile(index)
+    const changes = page.locator('[data-file-sidebar="tests.repository.changes"]')
+    const graphAction = page.locator('[data-header-launcher="tests.repository.graph"]')
+    await expect(changes).toHaveCount(0)
+    await expect(graphAction).toHaveCount(0)
+    const packagePath = testInfo.outputPath('repository.lexora-extension')
+    await writeRepositoryPlugin(packagePath)
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+    }, packagePath)
+    await page.setViewportSize({ width: 1590, height: 850 })
+    const sidebar = page.locator('.desktop-app-sidebar')
+    await sidebar.getByRole('button', { name: '插件', exact: true }).click()
+    await page.getByTestId('extension-install-options').click()
+    await page.getByTestId('extension-install').click()
+    await page.getByTestId('extension-confirm-install').click()
+    await expect(page.getByTestId('extension-install-review')).toBeHidden()
+    await sidebar.getByRole('button', { name: '任务', exact: true }).click()
+    if (await page.getByTestId('context-panel-maximize').getAttribute('aria-pressed') === 'false')
+      await page.getByTestId('context-panel-maximize').click()
+    await changes.click()
+    const frame = page.frameLocator('iframe[data-extension-view]:visible')
+    const unchanged = frame.getByRole('button', { name: 'README.md', exact: true })
+    await unchanged.click()
+    await expect(unchanged).toHaveAttribute('data-opened', 'false')
+    await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+    await fs.writeFile(path.join(directory, 'fresh.ts'), 'export const fresh = 1')
+    await expect(frame.getByRole('button', { name: 'fresh.ts', exact: true })).toBeVisible()
+    await frame.getByRole('button', { name: 'model.ts', exact: true }).click()
+    await expect(page.locator('[data-file-tab="model.ts"] [role=tab]')).toHaveAttribute('aria-selected', 'true')
+    await graphAction.click()
+    const graph = frame.getByText('Merge model', { exact: false })
+    await expect(graph).toBeVisible()
+    expect(await fs.readFile(index)).toEqual(before)
+    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.repository', false))
+    await expect(graphAction).toHaveCount(0)
+    await expect(graph).toHaveCount(0)
+    await expect(page.locator('.file-workbench')).toBeVisible()
+    await expect(changes).toHaveCount(0)
+    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.repository', true))
+    await expect(changes).toBeVisible()
+    await expect(graphAction).toBeVisible()
+    await page.evaluate(() => window.lexoraDesktop.extensions.uninstall('tests.repository'))
+    await expect(graphAction).toHaveCount(0)
+    await expect(changes).toHaveCount(0)
+  })
+})
+
+test('file tabs keep documents and only open a separate resource tab on request', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('file-tabs')
+  const directory = path.join(instance.home, 'Lexora')
+  const source = path.join(directory, 'src')
+  await fs.mkdir(source, { recursive: true })
+  await fs.writeFile(path.join(directory, 'README.md'), '# Lexora\n')
+  await fs.writeFile(path.join(directory, 'preview.md'), '# Preview from tree\n')
+  await fs.writeFile(path.join(directory, 'settings.ts'), 'export const wrap = true\n')
+  await fs.writeFile(path.join(source, 'settings.ts'), 'export const app = "Lexora"\n\nexport function openFile(path: string) {\n  return { path, preview: false }\n}\n')
+  const { app, page, diagnostics } = await instance.launch()
+  await createSpace(app, page, directory)
+  await page.locator('.desktop-workbench-area__tasks .tiptap').click()
+  await page.keyboard.press('Control+Shift+P')
+  await page.getByPlaceholder('输入命令名称').fill('文件')
+  await page.getByPlaceholder('输入命令名称').press('Enter')
+  const area = page.locator('.file-workbench')
+  const row = name => area.locator(`[data-path="${name}"]`)
+  const tabs = area.locator('[data-file-tab]')
+  await row('README.md').click()
+  await expect(tabs).toHaveCount(1)
+  await page.setViewportSize({ width: 1590, height: 850 })
+  await row('settings.ts').click()
+  await expect(tabs).toHaveCount(2)
+  await row('README.md').click()
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  await page.getByTestId('context-panel-maximize').click()
+  const external = page.locator('.desktop-task-context-panel__tab-select')
+  await expect(external).toHaveCount(1)
+  await row('preview.md').click({ button: 'right' })
+  const preview = page.locator('.n-dropdown-menu:visible').getByText('在新标签页中预览', { exact: true })
+  await expect(preview).toBeVisible()
+  await page.locator('.n-dropdown-menu:visible').screenshot({ path: testInfo.outputPath('tree-menu.png'), animations: 'disabled' })
+  await preview.click()
+  await expect(external).toHaveCount(2)
+  await expect(external.last()).toContainText('preview.md')
+  await expect(page.getByRole('heading', { name: 'Preview from tree' })).toBeVisible()
+  await external.last().click({ button: 'middle' })
+  await expect(external).toHaveCount(1)
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  for (let i = 0; i < 2; i++) {
+    await tabs.last().click({ button: 'right' })
+    const menu = page.locator('.n-dropdown-menu:visible')
+    await expect(menu).toBeVisible()
+    await expect(tabs.last().getByRole('tab')).not.toBeFocused()
+    if (i === 0)
+      await menu.screenshot({ path: testInfo.outputPath('tab-menu.png'), animations: 'disabled' })
+    await preview.click()
+    await expect(external).toHaveCount(2)
+    await expect(external.last()).toHaveAttribute('aria-selected', 'true')
+    await expect(external.last()).toContainText('settings.ts')
+    await expect(page.getByTestId('workbench-text-editor').locator('.view-lines')).toContainText('const wrap')
+    await external.first().click()
+    await expect(tabs).toHaveCount(2)
+    await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  }
+  await external.last().click({ button: 'middle' })
+  await expect(external).toHaveCount(1)
+  await area.locator('[data-file-sidebar="search"]').click()
+  const query = area.getByPlaceholder('搜索文件内容')
+  await query.fill('openFile')
+  const result = area.locator('[data-result-path="src/settings.ts"]')
+  await expect(result).toContainText('openFile')
+  await result.click()
+  await expect(tabs).toHaveCount(3)
+  const editor = page.getByTestId('workbench-text-editor').filter({ visible: true })
+  await expect(editor.locator('.view-lines')).toContainText('openFile')
+  await expect(editor.locator('.selected-text').first()).toBeAttached()
+  await area.screenshot({ path: testInfo.outputPath('file-search.png') })
+  await area.locator('[data-file-sidebar="files"]').click()
+  await expect(row('src/settings.ts')).toHaveAttribute('aria-selected', 'true')
+  if (await page.getByTestId('context-panel-maximize').getAttribute('aria-pressed') === 'false')
+    await page.getByTestId('context-panel-maximize').click()
+  await page.getByTestId('task-context-panel').screenshot({ path: testInfo.outputPath('file-tabs.png') })
+  await tabs.last().getByRole('tab').press('ArrowLeft')
+  await expect(tabs.nth(1).getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  await expect(tabs.nth(1).getByRole('tab')).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(tabs.last().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  await expect(editor.locator('.view-lines')).toContainText('openFile')
+  await area.getByRole('button', { name: '在文件中查找' }).click()
+  const widget = editor.locator('.find-widget.visible')
+  await expect(widget).toBeVisible()
+  const input = await widget.locator('.find-part .monaco-inputbox').boundingBox()
+  const close = await widget.locator('.codicon-widget-close').boundingBox()
+  expect(Math.abs(input.y + input.height / 2 - close.y - close.height / 2)).toBeLessThan(1)
+  await widget.screenshot({ path: testInfo.outputPath('file-find.png') })
+  const word = widget.locator('.codicon-whole-word').first()
+  await word.hover()
+  await expect(page.locator('.monaco-hover:visible')).toContainText('全字匹配')
+  expect(await word.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  })).toBe(true)
+  await page.keyboard.press('Escape')
+  await editor.locator('.view-lines').click()
+  await page.keyboard.press('Control+p')
+  const names = area.getByPlaceholder('按文件名搜索')
+  await names.fill('src/settings')
+  await expect(result).toHaveCount(1)
+  await names.press('Enter')
+  await expect(tabs).toHaveCount(3)
+  await editor.locator('.view-lines').click()
+  await page.keyboard.press('Control+w')
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.last()).toHaveAttribute('data-file-tab', 'settings.ts')
+  await instance.stop()
+  const { page: restored } = await instance.launch()
+  await expect(restored.locator('[data-file-tab]')).toHaveCount(2)
+  await expect(restored.locator('[data-file-tab="settings.ts"] [role=tab]')).toHaveAttribute('aria-selected', 'true')
+  expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('file breadcrumbs navigate headings and declarations and closing tabs keeps the pointer stable', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('file-outline')
+  const directory = path.join(instance.home, 'project')
+  await fs.mkdir(directory)
+  const files = {
+    'README.md': '# Lexora\n\n## Usage\n\n~~~md\n## Example\n~~~\n\n### Documents\n',
+    'index.js': 'const hint = "function notCode() {}"\nexport class Manager {\n  openFile() {}\n}\nexport const start = () => 42\n',
+    'Library.java': 'class Library {\n  // void hidden() {}\n  String text = "class Fake {}";\n  public void run() { if (true) { load(); } }\n}\n',
+    'notes.txt': 'Not an outline',
+    'editor.settings.ts': 'export interface EditorSettings {\n  theme: string\n}\n',
+  }
+  for (const [name, text] of Object.entries(files))
+    await fs.writeFile(path.join(directory, name), text)
+  const { app, page, diagnostics } = await instance.launch()
+  await page.setViewportSize({ width: 1590, height: 850 })
+  await createSpace(app, page, directory)
+  await page.locator('.desktop-workbench-area__tasks .tiptap').click()
+  await page.keyboard.press('Control+Shift+P')
+  await page.getByPlaceholder('输入命令名称').fill('文件')
+  await page.getByPlaceholder('输入命令名称').press('Enter')
+  const area = page.locator('.file-workbench')
+  const row = name => area.locator(`[data-path="${name}"]`)
+  const tabs = area.locator('[data-file-tab]')
+  const outline = area.getByRole('button', { name: '文件大纲' })
+  const symbols = page.locator('.file-outline [role=treeitem]')
+  const editor = page.getByTestId('workbench-text-editor').filter({ visible: true })
+  await row('README.md').click()
+  if (await page.getByTestId('context-panel-maximize').getAttribute('aria-pressed') === 'false')
+    await page.getByTestId('context-panel-maximize').click()
+  await expect(area.locator('.file-tabs').getByTestId('document-mode-source')).toBeVisible()
+  await tabs.first().getByRole('tab').press('Control+Shift+O')
+  await expect(symbols).toHaveCount(3)
+  await expect(symbols.last()).toHaveText(/Documents9/)
+  await symbols.nth(1).getByRole('button').click()
+  await expect(symbols).toHaveCount(2)
+  await symbols.nth(1).getByRole('button').click()
+  await page.screenshot({ path: testInfo.outputPath('file-outline.png') })
+  await symbols.last().click()
+  await expect(editor.locator('.selected-text').first()).toBeAttached()
+  for (const [name, label, count] of [['index.js', 'openFile', 4], ['Library.java', 'run', 2], ['editor.settings.ts', 'theme', 2]]) {
+    await row(name).click()
+    await expect(editor.locator('.view-lines')).toContainText(label)
+    await outline.click()
+    await expect(symbols).toHaveCount(count)
+    await symbols.filter({ hasText: label }).click()
+    await expect(editor.locator('.selected-text').first()).toBeAttached()
+  }
+  await row('notes.txt').click()
+  await expect(outline).toHaveCount(0)
+  const close = tabs.first().locator('.file-tab__close')
+  const before = await close.boundingBox()
+  await close.hover()
+  expect(await close.boundingBox()).toEqual(before)
+  await close.click()
+  await expect(tabs).toHaveCount(4)
+  expect((await close.boundingBox()).x).toBeCloseTo(before.x, 0)
+  await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2)
+  await expect(tabs).toHaveCount(3)
+  await expect(tabs.first()).toHaveAttribute('data-file-tab', 'Library.java')
+  await expect(tabs.last().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+  expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('directory search previews scoped edits and rejects stale results', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('directory-search')
+  const directory = path.join(instance.home, 'project')
+  await fs.mkdir(directory, { recursive: true })
+  const source = path.join(directory, 'demo.ts')
+  const others = path.join(directory, 'other.ts')
+  await fs.writeFile(path.join(directory, '.gitignore'), 'ignored.ts\n')
+  await fs.writeFile(path.join(directory, 'ignored.ts'), 'api9')
+  await fs.writeFile(path.join(directory, 'demo.md'), 'api8')
+  await fs.writeFile(source, '💡\r\n中 API5 api7 otherapi6\r\n')
+  await fs.writeFile(others, 'api1')
+  const { app, page, diagnostics } = await instance.launch()
+  await createSpace(app, page, directory)
+  await page.locator('.desktop-workbench-area__tasks .tiptap').click()
+  await page.keyboard.press('Control+Shift+P')
+  await page.getByPlaceholder('输入命令名称').fill('文件')
+  await page.getByPlaceholder('输入命令名称').press('Enter')
+  const area = page.locator('.file-workbench')
+  await area.locator('[data-path="demo.ts"]').click()
+  await page.getByTestId('context-panel-maximize').click()
+  await area.locator('[data-file-sidebar=search]').click()
+  const search = area.locator('.directory-search')
+  const action = name => search.getByRole('button', { name, exact: true })
+  const query = search.getByPlaceholder('搜索文件内容')
+  const results = search.locator('[data-result-path]')
+  await query.fill('api')
+  await expect(results).toHaveCount(5)
+  await action('正则表达式').click()
+  await query.fill('api(\\d)')
+  await action('全字匹配').click()
+  await expect(results).toHaveCount(4)
+  await action('搜索范围').click()
+  const include = search.getByRole('textbox', { name: '包含文件' })
+  await include.fill('*.ts')
+  await include.press('Enter')
+  await include.fill('')
+  await include.press('ArrowUp')
+  await expect(include).toHaveValue('*.ts')
+  await expect(results).toHaveCount(3)
+  await action('使用忽略规则').click()
+  await expect(results).toHaveCount(4)
+  await search.getByRole('textbox', { name: '排除文件' }).fill('ignored.*')
+  await expect(results).toHaveCount(3)
+  await action('仅搜索已打开的文件').click()
+  await expect(results).toHaveCount(2)
+  await action('替换').click()
+  await search.getByPlaceholder('替换', { exact: true }).fill('server$1')
+  await action('保留大小写').click()
+  await expect(results.first().locator('ins')).toHaveText('SERVER5')
+  await expect(results.last().locator('ins')).toHaveText('server7')
+  await search.screenshot({ path: testInfo.outputPath('advanced-search.png') })
+  await action('全部折叠').click()
+  await expect(results).toHaveCount(0)
+  await action('全部展开').click()
+  await results.first().hover()
+  await search.locator('.match-row').filter({ hasText: 'SERVER5' }).getByRole('button', { name: '替换', exact: true }).click()
+  await expect.poll(() => fs.readFile(source, 'utf8')).toBe('💡\r\n中 SERVER5 api7 otherapi6\r\n')
+  await expect(results).toHaveCount(1)
+  await action('仅搜索已打开的文件').click()
+  await expect(results).toHaveCount(2)
+  await action('全部替换').click()
+  await expect(search).toContainText('替换 2 个文件中的 2 处匹配')
+  await fs.writeFile(others, 'external')
+  await action('确认替换').click()
+  await expect(page.getByText(/已跳过 1 个文件/)).toBeVisible()
+  expect(await fs.readFile(source, 'utf8')).toBe('💡\r\n中 SERVER5 server7 otherapi6\r\n')
+  expect(await fs.readFile(others, 'utf8')).toBe('external')
+  expect(await fs.readFile(path.join(directory, 'ignored.ts'), 'utf8')).toBe('api9')
+  await expect(search).toContainText('无匹配项')
+  const editor = area.getByTestId('workbench-text-editor')
+  await area.getByTestId('document-mode-edit').click()
+  const autoSave = area.getByRole('switch', { name: '自动保存', exact: true })
+  if (await autoSave.isChecked())
+    await autoSave.click()
+  await expect(editor.locator('.view-lines')).toContainText('SERVER5')
+  await editor.locator('.view-lines').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('Pending draft')
+  await expect(area.locator('.file-editor')).toHaveAttribute('data-dirty', 'true')
+  await query.fill('server7')
+  await search.getByPlaceholder('替换', { exact: true }).fill('updated')
+  await expect(results.locator('ins')).toHaveText('updated')
+  await action('全部替换').click()
+  await action('确认替换').click()
+  await expect(page.getByText(/已跳过 1 个文件.*demo\.ts/)).toBeVisible()
+  await expect(editor.locator('.view-lines')).toContainText('Pending draft')
+  expect(await fs.readFile(source, 'utf8')).toBe('💡\r\n中 SERVER5 server7 otherapi6\r\n')
+  await area.locator('[data-file-tab="demo.ts"]').click({ button: 'right' })
+  await page.locator('.n-dropdown-menu:visible').getByText('在新标签页中预览', { exact: true }).click()
+  await expect(page.getByTestId('workbench-text-editor').filter({ visible: true }).locator('.view-lines')).toContainText('Pending draft')
+  expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
 test('file editor distinguishes external deletion and recovers without losing unsaved edits', async ({ buddy }) => {
   const instance = await buddy.createInstance('file-missing-recovery')
   const directory = path.join(instance.home, 'documents')
@@ -164,6 +653,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
   const tree = page.getByTestId('context-file-tree')
   const row = name => tree.locator(`[data-path="${name}"]`)
+  await expect(page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })).toBeVisible()
   await row('资料').click()
   await expect(row(`资料/${name}`)).toBeVisible()
   async function command(target, label) {
@@ -206,7 +696,7 @@ test('copy path uses native clipboard text independently from file copy and cut'
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
-test('file loading stays local while directories and documents arrive independently', async ({ buddy }) => {
+test('file loading stays local while directories and documents arrive independently', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('file-loading')
   const directory = path.join(instance.home, 'documents')
   await fs.mkdir(path.join(directory, 'src'), { recursive: true })
@@ -238,6 +728,8 @@ test('file loading stays local while directories and documents arrive independen
     await toggle.click()
   await page.getByTestId('task-context-open-files').click()
   await page.getByTestId('file-space-picker').getByRole('button', { name: /文件树验收/ }).click()
+  const fileTabs = page.getByTestId('task-context-panel').getByRole('tab', { name: path.basename(directory), exact: true })
+  await expect(fileTabs).toHaveAttribute('aria-selected', 'true')
   const tree = page.getByTestId('context-file-tree')
   const placeholder = page.locator('.workspace-explorer .desktop-file-loading__placeholder')
   await expect(tree).toHaveAttribute('aria-busy', 'true')
@@ -247,6 +739,7 @@ test('file loading stays local while directories and documents arrive independen
   const readme = tree.locator('[data-path="README.md"]')
   await expect(readme).toBeVisible()
   await expect(placeholder).toHaveCount(0)
+  await testInfo.attach('directory-tab', { body: await page.getByTestId('task-context-panel').screenshot(), contentType: 'image/png' })
   await src.click()
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await expect(src.locator('.is-loading, .explorer-loading')).toBeVisible()
@@ -265,7 +758,8 @@ test('file loading stays local while directories and documents arrive independen
   await expect(src).toHaveAttribute('aria-busy', 'true')
   await app.evaluate(() => globalThis.fileLoadingGates.get('lexora:buddy:space-files:list:src').resolve())
   await expect(tree.locator('[data-path="src/index.ts"]')).toBeVisible()
-  await page.getByTestId('task-context-panel').getByRole('tab', { name: '文件', exact: true }).first().click()
+  await expect(fileTabs).toHaveCount(2)
+  await fileTabs.first().click()
   await expect(src).not.toHaveAttribute('aria-busy', 'true')
   await expect(tree.locator('[data-path="src/index.ts"]')).toHaveCount(0)
   await src.click()

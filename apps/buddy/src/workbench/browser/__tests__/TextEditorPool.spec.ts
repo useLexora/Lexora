@@ -51,6 +51,23 @@ describe('text editor leases', () => {
     finally { pool.dispose() }
   })
 
+  it('keeps the text model but acquires a document-local widget when a file changes windows', () => {
+    const pool = new TextEditorPool()
+    try {
+      const config = options('unsaved text')
+      const main = pool.acquire(monaco, document.createElement('div'), config)
+      main.release()
+      const secondary = document.implementation.createHTMLDocument('Resources')
+      const moved = pool.acquire(monaco, secondary.createElement('div'), config)
+      expect(moved.editor).not.toBe(main.editor)
+      expect((moved.editor as unknown as Editor).model).toBe(config.model)
+      expect((moved.editor as unknown as Editor).host.ownerDocument).toBe(secondary)
+      moved.release()
+      expect((moved.editor as unknown as Editor).disposed).toBe(true)
+    }
+    finally { pool.dispose() }
+  })
+
   it('disposes both idle and active widgets and rejects acquisition after shutdown', () => {
     const pool = new TextEditorPool()
     const first = pool.acquire(monaco, document.createElement('div'), options('first'))

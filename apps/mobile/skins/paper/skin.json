@@ -1,14 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "paper",
-  "version": 1,
+  "version": 2,
   "name": {
     "zh": "紫笺",
     "en": "Lilac Paper"
   },
   "variants": {
     "light": {
+      "feedbackSurface": "#F2EAF7",
       "connectionSignal": "#73568C",
+      "syncLine": "#875DA6",
       "newTask": {
         "illustration": "images/new-task-light.webp",
         "widthFraction": 0.41,
@@ -17,11 +19,26 @@
         "underlay": "#E2DBEB",
         "offset": 2
       },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#FFFFFF",
+        "surfaceEnd": "#F3ECF9",
+        "activeSurface": "#EAE0F4",
+        "border": "#B8A0CF",
+        "activeBorder": "#875DA6",
+        "icon": "#73568C",
+        "activeIcon": "#543B6E",
+        "underlay": "#E2DBEB",
+        "offset": 1.5,
+        "shadow": "soft"
+      },
       "colors": {},
       "home": null
     },
     "dark": {
+      "feedbackSurface": "#39313F",
       "connectionSignal": "#DDC0F4",
+      "syncLine": "#C8A2DE",
       "newTask": {
         "illustration": "images/new-task-dark.webp",
         "widthFraction": 0.41,
@@ -29,6 +46,19 @@
         "outline": "#A68FBA",
         "underlay": "#4D415E",
         "offset": 2
+      },
+      "returnToLatest": {
+        "corners": "rounded",
+        "surface": "#353140",
+        "surfaceEnd": "#272430",
+        "activeSurface": "#423B4F",
+        "border": "#A68FBA",
+        "activeBorder": "#C8A2DE",
+        "icon": "#DDC0F4",
+        "activeIcon": "#F1E3FC",
+        "underlay": "#4D415E",
+        "offset": 1.5,
+        "shadow": "soft"
       },
       "colors": {},
       "home": null

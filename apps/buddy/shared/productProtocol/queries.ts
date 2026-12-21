@@ -10,7 +10,8 @@ import { userQuestionRequestSchema } from '../questions/userQuestionApi'
 import { publicRunEventSchema } from '../runs/publicRunEvent'
 import { runStatusSchema } from '../runs/runApi'
 import { timestampSchema } from '../runtime/apiValidation'
-import { productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema } from './activityStepDetail'
+import { productActivityImageSchema, productActivityStepTargetSchema, productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema } from './activityStepDetail'
+import { productAttentionSchema } from './attention'
 import { productBuddyAvatarSchema } from './avatars'
 import { productContentSchema } from './content'
 import { PRODUCT_LIMITS } from './limits'
@@ -19,9 +20,13 @@ import { productIdSchema as id, productRevisionSchema as revision } from './scal
 import { productActivityStepsInputSchema, productActivityStepsPageSchema, productOrderedActivityStepsPageSchema, productTurnWindowInputSchema, productTurnWindowSchema } from './turns'
 import { productApprovalDecisionSchema, productApprovalSchema, productMessageSchema, productModelSchema, productModelSnapshotSchema, productProviderSchema, productQueueItemSchema, productResourceSchema, productRunEventSchema, productRunSchema } from './views'
 
+import { productWorkbenchListFields } from './workbench'
+
 export { productRunSchema } from './views'
 
 export const productPageInputSchema = z.object({ limit: z.number().int().min(1).max(PRODUCT_LIMITS.pageItems).default(PRODUCT_LIMITS.pageItems), cursor: z.string().max(4096).nullable().default(null) }).strict()
+export const productWorkbenchListInputSchema = productPageInputSchema.extend(productWorkbenchListFields)
+export const productAttentionListInputSchema = productPageInputSchema.extend({ conversationId: id.optional() })
 export function productPageSchema<T extends ZodType>(item: T) {
   return z.object({ items: z.array(item).max(PRODUCT_LIMITS.pageItems), nextCursor: z.string().max(4096).nullable() }).strict()
 }
@@ -72,8 +77,11 @@ export const productModelControlsSchema = productModelControlsInputSchema.extend
   activeRun: z.object({ runId: id, generation: revision, modelSelection: modelSelectionSchema }).strict().nullable(),
 })
 export const PRODUCT_QUERY_METHODS = {
+  'workbench.listTasks': query(productWorkbenchListInputSchema, productPageSchema(productTaskSummarySchema)),
+  'attention.list': query(productAttentionListInputSchema, productPageSchema(productAttentionSchema)),
   'conversations.readLiveText': query(productReadLiveTextInputSchema, productReadLiveTextResultSchema),
   'conversations.readSavedText': query(productReadSavedTextInputSchema, productReadLiveTextResultSchema),
+  'conversations.readActivityImage': query(productActivityStepTargetSchema, productActivityImageSchema.nullable()),
   'conversations.readActivityStepDetail': query(productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema),
   'conversations.getTurnWindow': query(productTurnWindowInputSchema, productTurnWindowSchema),
   'conversations.listActivitySteps': query(productActivityStepsInputSchema, productActivityStepsPageSchema),
@@ -84,6 +92,7 @@ export const PRODUCT_QUERY_METHODS = {
   'conversations.listMembers': query(productPageInputSchema.extend({ conversationId: id }), productMemberPageSchema),
   'conversations.search': query(productSearchInputSchema, productSearchPageSchema),
   'conversations.getRecentWindow': query(z.object({ conversationId: id, branchId: id }).strict(), productRecentWindowSchema),
+  'runs.getResultAnchor': query(z.object({ conversationId: id, branchId: id, runId: id }).strict(), z.object({ messageId: id, kind: z.enum(['final', 'status']) }).strict()),
   'conversations.getReplyTarget': query(z.object({ conversationId: id, branchId: id, messageId: id }).strict(), z.object({ resultRunId: id.nullable() }).strict()),
   'conversations.getMessageWindow': query(z.object({ conversationId: id, branchId: id, messageId: id, limit: z.number().int().min(2).max(PRODUCT_LIMITS.pageItems).default(50) }).strict(), productMessageWindowSchema),
   'buddies.getAvatars': query(z.object({ buddyIds: z.array(id).min(1).max(PRODUCT_LIMITS.pageItems) }).strict(), z.object({ items: z.array(productBuddyAvatarSchema).max(PRODUCT_LIMITS.pageItems) }).strict()),
@@ -111,6 +120,7 @@ export const PRODUCT_QUERY_METHODS = {
   'taskMarks.states': query(z.object({ conversationIds: z.array(id).max(PRODUCT_LIMITS.pageItems) }).strict(), z.array(productTaskMarkStateSchema).max(PRODUCT_LIMITS.pageItems)),
   'conversations.list': query(productPageInputSchema.extend({ spaceId: id.nullable().optional() }), productPageSchema(productTaskSummarySchema)),
   'conversations.get': query(z.object({ conversationId: id }).strict(), productTaskSchema.nullable()),
+  'conversations.listBranchVersions': query(productPageInputSchema.extend({ conversationId: id }), productPageSchema(productBranchSchema)),
   'conversations.listBranches': query(productPageInputSchema.extend({ conversationId: id }), productPageSchema(productBranchSchema)),
   'composerDrafts.get': query(z.object({ draftId: id }).strict(), productDraftSchema.nullable()),
   'composerDrafts.list': query(productPageInputSchema, productPageSchema(productDraftSchema)),

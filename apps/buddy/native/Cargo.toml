@@ -3,7 +3,7 @@ resolver = "3"
 members = [
   "host",
   "image",
-  "pet"
+  "terminal"
 ]
 
 [workspace.package]

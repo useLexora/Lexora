@@ -74,7 +74,7 @@ function event(type: string, payload: unknown = {}, createdAt = now): AppendBudd
 function history(): AppendBuddyRunEventInput[] {
   return [
     event('run.started'),
-    event('run.progress', { stage: 'thinking' }),
+    event('run.progress', { phase: 'tool_input_generating', toolName: 'write', toolInput: { toolCallId: 'tool-1', target: 'fixture.md', argumentChars: 1024 } }),
     event('message.delta', { messageId: 'answer-1', text: 'Answer' }),
     event('message.completed', { messageId: 'answer-1', role: 'assistant', content: { text: 'Answer' }, stopReason: 'completed' }),
     event('tool.preparing', { toolCallId: 'tool-1' }),
@@ -112,7 +112,7 @@ function history(): AppendBuddyRunEventInput[] {
     }),
     event('future.opaque', { retained: [null, { value: 'unchanged' }] }),
     event('run.completed'),
-    event('run.progress', { stage: 'settled' }),
+    event('run.progress', { phase: 'idle', toolName: null }),
   ]
 }
 

@@ -49,6 +49,22 @@ describe('conversation tree projection', () => {
     expect(messages[0]!.content.userContent.quotes[0]!.text).toContain('original text '.repeat(40))
   })
 
+  it('chooses the branch head by start time then ID even when concurrent siblings finish out of order', () => {
+    const input = {
+      conversationId: 'conversation',
+      activeBranchId: 'main',
+      branches: [{ id: 'main', parentBranchId: null, forkedFromMessageId: null, conversationId: 'conversation', createdAt: '0' }],
+      messages: [message('q', 'main', 'user', null, '1')],
+      runs: [run('b', 'main', 'q', '2', 'running'), run('a', 'main', 'q', '2', 'running'), run('z', 'main', 'q', '1', 'running')],
+    }
+    const tree = projectConversationTree(input)
+    expect(tree.headId).toBe('answer:b')
+    expect(tree.nodes.filter(node => node.active).map(node => node.id)).toEqual(['question:q', 'answer:b'])
+    const completed = projectConversationTree({ ...input, runs: input.runs.map(run => ({ ...run, status: 'completed', completedAt: run.id === 'a' ? '4' : '3' })) })
+    expect(completed.nodes.map(({ id, parentId, active }) => ({ id, parentId, active }))).toEqual(tree.nodes.map(({ id, parentId, active }) => ({ id, parentId, active })))
+    expect(completed.headId).toBe(tree.headId)
+  })
+
   it('shares retried questions, places followups at the selected answer and retains each failed attempt as a separate answer', () => {
     const branches = [
       { id: 'main', parentBranchId: null, forkedFromMessageId: null },
@@ -111,7 +127,7 @@ function run(id: string, branchId: string, triggeringMessageId: string, startedA
     approvalPolicy: 'policy',
     executionProfile: 'workspace_write',
     executionContext: null,
-    completedAt: startedAt,
+    completedAt: status === 'running' || status === 'queued' ? null : startedAt,
     errorCode: null,
     piSessionFile: null,
   }

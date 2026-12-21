@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyI18n'
-
 import type {
   ChatContextUsage,
   ChatContextUsageSegmentKind,
 } from '@/modules/tasks/model/runs/typing'
+
 import { Dismiss16Regular } from '@vicons/fluent'
-import { NButton, NPopover, NProgress } from 'naive-ui'
+import { NButton, NProgress } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
@@ -80,20 +81,19 @@ function formatTokens(value: number): string {
 </script>
 
 <template>
-  <NPopover
+  <ContentWindowPopover
     v-if="usage"
     class="buddy-raw-popover"
     :show="isOpen"
     trigger="click"
     placement="top-end"
-    raw
-    to=".buddy-app"
+    raw to=".buddy-app"
     :show-arrow="false"
     @update:show="updateVisibility"
   >
-    <template #trigger>
+    <template #trigger="triggerProps">
       <button
-        class="desktop-context-usage__trigger grid w-control flex-none place-items-center border-0 rounded-control bg-transparent cursor-pointer p-0 h-control hover:bg-accent-subtle focus-visible:bg-accent-subtle ui-focus-ring"
+        class="desktop-context-usage__trigger grid w-control flex-none place-items-center border-0 rounded-control bg-transparent cursor-pointer p-0 h-control hover:bg-accent-subtle focus-visible:bg-accent-subtle ui-focus-ring" v-bind="triggerProps"
         type="button"
         :aria-label="t('desktop.chat.contextUsageOpen')"
         aria-haspopup="dialog"
@@ -160,7 +160,7 @@ function formatTokens(value: number): string {
         </div>
       </dl>
     </section>
-  </NPopover>
+  </ContentWindowPopover>
 </template>
 
 <style scoped lang="scss">

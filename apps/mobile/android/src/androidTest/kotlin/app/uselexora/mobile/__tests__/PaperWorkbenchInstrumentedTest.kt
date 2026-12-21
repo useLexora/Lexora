@@ -1,6 +1,8 @@
 package app.uselexora.mobile
 
 import app.uselexora.mobile.i18n.mobileText
+import app.uselexora.mobile.protocol.ProtocolFailure
+import app.uselexora.mobile.session.MobileOperationFailure
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -37,15 +40,12 @@ class PaperWorkbenchInstrumentedTest {
         compose.runOnUiThread { MobileAppearance.selectSkin(context, originalSkin) }
     }
 
+    private fun failure(code: String) = MobileOperationFailure.from(ProtocolFailure(code))
+
     private fun state() = MobileUiState().apply {
-        connected = true; connectionLabel = "已连接服务"; deviceLabel = "工作室服务"
+        connected = true; deviceLabel = "工作室服务"
         devices = listOf(MobileDeviceItem("fixture", "工作室服务", "fixture.invalid", selected = true, connected = true))
-        tasksLoaded = true; marksLoaded = true; markedTaskIds = setOf("approval", "reading")
-        tasks = listOf(
-            JSONObject().put("id", "approval").put("activity", "awaiting_approval").put("pendingQuestionCount", 0).put("unread", true),
-            JSONObject().put("id", "question").put("activity", "idle").put("pendingQuestionCount", 2).put("unread", true),
-            JSONObject().put("id", "reading").put("activity", "running").put("pendingQuestionCount", 0).put("unread", true),
-        )
+        overview = WorkbenchCounts(all = 3, approvals = 1, questions = 1, unread = 3, marked = 2)
     }
 
     @Test fun serviceStatusReplacesSpaceFilterAndPreservesServiceSwitching() {
@@ -55,11 +55,11 @@ class PaperWorkbenchInstrumentedTest {
         compose.setContent {
             LexoraTheme(darkTheme = false) {
                 Box(Modifier.width(320.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                    PaperWorkbench(state, emptyList(), { action, _ -> if (action == MobileAction.ChooseSpaceFilter) spaceSelections++ }, { switches++ }, {})
+                    PaperWorkbench(state, { action, _ -> if (action == MobileAction.ChooseSpaceFilter) spaceSelections++ }, { switches++ }, {})
                 }
             }
         }
-        val service = compose.onNodeWithTag("service-selector").fetchSemanticsNode().boundsInRoot
+        val service = compose.onNodeWithTag("service-selector").assertContentDescriptionEquals("${state.deviceLabel} · ${mobileText(R.string.label_connected)}").fetchSemanticsNode().boundsInRoot
         val space = compose.onNodeWithTag("space-filter").assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         val settings = compose.onNodeWithTag("workbench-settings").assertWidthIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         assertEquals(service.center.y, space.center.y, 1f)
@@ -72,10 +72,9 @@ class PaperWorkbenchInstrumentedTest {
             assertEquals(1, spaceSelections)
             state.connected = false
             state.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Retrying
-            state.connectionLabel = "暂时无法连接，正在重试"
         }
         compose.onNodeWithTag("space-filter").assertDoesNotExist()
-        compose.onNodeWithTag("service-state-label", useUnmergedTree = true).assertTextEquals(mobileText(R.string.service_reconnecting)).assertIsDisplayed()
+        compose.onNodeWithTag("service-state-label", useUnmergedTree = true).assertTextEquals(mobileText(R.string.service_connecting)).assertIsDisplayed()
         compose.onNodeWithTag("connection-detail").assertDoesNotExist()
         compose.onNodeWithTag("service-selector").assertHeightIsAtLeast(48.dp)
         capture("service-status-retrying.png")
@@ -83,28 +82,26 @@ class PaperWorkbenchInstrumentedTest {
         compose.runOnIdle {
             assertEquals(1, switches)
             state.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Connecting
-            state.connectionLabel = "正在连接…"
-            state.tasksLoaded = false
+            state.overview = null
         }
         compose.onNodeWithTag("service-state-label", useUnmergedTree = true).assertTextEquals(mobileText(R.string.service_connecting))
-        compose.runOnIdle { state.connected = true; state.tasksLoaded = true; state.connectionLabel = "已连接服务"; state.selectedSpaceId = "studio"; state.selectedSpaceLabel = "工作空间" }
+        compose.runOnIdle { state.connected = true; state.overview = WorkbenchCounts(3, 1, 1, 3, 2); state.selectedSpaceId = "studio"; state.selectedSpaceLabel = "工作空间" }
         compose.onNodeWithTag("connection-detail").assertDoesNotExist()
         compose.onNodeWithText("工作空间").assertIsDisplayed()
         val approvals = compose.onNodeWithTag("home-approvals")
         val syncedTop = approvals.getUnclippedBoundsInRoot().top
-        compose.runOnIdle { state.tasksNeedRefresh = true }
+        compose.runOnIdle { state.synchronization = "SYNCING" }
         assertEquals(syncedTop, approvals.getUnclippedBoundsInRoot().top)
     }
 
     @Test fun stoppedConnectionOpensServiceSwitcherAndOnlineFailureRefreshesTasks() {
         val state = state().apply {
             connected = false
-            taskSyncFailed = true
-            connectionLabel = app.uselexora.mobile.i18n.mobileText(R.string.connection_disconnected)
+            overviewError = mobileText(R.string.mobile_task_update_failed)
         }
         val actions = mutableListOf<MobileAction>()
         var switches = 0
-        compose.setContent { LexoraTheme { PaperWorkbench(state, state.tasks, { action, _ -> actions.add(action) }, { switches++ }, {}) } }
+        compose.setContent { LexoraTheme { PaperWorkbench(state, { action, _ -> actions.add(action) }, { switches++ }, {}) } }
         compose.onNodeWithTag("service-selector").performClick()
         compose.runOnIdle { assertEquals(1, switches) }
         compose.onNodeWithText(app.uselexora.mobile.i18n.mobileText(R.string.mobile_task_update_failed)).assertDoesNotExist()
@@ -114,28 +111,28 @@ class PaperWorkbenchInstrumentedTest {
         compose.runOnIdle { assertEquals(listOf(MobileAction.Refresh), actions) }
     }
 
-    @Test fun darkServiceStatusSupportsLargeTextAndLongFailureDetails() {
+    @Test fun darkServiceStatusKeepsFailureDetailsOutOfTheHomeSelector() {
         val state = state().apply {
             connected = false; devicePlatform = "win32"
             deviceLabel = "工作室的长名称服务"
             connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Unavailable
-            connectionLabel = "设备授权已失效 · 本地输入保留，请重新配对"
+            connectionFailure = failure("NOT_AUTHORIZED")
         }
         compose.setContent {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(androidx.compose.ui.platform.LocalDensity.current.density, 1.5f)) {
                 LexoraTheme(darkTheme = true) {
                     Box(Modifier.width(320.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                        PaperWorkbench(state, state.tasks, { _, _ -> }, {}, {})
+                        PaperWorkbench(state, { _, _ -> }, {}, {})
                     }
                 }
             }
         }
         val bar = compose.onNodeWithTag("service-status-bar").fetchSemanticsNode().boundsInRoot
-        compose.onNodeWithTag("service-selector").assertContentDescriptionContains(state.connectionLabel, substring = true)
+        compose.onNodeWithTag("service-selector").assertContentDescriptionEquals("${state.deviceLabel} · ${mobileText(R.string.service_offline)}")
         compose.onNodeWithTag("service-state-label", useUnmergedTree = true).assertTextEquals(mobileText(R.string.service_offline))
         capture("service-status-dark-large.png")
         compose.runOnIdle {
-            state.connected = true; state.connectionLabel = "已连接服务"
+            state.connected = true; state.connectionFailure = null
             state.selectedSpaceId = "studio"; state.selectedSpaceLabel = "工作空间中的一个长名称"
         }
         val service = compose.onNodeWithTag("service-selector").assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
@@ -148,9 +145,28 @@ class PaperWorkbenchInstrumentedTest {
         compose.onNodeWithTag("home-all-tasks").performScrollTo().assertIsDisplayed().assertHasClickAction()
     }
 
+    @Test fun restrictedTaskOpensTheServiceSwitcherDirectly() {
+        val state = MobileUiState()
+        val actions = mutableListOf<Pair<MobileAction, String?>>()
+        compose.setContent {
+            val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
+            LexoraTheme { MobileShell(state, input, { action, payload -> actions.add(action to payload?.optString("id")) }) {} }
+        }
+        compose.onNodeWithTag("new-task").performClick()
+        compose.onNodeWithTag("service-switcher").assertIsDisplayed()
+        compose.onNodeWithTag("scan-service").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(MobileAction.ScanDevice to null), actions)
+            state.devices = listOf(MobileDeviceItem("studio", "Studio", "studio.invalid"))
+        }
+        compose.onNodeWithTag("new-task").performClick()
+        compose.onNodeWithTag("service-studio").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.ScanDevice to null, MobileAction.SelectDevice to "studio"), actions) }
+    }
+
     @Test fun onlyManualReconnectConfirmsRecovery() {
         val state = state().apply {
-            connected = false; tasksNeedRefresh = true
+            connected = false
             devices = devices.map { it.copy(connected = false) }
         }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -170,12 +186,15 @@ class PaperWorkbenchInstrumentedTest {
 
     @Test fun serviceSwitcherCentersItsEmptyMessageBelowTheHeader() {
         showServiceSwitcher(MobileUiState())
-        compose.onNodeWithText(mobileText(R.string.label_no_saved_services)).assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.label_no_saved_services)).assertDoesNotExist()
+        compose.onNodeWithText(mobileText(R.string.service_scan_desktop_code)).assertIsDisplayed()
+        compose.onNodeWithTag("manage-services").assertIsDisplayed().assertHasClickAction()
         val area = compose.onNodeWithTag("service-empty-area").fetchSemanticsNode().boundsInRoot
         val message = compose.onNodeWithTag("service-empty-message").fetchSemanticsNode().boundsInRoot
         assertEquals(area.center.x, message.center.x, 1f)
         assertEquals(area.center.y, message.center.y, 1f)
-        compose.onNodeWithTag("scan-service").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithTag("scan-service").assert(hasAnyAncestor(hasTestTag("service-empty-area")))
+            .assertTextContains(mobileText(R.string.label_scan_to_connect)).assertIsDisplayed().assertHasClickAction()
         captureSwitcher("service-switcher-empty.png")
     }
 
@@ -203,6 +222,31 @@ class PaperWorkbenchInstrumentedTest {
         compose.runOnIdle { assertEquals(listOf("second", "first"), targets) }
         compose.runOnIdle { state.devices = state.devices.map { it.copy(selected = false) } }
         for (id in listOf("first", "second")) compose.onNodeWithTag("service-$id").assertIsNotSelected().assertHasClickAction().assertTextContains(mobileText(R.string.service_connect))
+    }
+
+    @Test fun serviceSwitcherOffersOnlyTheRecoveryThatAppliesToTheSelectedService() {
+        val state = MobileUiState().apply {
+            devices = listOf(MobileDeviceItem("studio", "Studio", "studio.invalid", selected = true))
+            connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Unavailable
+            connectionFailure = failure("SOURCE_CHANGED")
+        }
+        val actions = mutableListOf<Pair<MobileAction, String?>>()
+        showServiceSwitcher(state) { action, payload -> actions.add(action to payload?.optString("id")) }
+        val rowText = SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and hasAnyAncestor(hasTestTag("service-studio"))
+        compose.onAllNodes(rowText, useUnmergedTree = true).assertCountEquals(2)
+        val button = compose.onNodeWithTag("connect-service-studio")
+        button.assertTextContains(mobileText(R.string.service_connect)).performClick()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.SelectDevice to "studio"), actions) }
+        for ((code, reason, scan) in listOf(
+            Triple("NOT_AUTHORIZED", R.string.service_authorization_expired, R.string.service_pair_again),
+            Triple("TLS_IDENTITY_MISMATCH", R.string.service_identity_mismatch, R.string.service_check_code),
+        )) {
+            compose.runOnIdle { state.connectionFailure = failure(code); actions.clear() }
+            compose.onAllNodes(rowText, useUnmergedTree = true).assertCountEquals(3)
+            compose.onNodeWithText(mobileText(reason)).assertIsDisplayed()
+            button.assertTextContains(mobileText(scan)).performClick()
+            compose.runOnIdle { assertEquals(listOf(MobileAction.ScanDevice to null), actions) }
+        }
     }
 
     @Test fun serviceSwitcherShowsLiveConnectionStateIndependentlyOfTheSelectedBorder() {
@@ -279,7 +323,7 @@ class PaperWorkbenchInstrumentedTest {
         compose.setContent {
             LexoraTheme(darkTheme = false) {
                 Box(Modifier.width(360.dp).height(780.dp).background(MaterialTheme.colorScheme.background)) {
-                    PaperWorkbench(state(), emptyList(), { _, _ -> }, {}, {})
+                    PaperWorkbench(state(), { _, _ -> }, {}, {})
                 }
             }
         }

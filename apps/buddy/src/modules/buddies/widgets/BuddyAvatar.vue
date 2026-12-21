@@ -28,5 +28,5 @@ function onError() {
 </script>
 
 <template>
-  <img :src="source" alt="" class="shrink-0 rounded-full object-cover" draggable="false" @error="onError">
+  <img loading="lazy" :src="source" alt="" class="shrink-0 rounded-full object-cover" draggable="false" @error="onError">
 </template>

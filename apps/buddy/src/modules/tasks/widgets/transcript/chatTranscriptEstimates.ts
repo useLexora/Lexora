@@ -14,7 +14,7 @@ export interface ChatTranscriptEstimateLayout {
 
 export function readChatTranscriptEstimateLayout(element: HTMLElement, width: number): ChatTranscriptEstimateLayout {
   const style = getComputedStyle(element)
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  const rem = Number.parseFloat(getComputedStyle(element.ownerDocument.documentElement).fontSize) || 16
   function pixels(property: string, fallback: number) {
     const value = style.getPropertyValue(property).trim()
     return (Number.parseFloat(value) || fallback) * (value.endsWith('rem') ? rem : 1)
@@ -45,6 +45,8 @@ export function createChatTranscriptEstimator() {
 function estimateRow(row: ChatTranscriptDisplayRow, layout: ChatTranscriptEstimateLayout, text: string, tokens: Token[]): number {
   if (row.kind === 'day-divider')
     return 52
+  if (row.kind === 'agent-turn' && row.turn.status === 'running' && !row.turn.nodes.length)
+    return row.showIdentity === false ? 8 : 44
   if (row.kind !== 'message')
     return row.kind === 'activity' || row.kind === 'compaction' ? 64 : 160
 
@@ -54,7 +56,10 @@ function estimateRow(row: ChatTranscriptDisplayRow, layout: ChatTranscriptEstima
   const materials = message.attachments.length || structured?.resourceSnapshots.length
     || structured?.userContent.quotes?.length || structured?.userContent.resourceQuotes?.length || structured?.userContent.sessionReferences?.length
   const hasPhoto = message.attachments.some(item => item.kind === 'image')
-    || structured?.resourceSnapshots.some(({ localReference }) => localReference?.kind === 'file' && isImageMimeType(localReference.mimeType))
+    || structured?.resourceSnapshots.some(({ localReference, workspaceReference }) => {
+      const reference = workspaceReference ?? localReference
+      return reference?.kind === 'file' && isImageMimeType(reference.mimeType)
+    })
   const mediaHeight = materials ? (hasPhoto ? 130 : 76) : 0
   if (message.role === 'user') {
     const lines = wrappedLines(text, Math.min(42 * rem, width * 0.92) - 1.9 * rem, fontSize)

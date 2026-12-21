@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{ language: BuddyLocale, preview: string, disabled: boolean }>()
+
 const emit = defineEmits<{ cancel: [], locate: [] }>()
+
 const { t } = useBuddyI18n(() => props.language)
 </script>
 
@@ -19,14 +22,14 @@ const { t } = useBuddyI18n(() => props.language)
       <NButton size="tiny" quaternary :disabled="disabled" @click="emit('locate')">
         {{ t('desktop.chat.locateFollowup') }}
       </NButton>
-      <NTooltip placement="top">
+      <ContentWindowTooltip placement="top">
         <template #trigger>
           <NButton size="tiny" quaternary :disabled="disabled" @click="emit('cancel')">
             {{ t('desktop.chat.cancelFollowup') }}
           </NButton>
         </template>
         {{ t('desktop.chat.cancelFollowupHint') }}
-      </NTooltip>
+      </ContentWindowTooltip>
     </div>
     <p class="m-0 truncate text-fg" data-testid="followup-source-preview">
       {{ preview || t('desktop.chat.followupSource') }}

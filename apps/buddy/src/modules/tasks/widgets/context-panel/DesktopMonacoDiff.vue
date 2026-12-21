@@ -10,6 +10,7 @@ const props = defineProps<{
   path: string
   wrap?: boolean
   sideBySide?: boolean
+  showWhitespaceChanges?: boolean
   fitContent?: boolean
   initialHeight?: number
   viewState?: editor.IDiffEditorViewState | null
@@ -28,6 +29,7 @@ const { failed, loading } = useMonacoDiff({
   original: computed(() => props.before),
   path: computed(() => props.path),
   wrap: computed(() => props.wrap ?? false),
+  showWhitespaceChanges: props.showWhitespaceChanges,
   sideBySide: computed(() => props.sideBySide ?? true),
   getViewState: () => props.viewState ?? null,
   onViewState: state => emit('viewState', state),

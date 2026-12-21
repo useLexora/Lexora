@@ -5,6 +5,7 @@ import type { LocalTurnStart } from '@buddy-shared/conversation/chatApi'
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { LocalConversation, LocalConversationBranch } from '@buddy-shared/conversation/conversationApi'
 import type { LocalRun } from '@buddy-shared/runs/runApi'
+import type { OpenTaskBranch } from '../../contracts'
 import type { ComposerTarget } from '../composer/useComposerTarget'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
@@ -15,13 +16,16 @@ import type { TaskIndexData } from '@/modules/tasks/state/task-index/useTaskInde
 import type { RuntimeSupervisorStore } from '@/platform/runtime/useRuntimeSupervisorStore'
 import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { buddyComposerDraftScopeKey } from '@buddy-shared/conversation/composerDraft'
-import { computed, readonly, shallowRef } from 'vue'
+import { computed, readonly, shallowReactive, shallowRef } from 'vue'
+import { translateBuddy } from '@/i18n/buddyI18n'
 import {
   createRequestFingerprint,
   createRequestIdRegistry,
 } from '@/modules/tasks/model/requests/chatRequestIdentity'
-import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
+import { readChatCommandFailure, resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { getChatMessageText, getChatMessageUserContent } from '../../model/transcript/chatMessageContent'
+import { remapUserContentResources } from '../composer/restoreHistoryInput'
+import { useChatBranchNavigation } from './useChatBranchNavigation'
 
 interface ValueRef<T> {
   readonly value: T
@@ -29,7 +33,7 @@ interface ValueRef<T> {
 
 export interface UseChatBranchMutationsOptions {
   flushModelSelection?: () => Promise<boolean>
-  openBranch?: (conversationId: string, branchId: string, options?: { editMessageId?: string, beside?: boolean }) => Promise<boolean>
+  openBranch?: OpenTaskBranch
   activeRun: ValueRef<LocalRun | null>
   activeConversation?: ValueRef<LocalConversation | null>
   api: {
@@ -63,8 +67,12 @@ export interface UseChatBranchMutationsOptions {
 }
 
 export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
-  const isMutatingBranch = shallowRef(false)
+  const isWritingBranch = shallowRef(false)
+  const navigation = useChatBranchNavigation(options, isWritingBranch, refreshAcceptedBranchState)
+  const isMutatingBranch = computed(() => isWritingBranch.value || navigation.isNavigating.value)
   const editingMessage = options.composerTarget.editing
+  const editRecoveries = shallowReactive(new Map<string, { recoveryId: string, message: string }>())
+  const editRecovery = computed(() => editingMessage.value ? editRecoveries.get(options.drafts.draftId.value) ?? null : null)
   const requestIds = createRequestIdRegistry()
   const canRunBranchMutation = computed(() =>
     options.runtimeSupervisor.runtimeState.value.status === 'ready'
@@ -78,50 +86,6 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
   )
   const canMutateBranch = computed(() => canRunBranchMutation.value && editingMessage.value === null)
 
-  async function activateBranch(branchId: string, beside = false) {
-    const conversationId = options.session.activeConversationId.value
-    if (!conversationId || isMutatingBranch.value || options.isSending.value || editingMessage.value)
-      return false
-    if (branchId === options.session.activeBranchId.value) {
-      options.composerTarget.cancelFollowup()
-      return true
-    }
-    if (!options.session.branches.value.some(branch => branch.id === branchId))
-      return false
-
-    options.composerTarget.cancelFollowup()
-    const navigationVersion = options.session.generation()
-    const sourceBranchId = options.session.activeBranchId.value
-    const isSourceViewCurrent = () => options.session.isCurrent(
-      navigationVersion,
-      conversationId,
-    ) && options.session.activeBranchId.value === sourceBranchId
-    isMutatingBranch.value = true
-    let ownsMutation = true
-    options.setErrorMessage(null)
-    try {
-      if (!await options.persistWorkspaceState() || !isSourceViewCurrent())
-        return false
-      if (options.openBranch) {
-        isMutatingBranch.value = false
-        ownsMutation = false
-        return await options.openBranch(conversationId, branchId, { beside })
-      }
-      options.session.setActiveBranch(branchId)
-      await refreshAcceptedBranchState(conversationId)
-      return true
-    }
-    catch (error) {
-      if (isSourceViewCurrent())
-        setNormalizedError(error)
-      return false
-    }
-    finally {
-      if (ownsMutation)
-        isMutatingBranch.value = false
-    }
-  }
-
   async function editUserMessage(userMessageId: string, sourceBranchId?: string) {
     const conversationId = options.session.activeConversationId.value
     if (!conversationId || !canMutateBranch.value)
@@ -130,16 +94,16 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       if (options.openBranch) {
         const generation = options.session.generation()
         const previousBranchId = options.session.activeBranchId.value
-        if (!options.session.branches.value.some(branch => branch.id === sourceBranchId)
+        if (!previousBranchId || !options.session.branches.value.some(branch => branch.id === sourceBranchId)
           || !await options.persistWorkspaceState()
-          || !options.session.isCurrent(generation, conversationId, previousBranchId ?? undefined)) {
+          || !options.session.isCurrent(generation, conversationId, previousBranchId)) {
           return false
         }
-        return options.openBranch(conversationId, sourceBranchId, { editMessageId: userMessageId })
+        return options.openBranch(conversationId, sourceBranchId, { sourceBranchId: previousBranchId, editMessageId: userMessageId })
       }
       const generation = options.session.generation()
       if (!await options.persistWorkspaceState() || !options.session.isCurrent(generation, conversationId)
-        || !await activateBranch(sourceBranchId) || options.session.activeConversationId.value !== conversationId
+        || !await navigation.activateBranch(sourceBranchId) || options.session.activeConversationId.value !== conversationId
         || options.session.activeBranchId.value !== sourceBranchId) {
         return false
       }
@@ -150,7 +114,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     let sourceMessage = options.runSync.messages.value.find(message => message.id === userMessageId)
     if (!sourceMessage) {
       const generation = options.session.generation()
-      isMutatingBranch.value = true
+      isWritingBranch.value = true
       options.setErrorMessage(null)
       try {
         const detail = await options.api.conversations.getNodeDetail({ conversationId, kind: 'question', messageId: userMessageId })
@@ -165,7 +129,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
         return false
       }
       finally {
-        isMutatingBranch.value = false
+        isWritingBranch.value = false
       }
     }
     const selectedModel = options.modelSelection.selectedModel.value
@@ -192,7 +156,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       conversationId,
       parentBranchId,
     ) && options.composerTarget.editing.value?.userMessageId === userMessageId
-    isMutatingBranch.value = true
+    isWritingBranch.value = true
     options.setErrorMessage(null)
     const resourceIdMap = new Map<string, string>()
     try {
@@ -233,7 +197,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       return false
     }
     finally {
-      isMutatingBranch.value = false
+      isWritingBranch.value = false
     }
   }
 
@@ -258,7 +222,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     const { conversationId, branchId: parentBranchId, userMessageId } = editing
     const editScopeKey = buddyComposerDraftScopeKey(editing)
     const sourceIndex = options.runSync.messages.value.findIndex(message => message.id === userMessageId)
-    const forkedFromMessageId = sourceIndex > 0 ? options.runSync.messages.value[sourceIndex - 1]!.id : null
+    const forkedFromMessageId = sourceIndex > 0 ? options.runSync.messages.value.slice(0, sourceIndex).findLast(message => message.role !== 'tool')?.id ?? null : null
     if (
       options.session.activeConversationId.value !== conversationId
       || options.session.activeBranchId.value !== parentBranchId
@@ -267,7 +231,8 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     }
     const navigationVersion = options.session.generation()
     const isSourceViewCurrent = () => options.session.isCurrent(navigationVersion, conversationId, parentBranchId)
-    isMutatingBranch.value = true
+    let submitted: { draftId: string, operationKey: string } | undefined
+    isWritingBranch.value = true
     options.setErrorMessage(null)
     try {
       options.drafts.setUserContent(payload.userContent ?? createBuddyUserContent(payload.content))
@@ -283,13 +248,15 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
         userMessageId,
       }
       const operationKey = `edit:${await createRequestFingerprint(requestInput)}`
-      const requestId = requestIds.resolve(operationKey)
-      if (options.activeConversation?.value?.archivedAt || !isSourceViewCurrent())
+      if (options.activeConversation?.value?.archivedAt || !isSourceViewCurrent() || editingMessage.value !== editing)
         return false
+      submitted = { draftId: draft.draftId, operationKey }
+      const requestId = requestIds.resolve(operationKey)
       const turn = await options.api.chat.editUserMessage({ ...requestInput, requestId })
       if (!turn.draftReceipt)
         throw new Error('Edited turn did not commit its Composer draft')
       requestIds.release(operationKey)
+      editRecoveries.delete(draft.draftId)
       const branch: LocalConversationBranch = {
         conversationId,
         createdAt: turn.run.startedAt,
@@ -321,12 +288,22 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       return true
     }
     catch (error) {
-      if (isSourceViewCurrent())
-        setNormalizedError(error)
+      const failure = readChatCommandFailure(error)
+      if (submitted && failure?.disposition === 'not_applied') {
+        requestIds.release(submitted.operationKey)
+        editRecoveries.delete(submitted.draftId)
+      }
+      const message = submitted && failure?.disposition === 'indeterminate'
+        ? translateBuddy(options.language.value, 'desktop.recovery.editUnknown')
+        : resolveLocalChatErrorMessage(error, options.language.value)
+      if (submitted && failure?.recoveryId)
+        editRecoveries.set(submitted.draftId, { recoveryId: failure.recoveryId, message })
+      else if (isSourceViewCurrent() && editingMessage.value === editing)
+        options.setErrorMessage(message)
       return false
     }
     finally {
-      isMutatingBranch.value = false
+      isWritingBranch.value = false
     }
   }
 
@@ -343,18 +320,18 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       conversationId,
       parentBranchId,
     )
-    const operationKey = `regenerate:${conversationId}:${parentBranchId}:${sourceRunId}`
-    const requestId = requestIds.resolve(operationKey)
-    isMutatingBranch.value = true
+    let operationKey: string | undefined
+    isWritingBranch.value = true
     options.setErrorMessage(null)
     try {
       if (options.flushModelSelection && !await options.flushModelSelection())
         return false
       if (!isSourceViewCurrent() || options.activeConversation?.value?.archivedAt)
         return false
+      operationKey = `regenerate:${conversationId}:${parentBranchId}:${sourceRunId}`
       const turn = await options.api.chat.regenerateAssistant({
         conversationId,
-        requestId,
+        requestId: requestIds.resolve(operationKey),
         sourceRunId,
       })
       requestIds.release(operationKey)
@@ -383,12 +360,14 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       return true
     }
     catch (error) {
+      if (operationKey && readChatCommandFailure(error)?.disposition === 'not_applied')
+        requestIds.release(operationKey)
       if (isSourceViewCurrent())
         setNormalizedError(error)
       return false
     }
     finally {
-      isMutatingBranch.value = false
+      isWritingBranch.value = false
     }
   }
 
@@ -423,30 +402,18 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
   }
 
   return {
-    activateBranch,
+    activateBranch: navigation.activateBranch,
+    canBeginFollowup: computed(() => navigation.canNavigateBranches.value && !options.activeConversation?.value?.archivedAt),
+    canNavigateBranches: navigation.canNavigateBranches,
+    isWritingBranch: readonly(isWritingBranch),
     cancelEditUserMessage,
     canMutateBranch: readonly(canMutateBranch),
     editUserMessage,
+    editRecovery: readonly(editRecovery),
     editingMessageId: computed(() => editingMessage.value?.userMessageId ?? null),
     isMutatingBranch: readonly(isMutatingBranch),
     regenerateAssistant,
     submitEditedMessage,
-  }
-}
-
-function remapUserContentResources(
-  content: BuddyUserContentV1,
-  ids: ReadonlyMap<string, string>,
-): BuddyUserContentV1 {
-  return {
-    ...content,
-    body: content.body.map(paragraph => ({
-      ...paragraph,
-      content: paragraph.content.map(node => node.type === 'resource_ref'
-        ? { ...node, resourceId: ids.get(node.resourceId) ?? node.resourceId }
-        : node),
-    })),
-    panelResourceIds: content.panelResourceIds.map(id => ids.get(id) ?? id),
   }
 }
 

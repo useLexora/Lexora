@@ -2,13 +2,13 @@
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Chat20Regular } from '@vicons/fluent'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { vContentWindowDrop } from '@/platform/desktop/contentWindowDragZones'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
   taskId?: string | null
   viewMode?: 'chat' | 'canvas'
-  canToggleCanvas: boolean
   language: BuddyLocale
   title: string
 }>()
@@ -20,25 +20,20 @@ const { t } = useBuddyI18n(() => props.language)
 </script>
 
 <template>
-  <header class="desktop-chat-workspace-header flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header" data-theme-surface="header">
-    <div class="desktop-chat-workspace-header__copy grid min-w-0 flex-1 gap-[0.05rem] select-none">
+  <header v-content-window-drop="{ kind: 'task' }" data-content-tab-strip="task" class="desktop-chat-workspace-header flex flex-none items-center justify-between gap-[0.85rem] border-b-1 border-b-solid border-b-border bg-surface pt-0 pr-3 pb-0 pl-4 h-region-header" data-theme-surface="header">
+    <div class="desktop-chat-workspace-header__copy flex h-full min-w-0 flex-1 items-center gap-[0.05rem] select-none">
       <slot name="title">
         <strong>{{ title }}</strong>
       </slot>
     </div>
 
-    <div class="flex min-w-0 flex-none items-center gap-[0.18rem]">
+    <div class="desktop-chat-workspace-header__actions flex min-w-0 flex-none items-center gap-[0.18rem]">
       <WorkbenchMenu target="task.actions" :task-id="taskId" />
       <slot name="leadingActions" />
       <button
-        v-if="canToggleCanvas"
-        class="desktop-chat-workspace-header__icon-button grid w-8 h-8 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring disabled:cursor-not-allowed disabled:opacity-42"
-        :class="{ 'is-active': viewMode === 'canvas' }"
-        data-testid="conversation-canvas-toggle"
-        type="button"
-        :aria-label="viewMode === 'canvas' ? t('desktop.canvas.chatView') : t('desktop.canvas.view')"
-        :aria-pressed="viewMode === 'canvas'"
-        @click="emit('toggleCanvas')"
+        class="desktop-chat-workspace-header__icon-button grid w-8 h-8 flex-none place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer ui-focus-ring"
+        :class="{ 'is-active': viewMode === 'canvas' }" data-testid="conversation-canvas-toggle" type="button"
+        :aria-label="t(viewMode === 'canvas' ? 'desktop.canvas.chatView' : 'desktop.canvas.view')" :aria-pressed="viewMode === 'canvas'" @click="emit('toggleCanvas')"
       >
         <DesktopIcon v-if="viewMode === 'canvas'" :component="Chat20Regular" />
         <DesktopIcon v-else>
@@ -68,10 +63,32 @@ const { t } = useBuddyI18n(() => props.language)
   }
 }
 
+@container task-pane (max-width: 14rem) {
+  .desktop-chat-workspace-header {
+    display: grid;
+    gap: 0;
+    height: auto;
+    padding-inline: 0.25rem;
+  }
+
+  .desktop-chat-workspace-header__copy {
+    height: 2rem;
+    padding-inline: 0.5rem;
+  }
+
+  .desktop-chat-workspace-header__actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0;
+  }
+}
+
 .desktop-chat-workspace-header__icon-button {
   .n-icon {
     font-size: 16px;
   }
+
+  &.is-active { color: var(--buddy-accent-on-surface); background: var(--buddy-accent-surface); }
 
   &:hover:not(:disabled) {
     background: var(--buddy-state-hover);

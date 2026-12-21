@@ -2,9 +2,10 @@
 import type { LocalConnector } from '@buddy-shared/connectors/connectorApi'
 import type { ConnectorToolSummary } from '@buddy-shared/connectors/connectorState'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NEmpty, NInput, NModal, NScrollbar, NTag } from 'naive-ui'
+import { NEmpty, NInput, NScrollbar, NTag } from 'naive-ui'
 import { computed, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 
 const props = defineProps<{ connector: LocalConnector, tools: readonly ConnectorToolSummary[], language: BuddyLocale }>()
 const emit = defineEmits<{ close: [] }>()
@@ -17,7 +18,7 @@ const filtered = computed(() => {
 </script>
 
 <template>
-  <NModal show preset="card" :title="connector.name" :style="{ width: 'min(680px, calc(100vw - 48px))' }" @close="emit('close')" @update:show="value => !value && emit('close')">
+  <ContentWindowModal show preset="card" :title="connector.name" :style="{ width: 'min(680px, calc(100vw - 48px))' }" @close="emit('close')" @update:show="value => !value && emit('close')">
     <p class="text-muted text-[0.83rem] leading-[1.65] mt-0 mr-0 mb-4 ml-0">
       {{ t(connector.runtime.status === 'ready' ? 'desktop.mcp.toolNotice' : 'desktop.mcp.cachedToolNotice') }}
     </p>
@@ -33,7 +34,7 @@ const filtered = computed(() => {
         <p>{{ tool.description }}</p>
       </article>
     </NScrollbar>
-  </NModal>
+  </ContentWindowModal>
 </template>
 
 <style scoped lang="scss">

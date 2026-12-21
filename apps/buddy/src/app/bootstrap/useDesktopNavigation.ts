@@ -1,9 +1,10 @@
 import type { DesktopOpenTarget } from '@buddy-electron/shared/desktopApi'
 import type { LocalRun } from '@buddy-shared/runs/runApi'
+import type { Ref } from 'vue'
 import type { RouteLocationRaw, Router } from 'vue-router'
 import type { NotificationCenterStore } from '@/modules/notifications'
 import type { DesktopNotification } from '@/modules/notifications/contracts'
-import type { TaskSession } from '@/modules/tasks/contracts'
+import type { TaskResultIntent, TaskSession } from '@/modules/tasks/contracts'
 import { useTimeoutFn } from '@vueuse/core'
 import { nextTick, onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { createNotificationActions } from '@/modules/notifications'
@@ -12,11 +13,15 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 interface DesktopNavigationOptions {
   router: Router
   ready: Promise<void>
-  session: Pick<TaskSession, 'activeTaskId' | 'spaceId' | 'navigationVersion' | 'openTask' | 'startTask'>
+  session: Pick<TaskSession, 'activeTaskId' | 'spaceId' | 'navigationVersion' | 'startTask'> & {
+    openTask: (conversationId: string, signal: AbortSignal, branchId?: string) => Promise<void>
+  }
+  activeViewId: Readonly<Ref<string | null>>
+  activeBranchId: Readonly<Ref<string | null>>
   notifications: Pick<NotificationCenterStore, 'markSeen'>
   openUpdate: () => Promise<void>
   getRun: (runId: string) => Promise<RunTarget | null>
-  activateRunBranch: (run: RunTarget) => Promise<boolean>
+  activateRunBranch: (run: RunTarget, signal?: AbortSignal) => Promise<boolean>
   onError: (error: unknown) => void
 }
 
@@ -25,6 +30,7 @@ type RunTarget = Pick<LocalRun, 'conversationId' | 'branchId' | 'triggeringMessa
 export function useDesktopNavigation(options: DesktopNavigationOptions) {
   const { router, session } = options
   const notificationTarget = shallowRef<{ conversationId: string, branchId: string, messageId: string } | null>(null)
+  const resultIntent = shallowRef<TaskResultIntent | null>(null)
   const highlightTimer = useTimeoutFn(() => notificationTarget.value = null, 3_000, { immediate: false })
   let pending: { controller: AbortController, taskId: string | null, spaceId?: string, version: number } | null = null
   let disposed = false
@@ -34,6 +40,7 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     pending = null
     highlightTimer.stop()
     notificationTarget.value = null
+    resultIntent.value = null
   }
 
   const stopNavigationGuard = router.beforeEach((to) => {
@@ -41,9 +48,14 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
       cancel()
   })
   watch([session.activeTaskId, session.spaceId], ([taskId, spaceId]) => {
-    if (pending && session.navigationVersion() !== pending.version && (taskId !== pending.taskId || (pending.spaceId !== undefined && spaceId !== pending.spaceId)))
+    if (pending && (resultIntent.value?.location || session.navigationVersion() !== pending.version) && (taskId !== pending.taskId || (pending.spaceId !== undefined && spaceId !== pending.spaceId)))
       cancel()
-  })
+  }, { flush: 'sync' })
+  watch([options.activeBranchId, options.activeViewId], ([id, viewId]) => {
+    const location = resultIntent.value?.location
+    if (location && (location.branchId !== id || (location.viewId && location.viewId !== viewId)))
+      cancel()
+  }, { flush: 'sync' })
   onScopeDispose(() => {
     disposed = true
     cancel()
@@ -63,18 +75,45 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     }
   }
 
-  async function openTask(conversationId: string, runId?: string) {
+  function openTask(conversationId: string, runId?: string): Promise<void> {
+    return openConversation(conversationId, runId, false)
+  }
+
+  async function openConversation(conversationId: string, runId: string | undefined, result: boolean): Promise<void> {
     await openWorkspace({ taskId: conversationId }, async (signal) => {
-      await session.openTask(conversationId, signal)
-      if (signal.aborted || session.activeTaskId.value !== conversationId || !runId)
+      const version = session.navigationVersion()
+      const stopLookup = runId ? watch([session.activeTaskId, options.activeBranchId, options.activeViewId], cancel, { flush: 'sync' }) : undefined
+      const run = runId ? await options.getRun(runId).finally(stopLookup) : null
+      if (signal.aborted || version !== session.navigationVersion())
         return
-      const run = await options.getRun(runId)
+      await session.openTask(conversationId, signal, run?.conversationId === conversationId ? run.branchId : undefined)
       if (signal.aborted || session.activeTaskId.value !== conversationId || run?.conversationId !== conversationId)
         return
-      if (!await options.activateRunBranch(run) || signal.aborted || session.activeTaskId.value !== conversationId)
+      if (!await options.activateRunBranch(run, signal) || signal.aborted || session.activeTaskId.value !== conversationId)
         return
-      notificationTarget.value = { conversationId, branchId: run.branchId, messageId: run.triggeringMessageId }
-      highlightTimer.start()
+      if (result && resultIntent.value) {
+        if (options.activeBranchId.value === run.branchId) {
+          const viewId = options.activeViewId.value
+          resultIntent.value = { ...resultIntent.value, location: { branchId: run.branchId, triggeringMessageId: run.triggeringMessageId, ...(viewId ? { viewId } : {}) } }
+        }
+      }
+      else {
+        notificationTarget.value = { conversationId, branchId: run.branchId, messageId: run.triggeringMessageId }
+        highlightTimer.start()
+      }
+    }, (signal) => {
+      if (result && runId) {
+        const current = () => !signal.aborted
+        resultIntent.value = {
+          conversationId,
+          resultRunId: runId,
+          current,
+          cancel: () => {
+            if (current())
+              cancel()
+          },
+        }
+      }
     })
   }
 
@@ -82,12 +121,13 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     await openWorkspace({ taskId: null, spaceId }, () => session.startTask(spaceId))
   }
 
-  async function openWorkspace(target: { taskId: string | null, spaceId?: string }, activate: (signal: AbortSignal) => Promise<void>) {
+  async function openWorkspace(target: { taskId: string | null, spaceId?: string }, activate: (signal: AbortSignal) => Promise<void>, start?: (signal: AbortSignal) => void) {
     cancel()
     if (disposed)
       return
     const controller = new AbortController()
     pending = { ...target, controller, version: session.navigationVersion() }
+    start?.(controller.signal)
     try {
       await router.push(desktopRouteLocations.tasks())
       await options.ready
@@ -99,6 +139,10 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
       if (!controller.signal.aborted)
         options.onError(error)
     }
+    finally {
+      if (!controller.signal.aborted && resultIntent.value && !resultIntent.value.location)
+        cancel()
+    }
   }
 
   const actions = createNotificationActions()
@@ -107,6 +151,10 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
   actions.register('open-app-update', options.openUpdate)
 
   async function openNotification(notification: DesktopNotification) {
+    if (notification.kind === 'automation.run.completed' || notification.kind === 'automation.run.failed') {
+      await openConversation(notification.action.conversationId, notification.action.runId, true)
+      return
+    }
     if (notification.attention === 'unseen')
       void options.notifications.markSeen(notification)
     try {
@@ -122,13 +170,14 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     if ('kind' in target)
       await navigate(location)
     else
-      await openTask(target.conversationId, target.runId)
+      await openConversation(target.conversationId, target.runId, target.reveal === 'result')
     await nextTick()
     return !disposed && router.currentRoute.value.path === router.resolve(location).path
       && ('kind' in target || session.activeTaskId.value === target.conversationId)
   }
 
-  return { registerNotificationAction: actions.register, navigate, notificationTarget: readonly(notificationTarget), openNotification, openSpace, openTarget, openTask }
+  const reviewOperation = (recoveryId: string) => actions.dispatch({ type: 'review-operation', recoveryId })
+  return { reviewOperation, registerNotificationAction: actions.register, navigate, resultIntent: readonly(resultIntent), notificationTarget: readonly(notificationTarget), openNotification, openSpace, openTarget, openTask }
 }
 
 export type DesktopNavigation = ReturnType<typeof useDesktopNavigation>

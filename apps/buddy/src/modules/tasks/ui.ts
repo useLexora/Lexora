@@ -12,3 +12,4 @@ export { default as DesktopDraftConflictDialog } from './widgets/workspace/Deskt
 export { default as DesktopTaskEditor } from './widgets/workspace/DesktopTaskEditor.vue'
 export { default as DesktopTaskIndexView } from './widgets/workspace/DesktopTaskIndexView.vue'
 export { default as DesktopTaskViewProvider } from './widgets/workspace/DesktopTaskViewProvider.vue'
+export { registerTaskProjectionRenderer } from './widgets/workspace/registerTaskProjectionRenderer'

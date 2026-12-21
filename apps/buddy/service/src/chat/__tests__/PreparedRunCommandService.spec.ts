@@ -385,8 +385,8 @@ describe('prepared run command atomic persistence', () => {
       const databaseBytes = readFileSync(databasePath)
       const journalBytes = readFileSync(journal)
       expect(capture(() => verifyCommandReceipt({ databasePath, identity: f.command }))).toMatchObject({ errcode: 776 })
-      expect(readFileSync(databasePath)).toEqual(databaseBytes)
-      expect(readFileSync(journal)).toEqual(journalBytes)
+      expect(readFileSync(databasePath).equals(databaseBytes)).toBe(true)
+      expect(readFileSync(journal).equals(journalBytes)).toBe(true)
     }
     finally {
       injected.mockRestore()
@@ -397,8 +397,8 @@ describe('prepared run command atomic persistence', () => {
       const journal = readFileSync(`${databasePath}-journal`)
       for (const opener of [openBuddyMigrationCandidate, openBuddySqliteDatabase])
         expect(() => opener({ databasePath })).toThrow('newer schema version')
-      expect(readFileSync(databasePath)).toEqual(bytes)
-      expect(readFileSync(`${databasePath}-journal`)).toEqual(journal)
+      expect(readFileSync(databasePath).equals(bytes)).toBe(true)
+      expect(readFileSync(`${databasePath}-journal`).equals(journal)).toBe(true)
       return
     }
     const database = openBuddySqliteDatabase({ databasePath })

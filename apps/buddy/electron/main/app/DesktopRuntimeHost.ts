@@ -5,19 +5,20 @@ import type { SpeechProvider } from '../../../shared/speech/speechApi'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { BrowserIntegration } from '../browser/BrowserIntegration'
 import type { registerExtensionIpc } from '../extensions/registerExtensionIpc'
-import type { DesktopFeature } from '../platform/desktopFeatures'
+import type { ImagePreviewSessions } from '../images/registerImageSessionIpc'
 import type { CredentialVault } from '../secrets/CredentialVault'
-import type { DesktopWindowHost } from './DesktopWindowHost'
 import type { DesktopEnvironment } from './typing'
 import { join } from 'node:path'
 import process from 'node:process'
 import { app, powerMonitor } from 'electron'
 import { z } from 'zod'
 import { currentPlatform } from '../../../platform/currentPlatform'
-import { createBuddyNativeEnvironment, resolveBuddyProcessControl, resolveBuddyShellSandbox } from '../../../platform/native/nativeHost'
+import { createBuddyNativeEnvironment, resolveBuddyProcessControl, resolveBuddyShellSandbox, resolveBuddyTerminal } from '../../../platform/native/nativeHost'
 import shellSandbox from '../../../platform/native/shellSandbox.json'
 import { checkSandboxEnvironment } from '../../../platform/process/sandboxDependencies'
 import { setupWindowsSandbox } from '../../../platform/process/windowsSandbox'
+import { resolveServiceResource } from '../../../platform/service/serviceResources'
+import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { currentTarget } from '../../../platform/target'
 import { resolveWindowsPowerShell } from '../../../platform/windows/powerShell'
 import { automationNotifications } from '../../../shared/automation/automationApi'
@@ -29,11 +30,14 @@ import { extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { imageRpc } from '../../../shared/images/imagePreferences'
 import { ocrRpc } from '../../../shared/images/ocrService'
 import { networkPermissionGrantSchema, networkPermissionsRpc } from '../../../shared/permissions/networkPermissionsRpc'
+import { BUDDY_BUILTIN_SKILLS } from '../../../shared/platform'
 import { isLinux } from '../../../shared/platform/identifiers'
+import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { runtimePreferencesRpc } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import { HOST_SPEECH_MODELS } from '../../../shared/speech/speechApi'
 import { installAttachmentProtocol } from '../attachmentProtocol'
+import { installAvatarProtocol } from '../avatarProtocol'
 import { registerBrowserHostRpc } from '../browser/registerBrowserHostRpc'
 import { initializeDesktopConfig } from '../config/initializeDesktopConfig'
 import { LexoraConfigStore } from '../config/LexoraConfigStore'
@@ -48,7 +52,6 @@ import { OcrService } from '../images/OcrService'
 import { DesktopNetwork } from '../network/DesktopNetwork'
 import { HostWebService } from '../network/HostWebService'
 import { registerWebHostRpc } from '../network/registerWebHostRpc'
-import { createDesktopFeatures } from '../platform/desktopFeatures'
 import { installRendererProtocol } from '../rendererProtocol'
 import { createBuddyServiceEnvironment, resolveBuddySearchToolsDirectory } from '../runtime/buddyServiceEnvironment'
 import { forkBuddyServiceProcess } from '../runtime/buddyServiceProcess'
@@ -59,6 +62,7 @@ import { verifySandboxInstallation } from '../sandbox/verifySandboxInstallation'
 import { createCredentialVault } from '../secrets/CredentialVault'
 import { registerCredentialHostRpc } from '../secrets/registerCredentialHostRpc'
 import { withProfileWritesStopped } from '../storage/profileWrites'
+import { SshPasswords } from './SshPasswords'
 
 export class DesktopRuntimeHost {
   openDesktop: ((intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>) | null = null
@@ -70,16 +74,14 @@ export class DesktopRuntimeHost {
   extensionSkills: ReturnType<typeof registerExtensionIpc>['skills'] | null = null
   extensionCapabilities: ReturnType<typeof registerExtensionIpc>['capabilities'] | null = null
   extensionStorage: Pick<ReturnType<typeof registerExtensionIpc>, 'withStoppedStorage'> | null = null
+  readonly imagePreviews: ImagePreviewSessions = new Map()
   readonly contextPanel: ContextPanelHost
   readonly configStore: LexoraConfigStore
   readonly #environment: DesktopEnvironment
-  readonly #windows: DesktopWindowHost
   readonly #browser: BrowserIntegration
   #credentials: CredentialVault | null = null
   #config: LexoraConfig | null = null
-  #features: DesktopFeature[] = []
   #service: Pick<BuddyServiceSupervisor, keyof BuddyServiceSupervisor> | null = null
-  #desktopAvailable = true
   #network: DesktopNetwork | null = null
   #webHost: HostWebService | null = null
   #windowsPowerShell: string | undefined
@@ -89,10 +91,8 @@ export class DesktopRuntimeHost {
   #sandboxCheck: ReturnType<typeof checkSandboxEnvironment> | null = null
   #sandboxSetup: ReturnType<typeof setupWindowsSandbox> | null = null
 
-  constructor(environment: DesktopEnvironment, windows: DesktopWindowHost, browser: BrowserIntegration) {
+  constructor(environment: DesktopEnvironment, browser: BrowserIntegration) {
     this.#environment = environment
-    this.#desktopAvailable = !environment.platformHost
-    this.#windows = windows
     this.#browser = browser
     this.performance = new DesktopPerformanceMonitor(() => ({ metrics: app.getAppMetrics(), proxy: this.network.activity }), environment.events.publish)
     this.configStore = new LexoraConfigStore({ configPath: environment.paths.configPath })
@@ -186,6 +186,9 @@ export class DesktopRuntimeHost {
     const credentials = createCredentialVault({ buddyHome: environment.paths.buddyHome, reportDiagnostic: environment.events.publish })
     await credentials.migrateWindowsProviders()
     this.#credentials = credentials
+    this.sshPasswords = new SshPasswords(environment.paths.buddyHome, resolveBuddyTerminal(nativePaths), credentials, this.#browser.passwords)
+    this.sshHosts = new SshHostStore(environment.paths.buddyHome, undefined, this.sshPasswords)
+    this.#subscriptions.push(() => this.sshPasswords.clear())
     const config = await initializeDesktopConfig(this.configStore, {
       configPath: environment.paths.configPath,
       buddyHome: environment.paths.buddyHome,
@@ -220,14 +223,7 @@ export class DesktopRuntimeHost {
     this.#windowsPowerShell = currentPlatform.shell === 'powershell'
       ? await resolveWindowsPowerShell()
       : undefined
-    const composition = createDesktopFeatures(currentPlatform, {
-      ...nativePaths,
-      diagnostics: environment.diagnostics,
-      report: event => environment.events.publish(event),
-      onOpenDesktop: () => this.#windows.show(),
-      paths: environment.paths,
-    })
-    this.#features = composition.features
+    const skillsRoot = resolveServiceResource(nativePaths, 'skills', 'service/resources/skills')
     const bindPeer = (peer: RuntimeRpcPeerContract) => {
       const sandbox = registerSandboxHostRpc(peer, {
         buddyHome: environment.paths.buddyHome,
@@ -298,12 +294,23 @@ export class DesktopRuntimeHost {
           return {}
         }),
         peer.onRequest(contextPanelRpc.presentBrowser, (params) => {
-          const { buddyId, ...source } = browserPresentationSourceSchema.parse(params)
+          const { buddyId, turn, lookupOnly, ...source } = browserPresentationSourceSchema.parse(params)
           const host = this.#browser.host
           if (!host)
             throw new Error('BROWSER_HOST_UNAVAILABLE')
-          host.ensureAgentSession(source.conversationId, { runId: source.runId, buddyId })
-          return this.contextPanel.execute({ action: 'open', target: { kind: 'browser', source } }, 'harness')
+          const owner = { runId: source.runId, buddyId, ...(turn && { turn }), ...(source.tabId && { tabId: source.tabId }) }
+          let manualSessionId
+          if (lookupOnly) {
+            const state = host.findAgentSession(source.conversationId, owner)
+            if (state && !host.getGuestDescriptor(state.sessionId).owner)
+              manualSessionId = state.sessionId
+            if (!state)
+              throw new Error('BROWSER_TAB_GONE')
+          }
+          else {
+            host.ensureAgentSession(source.conversationId, owner)
+          }
+          return this.contextPanel.execute({ action: 'open', target: { kind: 'browser', source, ...(manualSessionId && { manualSessionId }) } }, 'harness')
         }),
         registerWebHostRpc(peer, this.#webHost!),
         registerBrowserHostRpc(peer, {
@@ -311,7 +318,7 @@ export class DesktopRuntimeHost {
           getHost: () => this.#browser.host,
         }),
         registerCredentialHostRpc(peer, credentials),
-        ...this.#features.map(feature => feature.bindPeer(peer)),
+        this.sshPasswords.register(peer),
       ]
       return () => {
         this.extensionAgent?.releaseAllRuns()
@@ -338,7 +345,8 @@ export class DesktopRuntimeHost {
           ...createBuddyNativeEnvironment(nativePaths),
           ...(this.#windowsPowerShell ? { PI_POWERSHELL_PATH: this.#windowsPowerShell } : {}),
           PI_TOOLS_DIR: resolveBuddySearchToolsDirectory(nativePaths),
-          LEXORA_BUDDY_SKILLS_DIRS: JSON.stringify(composition.builtinSkillsDirectories),
+          ...(!app.isPackaged ? { LEXORA_DEV_WORKSPACE_RUNTIME_DIR: join(app.getAppPath(), workspaceRuntimeChecksumDirectory) } : {}),
+          LEXORA_BUDDY_SKILLS_DIRS: JSON.stringify(BUDDY_BUILTIN_SKILLS.map(name => join(skillsRoot, name))),
         },
         onFatalError,
         captureStderr: output => environment.diagnostics.captureOutput('local-service', output, sourceId),
@@ -365,8 +373,6 @@ export class DesktopRuntimeHost {
     this.#config = config
     if (previous?.cacheWarming !== config.runtime.cacheWarming || previous?.codemode !== config.runtime.codemode || previous?.modelRetryLimit !== config.runtime.modelRetryLimit || previous?.codemodeWorkerLimit !== config.runtime.codemodeWorkerLimit || previous?.codemodeOverflow !== config.runtime.codemodeOverflow || previous?.codemodeClassifierModel?.providerId !== config.runtime.codemodeClassifierModel?.providerId || previous?.codemodeClassifierModel?.modelId !== config.runtime.codemodeClassifierModel?.modelId || previous?.codemodeTextModel?.providerId !== config.runtime.codemodeTextModel?.providerId || previous?.codemodeTextModel?.modelId !== config.runtime.codemodeTextModel?.modelId || previous?.codemodeModelConcurrency !== config.runtime.codemodeModelConcurrency)
       this.#service?.notify(runtimePreferencesRpc.changed, config.runtime)
-    const featureConfig = this.#desktopAvailable && config.desktop.onboardingCompleted ? config : { ...config, pet: { ...config.pet, enabled: false } }
-    await Promise.all(this.#features.map(feature => feature.applyConfig(featureConfig)))
     if (app.isPackaged && this.#environment.paths.profile === 'stable' && previousLaunchAtLogin !== undefined && previousLaunchAtLogin !== config.desktop.launchAtLogin)
       await this.#environment.setAutostart(config.desktop.launchAtLogin)
   }
@@ -392,11 +398,13 @@ export class DesktopRuntimeHost {
     })
     service.start()
     this.performance.start()
-    this.#subscriptions.push(installAttachmentProtocol(service))
+    this.#subscriptions.push(installAttachmentProtocol(service, this.imagePreviews, this.sshHosts), installAvatarProtocol(service))
     this.#subscriptions.push(installRendererProtocol())
   }
 
   ocr!: OcrService
+  sshHosts!: SshHostStore
+  sshPasswords!: SshPasswords
 
   speechModels: (() => Promise<SpeechProvider[]>) | undefined
 
@@ -410,12 +418,6 @@ export class DesktopRuntimeHost {
     if (!this.#credentials)
       throw new Error('Desktop credential vault is not prepared')
     return this.#credentials.read('web', 'tavily')
-  }
-
-  async setDesktopAvailable(value: boolean): Promise<void> {
-    this.#desktopAvailable = value
-    if (this.#config)
-      await this.applyConfig(this.#config)
   }
 
   async publishHostReady(): Promise<void> {
@@ -441,7 +443,6 @@ export class DesktopRuntimeHost {
       () => Promise.all(this.#sandboxCleanup),
       () => this.#webHost?.dispose(),
       () => this.#network?.stop(),
-      ...this.#features.map(feature => () => feature.stop()),
       ...this.#subscriptions.splice(0),
     ]) {
       try {

@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core'
 import { onMounted, onScopeDispose } from 'vue'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 
 const compactionSteps = ['space-short', 'effort', 'space', 'model-short', 'permission', 'model', 'tight'] as const
 
@@ -87,7 +88,8 @@ export function useComposerToolbarLayout(
       schedule()
   })
   useMutationObserver(toolbar, invalidate, { childList: true, characterData: true, subtree: true })
-  useMutationObserver(document.documentElement, invalidate, { attributes: true, attributeFilter: ['style'] })
-  useEventListener(document.fonts, 'loadingdone', invalidate)
+  const { ownerDocument: owner } = useContentWindowScope()
+  useMutationObserver(() => owner.value.documentElement, invalidate, { attributes: true, attributeFilter: ['style'] })
+  useEventListener(() => owner.value.fonts, 'loadingdone', invalidate)
   onScopeDispose(() => cancelAnimationFrame(frame))
 }

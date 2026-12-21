@@ -13,6 +13,7 @@ interface ChangesView {
   expandedKeys: string[]
   collapsedFiles: ReadonlySet<string>
   selectedFileId: string | null
+  scrollTop: number
   wrap: boolean
   sideBySide: boolean
   detail: (Omit<LocalChangeOverview, 'files'> & { files: ChangeFilePresentation[] }) | null
@@ -49,6 +50,7 @@ export function useContextChanges(options: {
         expandedKeys: [],
         collapsedFiles: new Set<string>(),
         selectedFileId: null,
+        scrollTop: 0,
         wrap: false,
         sideBySide: false,
         detail: null,
@@ -80,6 +82,7 @@ export function useContextChanges(options: {
     const scope = view.range === 'turn' ? `turn:${tab.changeSet?.changeSetId}` : `all:${branchId}`
     if (view.loadedScope !== scope) {
       view.detail = null
+      view.scrollTop = 0
       view.loadedScope = scope
     }
     view.loading = !view.detail

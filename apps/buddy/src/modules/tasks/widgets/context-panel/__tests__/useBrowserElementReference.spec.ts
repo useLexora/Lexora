@@ -63,7 +63,23 @@ describe('browser element reference routing lifecycle', () => {
     f.resolve()
     await pending
     expect(f.write).not.toHaveBeenCalled()
-    expect(f.feedback).toHaveBeenCalledWith('unavailable', ...(change === 'target' ? ['A'] : []))
+    expect(f.feedback).toHaveBeenCalledWith('target-changed', ...(change === 'target' ? ['A'] : []))
+  })
+  it('reports missing conversation targets before starting native element picking', async () => {
+    const f = fixture()
+    f.targets.splice(0)
+    await f.picker.toggle()
+    expect(f.api.pickElement).not.toHaveBeenCalled()
+    expect(f.feedback).toHaveBeenCalledWith('no-target')
+  })
+  it.each(['unavailable', 'reject'])('reports page pick failures separately from missing targets (%s)', async (mode) => {
+    const f = fixture()
+    if (mode === 'reject')
+      vi.mocked(f.api.pickElement).mockRejectedValueOnce(new Error('CDP unavailable'))
+    else
+      vi.mocked(f.api.pickElement).mockResolvedValueOnce({ status: 'unavailable' })
+    await f.picker.toggle()
+    expect(f.feedback).toHaveBeenCalledWith('pick-unavailable')
   })
   it('requires explicit selection among multiple independent drafts and freezes candidate identities', async () => {
     const f = fixture(true, null)

@@ -18,7 +18,7 @@ const modelLabelId = useId()
 const modelValueId = useId()
 const connected = computed(() => props.providers.providers.value.filter(provider => provider.added))
 const selectedModelLabel = computed(() => {
-  const model = props.providers.models.value.find(model => modelKey(model) === props.providers.defaultModelId.value)
+  const model = props.providers.chatModelCatalog.models.value.find(model => modelKey(model) === props.providers.defaultModelId.value)
   if (!model)
     return t('onboarding.selectModel')
   const provider = props.providers.providers.value.find(provider => provider.id === model.providerId)
@@ -74,7 +74,7 @@ async function selectModel(value: string) {
         {{ t('desktop.providers.addService') }}
       </NButton>
     </div>
-    <div v-if="providers.models.value.length" class="grid gap-2">
+    <div v-if="providers.chatModelCatalog.models.value.length" class="grid gap-2">
       <span :id="modelLabelId" class="text-[14px] font-600">{{ t('onboarding.model') }}</span>
       <NPopover v-model:show="showModelPicker" trigger="click" placement="bottom-start" raw :show-arrow="false" :disabled="savingModel" to=".buddy-app">
         <template #trigger>
@@ -83,11 +83,11 @@ async function selectModel(value: string) {
             <DesktopIcon :component="ChevronDown16Regular" class="ml-2 shrink-0 text-muted" />
           </NButton>
         </template>
-        <DesktopModelPicker :language="providers.language.value" :models="providers.models.value" :providers="providers.providers.value" :selected-model-id="providers.defaultModelId.value" :disabled="savingModel" @select="selectModel" @keydown.stop />
+        <DesktopModelPicker :language="providers.language.value" :models="providers.chatModelCatalog.models.value" :providers="providers.chatModelCatalog.providers.value" :selected-model-id="providers.defaultModelId.value" :disabled="savingModel" @select="selectModel" @keydown.stop />
       </NPopover>
     </div>
     <p class="m-0 text-[12px] leading-relaxed text-muted">
-      {{ t(providers.models.value.length ? 'onboarding.modelReadyHint' : 'onboarding.modelHint') }}
+      {{ t(providers.chatModelCatalog.models.value.length ? 'onboarding.modelReadyHint' : 'onboarding.modelHint') }}
     </p>
     <DesktopProviderAddDialog v-model:show="showAdd" :provider-settings="providers" :resume-provider-id="resumeId" />
     <DesktopProviderAuthDialog :challenge="providers.authChallenge.value" :provider="authProvider" :language="providers.language.value" @cancel="providers.cancelAuth" @submit="providers.respondToAuth" />

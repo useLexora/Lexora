@@ -15,7 +15,7 @@ import type { RunRepository } from '../storage/runRepository'
 import type { PrepareTurnRequestInput, TurnRequestRepository } from '../storage/turnRequestRepository'
 import type { ChatTurnService, PreparedStartTurnInput } from './ChatTurnService'
 import { createHash, randomUUID } from 'node:crypto'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { createBuddyInputReference } from '../agent/context/BuddyInputReference'
@@ -540,10 +540,9 @@ export class ChatQueueService {
       ...(documents.length ? { documents } : {}),
       messageId: input.userMessageId,
       prompt: input.runInput.prompt,
-      images: input.attachmentBindings.flatMap((binding) => {
-        const metadata = binding.mimeType
-        return metadata?.startsWith('image/') && metadata !== 'image/svg+xml' ? [{ attachmentId: binding.id, mimeType: metadata }] : []
-      }),
+      images: input.attachmentBindings.flatMap(binding => isAttachmentImageMimeType(binding.mimeType)
+        ? [{ attachmentId: binding.id, mimeType: binding.mimeType }]
+        : []),
     })
   }
 
@@ -564,22 +563,33 @@ export class ChatQueueService {
         visited.add(next.buddyId)
         if (next.state !== 'waiting')
           continue
-        if (next.delivery?.mode === 'current' && next.delivery.target) {
+        if (next.delivery?.target) {
           try {
             const pending = this.#options.queue.pending(next)
-            if (pending)
-              this.#options.queue.validateDelivery(pending)
+            if (!pending)
+              continue
+            const source = this.#options.queue.validateDelivery(pending)
+            if (source?.cleanupState === 'degraded') {
+              this.#pauseItem(next)
+              continue
+            }
           }
           catch (error) {
             if (!(error instanceof BuddyServiceError))
               throw error
             this.#pauseItem(next)
+            continue
           }
-          continue
+          if (next.delivery.mode === 'current')
+            continue
         }
         const latest = this.#options.queue.latestRun(current, next.buddyId)
         if (latest?.status === 'failed' || latest?.status === 'cancelled') {
           this.pause(current, next.buddyId)
+          continue
+        }
+        if (!next.delivery && latest?.cleanupState === 'degraded') {
+          this.#pauseItem(next)
           continue
         }
         dispatched = await this.#dispatch(next) || dispatched

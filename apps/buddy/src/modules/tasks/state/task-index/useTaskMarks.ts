@@ -2,7 +2,7 @@ import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkInput } from '@buddy-shared/conversation/taskMarkApi'
 import type { Ref } from 'vue'
-import type { TaskMarks } from '../../contracts'
+import type { TaskMarks, TaskResultObservation } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
@@ -26,7 +26,7 @@ export function useTaskMarks(options: TaskMarksOptions): TaskMarks & { dispose: 
   const loading = shallowRef(false)
   const error = shallowRef<string | null>(null)
   const suppressed = new Map<string, string | null>()
-  const reading = new Set<string>()
+  const reading = new Map<string, { receipt: Promise<boolean>, observers: Set<() => boolean> }>()
   let stopped = false
   let generation = 0
   let mutations = 0
@@ -209,40 +209,45 @@ export function useTaskMarks(options: TaskMarksOptions): TaskMarks & { dispose: 
     })
   }
 
-  async function readResult(conversationId: string, resultRunId: string, readRevision: number): Promise<void> {
-    const state = states.value.get(conversationId)
-    const key = `${conversationId}:${resultRunId}:${readRevision}`
-    if (!state?.unread || state.resultRunId !== resultRunId || state.readRevision !== readRevision
-      || reading.has(key) || suppressed.get(conversationId) === resultRunId) {
-      return
+  async function readResult(conversationId: string, resultRunId: string, readRevision: number, observation?: TaskResultObservation): Promise<boolean> {
+    const eligible = () => {
+      const state = states.value.get(conversationId)
+      return state?.readRevision === readRevision
+        && (observation?.targeted || (state.unread && state.resultRunId === resultRunId))
+        && suppressed.get(conversationId) !== resultRunId && (observation?.current() ?? true)
     }
-    reading.add(key)
-    try {
-      await mutate(async () => {
-        if (suppressed.get(conversationId) === resultRunId)
-          return
-        const previous = states.value.get(conversationId)
-        if (!previous?.unread || previous.readRevision !== readRevision || previous.resultRunId !== resultRunId)
-          return
-        let result: LocalTaskMarkState | undefined
-        try {
-          result = await options.api.setRead({ conversationId, resultRunId, readRevision, read: true })
-        }
-        catch (error) {
-          if (!(error instanceof Error) || parseLocalChatPublicError(error.message)?.code !== 'SOURCE_CHANGED')
-            throw error
-          const [current] = await options.api.states([conversationId])
-          result = current
-          if (current?.unread && current.resultRunId === resultRunId && current.readRevision > readRevision)
-            suppressed.set(conversationId, resultRunId)
-        }
-        if (result)
-          await applyMutationState(result, previous)
-      })
+    if (!eligible())
+      return false
+    const key = JSON.stringify([conversationId, resultRunId, readRevision])
+    const pending = reading.get(key)
+    if (pending) {
+      pending.observers.add(eligible)
+      return pending.receipt
     }
-    finally {
-      reading.delete(key)
-    }
+    const observers = new Set([eligible])
+    let acknowledged = false
+    const receipt = mutate(async () => {
+      const previous = states.value.get(conversationId)
+      if (![...observers].some(check => check()))
+        return
+      let result: LocalTaskMarkState | undefined
+      try {
+        result = await options.api.acknowledgeRunResult({ conversationId, resultRunId, readRevision })
+        acknowledged = true
+      }
+      catch (error) {
+        if (!(error instanceof Error) || parseLocalChatPublicError(error.message)?.code !== 'SOURCE_CHANGED')
+          throw error
+        const [current] = await options.api.states([conversationId])
+        result = current
+        if (current?.unread && current.resultRunId === resultRunId && current.readRevision > readRevision)
+          suppressed.set(conversationId, resultRunId)
+      }
+      if (result)
+        await applyMutationState(result, previous)
+    }).then(() => acknowledged).finally(() => reading.delete(key))
+    reading.set(key, { observers, receipt })
+    return receipt
   }
 
   const stopStateWatch = options.stateSource

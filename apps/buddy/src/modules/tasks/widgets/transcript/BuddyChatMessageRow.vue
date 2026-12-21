@@ -13,10 +13,12 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { getChatAssistantClipboardText } from '../../model/transcript/chatAssistantClipboard'
 import { projectChatMessageActions } from '../../model/transcript/chatMessageActions'
 import {
   getChatMessageDisplayText,
 } from '../../model/transcript/chatMessageContent'
+import { writeChatUserClipboard } from '../../model/transcript/chatUserClipboard'
 import BuddyChatActionToolbar from './BuddyChatActionToolbar.vue'
 import BuddyChatActorProcess from './BuddyChatActorProcess.vue'
 import BuddyChatAgentIdentity from './BuddyChatAgentIdentity.vue'
@@ -24,6 +26,7 @@ import BuddyChatMessageBody from './BuddyChatMessageBody.vue'
 import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
+  activeBranchId: string
   actionsDisabled: boolean
   branchNavigationDisabled?: boolean
   branchNavigator: ChatMessageBranchNavigator | null
@@ -80,6 +83,12 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
   message,
   message.id === props.message.id ? presentedArtifacts.value : [],
 )).join('\n\n'))
+
+async function copyMessage() {
+  if (props.message.role === 'user')
+    return writeChatUserClipboard(props.message, props.activeBranchId, props.language, writeClipboardText)
+  await writeClipboardText(getChatAssistantClipboardText(props.message, presentedArtifacts.value, props.language))
+}
 </script>
 
 <template>
@@ -120,6 +129,9 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
     />
     <BuddyChatActorProcess v-if="processRunId" :run-id="processRunId" :language="language" @open-artifact="emit('openArtifact', $event)" @open-changes="emit('openChanges', $event)" />
     <slot name="before-actions" />
+    <small v-if="turnResult && turnResult.runId !== resultRunId" :data-task-result-run-id="turnResult.runId" class="text-muted">
+      {{ t(`run.status.${turnResult.status}`) }}
+    </small>
     <BuddyChatActionToolbar
       v-if="hasActions"
       :actions="actions"
@@ -128,8 +140,8 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
       class="buddy-chat-message__actions"
       :class="{ 'has-usage': turnUsage, 'has-turn-result': turnResult, 'has-branches': branchNavigator }"
       :data-turn-result-run-id="turnResult?.runId"
-      :data-task-result-run-id="turnResult?.runId"
       :copy-text="messageText"
+      :write-copy="copyMessage"
       :created-at="message.createdAt"
       :language="language"
       :role="message.role"
@@ -148,11 +160,23 @@ const messageText = computed(() => (props.actionMessages ?? [props.message]).map
 <style scoped lang="scss">
 .buddy-chat-message.is-assistant-continuation {
   row-gap: var(--buddy-chat-gap-tight);
+
+  &:first-child {
+    grid-template-rows: minmax(calc(var(--buddy-chat-activity-row-height) + var(--buddy-chat-gap-block)), auto);
+  }
 }
 
 .buddy-chat-message.is-intermediate,
 .buddy-chat-message.is-streaming.is-assistant {
   padding-bottom: var(--buddy-chat-gap-block);
+}
+
+.buddy-chat-message.is-assistant:has(+ .buddy-chat-run-activity) {
+  padding-bottom: var(--buddy-chat-gap-tight);
+
+  &.is-assistant-continuation:first-child {
+    padding-bottom: 0;
+  }
 }
 
 .buddy-chat-message {

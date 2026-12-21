@@ -1,26 +1,24 @@
 import type { LocalExecutionInput, LocalExecutionInputsPage } from '../../../../shared/executions/executionInputReceipt'
-import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionTarget, LocalExecution, LocalExecutionDetail, LocalExecutionEventsPage } from '../../../../shared/executions/executionPresentationApi'
+import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionListRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionTarget, LocalExecution, LocalExecutionDetail, LocalExecutionEventsPage } from '../../../../shared/executions/executionPresentationApi'
 import type { LocalRunTokenUsage } from '../../../../shared/usage/runTokenUsage'
 import type { BuddiesService } from '../../buddies/BuddiesService'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { BuddyRunEvent } from '../../events/BuddyRunEvent'
-import type { RunEventAvailability, RunEventObservation, RunEventReader } from '../../events/RunEventPorts'
+import type { RunEventLogPort } from '../../events/RunEventPorts'
 import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ApprovalRepository } from '../../storage/approvalRepository'
 import type { ArtifactRepository } from '../../storage/artifactRepository'
 import type { ConversationRepository } from '../../storage/conversationRepository'
 import type { ExecutionRepository, ExecutionStateRecord } from '../../storage/executionRepository'
 import type { ExecutionMailboxRecord, MailboxRepository } from '../../storage/mailboxRepository'
-import type { RunRepository } from '../../storage/runRepository'
 import type { UsageRepository } from '../../storage/usageRepository'
 import type { ExecutionCoordinator } from './ExecutionCoordinator'
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../../shared/events/Emitter'
 import { EXECUTION_INPUT_PAGE_SIZE } from '../../../../shared/executions/executionInputReceipt'
-import { executionActivityRequestSchema, executionAnswerSchema, executionEventsRequestSchema, executionInputsRequestSchema, executionScopeSchema, executionSendSchema, executionTargetSchema } from '../../../../shared/executions/executionPresentationApi'
+import { executionActivityRequestSchema, executionAnswerSchema, executionEventsRequestSchema, executionInputsRequestSchema, executionListRequestSchema, executionProgressSummarySchema, executionSendSchema, executionTargetSchema } from '../../../../shared/executions/executionPresentationApi'
 import { toPublicRunEvent } from '../../../../shared/runs/publicRunEvent'
-import { buddyRunProgressSchema } from '../../../../shared/runs/runProgress'
 import { projectRunOutputs } from '../../conversations/projectRunOutputs'
 import { BuddyServiceError, parse } from '../../rpc/runtimeRequest'
 import { toPublicRun } from '../../runs/publicRun'
@@ -29,14 +27,13 @@ import { readExecutionResult } from './readExecutionResult'
 export interface ExecutionPresentationOptions {
   questions?: Pick<UserQuestionService, 'isWaiting' | 'onDidChange'>
   approvals: Pick<ApprovalRepository, 'hasPending'>
-  conversations: Pick<ConversationRepository, 'findById' | 'listBranches' | 'listBranchMessages'>
-  runs: Pick<RunRepository, 'listForTimeline'>
+  conversations: Pick<ConversationRepository, 'findById' | 'listBranches' | 'listVisibleRootIds'>
   executions: Pick<ExecutionRepository, 'find' | 'listTree' | 'isForwardedPublicInput' | 'waitingRunIds'>
   mailbox: Pick<MailboxRepository, 'find' | 'findQuestion' | 'listQuestions' | 'listInputPage'>
   buddies: Pick<BuddiesService, 'get'>
   coordinator: Pick<ExecutionCoordinator, 'onDidChange' | 'answerQuestion' | 'send' | 'cancel'>
   mutations: Pick<MutationCoordinator, 'onDidChange' | 'getRunState'>
-  events: Pick<RunEventReader, 'read' | 'list' | 'listForRuns' | 'listToolCounts'> & Pick<RunEventObservation, 'onDidCommit'> & Partial<Pick<RunEventAvailability, 'getRecoveryFailures'>>
+  events: Pick<RunEventLogPort, 'read' | 'list' | 'listForRuns' | 'listToolCounts' | 'onDidCommit' | 'onDidQuarantine' | 'getRecoveryFailures'>
   artifacts: Pick<ArtifactRepository, 'listForConversation'>
   changes: Pick<ChangeCaptureService, 'listSummariesForRuns'>
   usage: Pick<UsageRepository, 'summarizeForRuns'>
@@ -69,6 +66,7 @@ export class ExecutionPresentationService {
           this.#publish(rootId)
         }, 120))
       }),
+      options.events.onDidQuarantine(failure => this.#publish(options.executions.find(failure.runId)?.run.rootRunId)),
       options.coordinator.onDidChange(change => this.#publish(change.rootRunId)),
       options.mutations.onDidChange(change => this.#publish(options.executions.find(change.runId)?.run.rootRunId)),
     ]
@@ -82,28 +80,30 @@ export class ExecutionPresentationService {
     return { hasBlockingAnswer: this.#options.executions.waitingRunIds(conversationId).some(runId => this.#options.questions?.isWaiting(runId)) }
   }
 
-  list(input: ExecutionScope): LocalExecution[] {
-    const scope = parse(executionScopeSchema, input)
-    const trees = this.#visibleRoots(scope).map(rootId => this.#options.executions.listTree(rootId))
-    const usage = this.#options.usage.summarizeForRuns(trees.flatMap(tree => tree.map(record => record.run.id)))
-    return trees.flatMap((tree) => {
-      const events = this.#options.events.listForRuns(tree.map(record => record.run.id), { latestActivityOnly: true })
-      const tools = this.#options.events.listToolCounts(tree.map(record => record.run.id))
-      return tree.map(record => this.#present(scope, record, tree, events.filter(event => event.runId === record.run.id), tools.get(record.run.id) ?? 0, usage.get(record.run.id) ?? null))
-    })
+  list(input: ExecutionListRequest): LocalExecution[] {
+    const scope = parse(executionListRequestSchema, input)
+    const trees = this.#visibleRoots(scope, scope.rootRunIds).map(rootId => this.#options.executions.listTree(rootId))
+    const ids = trees.flatMap(tree => tree.map(record => record.run.id))
+    const usage = this.#options.usage.summarizeForRuns(ids)
+    const events = Map.groupBy(this.#options.events.listForRuns(ids, { latestActivityOnly: true }), event => event.runId)
+    const tools = this.#options.events.listToolCounts(ids)
+    return trees.flatMap(tree => tree.map(record => this.#present(scope, record, tree, events.get(record.run.id) ?? [], tools.get(record.run.id) ?? 0, usage.get(record.run.id) ?? null)))
   }
 
   inputs(input: ExecutionInputsRequest): LocalExecutionInputsPage {
     const scope = parse(executionInputsRequestSchema, input)
-    const visibleRoots = new Set(this.#visibleRoots(scope))
     const targets = new Map(scope.runIds.map((runId) => {
       const record = this.#options.executions.find(runId)
-      if (!record || record.run.conversationId !== scope.conversationId || !visibleRoots.has(record.run.rootRunId)
+      if (!record || record.run.conversationId !== scope.conversationId
         || (record.run.executionKind !== 'root' && record.run.executionKind !== 'actor_child')) {
         throw new BuddyServiceError('VALIDATION_FAILED')
       }
       return [runId, record] as const
     }))
+    const roots = [...targets.values()].map(record => record.run.rootRunId)
+    const visibleRoots = new Set(this.#visibleRoots(scope, roots))
+    if (roots.some(id => !visibleRoots.has(id)))
+      throw new BuddyServiceError('VALIDATION_FAILED')
     const page = this.#options.mailbox.listInputPage(scope.runIds, { offset: scope.offset, limit: EXECUTION_INPUT_PAGE_SIZE })
     return {
       inputs: page.records.flatMap((message) => {
@@ -218,18 +218,15 @@ export class ExecutionPresentationService {
     return null
   }
 
-  #visibleRoots(scope: ExecutionScope): string[] {
+  #visibleRoots(scope: ExecutionScope, rootRunIds?: string[]): string[] {
     const conversation = this.#options.conversations.findById(scope.conversationId)
     if (!conversation || conversation.deletedAt || !this.#options.conversations.listBranches(scope.conversationId).some(branch => branch.id === scope.branchId))
       throw new BuddyServiceError('VALIDATION_FAILED')
-    const messages = this.#options.conversations.listBranchMessages(scope.conversationId, scope.branchId)
-    return this.#options.runs.listForTimeline(scope.conversationId, scope.branchId, messages.filter(message => message.role === 'user').map(message => message.id), messages.flatMap(message => message.runId ? [message.runId] : []))
-      .filter(run => run.executionKind === 'root')
-      .map(run => run.id)
+    return this.#options.conversations.listVisibleRootIds(scope.conversationId, scope.branchId, rootRunIds)
   }
 
   #requireTarget(target: ExecutionTarget): ExecutionStateRecord {
-    if (!this.#visibleRoots(target).includes(target.rootRunId))
+    if (!this.#visibleRoots(target, [target.rootRunId]).includes(target.rootRunId))
       throw new BuddyServiceError('VALIDATION_FAILED')
     const record = this.#options.executions.find(target.runId)
     if (!record || record.run.rootRunId !== target.rootRunId || record.run.conversationId !== target.conversationId)
@@ -261,10 +258,10 @@ export class ExecutionPresentationService {
 
   #present(scope: ExecutionScope, record: ExecutionStateRecord, tree: readonly ExecutionStateRecord[], events: readonly BuddyRunEvent[], toolCount: number, usage: LocalRunTokenUsage | null): LocalExecution {
     const { run } = record
-    const quarantined = this.#options.events.getRecoveryFailures?.().some(failure => failure.runId === run.id
-      || (run.id === run.rootRunId && tree.some(child => child.run.id === failure.runId))) ?? false
+    const quarantined = this.#options.events.getRecoveryFailures().some(failure => failure.runId === run.id
+      || (run.id === run.rootRunId && tree.some(child => child.run.id === failure.runId)))
     const progressEvent = events.findLast(event => event.type === 'run.progress')
-    const parsedProgress = buddyRunProgressSchema.safeParse(progressEvent?.payload)
+    const parsedProgress = executionProgressSummarySchema.safeParse(progressEvent?.payload)
     const progress = parsedProgress.success ? parsedProgress.data : null
     const mutations = this.#options.mutations.getRunState(run.id)
     const questions = this.#options.mailbox.listQuestions(run.id).flatMap((message) => {

@@ -5,15 +5,18 @@ import type { RunEventWriter } from '../../events/RunEventPorts'
 import type { BuddyUsagePurpose } from '../../usage/recordPiUsage'
 import type { UsageService } from '../../usage/UsageService'
 import type { BuddySessionEventSource } from '../sessions/ReusableBuddySession'
+import type { PiToolInputObservation } from './piToolInputProgress'
 import type { BuddyProjectedEvent, PiEventProjection } from './projectPiEvent'
 import { safeDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { RunEventLogUnavailableError } from '../../events/RunEventFailure'
 import { isShellToolName } from '../extensions/piBuiltinTools'
 import { BufferedRunEventWriter } from './BufferedRunEventWriter'
 import { PiApplicationObserver } from './PiApplicationObserver'
+import { observePiToolInput } from './piToolInputProgress'
 import {
   createPiEventProjectionState,
   projectPiEvent,
+  projectPiToolInput,
   projectToolExecutionAuthorized,
   projectToolExecutionDenied,
 } from './projectPiEvent'
@@ -232,6 +235,10 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
 
   #enqueueEvent(event: AgentSessionEvent): void {
     const observedAt = Date.now()
+    // Pi shares the mutable partial message across updates; queue only the observed input metadata.
+    const input = event.type === 'message_update' ? observePiToolInput(event.assistantMessageEvent) : null
+    if (input)
+      return this.#enqueueToolInput(input, observedAt)
     const message = this.#recordEventUsage && event.type === 'message_start' && event.message.role === 'assistant'
       ? event.message
       : null
@@ -249,6 +256,12 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
           payload: contextUsage,
         })
       }
+    })
+  }
+
+  #enqueueToolInput(input: PiToolInputObservation, observedAt: number): void {
+    this.#eventTail = this.#eventTail.then(() => {
+      this.#appendProjectedEvents(projectPiToolInput(input, this.#projectionState, observedAt).events)
     })
   }
 

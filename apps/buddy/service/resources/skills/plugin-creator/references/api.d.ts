@@ -19,6 +19,20 @@ export interface EventSubscriber<Events> {
   on: <const Pattern extends EventPattern<Events>>(patterns: Pattern | readonly Pattern[], listener: (event: EventMessage<Events, Pattern>) => unknown, options?: EventSubscriptionOptions) => EventSubscription
 }
 export type EventSnapshot<Value> = Value extends object ? { readonly [Key in keyof Value]: EventSnapshot<Value[Key]> } : Value
+export type ExtensionLocale = 'zh-CN' | 'en-US'
+export interface ExtensionSettingTranslation {
+  title?: string
+  description?: string
+  optionLabels?: Record<string, string>
+}
+export interface ExtensionTranslation {
+  name?: string
+  description?: string
+  tags?: string[]
+  settings?: Record<string, ExtensionSettingTranslation>
+  themeLabels?: Record<string, string>
+}
+export type ExtensionLocalizations = Partial<Record<ExtensionLocale, ExtensionTranslation>>
 export type FileOpeningLocation = 'inline' | 'standalone'
 export type FileViewResource = 'selected-file' | 'optional-file' | 'none'
 export interface FileHandlerView {
@@ -200,7 +214,7 @@ export interface AgentToolContext {
     rename: (input: { title: string }) => Promise<{ applied: boolean }>
   }
   readonly models: {
-    generateText: (input: { prompt: string, system?: string, model?: ModelSelection | null, maxTokens?: number }) => Promise<{ text: string, model: ModelSelection }>
+    generateText: (input: { prompt: string, system?: string, model?: ModelSelection | null, maxTokens?: number }, preferences?: { reasoning: 'off' }) => Promise<{ text: string, model: ModelSelection }>
   }
 }
 export interface TaskActionEvents {
@@ -275,7 +289,7 @@ export interface ExtensionContext {
     registerAction: (id: string, execute: (context: AgentActionContext) => AgentActionResult | Promise<AgentActionResult>) => Disposable
   }
   readonly subscriptions: { add: <T extends Disposable>(disposable: T) => T }
-  readonly commands: { register: (id: string, execute: (context: { signal: AbortSignal, capabilities: InvocationCapabilities, resource: Resource | null, arguments: Json, invocation: CommandInvocation | null, taskCleanup?: LegacyTaskCleanupCommandApi }) => Json | void | Promise<Json | void>) => Disposable }
+  readonly commands: { register: (id: string, execute: (context: { signal: AbortSignal, language?: ExtensionLocale, capabilities: InvocationCapabilities, resource: Resource | null, arguments: Json, invocation: CommandInvocation | null, taskCleanup?: LegacyTaskCleanupCommandApi }) => Json | void | Promise<Json | void>) => Disposable }
   readonly placements: { show: (id: string, options?: string | PlacementOptions) => Promise<string>, hide: (id: string, options?: string | PlacementOptions) => Promise<string | null> }
   readonly window: { readonly styles: { set: (id: string, css: string) => Promise<void>, remove: (id: string) => Promise<void> } }
   readonly workbench: { readonly panes: readonly PaneSnapshot[], onPanesChange: (listener: (panes: readonly PaneSnapshot[]) => void) => Disposable }
@@ -385,12 +399,23 @@ export interface DocumentApi {
   reveal: (document: Pick<EditableDocument, 'id'>) => Promise<void>
 }
 
-export type ExtensionDataSource = 'task.metrics' | 'context.usage'
+export type ExtensionDataSource = 'task.metrics' | 'context.usage' | 'repository.changes' | 'repository.history'
 export interface ExtensionDataQuery<Source extends ExtensionDataSource = ExtensionDataSource> {
   readonly source: Source
   readonly scope: 'bound'
 }
+export type RepositoryFileStatus = '' | 'M' | 'A' | 'D' | '?' | 'U'
 export interface ExtensionDataValues {
+  'repository.changes': {
+    branch: string
+    changes: { path: string, index: RepositoryFileStatus, working: RepositoryFileStatus }[]
+    limited: boolean
+  } | null
+  'repository.history': {
+    branch: string
+    commits: { id: string, summary: string, author: string, time: number, labels: string[], parents: string[] }[]
+    limited: boolean
+  } | null
   'task.metrics': {
     taskId: string
     branchId: string
@@ -416,11 +441,15 @@ export type ExtensionDataSnapshot<Source extends ExtensionDataSource = Extension
     readonly value: EventSnapshot<ExtensionDataValues[Key]>
   } | {
     readonly source: Key
-    readonly status: 'denied' | 'no_target' | 'unavailable'
+    readonly status: 'denied' | 'no_target' | 'unavailable' | (Key extends 'repository.changes' | 'repository.history' ? 'git_missing' | 'git_invalid' : never)
     readonly value: null
   }
 }[Source]
+export type RepositoryAction = { kind: 'stage' | 'unstage' | 'discard', path: string } | { kind: 'commit', message: string }
+export type RepositoryActionResult = 'ok' | 'stale' | 'identity' | 'in_progress' | 'policy' | 'cancelled' | 'failed' | 'denied' | 'unsaved'
 export interface ExtensionDataApi {
+  applyChange: (action: RepositoryAction) => Promise<RepositoryActionResult>
+  openChange: (path: string, mode?: 'editor' | 'preview' | 'index' | 'working') => Promise<boolean>
   read: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>) => Promise<ExtensionDataSnapshot<Source>>
   observe: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>, listener: (snapshot: ExtensionDataSnapshot<Source>) => unknown) => Disposable
 }
@@ -494,6 +523,7 @@ export interface ViewContext {
     onChange: (listener: (snapshot: ControlSnapshot) => void) => Disposable
     propose: (value: string, revision?: string) => Promise<void>
   } | null
+  resolveFileIcons: (resources: readonly FileIconResource[]) => Promise<readonly (string | null)[]>
   readonly environment: ViewEnvironment
   onEnvironmentChange: (listener: (environment: ViewContext['environment']) => void) => Disposable
   readonly apiVersion: 1 | 2 | 3 | 4 | 5
@@ -522,6 +552,7 @@ export interface ViewEnvironment {
   readonly language: string
   readonly colorScheme: 'light' | 'dark'
   readonly themeRevision?: number
+  readonly fileIconRevision?: number
   readonly colors: Readonly<Record<string, string>>
 }
 export interface ExtensionDataEvents {
@@ -561,6 +592,12 @@ export interface ViewModule { render: (context: ViewContext, container: HTMLElem
 
 export type ThemeColor = 'app-sidebar-fg' | 'workspace-sidebar-fg' | 'reading' | 'reading-fg' | 'composer' | 'composer-fg' | 'hover-fg' | 'selected-fg' | 'pressed-fg' | 'link' | 'quote' | 'quote-border' | 'inline-code' | 'inline-code-fg' | 'code' | 'code-fg' | 'code-header' | 'code-border' | 'code-line-number' | 'table-header' | 'table-border' | 'table-stripe' | 'table-hover' | 'canvas-grid' | 'diff-added' | 'diff-removed' | 'editor' | 'editor-fg' | 'editor-line' | 'editor-gutter' | 'editor-cursor' | 'syntax-comment' | 'syntax-keyword' | 'syntax-string' | 'syntax-number' | 'syntax-function' | 'syntax-type' | 'syntax-variable' | 'syntax-operator' | 'terminal-background' | 'terminal-foreground' | 'terminal-muted' | 'terminal-scrollbar' | 'terminal-mauve' | 'terminal-blue' | 'terminal-green' | 'terminal-yellow' | 'terminal-peach' | 'terminal-maroon' | 'terminal-sky' | 'terminal-rosewater' | 'canvas' | 'app-sidebar' | 'workspace-sidebar' | 'surface' | 'raised' | 'subtle' | 'user-message' | 'hover' | 'pressed' | 'selected' | 'selected-hover' | 'nav-hover' | 'nav-selected' | 'nav-selected-hover' | 'nav-pressed' | 'nav-foreground' | 'border' | 'border-strong' | 'strong' | 'fg' | 'muted' | 'disabled' | 'on-accent' | 'accent' | 'accent-hover' | 'accent-pressed' | 'accent-text' | 'focus' | 'text-selection' | 'text-selection-inactive' | 'text-selection-match' | 'accent-subtle' | 'accent-surface' | 'accent-surface-hover' | 'accent-surface-pressed' | 'accent-border' | 'accent-border-hover' | 'accent-on-surface' | 'success' | 'success-solid' | 'success-surface' | 'success-surface-hover' | 'success-border' | 'warning' | 'warning-solid' | 'warning-surface' | 'warning-surface-hover' | 'warning-border' | 'danger' | 'danger-solid' | 'danger-surface' | 'danger-surface-hover' | 'danger-border' | 'gold' | 'gold-surface' | 'avatar' | 'avatar-foreground' | 'data-violet' | 'data-cyan' | 'data-blue'
 export type ThemeAppearance = 'light' | 'dark'
+export interface FileIconResource {
+  path: string
+  kind: 'file' | 'directory'
+  expanded?: boolean
+}
+
 export interface FileIconAssociations {
   file?: string
   folder?: string

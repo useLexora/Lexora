@@ -30,7 +30,7 @@ export interface ActiveRunContext {
   getCleanupState: () => ExecutionSettled['cleanup']
   identity: BuddySessionIdentity
   requestCancellation: (errorCode: string) => void
-  markCleanupDegraded: () => void
+  markCleanupDegraded: (scope?: 'turn' | 'runtime') => void
   runId: string
   signal: AbortSignal
 }
@@ -99,6 +99,7 @@ export class ActiveRunRegistry {
 
     const executionId = randomUUID()
     let cleanup: ExecutionSettled['cleanup'] = 'completed'
+    let runtimeCleanupFailed = false
     const state: ActiveRunState = {
       cancellationCode: null,
       controller: new AbortController(),
@@ -112,21 +113,24 @@ export class ActiveRunRegistry {
       getCleanupState: () => cleanup,
       identity: state.identity,
       requestCancellation: errorCode => this.#requestCancellation(state, errorCode),
-      markCleanupDegraded: () => { cleanup = 'degraded' },
+      markCleanupDegraded: (scope = 'runtime') => {
+        cleanup = 'degraded'
+        runtimeCleanupFailed ||= scope === 'runtime'
+      },
       runId: state.runId,
       signal: state.controller.signal,
     }
     const completion = Promise.resolve()
       .then(() => input.execute(context))
       .catch((error) => {
-        cleanup = 'degraded'
+        context.markCleanupDegraded()
         throw error
       })
       .finally(() => {
         const execution = this.#executions.get(state.runId)
         if (execution?.state === state)
           this.#executions.delete(state.runId)
-        if (cleanup === 'degraded')
+        if (runtimeCleanupFailed)
           this.#degradedCleanup.set(state.runId, { conversationId: state.identity.conversationId, branchId: state.identity.branchId })
         else
           this.#degradedCleanup.delete(state.runId)

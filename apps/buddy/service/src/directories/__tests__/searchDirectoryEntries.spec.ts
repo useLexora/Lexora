@@ -1,11 +1,15 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveBuddySearchToolsDirectory } from '../../../../platform/process/serviceEnvironment'
+import { DirectorySearchIndex } from '../DirectorySearchIndex'
 import { parseDirectorySearch, searchDirectoryEntries } from '../searchDirectoryEntries'
 
 const roots: string[] = []
 afterEach(async () => {
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
@@ -15,7 +19,7 @@ async function fixture() {
   const workspace = join(root, 'workspace')
   await mkdir(workspace)
   const grant = { canonicalRoot: workspace, root: workspace, grantId: 'workspace', kind: 'workspace' as const }
-  return { root, workspace, search: (query: string, deep = false) => {
+  return { root, workspace, grant, search: (query: string, deep = false) => {
     const parsed = parseDirectorySearch(query, workspace)
     return searchDirectoryEntries(grant, parsed.path, parsed.term, deep)
   } }
@@ -32,6 +36,46 @@ describe('directory browsing and explicit deep search', () => {
     expect((await search('apps/ap')).entries).toEqual([])
     expect((await search('apps/ap', true)).entries.map(entry => entry.name)).toEqual(['api.ts'])
     expect((await search('apps/')).entries.map(entry => entry.name)).toEqual(['nested'])
+  })
+
+  it('finds nested names, including deferred paths, without expanding an empty query', async () => {
+    vi.stubEnv('PI_TOOLS_DIR', resolveBuddySearchToolsDirectory({ appPath: join(import.meta.dirname, '../../../..'), resourcesPath: '', isPackaged: false }))
+    const { root, workspace, search } = await fixture()
+    const name = 'useChatComposerSuggestions.ts'
+    for (const dir of ['src', '.cache', 'build', 'node_modules', '.git', '.cache/node_modules']) {
+      await mkdir(join(workspace, dir), { recursive: true })
+      await writeFile(join(workspace, dir, name), '')
+    }
+    await writeFile(join(root, name), '')
+    await symlink(join(root, name), join(workspace, 'uccs'))
+    expect((await search('', true)).entries.every(entry => entry.kind === 'directory')).toBe(true)
+    expect((await search('uccs', true)).entries.map(entry => entry.relativePath).sort()).toEqual(['.cache', 'build', 'src'].map(dir => join(dir, name)))
+  })
+
+  it('revalidates indexed paths and refreshes a stale miss after nested edits', async () => {
+    const { root, workspace, grant } = await fixture()
+    const nested = join(workspace, 'nested')
+    await mkdir(nested)
+    await writeFile(join(nested, 'first.ts'), '')
+    const index = new DirectorySearchIndex()
+    let authorized = true
+    const search = (term: string) => searchDirectoryEntries(grant, workspace, term, true, { index, isCurrent: () => authorized })
+    try {
+      await expect.poll(async () => (await search('first')).entries.length).toBe(1)
+      await rm(join(nested, 'first.ts'))
+      await writeFile(join(root, 'outside.ts'), '')
+      await symlink(join(root, 'outside.ts'), join(nested, 'first.ts'))
+      expect((await search('first')).entries).toEqual([])
+      await writeFile(join(nested, 'second.ts'), '')
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.now() + 3_000)
+      await expect.poll(async () => (await search('second')).entries.map(entry => entry.name)).toEqual(['second.ts'])
+      authorized = false
+      await expect(search('second')).rejects.toThrow('Directory is no longer available')
+    }
+    finally {
+      index.dispose()
+    }
   })
 
   it('ranks before limiting results so early substring matches cannot crowd out a prefix', async () => {

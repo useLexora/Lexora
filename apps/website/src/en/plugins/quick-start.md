@@ -62,6 +62,8 @@ Create extension.json:
 
 No file, network or model access is needed. The tutorial uses example.counter; generate a separate identity through the application or SDK createExtensionId for your own project, update contribution IDs, and preserve it thereafter.
 
+See [Translate plugin listings and settings](./settings#translate-plugin-listings-and-settings) to localize names, descriptions, tags and native settings.
+
 ## Register the command
 
 Create main.ts:

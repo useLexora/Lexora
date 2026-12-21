@@ -27,7 +27,39 @@ describe('workspace Draft persistence', () => {
     fixture.conversations.set(archived.id, { ...archived, archivedAt: null })
     await vi.waitFor(() => expect(fixture.drafts.draft.value).toBe('preserved unsent draft'))
     expect(fixture.persistence.restorationState.value).toBe('ready')
-    expect(fixture.opens.map(input => input.scope)).toEqual([scope])
+    expect(fixture.opens).toEqual([])
+    expect(fixture.saves).toEqual([])
+    fixture.persistence.dispose()
+  })
+
+  it('checks the saved branch and its recovery copies independently without opening or rewriting a confirmed draft', async () => {
+    const conversation = createConversation('workspace_write')
+    const scope = { kind: 'conversation_branch' as const, conversationId: conversation.id, branchId: conversation.activeBranchId! }
+    const lookupStarted = deferred<void>()
+    const releaseRecovery = deferred<void>()
+    const fixture = await createFixture({
+      initialConversation: conversation,
+      confirmedScope: scope,
+      confirmedContent: 'saved answer',
+      hydrate: false,
+      beforeLookup: async () => lookupStarted.resolve(),
+      draftRecovery: {
+        async load(key) {
+          expect(key).toBe(scopeKey(scope))
+          await releaseRecovery.promise
+          return { owner: { serviceId: 'service', profileId: 'profile', dataGeneration: 'one', deviceId: 'test' }, records: [] }
+        },
+        write: async () => { throw new Error('Unexpected recovery write for an already saved draft') },
+        remove: async () => { throw new Error('Unexpected recovery removal') },
+      },
+    })
+    const restore = fixture.persistence.restore()
+    await lookupStarted.promise
+    expect(fixture.persistence.restorationState.value).toBe('restoring')
+    releaseRecovery.resolve()
+    expect(await restore).toBe(true)
+    expect(fixture.drafts.draft.value).toBe('saved answer')
+    expect(fixture.opens).toEqual([])
     expect(fixture.saves).toEqual([])
     fixture.persistence.dispose()
   })
@@ -365,6 +397,76 @@ describe('workspace Draft persistence', () => {
     fixture.persistence.dispose()
   })
 
+  it('uses the current saved branch rather than replaying a clean recovery copy from an earlier version', async () => {
+    const conversation = createConversation('workspace_write')
+    const scope = { kind: 'conversation_branch' as const, conversationId: conversation.id, branchId: conversation.activeBranchId! }
+    const previous = await createFixture({ initialConversation: conversation, confirmedContent: 'previously saved', confirmedScope: scope })
+    const snapshot = previous.drafts.snapshot(scopeKey(scope))
+    expect(previous.drafts.isPersisted(snapshot)).toBe(true)
+    const owner = { serviceId: 'service', profileId: 'profile', dataGeneration: 'one', deviceId: 'test' }
+    const fixture = await createFixture({
+      initialConversation: conversation,
+      confirmedScope: scope,
+      confirmedContent: 'current saved version',
+      confirmedRevision: snapshot.revision! + 1,
+      hydrate: false,
+      draftRecovery: {
+        load: async () => ({ owner, records: [{ owner, snapshot, sequence: 4 }] }),
+        write: async () => { throw new Error('Unexpected rewrite of confirmed content') },
+        remove: async () => {},
+      },
+    })
+    expect(await fixture.persistence.restore()).toBe(true)
+    expect(fixture.drafts.draft.value).toBe('current saved version')
+    expect(fixture.saves).toEqual([])
+    previous.persistence.dispose()
+    fixture.persistence.dispose()
+  })
+
+  it('does not restore a reused draft id from another scope or retire the original recovery copy', async () => {
+    const previous = await createFixture({ confirmedContent: 'original input' })
+    const snapshot = previous.drafts.snapshot('global')
+    const owner = { serviceId: 'service', profileId: 'profile', dataGeneration: 'one', deviceId: 'test' }
+    const fixture = await createFixture({
+      confirmedScope: { kind: 'conversation_branch', conversationId: 'elsewhere', branchId: 'branch' },
+      confirmedContent: 'not the original scope',
+      confirmedRevision: 2,
+      draftRecovery: {
+        load: async () => ({ owner, records: [{ owner, snapshot, sequence: 1 }] }),
+        write: async () => { throw new Error('Unexpected rewrite') },
+        remove: async () => { throw new Error('Unexpected deletion') },
+      },
+    })
+    expect(fixture.persistence.restorationState.value).toBe('failed')
+    expect(fixture.drafts.draft.value).toBe('original input')
+    expect(fixture.saves).toEqual([])
+    previous.persistence.dispose()
+    fixture.persistence.dispose()
+  })
+
+  it('keeps an undo made during a lost save for explicit choice instead of treating it as a clean copy', async () => {
+    const previous = await createFixture({ confirmedContent: 'A' })
+    updateText(previous.drafts, 'B')
+    updateText(previous.drafts, 'A')
+    const snapshot = previous.drafts.snapshot('global')
+    const owner = { serviceId: 'service', profileId: 'profile', dataGeneration: 'one', deviceId: 'test' }
+    const fixture = await createFixture({
+      confirmedContent: 'B',
+      confirmedRevision: snapshot.revision! + 1,
+      draftRecovery: {
+        load: async () => ({ owner, records: [{ owner, sequence: 3, snapshot }] }),
+        write: async () => {},
+        remove: async () => {},
+      },
+    })
+    expect(fixture.persistence.restorationState.value).toBe('conflict')
+    expect(fixture.drafts.draft.value).toBe('A')
+    expect(fixture.persistence.restorationConflict.value?.remote.content).toEqual(createBuddyUserContent('B'))
+    expect(fixture.saves).toEqual([])
+    previous.persistence.dispose()
+    fixture.persistence.dispose()
+  })
+
   it.each([false, true])('compares recovered local input with the persisted base before resuming saves (changed=%s)', async (changed) => {
     const previous = await createFixture({ confirmedContent: 'persisted base' })
     previous.drafts.setUserContent(createBuddyUserContent('local input before crash'))
@@ -399,6 +501,7 @@ async function createFixture(options: {
   initialConversation?: LocalConversation
   draftRecovery?: NonNullable<LocalChatApi['draftRecovery']>
   afterSave?: () => void
+  beforeLookup?: () => Promise<void>
   beforeGet?: () => Promise<void>
   beforeOpen?: (input: LocalComposerDraftOpen) => Promise<void>
   beforeReady?: () => Promise<void>
@@ -406,6 +509,7 @@ async function createFixture(options: {
   beforeSave?: () => Promise<void>
   hydrate?: boolean
   confirmedContent?: string
+  confirmedRevision?: number
   confirmedScope?: BuddyComposerDraftScope
 } = {}) {
   const draftsByScope = new Map<string, LocalComposerDraft>()
@@ -426,7 +530,11 @@ async function createFixture(options: {
       ? `conversation:${session.activeConversationId.value}:${session.activeBranchId.value}`
       : session.spaceId.value ? `space:${session.spaceId.value}` : 'global'),
   })
-  const composerDrafts: Pick<LocalChatApi['composerDrafts'], 'list' | 'get' | 'open' | 'save'> = {
+  const composerDrafts: Pick<LocalChatApi['composerDrafts'], 'lookupBranch' | 'list' | 'get' | 'open' | 'save'> = {
+    async lookupBranch({ conversationId, branchId }) {
+      await options.beforeLookup?.()
+      return structuredClone(draftsByScope.get(`conversation:${conversationId}:${branchId}`) ?? null)
+    },
     async list() { return [...draftsById.values()] },
     async get(draftId) {
       await options.beforeGet?.()
@@ -477,8 +585,9 @@ async function createFixture(options: {
       initialModelSelection: null,
       scope: options.confirmedScope ?? { kind: 'global' },
     })
-    draftsByScope.set(scopeKey(confirmed.scope), confirmed)
-    draftsById.set(confirmed.draftId, confirmed)
+    const saved = { ...confirmed, revision: options.confirmedRevision ?? confirmed.revision }
+    draftsByScope.set(scopeKey(saved.scope), saved)
+    draftsById.set(saved.draftId, saved)
   }
   const draftPersistence = useTaskWorkspacePersistence({
     api: { composerDrafts, draftRecovery: options.draftRecovery },

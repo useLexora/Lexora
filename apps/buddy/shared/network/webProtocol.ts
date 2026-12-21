@@ -96,6 +96,7 @@ export const webRenderResultSchema = z.discriminatedUnion('ok', [
 ])
 export type WebRenderResult = z.infer<typeof webRenderResultSchema>
 
+const webRequestBodyLimit = 64 * 1024
 export const webNetworkRequestSchema = z.object({
   requestId: z.uuid(),
   budget: webRequestBudgetSchema,
@@ -103,9 +104,10 @@ export const webNetworkRequestSchema = z.object({
   scope: z.enum(['public', 'provider']),
   method: z.enum(['GET', 'POST']),
   headers: z.record(z.string().max(256), z.string().max(16 * 1024)),
-  body: z.string().max(64 * 1024).optional(),
+  body: z.string().refine(value => value.length <= webRequestBodyLimit && new TextEncoder().encode(value).byteLength <= webRequestBodyLimit).optional(),
+  bytes: z.custom<Uint8Array>(value => value instanceof Uint8Array && value.byteLength <= webRequestBodyLimit).optional(),
   limit: z.number().int().min(1).max(12 * 1024 * 1024),
-}).strict()
+}).strict().refine(({ bytes, body, scope, method }) => bytes === undefined || (scope === 'provider' && method === 'POST' && body === undefined))
 export type WebNetworkRequest = z.infer<typeof webNetworkRequestSchema>
 export const webNetworkHeadSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), status: z.number().int().min(200).max(599), headers: z.record(z.string(), z.string()), url: z.string() }).strict(),

@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import { z as schema } from 'zod'
-import { productReadActivityStepDetailResultSchema } from '../../shared/productProtocol/activityStepDetail'
+import { productActivityImageSchema, productReadActivityStepDetailResultSchema } from '../../shared/productProtocol/activityStepDetail'
 import { productReadLiveTextResultSchema, productTextRangeSchema } from '../../shared/productProtocol/messageText'
 import { productBranchSchema, productRunSchema } from '../../shared/productProtocol/queries'
 import { productActivityGroupSchema, productActivityStepSchema, productTurnMessageSchema } from '../../shared/productProtocol/turns'
@@ -40,6 +40,7 @@ export const readerMessageSchema = schema.object({
   actionsVisible: schema.boolean(),
   canEdit: schema.boolean(),
   returnToComposer: schema.boolean().optional(),
+  resultCandidate: schema.boolean().optional(),
   canRegenerate: schema.boolean(),
   canFollowup: schema.boolean(),
   canCopy: schema.boolean(),
@@ -48,6 +49,11 @@ export const readerMessageSchema = schema.object({
     name: schema.string(),
     description: schema.string(),
     available: schema.boolean(),
+    fileCard: schema.object({
+      title: schema.string(),
+      format: schema.string(),
+      tone: schema.enum(['pdf', 'sheet', 'document', 'slides', 'other']),
+    }).strict().optional(),
     photo: schema.object({
       revision: id,
       status: schema.enum(['idle', 'loading', 'ready', 'failed', 'unavailable']),
@@ -55,7 +61,7 @@ export const readerMessageSchema = schema.object({
     }).strict().optional(),
   }).strict()),
 }).strict()
-const stepDetail = schema.object({ loading: schema.boolean(), text: schema.string().optional(), error: schema.string().optional(), notice: schema.string().optional(), resourceId: id.optional() }).strict()
+const stepDetail = schema.object({ image: productActivityImageSchema.optional(), loading: schema.boolean(), text: schema.string().optional(), error: schema.string().optional(), notice: schema.string().optional(), resourceId: id.optional() }).strict()
 const steps = schema.object({ items: schema.array(productActivityStepSchema.extend({ detail: stepDetail.optional() })), nextCursor: schema.string().nullable(), loading: schema.boolean(), failed: schema.boolean(), stale: schema.boolean().optional() }).strict()
 export const readerEntrySchema = schema.object({ id, continuation: schema.boolean(), messages: schema.array(readerMessageSchema), activityGroup: productActivityGroupSchema.optional(), steps: steps.optional() }).strict()
 export const readerTranscriptSchema = schema.object({ events: schema.array(publicRunEventSchema), loaded: schema.boolean().optional(), error: schema.string().nullable().optional(), append: schema.boolean().optional() }).strict()
@@ -93,6 +99,7 @@ export const readerUpdateSchema = schema.object({
   outputs: schema.record(schema.string(), readerOutputSchema).optional(),
   toolImages: schema.array(readerToolImageSchema).optional(),
   resultRunId: id.nullable().optional(),
+  resultReadToken: id.optional(),
   anchorMessageId: id.nullable().optional(),
   anchorRequestId: id.nullable().optional(),
   hasLaterMessages: schema.boolean().optional(),
@@ -107,7 +114,7 @@ export const readerUpdateSchema = schema.object({
   dark: schema.boolean(),
   fontScale: schema.number().positive(),
   language: schema.string().optional(),
-  runs: schema.array(productRunSchema).optional(),
+  runs: schema.array(productRunSchema.extend({ pendingAuthor: productTurnMessageSchema.shape.author })).optional(),
   transcripts: schema.record(schema.string(), readerTranscriptSchema).optional(),
   order: schema.array(id).optional(),
   entries: schema.array(readerEntrySchema),
@@ -126,7 +133,7 @@ export const readerActionSchema = schema.discriminatedUnion('action', [
   action('activity-steps', { runId: id, groupId: id, cursor: schema.string().max(4096).optional() }),
   action('body-before', { id, revision: id, before: schema.number().int().positive() }),
   action('body-after', { id, revision: id, after: schema.number().int().nonnegative() }),
-  action('read-result', { runId: id }),
+  action('read-result', { runId: id, token: id.optional(), messageId: id.optional(), hidden: schema.literal(true).optional() }),
   action('transcript', { runId: id, retry: schema.literal('true').optional() }),
   action('outputs', { runId: id, retry: schema.literal('true').optional() }),
   action('artifact', { runId: id, resourceId: id }),
@@ -135,12 +142,12 @@ export const readerActionSchema = schema.discriminatedUnion('action', [
   action('tool-image', { ...toolImageIdentity, retry: schema.literal('true').optional() }),
   action('tool-image-preview', toolImageIdentity),
   action('branch', { branchId: id }),
-  action('message', { id, contextual: schema.literal(true).optional(), anchor: schema.object({ x: schema.number().min(0).max(1), y: schema.number().min(0).max(1), width: schema.number().min(0).max(1), height: schema.number().min(0).max(1) }).strict().optional() }),
+  action('message', { id, branchGroup: schema.object({ ids: schema.array(id).min(2), index: schema.number().int().positive() }).strict().optional(), contextual: schema.literal(true).optional(), anchor: schema.object({ x: schema.number().min(0).max(1), y: schema.number().min(0).max(1), width: schema.number().min(0).max(1), height: schema.number().min(0).max(1) }).strict().optional() }),
   action('edit', { id }),
   action('regenerate', { id }),
   action('followup', { id }),
   action('detail', { id }),
-  action('resource', { id, resourceId: id, revision: id.optional() }),
+  action('resource', { id, resourceId: id, revision: id.optional(), options: schema.literal(true).optional() }),
   action('photo-thumbnail', { id, resourceId: id, revision: id, retry: schema.literal(true).optional() }),
   action('copy', { id: schema.string().optional(), runId: id.optional(), text: schema.string(), feedback: schema.literal('message').optional() }),
   action('link', { href: schema.string() }),

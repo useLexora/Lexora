@@ -1,15 +1,12 @@
 import type { LocalAttachment } from '../../../shared/conversation/attachmentApi'
 import type { AttachmentRecord } from '../storage/attachmentRepository'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { getAttachmentKind } from '../../../shared/conversation/attachmentPolicy'
 import { readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 
 export function toPublicAttachment(record: AttachmentRecord): LocalAttachment {
   return {
     attachmentId: record.id,
-    kind: record.mimeType.startsWith('image/')
-      ? 'image'
-      : isDocumentMimeType(record.mimeType) ? getAttachmentKind(record.mimeType) : isTextMimeType(record.mimeType) ? 'text' : 'binary',
+    kind: getAttachmentKind(record.mimeType),
     mimeType: record.mimeType,
     name: record.name,
     nameSource: record.nameSource,
@@ -50,13 +47,4 @@ function readMessageAttachmentIds(content: unknown): string[] {
   return Array.isArray(attachmentIds)
     ? attachmentIds.filter((id): id is string => typeof id === 'string')
     : []
-}
-
-function isTextMimeType(mimeType: string): boolean {
-  return mimeType.startsWith('text/') || new Set([
-    'application/json',
-    'application/toml',
-    'application/xml',
-    'application/yaml',
-  ]).has(mimeType)
 }

@@ -1,19 +1,12 @@
 import type { BrowserWindow } from 'electron'
-import type { BrowserScreenshotResult } from '../../../shared/browser/browserDesktopApi'
-import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
+import type { BrowserScreenshotImage, BrowserScreenshotResult } from '../../../shared/browser/browserDesktopApi'
+import type { ScreenshotDestination } from '../../../shared/browser/browserPreferences'
 import type { BrowserPageScreenshot } from './BrowserHost'
 import { writeFile } from 'node:fs/promises'
 import { clipboard, ClipboardItem, dialog } from 'electron'
 
 export class BrowserScreenshotService {
-  readonly #getPreferences: () => BrowserPreferences
-
-  constructor(getPreferences: () => BrowserPreferences) {
-    this.#getPreferences = getPreferences
-  }
-
-  async capture(window: BrowserWindow, capturePage: () => Promise<BrowserPageScreenshot>): Promise<BrowserScreenshotResult> {
-    const destination = this.#getPreferences().screenshotDestination
+  async capture(window: BrowserWindow, destination: ScreenshotDestination, capturePage: () => Promise<BrowserPageScreenshot>): Promise<BrowserScreenshotResult> {
     const screenshot = await capturePage()
     if (destination === 'clipboard') {
       await clipboard.write([new ClipboardItem({ 'image/png': new Blob([Uint8Array.from(screenshot.bytes)], { type: 'image/png' }) })])
@@ -27,6 +20,15 @@ export class BrowserScreenshotService {
       return 'canceled'
     await writeFile(result.filePath, screenshot.bytes)
     return 'saved'
+  }
+
+  async captureImage(capturePage: () => Promise<BrowserPageScreenshot>): Promise<BrowserScreenshotImage> {
+    const screenshot = await capturePage()
+    return {
+      name: createScreenshotFileName(screenshot.title),
+      mimeType: 'image/png',
+      bytes: screenshot.bytes,
+    }
   }
 }
 

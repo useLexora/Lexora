@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { openBuddyDatabase, openBuddyMigrationCandidate, openBuddySqliteDatabase } from '../database'
 import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from '../migrations/v43Persistence'
 import { BUDDY_MIGRATION_SCHEMA_VERSION, BUDDY_SCHEMA_MIGRATIONS } from '../schema'
+import { createSpaceRepository } from '../spaceRepository'
 import { MIGRATION_TEST_TIMEOUT, openMigrationFixtureDatabase } from './migrationFixture'
 
 const roots: string[] = []
@@ -109,11 +110,12 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(readdirSync(external)).toEqual(['session.jsonl'])
   })
 
-  it.each([42, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
+  it.each([42, 43, 44, BUDDY_MIGRATION_SCHEMA_VERSION])('upgrades or reopens v%s preserving identity, receipts and revisions', (version) => {
     const { databasePath, database: previous } = fixture()
     seed(previous, '/synthetic/session.jsonl')
     apply(previous, BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version >= 42 && migration.version <= version))
     previous.exec(`UPDATE conversations SET archived_at = '${now}' WHERE id = 'task'`)
+    previous.prepare('INSERT INTO spaces (id, name, memory_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('local-space', 'Existing space', 'space_only', now, now)
     const identity = version >= 43 ? previous.prepare('SELECT * FROM storage_profile').get() : undefined
     if (identity) {
       previous.exec(`INSERT INTO command_receipts
@@ -132,6 +134,7 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(candidate.prepare('PRAGMA user_version').get()?.user_version).toBe(BUDDY_MIGRATION_SCHEMA_VERSION)
     expect(candidate.prepare('SELECT lineage FROM buddy_schema_lineage').get()?.lineage).toBe(BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
     expect(candidate.prepare('SELECT archived_at, metadata_revision FROM conversations WHERE id = \'task\'').get()).toEqual({ archived_at: now, metadata_revision: 1 })
+    expect(candidate.prepare('SELECT name, wsl_workspace, ssh_workspace FROM spaces WHERE id = ?').get('local-space')).toEqual({ name: 'Existing space', wsl_workspace: null, ssh_workspace: null })
     expect(candidate.prepare('SELECT authority FROM storage_profile').get()?.authority).toBe('legacy_jsonl')
     if (identity)
       expect(candidate.prepare('SELECT * FROM storage_profile').get()).toEqual(identity)
@@ -141,6 +144,48 @@ describe('archive schema lineage', { timeout: MIGRATION_TEST_TIMEOUT }, () => {
     expect(candidate.prepare('SELECT name FROM sqlite_master WHERE name IN (\'managed_files\', \'product_content_reference_owners\')').all()).toHaveLength(2)
     expect(candidate.prepare('SELECT * FROM conversation_deletion_jobs').all()).toEqual([])
     expect(candidate.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
+  it('keeps local and WSL targets, trusted roots and grants intact when adding SSH to v49', () => {
+    const { database, databasePath } = fixture()
+    apply(database, BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version >= 42 && migration.version <= 49))
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+    const spaces = createSpaceRepository(database)
+    const wsl = { distributionId: '4b15bbcb-76fe-4c80-883e-82d39658b854', distributionName: 'Example', uid: 1000, user: 'dev', home: '/home/dev' }
+    for (const id of ['local', 'linux']) {
+      spaces.create({
+        id,
+        name: id,
+        wsl: id === 'linux' ? wsl : undefined,
+        memoryScope: 'space_only',
+        createdAt: now,
+        primaryDirectory: { id: `${id}-main`, root: '/work', canonicalRoot: '/work', accessGrantedAt: now, resourcesTrustedAt: now },
+        additionalDirectories: [{ id: `${id}-extra`, root: '/extra', canonicalRoot: '/extra', accessGrantedAt: now }],
+      })
+    }
+    const before = spaces.list()
+    database.close()
+    const upgraded = openBuddySqliteDatabase({ databasePath })
+    databases.push(upgraded)
+    expect(upgraded.prepare('PRAGMA user_version').get()?.user_version).toBe(BUDDY_MIGRATION_SCHEMA_VERSION)
+    expect(createSpaceRepository(upgraded).list()).toEqual(before)
+    expect(upgraded.prepare('SELECT id FROM spaces WHERE ssh_workspace IS NOT NULL').all()).toEqual([])
+    expect(() => upgraded.exec('UPDATE spaces SET wsl_workspace = NULL WHERE id = \'linux\'')).toThrow('SPACE_WORKSPACE_IMMUTABLE')
+    expect(upgraded.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
+    upgraded.close()
+    const reopened = openBuddySqliteDatabase({ databasePath })
+    databases.push(reopened)
+    expect(createSpaceRepository(reopened).list()).toEqual(before)
+  })
+
+  it('refuses an incomplete SSH schema before opening a writable database', () => {
+    const { database, databasePath } = fixture()
+    apply(database, BUDDY_SCHEMA_MIGRATIONS.filter(migration => migration.version >= 42 && migration.version <= 49))
+    database.exec('PRAGMA user_version = 50')
+    database.close()
+    const before = readFileSync(databasePath)
+    expect(() => openBuddyMigrationCandidate({ databasePath })).toThrow('incomplete SSH space schema')
+    expect(readFileSync(databasePath)).toEqual(before)
   })
 
   it.each([false, true])('rejects a mismatched lineage (live WAL=%s) before changing database bytes or version', (wal) => {

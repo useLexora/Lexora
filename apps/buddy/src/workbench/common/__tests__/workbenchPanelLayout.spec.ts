@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { resolveDesktopWorkbenchPanelRange, resolveDesktopWorkbenchWidths } from '../workbenchPanelLayout'
+import { resolveDesktopWorkbenchPanelRange, resolveDesktopWorkbenchWidths, resolveSidebarDragWidth } from '../workbenchPanelLayout'
 
 describe('nested workbench width allocation', () => {
+  it('snaps on raw pointer width without ever rendering an unreadable strip', () => {
+    const range = { minimum: 192, maximum: 320 }
+    function drag(startWidth: number, targets: number[]) {
+      let shown = startWidth
+      return targets.map((target) => {
+        shown = resolveSidebarDragWidth(target, range, { startedCollapsed: startWidth === 0, collapsed: shown === 0 })
+        return shown
+      })
+    }
+    expect(drag(300, [192, 96, 95, 96, 95, 103, 104, 200, 500])).toEqual([192, 192, 0, 0, 0, 0, 192, 200, 320])
+    expect(drag(0, [95, 96, 95, 88, 87, 95, 96])).toEqual([0, 192, 192, 192, 0, 0, 192])
+    expect(resolveSidebarDragWidth(0, range)).toBe(192)
+  })
+
   it('keeps a hidden sidebar at zero when the outer layout cannot meet its workspace minimum', () => {
     expect(resolveDesktopWorkbenchWidths({
       containerWidth: 620,

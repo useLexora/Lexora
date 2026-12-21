@@ -7,6 +7,15 @@ import { formatUrl } from '@aws-sdk/util-format-url'
 import { readLimitedResponse } from './SyncAdapter'
 
 type S3Connection = Extract<SyncConnection, { adapter: 's3' }>
+function headBucketError(error: unknown): string {
+  const status = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined
+  if (status === 404)
+    return 'SYNC_BUCKET_MISSING'
+  if (status && status >= 400 && status < 500 && status !== 408 && status !== 429)
+    return 'SYNC_S3_UNAVAILABLE'
+  return 'SYNC_NETWORK_ERROR'
+}
+
 export class S3Adapter implements SyncAdapter {
   readonly #connection: S3Connection
   readonly #client: S3Client
@@ -52,7 +61,7 @@ export class S3Adapter implements SyncAdapter {
     return `${this.#connection.prefix ? `${this.#connection.prefix}/` : ''}lexora-backups-v1/`
   }
 
-  async #run<T>(signal: AbortSignal, fallback: string, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async #run<T>(signal: AbortSignal, fallback: string | ((error: unknown) => string), action: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(120000)])
     abortSignal.throwIfAborted()
     try {
@@ -70,20 +79,13 @@ export class S3Adapter implements SyncAdapter {
         if (error.name === 'NoSuchBucket')
           throw new Error('SYNC_BUCKET_MISSING')
       }
-      throw new Error(fallback)
+      throw new Error(typeof fallback === 'string' ? fallback : fallback(error))
     }
   }
 
   async test(signal: AbortSignal): Promise<void> {
-    await this.#run(signal, 'SYNC_S3_UNAVAILABLE', async (abortSignal) => {
-      try {
-        await this.#client.send(new HeadBucketCommand({ Bucket: this.#connection.bucket }), { abortSignal })
-      }
-      catch (error) {
-        if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404)
-          throw new Error('SYNC_BUCKET_MISSING')
-        throw error
-      }
+    await this.#run(signal, headBucketError, async (abortSignal) => {
+      await this.#client.send(new HeadBucketCommand({ Bucket: this.#connection.bucket }), { abortSignal })
     })
   }
 

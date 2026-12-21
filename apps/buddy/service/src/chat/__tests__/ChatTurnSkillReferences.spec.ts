@@ -27,6 +27,7 @@ function fixture() {
     model: 'model',
     provider: 'provider',
     draft: { draftId: 'draft' },
+    attachmentBindings: [],
     runInput: { prompt: '', attachmentIds: [], contextItems: skills.map(skill => ({ kind: 'skill', value: skill.name, skill: skill.reference })) },
   } as unknown as PrepareTurnRequestInput
   return { service, input }

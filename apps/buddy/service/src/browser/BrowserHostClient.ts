@@ -23,6 +23,8 @@ import type {
   BrowserAdapterIssueLeaseParams,
   BrowserAdapterLease,
 } from '../../../shared/browser/browserAdapterProtocol'
+import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
+import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import {
@@ -32,6 +34,7 @@ import {
   browserActResultSchema,
   browserCancelParamsSchema,
   browserCloseResultSchema,
+  browserFindSessionParamsSchema,
   browserObserveParamsSchema,
   browserObserveResultSchema,
   browserOpenParamsSchema,
@@ -51,8 +54,10 @@ import {
   browserAdapterIssueLeaseParamsSchema,
   browserAdapterLeaseSchema,
 } from '../../../shared/browser/browserAdapterProtocol'
+import { browserTabsResultSchema } from '../../../shared/browser/results'
+import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
-import { requestWithNetworkAuthorization } from '../network/networkAuthorizationContext'
+import { registerTurnNetworkAuthorization, requestWithNetworkAuthorization } from '../network/networkAuthorizationContext'
 
 export interface OpenBrowserUrlInput {
   owner: BrowserPageOwner
@@ -74,6 +79,14 @@ export class BrowserHostClient {
 
   constructor(peer: Pick<RuntimeRpcPeerContract, 'request'> & Partial<Pick<RuntimeRpcPeerContract, 'onRequest'>>) {
     this.#peer = peer
+  }
+
+  async workspace(input: BrowserWorkspaceParams, signal?: AbortSignal, authorize?: NetworkAuthorizer) {
+    const params = browserWorkspaceParamsSchema.parse(input)
+    const networkId = params.action === 'begin' && authorize && signal
+      ? registerTurnNetworkAuthorization(this.#peer, authorize, signal)
+      : undefined
+    return browserTabsResultSchema.parse(await this.#peer.request('host.browser.workspace', params, null, signal, networkId))
   }
 
   async cancel(conversationId: string, owner: BrowserPageOwner): Promise<BrowserCloseResult> {
@@ -177,6 +190,14 @@ export class BrowserHostClient {
     const request = browserSessionParamsSchema.parse({ sessionId, owner })
     return browserStateResultSchema.parse(await this.#peer.request(
       'host.browser.getState',
+      request,
+    ))
+  }
+
+  async findSession(conversationId: string, owner: BrowserPageOwner): Promise<BrowserStateResult> {
+    const request = browserFindSessionParamsSchema.parse({ conversationId, owner })
+    return browserStateResultSchema.parse(await this.#peer.request(
+      'host.browser.findSession',
       request,
     ))
   }

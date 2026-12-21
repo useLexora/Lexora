@@ -49,14 +49,15 @@ import {
 import { AsyncOperationScope } from '../../../shared/lifecycle/AsyncOperationScope'
 import { isExecutionProfileWithin } from '../../../shared/permissions/executionProfile'
 import { renderUserQuestionReply, userQuestionReplyText } from '../../../shared/questions/userQuestionReply'
-import { canReadReferenceSnapshots } from '../conversations/referenceSnapshotToolContract'
+import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { toPublicRun } from '../runs/publicRun'
 
 import { requireActiveSpace } from '../spaces/requireActiveSpace'
+import { createSpaceExecutionContext, matchesSpaceExecutionContext } from '../spaces/spaceExecutionContext'
 import { isReviewUserMessage } from './buddyReviewPrompt'
-import { assertPromptSize, ChatInputMaterializer, normalizeThinkingLevel, toModelParameters } from './ChatInputMaterializer'
-import { ChatInputPreparation } from './ChatInputPreparation'
+import { assertInputResourceTargets, assertPromptSize, ChatInputMaterializer, normalizeThinkingLevel, toModelParameters } from './ChatInputMaterializer'
+import { assertInputReferencesReadable, ChatInputPreparation } from './ChatInputPreparation'
 import { createConversationTitle } from './conversationTitle'
 import { persistPreparedTurn } from './persistPreparedTurn'
 import { resolveChatInput } from './resolveChatInput'
@@ -147,6 +148,7 @@ export class ChatTurnService {
     if (previous)
       return previous.runId
     const conversation = this.#requireActiveConversation(request.conversationId)
+    const executionContext = captureExecutionContext(this.#resolveConversationSpace(conversation))
     const resolved = await this.#options.definitions.resolve({ buddyId: owner.buddyId, kind: 'actor', conversationId: conversation.id, requestedModel: null })
     const prompt = `The user answered an earlier question. Continue the original task using this answer. If the source was an NPC, resume that work only when needed. Existing permissions still apply.\n${renderUserQuestionReply(request)}`
     const selection = resolved.selection
@@ -164,6 +166,7 @@ export class ChatTurnService {
       conversationId: conversation.id,
       branchId: request.branchId,
       spaceId: conversation.spaceId,
+      executionContext,
       buddyId: owner.buddyId,
       actorIds: [owner.buddyId],
       actorSnapshot: resolved.definition,
@@ -213,6 +216,7 @@ export class ChatTurnService {
     const space = spaceId
       ? requireActiveSpace(this.#options.spaces.findById(spaceId))
       : null
+    const executionContext = captureExecutionContext(space)
     const sessionReferences = resolveAuthorizedSessionReferences(draft.content.sessionReferences ?? [], this.#options.conversations)
     const conversationId = scope.conversationId ?? randomUUID()
     if (
@@ -254,6 +258,7 @@ export class ChatTurnService {
       participants: draft.participants,
       executionProfile: draft.executionConfig.executionProfile,
       spaceId: space?.id ?? null,
+      executionContext,
       requestFingerprint: createStartTurnFingerprint(input),
       requestId: input.requestId,
       title: createConversationTitle(draft.content, records),
@@ -264,16 +269,19 @@ export class ChatTurnService {
     const conversation = this.#options.conversations.findById(input.conversationId)
     if (!conversation || conversation.deletedAt || this.#options.conversationLifecycle.isDeleting(input.conversationId))
       throw new BuddyServiceError('VALIDATION_FAILED')
+    if (conversation.spaceId !== input.spaceId)
+      throw new BuddyServiceError('CONVERSATION_SPACE_CONFLICT')
+    const space = this.#resolveConversationSpace(conversation)
+    if (input.executionContext ? !space || !matchesSpaceExecutionContext(space, input.executionContext) : linuxWorkspaceOf(space))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const buddyId = input.delivery?.actorId ?? (input.queueRouting?.mode === 'actor' ? input.queueRouting.actorId : conversation.buddyId)
     if (buddyId !== input.buddyId)
       throw new BuddyServiceError('BUDDY_CONFLICT')
     const resolved = await this.#options.definitions.resolve({ buddyId, kind: 'actor', conversationId: conversation.id, requestedModel: input.modelOverride ?? null })
     const selection = resolved.selection
-    const projection = readBuddyUserMessageContent(input.userMessageContent)?.materialProjection
-    if ((projection?.deferredReferences || projection?.deferredResourceIds.length)
-      && (selection.toolCall === false || !canReadReferenceSnapshots(resolved.definition.settings.tools))) {
-      throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
-    }
+    const message = readBuddyUserMessageContent(input.userMessageContent)
+    assertInputResourceTargets(space, message?.resourceSnapshots)
+    assertInputReferencesReadable(resolved.definition.settings.tools, selection.toolCall !== false, message?.userContent.sessionReferences, message?.materialProjection)
     return {
       ...input,
       expectedActorModelSelection: resolved.memberModelSelection,
@@ -299,7 +307,9 @@ export class ChatTurnService {
       contextWindow: input.modelParameters?.contextWindow ?? null,
       maxTokens: input.modelParameters?.maxTokens ?? null,
       prompt: input.runInput.prompt,
-      attachments: this.#options.attachments.getInputMetadata(input.runInput.attachmentIds, input.conversationId, input.queuedMessageId ?? input.draft?.draftId ?? null),
+      attachments: input.queuedMessageId
+        ? this.#options.attachments.getInputMetadata(input.runInput.attachmentIds, input.conversationId, input.queuedMessageId)
+        : input.attachmentBindings.flatMap(binding => this.#options.attachments.getInputMetadata([binding.sourceAttachmentId], input.conversationId, binding.sourceDraftId)),
     })
   }
 
@@ -344,8 +354,9 @@ export class ChatTurnService {
     )) {
       throw new BuddyServiceError('VALIDATION_FAILED')
     }
-    const forkedFromMessageId = sourceIndex > 0 ? history[sourceIndex - 1]?.id ?? null : null
+    const forkedFromMessageId = history.slice(0, sourceIndex).findLast(message => message.role !== 'tool')?.id ?? null
     const space = this.#resolveConversationSpace(conversation)
+    const executionContext = captureExecutionContext(space)
     const sessionReferences = resolveAuthorizedSessionReferences(draft.content.sessionReferences ?? [], this.#options.conversations)
     const actorIds = [...new Set(getBuddyUserContentActorReferences(draft.content).map(reference => reference.actorId))]
     const buddyId = actorIds.length === 1 ? actorIds[0]! : conversation.buddyId
@@ -358,6 +369,7 @@ export class ChatTurnService {
       forkedFromMessageId,
       parentBranchId,
       spaceId: space?.id ?? null,
+      executionContext,
       requestFingerprint: createEditUserMessageFingerprint(input),
       requestId: input.requestId,
       sourceUserMessageId: input.userMessageId,
@@ -381,6 +393,8 @@ export class ChatTurnService {
   async prepareRegenerate(input: RegenerateChatAssistantInput): Promise<RegenerateTurnRequestInput> {
     this.#stopping.signal.throwIfAborted()
     const conversation = this.#requireActiveConversation(input.conversationId)
+    const space = this.#resolveConversationSpace(conversation)
+    const executionContext = captureExecutionContext(space)
     const sourceRun = this.#options.runs.findById(input.sourceRunId)
     if (!sourceRun || sourceRun.conversationId !== conversation.id || sourceRun.purpose === 'conversation.compaction')
       throw new BuddyServiceError('VALIDATION_FAILED')
@@ -392,10 +406,12 @@ export class ChatTurnService {
 
     const storedInput = this.#requireRunInput(sourceRun.id)
     const sourceContent = buddyUserMessageContentV1Schema.safeParse(history[triggerIndex]!.content)
+    assertInputResourceTargets(space, sourceContent.data?.resourceSnapshots)
     const actorIds = sourceContent.success ? [...new Set(getBuddyUserContentActorReferences(sourceContent.data.userContent).map(reference => reference.actorId))] : []
     const buddyId = actorIds.length === 1 ? actorIds[0]! : conversation.buddyId
     const resolvedActor = await this.#options.definitions.resolve({ buddyId, kind: 'actor', conversationId: conversation.id })
     const selectedModel = resolvedActor.selection
+    assertInputReferencesReadable(resolvedActor.definition.settings.tools, selectedModel.toolCall !== false, sourceContent.data?.userContent.sessionReferences, sourceContent.data?.materialProjection)
     await this.#materials.validateSkills(conversation.spaceId, storedInput.contextItems)
     assertPromptSize(storedInput.prompt)
     await this.#options.inputValidation.validate({
@@ -421,6 +437,7 @@ export class ChatTurnService {
       branchId: randomUUID(),
       conversationId: conversation.id,
       createdAt: new Date().toISOString(),
+      executionContext,
       executionProfile: conversation.executionProfile,
       model: selectedModel.modelId,
       provider: selectedModel.providerId,
@@ -519,6 +536,12 @@ export class ChatTurnService {
       runId: request.runId,
     }
   }
+}
+
+function captureExecutionContext(space: SpaceRecord | null) {
+  if (linuxWorkspaceOf(space) && !space?.primaryDirectory)
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+  return space ? createSpaceExecutionContext(space) : null
 }
 
 function createStartTurnFingerprint(input: PreparedStartTurnInput): string {

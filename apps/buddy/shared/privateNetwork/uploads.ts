@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { BUDDY_DOCUMENT_MIME_TYPES, BUDDY_MEDIA_FILE_BYTES_LIMIT } from '../conversation/attachmentFormats'
+import { BUDDY_DOCUMENT_MIME_TYPES, BUDDY_IMAGE_ATTACHMENT_MIME_TYPES, BUDDY_MEDIA_FILE_BYTES_LIMIT, isAttachmentImageMimeType, isDocumentMimeType, normalizeAttachmentMimeType } from '../conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_MIME_TYPES, isTextAttachmentMimeType } from '../conversation/attachmentPolicy'
 import { productIdSchema as id, productRevisionSchema as revision } from '../productProtocol/scalars'
 
@@ -8,7 +8,7 @@ export const REMOTE_UPLOAD_POLICY = {
   textBytes: BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT,
   mediaBytes: BUDDY_MEDIA_FILE_BYTES_LIMIT,
   textMimeTypes: BUDDY_TEXT_ATTACHMENT_MIME_TYPES,
-  imageMimeTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+  imageMimeTypes: BUDDY_IMAGE_ATTACHMENT_MIME_TYPES,
   documentMimeTypes: BUDDY_DOCUMENT_MIME_TYPES,
 } as const
 
@@ -19,13 +19,12 @@ export const uploadMetadataSchema = z.object({
   sizeBytes: z.number().int().nonnegative().max(BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT),
   sha256: uploadDigestSchema,
 }).strict().refine(({ mimeType, sizeBytes }) => {
-  if (isTextAttachmentMimeType(mimeType))
-    return sizeBytes <= BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT
-  if ((REMOTE_UPLOAD_POLICY.imageMimeTypes as readonly string[]).includes(mimeType))
-    return sizeBytes <= BUDDY_MEDIA_FILE_BYTES_LIMIT
-  if (mimeType === 'application/pdf')
-    return true
-  return (BUDDY_DOCUMENT_MIME_TYPES as readonly string[]).includes(mimeType) && sizeBytes <= BUDDY_MEDIA_FILE_BYTES_LIMIT
+  const type = normalizeAttachmentMimeType(mimeType)
+  if (isTextAttachmentMimeType(type))
+    return sizeBytes <= REMOTE_UPLOAD_POLICY.textBytes
+  if (isAttachmentImageMimeType(type) || (isDocumentMimeType(type) && type !== 'application/pdf'))
+    return sizeBytes <= REMOTE_UPLOAD_POLICY.mediaBytes
+  return true
 })
 export const uploadCommandIntents = {
   'uploads.stage': z.object({ inputId: id, file: uploadMetadataSchema }).strict(),

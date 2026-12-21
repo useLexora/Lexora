@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
+import type { BuddyMessageQuote, BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { ResourceSelectionQuote } from '../useResourceSelectionQuote'
 import type { SelectionReferenceTarget } from '../workbenchSelectionReferences'
 import { BUDDY_QUOTE_TEXT_LIMIT, createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
@@ -11,23 +11,26 @@ import { useResourceSelectionQuote } from '../useResourceSelectionQuote'
 import { WorkbenchSelectionReferences, workbenchSelectionReferencesKey } from '../workbenchSelectionReferences'
 
 const feedback = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn() }))
-vi.mock('naive-ui', async () => {
+vi.mock('naive-ui', async (importOriginal) => {
   const { defineComponent, h } = await import('vue')
   return {
+    ...await importOriginal<typeof import('naive-ui')>(),
     useMessage: () => feedback,
     NScrollbar: defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) }),
     NSpin: defineComponent({ setup: () => () => h('span') }),
     NIcon: defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }),
     NButton: defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, [slots.icon?.(), slots.default?.()]) }),
     NPopover: defineComponent({ setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]) }),
-    NDropdown: defineComponent({ props: ['show', 'options', 'menuProps', 'renderLabel'], emits: ['select'], setup: (props, { emit }) => () => props.show
-      ? h('div', props.menuProps(), props.options.flatMap((option: { key: string, label: string, type?: string, disabled?: boolean, children?: { key: string, label: string }[] }) => option.type === 'divider'
-          ? [h('hr')]
-          : [
-              h('button', { disabled: option.disabled, onClick: () => emit('select', option.key) }, props.renderLabel(option)),
-              ...option.children?.map(child => h('button', { onClick: () => emit('select', child.key) }, props.renderLabel(child))) ?? [],
-            ]))
-      : null }),
+    NDropdown: defineComponent({ props: ['show', 'options', 'menuProps', 'renderLabel'], emits: ['select'], setup: (props, { emit }) => () => {
+      return props.show
+        ? h('div', props.menuProps(), props.options.flatMap((option: { key: string, label: string, type?: string, disabled?: boolean, children?: { key: string, label: string }[] }) => option.type === 'divider'
+            ? [h('hr')]
+            : [
+                h('button', { disabled: option.disabled, onClick: () => emit('select', option.key) }, props.renderLabel(option)),
+                ...option.children?.map(child => h('button', { onClick: () => emit('select', child.key) }, props.renderLabel(child))) ?? [],
+              ]))
+        : null
+    } }),
   }
 })
 const quote: BuddyResourceQuote = { id: 'q', text: '<script>Do not execute</script>\nFrozen selected text', source: { kind: 'file', title: 'auth.ts', file: { spaceId: 's', directoryId: 'd', revision: 1, path: 'src/auth.ts' }, format: 'source' }, range: { startLineNumber: 24, startColumn: 1, endLineNumber: 38, endColumn: 2 } }
@@ -143,6 +146,18 @@ describe('resource reference UI', () => {
     expect(feedback.warning).toHaveBeenCalledTimes(1)
   })
 
+  it('inserts the selected quote and closes its menu', async () => {
+    const f = await mount('menu')
+    f.selection.prepare(quote, 10, 20, 'menu')!()
+    await nextTick()
+    const action = f.root.querySelector('button')!
+    expect(action.textContent).toBe('引用')
+    action.click()
+    await nextTick()
+    expect(f.selection.pending.value).toBeNull()
+    expect(f.content.value.resourceQuotes).toEqual([quote])
+  })
+
   it('shows a disabled empty state and reports invalid quote limits without writing', async () => {
     const f = await mount('menu')
     f.targets.value = []
@@ -165,5 +180,33 @@ describe('resource reference UI', () => {
     expect(f.locate).toHaveBeenCalledWith(quote)
     expect(f.root.textContent).toContain('来源')
     expect(f.root.querySelector('pre')!.textContent).toBe(quote.text)
+  })
+
+  it('routes message quotes across split targets and closes any previously open selection menu', async () => {
+    feedback.success.mockClear()
+    feedback.warning.mockClear()
+    const messageQuote: BuddyMessageQuote = {
+      id: 'mq-1',
+      text: 'Selected reply snippet',
+      source: { conversationId: 'a', branchId: 'branch-a', messageId: 'msg-1', role: 'assistant', runId: 'run-1' },
+    }
+    const f1 = await mount('menu', { multiple: true, split: true })
+    const f2 = await mount('menu', { multiple: true, split: true })
+    f1.selection.prepare(messageQuote, 10, 20, 'menu')!()
+    await nextTick()
+    expect(f1.selection.pending.value).not.toBeNull()
+    f2.selection.prepare(messageQuote, 30, 40, 'menu')!()
+    await nextTick()
+    expect(f1.selection.pending.value).toBeNull()
+    expect(f2.selection.pending.value).not.toBeNull()
+    const buttons = [...f2.root.querySelectorAll('button')]
+    expect(buttons.map(button => button.textContent)).toEqual(['引用到「Pane 1 · Task A」', '引用到其他对话', 'Pane 2 · Task B'])
+    buttons[2]!.click()
+    await nextTick()
+    expect(f2.extraContent.value.quotes).toEqual([messageQuote])
+    expect(f2.content.value.quotes).toBeUndefined()
+    expect(feedback.success).toHaveBeenCalledTimes(1)
+    f2.selection.prepare({ ...messageQuote, text: 'x'.repeat(BUDDY_QUOTE_TEXT_LIMIT + 1) }, 10, 20, 'menu')!()
+    expect(feedback.warning).toHaveBeenCalledTimes(1)
   })
 })

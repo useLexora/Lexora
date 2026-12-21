@@ -1,5 +1,5 @@
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
-import type { LocalConversation, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
 
 import type { ChatSession } from '@/modules/tasks/state/conversations/useChatSession'
 import type { ChatRunSync } from '@/modules/tasks/state/runs/typing'
@@ -8,7 +8,7 @@ import { computed, onScopeDispose, readonly, shallowRef, watch } from 'vue'
 
 interface UseChatConversationsOptions {
   initialConversation?: LocalConversation | null
-  api: { conversations: Pick<LocalChatApi['conversations'], 'get' | 'listBranches' | 'listMessages'> }
+  api: { conversations: Pick<LocalChatApi['conversations'], 'get' | 'listBranches' | 'listOutline'> }
   taskIndexData: Pick<TaskIndexData, 'applyConversation' | 'conversations' | 'refreshIndex'>
   clearError: () => void
   onError: (error: unknown) => void
@@ -99,38 +99,12 @@ export function useChatConversations(options: UseChatConversationsOptions) {
       openedConversation.value = conversation
   }
 
-  async function listActiveConversationMessages() {
+  async function listActiveOutline() {
     const conversationId = options.session.activeConversationId.value
     const branchId = options.session.activeBranchId.value
     if (!conversationId || !branchId)
       return []
-
-    try {
-      let cursor: string | undefined
-      let messages: ReadonlyArray<LocalMessage> = []
-      do {
-        const page = await options.api.conversations.listMessages({
-          branchId,
-          conversationId,
-          cursor,
-          limit: 500,
-        })
-        if (
-          conversationId !== options.session.activeConversationId.value
-          || branchId !== options.session.activeBranchId.value
-        ) {
-          return []
-        }
-        messages = [...page.items, ...messages]
-        cursor = page.nextCursor ?? undefined
-      } while (cursor)
-
-      return messages
-    }
-    catch (error) {
-      options.onError(error)
-      return []
-    }
+    return options.api.conversations.listOutline({ branchId, conversationId })
   }
 
   function activateDraftScope(spaceId: string | null) {
@@ -145,7 +119,7 @@ export function useChatConversations(options: UseChatConversationsOptions) {
     activeConversation: readonly(activeConversation),
     activateGlobalDraft,
     applyConversation,
-    listActiveConversationMessages,
+    listActiveOutline,
     openConversation,
     refreshBranches,
   }

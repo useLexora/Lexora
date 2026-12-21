@@ -63,3 +63,54 @@ test('custom service wizard discovers and displays service model metadata', asyn
     await new Promise(resolve => server.close(resolve))
   }
 })
+
+test('long provider catalogs keep keyboard order and search beyond the viewport', async ({ buddy }) => {
+  const instance = await buddy.createInstance('provider-catalog')
+  const { page } = await instance.launch()
+  await page.evaluate(() => window.lexoraDesktop.localChat.providers.upsertCustom({
+    id: 'catalog',
+    displayName: 'Catalog fixture',
+    api: 'openai-completions',
+    authentication: 'none',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    enabled: true,
+    models: Array.from({ length: 100 }, (_, i) => ({
+      id: `fixture-${String(i).padStart(2, '0')}`,
+      type: i % 2 ? 'speech' : 'chat',
+      input: ['text'],
+      reasoning: false,
+      contextWindow: 128000,
+      maxTokens: 8192,
+    })),
+  }))
+  await page.reload()
+  await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.desktop-settings-sidebar').getByRole('link', { name: '模型服务', exact: true }).click()
+  const provider = page.locator('.desktop-models-settings__provider-row').filter({ hasText: 'Catalog fixture' })
+  await provider.getByRole('button', { name: '管理', exact: true }).click()
+
+  const detail = page.locator('.desktop-provider-detail')
+  const rows = detail.locator('.desktop-provider-detail__model-row')
+  const first = rows.filter({ hasText: 'fixture-00' }).getByRole('switch')
+  const second = rows.filter({ hasText: 'fixture-01' }).getByRole('button', { name: '管理' })
+  const last = rows.filter({ hasText: 'fixture-99' })
+  await first.focus()
+  await expect(last).toHaveCount(0)
+  await first.hover()
+  await page.mouse.wheel(0, 4500)
+  await expect(first).not.toBeInViewport()
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(second).toBeFocused()
+  await expect(second).toBeInViewport()
+  await page.keyboard.press('Shift+Tab')
+  await expect(first).toBeFocused()
+
+  await detail.evaluate(element => element.scrollTo(0, element.scrollHeight))
+  await expect(last).toBeInViewport()
+  await expect(rows.filter({ hasText: 'fixture-50' })).toHaveCount(0)
+  await detail.getByRole('textbox').fill('fixture-50')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('fixture-50')
+  await expect(rows).toBeInViewport()
+})

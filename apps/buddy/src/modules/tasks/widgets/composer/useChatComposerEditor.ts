@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import type { ChatComposerEditorOptions } from './typing'
+import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 import { appendBuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
 import { Extension } from '@tiptap/core'
@@ -7,16 +8,18 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { EditorState, NodeSelection, Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { useEditor } from '@tiptap/vue-3'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
 import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { getChatImageLabels } from '../../model/attachments/chatAttachmentView'
 import { shouldAttachPastedText } from '../../model/composer/pastedText'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { parseSessionReferenceClipboard } from '../../model/sessionReferenceClipboard'
+import { useChatHistoryPaste } from './useChatHistoryPaste'
 
 export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   const { t } = useBuddyI18n(options.language)
@@ -25,15 +28,20 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry.resource])))
   const imageLabels = computed(() => getChatImageLabels(getChatComposerResourceIds(contentJSON.value)
     .flatMap(id => resourceById.value.get(id) ?? [])))
-  const quotePasteLimitReached = shallowRef(false)
-  const quotePasteLimitMessage = computed(() => quotePasteLimitReached.value ? t('desktop.chat.quoteLimit') : null)
+  const pasteIssue = shallowRef<BuddyI18nKey | null>(null)
+  const pasteIssueMessage = computed(() => pasteIssue.value ? t(pasteIssue.value) : null)
+  const historyPaste = useChatHistoryPaste(options, (pastedText) => {
+    pasteIssue.value = pastedText ? 'desktop.chat.historyPasteTextOnly' : 'desktop.chat.historyPasteInterrupted'
+  })
   watch([options.draftId, options.editorKey], () => {
-    quotePasteLimitReached.value = false
+    pasteIssue.value = null
   }, { flush: 'sync' })
   let isComposing = false
   let isHydrating = false
 
+  const { ownerDocument } = useContentWindowScope()
   const editor = useEditor({
+    element: ownerDocument.value.createElement('div'),
     content: contentJSON.value,
     extensions: [
       Extension.create({
@@ -98,7 +106,6 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         'spellcheck': 'false',
       }),
       handleKeyDown: (_view, event) => handleEditorKeydown(event),
-      handlePaste: (_view, event) => handleEditorPaste(event),
       handleClickOn: (_view, _position, node, _nodePosition, _event, direct) => {
         if (direct && node.type.name === 'chatResourceReference')
           options.onLocateResource?.(node.attrs.resourceId)
@@ -108,7 +115,13 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       },
       handleDOMEvents: {
         beforeinput: blockPendingInput,
-        paste: blockPendingInput,
+        paste: (view, event) => {
+          if (blockPendingInput(view, event))
+            return true
+          if (!view.editable || view.composing)
+            return false
+          return handleEditorPaste(event)
+        },
         drop: blockPendingInput,
         compositionend: () => {
           isComposing = false
@@ -126,7 +139,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     onFocus: refreshActiveTrigger,
     onSelectionUpdate: refreshActiveTrigger,
     onUpdate: ({ editor }) => {
-      quotePasteLimitReached.value = false
+      pasteIssue.value = null
       const nextContent = normalizeComposerContent(editor.getJSON())
       contentJSON.value = nextContent
       refreshActiveTrigger()
@@ -134,6 +147,26 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         options.onUpdateContent(serializedContent.value.content, nextContent)
     },
   })
+
+  let surface: HTMLElement | null = null
+  let migration = 0
+  onScopeDispose(() => migration++)
+  watch(ownerDocument, () => {
+    const current = editor.value
+    if (!current)
+      return
+    const version = ++migration
+    if (!surface) {
+      surface = current.view.dom.parentElement
+      current.unmount()
+    }
+    void nextTick(() => {
+      if (surface && version === migration) {
+        current.mount(surface)
+        surface = null
+      }
+    })
+  }, { flush: 'sync' })
 
   watch(options.isSending, () => {
     const current = editor.value
@@ -267,7 +300,9 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   }
 
   function handleEditorPaste(event: ClipboardEvent) {
-    quotePasteLimitReached.value = false
+    pasteIssue.value = null
+    if (editor.value && historyPaste.handle(editor.value, event))
+      return true
     const reference = readReferenceClipboard(event.clipboardData?.getData('text/html') ?? '')
     if (reference && editor.value && !editor.value.isDestroyed && editor.value.isEditable) {
       const content = chatComposerDocumentToUserContent(editor.value.getJSON())
@@ -281,7 +316,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       }
       if (appended.result === 'limit') {
         event.preventDefault()
-        quotePasteLimitReached.value = true
+        pasteIssue.value = 'desktop.chat.quoteLimit'
         return true
       }
       if (appended.result === 'duplicate') {
@@ -334,7 +369,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     ))
   }
 
-  return { contentJSON, editor, imageLabels, serializedContent, quotePasteLimitMessage }
+  return { contentJSON, editor, imageLabels, serializedContent, pasteIssueMessage, historyPastePending: historyPaste.pending }
 }
 
 function resolveComposerContent(

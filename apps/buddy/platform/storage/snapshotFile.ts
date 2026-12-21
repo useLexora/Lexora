@@ -1,13 +1,15 @@
 import type { SnapshotFile } from '../../shared/storage/snapshot'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, lstat, open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip } from 'node:zlib'
 import { SNAPSHOT_CHUNK_BYTES } from '../../shared/storage/snapshot'
+import { rawFs, rawFsPromises } from './rawFs'
 import { storageError } from './storageFiles'
+
+const { createReadStream, createWriteStream } = rawFs
+const { chmod, lstat, open, rename, rm } = rawFsPromises
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 

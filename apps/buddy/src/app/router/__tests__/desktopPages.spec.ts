@@ -75,6 +75,23 @@ it('restores the last successful settings location without overriding explicit d
   expect(router.currentRoute.value.fullPath).toBe('/settings/general')
 })
 
+it('opens connections from the main navigation immediately below buddies', async () => {
+  const router = createDesktopRouter(createMemoryHistory())
+  const pages = useDesktopPages(router, shallowRef([]), shallowRef('zh-CN' as const))
+  const items = pages.navigation.value
+  const connections = items[items.findIndex(entry => entry.id === 'lexora.buddies') + 1]!
+  expect(connections.id).toBe('lexora.connections')
+  await router.push(connections.location)
+  expect(router.currentRoute.value.path).toBe('/connections')
+  expect(pages.current.value).toBe('lexora.connections')
+})
+
+it.each(['/settings/connections', '/settings/ssh'])('uses the unknown-path fallback for retired link %s', async (path) => {
+  const router = createDesktopRouter(createMemoryHistory())
+  await router.push(path)
+  expect(router.currentRoute.value.path).toBe('/tasks')
+})
+
 it('allows cold-start access only for trusted runtime-independent settings routes', () => {
   const router = createDesktopRouter(createMemoryHistory())
   for (const [category, capability] of Object.entries(builtinSettingsCatalog)) {
@@ -84,6 +101,7 @@ it('allows cold-start access only for trusted runtime-independent settings route
   for (const location of [
     desktopRouteLocations.tasks(),
     desktopRouteLocations.buddies(),
+    desktopRouteLocations.connections(),
     desktopRouteLocations.automations(),
     desktopRouteLocations.extensions(),
     desktopRouteLocations.extensionPage('test.navigation'),

@@ -14,9 +14,11 @@ import { createAttachmentRepository } from '../attachmentRepository'
 import { CommandCommitter } from '../CommandCommitter'
 import { createComposerDraftRepository } from '../composerDraftRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
+import { relocateDatabaseReferences } from '../relocateProfileReferences'
 import { prepareBackupRestore } from '../restoreBackup'
 import { BUDDY_MIGRATION_SCHEMA_VERSION } from '../schema'
 import { openSnapshotDatabase, rewriteIsolatedSnapshotDatabase } from '../snapshotDatabase'
+import { createSpaceRepository } from '../spaceRepository'
 import { createStorageSnapshot, snapshotDirectory } from '../StorageSnapshots'
 
 const directories: string[] = []
@@ -37,6 +39,19 @@ async function fixture(legacy = false) {
     database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
   database.close()
   return { root, path, directory, open: () => openSnapshotDatabase(path), snapshot: (scopes: BackupScope[]) => createStorageSnapshot(root, randomUUID(), signal, report, undefined, { scopes, credentials: false }) }
+}
+const ssh = { alias: 'build', identity: 'a'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' }
+function seedSpace(database: ReturnType<typeof openSnapshotDatabase>, id: string, remote: boolean) {
+  const root = '/old/work'
+  return createSpaceRepository(database).create({
+    id,
+    name: id,
+    ssh: remote ? ssh : undefined,
+    createdAt: now,
+    memoryScope: 'space_only',
+    primaryDirectory: { id: `${id}-main`, root, canonicalRoot: root, accessGrantedAt: now, resourcesTrustedAt: now },
+    additionalDirectories: [],
+  })
 }
 function seedDraft(database: ReturnType<typeof openSnapshotDatabase>, id: string) {
   return createComposerDraftRepository(database).open({ draftId: id, scope: { kind: 'task', draftId: id, spaceId: null }, initialContent: createBuddyUserContent('Keep this draft'), initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, initialModelSelection: null, now })
@@ -91,6 +106,7 @@ describe('sQLite authority snapshot compatibility', () => {
     const source = from.open()
     const original = receipt(source)
     seedDraft(source, 'saved-draft')
+    seedSpace(source, 'remote', true)
     const file = join(from.root, 'buddy/drafts/saved-draft/file.txt')
     await mkdir(join(from.root, 'buddy/drafts/saved-draft'), { recursive: true })
     await writeFile(file, 'fixture')
@@ -121,6 +137,7 @@ describe('sQLite authority snapshot compatibility', () => {
       const newGeneration = restored.prepare('SELECT data_generation FROM storage_profile').get()!.data_generation
       expect(newGeneration).not.toBe(oldGeneration)
       expect(newGeneration).not.toBe(original.dataGeneration)
+      expect(createSpaceRepository(restored).findById('remote')).toMatchObject({ ssh, primaryDirectory: null, additionalDirectories: [] })
       expect(restored.prepare('SELECT state FROM storage_actors WHERE id = \'device\'').get()).toEqual({ state: 'revoked' })
       expect(restored.prepare('SELECT state, grant_generation FROM remote_devices WHERE id = ?').get(credential.deviceId)).toEqual({ state: 'revoked', grant_generation: 2 })
       expect(restored.prepare('SELECT tls_pin FROM private_network_state WHERE id = 1').get()!.tls_pin).toBe(qr.spkiPin)
@@ -175,6 +192,38 @@ describe('sQLite authority snapshot compatibility', () => {
     expect(restored.prepare('PRAGMA user_version').get()).toEqual({ user_version: BUDDY_MIGRATION_SCHEMA_VERSION })
     expect(restored.prepare('SELECT command_id FROM command_receipts').all()).toEqual([{ command_id: 'receipt' }])
     restored.close()
+    expect(await readFile(to.path)).toEqual(before)
+  })
+
+  it('relocates local bindings without rewriting an identical SSH path', async () => {
+    const f = await fixture()
+    const source = f.open()
+    seedSpace(source, 'local', false)
+    const remote = seedSpace(source, 'remote', true)
+    source.close()
+    await rewriteIsolatedSnapshotDatabase(f.path, database => relocateDatabaseReferences(database, '/old', '/new'))
+    const relocated = f.open()
+    try {
+      const spaces = createSpaceRepository(relocated)
+      expect(spaces.findById('local')?.primaryDirectory?.canonicalRoot).toBe(join('/new', 'work'))
+      expect(spaces.findById('remote')).toEqual(remote)
+    }
+    finally { relocated.close() }
+  })
+
+  it('will not overwrite a live SSH target with a local space from a backup', async () => {
+    const from = await fixture()
+    const source = from.open()
+    seedSpace(source, 'shared-id', false)
+    source.close()
+    const snapshot = await from.snapshot(['tasks'])
+    const to = await fixture()
+    const current = to.open()
+    seedSpace(current, 'shared-id', true)
+    current.close()
+    const before = await readFile(to.path)
+    await copySnapshot(snapshotDirectory(from.root, snapshot.id), snapshotDirectory(to.root, snapshot.id), { signal, report })
+    await expect(prepareBackupRestore({ id: randomUUID(), kind: 'restore', source: to.root, target: to.root, phase: 'pending', createdAt: now, error: null, snapshotId: snapshot.id, scopes: ['tasks'], credentials: false }, join(to.directory, 'restore'), join(to.directory, 'location.json'), signal, report)).rejects.toThrow('SNAPSHOT_DEPENDENCY_CONFLICT')
     expect(await readFile(to.path)).toEqual(before)
   })
 

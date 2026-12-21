@@ -52,9 +52,6 @@ jobs:
             libcap-dev \
             meson \
             ninja-build \
-            libgtk-3-dev \
-            libgtk-layer-shell-dev \
-            libxdo-dev \
             libarchive-tools \
             xvfb
 
@@ -75,15 +72,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --filter @uselexora/lexora-buddy package:deb
 
+      - name: Resolve workspace runtime artifact
+        id: workspace
+        run: node packaging/buddy/release/artifacts.mjs --format workspace-runtime --github-output "$GITHUB_OUTPUT"
+
+      - name: Build and verify Linux workspace runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm --filter @uselexora/lexora-buddy package:workspace-runtime
+          node .playwright/scripts/verify-workspace-runtime.mjs "${{ steps.workspace.outputs.path }}"
+          docker run --rm --network none --user 65534:65534 --tmpfs /tmp:exec \
+            --env LEXORA_VERIFY_NO_BASH=1 \
+            --volume "$PWD:/workspace:ro" --workdir /workspace \
+            node:24-alpine@sha256:7fddd9ddeae8196abf4a3ef2de34e11f7b1a722119f91f28ddf1e99dcafdf114 \
+            node .playwright/scripts/verify-workspace-runtime.mjs "$(realpath --relative-to="$PWD" "${{ steps.workspace.outputs.path }}")"
+
       - name: Install built Desktop deb
         id: install
         run: sudo apt-get install -y "${{ steps.package.outputs.path }}"
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         id: smoke
         timeout-minutes: 2
         env:
-          LEXORA_BUDDY_PET_PATH: /opt/lexora-buddy/resources/native-pet/lexora-buddy-pet
           LEXORA_DESKTOP_EXECUTABLE_PATH: /opt/lexora-buddy/lexora-buddy
         run: xvfb-run -a node packaging/buddy/ci/run-gui-smoke.mjs
 
@@ -93,6 +105,26 @@ jobs:
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+      - name: Share workspace runtime checksum with Windows builds
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wsl-checksum-${{ matrix.target }}
+          path: ${{ steps.workspace.outputs.path }}.sha256
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Upload verified workspace runtime
+        if: inputs.upload-artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.workspace.outputs.artifact }}
+          path: ${{ steps.workspace.outputs.path }}
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0
@@ -116,7 +148,7 @@ jobs:
       image: ${{ matrix.image }}
     steps:
       - name: Install Arch build dependencies
-        run: pacman -Syu --noconfirm base-devel git gtk3 libarchive libcap meson ninja libxcrypt-compat
+        run: pacman -Syu --noconfirm base-devel git libarchive libcap meson ninja libxcrypt-compat zstd
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,11 +184,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --filter @uselexora/lexora-buddy package:arch
 
+      - name: Build and verify Arch update delta
+        if: inputs.upload-artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node packaging/buddy/release/arch-delta.mjs
+
       - name: Upload Arch package for installation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: arch-install-candidate-${{ matrix.target }}
-          path: ${{ steps.package.outputs.path }}
+          path: |
+            ${{ steps.package.outputs.path }}
+            ${{ steps.package.outputs.path }}.from-*.delta.zst
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0
@@ -222,14 +262,13 @@ jobs:
             install -d -m 700 -o buddy -g buddy /home/buddy/runtime
           '
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         timeout-minutes: 2
         run: |
           docker exec --user buddy \
             --env HOME=/home/buddy \
             --env XDG_RUNTIME_DIR=/home/buddy/runtime \
             --env LEXORA_GUI_SMOKE_NO_SANDBOX=1 \
-            --env LEXORA_BUDDY_PET_PATH=/opt/lexora-buddy/resources/native-pet/lexora-buddy-pet \
             --env LEXORA_DESKTOP_EXECUTABLE_PATH=/opt/lexora-buddy/lexora-buddy \
             lexora-arch-install \
             xvfb-run -a dbus-run-session -- node packaging/buddy/ci/run-gui-smoke.mjs
@@ -249,7 +288,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.package.outputs.artifact }}
-          path: ${{ steps.package.outputs.path }}
+          path: |
+            ${{ steps.package.outputs.path }}
+            ${{ steps.package.outputs.path }}.from-*.delta.zst
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0
@@ -271,7 +312,7 @@ jobs:
       image: fedora:43
     steps:
       - name: Install Fedora build dependencies
-        run: dnf install -y gcc gcc-c++ make git gtk3-devel gtk-layer-shell-devel libxdo-devel libcap-devel meson ninja-build bsdtar rpm-build libxcrypt-compat libatomic which
+        run: dnf install -y gcc gcc-c++ make git libcap-devel meson ninja-build bsdtar rpm-build libxcrypt-compat libatomic which
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,14 +416,13 @@ jobs:
             install -d -m 700 -o buddy -g buddy /home/buddy/runtime
           '
 
-      - name: Smoke installed Desktop and native pet
+      - name: Smoke installed Desktop
         timeout-minutes: 2
         run: |
           docker exec --user buddy \
             --env HOME=/home/buddy \
             --env XDG_RUNTIME_DIR=/home/buddy/runtime \
             --env LEXORA_GUI_SMOKE_NO_SANDBOX=1 \
-            --env LEXORA_BUDDY_PET_PATH=/opt/lexora-buddy/resources/native-pet/lexora-buddy-pet \
             --env LEXORA_DESKTOP_EXECUTABLE_PATH=/opt/lexora-buddy/lexora-buddy \
             lexora-fedora-install \
             xvfb-run -a dbus-run-session -- node packaging/buddy/ci/run-gui-smoke.mjs
@@ -409,6 +449,7 @@ jobs:
           retention-days: 7
 
   build-windows:
+    needs: build-ubuntu
     name: Windows package (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -458,6 +499,18 @@ jobs:
         id: zip
         shell: bash
         run: node packaging/buddy/release/artifacts.mjs --format windows-zip --github-output "$GITHUB_OUTPUT"
+
+      - name: Download x64 workspace runtime checksum
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: wsl-checksum-linux-x64
+          path: apps/buddy/.output/artifacts/workspace-runtime
+
+      - name: Download ARM64 workspace runtime checksum
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: wsl-checksum-linux-arm64
+          path: apps/buddy/.output/artifacts/workspace-runtime
 
       - name: Build Windows packages
         env:
@@ -519,6 +572,7 @@ jobs:
           name: ${{ steps.package.outputs.artifact }}
           path: |
             ${{ steps.package.outputs.path }}
+            ${{ steps.package.outputs.path }}.blockmap
             ${{ steps.zip.outputs.path }}
           if-no-files-found: error
           include-hidden-files: true

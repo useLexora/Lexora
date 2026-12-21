@@ -2,7 +2,16 @@ import type { NetworkInterfaceInfo } from 'node:os'
 import { networkInterfaces } from 'node:os'
 import { isPrivateNetworkAddress } from './PrivateNetworkTlsIdentity'
 
-export function selectPrivateNetworkAddresses(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(), preferredAddress?: string | null): string[] {
+export interface DirectAddresses {
+  lan: string | null
+  tailscale: string | null
+}
+
+export function explicitPrivateNetworkAddress(address: string): DirectAddresses {
+  return address.startsWith('100.') || isTailscaleIPv6(address) ? { lan: null, tailscale: address } : { lan: address, tailscale: null }
+}
+
+export function selectPrivateNetworkAddresses(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(), preferredAddress?: string | null): DirectAddresses {
   const candidates = Object.entries(interfaces)
     .filter(([name]) => !/^(?:docker\d*|veth|br-|virbr|vmnet|vboxnet)/i.test(name))
     .flatMap(([name, addresses]) => {
@@ -14,7 +23,7 @@ export function selectPrivateNetworkAddresses(interfaces: NodeJS.Dict<NetworkInt
       || Number(a.family !== 'IPv4') - Number(b.family !== 'IPv4'))
   const lan = candidates.find(item => !item.tailscale && !item.address.startsWith('100.'))
   const tailscale = candidates.find(item => item.tailscale)
-  return [lan?.address, tailscale?.address].filter((address): address is string => !!address).concat(!lan && !tailscale && candidates[0] ? [candidates[0].address] : [])
+  return { lan: lan?.address ?? null, tailscale: tailscale?.address ?? null }
 }
 
 function isTailscaleIPv6(address: string): boolean {

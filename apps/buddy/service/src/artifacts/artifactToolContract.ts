@@ -1,4 +1,5 @@
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { Static } from 'typebox'
 import type { BuddyRunOutputPayload } from '../../../shared/runs/runOutput'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
@@ -12,18 +13,25 @@ export const OUTPUT_TOOLS = toPiToolGroup({ name: 'lexora_output', description: 
 
 export const OUTPUT_PRESENT_TOOL_NAME = OUTPUT_TOOLS.present.name
 
-export const outputPresentParameters = Type.Object({
-  paths: Type.Array(Type.String({
-    description: 'Existing file or directory path, relative to the current workspace or absolute.',
-    maxLength: 4096,
-    minLength: 1,
-    pattern: '\\S',
-  }), {
-    maxItems: 16,
-    minItems: 1,
-    uniqueItems: true,
-  }),
-}, { additionalProperties: false })
+function presentParameters(description: string) {
+  return Type.Object({
+    paths: Type.Array(Type.String({ description, maxLength: 4096, minLength: 1 }), {
+      maxItems: 16,
+      minItems: 1,
+      uniqueItems: true,
+    }),
+  }, { additionalProperties: false })
+}
+
+export const outputPresentParameters = presentParameters('Existing file or directory path, relative to the current workspace or absolute.')
+export const linuxOutputPresentParameters = presentParameters('Existing regular file inside an authorized Linux directory, relative to the current workspace or absolute.')
+
+export type OutputPresentToolInput = Static<typeof outputPresentParameters>
+
+export function isOutputPresentToolInput(input: unknown): input is OutputPresentToolInput {
+  return Check(outputPresentParameters, input)
+    && input.paths.every(path => path.trim().length > 0)
+}
 
 export interface OutputPresentToolDetails {
   artifactIds: string[]
@@ -35,7 +43,7 @@ export function classifyOutputPresentTool(
 ): BuddyToolClassificationResult | null {
   if (event.toolName !== OUTPUT_PRESENT_TOOL_NAME)
     return null
-  if (!Check(outputPresentParameters, event.input))
+  if (!isOutputPresentToolInput(event.input))
     return createToolClassificationFailure('VALIDATION_FAILED')
   return {
     access: 'read',

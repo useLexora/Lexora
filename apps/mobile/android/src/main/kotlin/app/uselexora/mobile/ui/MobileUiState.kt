@@ -2,6 +2,9 @@ package app.uselexora.mobile.ui
 
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
+import app.uselexora.mobile.session.InputAttachment
+import app.uselexora.mobile.session.InputFile
+import app.uselexora.mobile.session.MobileOperationFailure
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -13,7 +16,7 @@ enum class MobileScreen { Workbench, Spaces, Tasks, Devices, Conversation }
 enum class MobileTaskFilter { All, Approvals, Questions, Unread, Marked }
 
 enum class MobileAction {
-    SearchTasks, OpenSearchHit, ToggleArchives, LoadArchives, OpenArchivedTask, RestoreArchivedTask,
+    LoadTaskPage, RetryTaskPage, SearchTasks, OpenSearchHit, ToggleArchives, OpenArchivedTask, RestoreArchivedTask,
     ShowMembers, AddMember, RemoveMember, SelectBuddy, ReturnLatest, ExitHistoryInput, ClosePairing,
     NewTask, OpenTask, OpenTaskQuestions, OpenRunningTask, OpenTaskResult, ShowTasks, ShowPending, ShowDevices,
     ShowWorkbench, ShowSpaces, OpenSpace, ChooseSpaceFilter, ShowTaskFilter, Back, ReviewTaskApproval,
@@ -22,7 +25,7 @@ enum class MobileAction {
     ChooseModel, ToggleFast, ApplyModel, ChooseExecution, ApplyExecution, ChooseSpace, Send,
     MoreHistory, Refresh, Reconnect, TaskControls, TaskQueue,
     QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, MessageActions, DismissNotice,
-    CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail,
+    CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail, JumpToMessageBranch,
     StopRun, ReviewApproval, AnswerQuestion, OpenAttachment, RemoveAttachment,
 }
 
@@ -32,9 +35,14 @@ data class MobileDeviceItem(
     val address: String,
     val selected: Boolean = false,
     val connected: Boolean = false,
-    val lastConnectedLabel: String? = null,
     val platform: String? = null,
 )
+
+enum class AttachmentRetry(val labelRes: Int) {
+    Resume(R.string.incoming_retry), ChooseFile(R.string.attachment_choose_again),
+}
+
+enum class AttachmentStatus { Ready, Busy, Waiting, Attention }
 
 data class MobileAttachmentItem(
     val id: String,
@@ -42,7 +50,19 @@ data class MobileAttachmentItem(
     val mimeType: String,
     val stateLabel: String,
     val canRemove: Boolean,
-)
+    val retry: AttachmentRetry? = null,
+    val file: InputFile? = null,
+    val progress: Float? = null,
+    val status: AttachmentStatus = AttachmentStatus.Ready,
+) {
+    val snapshot get() = InputAttachment(id, name, mimeType, file)
+    val transferId: String? get() = id.takeIf { it.startsWith("transfer:") }?.removePrefix("transfer:")
+    val ready: Boolean get() = transferId == null
+}
+
+data class MessageBranchGroup(val ids: List<String>, val index: Int) {
+    fun target(ordinal: Int?): String? = ordinal?.takeIf { it in 1..ids.size && it != index }?.let { ids[it - 1] }
+}
 
 data class MobileMessageMenu(
     val message: JSONObject,
@@ -56,6 +76,7 @@ data class MobileMessageMenu(
     val loading: Boolean = false,
     val anchor: androidx.compose.ui.unit.IntRect? = null,
     val contextual: Boolean = false,
+    val branchGroup: MessageBranchGroup? = null,
 )
 
 data class MobileTaskFiles(
@@ -109,20 +130,18 @@ class MobileUiState {
     var messageMenu by mutableStateOf<MobileMessageMenu?>(null)
     var screen by mutableStateOf(MobileScreen.Workbench)
     var notice by mutableStateOf("")
-    var connectionLabel by mutableStateOf(mobileText(R.string.connection_not_connected))
+    var connectionFailure by mutableStateOf<MobileOperationFailure?>(null)
     var devicePlatform by mutableStateOf<String?>(null)
     var connectionPhase by mutableStateOf(app.uselexora.mobile.session.MobileConnectionPhase.Idle)
     var deviceLabel by mutableStateOf(mobileText(R.string.label_choose_service))
     var connected by mutableStateOf(false)
     var partition by mutableStateOf("")
-    var tasks by mutableStateOf<List<JSONObject>>(emptyList())
-    var tasksLoaded by mutableStateOf(false)
-    var tasksNeedRefresh by mutableStateOf(false)
-    var taskSyncFailed by mutableStateOf(false)
+    internal var overview by mutableStateOf<WorkbenchCounts?>(null)
+    internal var overviewError by mutableStateOf("")
+    internal var workbenchUnsupported by mutableStateOf(false)
+    internal val taskPage = WorkbenchTaskPage()
+    internal val materialPage = WorkbenchTaskPage()
     var taskFilter by mutableStateOf(MobileTaskFilter.All)
-    var markedTaskIds by mutableStateOf<Set<String>>(emptySet())
-    var marksLoaded by mutableStateOf(false)
-    var marksFailed by mutableStateOf(false)
     var spaces by mutableStateOf<List<JSONObject>>(emptyList())
     var selectedSpaceId by mutableStateOf<String?>(null)
     var selectedSpaceLabel by mutableStateOf(mobileText(R.string.label_all_spaces))
@@ -140,12 +159,14 @@ class MobileUiState {
     var questions by mutableStateOf<List<JSONObject>>(emptyList())
     var questionsSupported by mutableStateOf(false)
     var branches by mutableStateOf<List<JSONObject>>(emptyList())
+    internal var inputThumbnails: InputThumbnails? = null
+    internal var previewEpoch by mutableIntStateOf(0)
     var attachments by mutableStateOf<List<MobileAttachmentItem>>(emptyList())
-    var resultRunId by mutableStateOf<String?>(null)
+    internal var resultRead by mutableStateOf<ResultReadObservation?>(null)
     var stoppingRunId by mutableStateOf<String?>(null)
     var selectedTask by mutableStateOf<JSONObject?>(null)
     var viewBranchId by mutableStateOf<String?>(null)
-    var topic by mutableStateOf("taskIndex")
+    var topic by mutableStateOf("workbenchOverview")
     var devices by mutableStateOf<List<MobileDeviceItem>>(emptyList())
     var hasInput by mutableStateOf(false)
     var modelPickerOpen by mutableStateOf(false)

@@ -8,7 +8,11 @@ import type {
 import type { AccessKind, PermissionPath } from '../permissions/permissionContract'
 import type { ApprovalAuthorizationOverride } from './approvalAuthorization'
 
+export type ToolExecutionTarget = 'desktop' | 'workspace'
+
 export interface BuddyToolClassification {
+  executionTarget?: ToolExecutionTarget
+  executionCwd?: string
   networkManaged?: boolean
   access?: AccessKind
   approval?: {
@@ -26,6 +30,7 @@ export interface BuddyToolClassification {
   shellReadOnly?: boolean
   shellDialect?: import('../../../shared/shell/shellProgram').ShellDialect
   paths?: readonly PermissionPath[]
+  readPaths?: readonly string[]
   validateBeforeExecution?: () => Promise<BuddyToolClassificationFailure | null>
 }
 

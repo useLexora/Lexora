@@ -19,6 +19,12 @@ async function archiveTask(page, id) {
   await expect(row).toBeHidden()
 }
 
+async function openDeletion(page, row) {
+  await row.click({ button: 'right' })
+  await page.locator('.n-dropdown-menu:visible').getByText('删除', { exact: true }).click()
+  return page.getByRole('dialog').filter({ hasText: '删除任务？' })
+}
+
 async function openManager(page) {
   await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
   const link = page.locator('.desktop-settings-sidebar').getByRole('link', { name: '任务归档', exact: true })
@@ -40,6 +46,27 @@ async function capture(page, testInfo, name) {
   await page.screenshot({ path: screenshot, animations: 'disabled' })
   await testInfo.attach(name, { path: screenshot, contentType: 'image/png' })
 }
+
+test('deleting a task in a split keeps the other draft and its input', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('split-task-deletion')
+  await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), 'sqlite')
+  const { page } = await launchArchiveInstance(instance, 'sqlite')
+  const row = page.locator('[data-task-id="archive-active"]')
+  await row.locator('.desktop-task-sidebar__task').click()
+  const current = page.locator('.workbench-pane [data-resource-id="archive-active"]')
+  await expect(current).toContainText('保留的历史内容 archive-active')
+  await current.getByTestId('pane-layout-menu').click()
+  await page.locator('.n-dropdown-menu:visible').getByText('分屏', { exact: true }).hover()
+  await page.locator('.n-dropdown-menu:visible').getByText('向右分屏', { exact: true }).click()
+  const otherPane = page.locator('.workbench-pane').filter({ has: page.locator('.desktop-chat-welcome') })
+  const composer = otherPane.locator('.tiptap')
+  await composer.fill('保留这段未发送的内容')
+  const confirmation = await openDeletion(page, row)
+  await confirmation.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(current).toHaveCount(0)
+  await expect(page.locator('.workbench-pane')).toHaveCount(1)
+  await expect(page.locator('.workbench-pane .tiptap')).toHaveText('保留这段未发送的内容')
+})
 
 for (const authority of ['legacy_jsonl', 'sqlite']) {
   test.describe(authority, () => {
@@ -78,28 +105,29 @@ for (const authority of ['legacy_jsonl', 'sqlite']) {
       const { app, page } = await launchArchiveInstance(instance, authority)
       const row = page.locator('[data-task-id="archive-active"]')
       await expect(row).toBeVisible()
+      await row.locator('.desktop-task-sidebar__task').click()
+      const current = page.locator('.workbench-pane [data-resource-id="archive-active"]')
+      await expect(current).toContainText('保留的历史内容 archive-active')
       const before = await page.evaluate(() => window.lexoraDesktop.localChat.conversations.get('archive-active'))
       expect(before).toMatchObject({ archivedAt: null, deletedAt: null })
-      const openDeletion = async () => {
-        await row.click({ button: 'right' })
-        await page.locator('.n-dropdown-menu:visible').getByText('删除', { exact: true }).click()
-        const confirmation = page.getByRole('dialog').filter({ hasText: '删除任务？' })
-        await expect(confirmation).toContainText('将永久删除“可归档的历史任务”')
-        await expect(confirmation).toContainText('不可恢复')
-        await expect(confirmation).toContainText('外部目录及其中的文件不受影响')
-        return confirmation
-      }
-      let confirmation = await openDeletion()
+      let confirmation = await openDeletion(page, row)
+      await expect(confirmation).toContainText('将永久删除“可归档的历史任务”')
+      await expect(confirmation).toContainText('不可恢复')
+      await expect(confirmation).toContainText('外部目录及其中的文件不受影响')
       await confirmation.getByRole('button', { name: '取消', exact: true }).click()
       await expect(confirmation).toBeHidden()
       await expect(row).toBeVisible()
+      await expect(current).toBeVisible()
       expect(await taskExists(app, fixture.databasePath, 'archive-active')).toBe(true)
       expect(await page.evaluate(() => window.lexoraDesktop.localChat.conversations.get('archive-active'))).toMatchObject({ deletedAt: null, metadataRevision: before.metadataRevision })
       expect(await fs.readFile(path.join(fixture.activeOwned, 'owned.txt'), 'utf8')).toBe('Task-owned fixture')
-      confirmation = await openDeletion()
+      confirmation = await openDeletion(page, row)
       await confirmation.getByRole('button', { name: '删除', exact: true }).click()
       await expect(confirmation).toBeHidden()
       await expect(row).toBeHidden()
+      await expect(current).toHaveCount(0)
+      await expect(page.locator('.desktop-chat-welcome')).toBeVisible()
+      await expect(page.locator('.workbench-pane .tiptap:visible')).toBeEditable()
       await expect.poll(() => taskExists(app, fixture.databasePath, 'archive-active')).toBe(false)
       await expect.poll(() => fs.access(fixture.activeOwned).then(() => true, () => false)).toBe(false)
       expect(await fs.readFile(path.join(fixture.external, 'keep.txt'), 'utf8')).toBe('External fixture must survive')

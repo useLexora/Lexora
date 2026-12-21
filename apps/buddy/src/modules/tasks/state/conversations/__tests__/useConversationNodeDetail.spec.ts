@@ -93,6 +93,37 @@ describe('conversation node detail', () => {
     }
     finally { scope.stop() }
   })
+
+  it('skips redundant reloads when reopening the currently visible node, but reloads after closing', async () => {
+    let loads = 0
+    const scope = effectScope()
+    const detail = scope.run(() => useConversationNodeDetail({
+      conversationId: shallowRef('conversation'),
+      language: shallowRef('zh-CN'),
+      runs: shallowRef([]),
+      runEventBuckets: shallowRef(new Map()),
+      runOutputs: shallowRef([]),
+      changeSets: shallowRef([]),
+      load: async (input) => {
+        loads++
+        return page(input.kind === 'question' ? input.messageId : input.runId)
+      },
+    }))!
+    try {
+      await detail.open(question('one'))
+      expect(loads).toBe(1)
+      expect(detail.data.value?.items.map(item => item.id)).toEqual(['one'])
+
+      await detail.open(question('one'))
+      expect(loads).toBe(1)
+      expect(detail.data.value?.items.map(item => item.id)).toEqual(['one'])
+
+      detail.close()
+      await detail.open(question('one'))
+      expect(loads).toBe(2)
+    }
+    finally { scope.stop() }
+  })
 })
 
 function question(id: string): LocalConversationTreeNode {

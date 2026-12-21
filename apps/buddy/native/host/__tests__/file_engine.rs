@@ -20,11 +20,18 @@ struct Engine {
 }
 impl Engine {
     fn new(journal: &Path) -> Self {
+        Self::with_search_path(journal, None)
+    }
+    fn with_search_path(journal: &Path, path: Option<&Path>) -> Self {
         #[cfg(windows)]
         let windows_instance = WINDOWS_ENGINE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lexora-buddy-file-reader"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lexora-buddy-file-reader"));
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let mut child = command
             .args(["--serve", journal.to_str().unwrap()])
             .env(
                 "XDG_DATA_HOME",
@@ -58,7 +65,10 @@ impl Engine {
             .output
             .recv_timeout(Duration::from_secs(10))
             .expect("File engine did not become ready");
-        assert_eq!(ready, json!({"event":"ready", "version":2}));
+        assert_eq!(
+            ready,
+            json!({"event":"ready", "version":2, "search":true, "repository":true})
+        );
         engine
     }
     fn send(&mut self, command: Value) -> u64 {
@@ -106,6 +116,359 @@ impl Drop for Engine {
 }
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[test]
+fn search_combines_filters_and_returns_exact_utf16_edits() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored.ts\n").unwrap();
+    std::fs::write(root.join("src/.ignore"), "sub/\n").unwrap();
+    std::fs::write(root.join("src/demo.ts"), "💡\r\n中 API5 api7 otherapi6").unwrap();
+    for path in ["ignored.ts", "src/sub/a.js", "src/a.test.ts", "src/demo.md"] {
+        std::fs::write(root.join(path), "api9").unwrap();
+    }
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("workspace", &root);
+    let mut request = json!({
+        "type":"search", "root":"workspace",
+        "options":{"session":"viewer","query":r"api(\d)", "regexp":true,"caseSensitive":false,
+                   "wholeWord":true, "names":false, "include":"*.{ts,js}", "exclude":"*.test.ts",
+                   "replacement":"server$1","preserveCase":true,"excluded":[]}
+    });
+    let response = engine.call(request.clone());
+    let hits = response["result"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["path"], "src/demo.ts");
+    assert_eq!(hits[0]["edit"]["start"], 6);
+    assert_eq!(hits[0]["edit"]["text"], "SERVER5");
+    assert_eq!(hits[1]["edit"]["start"], 11);
+    assert_eq!(hits[1]["column"], 8);
+    assert_eq!(hits[1]["edit"]["text"], "server7");
+    request["options"]["disregardIgnore"] = json!(true);
+    assert_eq!(
+        engine.call(request.clone())["result"]["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    request["options"]["paths"] = json!(["src/sub/a.js"]);
+    let filtered = engine.call(request);
+    assert_eq!(filtered["result"]["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["result"]["hits"][0]["path"], "src/sub/a.js");
+}
+
+#[test]
+fn directory_search_limits_scope_and_reports_utf16_positions() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let excluded = root.join("private");
+    std::fs::create_dir_all(&excluded).unwrap();
+    std::fs::write(excluded.join("secret.txt"), "needle").unwrap();
+    std::fs::write(root.join("binary"), b"needle\0").unwrap();
+    std::fs::write(root.join("notes.txt"), "First\n💡中文NEEDLE").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&excluded, root.join("shortcut")).unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("workspace", &root);
+    let search = |query: &str, names: bool, regexp: bool| {
+        json!({
+            "type": "search", "root": "workspace", "options": {
+                "session": "viewer", "query":query, "names": names, "regexp":regexp, "caseSensitive":false,
+                "excluded": [excluded]
+            }
+        })
+    };
+    let result = engine.call(search("needle", false, false));
+    assert_eq!(
+        result["result"]["hits"],
+        json!([{
+            "path":"notes.txt","line":2,"column":5,"length":6,"offset":4,"text":"💡中文NEEDLE"
+        }])
+    );
+    #[cfg(unix)]
+    {
+        let mut aliased = search("needle", false, false);
+        aliased["options"]["excluded"] = json!([root.join("shortcut")]);
+        let via_alias = engine.call(aliased);
+        assert_eq!(via_alias["result"]["hits"], result["result"]["hits"]);
+    }
+    let paths = engine.call(search(r"\.txt$", true, true));
+    assert_eq!(paths["result"]["hits"], json!([{"path":"notes.txt"}]));
+    assert_eq!(
+        engine.call(search("[", false, true))["result"]["invalid"],
+        true
+    );
+    engine.call(json!({"type":"revoke","key":"workspace"}));
+    assert_eq!(
+        engine.call(search("needle", false, false))["error"],
+        "FILE_PERMISSION_REVOKED"
+    );
+}
+
+#[test]
+fn directory_pages_do_not_cross_roots_or_reuse_a_stale_first_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    for key in ["first", "other"] {
+        let path = directory.path().join(key);
+        std::fs::create_dir(&path).unwrap();
+        for index in 0..250 {
+            std::fs::write(path.join(format!("{index:03}")), "").unwrap();
+        }
+        std::fs::write(path.join(key), "").unwrap();
+        engine.register(key, &path);
+    }
+    let first = engine.call(json!({"type":"list","root":"first","path":""}));
+    let cursor = &first["result"]["nextCursor"];
+    assert_eq!(cursor, "249");
+    let other = engine.call(json!({"type":"list","root":"other","path":"","cursor":cursor}));
+    assert_eq!(other["result"]["entries"][0]["name"], "other");
+    engine.call(json!({"type":"list","root":"first","path":""}));
+    std::fs::write(directory.path().join("first/!new"), "").unwrap();
+    let refreshed = engine.call(json!({"type":"list","root":"first","path":""}));
+    assert_eq!(refreshed["result"]["entries"][0]["name"], "!new");
+}
+
+fn init_project(path: &Path) {
+    let status = Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=main", "--template="])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_git_is_distinct_from_an_empty_directory_and_refresh_finds_new_installs() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    let bin = directory.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let mut engine = Engine::with_search_path(&directory.path().join("journal"), Some(&bin));
+    engine.register("project", &root);
+    let query = json!({"type":"repository","root":"project","history":false});
+    assert_eq!(engine.call(query.clone())["result"], "git_missing");
+    assert_eq!(
+        engine.call(json!({"type":"gitProgram"}))["result"],
+        Value::Null
+    );
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|file| file.is_file())
+        .unwrap();
+    let manual = engine.call(json!({"type":"gitProgram","executable":git}));
+    assert!(
+        manual["result"]["version"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"gitProgram"}))["result"]["version"],
+        manual["result"]["version"]
+    );
+    let invalid = directory.path().join("git");
+    std::os::unix::fs::symlink("/bin/false", &invalid).unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"gitProgram","executable":invalid}))["result"],
+        Value::Null
+    );
+    let empty = engine.call(query.clone());
+    assert!(empty.get("error").is_none());
+    assert_eq!(empty["result"], Value::Null);
+    init_project(&root);
+    std::fs::write(root.join("new file.md"), "test").unwrap();
+    let mut custom = query.clone();
+    custom["executable"] = json!(directory.path().join("removed/git"));
+    assert_eq!(engine.call(custom)["result"], "git_invalid");
+    assert_eq!(
+        engine.call(query)["result"]["changes"],
+        json!([{"path":"new file.md","index":"","working":"?"}])
+    );
+}
+
+#[test]
+fn changes_are_literal_and_commit_only_the_reviewed_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    init_project(&root);
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.test"]);
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("project", &root);
+    let query = json!({"type":"repository","root":"project","history":false});
+    let edit = |stamp: &Value, action: Value| json!({"type":"repositoryAction","root":"project","action":action,"stamp":stamp});
+    let path = "-new [x].txt";
+    let file = root.join(path);
+    let diff =
+        |group: &str| json!({"type":"repositoryDiff","root":"project","path":path,"group":group});
+    std::fs::write(&file, "first").unwrap();
+    std::fs::write(root.join("-new x.txt"), "not selected").unwrap();
+    assert_eq!(
+        engine.call(diff("working"))["result"],
+        json!({"before":"","after":"first"})
+    );
+    assert_eq!(engine.call(diff("index"))["result"], "clean");
+    assert!(engine.call(json!({"type":"repositoryDiff","root":"project","path":"../outside","group":"working"})).get("error").is_some());
+    let stage = json!({"kind":"stage","path":path});
+    let unstage = json!({"kind":"unstage","path":path});
+    let discard = json!({"kind":"discard","path":path});
+    let commit = json!({"kind":"commit","message":"Create file\n\nbody"});
+    let mut stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    assert!(
+        engine
+            .call(edit(&stamp, discard.clone()))
+            .get("error")
+            .is_some()
+    );
+    assert!(
+        engine
+            .call(edit(&stamp, json!({"kind":"stage","path":"../other"})))
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(engine.call(edit(&stamp, stage.clone()))["result"], "ok");
+    assert_eq!(git(&["ls-files"]), format!("{path}\n"));
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    assert_eq!(engine.call(edit(&stamp, unstage.clone()))["result"], "ok");
+    assert_eq!(git(&["ls-files"]), "");
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    assert_eq!(engine.call(edit(&stamp, stage.clone()))["result"], "ok");
+    std::fs::write(&file, "second").unwrap();
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    git(&["config", "commit.gpgSign", "true"]);
+    assert_eq!(
+        engine.call(edit(&stamp, commit.clone()))["result"],
+        "policy"
+    );
+    git(&["config", "commit.gpgSign", "false"]);
+    assert_eq!(engine.call(edit(&stamp, commit.clone()))["result"], "ok");
+    assert_eq!(git(&["show", &format!("HEAD:{path}")]), "first");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    assert_eq!(engine.call(edit(&stamp, stage))["result"], "ok");
+    std::fs::write(&file, "third").unwrap();
+    assert_eq!(
+        engine.call(diff("working"))["result"],
+        json!({"before":"second","after":"third"})
+    );
+    assert_eq!(
+        engine.call(diff("index"))["result"],
+        json!({"before":"first","after":"second"})
+    );
+    let stale = engine.call(query.clone())["result"]["stamp"].clone();
+    std::fs::write(&file, "updated externally").unwrap();
+    assert_eq!(
+        engine.call(edit(&stale, discard.clone()))["result"],
+        "stale"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "updated externally"
+    );
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    assert_eq!(engine.call(edit(&stamp, discard))["result"], "ok");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+    stamp = engine.call(query.clone())["result"]["stamp"].clone();
+    git(&["add", "--", "-new x.txt"]);
+    assert_eq!(engine.call(edit(&stamp, commit))["result"], "stale");
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    stamp = engine.call(query)["result"]["stamp"].clone();
+    assert_eq!(engine.call(edit(&stamp, unstage))["result"], "ok");
+    assert_eq!(
+        git(&["diff", "--cached", "--name-only"]).trim(),
+        "-new x.txt"
+    );
+    std::fs::write(&file, b"ab\0cd").unwrap();
+    assert_eq!(engine.call(diff("working"))["result"], "binary");
+    std::fs::write(&file, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+    assert_eq!(engine.call(diff("working"))["result"], "large");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        engine.call(diff("working"))["result"],
+        json!({"before":"first","after":""})
+    );
+    git(&["add", "--", path]);
+    assert_eq!(
+        engine.call(diff("index"))["result"],
+        json!({"before":"first","after":""})
+    );
+    assert_eq!(engine.call(diff("working"))["result"], "clean");
+}
+
+#[test]
+fn graph_bounds_history_and_orders_children_before_newer_parents() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("project");
+    init_project(&path);
+    let mut import = Command::new("git")
+        .current_dir(&path)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = import.stdin.take().unwrap();
+    for index in 0..210 {
+        writeln!(input, "commit refs/heads/main\nmark :{}\ncommitter Fixture <fixture@example.test> {} +0000\ndata {}\n{index}\n",
+            index + 1, 1700000000 - index, index.to_string().len()).unwrap();
+    }
+    writeln!(input, "reset refs/heads/alternate\nfrom :206\n").unwrap();
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("project", &path);
+    let response = engine.call(json!({"type":"repository","root":"project","history":true}));
+    let result = &response["result"];
+    assert_eq!(result["limited"], true);
+    let commits = result["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 200);
+    assert_eq!(commits[0]["summary"], "209");
+    assert_eq!(commits[4]["labels"][0], "alternate");
+    assert!(
+        commits
+            .windows(2)
+            .all(|pair| pair[0]["parents"][0] == pair[1]["id"])
+    );
+}
+
+#[test]
+fn repository_snapshot_does_not_follow_a_parent_or_redirected_git_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let child = root.join("nested");
+    init_project(&root);
+    std::fs::create_dir(&child).unwrap();
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("nested", &child);
+    let query = json!({"type":"repository","root":"nested","history":true});
+    assert_eq!(engine.call(query.clone())["result"], Value::Null);
+    std::fs::write(child.join(".git"), "gitdir: ../.git").unwrap();
+    assert_eq!(engine.call(query)["error"], "FILE_UNSUPPORTED");
+    engine.register("project", &root);
+    let config = root.join(".git/config");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(config)
+        .unwrap();
+    writeln!(file, "[filter \"custom\"]\n    clean = local-program").unwrap();
+    assert_eq!(
+        engine.call(json!({"type":"repository","root":"project","history":false}))["error"],
+        "FILE_UNSUPPORTED"
+    );
 }
 
 #[test]
@@ -663,6 +1026,42 @@ fn newly_created_files_and_directories_are_private() {
         std::fs::read_to_string(root.join("outputs/nested/note.txt")).unwrap(),
         "private text"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "writes and verifies a full 2 GiB file; requires sufficient temporary disk space"]
+fn staged_creation_publishes_more_than_two_gib_with_a_partial_final_chunk() {
+    use sha2::{Digest, Sha256};
+    use std::io::{Seek, SeekFrom};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let staging = directory.path().join("staging");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    let mut file = std::fs::File::create(staging.join("upload")).unwrap();
+    file.seek(SeekFrom::Start(1 << 31)).unwrap();
+    file.write_all(b"lexora-upload-tail").unwrap();
+    let size = file.metadata().unwrap().len();
+    drop(file);
+    let sha256 = "577ba0c85222b34ec77adb5300369aa52ff44c9c561ca91bb050667735a0941e";
+    let mut engine = Engine::new(&directory.path().join("journal"));
+    engine.register("root", &root);
+    engine.register("staging", &staging);
+    let published = engine.mutate(
+        &id(),
+        "root",
+        "output",
+        json!({"kind":"writeFile","stagingRoot":"staging","stagingPath":"upload","size":size,"sha256":sha256}),
+    );
+    assert_eq!(published["result"]["status"], "applied", "{published}");
+    assert_eq!(published["result"]["receipt"]["etag"], sha256);
+    let mut output = std::fs::File::open(root.join("output")).unwrap();
+    let mut hash = Sha256::new();
+    assert_eq!(std::io::copy(&mut output, &mut hash).unwrap(), size);
+    assert_eq!(format!("{:x}", hash.finalize()), sha256);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
 }
 
 #[test]

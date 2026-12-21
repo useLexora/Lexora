@@ -30,9 +30,11 @@ class PhotoStore(private val context: Context, private val transfers: TransferSt
         if (file.exists() && !file.delete()) throw ProtocolFailure("LOCAL_STORAGE_FAILED")
         record.put("state", "cancelled"); transfers.save(record)
     }
-    fun copied(record: JSONObject, transfer: JSONObject) {
+    internal fun copied(original: JSONObject, transfer: JSONObject) {
+        val record = current(original)
+        if (record.optString("state") != "captured" || transfer.optString("sourceCaptureId") != record.getString("id")) throw ProtocolFailure("SOURCE_CHANGED")
         val file = file(record)
         if (file.exists() && !file.delete()) throw ProtocolFailure("LOCAL_STORAGE_FAILED")
-        record.put("state", "copied").put("transferId", transfer.getString("id")); transfers.save(record)
+        record.remove("failureCode"); transfers.save(record.put("state", "copied").put("transferId", transfer.getString("id")))
     }
 }

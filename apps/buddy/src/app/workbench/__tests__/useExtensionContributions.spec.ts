@@ -15,12 +15,12 @@ import { useExtensionContributions } from '../useExtensionContributions'
 
 const scopes: ReturnType<typeof effectScope>[] = []
 afterEach(() => scopes.splice(0).forEach(scope => scope.stop()))
-function setup() {
+function setup(resolveContextTarget?: ConstructorParameters<typeof WorkbenchController>[3]) {
   const status: ExtensionStatus = { manifest: extensionManifestSchema.parse({ schemaVersion: 1, id: 'tests.music', name: 'Music', version: '1.0.0', apiVersion: 2, engines: { lexora: '*' }, contributes: { views: [{ id: 'tests.music.player', title: 'Player', entry: 'player.js', resource: 'none' }], placements: [{ id: 'tests.music.dock', kind: 'view', view: 'tests.music.player', location: 'workbench.top' }] } }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] }
   const installed = shallowRef([status])
   const ready = shallowRef(false)
   let beforeClose: () => Promise<ViewCloseDecision> = async () => true
-  const controller = new WorkbenchController(new ContributionRegistry(), () => beforeClose())
+  const controller = new WorkbenchController(new ContributionRegistry(), () => beforeClose(), undefined, resolveContextTarget)
   controller.registry.register('configuration', scope => scope.configuration({ id: 'workbench.controls.model.reasoning', defaultValue: '', validate: value => typeof value === 'string' }))
   const replies = new Map<string, string | null>()
   let receive: (event: ExtensionWorkbenchEvent) => void = () => {}
@@ -58,6 +58,51 @@ function withLauncher(f: ReturnType<typeof setup>, resource: 'none' | 'optional-
     },
   }) }]
 }
+
+it('keeps the original launcher target until commit and cancels a stale target without a main view', async () => {
+  const open = new Set(['first', 'second'])
+  const f = setup(target => open.has(target.groupId) ? target : null)
+  withLauncher(f)
+  f.ready.value = true
+  const events: unknown[] = []
+  f.controller.onDidChangeLayout(change => events.push(change.contextOpen))
+  const player = { extensionId: 'tests.music', viewType: 'tests.music.player', resource: null }
+  const delayed = deferred<typeof player>()
+  f.api.prepareFileOpening = () => delayed.promise
+  const first = f.controller.commands.execute('tests.music.launch', { contextTarget: { groupId: 'first', scope: 'task:a' } })
+  f.api.prepareFileOpening = async () => player
+  await f.controller.commands.execute('tests.music.launch', { contextTarget: { groupId: 'second', scope: 'task:b' } })
+  open.delete('first')
+  delayed.resolve(player)
+  await first
+  const ids = Object.keys(f.controller.layout.views)
+  expect(ids).toHaveLength(1)
+  expect(events).toEqual([{ groupId: 'second', scope: 'task:b', viewId: ids[0] }])
+  expect(f.controller.layout.views[ids[0]!]!.state).toEqual({ version: 1, value: {} })
+})
+
+it('rechecks the resource window after waiting in the commit queue', async () => {
+  let available = true
+  const f = setup(target => available ? target : null)
+  withLauncher(f)
+  f.ready.value = true
+  f.controller.registry.register('tasks', scope => scope.view({ id: 'task', label: 'Task', renderer: 'task', locations: ['main'], supports: resource => resource.scheme === 'task', multiple: false }))
+  const task = (await f.controller.open({ scheme: 'task', id: 'a', data: {} }, 'Task'))!
+  const entered = deferred<void>()
+  const release = deferred<boolean>()
+  f.setBeforeClose(() => {
+    entered.resolve()
+    return release.promise
+  })
+  const closing = f.controller.close(task)
+  await entered.promise
+  const queued = f.controller.open({ scheme: 'extension', id: 'player', data: { extensionId: 'tests.music', viewType: 'tests.music.player' } }, 'Player', { contextTarget: { groupId: 'child', scope: 'task:a' } })
+  available = false
+  release.resolve(false)
+  await closing
+  expect(await queued).toBeNull()
+  expect(Object.keys(f.controller.layout.views)).toEqual([task])
+})
 
 it('opens an optional-file launcher only through host preparation without introducing a file or task scope', async () => {
   const f = setup()

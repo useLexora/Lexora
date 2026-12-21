@@ -1,5 +1,6 @@
 import type { WorkbenchMountTarget } from '@buddy-shared/workbench/workbenchUi'
 import type { InjectionKey, Ref } from 'vue'
+import type { FileAutoSaveController } from '../common/fileAutoSave'
 import type { DropPosition, WorkbenchLayout } from '../common/workbench'
 import type { workbenchLabels } from '../common/workbenchLabels'
 import type { WorkbenchController } from '../services/WorkbenchController'
@@ -13,13 +14,14 @@ export interface WorkbenchContext {
   resize: WorkbenchResize
   controller: WorkbenchController
   copies: WorkingCopyService
+  autoSave?: FileAutoSaveController
   layout: Readonly<Ref<WorkbenchLayout>>
   revision: Readonly<Ref<number>>
   mountPoints: Readonly<Ref<ReadonlyMap<string, HTMLElement>>>
   registerMountPoint: (target: WorkbenchMountTarget, element: HTMLElement, instanceId?: string) => () => void
   viewTarget: (id: string) => HTMLElement | null
   labels: Readonly<Ref<ReturnType<typeof workbenchLabels>>>
-  dropPosition: Ref<{ paneId: string, position: DropPosition } | null>
+  dropPosition: Ref<{ paneId: string, position: DropPosition, ratio?: number } | null>
   viewVisible: (id: string) => boolean
   mountView: (id: string, element: HTMLElement) => () => void
 }

@@ -2,9 +2,10 @@ use super::{
     protocol::{Error, MAX_TEXT, Result},
     resources::{Root, identity, relative},
 };
-use cap_std::fs::{Dir, DirBuilder, OpenOptions};
+use cap_std::fs::{Dir, DirBuilder, File, Metadata, OpenOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::{
     io::{Read, Write},
     path::Path,
@@ -56,16 +57,75 @@ fn read_target_error(root: &Root, error: Error) -> Error {
     }
 }
 
-pub fn list(root: &Root, path: &str, cursor: Option<&str>) -> Result<Value> {
-    root.resolve(path)?;
-    root.check()?;
-    let dir = root
-        .dir
-        .open_dir(if path.is_empty() { "." } else { path })?;
+#[derive(serde::Serialize)]
+struct Entry {
+    name: String,
+    path: String,
+    kind: &'static str,
+    unavailable: bool,
+    identity: Option<String>,
+}
+
+struct Listing {
+    root: Arc<Root>,
+    directory: String,
+    identity: String,
+    modified: cap_std::time::SystemTime,
+    entries: Vec<Entry>,
+    offset: usize,
+}
+
+#[derive(Default)]
+pub struct ListingCache(Option<Listing>);
+
+impl ListingCache {
+    pub fn list(&mut self, root: Arc<Root>, path: &str, cursor: Option<&str>) -> Result<Value> {
+        root.resolve(path)?;
+        let directory = Path::new(if path.is_empty() { "." } else { path });
+        let metadata = root.dir.symlink_metadata(directory)?;
+        let id = identity(&metadata)?;
+        let modified = metadata.modified().ok();
+        let cached = self.0.take().filter(|page| {
+            Arc::ptr_eq(&page.root, &root)
+                && page.directory == path
+                && page.identity == id
+                && Some(page.modified) == modified
+                && cursor == Some(&page.entries[page.offset - 1].name)
+        });
+        let (entries, start) = if let Some(page) = cached {
+            (page.entries, page.offset)
+        } else {
+            let entries = list_entries(&root, directory, path)?;
+            let start = cursor
+                .and_then(|name| entries.iter().position(|entry| entry.name == name))
+                .map_or(0, |index| index + 1);
+            (entries, start)
+        };
+        root.check()?;
+        let end = (start + 250).min(entries.len());
+        let next = (end < entries.len()).then(|| &entries[end - 1].name);
+        let result = json!({ "entries": &entries[start..end], "nextCursor": next });
+        if end < entries.len()
+            && entries.len() <= 50_000
+            && let Some(modified) = modified
+        {
+            self.0 = Some(Listing {
+                root,
+                directory: path.to_owned(),
+                identity: id,
+                modified,
+                entries,
+                offset: end,
+            });
+        }
+        Ok(result)
+    }
+}
+
+fn list_entries(root: &Root, directory: &Path, path: &str) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    for name in entry_names(root, directory)? {
+        let Ok(name) = name?.into_string() else {
             continue;
         };
         let entry_path = if path.is_empty() {
@@ -86,24 +146,16 @@ pub fn list(root: &Root, path: &str, cursor: Option<&str>) -> Result<Value> {
             ),
             _ => ("file", true, None),
         };
-        entries.push(json!({ "name": name, "path": entry_path, "kind": kind, "unavailable": unavailable, "identity": id }));
+        entries.push(Entry {
+            name,
+            path: entry_path,
+            kind,
+            unavailable,
+            identity: id,
+        });
     }
-    entries.sort_by(|a, b| {
-        (a["kind"] != "directory")
-            .cmp(&(b["kind"] != "directory"))
-            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
-    });
-    let start = cursor
-        .and_then(|cursor| entries.iter().position(|entry| entry["name"] == cursor))
-        .map_or(0, |index| index + 1);
-    let end = (start + 250).min(entries.len());
-    let next = if end < entries.len() {
-        entries[end - 1]["name"].clone()
-    } else {
-        Value::Null
-    };
-    root.check()?;
-    Ok(json!({ "entries": &entries[start..end], "nextCursor": next }))
+    entries.sort_unstable_by(|a, b| a.kind.cmp(b.kind).then_with(|| a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 pub fn check(root: &Root, cancelled: &AtomicBool) -> Result<()> {
@@ -121,7 +173,13 @@ pub fn sync_dir(_dir: &Dir) -> Result<()> {
 }
 
 pub fn create_text(root: &Root, path: &str, text: &str, id: &str) -> Result<()> {
-    create_bytes(root, path, text.as_bytes(), id)
+    create_file(
+        root,
+        path,
+        id,
+        |file| Ok(file.write_all(text.as_bytes())?),
+        |_| Ok(()),
+    )
 }
 
 pub fn read_bytes(root: &Root, path: &str) -> Result<Vec<u8>> {
@@ -142,21 +200,131 @@ pub fn read_bytes(root: &Root, path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn create_bytes(root: &Root, path: &str, bytes: &[u8], id: &str) -> Result<()> {
-    let path = relative(path)?;
+pub struct StagedFile<'a> {
+    root: &'a Root,
+    path: &'a str,
+    file: File,
+    metadata: Metadata,
+    sha256: &'a str,
+}
+
+impl<'a> StagedFile<'a> {
+    pub fn open(
+        root: &'a Root,
+        path: &'a str,
+        size: u64,
+        sha256: &'a str,
+        claimed_identity: Option<&str>,
+    ) -> Result<Self> {
+        root.resolve(path)?;
+        if !root.dir.symlink_metadata(path)?.is_file() {
+            return Err(Error::Unsupported);
+        }
+        let file = open_regular(&root.dir, &relative(path)?)?;
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        if cap_std::fs::MetadataExt::nlink(&metadata) != 1 {
+            return Err(Error::Unsupported);
+        }
+        if claimed_identity != Some(identity(&metadata)?.as_str()) {
+            return Err(Error::Conflict);
+        }
+        if metadata.len() != size
+            || sha256.len() != 64
+            || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            root,
+            path,
+            file,
+            metadata,
+            sha256,
+        })
+    }
+
+    pub fn create(
+        mut self,
+        target: &Root,
+        path: &str,
+        id: &str,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(u64),
+    ) -> Result<()> {
+        let check_access = || {
+            check(target, cancelled)?;
+            self.root.check()
+        };
+        create_file(
+            target,
+            path,
+            id,
+            |output| {
+                let mut remaining = self.metadata.len();
+                let mut buffer = vec![0; remaining.clamp(1, 1024 * 1024) as usize];
+                let mut hash = Sha256::new();
+                loop {
+                    check_access()?;
+                    let limit = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+                    let count = self.file.read(&mut buffer[..limit])?;
+                    if count == 0 {
+                        break;
+                    }
+                    remaining = remaining.checked_sub(count as u64).ok_or(Error::Invalid)?;
+                    hash.update(&buffer[..count]);
+                    output.write_all(&buffer[..count])?;
+                    progress(count as u64);
+                }
+                if remaining != 0 || format!("{:x}", hash.finalize()) != self.sha256 {
+                    return Err(Error::Invalid);
+                }
+                Ok(())
+            },
+            |output| {
+                self.root.resolve(self.path)?;
+                let current = self.root.dir.symlink_metadata(self.path)?;
+                if identity(&current)? != identity(&self.metadata)?
+                    || current.len() != self.metadata.len()
+                    || current.modified()? != self.metadata.modified()?
+                    || output.metadata()?.len() != self.metadata.len()
+                {
+                    return Err(Error::Conflict);
+                }
+                check_access()
+            },
+        )
+    }
+}
+
+pub fn not_applied(error: Error) -> Error {
+    Error::NotApplied(Box::new(error))
+}
+
+fn create_file(
+    root: &Root,
+    path: &str,
+    id: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+    verify: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
+    let relative = relative(path)?;
     #[cfg(windows)]
-    let _parents = crate::windows_fs::ParentGuard::new(&root.path.join(&path))
-        .map_err(|error| Error::NotApplied(Box::new(error.into())))?;
+    let _parents = crate::windows_fs::ParentGuard::new(&root.path.join(&relative))
+        .map_err(|error| not_applied(error.into()))?;
     let temporary = format!(".lexora-{id}.stage");
-    let parent = (|| -> Result<_> {
-        let parent_path = path.parent().ok_or(Error::Invalid)?;
-        Ok(root.dir.open_dir(if parent_path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent_path
-        })?)
-    })()
-    .map_err(|error| Error::NotApplied(Box::new(error)))?;
+    let name = relative.file_name().ok_or(Error::Invalid)?;
+    if name.eq_ignore_ascii_case(&temporary) {
+        return Err(not_applied(Error::Invalid));
+    }
+    let parent_path = relative
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = root
+        .dir
+        .open_dir(parent_path)
+        .map_err(|error| not_applied(error.into()))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -167,18 +335,75 @@ pub fn create_bytes(root: &Root, path: &str, bytes: &[u8], id: &str) -> Result<(
     let mut file = parent
         .open_with(&temporary, &options)
         .map_err(creation_error)?;
-    (|| {
-        let name = path.file_name().ok_or(Error::Invalid)?;
-        file.write_all(bytes)?;
+    let owned =
+        identity(&file.metadata().map_err(|_| Error::Recovery)?).map_err(|_| Error::Recovery)?;
+    let publish = (|| {
+        write(&mut file)?;
         file.sync_all()?;
-        root.check()?;
-        rename_new(&parent, Path::new(&temporary), &parent, Path::new(name))?;
-        sync_dir(&parent)
-    })()
-    .map_err(|_: Error| Error::Recovery)
+        root.resolve(path)?;
+        if identity(&parent.dir_metadata()?)?
+            != identity(&root.dir.open_dir(parent_path)?.dir_metadata()?)?
+        {
+            return Err(Error::Revoked);
+        }
+        verify(&file)?;
+        rename_new(
+            &parent,
+            Path::new(&temporary),
+            &parent,
+            Path::new(name),
+            Some(&owned),
+        )
+        .map_err(|error| match error {
+            Error::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Error::Conflict
+            }
+            Error::Conflict => Error::Conflict,
+            _ => Error::Recovery,
+        })
+    })();
+    if let Err(error) = publish {
+        let cleanup = (|| {
+            if identity(&parent.symlink_metadata(&temporary)?)? != owned {
+                return Err(Error::Recovery);
+            }
+            parent.remove_file(&temporary)?;
+            sync_dir(&parent)
+        })();
+        return Err(if cleanup.is_err() || matches!(error, Error::Recovery) {
+            Error::Recovery
+        } else {
+            not_applied(error)
+        });
+    }
+    sync_dir(&parent).map_err(|_| Error::Recovery)
 }
 
-pub fn create_directory(dir: &Dir, path: &Path, recursive: bool) -> std::io::Result<()> {
+pub fn entry_names(
+    root: &Root,
+    path: &Path,
+) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<OsString>>>> {
+    let dir = root.dir.open_dir(path)?;
+    #[cfg(windows)]
+    if crate::windows_fs::is_wsl_share(&root.path) {
+        let names = super::windows::with_wsl_directory(&dir, |directory| {
+            std::fs::read_dir(directory)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })?;
+        return Ok(Box::new(names.into_iter().map(Ok)));
+    }
+    Ok(Box::new(
+        dir.entries()?
+            .map(|entry| entry.map(|entry| entry.file_name())),
+    ))
+}
+
+pub fn create_directory(root: &Root, path: &Path, recursive: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if crate::windows_fs::is_wsl_share(&root.path) {
+        return super::windows::create_wsl_directory(&root.dir, path, recursive);
+    }
     let mut builder = DirBuilder::new();
     builder.recursive(recursive);
     #[cfg(unix)]
@@ -186,7 +411,7 @@ pub fn create_directory(dir: &Dir, path: &Path, recursive: bool) -> std::io::Res
         use cap_std::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    dir.create_dir_with(path, &builder)
+    root.dir.create_dir_with(path, &builder)
 }
 
 pub fn creation_error(error: std::io::Error) -> Error {
@@ -206,9 +431,20 @@ pub fn creation_error(error: std::io::Error) -> Error {
     }
 }
 
-pub fn rename_new(from: &Dir, source: &Path, to: &Dir, destination: &Path) -> Result<()> {
+pub fn rename_new(
+    from: &Dir,
+    source: &Path,
+    to: &Dir,
+    destination: &Path,
+    expected: Option<&str>,
+) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        if let Some(expected) = expected
+            && identity(&from.symlink_metadata(source)?)? != expected
+        {
+            return Err(Error::Conflict);
+        }
         rustix::fs::renameat_with(
             from,
             source,
@@ -221,7 +457,7 @@ pub fn rename_new(from: &Dir, source: &Path, to: &Dir, destination: &Path) -> Re
     }
     #[cfg(windows)]
     {
-        super::windows::rename_new(from, source, to, destination, None)
+        super::windows::rename_new(from, source, to, destination, expected)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -252,23 +488,7 @@ pub fn move_entry(
     )?;
     root.check()?;
     target.check()?;
-    #[cfg(not(windows))]
-    {
-        if let Some(expected) = expected
-            && identity(&from.symlink_metadata(source.file_name().ok_or(Error::Invalid)?)?)?
-                != expected
-        {
-            return Err(Error::Conflict);
-        }
-        rename_new(
-            &from,
-            Path::new(source.file_name().ok_or(Error::Invalid)?),
-            &to,
-            Path::new(destination.file_name().ok_or(Error::Invalid)?),
-        )?;
-    }
-    #[cfg(windows)]
-    super::windows::rename_new(
+    rename_new(
         &from,
         Path::new(source.file_name().ok_or(Error::Invalid)?),
         &to,
@@ -294,13 +514,12 @@ pub fn copy_entry(
         return Err(Error::Unsupported);
     }
     if metadata.is_dir() {
+        #[cfg(windows)]
+        create_directory(target, Path::new(destination), false)?;
+        #[cfg(not(windows))]
         target.dir.create_dir(destination)?;
-        let dir = root.dir.open_dir(source)?;
-        for entry in dir.entries()? {
-            let name = entry?
-                .file_name()
-                .into_string()
-                .map_err(|_| Error::Unsupported)?;
+        for entry in entry_names(root, Path::new(source))? {
+            let name = entry?.into_string().map_err(|_| Error::Unsupported)?;
             copy_entry(
                 root,
                 &format!("{source}/{name}"),
@@ -355,7 +574,7 @@ fn open_read(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
     Ok(dir.open_with(path, &options)?)
 }
 
-fn open_regular(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
+pub(super) fn open_regular(dir: &Dir, path: &Path) -> Result<cap_std::fs::File> {
     let file = open_read(dir, path)?;
     if !file.metadata()?.is_file() {
         return Err(Error::Unsupported);
@@ -375,16 +594,8 @@ pub fn tree_fingerprint(root: &Root, path: &str, cancelled: &AtomicBool) -> Resu
             return Err(Error::Unsupported);
         }
         if metadata.is_dir() {
-            let mut names = root
-                .dir
-                .open_dir(path)?
-                .entries()?
-                .map(|entry| {
-                    entry?
-                        .file_name()
-                        .into_string()
-                        .map_err(|_| Error::Unsupported)
-                })
+            let mut names = entry_names(root, Path::new(path))?
+                .map(|entry| entry?.into_string().map_err(|_| Error::Unsupported))
                 .collect::<Result<Vec<_>>>()?;
             names.sort();
             for name in names {

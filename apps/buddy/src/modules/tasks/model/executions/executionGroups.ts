@@ -17,6 +17,10 @@ export interface ExecutionGroups {
   byRun: ReadonlyMap<string, LocalExecution>
 }
 
+export function hasIncompleteExecutionHistory(execution: Pick<LocalExecution, 'errorCode'> | null | undefined): boolean {
+  return execution?.errorCode === 'EVENT_LOG_CORRUPTED'
+}
+
 export function projectExecutionGroups(records: readonly LocalExecution[]): ExecutionGroups {
   const byRun = new Map(records.map(record => [record.runId, record]))
   const members = new Map<string, LocalExecution[]>()

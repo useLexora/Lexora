@@ -10,7 +10,6 @@ internal data class ReaderToolImageId(val runId: String, val toolCallId: String,
     fun wire() = JSONObject().put("runId", runId).put("toolCallId", toolCallId).put("kind", kind).put("id", id)
 
     fun resources(transcripts: Map<String, JSONObject>): List<String> {
-        if (kind !in setOf("artifact", "reference") || id.isBlank() || ':' in id) return emptyList()
         val events = transcripts[runId]?.optJSONArray("events") ?: return emptyList()
         for (index in events.length() - 1 downTo 0) {
             val event = events.optJSONObject(index) ?: continue
@@ -19,14 +18,28 @@ internal data class ReaderToolImageId(val runId: String, val toolCallId: String,
             if (payload.optString("toolCallId") != toolCallId) continue
             if (event.optString("type") == "tool.denied") return emptyList()
             val presentation = payload.optJSONObject("presentation") ?: continue
-            if (presentation.optString("card") != "image") return emptyList()
-            val reference = presentation.optJSONObject("reference")
-            val ids = if (kind == "artifact") presentation.optJSONArray("artifactIds")
-                else reference?.takeIf { it.optString("mode") == "resources" }?.optJSONArray("resourceIds")
-            if (ids == null || (0 until ids.length()).none { ids.optString(it) == id }) return emptyList()
-            return if (kind == "artifact") listOf("artifact:$id") else listOf("attachment:$id", "artifact:$id")
+            return imageResources(presentation)
         }
         return emptyList()
+    }
+
+    fun imageResources(presentation: JSONObject): List<String> {
+        if (kind !in setOf("artifact", "reference") || id.isBlank() || ':' in id) return emptyList()
+        if (presentation.optString("card") != "image") return emptyList()
+        val reference = presentation.optJSONObject("reference")
+        if (kind == "reference" && reference?.optString("mode") == "sources") {
+            val sources = reference.optJSONArray("sources") ?: return emptyList()
+            for (position in 0 until sources.length()) {
+                val source = sources.optJSONObject(position) ?: continue
+                val type = source.optString("kind")
+                if (type in setOf("attachment", "artifact") && source.optString("id") == id) return listOf("$type:$id")
+            }
+            return emptyList()
+        }
+        val ids = if (kind == "artifact") presentation.optJSONArray("artifactIds")
+            else reference?.takeIf { it.optString("mode") == "resources" }?.optJSONArray("resourceIds")
+        if (ids == null || (0 until ids.length()).none { ids.optString(it) == id }) return emptyList()
+        return if (kind == "artifact") listOf("artifact:$id") else listOf("attachment:$id", "artifact:$id")
     }
 
     companion object {
@@ -34,7 +47,11 @@ internal data class ReaderToolImageId(val runId: String, val toolCallId: String,
     }
 }
 
-internal class ReaderToolImages(private val images: ReaderArtifacts, private val changed: () -> Unit) {
+internal class ReaderToolImages(
+    private val images: ReaderArtifacts,
+    private val steps: ReaderActivitySteps,
+    private val changed: () -> Unit,
+) {
     private data class State(val resource: JSONObject? = null, val loading: Boolean = true, val failed: Boolean = false)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -42,13 +59,14 @@ internal class ReaderToolImages(private val images: ReaderArtifacts, private val
     private var source: ReaderArtifactContext? = null
     private var owner = ""
     private var connected = false
-    private var transcripts = emptyMap<String, JSONObject>()
+    private var transcripts: Map<String, JSONObject>? = null
     private var runIds = emptySet<String>()
     private val states = linkedMapOf<ReaderToolImageId, State>()
     private var encoded: JSONArray? = null
+    private var stepPages = emptyMap<String, JSONObject>()
     private fun publish() { encoded = null; changed() }
 
-    fun update(topic: String, source: ReaderArtifactContext, runs: List<JSONObject>, transcripts: Map<String, JSONObject>) {
+    fun update(topic: String, source: ReaderArtifactContext, runs: List<JSONObject>, turnRunIds: Set<String>, transcripts: Map<String, JSONObject>?) {
         val nextOwner = "${source.partition}:$topic:${source.branchId}"
         val connected = source.client?.isConnected == true && source.client.identity?.partition == source.partition
         if (owner != nextOwner || this.source?.client !== source.client || this.connected != connected) {
@@ -57,24 +75,39 @@ internal class ReaderToolImages(private val images: ReaderArtifacts, private val
             else states.replaceAll { _, state -> state.copy(loading = false, failed = false) }
             publish()
         }
-        owner = nextOwner; this.connected = connected; this.source = source; this.runIds = runs.map { it.getString("id") }.toSet()
+        val revisit = transcripts == null && (this.source?.previewEpoch != source.previewEpoch || this.source?.savedCopies != source.savedCopies)
+        owner = nextOwner; this.connected = connected; this.source = source; this.runIds = runs.map { it.getString("id") }.toSet() + turnRunIds
         if (this.transcripts !== transcripts) {
             this.transcripts = transcripts
             if (states.keys.removeAll { !allowed(it) }) publish()
         }
+        if (revisit) {
+            for ((id, state) in states.toMap()) {
+                val resource = state.resource ?: continue
+                if (allowed(id) && images.imageSource(resource) == null)
+                    images.thumbnailResource(resource, localOnly = true) {}
+            }
+        }
     }
 
-    private fun allowed(id: ReaderToolImageId) = id.runId in runIds && id.resources(transcripts).isNotEmpty()
+    private fun candidates(id: ReaderToolImageId): List<String> {
+        if (id.runId !in runIds) return emptyList()
+        transcripts?.let { return id.resources(it) }
+        val image = steps.image(id.runId, id.toolCallId) ?: return emptyList()
+        return id.imageResources(image)
+    }
+
+    private fun allowed(id: ReaderToolImageId) = candidates(id).isNotEmpty()
 
     fun resource(id: ReaderToolImageId): JSONObject? = states[id]?.resource?.takeIf { allowed(id) && MobileReadingPolicy.resource(it).available }
 
     fun request(id: ReaderToolImageId, retry: Boolean) {
-        if (!allowed(id)) return
+        val candidates = candidates(id)
+        if (candidates.isEmpty()) return
         val previous = states[id]
         if (previous?.loading == true || !retry && (previous?.failed == true || previous?.resource?.let { images.imageSource(it) } != null)) return
         val source = source ?: return
         val connection = source.client
-        val candidates = id.resources(transcripts)
         val state = State()
         if (states.size >= 128 && id !in states) {
             val oldest = states.entries.firstOrNull { !it.value.loading }?.key ?: return
@@ -95,9 +128,10 @@ internal class ReaderToolImages(private val images: ReaderArtifacts, private val
                 if (resource == null) { states[id] = State(loading = false, failed = true); publish(); return@post }
                 states[id] = State(resource)
                 publish()
-                images.thumbnailResource(resource, retry) { thumbnail ->
+                val localOnly = transcripts == null
+                images.thumbnailResource(resource, retry, localOnly = localOnly) { thumbnail ->
                     if (captured == generation && allowed(id)) {
-                        states[id] = State(resource, loading = false, failed = thumbnail == null)
+                        states[id] = State(resource, loading = false, failed = thumbnail == null && !localOnly)
                         publish()
                     }
                 }
@@ -106,6 +140,10 @@ internal class ReaderToolImages(private val images: ReaderArtifacts, private val
     }
 
     fun wire(): JSONArray {
+        if (stepPages !== steps.wire) {
+            stepPages = steps.wire
+            if (transcripts == null && states.keys.removeAll { !allowed(it) }) encoded = null
+        }
         encoded?.let { return it }
         return JSONArray(states.map { (id, state) ->
             id.wire().put("name", state.resource?.optString("name").orEmpty())

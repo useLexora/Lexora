@@ -2,20 +2,18 @@
 import type { ReaderOutput, ReaderSend } from './readerProtocol'
 import { Document20Regular, Image20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
 import { useIntersectionObserver } from '@vueuse/core'
-import { inject, shallowRef, useTemplateRef, watch } from 'vue'
-import { readerTurnWindowKey } from './readerLoadingPolicy'
+import { shallowRef, useTemplateRef, watch } from 'vue'
 import { useReaderStrings } from './readerStrings'
 
 const props = defineProps<{ item: ReaderOutput['items'][number], runId: string, send: ReaderSend }>()
 const labels = useReaderStrings()
-const turnWindow = inject(readerTurnWindowKey, undefined)
 const card = useTemplateRef('card')
 const imageFailed = shallowRef(false)
 const visible = shallowRef(false)
 useIntersectionObserver(card, entries => visible.value = entries.some(entry => entry.isIntersecting))
 watch(() => props.item.thumbnail, () => imageFailed.value = false)
-watch([visible, () => props.item.thumbnail, () => props.item.image, () => props.item.available], ([inView, thumbnail, image, available]) => {
-  if (!turnWindow?.value && inView && !thumbnail && image && available)
+watch([visible, () => props.item.thumbnail, () => props.item.image, () => props.item.available, () => props.item.revision], ([inView, thumbnail, image, available]) => {
+  if (inView && !thumbnail && image && available)
     props.send({ action: 'artifact-thumbnail', runId: props.runId, resourceId: props.item.id })
 })
 </script>

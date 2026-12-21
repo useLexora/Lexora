@@ -1,7 +1,11 @@
 import type { TSchema } from 'typebox'
 import type { ImageGenerationDescription } from './ImageGenerationGateway'
+import type { GenerateConversationImageInput } from './ImageGenerationService'
 import { Type } from 'typebox'
+import { Check } from 'typebox/value'
+import { readRecord } from '../events/toolPresentationSupport'
 import { nativeImageSupport } from './imageGenerationSupport'
+import { parseGenerationSources } from './imageSources'
 
 export function createImageGenerationParameters(description?: ImageGenerationDescription) {
   const operationSupports = description ? [description.generate.map(route => route.support), description.edit.map(route => route.support)].filter(supports => supports.length) : [[nativeImageSupport]]
@@ -12,13 +16,11 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
       description: 'Output PNG path, relative to the current workspace, for example output/edited.png. A leading / means the filesystem root, not the workspace. Use an absolute path only when it is the actual intended, writable destination. The extension is optional.',
       maxLength: 4096,
       minLength: 1,
-      pattern: '\\S',
     }),
     prompt: Type.String({
       description: 'For reference-based edits, write a short edit instruction using numbered image roles, for example: keep image 1 unchanged except apply the pose from image 2. Let the actual images supply unchanged appearance and rendering style; do not rewrite an appearance inventory or guess anatomy, colors, logos or lettering. For generation without references, describe the desired result.',
       maxLength: 32 * 1024,
       minLength: 1,
-      pattern: '\\S',
     }),
   }
   if (supports.length) {
@@ -46,19 +48,46 @@ export function createImageGenerationParameters(description?: ImageGenerationDes
   }
   const maxReferences = Math.min(4, Math.max(0, ...editSupports.map(support => support.maxReferenceImages)))
   if (maxReferences > 0) {
-    const referenceIds = Type.Array(Type.String({ maxLength: 256, minLength: 1, pattern: '\\S' }), {
-      description: 'Required when the task uses reference images or edits an existing image, including references from earlier turns. List ALL intended images in order: a character image plus a pose image requires BOTH IDs. Copy attachmentId or artifactId from attachments, outputs or lexora_image_list; not composer resourceIds, paths or image: hashes. Omit only for a new image that uses no references.',
-      maxItems: maxReferences,
-      minItems: 1,
-      uniqueItems: true,
+    const limits = { maxItems: maxReferences, minItems: 1, uniqueItems: true }
+    const images = Type.Array(Type.String({ maxLength: 8192, minLength: 1 }), {
+      ...limits,
+      description: 'All reference images in prompt order. Mix workspace-relative paths, absolute paths in the current environment, attachment:<attachmentId> and artifact:<artifactId> from lexora_image_list. Use PNG, JPEG or WebP files, 32 MiB total. Omit only for text-to-image generation.',
     })
-    properties.referenceIds = description?.generate.length === 0 ? referenceIds : Type.Optional(referenceIds)
+    properties.images = description?.generate.length === 0 ? images : Type.Optional(images)
   }
   return Type.Object(properties, { additionalProperties: false })
 }
 
-export function describeImageGeneration(description?: ImageGenerationDescription): string {
-  const base = 'Generate or edit images. The image backend receives only this prompt and the images explicitly listed in referenceIds: it cannot see chat attachments, conversation history or lexora_image_read results. For reference-based tasks, pass every intended reference image, not a text description in its place. Without referenceIds this is text-to-image generation, not an edit of the user\'s images. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties. A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.'
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function hasValidImageGenerationText(input: unknown): input is GenerateConversationImageInput {
+  const fields = readRecord(input)
+  if (!fields || !isNonBlankString(fields.prompt) || !isNonBlankString(fields.outputPath))
+    return false
+  const path = fields.outputPath.trim()
+  return path !== '.' && path !== '..'
+    && parseGenerationSources(fields) !== null
+}
+
+export function isImageGenerationToolInput(
+  schema: TSchema,
+  input: unknown,
+): input is GenerateConversationImageInput {
+  if (!hasValidImageGenerationText(input))
+    return false
+  const { referenceIds, ...fields } = input
+  return Check(schema, referenceIds ? { ...fields, images: referenceIds } : input)
+}
+
+export function describeImageGeneration(description?: ImageGenerationDescription, linux = false): string {
+  const base = [
+    'Generate or edit images. The image backend receives only this prompt and the images explicitly listed in images: it cannot see chat attachments, conversation history or lexora_image_read results. For reference-based tasks, pass every intended reference image, not a text description in its place. Without images this is text-to-image generation, not an edit of the user\'s images. Size, background and quality are requests, not guarantees; inspect actual outputs before claiming those properties.',
+    linux
+      ? 'One new PNG only, no overwrite. A Linux publication failure may return retainedOutputs for confirmed writes. Do not generate again.'
+      : 'A local publication failure may return retainedOutputs: copy and present those saved files without another generation request.',
+  ].join(' ')
   if (!description)
     return `${base} Backend capabilities have not been declared; accepted adapter parameters do not guarantee backend support for generation, editing or transparency.`
   const routes = (operation: 'generate' | 'edit') => description[operation].length

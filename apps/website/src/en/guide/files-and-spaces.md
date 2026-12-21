@@ -12,10 +12,23 @@ Spaces organize related tasks. Working directories hold actual files. Knowing th
 A “Travel plans” space could contain separate tasks for a route, packing, and a journal. Each task stays focused while remaining easy to find under one topic.
 
 1. Create a space in the task sidebar and give it a recognizable name.
-2. Select a local working directory if you need existing files.
+2. Choose where to work. To use existing files, select a directory in that environment.
 3. Create a task inside the space, or select that space from a new task's composer.
 
 Selecting a working directory also trusts its context files and Skills. Choose a directory relevant to the work. Granting additional directory access later does not automatically load everything there as context.
+
+## Work in WSL or over SSH
+
+- **WSL**: On Windows, create a space and select a WSL 2 distribution and directory. Lexora [prepares the file service](./app-settings#new-tasks-and-runtime) on first use.
+- **SSH**: Open **Connections → SSH**. Enter the Linux host address, port, username, and password, then verify the fingerprint with the administrator before trusting the host. Alternatively, select **Import from OpenSSH** to use a `Host` alias from your system configuration, including `Include` files. First run `ssh alias` in a terminal, verify the fingerprint, and confirm that you can connect without prompts. If the workspace runtime is required, check the remote user and install path before confirming. Lexora enables the host after verification. You can then create an SSH space and choose a remote folder.
+
+File operations and terminals run in the selected Linux environment. Commands run as the selected user without an additional command sandbox. Disabling an SSH host disconnects the file service and terminals. Commands already sent may still run.
+
+If an alias points to a different host or user, check your SSH configuration, then remove and reimport the host in **Connections**. Existing spaces stay bound to the original host and user.
+
+To pause access to a manually added SSH host, disable it instead of removing it. Adding the same host again will not reconnect its original spaces.
+
+Web browsing and HTTP MCP requests still originate from the computer running Lexora. For those tools, `localhost` refers to that computer. Local stdio MCP tools are unavailable in WSL and SSH spaces.
 
 ## Prepare a clear directory
 
@@ -57,7 +70,11 @@ Review requested file associations during plugin installation; you do not have t
 | Attachment copy | Preserve the supplied bytes for this input; editing the copy does not edit the original |
 | Task reference | Look up permitted content from another task as needed |
 
-Selecting or dragging in a local file with a path usually keeps a reference to the original. Pasted images and other inputs without a source path become attachment copies. Supported media may also get a snapshot for model input; direct understanding depends on the model, format, and size. Attached does not mean fully read.
+In a WSL or SSH space, type `@` to find and reference files and folders in authorized directories. Your buddy reads the current contents in that environment as needed. References grant no additional permissions.
+
+Attaching a local file does not put it in the Linux directory. To make a copy, ask for a new path, for example: “Save the attached list as `materials/list.csv`.” This will not overwrite an existing file.
+
+In a local space, selecting or dragging in a file with a path usually keeps a reference to the original. Pasted images and other inputs without a source path become attachment copies. Supported media may also get a snapshot for model input; direct understanding depends on the model, format, and size. Attached does not mean fully read.
 
 A reference does not grant unrestricted directory access. Verify requested locations. Historical quotes preserve content from that moment; if the original changes, its current content must be checked before editing.
 

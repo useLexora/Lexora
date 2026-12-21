@@ -31,7 +31,7 @@ export function getActivePiBuiltinToolNames(
 }
 
 export function isShellToolName(toolName: string): boolean {
-  return toolName === 'lexora_shell' || isPiShellToolName(toolName)
+  return toolName === 'lexora_shell' || toolName === 'lexora_desktop_shell' || isPiShellToolName(toolName)
 }
 
 export function isPiShellToolName(toolName: string): toolName is PiShellToolName {

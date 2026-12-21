@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useExtensionContext } from '../extensionContext'
+import { extensionNavigationTitle } from '../extensionDisplay'
 import DesktopExtensionSurface from './DesktopExtensionSurface.vue'
 
 const props = defineProps<{ extensionId: string }>()
@@ -23,7 +24,7 @@ const input = computed<ExtensionViewInput | null>(() => {
 <template>
   <section class="extension-page flex flex-col w-full h-full min-h-0" :data-extension-page="extensionId">
     <header v-if="plugin?.manifest.contributes.navigation?.showHeader !== false" class="flex items-center flex-none py-0 px-[20px] border-b-1 border-b-solid border-b-border text-[14px] text-strong min-h-region-header">
-      <strong>{{ views.surfaces.get(viewId)?.documentInfo?.title ?? plugin?.manifest.contributes.navigation?.title ?? (language === 'en-US' ? 'Plugin' : '插件') }}</strong>
+      <strong>{{ views.surfaces.get(viewId)?.documentInfo?.title ?? (plugin ? extensionNavigationTitle(plugin.manifest, language) : (language === 'en-US' ? 'Plugin' : '插件')) }}</strong>
     </header>
     <DesktopExtensionSurface v-if="input" :input="input" visible />
     <NEmpty v-else class="extension-page__empty" :description="language === 'en-US' ? 'This plugin is unavailable' : '此插件暂时不可用'">

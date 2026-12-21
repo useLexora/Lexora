@@ -10,7 +10,7 @@ export class AttachmentToolWorkspace {
     this.#scratchRoot = scratchRoot
   }
 
-  async materialize(record: AttachmentRecord, bytes: Uint8Array): Promise<string> {
+  async materialize(record: AttachmentRecord, bytes: Uint8Array | (() => Promise<Uint8Array>)): Promise<string> {
     if (await realpath(this.#scratchRoot) !== this.#scratchRoot)
       throw new Error('Attachment workspace identity changed')
     const root = join(this.#scratchRoot, '.attachments')
@@ -36,7 +36,10 @@ export class AttachmentToolWorkspace {
       if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT')
         throw error
     }
-    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 })
+    const data = typeof bytes === 'function' ? await bytes() : bytes
+    if (await realpath(directory) !== directory)
+      throw new Error('Attachment working copy directory identity changed')
+    await writeFile(path, data, { flag: 'wx', mode: 0o600 })
     return path
   }
 }

@@ -26,6 +26,9 @@ export function useExplorerCommands(options: {
   refresh: () => Promise<void>
 }) {
   const operations = useFileOperations()
+  const environment = computed(() => operations.environment(options.target().spaceId))
+  const canReveal = computed(() => environment.value === 'local' || environment.value === 'wsl')
+  const canPaste = computed(() => !!operations.clipboard.value && operations.sameEnvironment(operations.clipboard.value.target.spaceId, options.target().spaceId))
   const dialog = useDialog()
   const message = useMessage()
   const labels = computed(() => explorerLabels(options.language()))
@@ -123,7 +126,7 @@ export function useExplorerCommands(options: {
       }
       return
     }
-    if (command === 'reveal') {
+    if (command === 'reveal' && canReveal.value) {
       await options.api.revealFile({ ...target, path }).catch(() => {
         if (!stopped)
           message.error(labels.value.failure)
@@ -136,7 +139,7 @@ export function useExplorerCommands(options: {
     }
     if (command === 'paste') {
       const clipboard = operations.clipboard.value
-      if (!clipboard)
+      if (!clipboard || !canPaste.value)
         return
       const name = clipboard.target.path.split('/').at(-1)!
       const result = await run({ ...clipboard.target, operationId: crypto.randomUUID(), action: { kind: clipboard.move ? 'move' : 'copy', destination: { ...target, path: parent ? `${parent}/${name}` : name } } })
@@ -161,5 +164,5 @@ export function useExplorerCommands(options: {
       return { ...target, path: command === 'rename' ? path : destination, operationId: crypto.randomUUID(), action: command === 'rename' ? { kind: 'rename', destination } : { kind: command === 'newFile' ? 'createFile' : 'createDirectory' } }
     }
   }
-  return { clipboard: operations.clipboard, labels, nameRequest, nameError, finishName, clearNameError: () => nameError.value = null, busy, command, run, cancel: () => busy.value && options.api.cancelFileOperation(busy.value).catch(() => {}) }
+  return { canReveal, canPaste, environment, labels, nameRequest, nameError, finishName, clearNameError: () => nameError.value = null, busy, command, run, cancel: () => busy.value && options.api.cancelFileOperation(busy.value).catch(() => {}) }
 }

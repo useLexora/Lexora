@@ -1,6 +1,7 @@
 import type { Session } from 'electron'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { WebNetworkRequest } from '../../../shared/network/webProtocol'
+import { Buffer } from 'node:buffer'
 import { publicWebUrl } from '../../../platform/network/publicWebTransport'
 import { isFileDownload } from '../../../shared/network/networkAuthorization'
 import { WebError } from '../../../shared/network/webProtocol'
@@ -21,11 +22,11 @@ export class HostWebNetwork {
     return publicWebUrl(raw)
   }
 
-  async fetch(input: Pick<WebNetworkRequest, 'body' | 'headers' | 'method' | 'scope' | 'url'>, signal: AbortSignal, options: { redirect?: 'manual', authorize: NetworkAuthorizer, track?: (closed: Promise<void>) => void }): Promise<{ response: Response, url: string }> {
+  async fetch(input: Pick<WebNetworkRequest, 'body' | 'bytes' | 'headers' | 'method' | 'scope' | 'url'>, signal: AbortSignal, options: { redirect?: 'manual', authorize: NetworkAuthorizer, track?: (closed: Promise<void>) => void }): Promise<{ response: Response, url: string }> {
     let url = new URL(input.url)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
       throw new WebError('WEB_URL_BLOCKED')
-    if (input.scope === 'public' && (input.method !== 'GET' || input.body !== undefined))
+    if (input.scope === 'public' ? input.method !== 'GET' || input.body !== undefined || input.bytes !== undefined : input.method !== 'POST')
       throw new WebError('WEB_URL_BLOCKED')
     for (let redirect = 0; redirect <= 5; redirect++) {
       signal.throwIfAborted()
@@ -33,7 +34,7 @@ export class HostWebNetwork {
         url = await this.authorizePublicUrl(url.href)
       await options.authorize(url.href, 'access', signal)
       signal.throwIfAborted()
-      const response = await this.#request(this.session, { ...input, url: url.href }, signal, options.track)
+      const response = await this.#request(this.session, { url: url.href, method: input.method, headers: input.headers, body: input.bytes === undefined ? input.body : Buffer.from(input.bytes) }, signal, options.track)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel()
         const location = response.headers.get('location')

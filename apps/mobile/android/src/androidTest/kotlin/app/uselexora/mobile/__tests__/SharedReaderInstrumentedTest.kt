@@ -13,19 +13,35 @@ import app.uselexora.mobile.ui.LexoraTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import app.uselexora.mobile.ui.ConversationPage
 import app.uselexora.mobile.ui.composerSource
+import app.uselexora.mobile.ui.isVisibleReaderMessage
 import app.uselexora.mobile.ui.projectComposerRuns
+import app.uselexora.mobile.ui.readerRunsWithPendingAuthors
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.dp
+import app.uselexora.mobile.ui.MessageBranchGroup
+import app.uselexora.mobile.ui.MobileAction
+import app.uselexora.mobile.ui.MobileAppearance
+import app.uselexora.mobile.ui.MobileMessageMenu
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.ui.ReaderTurnContext
 import app.uselexora.mobile.ui.ReaderView
+import app.uselexora.mobile.ui.ResultReadObservation
 import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.ReaderArtifactContext
+import app.uselexora.mobile.ui.InputThumbnails
+import app.uselexora.mobile.ui.MobileAttachmentItem
+import app.uselexora.mobile.ui.AttachmentRetry
+import app.uselexora.mobile.ui.AttachmentStatus
+import app.uselexora.mobile.ui.TaskFileCopies
+import app.uselexora.mobile.session.InputFile
+import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.storage.TransferStore
+import app.uselexora.mobile.storage.LocalStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -48,10 +64,14 @@ class SharedReaderInstrumentedTest {
     private var transcripts = emptyMap<String, JSONObject>()
     private var branches = emptyList<JSONObject>()
     private var selectedBranchId: String? = null
+    private var onMenu: ((JSONObject, IntRect?, Boolean, MessageBranchGroup?) -> Unit)? = null
     private var language = "zh"
     private var dark = false
     private var scale = 1f
     private var readTarget: String? = null
+    private var readToken: String? = null
+    private val readEvidence = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String?, String?>>()
+    private val visibilityLeases = java.util.concurrent.ConcurrentHashMap<String, () -> Boolean>()
     private var anchorMessageId: String? = null
     private var anchorRequestId: String? = null
     private var hasLaterMessages = false
@@ -77,7 +97,7 @@ class SharedReaderInstrumentedTest {
     }
     private fun update() {
         compose.runOnUiThread { host.update(messages, topic, details, runs.map(::completeRun), dark, scale,
-            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, onReadResult = { readResults.add(it) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
+            { actions.add("message:${it.getString("id")}") }, { actions.add("resource:${it.getString("resourceId")}") }, { actions.add("detail:${it.getString("id")}") }, { message, action -> actions.add("$action:${message.getString("id")}") }, language = language, transcripts = transcripts, resultRunId = readTarget, resultReadToken = readToken, onReadResult = { run, message, token, lease -> visibilityLeases[run] = lease; readResults.add(run); readEvidence.add(Triple(run, message, token)) }, anchorMessageId = anchorMessageId, anchorRequestId = anchorRequestId, hasLaterMessages = hasLaterMessages, onLatest = { actions.add("latest:$topic") }, branches = branches, selectedBranchId = selectedBranchId, onBranch = { actions.add("branch:${it.getString("id")}") }, onMessageMenu = onMenu, turn = turn, onOlder = { retry -> actions.add("older:$retry") }, artifactContext = artifactContext, onLoadTranscript = { id, _ -> transcriptRequests.add(id) }) }
     }
     private fun js(script: String): String {
         val result = AtomicReference<String>()
@@ -315,15 +335,139 @@ class SharedReaderInstrumentedTest {
             for (id in listOf("color-play", "mecha-armor", "paper")) {
                 compose.runOnUiThread { app.uselexora.mobile.ui.MobileAppearance.selectSkin(context, id) }
                 update()
-                val palette = app.uselexora.mobile.ui.BuiltinSkins.get(context, id).variant(false).palette
+                val variant = app.uselexora.mobile.ui.BuiltinSkins.get(context, id).variant(false)
+                val palette = variant.palette
                 val canvas = JSONObject.quote(palette.getJSONObject("variables").getString("--buddy-surface-canvas"))
-                until("getComputedStyle(document.querySelector('main')).getPropertyValue('--buddy-surface-canvas').trim() === $canvas")
+                val latestBorder = JSONObject.quote(requireNotNull(variant.returnToLatest).border)
+                val expectedShape = if (id == "mecha-armor") "cut" else "rounded"
+                until("getComputedStyle(document.querySelector('main')).getPropertyValue('--buddy-surface-canvas').trim() === $canvas && getComputedStyle(document.querySelector('main')).getPropertyValue('--reader-latest-border').trim() === $latestBorder && document.querySelector('.latest-button')?.dataset.latestShape === '$expectedShape'")
                 assertEquals("true", js("window.skinContent === document.querySelector('.reader-content') && window.skinContent.dataset.messageCount === '30' && !document.querySelector('main.dark')"))
                 assertEquals(before, js("document.querySelector('.reader-viewport').scrollTop").toDouble(), 2.0)
             }
         } finally {
             compose.runOnUiThread { app.uselexora.mobile.ui.MobileAppearance.selectSkin(context, original) }
         }
+    }
+
+    @Test fun compactPhotosReuseVerifiedPhoneCopiesOfflineWithoutFetchingMissingFiles() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
+        val partition = "photo-test-${java.util.UUID.randomUUID()}"
+        val id = java.util.UUID.randomUUID().toString()
+        val file = File(File(context.filesDir, "staging").apply { mkdirs() }, id)
+        context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> file.outputStream().use { input.copyTo(it) } }
+        val hash = MobileFiles.hash(file)
+        val metadata = JSONObject().put("name", "photo.png").put("mimeType", "image/png").put("sizeBytes", file.length()).put("sha256", hash)
+        val record = JSONObject().put("partition", partition).put("id", id).put("inputId", "input").put("kind", "upload")
+            .put("state", "adopted").put("path", file.absolutePath).put("file", metadata).put("attachmentId", "photo")
+            .put("contentVersion", hash).put("resourceId", "binding")
+        fun image(key: String) = JSONObject(metadata.toString()).put("kind", "attachment").put("resourceId", "attachment:$key")
+            .put("revision", hash).put("bindingId", "binding").put("availability", "ready")
+        LocalStore(context).use { store -> TransferStore(context).use { transfers ->
+            try {
+                transfers.save(record)
+                val copies = TaskFileCopies(context, transfers, store)
+                val downloads = java.util.concurrent.atomic.AtomicInteger()
+                val thumbnails = InputThumbnails(context, transfers)
+                fun source(owner: String, client: app.uselexora.mobile.network.ProductClient? = null) = ReaderArtifactContext(
+                    owner, "branch", client, schemas, localFile = copies::forThumbnail, inputThumbnail = thumbnails::cached,
+                ) { _, _ ->
+                    downloads.incrementAndGet(); error("Unexpected download")
+                }
+                turn = ReaderTurnContext(ConversationTarget("task", "branch"), enabled = true)
+                artifactContext = source(partition)
+                fun document(name: String) = JSONObject().put("kind", "attachment").put("resourceId", "attachment:$name")
+                    .put("name", name).put("mimeType", "application/octet-stream").put("availability", "ready").put("revision", "v1")
+                val documents = listOf("旅行手册.pdf", "预算明细.xlsx", "行程安排.docx")
+                messages = listOf(
+                    message("files", "帮我核对这三份资料。", "user").put("resources", JSONArray(documents.map(::document))),
+                    message("reply", "预算和行程一致。要把路线图也放进手册吗？"),
+                    message("mixed", "加上这张图。", "user").put("resources", JSONArray().put(image("photo")).put(document("路线图.pdf"))),
+                )
+                val night = androidx.compose.runtime.mutableStateOf(false)
+                val state = MobileUiState().apply {
+                    screen = MobileScreen.Conversation; conversationReady = true; viewBranchId = "branch"
+                    this.messages = this@SharedReaderInstrumentedTest.messages
+                    inputThumbnails = thumbnails
+                    selectedTask = JSONObject().put("id", "task").put("title", "旅行手册排版")
+                    connected = true; inputEnabled = true; sendEnabled = true; modelLabel = "Lexora"
+                    attachments = listOf(MobileAttachmentItem("binding", "photo.png", "image/png", "", true, file = InputFile.from(record)),
+                        MobileAttachmentItem("doc", "前言.docx", "", "", true), MobileAttachmentItem("sheet", "清单.xlsx", "", "", true))
+                }
+                compose.setContent {
+                    val local = androidx.compose.ui.platform.LocalContext.current
+                    val input = androidx.compose.runtime.remember { EditText(local).apply { showSoftInputOnFocus = false; setText("把这些材料也加上。") } }
+                    LexoraTheme(darkTheme = night.value) { MobileShell(state, input, { _, _ -> }) { modifier ->
+                        AndroidView(factory = { ReaderView(it).also { reader -> host = reader } }, modifier = modifier, onRelease = { it.dispose() })
+                    } }
+                }
+                update()
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("attachment-thumbnail", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+                until("document.querySelector('.photo-preview img')?.naturalWidth > 0 && document.querySelectorAll('.message-file').length === 4")
+                compose.onAllNodesWithTag("attachment-card").assertCountEquals(3).fetchSemanticsNodes().forEach {
+                    val side = 56 * context.resources.displayMetrics.density
+                    assertEquals(side, it.boundsInRoot.width, 1f)
+                    assertEquals(side, it.boundsInRoot.height, 1f)
+                }
+                assertEquals("true", js("""(() => {
+                    const items = [...document.querySelectorAll('.user .message-resources > *')];
+                    return items.length === 5 && items.every(i=>i.offsetWidth === 88 && i.offsetHeight === 88) &&
+                        document.querySelector('[data-message-id=files] .file-title').textContent === '旅行手册' &&
+                        !document.body.innerText.includes('photo.png');
+                })()"""))
+                snapshot("attachment-b")
+                js("document.querySelector('.message-file').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))")
+                compose.waitUntil(5_000) { actions.contains("resource:attachment:旅行手册.pdf") }
+                val original = state.attachments
+                compose.runOnIdle {
+                    night.value = true
+                    state.sendEnabled = false
+                    state.attachments = listOf(original.first(),
+                        original[1].copy(id = "transfer:doc", stateLabel = "上传失败", status = AttachmentStatus.Attention, retry = AttachmentRetry.Resume),
+                        original[2].copy(id = "transfer:sheet", stateLabel = "正在上传", status = AttachmentStatus.Busy, progress = .65f))
+                }
+                dark = true; scale = 1.3f
+                topic = "overflow"
+                messages = listOf(message("first", "查看图片", "user").put("resources", JSONArray().put(image("photo"))),
+                    message("mixed", "", "user").put("resources", JSONArray().put(image("photo")).put(image("other"))
+                        .put(document("行程预算修订版.V2.xlsx")).put(image("last")).put(document("计划.pdf")).put(document("附录.docx"))))
+                update()
+                until("document.querySelectorAll('.photo-preview img').length === 2 && Array.from(document.querySelectorAll('.photo-preview img')).every(i=>i.complete && i.naturalWidth > 0 && i.naturalWidth <= 320)")
+                until("document.querySelectorAll('[data-message-id=mixed] .photo-reference').length >= 1")
+                assertEquals("true", js("""(() => {
+                    const row = document.querySelector('[data-message-id=mixed]');
+                    const strip = row.querySelector('.message-resources');
+                    return !row.querySelector('.message-body') && strip.scrollWidth > strip.clientWidth &&
+                        document.querySelector('[data-message-id=first] .message-photo').offsetWidth === 88 &&
+                        [...strip.children].every(i=>i.offsetHeight === 88 && i.offsetWidth === 88 && i.offsetTop === strip.children[0].offsetTop) &&
+                        document.documentElement.scrollWidth <= innerWidth
+                })()"""))
+                compose.onNodeWithTag("send").assertIsNotEnabled()
+                compose.waitForIdle()
+                snapshot("local-attachment-strip")
+                js("document.querySelector('.photo-preview').click()")
+                compose.waitUntil(5_000) { actions.contains("resource:attachment:photo") }
+                thumbnails.handOff(original.map { it.snapshot })
+                assertTrue(file.delete())
+                topic = "submitted"
+                messages = listOf(message("accepted", "", "user").put("resources", JSONArray().put(image("photo"))))
+                update()
+                until("document.querySelector('[data-message-id=accepted] img')?.naturalWidth > 0")
+                SyntheticProductService(schemas, listOf("runs.listOutputs")) { error("Unexpected remote operation") }.use { service ->
+                    val client = service.connect()
+                    try {
+                        artifactContext = source(client.identity!!.partition, client)
+                        topic = "other-topic"
+                        update()
+                        until("!document.querySelector('.photo-preview img') && document.querySelector('[data-message-id=accepted] .photo-reference') !== null")
+                        assertEquals(0, downloads.get())
+                    } finally { client.close() }
+                }
+            } finally {
+                file.delete()
+                transfers.writableDatabase.delete("transfers", "partition=?", arrayOf(partition))
+            }
+        } }
     }
 
     @Test fun acceptedFirstInputStaysVisibleWhileTheConversationSynchronizes() {
@@ -353,6 +497,32 @@ class SharedReaderInstrumentedTest {
             state.messages = listOf(message("user-1", body, "user"), message("reply-1", "收到"))
         }
         until("document.body.innerText.includes('收到') && document.querySelectorAll('[data-message-id=\"user-1\"]').length === 1")
+    }
+
+    @Test fun compactTurnKeepsOneAuthorAboveThinkingWhenTheReplyAndToolArrive() {
+        val user = message("user", "检查进度", "user").put("runId", JSONObject.NULL)
+        val pending = message("reply", "").put("resources", JSONArray())
+        val run = completeRun(JSONObject().put("executionKind", "root"))
+        val thought = JSONObject("""{"id":"thought","runId":"stream-run","afterMessageId":"user","createdAt":"2026-11-11T05:00:01.000Z","toolCount":0,"runningCount":0,"failedCount":0,"interruptedCount":0,"activeToolName":null,"reasoningCount":1,"runningReasoningCount":1,"interruptedReasoningCount":0,"counts":[]}""")
+        val (visible, hidden) = listOf(user, pending).partition(::isVisibleReaderMessage)
+        messages = visible
+        runs = readerRunsWithPendingAuthors(listOf(run), hidden)
+        turn = ReaderTurnContext(enabled = true, groups = listOf(thought))
+        show()
+        until("document.querySelector('[data-entry-id=thought] .author-name')?.textContent === 'Lexora' && document.body.innerText.includes('思考')")
+        assertEquals("true", js("!document.querySelector('[data-message-id=reply]')"))
+        js("window.firstAuthor = document.querySelector('.message-author')")
+        val command = JSONObject("""{"id":"command","runId":"stream-run","afterMessageId":"reply","createdAt":"2026-11-11T05:00:03.000Z","toolCount":1,"runningCount":1,"failedCount":0,"interruptedCount":0,"activeToolName":"bash","reasoningCount":0,"runningReasoningCount":0,"interruptedReasoningCount":0,"counts":[{"category":"command","count":1}]}""")
+        messages = listOf(user, message("reply", "先检查本地进度。"))
+        runs = listOf(run)
+        turn = ReaderTurnContext(enabled = true, groups = listOf(JSONObject(thought.toString()).put("runningReasoningCount", 0), command))
+        update()
+        until("document.body.innerText.includes('先检查本地进度。') && document.body.innerText.includes('运行 1 条命令')")
+        until("""(() => {
+            const rows = ['.message-author', '[data-activity-id=thought]', '[data-message-id=reply]', '[data-activity-id=command]'].map(s => document.querySelector(s));
+            return rows[0] === window.firstAuthor && document.querySelectorAll('.message-author').length === 1 &&
+                rows.every((row, i) => row && row.offsetHeight && (!i || row.getBoundingClientRect().top >= rows[i - 1].getBoundingClientRect().bottom));
+        })()""")
     }
 
     @Test fun compactTurnKeepsNarrationAndFailedGroupWithoutLoadingItsStepsOrTranscript() {
@@ -613,6 +783,31 @@ class SharedReaderInstrumentedTest {
         compose.waitUntil(5_000) { actions.contains("message:reply") }
     }
 
+    @Test fun editedInputSkipsDraftAndNavigatesWithoutVisibleFork() {
+        fun branch(id: String, second: Int, navigation: JSONObject) = JSONObject()
+            .put("id", id).put("conversationId", "conversation").put("createdAt", "2026-11-11T05:00:0${second}Z")
+            .put("parentBranchId", if (id == "base") JSONObject.NULL else "base")
+            .put("forkedFromMessageId", if (id == "base") JSONObject.NULL else "hidden")
+            .put("navigation", navigation)
+        branches = listOf(
+            branch("base", 0, JSONObject("""{"kind":"input","inputId":"initial","originalInputId":null,"forkBranchId":null}""")),
+            branch("draft", 1, JSONObject().put("kind", "empty")),
+            branch("edited", 2, JSONObject("""{"kind":"input","inputId":"revision","originalInputId":"original","forkBranchId":"base"}""")),
+        )
+        selectedBranchId = "base"
+        messages = listOf(message("original", "原提问", "user").put("branchId", "base"))
+        show()
+        until("document.querySelector('.message-branches')?.textContent.includes('1/2') === true")
+        js("document.querySelector('[aria-label=下一个分支]').click()")
+        compose.waitUntil(5_000) { actions.contains("branch:edited") }
+        selectedBranchId = "edited"
+        messages = listOf(message("revision", "新提问", "user").put("branchId", "edited"))
+        update()
+        until("document.querySelector('.message-branches')?.textContent.includes('2/2') === true")
+        js("document.querySelector('[aria-label=上一个分支]').click()")
+        compose.waitUntil(5_000) { actions.contains("branch:base") }
+    }
+
     @Test fun compactFooterNavigatesExistingBranchesIndependentlyOfMore() {
         fun branch(id: String, parent: String?, fork: String?, time: String) = JSONObject()
             .put("id", id).put("conversationId", "conversation").put("parentBranchId", parent ?: JSONObject.NULL)
@@ -644,13 +839,78 @@ class SharedReaderInstrumentedTest {
             const bounds = label => footer.querySelector('[aria-label="' + label + '"]').getBoundingClientRect();
             const next = bounds('下一个分支'), copy = bounds('复制消息'), more = bounds('更多消息操作');
             return [next, copy, more].every(rect => rect.width === 32 && rect.height >= 44)
-                && copy.left - next.right === 4 && more.left - copy.right === 2;
+                && Math.abs(copy.left - next.right - 4) < 0.01 && Math.abs(more.left - copy.right - 2) < 0.01;
         })()"""))
         js("document.querySelector('[aria-label=下一个分支]').click(); document.querySelector('.assistant [aria-label=更多消息操作]').click()")
         compose.waitUntil(5_000) { actions.containsAll(listOf("branch:retry", "message:original")) }
         dark = true; scale = 1.5f; update()
         until("document.querySelector('main.dark') !== null")
         assertEquals("true", js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.message-branches').getBoundingClientRect().width>0"))
+    }
+
+    @Test fun numberedMenuTargetsOnlyTheDisplayedForkAndSupportsTouchAndKeyboard() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val originalSkin = MobileAppearance.skinId
+        val ids = (1..50).map { "choice-${101 - it}" }
+        fun branch(i: Int) = JSONObject().put("id", ids[i]).put("conversationId", "conversation")
+            .put("parentBranchId", if (i == 0) JSONObject.NULL else ids.first())
+            .put("forkedFromMessageId", if (i == 0) JSONObject.NULL else "user").put("createdAt", "2026-11-11T14:23:${i.toString().padStart(2, '0')}Z")
+        val other = branch(10).put("id", "other-group").put("forkedFromMessageId", "another-input")
+        branches = (ids.indices.reversed().map(::branch) + other)
+        val user = message("user", "切换分支时，其他任务和未发送的草稿会怎样？", "user").put("branchId", ids.first()).put("createdAt", "2026-11-11T14:23:00+08:00")
+        val state = MobileUiState().apply {
+            screen = MobileScreen.Conversation; connected = true; conversationReady = true; sendEnabled = true
+            selectedTask = JSONObject().put("id", "conversation").put("title", "切换分支与草稿")
+        }
+        fun select(id: String) {
+            selectedBranchId = id; topic = "conversation:$id"
+            val body = if (id == ids.first()) "有其他任务或未发送的草稿，会原样保留。\n\n已通过 3 个桌面端回归用例、Lint 和类型检查。" else "目标分支 ${ids.indexOf(id) + 1}"
+            messages = listOf(user, message("reply-$id", body).put("branchId", id).put("createdAt", "2026-11-11T14:24:00+08:00"))
+            runs = listOf(completeRun(JSONObject().put("branchId", id).put("status", "completed")))
+            state.topic = topic; state.viewBranchId = id; state.messages = messages; state.runs = runs
+        }
+        onMenu = { source, anchor, contextual, group ->
+            assertNotNull(anchor)
+            state.messageMenu = MobileMessageMenu(source, "", true, false, false, canRegenerate = true, canFollowup = true, anchor = anchor, contextual = contextual, branchGroup = group)
+        }
+        val chosen = mutableListOf<String>()
+        try {
+            compose.runOnUiThread { MobileAppearance.selectSkin(ctx, "color-play"); select(ids.first()) }
+            compose.setContent {
+                val local = androidx.compose.ui.platform.LocalContext.current
+                val editor = androidx.compose.runtime.remember { EditText(local).apply { hint = app.uselexora.mobile.i18n.mobileText(R.string.label_what_would_you_like_lexora_to_do) } }
+                LexoraTheme(darkTheme = false) {
+                    MobileShell(state, editor, { action, payload ->
+                        assertEquals(MobileAction.JumpToMessageBranch, action)
+                        chosen.add(requireNotNull(state.messageMenu?.branchGroup?.target(payload!!.getInt("ordinal"))))
+                        state.messageMenu = null
+                    }) { modifier -> AndroidView(factory = { ReaderView(it).also { view -> host = view } }, modifier = modifier, onRelease = { it.dispose() }) }
+                }
+            }
+            update()
+            until("document.querySelector('.message-branches')?.textContent.includes('1/50') === true")
+            val more = ".assistant button[aria-label=更多消息操作]"
+            tap(more)
+            compose.onNodeWithText("当前 1/50").assertIsDisplayed()
+            compose.onNodeWithText("重新生成这条回复").assertIsDisplayed()
+            compose.onNodeWithText("从这条回复继续").assertIsDisplayed()
+            val field = compose.onNodeWithTag("branch-number").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            val jump = compose.onNodeWithText("跳转")
+            fun writeNumber(value: String) = field.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) { set ->
+                set(androidx.compose.ui.text.AnnotatedString(value))
+            }
+            for (input in listOf("", "0", "1", "51", "2.5", "-4", "abc")) {
+                writeNumber(input); jump.assertIsNotEnabled()
+            }
+            writeNumber("50"); jump.assertIsEnabled()
+            snapshot("numbered-branch-menu")
+            field.performClick()
+            compose.waitUntil(5_000) { compose.runOnUiThread { androidx.core.view.ViewCompat.getRootWindowInsets(host)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true } }
+            field.performImeAction()
+            assertEquals(listOf(ids.last()), chosen)
+            compose.runOnUiThread { select(chosen.last()) }; update()
+            until("document.querySelector('.message-branches')?.textContent.includes('50/50') === true && document.body.innerText.includes('目标分支 50')")
+        } finally { compose.runOnUiThread { MobileAppearance.selectSkin(ctx, originalSkin) } }
     }
 
     @Test fun emptyReplyBranchesKeepNavigationAndTheirTerminalStatus() {
@@ -958,6 +1218,48 @@ class SharedReaderInstrumentedTest {
         readTarget = "stream-run"; update()
         Thread.sleep(300)
         assertEquals(1, readResults.size)
+    }
+
+    @Test fun scopedReaderReportsHistoricalFinalMessageOrFailedCardButNeverAStaleVisit() {
+        turn = ReaderTurnContext(enabled = true)
+        messages = listOf(message("answer-A", "Historical A").put("runId", "A"), message("user-B", "Next question", "user").put("runId", JSONObject.NULL))
+        runs = listOf(JSONObject().put("id", "A").put("status", "completed"), JSONObject().put("id", "B").put("triggeringMessageId", "user-B").put("status", "failed"))
+        readTarget = "A"; readToken = "visit-one"; show()
+        compose.waitUntil(10_000) { readEvidence.contains(Triple("A", "answer-A", "visit-one")) }
+        assertFalse(readResults.contains("B"))
+        readTarget = null; readToken = "visit-two"; update()
+        compose.waitUntil(10_000) { readEvidence.contains(Triple("B", null, "visit-two")) }
+        val before = readEvidence.size
+        compose.runOnUiThread {
+            val receive = ReaderView::class.java.getDeclaredMethod("receive", JSONObject::class.java).apply { isAccessible = true }
+            receive.invoke(host, JSONObject().put("action", "read-result").put("topic", topic).put("token", "visit-one").put("runId", "A").put("messageId", "answer-A"))
+            receive.invoke(host, JSONObject().put("action", "read-result").put("topic", "other-branch").put("token", "visit-two").put("runId", "B"))
+        }
+        assertEquals(before, readEvidence.size)
+    }
+
+    @Test fun scrollingOffscreenDuringAResultLookupRevokesThePendingWrite() {
+        val run = completeRun(JSONObject().put("id", "A").put("status", "completed").put("executionKind", "root"))
+        runs = listOf(run)
+        val final = message("final-A", "Visible historical result").put("runId", "A")
+        messages = (1..80).map { message("old-$it", "Older text. ".repeat(40), "user") } + final
+        readTarget = "A"; readToken = "observed"; show()
+        compose.waitUntil(10_000) { visibilityLeases.containsKey("A") }
+        val lease = visibilityLeases.getValue("A")
+        val started = CountDownLatch(1); val release = CountDownLatch(1)
+        val observation = ResultReadObservation(ConversationTarget("conversation", "branch"), "4", true, "B", "A")
+        val delayed = java.util.concurrent.CompletableFuture.supplyAsync {
+            observation.acknowledgeVisible("A", final, run, null, lease, { true }, { method, _ ->
+                assertEquals("runs.getResultAnchor", method); started.countDown(); check(release.await(15, TimeUnit.SECONDS))
+                JSONObject().put("kind", "final").put("messageId", "final-A")
+            }, { _, _ -> error("Scrolled-away result must never submit") })
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            js("document.querySelector('.reader-viewport').scrollTop=0")
+            compose.waitUntil(10_000) { !lease() }
+        } finally { release.countDown() }
+        assertNull(delayed.get(5, TimeUnit.SECONDS))
     }
 
     @Test fun nativeComposerKeepsItsCompositionWhileSharedBodyStreams() {

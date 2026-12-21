@@ -66,7 +66,7 @@ export class ProductHistorySearch {
   }
 }
 
-function searchableText(value: string): string {
+export function searchableText(value: string): string {
   return redactSensitiveText(value)
     .replace(/(?:\b[A-Z]:[\\/]|\\\\|(?<![\w:/])\/(?!\/))[^\s<>"'`]+/gi, '[path]')
 }

@@ -53,26 +53,38 @@ describe('task sidebar preferences', () => {
     const { sidebar, writes } = createFixture()
     await sidebar.setSectionExpanded('pinned', false)
     await sidebar.setSpaceExpanded('space-a', false)
-    await sidebar.setCollapsed(true)
-    await sidebar.setWidth(336.42)
+    await sidebar.setLayout({ collapsed: false, width: 336.42 })
+    await sidebar.setLayout({ collapsed: true })
 
     expect(writes).toEqual([
       { taskSidebar: { collapsedSections: ['pinned'] } },
       { taskSidebar: { collapsedSpaces: ['space-a'] } },
+      { taskSidebar: { collapsed: false, width: 336 } },
       { taskSidebar: { collapsed: true } },
-      { taskSidebar: { width: 336 } },
     ])
     expect(sidebar.isSectionExpanded('pinned')).toBe(false)
     expect(sidebar.isSpaceExpanded('space-a')).toBe(false)
     expect(sidebar.collapsed.value).toBe(true)
     expect(sidebar.width.value).toBe(336)
-    await sidebar.setWidth(null)
+    await sidebar.setLayout({ width: null })
     expect(sidebar.width.value).toBe(null)
+  })
+
+  it('keeps the latest layout visible while an earlier fold finishes saving', async () => {
+    const { sidebar } = createFixture()
+    const fold = sidebar.setLayout({ collapsed: true })
+    const reopen = sidebar.setLayout({ collapsed: false, width: 296 })
+    await fold
+    expect(sidebar.collapsed.value).toBe(false)
+    expect(sidebar.width.value).toBe(296)
+    await reopen
+    expect(sidebar.width.value).toBe(296)
   })
 
   it('rolls back the optimistic change when the profile write fails', async () => {
     const { sidebar } = createFixture({ failWrites: true })
-    await expect(sidebar.setCollapsed(true)).resolves.toBe(false)
+    await expect(sidebar.setLayout({ collapsed: true, width: 256 })).resolves.toBe(false)
+    expect(sidebar.width.value).toBe(null)
     expect(sidebar.collapsed.value).toBe(false)
     await expect(sidebar.setSpaceExpanded('space-a', false)).resolves.toBe(false)
     expect(sidebar.isSpaceExpanded('space-a')).toBe(true)

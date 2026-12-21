@@ -7,12 +7,16 @@ import type { TextModelPool } from '@/workbench/browser/TextModelPool'
 import type { ResourceRef, WorkbenchView } from '@/workbench/common/workbench'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
-import { NButton } from 'naive-ui'
+import { Save20Regular } from '@vicons/fluent'
+import { NButton, NSwitch } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
+import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import { fileDocumentModes, resolveFileDocumentMode } from '@/shared/ui/files/fileDocumentPresentation'
 import { observeDesktopMonacoLayout } from '@/shared/ui/monaco/desktopMonacoLayout'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
@@ -21,15 +25,27 @@ import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoReso
 import { useResourceQuoteReveal } from '@/shared/ui/selection/useResourceQuoteReveal'
 import { useResourceSelectionQuote } from '@/shared/ui/selection/useResourceSelectionQuote'
 import { desktopTypography } from '@/theme/desktopTypography'
-import { useWorkbench } from '@/workbench/browser/workbenchContext'
 
+import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import { spaceFileImageResolver } from '../model/documentImageResolver'
 import { fileOpeningHandler } from '../model/fileOpeningHandlers'
 import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, models: TextModelPool, editors: TextEditorPool, language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
-const { copies, controller, labels } = useWorkbench()
+const { toolbarHost } = useContentWindowScope(() => props.toolbarTarget)
+const { copies, controller, labels, autoSave } = useWorkbench()
+const autoSaveSwitchTheme = { railWidthSmall: '26px', railHeightSmall: '14px', buttonWidthSmall: '10px', buttonHeightSmall: '10px' }
+const autoSaveRevision = shallowRef(0)
+if (autoSave)
+  onScopeDispose(autoSave.subscribe(() => autoSaveRevision.value++))
+const autoSaveEnabled = computed({
+  get: () => {
+    void autoSaveRevision.value
+    return autoSave?.enabled ?? false
+  },
+  set: value => autoSave?.setEnabled(value),
+})
 const container = useTemplateRef<HTMLElement>('container')
 const { t } = useBuddyI18n(() => props.language)
 function quoteSource(format: 'source' | 'markdown' = 'source'): BuddyFileQuote['source'] {
@@ -39,6 +55,27 @@ const failed = shallowRef(false)
 const editorReady = shallowRef(false)
 const document = useTemplateRef<InstanceType<typeof DesktopDocumentContent>>('document')
 const copy = shallowRef(copies.get(props.view.resource))
+const autoSaveStatus = computed(() => {
+  void autoSaveRevision.value
+  return autoSave?.status(props.view.resource) ?? 'off'
+})
+const saveStatusText = computed(() => {
+  if (copy.value?.loading)
+    return labels.value.loading
+  switch (autoSaveStatus.value) {
+    case 'waiting': return labels.value.autoSaveWaiting
+    case 'saving': return labels.value.saving
+    case 'saving-dirty': return labels.value.savingDirty
+    case 'failed': return labels.value.autoSaveFailed
+    case 'conflict': return labels.value.autoSaveConflict
+    case 'recovered': return labels.value.autoSaveRecovered
+    case 'blocked': return labels.value.autoSaveBlocked
+    case 'paused': return labels.value.autoSavePaused
+    default: return copy.value?.dirty ? labels.value.dirty : labels.value.saved
+  }
+})
+const canSave = computed(() => !!copy.value && !copy.value.loading && !copy.value.saving && !copy.value.blocked && !copy.value.conflict && !!copy.value.dirty)
+const saveDirty = computed(() => !!copy.value?.dirty && !copy.value?.saving)
 const opening = useFileOpening()
 const target = computed(() => spaceFileTargetSchema.strip().parse(props.view.resource.data))
 const imageResolver = computed(() => spaceFileImageResolver(target.value))
@@ -69,6 +106,30 @@ let editor: Monaco.editor.IStandaloneCodeEditor | undefined
 function revealSource(quote: BuddyTextQuote) {
   return !!editor && revealMonacoQuote(editor, quote)
 }
+let findPending = false
+function findInFile() {
+  if (mode.value === 'preview')
+    mode.value = 'source'
+  if (editor)
+    editor.trigger('toolbar', 'actions.find', null)
+  else
+    findPending = true
+}
+watch([editorReady, () => props.view.state.fileSelection], ([ready, location]) => {
+  if (!ready || !editor)
+    return
+  if (location && typeof location === 'object' && 'line' in location && 'column' in location) {
+    const line = Number(location.line)
+    const column = Number(location.column)
+    editor.setSelection({ startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column + Number('length' in location ? location.length : 0) })
+    editor.revealLineInCenter(line)
+    controller.updateView(props.view.id, { state: { ...props.view.state, fileSelection: null } })
+  }
+  if (findPending) {
+    findPending = false
+    findInFile()
+  }
+}, { flush: 'post' })
 const attempt = shallowRef(0)
 watch(identity, (_, __, onCleanup) => {
   const resource = props.view.resource
@@ -204,13 +265,23 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
 
 <template>
   <div class="file-editor flex flex-1 min-h-0 min-w-0 flex-col" :data-dirty="copy?.dirty">
-    <Teleport v-if="visible" :to="toolbarTarget ?? 'body'" :disabled="!toolbarTarget">
-      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarTarget">
+    <Teleport v-if="visible" :to="toolbarHost ?? 'body'" :disabled="!toolbarHost">
+      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarHost">
         <template #actions>
           <WorkbenchMenu target="resource.actions" :values="{ 'resource.scheme': view.resource.scheme }" :capture="captureResource" />
-          <NButton v-if="mode === 'edit' || copy?.dirty" size="tiny" secondary :loading="copy?.saving" :disabled="!copy || copy.loading || copy.saving || copy.blocked || !!copy.conflict || !copy.dirty" @click="copies.save(view.resource)">
-            {{ labels.save }}
-          </NButton>
+          <ContentWindowTooltip v-if="autoSave && mode === 'edit'" trigger="hover" :delay="350">
+            <template #trigger>
+              <NSwitch
+                v-model:value="autoSaveEnabled" class="min-h-[24px]" size="small" :round="false" :rubber-band="false" :theme-overrides="autoSaveSwitchTheme"
+                :aria-label="labels.autoSave" :disabled="!copy?.etag || copy.loading" :aria-disabled="!copy?.etag || copy.loading"
+              />
+            </template>
+            {{ labels.autoSaveHint }}
+          </ContentWindowTooltip>
+          <DesktopFileAction v-if="mode === 'edit'" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
+            <span v-if="canSave" class="file-editor__save-dot" aria-hidden="true" />
+          </DesktopFileAction>
+          <DesktopFileAction v-if="toolbarHost && modes.includes('source')" data-file-find icon="toolSearch" :label="t('desktop.files.find')" @click="findInFile" />
         </template>
       </DesktopDocumentToolbar>
     </Teleport>
@@ -224,7 +295,7 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
         {{ labels.local }}
       </button>
     </section>
-    <div v-if="copy?.error || failed" class="file-editor__error" role="alert">
+    <div v-if="(copy?.error && copy.error !== 'FILE_SAVE_FAILED') || failed" class="file-editor__error" role="alert">
       {{ copy?.error === 'FILE_NOT_FOUND' ? labels.fileMissing : labels.failed }} <button type="button" @click="retry">
         {{ labels.retry }}
       </button>
@@ -242,19 +313,88 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
         <div ref="container" class="file-editor__surface flex-1 min-h-0 min-w-0" data-testid="workbench-text-editor" />
       </template>
     </DesktopDocumentContent>
-    <footer v-if="mode === 'edit' || copy?.dirty" class="flex-none py-[3px] px-[12px] text-muted border-t-1 border-t-solid border-t-border text-[10px]">
-      {{ copy?.loading ? labels.loading : copy?.dirty ? labels.dirty : labels.saved }} · UTF-8
+    <footer v-if="mode === 'edit' || copy?.dirty || copy?.saving || copy?.error === 'FILE_SAVE_FAILED'" class="file-editor__status">
+      <span role="status">{{ saveStatusText }} · UTF-8</span>
+      <NButton v-if="autoSave && (autoSaveStatus === 'failed' || autoSaveStatus === 'recovered')" size="tiny" secondary :loading="copy?.saving" :disabled="copy?.loading || copy?.blocked || !!copy?.conflict" @click="autoSave.retry(view.resource)">
+        {{ autoSaveStatus === 'recovered' ? autoSaveEnabled ? labels.autoSaveResume : labels.save : labels.retry }}
+      </NButton>
     </footer>
   </div>
 </template>
 
 <style scoped lang="scss">
 .file-editor__surface {
+  contain: size style;
+}
+
+.file-editor__surface :deep(.monaco-editor) {
   contain: strict;
+}
+
+.file-editor__surface :deep(.monaco-editor .find-widget) {
+  --vscode-editorWidget-resizeBorder: transparent;
+  --vscode-input-background: var(--buddy-surface-base);
+  --vscode-input-foreground: var(--buddy-text-primary);
+  --vscode-input-border: var(--buddy-border-subtle);
+  --vscode-toolbar-hoverBackground: var(--buddy-state-hover);
+
+  container: file-find / inline-size;
+  background: var(--buddy-surface-raised);
+  color: var(--buddy-text-secondary);
+  border: 1px solid var(--buddy-border-subtle);
+  border-radius: var(--buddy-menu-radius);
+  box-shadow: var(--buddy-shadow-soft);
+  transition: none;
+
+  > .button.toggle.disabled + .find-part {
+    margin-left: 0;
+  }
+
+  .button:not(.toggle) {
+    width: 21px;
+    height: 21px;
+    padding: 0;
+  }
+
+  :is(.button, .monaco-custom-toggle):focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .matchesCount {
+    align-items: center;
+    padding-top: 0;
+  }
+
+  @container file-find (width < 350px) {
+    .matchesCount { display: none; }
+  }
+
+  @container file-find (width < 260px) {
+    .find-part .controls { display: none; }
+    .find-part .input { min-width: 100%; }
+    .find-part .mirror { padding-right: 6px !important; }
+    .replace-part > .monaco-findInput { flex-shrink: 1; min-width: 0; }
+  }
+
+  @container file-find (width < 210px) {
+    .codicon-find-selection { display: none; }
+  }
 }
 
 .file-editor__conflict button, .file-editor__error button { padding: 3px 7px; background: var(--buddy-state-hover); border: 1px solid var(--buddy-border-subtle); border-radius: 4px; color: var(--buddy-text-secondary); cursor: pointer; }
 
 .file-editor__conflict, .file-editor__error { padding: 10px 14px; font-size: 12px; background: var(--buddy-state-hover); }
 .file-editor__conflict pre { max-height: 150px; overflow: auto; white-space: pre-wrap; }
+.file-editor__save-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--buddy-status-warning-solid);
+  border: 1.5px solid var(--buddy-surface-base);
+}
+.file-editor__status { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 3px 12px; color: var(--buddy-text-secondary); border-top: 1px solid var(--buddy-border-subtle); font-size: 10px; }
+.file-editor__status span { overflow-wrap: anywhere; }
 </style>

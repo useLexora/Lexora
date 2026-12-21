@@ -19,6 +19,7 @@ export function createMcpCapability(mcp: BuddyMcpTools, isCodemodeEnabled: () =>
       const validate = () => available(event.toolName) ? null : createToolClassificationFailure('MCP_CONNECTOR_DISABLED')
       return validate() ?? { ...classification, validateBeforeExecution: async () => validate() }
     },
+    mutationEffect: (event, classification) => mcp.classifications.has(event.toolName) && classification.executionTarget === 'desktop' ? { kind: 'host' } : null,
     workspaceMutationTools: mcp.tools.map(tool => tool.name),
     disclosure: mcp.disclosure.map(policy => ({ ...policy, available: (_context, name) => available(name) })),
   }

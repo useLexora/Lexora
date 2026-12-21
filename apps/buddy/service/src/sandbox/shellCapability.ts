@@ -11,17 +11,16 @@ import type { ShellExecution } from './shellExecution'
 import type { ShellSandboxClient } from './ShellSandboxClient'
 import type { SelectedShell, ShellSelection } from './ShellSelection'
 import { Buffer } from 'node:buffer'
-import process from 'node:process'
-import { createBashToolDefinition, createPowerShellToolDefinition, defineTool, getPowerShellConfig, getShellConfig } from '@earendil-works/pi-coding-agent'
+import { createBashToolDefinition, createPowerShellToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
-import { buildShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
-import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
+import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
 import { ShellSandboxError } from '../../../shared/permissions/shellSandbox'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { ApprovalCancelledError, ApprovalExpiredError } from '../approvals/ApprovalService'
+import { runNativeShell } from './runNativeShell'
 import { resolveShellCallExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from './shellExecution'
 import { SHELL_COMMAND_DISCLOSURE, SHELL_COMMAND_TOOL_NAME, SYSTEM_SHELL_ID } from './ShellSelection'
 
@@ -136,10 +135,9 @@ export function createShellCapability(options: {
                     const invocation = options.mutations?.getCurrentInvocation()
                     if (options.mutations && !invocation)
                       throw new Error('SHELL_INVOCATION_REQUIRED')
-                    const shell = selected ? buildShellInvocation(selected.program, command) : { ...(shellName === 'powershell' ? getPowerShellConfig() : getShellConfig()), command }
-                    const environment = selected ? createShellProgramEnvironment(selected.program, execOptions.env ?? process.env) : execOptions.env ?? process.env
-                    return runSupervisedShellProcess({ ...shell, cwd, environment }, {
-                      ...execOptions,
+                    return runNativeShell(command, cwd, execOptions, {
+                      selected: selected?.program,
+                      defaultDialect: shellName,
                       receiptDirectory: options.receiptDirectory,
                       onDispatched,
                       onSettlement(settlement) {
@@ -203,6 +201,7 @@ export function createShellCapability(options: {
                       else
                         omitted++
                     }
+                    const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
                     try {
                       return await options.sandbox!.exec({
                         command,
@@ -214,7 +213,7 @@ export function createShellCapability(options: {
                         additionalDirectories: [...options.directoryPermissions.get(run)],
                         resourceReadRoots: [...(options.resourceReadRoots ?? [])],
                         timeout: execOptions.timeout,
-                      }, { ...execOptions, signal: executionSignal }, async (target) => {
+                      }, { ...execOptions, onData: output.onData, signal: executionSignal }, async (target) => {
                         if (executionSignal.aborted)
                           return false
                         try {
@@ -251,6 +250,7 @@ export function createShellCapability(options: {
                       })
                     }
                     finally {
+                      output.flush()
                       if (failures.length && !executionSignal.aborted) {
                         execOptions.onData(Buffer.from(`\n[Network authorization]\n${JSON.stringify({ requests: failures, omitted })}\nThese requests were not authorized. Do not retry a declined or cancelled request through another command or tool. An authorization error does not mean the user refused. These facts do not diagnose other command failures or override its exit status.\n`))
                       }

@@ -20,7 +20,7 @@ async function storage() {
   roots.push(root)
   const store = new RendererDraftStore(root)
   const api = (identity = owner): DraftRecoveryApi => ({
-    load: async () => ({ owner: identity, records: await store.load() }),
+    load: async key => ({ owner: identity, records: await store.load(key) }),
     write: record => store.write(record),
     remove: input => store.remove(input.owner, input.editorSessionId, input.sequence),
   })
@@ -51,9 +51,9 @@ describe('local draft recovery', () => {
     const reopened = editor(api())
     await reopened.journal.initialize()
     expect(reopened.drafts.snapshot('global')).toEqual(original)
-    expect(reopened.journal.copies.value).toHaveLength(1)
+    expect(reopened.journal.copies.value).toHaveLength(0)
     reopened.target.value = 'space:space-1'
-    reopened.journal.restoreScope('space:space-1')
+    await reopened.journal.initialize()
     expect(reopened.drafts.draft.value).toBe('another scope')
     expect(reopened.drafts.resourceIdsForDraft(reopened.drafts.draftId.value)).toEqual(['resource-1'])
     expect(reopened.journal.copies.value).toEqual([])
@@ -97,6 +97,42 @@ describe('local draft recovery', () => {
     await reopened.journal.initialize()
     expect(reopened.drafts.draft.value).toBe(edited ? 'next input' : '')
     expect(reopened.drafts.snapshot('global').revision).toBe(2)
+  })
+
+  it('skips a pure read but journals undo back to the saved value while a different save is unconfirmed', async () => {
+    const { store, api } = await storage()
+    const first = editor(api())
+    await first.journal.initialize()
+    const initial = first.drafts.snapshot('global')
+    first.drafts.confirmOpen(initial, remote(initial.draftId, 'already saved', 2))
+    await first.journal.flush()
+    expect(await store.load()).toEqual([])
+    first.drafts.setUserContent(createBuddyUserContent('first edit'))
+    await first.journal.flush()
+    const submitted = first.drafts.snapshot('global')
+    expect(await store.load()).toMatchObject([{ sequence: 1, snapshot: { content: submitted.content, revision: 2, editorSessionId: submitted.editorSessionId } }])
+    first.drafts.setUserContent(createBuddyUserContent('already saved'))
+    await first.journal.flush()
+    const reopened = editor(api())
+    await reopened.journal.initialize()
+    expect(reopened.drafts.draft.value).toBe('already saved')
+    expect(reopened.drafts.snapshot('global')).toMatchObject({ editVersion: 2, revision: 2, editorSessionId: submitted.editorSessionId })
+  })
+
+  it('preserves independent copies for the same target instead of choosing one by file order', async () => {
+    const { store, api } = await storage()
+    const left = editor(api())
+    const right = editor(api())
+    await Promise.all([left.journal.initialize(), right.journal.initialize()])
+    left.drafts.setUserContent(createBuddyUserContent('left'))
+    right.drafts.setUserContent(createBuddyUserContent('right'))
+    await Promise.all([left.journal.flush(), right.journal.flush()])
+    const reopened = editor(api())
+    await reopened.journal.initialize()
+    expect(reopened.journal.copies.value).toHaveLength(2)
+    expect(reopened.drafts.draft.value).toBe('')
+    await reopened.journal.flush()
+    expect(await store.load()).toHaveLength(2)
   })
 
   it('never restores inputs from another generation into the current editor', async () => {

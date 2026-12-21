@@ -14,6 +14,7 @@ import { readBuddyInputReference } from '../../context/BuddyInputReference'
 import { appendPublicPreview, PUBLIC_CONTEXT_TYPE, synchronizePublicContext } from './BuddyPublicContext'
 import { BuddyTreeRecovery, findLegacyRunBoundary } from './BuddyTreeRecovery'
 import { BuddyTreeStore, readCheckpoint } from './BuddyTreeStore'
+import { INTERRUPTED_TOOL_CONTEXT, interruptedToolContext } from './interruptedToolContext'
 
 export interface BuddyConversationTreeOptions {
   conversationsDirectory: string
@@ -108,7 +109,7 @@ export class BuddyConversationTree {
       ? candidates.flatMap(candidate => manager.getEntries().filter((entry) => {
           const checkpoint = readCheckpoint(entry)
           return checkpoint?.runId === candidate.run.id && checkpoint.position === candidate.position
-        })).find(entry => isPublicCheckpoint(manager, entry.id, materials, options))
+        })).find(entry => isPublicCheckpoint(manager, entry.id, branchId, materials, options))
       : undefined
     if (journal) {
       const target = checkpoint?.id ?? journal.rootId
@@ -125,7 +126,7 @@ export class BuddyConversationTree {
           continue
         if (boundary.entryId) {
           legacy.manager.branch(boundary.entryId)
-          if (!isPublicCheckpoint(legacy.manager, boundary.entryId, materials, options))
+          if (!isPublicCheckpoint(legacy.manager, boundary.entryId, branchId, materials, options))
             continue
         }
         else {
@@ -135,8 +136,7 @@ export class BuddyConversationTree {
         break
       }
     }
-    const feedback = checkpointFailureMessage(manager, options.repository, conversationId, targetThread)
-    if (feedback)
+    for (const feedback of checkpointFeedback(manager, { conversationId, branchId, threadId }, options))
       manager.appendCustomMessageEntry(feedback.customType, feedback.content, feedback.display, feedback.details)
     appendPublicPreview(manager, options.repository, { conversationId, branchId, threadId: targetThread, throughSequence })
     return manager
@@ -187,9 +187,8 @@ export class BuddyConversationTreeCursor {
     const result = await session.navigateTree(target, { summarize: false })
     if (result.cancelled || result.aborted || this.manager.getLeafId() !== target)
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    const feedback = checkpointFailureMessage(this.manager, this.#options.repository, run.conversationId, run.threadId)
-    if (feedback)
-      await session.sendCustomMessage(feedback, { triggerTurn: false })
+    for (const feedback of checkpointFeedback(this.manager, run, this.#options))
+      await session.sendCustomMessage<unknown>(feedback, { triggerTurn: false })
     {
       const work = this.#options.repository.findWork(run.id)
       await synchronizePublicContext(session, this.#options.repository, {
@@ -238,7 +237,7 @@ export class BuddyConversationTreeCursor {
       if (candidate.run.piSessionFile === this.manager.getSessionFile() && !this.#journal.findCheckpoint(candidate.run.id, 'before') && !this.#journal.findCheckpoint(candidate.run.id, 'after'))
         continue
       const checkpoint = await this.#checkpoint(candidate.run.id, candidate.position)
-      if (isPublicCheckpoint(this.manager, checkpoint, materials, this.#options))
+      if (isPublicCheckpoint(this.manager, checkpoint, run.branchId, materials, this.#options))
         return checkpoint
     }
     return this.rootId
@@ -281,6 +280,12 @@ export class BuddyConversationTreeCursor {
   }
 }
 
+function checkpointFeedback(manager: SessionManager, owner: Pick<RunRecord, 'conversationId' | 'branchId' | 'threadId'>, options: BuddyConversationTreeOptions) {
+  const failure = checkpointFailureMessage(manager, options.repository, owner.conversationId, owner.threadId)
+  const interrupted = interruptedToolContext(manager, owner, options.runs.findById, options.repository)
+  return [failure, interrupted].filter(feedback => feedback !== undefined)
+}
+
 function checkpointFailureMessage(manager: SessionManager, repository: ConversationTreeRepository, conversationId: string, threadId: string) {
   const leaf = manager.getLeafEntry()
   const checkpoint = leaf && readCheckpoint(leaf)
@@ -311,7 +316,7 @@ function eligiblePublicRuns(options: BuddyConversationTreeOptions, conversationI
   }).reverse()
 }
 
-function isPublicCheckpoint(manager: SessionManager, entryId: string, materials: ReturnType<ConversationTreeRepository['listPublications']>, options: BuddyConversationTreeOptions): boolean {
+function isPublicCheckpoint(manager: SessionManager, entryId: string, branchId: string, materials: ReturnType<ConversationTreeRepository['listPublications']>, options: BuddyConversationTreeOptions): boolean {
   const sources = new Set(materials.map(material => material.sourceId))
   const inputIds = new Set(materials.flatMap(material => material.kind === 'message' && material.role === 'user' ? [material.messageId] : []))
   const previous = manager.getLeafId()
@@ -330,6 +335,11 @@ function isPublicCheckpoint(manager: SessionManager, entryId: string, materials:
       const completed = checkpoint?.position === 'after' ? options.runs.findById(checkpoint.runId) : null
       if (completed && options.repository.listPublications(completed.conversationId, completed.branchId).some(material => material.runId === completed.id && !sources.has(material.sourceId)))
         return false
+      if (entry.type === 'custom_message' && entry.customType === INTERRUPTED_TOOL_CONTEXT) {
+        const owner = entry.details
+        if (!owner || typeof owner !== 'object' || !('branchId' in owner) || owner.branchId !== branchId)
+          return false
+      }
       if (entry.type === 'custom_message' && entry.customType === PUBLIC_CONTEXT_TYPE) {
         const parsed = publicConversationMaterialSchema.safeParse(entry.details)
         if (!parsed.success || !sources.has(parsed.data.sourceId))

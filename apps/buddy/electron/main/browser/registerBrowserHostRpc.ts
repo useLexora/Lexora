@@ -18,6 +18,7 @@ import {
   browserCloseResultSchema,
   browserErrorCodeSchema,
   browserFailureReasonSchema,
+  browserFindSessionParamsSchema,
   browserObservationSchema,
   browserObserveParamsSchema,
   browserObserveResultSchema,
@@ -38,6 +39,8 @@ import {
   browserAdapterIssueLeaseParamsSchema,
   browserAdapterLeaseSchema,
 } from '../../../shared/browser/browserAdapterProtocol'
+import { browserTabsResultSchema } from '../../../shared/browser/results'
+import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { createHostNetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import { BrowserHostError } from './BrowserHostError'
 import { redactBrowserRuntimeUrl } from './browserPrivacy'
@@ -48,7 +51,7 @@ function releaseOpenControl(host: BrowserHost, lease: Parameters<BrowserHost['re
     host.releaseControl(lease)
   }
   catch (error) {
-    if (!(error instanceof BrowserHostError) || !['BROWSER_CONTROL_REQUIRED', 'BROWSER_TARGET_STALE', 'BROWSER_SESSION_NOT_FOUND'].includes(error.code))
+    if (!(error instanceof BrowserHostError) || !['BROWSER_CONTROL_REQUIRED', 'BROWSER_USER_CONTROLLED', 'BROWSER_TARGET_STALE', 'BROWSER_SESSION_NOT_FOUND'].includes(error.code))
       throw error
   }
 }
@@ -67,6 +70,19 @@ export function registerBrowserHostRpc(
   options: RegisterBrowserHostRpcOptions,
 ): () => void {
   const disposers = [
+    peer.onRequest('host.browser.workspace', (params, signal, requestId) => {
+      const input = browserWorkspaceParamsSchema.parse(params)
+      return runBrowserHostOperation(
+        () => {
+          const host = requireBrowserHost(options.getHost())
+          signal?.throwIfAborted()
+          return host.workspace(input, input.action === 'begin' && requestId ? createHostNetworkAuthorizer(peer, requestId) : undefined)
+        },
+        tabs => ({ ok: true, tabs }),
+        browserTabsResultSchema,
+        'list_tabs',
+      )
+    }),
     peer.onRequest('host.browser.open', async (params, signal, requestId) => {
       const input = browserOpenParamsSchema.parse(params)
       return runBrowserHostOperation(
@@ -148,10 +164,11 @@ export function registerBrowserHostRpc(
         () => {
           const host = requireBrowserHost(options.getHost())
           host.assertOwner(input.sessionId, input.owner)
-          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input))
+          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input, signal))
         },
         result => ({
           actionKind: result.actionKind,
+          ...(result.outcome && { outcome: result.outcome }),
           observation: projectBrowserObservation(result.observation),
           ok: true,
           state: projectBrowserState(result.state),
@@ -175,7 +192,7 @@ export function registerBrowserHostRpc(
         () => requireBrowserHost(options.getHost()).acquireControl(input),
         lease => ({ lease, ok: true }),
         browserAcquireControlResultSchema,
-        'request_human_control',
+        'list_tabs',
       )
     }),
     peer.onRequest('host.browser.releaseControl', async (params) => {
@@ -184,20 +201,32 @@ export function registerBrowserHostRpc(
         () => requireBrowserHost(options.getHost()).releaseControl(input),
         () => ({ ok: true }),
         browserReleaseControlResultSchema,
-        'request_human_control',
+        'list_tabs',
       )
     }),
     peer.onRequest('host.browser.getState', async (params) => {
       const input = browserSessionParamsSchema.parse(params)
       return runBrowserHostOperation(
-        () => {
-          const host = requireBrowserHost(options.getHost())
-          host.assertOwner(input.sessionId, input.owner)
-          return host.getState(input.sessionId)
-        },
+        () => requireBrowserHost(options.getHost()).getRuntimeState(input.sessionId, input.owner),
         state => ({ ok: true, state: projectBrowserState(state) }),
         browserStateResultSchema,
         'read_again',
+      )
+    }),
+    peer.onRequest('host.browser.findSession', async (params) => {
+      const input = browserFindSessionParamsSchema.parse(params)
+      return runBrowserHostOperation(
+        () => {
+          const host = requireBrowserHost(options.getHost())
+          const state = host.findAgentSession(input.conversationId, input.owner)
+          if (!state)
+            throw new BrowserHostError(input.owner.tabId ? 'BROWSER_TAB_GONE' : 'BROWSER_SESSION_NOT_FOUND', 'Browser session is unavailable')
+          host.assertOwner(state.sessionId, input.owner)
+          return state
+        },
+        state => ({ ok: true, state: projectBrowserState(state) }),
+        browserStateResultSchema,
+        'open_again',
       )
     }),
     peer.onRequest('host.browser.close', async (params) => {
@@ -206,6 +235,8 @@ export function registerBrowserHostRpc(
         () => {
           const host = requireBrowserHost(options.getHost())
           host.assertOwner(input.sessionId, input.owner)
+          if (!host.getGuestDescriptor(input.sessionId).owner)
+            throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'The user owns this tab')
           return host.close(input.sessionId)
         },
         () => ({ ok: true }),

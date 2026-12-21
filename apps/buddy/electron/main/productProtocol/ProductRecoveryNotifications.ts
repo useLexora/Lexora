@@ -1,16 +1,22 @@
 import type { ProductRecoveryItem } from '../../../shared/runtime/productRecovery'
 import type { DesktopNotificationInbox } from '../notifications/DesktopNotificationInbox'
 import { buddyUserContentToText } from '../../../shared/conversation/buddyUserContent'
+import { isUnsavedDraftRecovery } from '../../../shared/runtime/productRecovery'
 import { recoveryNotificationPrefix } from '../../shared/desktopNotifications'
+
+const initialRecheckMs = 1_000
+const maxRecheckMs = 30_000
 
 export class ProductRecoveryNotifications {
   readonly #inbox: DesktopNotificationInbox
   readonly #items: () => Promise<ProductRecoveryItem[]>
   readonly #onError: (error: unknown) => void
-  readonly #published = new Set<string>()
+  readonly #published = new Map<string, ProductRecoveryItem['state']>()
   #version = 0
   #refreshing: Promise<void> | undefined
   #recheck: ReturnType<typeof setTimeout> | undefined
+  #delay = initialRecheckMs
+  #active = true
   #disposed = false
 
   constructor(inbox: DesktopNotificationInbox, items: () => Promise<ProductRecoveryItem[]>, onError: (error: unknown) => void) {
@@ -21,9 +27,9 @@ export class ProductRecoveryNotifications {
 
   #publish(item: ProductRecoveryItem) {
     const { id, state, sourceKind, sourceTitle } = item
-    const unsaved = item.method === 'composerDrafts.save' && (state === 'rejected' || state === 'not_accepted')
+    const unsaved = isUnsavedDraftRecovery(item)
     const preview = unsaved && item.content ? [...buddyUserContentToText(item.content).replace(/\s+/gu, ' ').trim()].slice(0, 100).join('') : undefined
-    this.#published.add(id)
+    this.#published.set(id, state)
     this.#inbox.publish({
       id: recoveryNotificationPrefix + id,
       kind: 'operation.recovery',
@@ -34,50 +40,75 @@ export class ProductRecoveryNotifications {
       action: { type: 'review-operation', recoveryId: id },
       presentation: { title: unsaved ? 'desktop.recovery.unsavedInput' : 'desktop.recovery.title', sourceKind, sourceTitle, preview, description: `desktop.recovery.${state}`, icon: 'messageRetry' },
     })
-    if (state === 'unknown' && !this.#recheck) {
-      this.#recheck = setTimeout(() => {
-        this.#recheck = undefined
-        void this.reconcile()
-      }, 15_000)
-      this.#recheck.unref()
-    }
+  }
+
+  #scheduleRecheck() {
+    if (!this.#active || this.#disposed || this.#recheck)
+      return
+    this.#recheck = setTimeout(() => {
+      this.#recheck = undefined
+      void this.reconcile()
+    }, this.#delay)
+    this.#recheck.unref()
+    this.#delay = Math.min(maxRecheckMs, this.#delay * 2)
+  }
+
+  #stopRecheck() {
+    clearTimeout(this.#recheck)
+    this.#recheck = undefined
+    this.#delay = initialRecheckMs
   }
 
   replace(items: ProductRecoveryItem[]) {
-    if (this.#disposed)
+    if (!this.#active || this.#disposed)
       return
     this.#version++
     const active = new Set(items.map(item => item.id))
-    for (const id of this.#published) {
+    for (const id of this.#published.keys()) {
       if (!active.has(id) && this.#published.delete(id))
         this.#inbox.withdraw(recoveryNotificationPrefix + id)
     }
     for (const item of items)
       this.#publish(item)
+    if (items.some(item => item.state === 'unknown'))
+      this.#scheduleRecheck()
+    else
+      this.#stopRecheck()
   }
 
   withdraw(id: string) {
     this.#version++
-    if (this.#published.delete(id))
+    if (this.#published.delete(id)) {
       this.#inbox.withdraw(recoveryNotificationPrefix + id)
+      if (![...this.#published.values()].includes('unknown'))
+        this.#stopRecheck()
+    }
   }
 
   reset() {
+    this.#active = false
     this.#version++
-    for (const id of this.#published)
-      this.withdraw(id)
-    clearTimeout(this.#recheck)
-    this.#recheck = undefined
+    this.#stopRecheck()
+    for (const id of this.#published.keys())
+      this.#inbox.withdraw(recoveryNotificationPrefix + id)
+    this.#published.clear()
+  }
+
+  resume(): Promise<void> {
+    this.#active = true
+    return this.reconcile()
   }
 
   reconcile(): Promise<void> {
+    if (!this.#active || this.#disposed)
+      return Promise.resolve()
     this.#version++
     return this.#refreshing ??= this.#restore()
   }
 
   async #restore() {
     try {
-      while (!this.#disposed) {
+      while (this.#active && !this.#disposed) {
         const version = this.#version
         const items = await this.#items().catch((error: unknown) => {
           if (this.#disposed || version !== this.#version)
@@ -96,6 +127,7 @@ export class ProductRecoveryNotifications {
       }
     }
     catch (error) {
+      this.#scheduleRecheck()
       this.#onError(error)
     }
     finally {
@@ -105,6 +137,7 @@ export class ProductRecoveryNotifications {
 
   dispose() {
     this.#disposed = true
-    clearTimeout(this.#recheck)
+    this.#stopRecheck()
+    this.#published.clear()
   }
 }

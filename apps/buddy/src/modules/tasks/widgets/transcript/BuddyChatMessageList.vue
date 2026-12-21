@@ -14,15 +14,20 @@ import type {
   ChatMessageScrollMetrics,
 } from './chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import { useEventListener } from '@vueuse/core'
 import { NButton, NSpin } from 'naive-ui'
-import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
+import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
+import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePreview'
 import {
   formatChatDayDividerLabel,
 } from '../../model/transcript/chatMessageTime'
 import { createChatTranscriptBindingProjector } from '../../model/transcript/chatTranscriptPresentation'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
+import { useArtifactActions } from '../artifacts/artifactActionsContext'
 import BuddyExecutionGroup from '../executions/BuddyExecutionGroup.vue'
 import BuddyQuestionHistory from '../questions/BuddyQuestionHistory.vue'
 import BuddyChatAgentTurn from './BuddyChatAgentTurn.vue'
@@ -36,7 +41,10 @@ import BuddyChatTranscriptViewport from './BuddyChatTranscriptViewport.vue'
 import BuddyChatTurnChanges from './BuddyChatTurnChanges.vue'
 import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
 import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
+import { chatBuddyIdentitiesKey } from './chatBuddyIdentity'
+import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
+import { createMountedTranscriptResources, mountedTranscriptResourcesKey, projectedTranscriptKey, registerTaskTranscript } from './taskTranscriptProjection'
 
 const props = defineProps<{
   activeBranchId: string
@@ -54,6 +62,7 @@ const props = defineProps<{
   language: BuddyLocale
   stoppingRunId?: string | null
   outlineItems: ReadonlyArray<ChatOutlineItem>
+  outlineFailed?: boolean
   outlineLoading: boolean
   outlinePosition: DesktopChatOutlinePosition
   showReturnToLatest?: boolean
@@ -79,20 +88,63 @@ const emit = defineEmits<{
 defineSlots<{ tail?: () => unknown }>()
 
 const { t } = useBuddyI18n(() => props.language)
-provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key))
+const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
+const artifactActions = useArtifactActions()
+const referenceImage = computed(() => preview.value
+  ? artifactActions?.chatImageReference(preview.value, props.conversationId, props.activeBranchId)
+  : undefined)
+provideChatImageScope(() => ({ conversationId: props.conversationId, branchId: props.activeBranchId }))
+const projected = inject(projectedTranscriptKey, null)
+const presentation = provideChatTranscriptPresentation(() => `${props.conversationId}:${props.activeBranchId}`, () => props.displayRows.map(row => row.key), projected?.presentation)
 const historyElement = useTemplateRef<HTMLElement>('historyElement')
+useEventListener(historyElement, 'load', prepareImage, { capture: true })
 useWorkbenchAnchor('task.history', () => historyElement.value)
+const buddies = inject(chatBuddyIdentitiesKey, null)
+const executionTree = useExecutionTree()
+const bindingProjector = createChatTranscriptBindingProjector()
+const awaitingOutputKey = computed(() => {
+  const activity = props.displayRows.at(-1)
+  const process = props.displayRows.at(-2)
+  return activity?.kind === 'activity' && process?.kind === 'agent-turn' && activity.turn.runId === process.turn.runId ? process.key : null
+})
+const bindings = computed(() => projected?.bindings ?? bindingProjector.project(props.displayRows, projected?.groups ?? executionTree?.groups.value))
+if (!projected) {
+  const resources = createMountedTranscriptResources()
+  provide(mountedTranscriptResourcesKey, resources)
+  watch(historyElement, (element, _, cleanup) => {
+    const view = element?.closest<HTMLElement>('.workbench__view[data-view-id]')
+    if (view) {
+      const available = () => !element?.closest('.desktop-pane-boundary__content.is-covered')
+      const facts = () => ({
+        list: { ...props },
+        buddies: buddies?.value ?? new Map(),
+        bindings: bindings.value,
+        groups: executionTree?.groups.value,
+        selectedRunId: executionTree?.selectedRunId.value,
+      })
+      const current = () => available() ? facts() : null
+      cleanup(registerTaskTranscript(view, () => available()
+        ? {
+            ...facts(),
+            anchor: captureScrollAnchor(),
+            presentation,
+            current,
+            ...resources.capture(),
+          }
+        : null))
+    }
+  }, { flush: 'post' })
+}
 const transcriptViewport = useTemplateRef<BuddyChatTranscriptViewportHandle>('transcriptViewport')
+const showRestoring = useDelayedLoading(() => !!props.isRestoringPosition, 180)
 const OUTLINE_HIGHLIGHT_DURATION_MS = 1_200
 const activeOutlineMessageId = shallowRef<string | null>(null)
 const highlightedOutlineMessageId = shallowRef<string | null>(null)
-const executionTree = useExecutionTree()
-const bindingProjector = createChatTranscriptBindingProjector()
-const bindings = computed(() => bindingProjector.project(props.displayRows, executionTree?.groups.value))
 const executionAnchors = computed(() => bindings.value.executionAnchors)
 let outlineHighlightTimer: number | null = null
 watch([() => props.conversationId, () => props.activeBranchId], () => {
   activeOutlineMessageId.value = null
+  preview.value = null
   clearOutlineHighlight()
 })
 
@@ -130,6 +182,10 @@ function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScroll
 
 function scrollToTail(): ChatMessageScrollMetrics | null {
   return transcriptViewport.value?.scrollToTail() ?? null
+}
+
+function scrollToResult(resultRunId: string, current: () => boolean): ChatMessageScrollMetrics | null {
+  return transcriptViewport.value?.scrollToResult(resultRunId, current) ?? null
 }
 
 function scrollToMessage(
@@ -174,7 +230,7 @@ function scrollTranscript(deltaY: number) {
 }
 
 function handleReaderLayoutIntent(event: MouseEvent) {
-  if (event.target instanceof Element && event.target.closest('button[aria-expanded]'))
+  if ((event.target as Element | null)?.closest?.('button[aria-expanded], [data-reader-layout-intent] [role="tab"]'))
     emit('readerLayoutIntent')
 }
 
@@ -186,6 +242,7 @@ defineExpose<BuddyChatMessageListHandle>({
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
+  scrollToResult,
   scrollToMessage,
   scrollToTail,
 })
@@ -200,9 +257,15 @@ onBeforeUnmount(clearOutlineHighlight)
     role="log"
     data-theme-surface="layout"
     @click.capture="handleReaderLayoutIntent"
+    @click="openImage"
+    @keydown="openImage"
   >
+    <BuddyImagePreview
+      v-if="preview" show click-to-inspect :language="language" :items="[preview]" :reference-image="referenceImage"
+      @update:show="show => { if (!show) preview = null }"
+    />
     <div
-      v-if="isRestoringPosition || isLoadingOlderMessages"
+      v-if="isRestoringPosition ? showRestoring : isLoadingOlderMessages"
       class="buddy-chat-message-list__history-status absolute z-2 top-[0.45rem] left-[50%] flex max-w-[calc(100%_-_1rem)] items-center gap-[0.4rem] border-1 border-solid border-border rounded-micro bg-raised text-muted text-[0.68rem] py-1 px-[0.6rem]"
       role="status"
     >
@@ -215,6 +278,7 @@ onBeforeUnmount(clearOutlineHighlight)
     <BuddyChatOutline
       :key="`${conversationId}:${activeBranchId}`"
       :active-message-id="activeOutlineMessageId"
+      :failed="outlineFailed"
       :is-loading="outlineLoading"
       :items="outlineItems"
       :language="language"
@@ -227,6 +291,7 @@ onBeforeUnmount(clearOutlineHighlight)
       :key="`${conversationId}:${activeBranchId}`"
       ref="transcriptViewport"
       :rows="displayRows"
+      :restoring="isRestoringPosition"
       :editing-message-id="editingMessageId"
       :has-older-messages="hasOlderMessages ?? false"
       :has-tail="!!$slots.tail"
@@ -261,6 +326,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :show-identity="item.showIdentity"
           :show-actions="item.showActions"
           :action-messages="item.actionMessages"
+          :active-branch-id="activeBranchId"
           :process-run-id="item.processRunId"
           :result-run-id="item.resultRunId"
           :result-target="bindings.resultTargets.get(item.key)!"
@@ -345,6 +411,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :result-usage="bindings.resultUsage.get(item.key) ?? null"
           :show-identity="item.showIdentity"
           :show-outcome="item.showOutcome"
+          :awaiting-output="item.key === awaitingOutputKey"
           :turn="item.turn"
           @activate-branch="emit('activateBranch', $event)"
           @regenerate="regenerate(bindings.resultTargets.get(item.key))"
@@ -417,6 +484,15 @@ onBeforeUnmount(clearOutlineHighlight)
 </template>
 
 <style scoped lang="scss">
+.buddy-chat-message-list :deep(img[aria-haspopup='dialog']) {
+  cursor: zoom-in;
+
+  &:focus-visible {
+    outline: 2px solid var(--buddy-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
 .buddy-chat-message-list__history-status {
   transform: translateX(-50%);
 }
@@ -437,6 +513,10 @@ onBeforeUnmount(clearOutlineHighlight)
 
 .buddy-chat-agent-turn.buddy-chat-transcript-row {
   padding-bottom: var(--buddy-chat-gap-block);
+}
+
+.buddy-chat-agent-turn:has(.buddy-chat-activity-group.is-between-tools) + .buddy-chat-run-activity {
+  padding-bottom: calc(var(--buddy-chat-gap-turn) + var(--buddy-chat-activity-row-height) + 2 * var(--buddy-chat-gap-tight));
 }
 
 .buddy-chat-message.buddy-chat-transcript-row {

@@ -4,14 +4,18 @@ import { Buffer } from 'node:buffer'
 import { z } from 'zod'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../shared/conversation/attachmentPolicy'
 import { Emitter } from '../../shared/events/Emitter'
-import { rpcRequestSchema } from '../../shared/runtime/runtimeProtocol'
+import { rpcRequestSchema, rpcSuccessSchema } from '../../shared/runtime/runtimeProtocol'
 import { SERVICE_CONNECTION_BYTES, SERVICE_FRAME_BYTES } from '../../shared/service/localServiceProtocol'
 
 const maxPendingBinaryBytes = 2 * BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT
-const binaryRequestHeader = z.object({
+const byteLengthSchema = z.number().int().nonnegative().max(BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
+const binaryHeader = z.union([z.object({
   binaryRequest: rpcRequestSchema.extend({ params: z.record(z.string(), z.unknown()) }),
-  byteLength: z.number().int().nonnegative().max(BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT),
-}).strict()
+  byteLength: byteLengthSchema,
+}).strict(), z.object({
+  binaryResponse: rpcSuccessSchema.extend({ result: z.record(z.string(), z.unknown()) }),
+  byteLength: byteLengthSchema,
+}).strict()])
 
 export class ServiceFrameError extends Error {
   readonly code: string
@@ -102,12 +106,14 @@ export class SocketFrames {
     return {
       postMessage: (message) => {
         this.#lastSentMethod = readMethod(message) ?? this.#lastSentMethod
-        if ('id' in message && 'method' in message && message.params && typeof message.params === 'object'
-          && 'bytes' in message.params && message.params.bytes instanceof Uint8Array) {
-          const { bytes, ...params } = message.params
+        const body = 'result' in message ? message.result : 'id' in message && 'method' in message ? message.params : null
+        if (body && typeof body === 'object' && 'bytes' in body && body.bytes instanceof Uint8Array) {
+          const { bytes, ...metadata } = body
           if (bytes.length > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT || this.#writingBinaryBytes + bytes.length > maxPendingBinaryBytes)
             throw new Error('SERVICE_BINARY_LIMIT')
-          const header = { binaryRequest: { ...message, params }, byteLength: bytes.length }
+          const header = 'result' in message
+            ? { binaryResponse: { ...message, result: metadata }, byteLength: bytes.length }
+            : { binaryRequest: { ...message, params: metadata }, byteLength: bytes.length }
           if (!this.send(JSON.stringify(header)))
             throw new Error('SERVICE_CONNECTION_CLOSED')
           this.#writingBinaryBytes += bytes.length
@@ -124,13 +130,20 @@ export class SocketFrames {
         const subscription = this.onFrame((frame) => {
           const message = JSON.parse(frame)
           this.#lastReceivedMethod = readMethod(message) ?? this.#lastReceivedMethod
-          if (!message || typeof message !== 'object' || !('binaryRequest' in message)) {
+          if (!message || typeof message !== 'object' || (!('binaryRequest' in message) && !('binaryResponse' in message))) {
             listener(message)
             return
           }
-          const { binaryRequest, byteLength } = binaryRequestHeader.parse(message)
-          this.#lastReceivedMethod = readMethod(binaryRequest) ?? this.#lastReceivedMethod
-          const deliver = (bytes: Uint8Array) => listener({ ...binaryRequest, params: { ...binaryRequest.params, bytes } })
+          const header = binaryHeader.parse(message)
+          const { byteLength } = header
+          if ('binaryRequest' in header)
+            this.#lastReceivedMethod = readMethod(header.binaryRequest) ?? this.#lastReceivedMethod
+          const deliver = (bytes: Uint8Array) => {
+            if ('binaryRequest' in header)
+              listener({ ...header.binaryRequest, params: { ...header.binaryRequest.params, bytes } })
+            else
+              listener({ ...header.binaryResponse, result: { ...header.binaryResponse.result, bytes } })
+          }
           const bytes = new Uint8Array(byteLength)
           if (byteLength === 0)
             deliver(bytes)

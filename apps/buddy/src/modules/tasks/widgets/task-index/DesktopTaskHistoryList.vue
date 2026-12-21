@@ -8,9 +8,11 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NVirtualList } from 'naive-ui'
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { spaceLocationHints } from '../space/spaceLocationHints'
 import DesktopTaskRow from './DesktopTaskRow.vue'
 import DesktopTaskSidebarSectionHeader from './DesktopTaskSidebarSectionHeader.vue'
 import DesktopTaskSpaceRow from './DesktopTaskSpaceRow.vue'
+import { pinnedHistoryInsertion } from './taskHistoryInsertion'
 import { getTaskHistoryRowScope } from './taskHistoryViewport'
 import { getTaskHistoryScopeKey } from './taskPinnedItems'
 import { DESKTOP_TASK_SIDEBAR_LIST_PADDING_TOP, DESKTOP_TASK_SIDEBAR_ROW_HEIGHT, DESKTOP_TASK_SIDEBAR_ROW_SIZE, DESKTOP_TASK_SIDEBAR_SECTION_HEADER_SIZE, DESKTOP_TASK_SIDEBAR_SECTION_PRIORITIES, resolveDesktopTaskSidebarSectionLayout } from './taskSidebarLayout'
@@ -34,6 +36,7 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const root = useTemplateRef<HTMLElement>('root')
 const list = useTemplateRef<InstanceType<typeof NVirtualList>>('list')
+const spaceHints = computed(() => spaceLocationHints(props.controller.activeSpaces.value, t('desktop.wsl.local')))
 const expanded = computed(() => props.controller.isSectionExpanded(props.section))
 const rows = computed(() => {
   let section: DesktopTaskSidebarSection | undefined
@@ -75,6 +78,10 @@ watch(() => props.controller.revealTarget.value, (target) => {
   if (target && rows.value.some(row => row.key === target.rowKey))
     void revealRow(target.rowKey)
 })
+
+function insertionFor(pinKey: string) {
+  return pinnedHistoryInsertion(() => root.value, pinKey, props.controller.reorderPinnedItem)
+}
 
 function rowScope(row: TaskHistoryRow) {
   const spaceId = getTaskHistoryRowScope(row)
@@ -149,6 +156,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
         <div
           :data-row-key="item.key"
           :data-row-kind="item.kind"
+          :data-history-pin="item.pinnedTopLevel ? item.pinKey : undefined"
           :data-scope="rowScope(item)"
           class="h-[var(--buddy-task-sidebar-row-size)]"
         >
@@ -161,6 +169,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"
               :space="item.space"
+              :location-hint="spaceHints.get(item.space.id)"
               :reorderable="item.pinnedTopLevel"
               :reorder-target="item.pinnedTopLevel"
               @drag-end="controller.endPinnedDrag"
@@ -191,6 +200,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
             :space-task="item.spaceTask"
             :reorderable="item.pinnedTopLevel"
             :reorder-target="item.pinnedTopLevel"
+            :pinned-insertion="item.pinnedTopLevel ? insertionFor(item.pinKey!) : undefined"
             :title="controller.getTaskTitle(item.task)"
             @assign-mark="marks.assign(item.task.id, $event)"
             @clear-marks="marks.clear(item.task.id)"
@@ -239,6 +249,23 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
 
   &.is-collapsed {
     flex: 0 0 var(--buddy-task-sidebar-section-header-size);
+  }
+
+  [data-history-pin] {
+    position: relative;
+
+    &:is([data-native-insert], [data-content-insert])::after {
+      position: absolute;
+      z-index: 1;
+      inset-inline: var(--buddy-task-sidebar-scrollbar-gutter);
+      height: 2px;
+      background: var(--buddy-accent-solid);
+      content: '';
+      pointer-events: none;
+    }
+
+    &:is([data-native-insert='before'], [data-content-insert='before'])::after { top: 0; }
+    &:is([data-native-insert='after'], [data-content-insert='after'])::after { bottom: 0; }
   }
 
   :deep(.v-vl) {

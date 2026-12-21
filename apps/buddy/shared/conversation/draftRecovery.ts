@@ -28,14 +28,18 @@ export const draftRecoveryRemovalSchema = z.object({
   editorSessionId: z.uuid(),
   sequence: z.number().int().nonnegative(),
 }).strict()
+export const draftRecoveryLoadTargetSchema = draftRecoverySnapshotSchema.shape.targetKey.optional()
 export const draftRecoveryLoadSchema = z.object({ owner: draftRecoveryOwnerSchema.nullable(), records: z.array(draftRecoveryRecordSchema).max(1000) }).strict()
 export type DraftRecoveryOwner = z.infer<typeof draftRecoveryOwnerSchema>
 export type DraftRecoverySnapshot = z.infer<typeof draftRecoverySnapshotSchema>
 export type DraftRecoveryRecord = z.infer<typeof draftRecoveryRecordSchema>
 export interface DraftRecoveryApi {
-  load: () => Promise<z.infer<typeof draftRecoveryLoadSchema>>
+  load: (targetKey?: string) => Promise<z.infer<typeof draftRecoveryLoadSchema>>
   write: (record: DraftRecoveryRecord) => Promise<void>
   remove: (input: z.infer<typeof draftRecoveryRemovalSchema>) => Promise<void>
+}
+export function draftRecoveryWorkspaceKey(targetKey: string): string {
+  return targetKey.replace(/^message-(?:edit|followup):([^:]+):([^:]+):[^:]+$/, 'conversation:$1:$2')
 }
 export function sameDraftRecoveryOwner(left: DraftRecoveryOwner, right: DraftRecoveryOwner): boolean {
   return left.serviceId === right.serviceId && left.profileId === right.profileId && left.dataGeneration === right.dataGeneration && left.deviceId === right.deviceId

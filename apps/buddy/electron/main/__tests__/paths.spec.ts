@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import process from 'node:process'
 import { describe, expect, it } from 'vitest'
 import { isLocalNamedPipe as isWindowsPipe } from '../../../shared/platform/localEndpoint'
@@ -33,7 +33,6 @@ describe('resolveBuddyRuntimePaths', () => {
     expect(new Set([stable, development, firstTest, secondTest].map(paths => paths.browserAdapterSocket)).size).toBe(4)
     for (const paths of [stable, development, firstTest, secondTest]) {
       expect(Buffer.byteLength(paths.browserAdapterSocket, 'utf8')).toBeLessThanOrEqual(100)
-      expect(paths.nativePetSocket).toBeNull()
     }
     expect(development.userData).not.toBe(stable.userData)
     expect(firstTest.sessionData).toBe('/private/tmp/first/.runtime/cache/chromium')
@@ -52,8 +51,6 @@ describe('resolveBuddyRuntimePaths', () => {
       lexoraHome: '/home/lexora/.lexora-dev',
       logs: '/var/state/user/lexora-buddy-dev/logs',
       namespace: 'lexora-buddy-dev',
-      nativePetSocket: '/run/user/1000/lexora-buddy-dev/native-pet.sock',
-      nativePetState: '/var/state/user/lexora-buddy-dev/pet-state.json',
       profile: 'development',
       sessionData: '/var/cache/user/lexora-buddy-dev/chromium',
       userData: '/var/config/user/lexora-buddy-dev/electron',
@@ -76,8 +73,6 @@ describe('resolveBuddyRuntimePaths', () => {
       lexoraHome: '/home/lexora/.lexora',
       logs: '/var/state/user/lexora-buddy/logs',
       namespace: 'lexora-buddy',
-      nativePetSocket: '/run/user/1000/lexora-buddy/native-pet.sock',
-      nativePetState: '/var/state/user/lexora-buddy/pet-state.json',
       profile: 'stable',
       sessionData: '/var/cache/user/lexora-buddy/chromium',
       userData: '/home/lexora/.config/Lexora Buddy',
@@ -98,7 +93,6 @@ describe('resolveBuddyRuntimePaths', () => {
     expect(paths.userData).toBe('/home/lexora/.config/lexora-buddy-dev/electron')
     expect(paths.logs).toBe('/home/lexora/.local/state/lexora-buddy-dev/logs')
     expect(paths.browserAdapterSocket).toBe('/tmp/lexora-buddy-dev-uid-1000/browser-adapter.sock')
-    expect(paths.nativePetSocket).toBe('/tmp/lexora-buddy-dev-uid-1000/native-pet.sock')
   })
 
   it('keeps smoke-test runtime state inside its required temporary product home', () => {
@@ -106,7 +100,6 @@ describe('resolveBuddyRuntimePaths', () => {
       ...BASE_OPTIONS,
       isPackaged: true,
       lexoraHomeOverride: '/tmp/lexora-smoke/home',
-      nativePetSocketOverride: '/tmp/lexora-smoke/native-pet.sock',
       smokeTest: true,
     })).toEqual({
       agentDirectory: '/tmp/lexora-smoke/home/buddy/agent',
@@ -119,8 +112,6 @@ describe('resolveBuddyRuntimePaths', () => {
       lexoraHome: '/tmp/lexora-smoke/home',
       logs: '/tmp/lexora-smoke/home/.runtime/state/logs',
       namespace: 'lexora-buddy-test',
-      nativePetSocket: '/tmp/lexora-smoke/native-pet.sock',
-      nativePetState: '/tmp/lexora-smoke/home/.runtime/state/pet-state.json',
       profile: 'test',
       sessionData: '/tmp/lexora-smoke/home/.runtime/cache/chromium',
       userData: '/tmp/lexora-smoke/home/.runtime/electron',
@@ -132,13 +123,11 @@ describe('resolveBuddyRuntimePaths', () => {
     const paths = resolveBuddyRuntimePaths({
       ...BASE_OPTIONS,
       lexoraHomeOverride: '/tmp/lexora-home',
-      nativePetStateOverride: '/tmp/pet-state.json',
       profileOverride: 'development',
       userDataOverride: '/tmp/electron-user-data',
     })
 
     expect(paths.lexoraHome).toBe('/tmp/lexora-home')
-    expect(paths.nativePetState).toBe('/tmp/pet-state.json')
     expect(paths.userData).toBe('/tmp/electron-user-data')
   })
 
@@ -153,7 +142,6 @@ describe('resolveBuddyRuntimePaths', () => {
     expect(paths.browserAdapterSocket).toMatch(
       /^\/tmp\/lexora-buddy-test-[\da-f]{16}\/browser-adapter\.sock$/,
     )
-    expect(dirname(paths.nativePetSocket!)).toBe(dirname(paths.browserAdapterSocket))
     expect(Buffer.byteLength(paths.browserAdapterSocket, 'utf8')).toBeLessThanOrEqual(100)
     expect(paths.sessionData).toBe(`${lexoraHome}.runtime/cache/chromium`)
     expect(paths.userData).toBe(`${lexoraHome}.runtime/electron`)
@@ -197,15 +185,14 @@ describe('resolveBuddyRuntimePaths', () => {
     const options = { ...BASE_OPTIONS, profileOverride: 'test', isPackaged: true }
     const roots = ['one', 'two', 'three'].map(name => `/home/lexora/.lexora-test/runs/task/instances/${name}`)
     const instances = roots.map(lexoraHomeOverride => resolveBuddyRuntimePaths({ ...options, lexoraHomeOverride }))
-    for (const key of ['buddyHome', 'configPath', 'userData', 'sessionData', 'browserAdapterSocket', 'nativePetSocket'] as const)
+    for (const key of ['buddyHome', 'configPath', 'userData', 'sessionData', 'browserAdapterSocket'] as const)
       expect(new Set(instances.map(paths => paths[key])).size).toBe(3)
     expect(resolveBuddyRuntimePaths({ ...options, lexoraHomeOverride: roots[0] })).toEqual(instances[0])
     expect(() => resolveBuddyRuntimePaths({ ...options, lexoraHomeOverride: roots[0], userDataOverride: '/tmp/shared-browser' })).toThrow('state must stay inside')
-    expect(() => resolveBuddyRuntimePaths({ ...options, lexoraHomeOverride: roots[0], nativePetSocketOverride: '/run/user/1000/lexora-buddy/native-pet.sock' })).toThrow('must not overlap')
     expect(() => resolveBuddyRuntimePaths({ ...options, smokeTest: true, profileOverride: 'stable', lexoraHomeOverride: roots[0] })).toThrow('requires the test profile')
   })
 
-  it('isolates Windows profiles and uses named pipes without pet paths', () => {
+  it('isolates Windows profiles and uses named pipes', () => {
     const options = {
       ...BASE_OPTIONS,
       defaultUserData: 'C:\\Users\\测试 User\\AppData\\Roaming\\Lexora Buddy',
@@ -229,8 +216,6 @@ describe('resolveBuddyRuntimePaths', () => {
     expect(new Set([stable.browserAdapterSocket, development.browserAdapterSocket, test.browserAdapterSocket]).size).toBe(3)
     for (const paths of [stable, development, test]) {
       expect(isWindowsPipe(paths.browserAdapterSocket)).toBe(true)
-      expect(paths.nativePetSocket).toBeNull()
-      expect(paths.nativePetState).toBeNull()
     }
     const secondTest = resolveBuddyRuntimePaths({
       ...options,

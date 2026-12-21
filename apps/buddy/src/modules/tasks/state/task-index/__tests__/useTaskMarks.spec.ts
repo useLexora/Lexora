@@ -22,6 +22,9 @@ function fixture(withSource = false) {
       const read = input.resultRunId === state.resultRunId && input.readRevision === state.readRevision
       return state = { ...state, markId: null, unread: read ? false : state.unread, readRevision: state.readRevision + Number(read) }
     },
+    acknowledgeRunResult: vi.fn(async input => input.resultRunId === state.resultRunId && input.readRevision === state.readRevision && state.unread
+      ? state = { ...state, unread: false, readRevision: state.readRevision + 1 }
+      : state),
     setRead: vi.fn(async (input) => {
       if (input.read && (input.resultRunId !== state.resultRunId || input.readRevision !== state.readRevision))
         return state
@@ -36,6 +39,31 @@ function fixture(withSource = false) {
 }
 
 describe('task mark owner', () => {
+  it('acknowledges only visible historical A while current B remains unread, coalescing duplicate observations', async () => {
+    const f = fixture(true)
+    const observation = { targeted: true, current: () => true }
+    const first = f.store.readResult('a', 'old-A', 0, observation)
+    const second = f.store.readResult('a', 'old-A', 0, observation)
+    await Promise.all([first, second])
+    expect(f.api.acknowledgeRunResult).toHaveBeenCalledTimes(1)
+    expect(f.api.acknowledgeRunResult).toHaveBeenCalledWith({ conversationId: 'a', resultRunId: 'old-A', readRevision: 0 })
+    expect(f.store.states.value.get('a')).toMatchObject({ resultRunId: 'result', unread: true, readRevision: 0 })
+    expect(f.api.setRead).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'manual-unread'])('does not dispatch a queued observation after %s', async (reason) => {
+    const f = fixture(true)
+    let current = true
+    const read = f.store.readResult('a', 'result', 0, { targeted: true, current: () => current })
+    if (reason === 'cancel')
+      current = false
+    else
+      await f.store.setRead('a', false)
+    await read
+    expect(f.api.acknowledgeRunResult).not.toHaveBeenCalled()
+    expect(f.getState().unread).toBe(true)
+  })
+
   it('keeps the assignment version captured before waiting for an earlier operation', async () => {
     const f = fixture(true)
     f.replace({ assignmentRevision: 1, markId: 'mark' })
@@ -69,7 +97,7 @@ describe('task mark owner', () => {
     const f = fixture(true)
     await f.store.refresh()
     f.replace({ ...change, readRevision: 1 })
-    vi.mocked(f.api.setRead).mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'SOURCE_CHANGED', retryable: false })))
+    vi.mocked(f.api.acknowledgeRunResult).mockRejectedValueOnce(new Error(formatLocalChatPublicError({ code: 'SOURCE_CHANGED', retryable: false })))
     await f.store.readResult('a', 'result', 0)
     expect(f.store.states.value.get('a')).toEqual(f.getState())
     expect(f.store.error.value).toBeNull()
@@ -171,7 +199,7 @@ describe('task mark owner', () => {
     await f.store.refresh()
     const delayed = deferred<LocalTaskMarkState>()
     const oldReceipt = { ...f.getState(), unread: false, readRevision: 1 }
-    vi.mocked(f.api.setRead).mockReturnValueOnce(delayed.promise)
+    vi.mocked(f.api.acknowledgeRunResult).mockReturnValueOnce(delayed.promise)
     const reading = f.store.readResult('a', 'result', 0)
     await Promise.resolve()
     f.replace({ resultRunId: 'new-result', unread: true, readRevision: 1 })

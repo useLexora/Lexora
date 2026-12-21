@@ -312,7 +312,6 @@ describe('turnRequestRepository', () => {
     const repository = createTurnRequestRepository(database)
     repository.prepare(createInput())
     database.exec(`
-      UPDATE runs SET status = 'completed' WHERE id = 'run-1';
       INSERT INTO messages VALUES ('answer-1', 'conversation-1', 'branch-1', 'run-1', 'assistant', '{"text":"answer"}', '2026-08-14T00:00:01.000Z');
     `)
     const drafts = createComposerDraftRepository(database)
@@ -332,6 +331,10 @@ describe('turnRequestRepository', () => {
       draft: { draftId: 'followup-draft', expectedRevision: 0 },
       followup: { parentBranchId: 'branch-1', sourceRunId: 'run-1', sourceMessageId: 'answer-1' },
     }
+    expect(() => repository.prepare(followup)).toThrow(TurnRequestConflictError)
+    expect(database.prepare('SELECT COUNT(*) AS count FROM conversation_branches').get()).toEqual({ count: 1 })
+    expect(drafts.findById('followup-draft')?.revision).toBe(0)
+    database.prepare('UPDATE runs SET status = ? WHERE id = ?').run('completed', 'run-1')
     expect(() => repository.prepare({ ...followup, draft: { ...followup.draft, expectedRevision: 1 } }))
       .toThrow(ComposerDraftCommitConflictError)
     expect(database.prepare('SELECT COUNT(*) AS count FROM conversation_branches').get()).toEqual({ count: 1 })

@@ -2,8 +2,9 @@
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { stepBrowserZoom } from '@buddy-shared/browser/browserPreferences'
 import { Add16Regular, Subtract16Regular } from '@vicons/fluent'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{ language: BuddyLocale, zoomFactor: number, disabled: boolean }>()
@@ -17,14 +18,14 @@ const { t } = useBuddyI18n(() => props.language)
     <NButton quaternary size="small" class="buddy-icon-button" :disabled="disabled || zoomFactor <= 0.5" :aria-label="t('desktop.browser.zoomOut')" @click="emit('zoom', stepBrowserZoom(zoomFactor, 'out'))">
       <DesktopIcon :component="Subtract16Regular" />
     </NButton>
-    <NTooltip placement="top">
+    <ContentWindowTooltip placement="top">
       <template #trigger>
         <NButton quaternary size="small" class="browser-zoom__value" :disabled="disabled" :aria-label="t('desktop.browser.resetZoom')" @click="emit('zoom', null)">
           {{ Math.round(zoomFactor * 100) }}%
         </NButton>
       </template>
       {{ t('desktop.browser.resetZoom') }}
-    </NTooltip>
+    </ContentWindowTooltip>
     <NButton quaternary size="small" class="buddy-icon-button" :disabled="disabled || zoomFactor >= 3" :aria-label="t('desktop.browser.zoomIn')" @click="emit('zoom', stepBrowserZoom(zoomFactor, 'in'))">
       <DesktopIcon :component="Add16Regular" />
     </NButton>

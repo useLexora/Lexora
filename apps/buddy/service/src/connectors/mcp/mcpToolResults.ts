@@ -1,27 +1,38 @@
 import type { ImageContent, JsonObject, TextContent } from '@earendil-works/pi-ai'
 import type { CallToolResult } from '@modelcontextprotocol/client'
+import type { SessionToolResultWriter, ToolResultReference } from '../../toolResults/SessionToolResults'
 import { Buffer } from 'node:buffer'
+import { readTextMaterialPage } from '../../../../shared/conversation/textMaterialRead'
+import { toolResultNotice } from '../../toolResults/SessionToolResults'
 import { McpClientError } from './mcpErrors'
 
 export type McpResultWriter = (bytes: Uint8Array, mimeType: string, signal?: AbortSignal) => Promise<{ artifactId: string, path: string }>
+export type McpResultReference = ToolResultReference & { contentIndex?: number }
 
 const MAX_RESULT_BYTES = 32 * 1024 * 1024
 const MAX_INLINE_TEXT = 64 * 1024
 const MAX_INLINE_IMAGE = 4 * 1024 * 1024
 
-export async function normalizeMcpResult(result: CallToolResult, write?: McpResultWriter, signal?: AbortSignal, includeImages = true) {
+export async function normalizeMcpResult(result: CallToolResult, write?: McpResultWriter, signal?: AbortSignal, includeImages = true, sessionWriter?: SessionToolResultWriter | null) {
   if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES || (result.content?.length ?? 0) > 128)
     throw new McpClientError('MCP_RESULT_TOO_LARGE')
   const content: Array<TextContent | ImageContent> = []
   const artifactIds: string[] = []
   const text: string[] = []
+  const references: McpResultReference[] = []
   let imageBytes = 0
-  const save = async (bytes: Uint8Array, mimeType: string) => {
-    if (!write)
-      return null
+  const save = async (data: Uint8Array | string, mimeType: string, contentIndex?: number) => {
     signal?.throwIfAborted()
     try {
-      const saved = await write(bytes, mimeType, signal)
+      if (sessionWriter) {
+        const reference = typeof data === 'string' ? sessionWriter.saveText(data) : sessionWriter.saveBytes(data, mimeType)
+        if (reference)
+          references.push(contentIndex === undefined ? reference : { ...reference, contentIndex })
+        return reference
+      }
+      if (!write)
+        return null
+      const saved = await write(typeof data === 'string' ? Buffer.from(data) : data, mimeType, signal)
       artifactIds.push(saved.artifactId)
       return saved
     }
@@ -30,7 +41,7 @@ export async function normalizeMcpResult(result: CallToolResult, write?: McpResu
       return null
     }
   }
-  for (const block of result.content ?? []) {
+  for (const [index, block] of (result.content ?? []).entries()) {
     signal?.throwIfAborted()
     if (block.type === 'text') {
       text.push(block.text)
@@ -45,14 +56,15 @@ export async function normalizeMcpResult(result: CallToolResult, write?: McpResu
         text.push(resource.text)
       }
       else {
-        const saved = await save(Buffer.from(resource.blob, 'base64'), resource.mimeType ?? 'application/octet-stream')
-        text.push(saved ? JSON.stringify(saved) : '[Binary resource retained in the complete tool result; no file saved.]')
+        const saved = await save(Buffer.from(resource.blob, 'base64'), resource.mimeType ?? 'application/octet-stream', index)
+        if (!saved || 'artifactId' in saved)
+          text.push(saved ? JSON.stringify(saved) : '[Binary resource retained in the complete tool result; no file saved.]')
       }
     }
     else if (block.type === 'image' || block.type === 'audio') {
       const bytes = Buffer.from(block.data, 'base64')
-      const saved = await save(bytes, block.mimeType)
-      if (saved)
+      const saved = await save(bytes, block.mimeType, index)
+      if (saved && 'artifactId' in saved)
         text.push(JSON.stringify(saved))
       if (includeImages && block.type === 'image' && /^image\/(?:png|jpeg|webp|gif)$/.test(block.mimeType) && imageBytes + bytes.length <= MAX_INLINE_IMAGE) {
         imageBytes += bytes.length
@@ -65,18 +77,26 @@ export async function normalizeMcpResult(result: CallToolResult, write?: McpResu
   }
   if (result.structuredContent !== undefined)
     text.push(JSON.stringify({ structuredContent: result.structuredContent }))
-  const joined = text.filter(Boolean).join('\n') || 'MCP tool completed without text output'
-  if (Buffer.byteLength(joined) > MAX_INLINE_TEXT) {
-    const saved = await save(Buffer.from(joined), 'text/plain')
-    content.unshift({ type: 'text', text: `${Buffer.from(joined).subarray(0, MAX_INLINE_TEXT / 2).toString()}\n[Preview; ${saved ? `complete result: ${JSON.stringify(saved)}` : 'no file saved. Use Codemode to filter the complete tool result.'}]` })
+  const joined = text.filter(Boolean).join('\n') || (references.length ? '' : 'MCP tool completed without text output')
+  const notice = () => references.length ? toolResultNotice(references) : ''
+  let output = joined
+  if (Buffer.byteLength(joined) + Buffer.byteLength(notice()) + (references.length ? 1 : 0) > MAX_INLINE_TEXT) {
+    const saved = await save(joined, 'text/plain')
+    const previewBytes = Math.min(MAX_INLINE_TEXT / 2, MAX_INLINE_TEXT - Buffer.byteLength(notice()) - 256)
+    const page = readTextMaterialPage(joined, { limit: MAX_INLINE_TEXT / 2, maxBytes: previewBytes })
+    const continuation = saved && 'resultId' in saved
+      ? `resultId: ${saved.resultId}, nextOffset: ${page.nextOffset}`
+      : saved ? `complete result: ${JSON.stringify(saved)}` : 'no file saved. The full result is only available in the original structured response.'
+    output = `${page.text}\n[Preview; ${continuation}]`
   }
-  else {
-    content.unshift({ type: 'text', text: joined })
-  }
+  if (references.length)
+    output = [output, notice()].filter(Boolean).join('\n')
+  content.unshift({ type: 'text', text: output })
   const structuredContent = {
     content: result.content,
     ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}),
     ...(result.isError !== undefined ? { isError: result.isError } : {}),
+    ...(references.length ? { toolResults: references } : {}),
   }
-  return { content, structuredContent: JSON.parse(JSON.stringify(structuredContent)) as JsonObject, artifactIds, isError: result.isError === true }
+  return { content, structuredContent: JSON.parse(JSON.stringify(structuredContent)) as JsonObject, artifactIds, isError: result.isError === true, ...references.length ? { toolResults: references } : {} }
 }

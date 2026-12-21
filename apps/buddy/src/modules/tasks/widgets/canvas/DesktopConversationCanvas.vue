@@ -8,7 +8,7 @@ import { computed, nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { createChatRunTranscriptProjector } from '../../model/transcript/chatRunTranscriptProjector'
 import ConversationCanvas from './ConversationCanvas.vue'
 
-const props = defineProps<{ workspace: TaskChatWorkspace, active: boolean, selectedNodeId: string | null }>()
+const props = defineProps<{ workspace: TaskChatWorkspace, active: boolean, selectedNodeId: string | null, bottomInset?: number }>()
 const emit = defineEmits<{ focusComposer: [], openNode: [node: LocalConversationTreeNode], editNode: [node: LocalConversationTreeNode], openQuote: [messageId: string, quoteId: string], openNodeArtifact: [artifact: LocalArtifact] }>()
 const canvasRef = useTemplateRef<InstanceType<typeof ConversationCanvas>>('canvasRef')
 const tree = computed(() => props.workspace.tree.data.value)
@@ -84,30 +84,24 @@ async function retry(id: string) {
     await props.workspace.tree.refresh()
 }
 
-async function openNode(id: string) {
+function openNode(id: string) {
   if (id === 'draft:followup') {
     emit('focusComposer')
     return
   }
   const node = tree.value?.nodes.find(node => node.id === id)
-  if (node) {
+  if (node)
     emit('openNode', node)
-    await nextTick()
-    canvasRef.value?.focusNode(id)
-  }
 }
 
 function openArtifact(artifact: LocalArtifact) {
   emit('openNodeArtifact', artifact)
 }
 
-async function editNode(id: string) {
+function editNode(id: string) {
   const node = tree.value?.nodes.find(node => node.id === id)
-  if (node?.kind === 'question') {
+  if (node?.kind === 'question')
     emit('editNode', node)
-    await nextTick()
-    canvasRef.value?.focusNode(id)
-  }
 }
 
 defineExpose({
@@ -124,11 +118,13 @@ onBeforeUnmount(() => props.workspace.tree.setVisible(false))
     :nodes="nodes"
     :conversation-id="workspace.session.activeConversationId.value"
     :can-mutate="workspace.execution.canMutateBranch.value"
+    :can-begin-followup="workspace.execution.canBeginFollowup.value && !workspace.status.isClosing.value"
     :language="workspace.language.value"
     :active="active"
     :loading="workspace.tree.loading.value"
     :error="workspace.tree.error.value"
     :selected-node-id="selectedNodeId"
+    :bottom-inset="bottomInset"
     @followup="beginFollowup"
     @retry="retry"
     @open="openNode"

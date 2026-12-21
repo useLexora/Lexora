@@ -115,11 +115,12 @@ class BranchParallelInstrumentedTest {
                     waitUntil { MobileUiTestDriver.contains(baselineA) && MobileUiTestDriver.composerText() == "" }
                     write("Parallel branch A main $token", branchA)
                     click("发送")
-                    waitUntil(30000) { store.outbox(identity.partition).any { it.method == "chat.submitInput" && it.state == "accepted" && it.receipt?.optJSONObject("target")?.optString("branchId") == branchA } }
-                    val started = store.outbox(identity.partition).single { it.method == "chat.submitInput" && it.state == "accepted" }.receipt!!.getJSONObject("target")
-                    val runA = started.getString("runId")
+                    waitUntil(30000) { MobileUiTestDriver.contains("A 并行输出开始") && draft(branchA).isEmpty() }
+                    val runs = client.call("runs.list", JSONObject().put("conversationId", conversationId).put("branchId", branchA)).getJSONArray("items")
+                    val started = (0 until runs.length()).map { runs.getJSONObject(it) }.single { it.getString("status") == "running" }
+                    val runA = started.getString("id")
                     assertEquals(branchA, started.getString("branchId"))
-                    signal("phone-started", started)
+                    signal("phone-started", JSONObject().put("runId", runA).put("branchId", branchA))
                     awaitSignal("both-running")
                     waitUntil { MobileUiTestDriver.contains("A 并行输出开始") }
                     assertFalse(MobileUiTestDriver.contains("B 并行输出开始"))
@@ -169,10 +170,11 @@ class BranchParallelInstrumentedTest {
                     waitUntil { input() == "Parallel baseline A $token" }
                     write("Parallel edited A $token")
                     click("发送")
-                    waitUntil(30000) { store.outbox(identity.partition).any { it.method == "chat.submitInput" && it.envelope.getJSONObject("intent").optString("operation") == "edit" && it.state == "accepted" } }
-                    val edited = store.outbox(identity.partition).single { it.method == "chat.submitInput" && it.envelope.getJSONObject("intent").optString("operation") == "edit" }.receipt!!.getJSONObject("target")
-                    assertNotEquals(branchA, edited.getString("branchId")); assertNotEquals(branchB, edited.getString("branchId"))
                     waitUntil(30000) { MobileUiTestDriver.contains("编辑 A 的新分支结果") }
+                    val editedId = context.getSharedPreferences("mobile-navigation", Context.MODE_PRIVATE)
+                        .getString("view-branch:${identity.partition}:$conversationId", null)!!
+                    assertNotEquals(branchA, editedId); assertNotEquals(branchB, editedId)
+                    val edited = JSONObject().put("branchId", editedId)
                     assertEquals(draftA, draft(branchA)); assertEquals(draftB, draft(branchB))
                     signal("edited-a", edited)
                     awaitSignal("restore-a")

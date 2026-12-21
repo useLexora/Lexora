@@ -5,6 +5,7 @@ import type { BuddySessionMode } from '../../../../shared/permissions/sessionMod
 import type { BuddyExecutionDefinition } from '../../buddies/BuddyExecutionDefinition'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { SkillService } from '../../skills/SkillService'
+import type { SpaceFileService } from '../../spaces/SpaceFileService'
 import type { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import type {
   ConversationDirectoryGrantRecord,
@@ -20,7 +21,11 @@ import type {
 import type { BuddySessionBlueprint } from './BuddySessionBlueprint'
 import { createHash } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
+import { linuxWorkspaceOf } from '../../../../shared/spaces/linuxWorkspace'
+import { PathClassificationError } from '../../permissions/classifyPath'
 import { BuddyAgentRunError } from '../../runs/runError'
+import { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
+import { linuxWorkspaceFailure } from '../../spaces/linuxWorkspaceFailure'
 import { requireActiveSpace } from '../../spaces/requireActiveSpace'
 import {
   createSpaceExecutionContext,
@@ -51,6 +56,7 @@ export interface CreateDraftSessionBlueprintInput {
 }
 
 export interface BuddySessionBlueprintServiceOptions {
+  files?: SpaceFileService
   conversationGrants: Pick<ConversationDirectoryGrantRepository, 'listActive'>
   paths: Pick<BuddyDataPaths, 'conversationWorkspace' | 'draftAttachments' | 'spaceWorkspace'>
   skills: Pick<SkillService, 'loadForSpace' | 'materializeForSpace'>
@@ -107,8 +113,14 @@ export class BuddySessionBlueprintService {
     ) {
       throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
     }
+    let linuxWorkspace: LinuxSessionWorkspace | undefined
+    if (space && linuxWorkspaceOf(space)) {
+      if (!space.primaryDirectory || !this.#options.files)
+        throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+      linuxWorkspace = new LinuxSessionWorkspace(space, this.#options.files)
+    }
     const directories = space
-      ? await resolveSpaceDirectories(space)
+      ? await resolveSpaceDirectories(space, linuxWorkspace)
       : {
           additionalDirectories: await resolveConversationDirectories(
             input.conversationDirectories,
@@ -117,16 +129,18 @@ export class BuddySessionBlueprintService {
         }
     const primaryDirectory = directories.primaryDirectory
     const scratchRoot = await resolveOwnedRoot(input.ownedRoot)
-    const canonicalRoot = primaryDirectory?.canonicalRoot ?? scratchRoot
-    const workingGrants = primaryDirectory
-      ? [
-          toPrimaryDirectoryGrant(primaryDirectory),
-          ...directories.additionalDirectories.map(toDirectoryGrant),
-        ]
-      : [
-          toOwnedDirectoryGrant(canonicalRoot, space?.id ?? input.conversationId),
-          ...directories.additionalDirectories.map(toDirectoryGrant),
-        ]
+    const canonicalRoot = linuxWorkspace ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
+    const workingGrants = linuxWorkspace
+      ? [toOwnedDirectoryGrant(scratchRoot, space!.id)]
+      : primaryDirectory
+        ? [
+            toPrimaryDirectoryGrant(primaryDirectory),
+            ...directories.additionalDirectories.map(toDirectoryGrant),
+          ]
+        : [
+            toOwnedDirectoryGrant(canonicalRoot, space?.id ?? input.conversationId),
+            ...directories.additionalDirectories.map(toDirectoryGrant),
+          ]
     const grants = canonicalRoot === scratchRoot
       ? workingGrants
       : [
@@ -139,18 +153,23 @@ export class BuddySessionBlueprintService {
       additionalDirectories: directories.additionalDirectories,
       executionKind: input.executionKind,
       canonicalRoot,
-      cwd: canonicalRoot,
+      cwd: linuxWorkspace?.cwd ?? canonicalRoot,
+      linux: linuxWorkspace?.environment,
+      loadContext: linuxWorkspace ? () => linuxWorkspace.context() : undefined,
       loadDirectoryContext: Boolean(primaryDirectory),
       primaryDirectory,
       skills: this.#options.skills,
       spaceId: space?.id ?? null,
     })
-    const grantRevision = createGrantRevision(grants, [
+    const grantRevision = createGrantRevision(linuxWorkspace
+      ? [...grants, toPrimaryDirectoryGrant(primaryDirectory!), ...directories.additionalDirectories.map(toDirectoryGrant)]
+      : grants, [
       ...(primaryDirectory ? [primaryDirectory] : []),
       ...directories.additionalDirectories,
     ])
 
     return {
+      linuxWorkspace,
       threadId: input.threadId,
       actor: input.actor,
       approvalPolicy: input.approvalPolicy,
@@ -180,6 +199,7 @@ export class BuddySessionBlueprintService {
 
 async function resolveSpaceDirectories(
   space: SpaceRecord,
+  linuxWorkspace?: LinuxSessionWorkspace,
 ): Promise<{
   additionalDirectories: SpaceAdditionalDirectoryBindingRecord[]
   primaryDirectory: SpacePrimaryDirectoryBindingRecord | null
@@ -188,6 +208,14 @@ async function resolveSpaceDirectories(
     const resolveDirectory = async <Directory extends SpaceAdditionalDirectoryBindingRecord>(
       directory: Directory,
     ): Promise<Directory> => {
+      if (linuxWorkspace) {
+        const target = await linuxWorkspace.classify(directory.canonicalRoot)
+        if (target.grantId !== directory.id || target.canonicalPath !== directory.canonicalRoot)
+          throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+        if (!target.isDirectory)
+          throw new BuddyAgentRunError('WORKSPACE_DIRECTORY_UNAVAILABLE')
+        return directory
+      }
       const canonicalRoot = await realpath(directory.root)
       const metadata = await stat(canonicalRoot)
       if (canonicalRoot !== directory.canonicalRoot || !metadata.isDirectory())
@@ -200,8 +228,15 @@ async function resolveSpaceDirectories(
     ])
     return { additionalDirectories, primaryDirectory }
   }
-  catch {
-    throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+  catch (error) {
+    if (!linuxWorkspace)
+      throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+    if (error instanceof PathClassificationError)
+      throw new BuddyAgentRunError(error.code === 'PATH_NOT_FOUND' ? 'WORKSPACE_DIRECTORY_UNAVAILABLE' : 'DIRECTORY_NOT_AUTHORIZED')
+    const code = linuxWorkspaceFailure(error)
+    if (code)
+      throw new BuddyAgentRunError(code)
+    throw error
   }
 }
 

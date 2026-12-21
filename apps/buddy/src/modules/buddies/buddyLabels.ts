@@ -1,3 +1,5 @@
+import { BUDDY_AVATAR_GALLERY_LIMIT } from '@buddy-shared/buddies/buddyApi'
+
 export function buddyLabels(language: string) {
   return language === 'en-US'
     ? {
@@ -134,9 +136,12 @@ export function buddyLabels(language: string) {
         name: 'Name',
         avatar: 'Change avatar',
         reset: 'Use default avatar',
-        imageHint: 'PNG, JPEG or WebP, up to 2 MB each',
+        imageHint: `PNG, JPEG or WebP, up to 2 MB each and ${BUDDY_AVATAR_GALLERY_LIMIT} images per companion`,
+        galleryFull: `Each companion can have up to ${BUDDY_AVATAR_GALLERY_LIMIT} custom avatars. Remove an image or select fewer files.`,
+        toolCount: (count: number) => `${count} tools`,
         save: 'Save changes',
         saved: 'Profile updated',
+        createdWithDraft: (name: string) => `Created “${name}”. Your unsaved changes are still open.`,
         loadFailed: 'Unable to load this companion. Try again.',
         retry: 'Retry',
         saveFailed: 'Unable to save. Your changes are still here.',
@@ -296,9 +301,12 @@ export function buddyLabels(language: string) {
         name: '名称',
         avatar: '更换头像',
         reset: '恢复默认头像',
-        imageHint: 'PNG、JPEG 或 WebP，每张不超过 2 MB',
+        imageHint: `PNG、JPEG 或 WebP，每张不超过 2 MB，最多 ${BUDDY_AVATAR_GALLERY_LIMIT} 张`,
+        galleryFull: `每位伙伴最多保留 ${BUDDY_AVATAR_GALLERY_LIMIT} 张自定义头像，请先删除部分头像或减少所选文件。`,
+        toolCount: (count: number) => `${count} 个工具`,
         save: '保存更改',
         saved: '伙伴资料已更新',
+        createdWithDraft: (name: string) => `已创建「${name}」，已保留当前伙伴的未保存配置。`,
         loadFailed: '暂时无法读取伙伴资料，请重试。',
         retry: '重试',
         saveFailed: '保存失败，修改已保留，请重试。',

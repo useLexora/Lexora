@@ -10,8 +10,8 @@ export function resolveBuddyOutputPaths(cwd = repoRoot) {
     artifacts: {
       arch: join(outputRoot, 'artifacts/arch'),
       desktop: join(outputRoot, 'artifacts/desktop'),
+      workspaceRuntime: join(outputRoot, 'artifacts/workspace-runtime'),
       rpm: join(outputRoot, 'artifacts/rpm'),
-      pet: join(outputRoot, 'artifacts/pet'),
       windows: join(outputRoot, 'artifacts/windows'),
       macos: join(outputRoot, 'artifacts/macos'),
     },
@@ -23,7 +23,6 @@ export function resolveBuddyOutputPaths(cwd = repoRoot) {
     outputRoot,
     package: {
       desktop: join(outputRoot, 'package/desktop'),
-      pet: join(outputRoot, 'package/pet'),
     },
   }
 }

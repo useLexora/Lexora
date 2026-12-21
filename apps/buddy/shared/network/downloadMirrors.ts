@@ -1,5 +1,5 @@
-import type { DownloadSettings } from './downloadSettings'
-import { DEFAULT_DOWNLOAD_SETTINGS } from './downloadSettings'
+import type { DownloadSettings } from './downloadSettings.ts'
+import { DEFAULT_DOWNLOAD_SETTINGS } from './downloadSettings.ts'
 
 const mirroredHosts = new Set(['github.com', 'raw.githubusercontent.com'])
 

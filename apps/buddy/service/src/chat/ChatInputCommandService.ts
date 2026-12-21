@@ -215,7 +215,7 @@ function rejectInputCommand(error: unknown): CommandRejection | null {
   }
   if (error instanceof TurnRequestConflictError || error instanceof CommandRequestConflictError)
     return { errorCode: 'SOURCE_CHANGED', target: {}, result: {} }
-  if (error instanceof BuddyServiceError && (error.code === 'INPUT_DELIVERY_INCOMPATIBLE' || error.code === 'INPUT_DELIVERY_TARGET_UNAVAILABLE'))
+  if (error instanceof BuddyServiceError && (error.code === 'VALIDATION_FAILED' || error.code === 'INPUT_DELIVERY_INCOMPATIBLE' || error.code === 'INPUT_DELIVERY_TARGET_UNAVAILABLE'))
     return { errorCode: error.code, target: {}, result: {} }
   return null
 }

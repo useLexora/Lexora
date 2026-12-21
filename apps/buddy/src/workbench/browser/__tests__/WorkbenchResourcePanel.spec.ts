@@ -6,6 +6,14 @@ import { WorkbenchController } from '../../services/WorkbenchController'
 import { useWorkbenchLaunchers } from '../useWorkbenchLaunchers'
 import WorkbenchResourcePanel from '../WorkbenchResourcePanel.vue'
 
+vi.hoisted(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
+
 it('uses the same registered launcher list for the empty state and add menu, including withdrawal and disabled dispatch', async () => {
   Element.prototype.scrollIntoView = () => {}
   const registry = new ContributionRegistry()
@@ -52,6 +60,40 @@ it('uses the same registered launcher list for the empty state and add menu, inc
     active.value = null
     await nextTick()
     expect([...element.querySelectorAll('[data-testid^="task-context-open-"]')].map(button => button.textContent)).toEqual(['Browser', 'Unavailable'])
+  }
+  finally {
+    app.unmount()
+    element.remove()
+  }
+})
+
+it('can move a tab from the keyboard menu even when no resource is selected', async () => {
+  const tabs = shallowRef([{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }])
+  const element = document.createElement('div')
+  document.body.append(element)
+  const app = createApp({ render: () => h(WorkbenchResourcePanel, {
+    activeTabId: null,
+    tabs: tabs.value,
+    actions: [],
+    language: 'en-US',
+    onMoveTab: (id, target) => {
+      expect([id, target]).toEqual(['first', 'second'])
+      tabs.value = tabs.value.toReversed()
+    },
+  }) })
+  app.mount(element)
+  try {
+    const first = element.querySelector<HTMLButtonElement>('[role="tab"][tabindex="0"]')!
+    first.focus()
+    const press = (key: string, shiftKey = false) => first.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }))
+    press('F10', true)
+    await vi.waitFor(() => expect(document.querySelector('.n-dropdown-menu')?.textContent).toContain('Move Tab Right'))
+    press('ArrowDown')
+    press('ArrowDown')
+    press('Enter')
+    await vi.waitFor(() => expect([...element.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Second', 'First']))
+    expect(document.activeElement).toBe(first)
+    expect(element.querySelector('[aria-selected="true"]')).toBeNull()
   }
   finally {
     app.unmount()

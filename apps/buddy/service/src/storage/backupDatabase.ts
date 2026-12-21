@@ -1,8 +1,12 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { BackupScope } from '../../../shared/storage/backupScope'
 import { storageError } from '../../../platform/storage/storageFiles'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { backupCapabilityOwners, backupMergeColumns, backupTables, backupTableScopes, databaseRowScope, persistenceIdentityTables } from './backupDatabasePolicy'
+import { pruneBuddyAvatars } from './buddyAvatarImages'
 import { reconcileRestoredTaskState } from './restoreTaskState'
+import { readSpaceWorkspace } from './spaceRepository'
+import { resetTaskHistoryOrder } from './taskHistoryOrder'
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`
 function columns(database: DatabaseSync, table: string) {
@@ -43,6 +47,11 @@ export function selectBackupDatabase(database: DatabaseSync, scopes: readonly Ba
         added += Number(database.prepare(`INSERT OR IGNORE INTO temp.keep_buddies SELECT parent.rowid FROM buddies parent JOIN ${quote(table!)} child ON child.${quote(field!)} = parent.id JOIN temp.${quote(`keep_${table}`)} kept ON kept.id = child.rowid`).run().changes)
       }
       added += Number(database.prepare(`INSERT OR IGNORE INTO temp.keep_buddies SELECT parent.rowid FROM buddies parent JOIN buddies child JOIN temp.keep_buddies kept ON kept.id = child.rowid JOIN json_each(child.settings_json, '$.npcIds') npc ON npc.value = parent.id`).run().changes)
+      if (tables.includes('buddy_avatar_images') && !scopes.includes('buddies')) {
+        added += Number(database.prepare(`INSERT OR IGNORE INTO temp.keep_buddy_avatar_images
+          SELECT image.rowid FROM buddies b JOIN temp.keep_buddies kept ON kept.id = b.rowid
+          JOIN json_each(b.custom_avatars_json) item JOIN buddy_avatar_images image ON image.id = item.value`).run().changes)
+      }
       for (const [kind, table] of backupCapabilityOwners) {
         added += Number(database.prepare(`INSERT OR IGNORE INTO temp.keep_extension_capabilities SELECT source.rowid FROM extension_capabilities source JOIN ${quote(table)} owner ON owner.id = source.id JOIN temp.${quote(`keep_${table}`)} kept ON kept.id = owner.rowid WHERE source.kind = ?`).run(kind).changes)
       }
@@ -137,7 +146,7 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
       if (!keys.length)
         throw storageError('SNAPSHOT_DATABASE_INVALID')
       const where = keys.map(key => `${quote(key)} IS ?`).join(' AND ')
-      const find = target.prepare(`SELECT 1 FROM ${quote(table)} WHERE ${where}`)
+      const find = target.prepare(`SELECT ${table === 'spaces' ? '*' : '1'} FROM ${quote(table)} WHERE ${where}`)
       const insert = target.prepare(`INSERT INTO ${quote(table)} (${names.map(quote).join(',')}) VALUES (${names.map(() => '?').join(',')})`)
       const update = target.prepare(`UPDATE ${quote(table)} SET ${names.map(name => `${quote(name)} = ?`).join(',')} WHERE ${where}`)
       for (const row of source.prepare(`SELECT * FROM ${quote(table)}${order.length ? ` ORDER BY ${order.map(quote).join(',')}` : ''}`).iterate()) {
@@ -149,6 +158,11 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
         const selected = scopes.includes(scope)
         const key = keys.map(name => row[name] as SQLInputValue)
         const existing = find.get(...key)
+        if (table === 'spaces') {
+          const workspace = linuxWorkspaceOf(readSpaceWorkspace(row))
+          if (existing && !sameLinuxWorkspace(workspace, linuxWorkspaceOf(readSpaceWorkspace(existing))))
+            throw storageError('SNAPSHOT_DEPENDENCY_CONFLICT')
+        }
         if (existing && persistence && ((table === 'runs' && newerRuns.has(String(row.id))) || (typeof row.run_id === 'string' && newerRuns.has(row.run_id) && ['messages', 'approvals', 'usage_records', 'execution_state'].includes(table))))
           continue
         if (existing && persistence && ['run_events', 'approval_reviews', 'product_content_references', 'approval_decisions', 'legacy_request_aliases', 'execution_mailbox_sources', 'execution_mailbox_receipts'].includes(table)) {
@@ -183,6 +197,10 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
         }
       }
     }
+    if (targetTables.has('buddy_avatar_images'))
+      pruneBuddyAvatars(target)
+    if (targetTables.has('task_history_order'))
+      resetTaskHistoryOrder(target)
     for (const trigger of triggers)
       target.exec(String(trigger.sql))
     const invalidateProvider = target.prepare('DELETE FROM provider_resolution_checkpoints WHERE provider_id = ?')

@@ -1,4 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { LocalConversationBranch } from '../../../shared/conversation/conversationApi'
+import { Buffer } from 'node:buffer'
+import { findStableConversationForkPoint } from './conversationForkPoint'
 import { withTransaction } from './database'
 
 export type MessageRole = 'user' | 'assistant' | 'tool'
@@ -57,12 +60,14 @@ export interface ActivateConversationBranchInput {
 }
 
 export interface ConversationHistoryRepository {
+  forkBranch: (input: { id: string, conversationId: string, sourceBranchId: string, createdAt: string }) => ConversationBranchRecord
   createBranch: (input: CreateBranchInput) => ConversationBranchRecord
   createMessage: (input: CreateMessageInput) => MessageRecord
-  findMessageById: (id: string) => MessageRecord | null
+  findMessageById: (id: string, scope?: { conversationId: string, branchId: string }) => MessageRecord | null
   findMessageIdAtOffset: (conversationId: string, branchId: string, offset: number) => string | null
+  listVisibleRootIds: (conversationId: string, branchId: string, rootRunIds?: readonly string[]) => string[]
   listBranchMessages: (conversationId: string, branchId: string) => MessageRecord[]
-  listBranches: (conversationId: string) => ConversationBranchRecord[]
+  listBranches: (conversationId: string, options?: { navigation: boolean }) => LocalConversationBranch[]
   listMessagePage: (
     conversationId: string,
     branchId: string,
@@ -120,13 +125,57 @@ interface MessageRow {
   created_at: string
 }
 
+type MessagePositionRow = Pick<MessageRow, 'id' | 'conversation_id' | 'branch_id' | 'created_at'>
+
+const publicMessage = `(messages.run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
+
+interface BranchVersionRow extends BranchRow {
+  fork_branch_id: string | null
+  original_input_id: string | null
+  first_message_id: string | null
+  first_role: MessageRole | null
+  has_run: number
+  is_retry: number
+}
+
+export function listBranchVersions(database: DatabaseSync, conversationId: string, ids?: readonly string[]): LocalConversationBranch[] {
+  const rows = database.prepare(`
+    SELECT b.*, fork.branch_id AS fork_branch_id, first.id AS first_message_id, first.role AS first_role,
+      (SELECT CASE WHEN role = 'user' THEN id END FROM messages
+        WHERE conversation_id = b.conversation_id AND branch_id = fork.branch_id
+          AND (created_at, id) > (fork.created_at, fork.id) AND role <> 'tool' AND ${publicMessage}
+        ORDER BY created_at, id LIMIT 1) AS original_input_id,
+      EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = b.conversation_id
+        AND r.branch_id = b.id AND r.execution_kind = 'root') AS has_run,
+      EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = b.conversation_id
+        AND r.branch_id = b.id AND r.execution_kind = 'root' AND r.triggering_message_id = fork.id) AS is_retry
+    FROM conversation_branches b
+    LEFT JOIN messages fork ON fork.id = b.forked_from_message_id AND fork.conversation_id = b.conversation_id
+    LEFT JOIN messages first ON first.id = (
+      SELECT id FROM messages WHERE conversation_id = b.conversation_id AND branch_id = b.id
+        AND role <> 'tool' AND ${publicMessage} ORDER BY created_at, id LIMIT 1
+    )
+    WHERE b.conversation_id = ? ${ids ? 'AND b.id IN (SELECT value FROM json_each(?))' : ''}
+    ORDER BY b.created_at, b.id
+  `).all(conversationId, ...(ids ? [JSON.stringify(ids)] : [])) as unknown as BranchVersionRow[]
+  return rows.map((row) => {
+    const branch = toBranch(row)
+    if (!row.first_message_id && !row.has_run)
+      return { ...branch, navigation: { kind: 'empty' } }
+    const forkBranchId = row.fork_branch_id
+    if (row.first_role === 'user' && row.first_message_id && !row.is_retry)
+      return { ...branch, navigation: { kind: 'input', forkBranchId, inputId: row.first_message_id, originalInputId: row.original_input_id } }
+    return { ...branch, navigation: { kind: 'reply', forkBranchId } }
+  })
+}
+
 export function createConversationHistoryStore(database: DatabaseSync): ConversationHistoryStore {
   const findConversation = database.prepare(`
     SELECT active_branch_id, deleted_at FROM conversations WHERE id = ?
   `)
   const findBranch = database.prepare('SELECT * FROM conversation_branches WHERE id = ?')
-  const publicMessage = `(run_id IS NULL OR EXISTS (SELECT 1 FROM conversation_publications WHERE message_id = messages.id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = messages.run_id AND (runs.execution_kind = 'root' OR (runs.execution_kind = 'actor_child' AND messages.role = 'assistant'))))`
   const findMessage = database.prepare(`SELECT * FROM messages WHERE id = ? AND ${publicMessage}`)
+  const findMessagePosition = database.prepare(`SELECT id, conversation_id, branch_id, created_at FROM messages WHERE id = ? AND ${publicMessage}`)
   const insertBranch = database.prepare(`
     INSERT INTO conversation_branches (
       id, conversation_id, parent_branch_id, forked_from_message_id, created_at
@@ -224,11 +273,11 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
     visited = new Set<string>(),
   ): VisibleConversationBranchSegment[] => {
     if (visited.has(branchId))
-      throw new Error('Lexora Buddy conversation branch ancestry is invalid')
+      throw new ConversationHistoryError('branch ancestry is invalid')
     visited.add(branchId)
     const branch = findBranch.get(branchId) as BranchRow | undefined
     if (!branch || branch.conversation_id !== conversationId)
-      throw new Error('Lexora Buddy conversation branch was not found')
+      throw new ConversationHistoryError('branch was not found')
     if (!branch.parent_branch_id)
       return [{ branchId, throughMessage: null }]
 
@@ -237,25 +286,13 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
       branch.parent_branch_id,
       visited,
     )
-    const forkMessage = findMessage.get(branch.forked_from_message_id) as MessageRow | undefined
-    const segmentIndex = forkMessage
-      ? segments.findIndex(segment => segment.branchId === forkMessage.branch_id)
-      : -1
-    const segment = segmentIndex >= 0 ? segments[segmentIndex] : null
-    if (
-      !forkMessage
-      || forkMessage.conversation_id !== conversationId
-      || !segment
-      || (segment.throughMessage && compareMessageOrder(
-        toMessageOrder(forkMessage),
-        segment.throughMessage,
-      ) > 0)
-    ) {
-      throw new Error('Lexora Buddy conversation fork point was not found')
-    }
+    const forkMessage = findMessagePosition.get(branch.forked_from_message_id) as MessagePositionRow | undefined
+    const segmentIndex = visibleSegmentIndex(segments, conversationId, forkMessage)
+    if (!forkMessage || segmentIndex < 0)
+      throw new ConversationHistoryError('fork point was not found')
     return [
       ...segments.slice(0, segmentIndex),
-      { branchId: segment.branchId, throughMessage: toMessageOrder(forkMessage) },
+      { branchId: forkMessage.branch_id, throughMessage: { createdAt: forkMessage.created_at, id: forkMessage.id } },
       { branchId, throughMessage: null },
     ]
   }
@@ -286,6 +323,15 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
       listVisibleSegments: collectVisibleBranchSegments,
     },
     repository: {
+      forkBranch(input) {
+        return withTransaction(database, () => {
+          const segments = collectVisibleBranchSegments(input.conversationId, input.sourceBranchId)
+          const forkedFromMessageId = findStableConversationForkPoint(database, input.conversationId, segments, publicMessage, input.createdAt)
+          const parentBranchId = forkedFromMessageId ? input.sourceBranchId : null
+          insertBranch.run(input.id, input.conversationId, parentBranchId, forkedFromMessageId, input.createdAt)
+          return { id: input.id, conversationId: input.conversationId, createdAt: input.createdAt, parentBranchId, forkedFromMessageId }
+        })
+      },
       createBranch(input) {
         return withTransaction(database, () => {
           if ((input.parentBranchId === null) !== (input.forkedFromMessageId === null))
@@ -319,7 +365,13 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
           return toMessage(requireRow<MessageRow>(findMessage.get(input.id), input.id))
         })
       },
-      findMessageById(id) {
+      findMessageById(id, scope) {
+        if (scope) {
+          const segments = collectVisibleBranchSegments(scope.conversationId, scope.branchId)
+          const position = findMessagePosition.get(id) as MessagePositionRow | undefined
+          if (visibleSegmentIndex(segments, scope.conversationId, position) < 0)
+            return null
+        }
         const row = findMessage.get(id) as MessageRow | undefined
         return row ? toMessage(row) : null
       },
@@ -340,10 +392,40 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
         }
         return null
       },
+      listVisibleRootIds(conversationId, branchId, rootRunIds) {
+        const segments = collectVisibleBranchSegments(conversationId, branchId)
+        const visible = `messages.conversation_id = r.conversation_id AND ${publicMessage}
+          AND EXISTS (
+            SELECT 1 FROM json_each(:segments) segment
+            WHERE messages.branch_id = json_extract(segment.value, '$.branchId')
+              AND (json_extract(segment.value, '$.throughMessage') IS NULL
+                OR (messages.created_at, messages.id) <= (json_extract(segment.value, '$.throughMessage.createdAt'), json_extract(segment.value, '$.throughMessage.id')))
+          )`
+        const roots = database.prepare(`
+          SELECT r.id FROM runs r
+          WHERE r.conversation_id = :conversation AND r.execution_kind = 'root'
+            AND (:filter IS NULL OR r.id IN (SELECT value FROM json_each(:filter)) OR r.status IN ('queued','running'))
+            AND (
+              (r.branch_id = :branch AND EXISTS (
+                SELECT 1 FROM messages WHERE messages.id = r.triggering_message_id AND messages.role = 'user' AND ${visible}
+              ))
+              OR EXISTS (SELECT 1 FROM messages INDEXED BY idx_messages_run WHERE messages.run_id = r.id AND ${visible})
+            )
+          ORDER BY r.started_at, r.id
+        `)
+        return roots.all({
+          conversation: conversationId,
+          branch: branchId,
+          segments: JSON.stringify(segments),
+          filter: rootRunIds ? JSON.stringify(rootRunIds) : null,
+        }).map(row => String(row.id))
+      },
       listBranchMessages(conversationId, branchId) {
         return collectBranchMessages(conversationId, branchId)
       },
-      listBranches(conversationId) {
+      listBranches(conversationId, options) {
+        if (options?.navigation)
+          return listBranchVersions(database, conversationId)
         return (listBranches.all(conversationId) as unknown as BranchRow[]).map(toBranch)
       },
       listMessagePage(conversationId, branchId, options) {
@@ -351,26 +433,13 @@ export function createConversationHistoryStore(database: DatabaseSync): Conversa
           return { items: [], nextBeforeMessageId: null }
         const segments = collectVisibleBranchSegments(conversationId, branchId)
         const boundary = options.beforeMessageId
-          ? findMessage.get(options.beforeMessageId) as MessageRow | undefined
-          : null
-        let segmentIndex = segments.length - 1
-        if (options.beforeMessageId) {
-          segmentIndex = boundary
-            ? segments.findIndex(segment => segment.branchId === boundary.branch_id)
-            : -1
-          const segment = segmentIndex >= 0 ? segments[segmentIndex] : null
-          if (
-            !boundary
-            || boundary.conversation_id !== conversationId
-            || !segment
-            || (segment.throughMessage && compareMessageOrder(
-              toMessageOrder(boundary),
-              segment.throughMessage,
-            ) > 0)
-          ) {
-            throw new ConversationHistoryError('message cursor is invalid')
-          }
-        }
+          ? findMessagePosition.get(options.beforeMessageId) as MessagePositionRow | undefined
+          : undefined
+        const segmentIndex = options.beforeMessageId
+          ? visibleSegmentIndex(segments, conversationId, boundary)
+          : segments.length - 1
+        if (segmentIndex < 0)
+          throw new ConversationHistoryError('message cursor is invalid')
         const descending: MessageRow[] = []
         for (
           let index = segmentIndex;
@@ -460,18 +529,20 @@ function toMessage(row: MessageRow): MessageRecord {
   }
 }
 
-function compareMessageOrder(
-  left: NonNullable<VisibleConversationBranchSegment['throughMessage']>,
-  right: NonNullable<VisibleConversationBranchSegment['throughMessage']>,
+function visibleSegmentIndex(
+  segments: readonly VisibleConversationBranchSegment[],
+  conversationId: string,
+  message: MessagePositionRow | undefined,
 ): number {
-  return left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)
-}
-
-function toMessageOrder(
-  message: MessageRow,
-): NonNullable<VisibleConversationBranchSegment['throughMessage']> {
-  return {
-    createdAt: message.created_at,
-    id: message.id,
-  }
+  if (!message || message.conversation_id !== conversationId)
+    return -1
+  return segments.findIndex(({ branchId, throughMessage }) => {
+    if (branchId !== message.branch_id)
+      return false
+    if (!throughMessage)
+      return true
+    if (message.created_at !== throughMessage.createdAt)
+      return message.created_at < throughMessage.createdAt
+    return Buffer.from(message.id).compare(Buffer.from(throughMessage.id)) <= 0
+  })
 }

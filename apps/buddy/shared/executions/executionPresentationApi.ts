@@ -15,6 +15,7 @@ import { EXECUTION_INPUT_RUN_BATCH_SIZE, executionInputSchema, executionInputsPa
 import { executionWorkSchema } from './executionWork'
 
 export const executionScopeSchema = z.object({ conversationId: idSchema, branchId: idSchema }).strict()
+export const executionListRequestSchema = executionScopeSchema.extend({ rootRunIds: z.array(idSchema).optional() })
 export const executionTargetSchema = executionScopeSchema.extend({ rootRunId: idSchema, runId: idSchema }).strict()
 export const executionQuestionPresentationSchema = z.object({
   questionId: z.string().min(1).max(256),
@@ -23,6 +24,11 @@ export const executionQuestionPresentationSchema = z.object({
   open: z.boolean(),
   answered: z.boolean(),
 }).strict()
+export const executionProgressSummarySchema = buddyRunProgressSchema.transform(({ phase, toolName, retry }) => ({
+  phase,
+  toolName,
+  ...(retry ? { retry } : {}),
+}))
 export const executionPresentationSchema = z.object({
   runId: idSchema,
   threadId: idSchema,
@@ -37,7 +43,7 @@ export const executionPresentationSchema = z.object({
   startedAt: timestampSchema,
   completedAt: timestampSchema.nullable(),
   updatedAt: timestampSchema,
-  progress: buddyRunProgressSchema.nullable(),
+  progress: executionProgressSummarySchema.nullable(),
   toolCount: z.number().int().nonnegative(),
   usage: runTokenUsageSchema.nullable().default(null),
   stopping: z.boolean(),
@@ -80,6 +86,7 @@ export const executionAnswerSchema = executionTargetSchema.extend({
   text: z.string().trim().min(1).max(MAX_BUDDY_MESSAGE_TEXT_LENGTH),
 }).strict()
 
+export type ExecutionListRequest = z.infer<typeof executionListRequestSchema>
 export type ExecutionScope = z.infer<typeof executionScopeSchema>
 export type ExecutionTarget = z.infer<typeof executionTargetSchema>
 export type ExecutionAnswer = z.infer<typeof executionAnswerSchema>
@@ -98,7 +105,7 @@ export type LocalExecutionActivity = DeepReadonly<z.infer<typeof executionActivi
 
 export const executionPresentationRpc = {
   activity: { method: 'executions.activity', input: executionActivityRequestSchema, response: executionActivitySchema },
-  list: { method: 'executions.list', input: executionScopeSchema, response: z.array(executionPresentationSchema) },
+  list: { method: 'executions.list', input: executionListRequestSchema, response: z.array(executionPresentationSchema) },
   detail: { method: 'executions.detail', input: executionTargetSchema, response: executionDetailSchema },
   inputs: { method: 'executions.inputs', input: executionInputsRequestSchema, response: executionInputsPageSchema },
   answer: { method: 'executions.answer', input: executionAnswerSchema, response: z.object({ accepted: z.boolean() }).strict() },

@@ -14,6 +14,7 @@ import { computed, shallowRef, watch } from 'vue'
 import DesktopAppProvider from '@/app/bootstrap/DesktopAppProvider.vue'
 import DesktopShell from '@/app/shell/DesktopShell.vue'
 import { syncBuddyDayjsLocale } from '@/i18n/buddyI18n'
+import ContentWindowDropHost from '@/platform/desktop/ContentWindowDropHost.vue'
 import { useProvideDesktopTheme } from '@/theme/useDesktopTheme'
 
 const language = shallowRef<BuddyLocale>('zh-CN')
@@ -39,6 +40,7 @@ watch(language, syncBuddyDayjsLocale, { immediate: true })
             @language-change="language = $event"
           >
             <DesktopShell :bindings="shell" />
+            <ContentWindowDropHost :language="language" :platform="shell.appInfo.value?.platform" />
           </DesktopAppProvider>
         </div>
       </NDialogProvider>

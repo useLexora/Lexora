@@ -1,12 +1,14 @@
 import type { Session } from 'electron'
 import type { WebResourceFact } from '../../../../shared/network/webProtocol'
-import type { HostWebNetwork } from '../HostWebNetwork'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RuntimeRpcPeer } from '../../../../platform/ipc/runtimeRpcPeer'
+import { withNetworkAuthorization } from '../../../../service/src/network/networkAuthorizationContext'
 import { WebHostClient } from '../../../../service/src/web/WebHostClient'
 import { WebRequestContext, webRequestContext } from '../../../../service/src/web/webRequestContext'
 import { WebError } from '../../../../shared/network/webProtocol'
+import { HostWebNetwork } from '../HostWebNetwork'
 import { HostWebService } from '../HostWebService'
 import { registerWebHostRpc } from '../registerWebHostRpc'
 
@@ -66,6 +68,50 @@ afterEach(() => {
 })
 
 describe('host resource ownership', () => {
+  it('sends only the authorized provider POST bytes with the original request headers', async () => {
+    const { service, network, connect } = fixture()
+    const { client, detach } = connect()
+    const host = new HostWebNetwork(network.session, async (_session, input) => {
+      expect(input.method).toBe('POST')
+      expect(input.headers).toMatchObject({ 'authorization': 'Bearer fixture', 'content-encoding': 'zstd' })
+      return new Response(Buffer.isBuffer(input.body) ? Uint8Array.from(input.body) : null)
+    })
+    network.fetch.mockImplementation((...args) => host.fetch(...args))
+    const body = Uint8Array.of(99, 0, 128, 255, 77).subarray(1, 4)
+    const send = () => client.providerFetch('https://provider.example/search', { method: 'POST', headers: { 'Authorization': 'Bearer fixture', 'Content-Encoding': 'zstd' }, body, signal: signal(), limit: 3 })
+    try {
+      await expect(send()).rejects.toThrow('NETWORK_AUTHORIZATION_UNAVAILABLE')
+      const received = await withNetworkAuthorization({ toolCallId: 'search', toolName: 'search', authorizeNetwork: async () => {} }, async () => new Uint8Array(await (await send()).arrayBuffer()))
+      expect(received).toEqual(Uint8Array.of(0, 128, 255))
+    }
+    finally {
+      detach()
+      await client.dispose()
+      await service.dispose()
+    }
+  })
+
+  it('rejects oversized provider responses at the host before relaying the offending bytes', async () => {
+    const { service, connect } = fixture()
+    const { client, runtime, detach } = connect()
+    const chunks: unknown[] = []
+    runtime.onNotification((method, params) => {
+      if (method === 'host.web.chunk')
+        chunks.push(params)
+    })
+    try {
+      const response = await client.providerFetch('https://provider.example/search', { method: 'POST', headers: {}, body: 'query', limit: 6, signal: signal() })
+      await expect(response.arrayBuffer()).rejects.toThrow('WEB_RESPONSE_TOO_LARGE')
+      expect(chunks).toContainEqual({ requestId: expect.any(String), code: 'WEB_RESPONSE_TOO_LARGE' })
+      expect(chunks).not.toContainEqual(expect.objectContaining({ chunk: expect.any(String) }))
+    }
+    finally {
+      detach()
+      await client.dispose()
+      await service.dispose()
+    }
+  })
+
   it('keeps HTTP capacity until native close, including after response body completion', async () => {
     const { service, network, connect } = fixture()
     const { client, detach } = connect()

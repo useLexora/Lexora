@@ -44,12 +44,12 @@ export function useComposerSubmissionFocus(options: ComposerSubmissionFocusOptio
     if (!input?.isConnected || !document?.hasFocus() || document.hidden || !window)
       return submit()
 
-    const controller = new AbortController()
+    const controller = new window.AbortController()
     const request = { controller, draftId: options.draftId(), completed: false }
     pending = request
     const listenerOptions = { capture: true, signal: controller.signal }
     const cancelOutsideInput = (event: Event) => {
-      if (!(event.target instanceof Node) || !options.inputElement()?.contains(event.target))
+      if (!options.inputElement()?.contains(event.target as Node | null))
         cancelPending()
     }
     document.addEventListener('pointerdown', cancelOutsideInput, listenerOptions)

@@ -6,12 +6,14 @@ import app.uselexora.mobile.storage.OutboxItem
 import org.json.JSONObject
 
 class CommandOutbox(private val store: LocalStore) {
-    fun submit(client: ProductClient, method: String, intent: JSONObject, localEffect: JSONObject? = null): JSONObject {
+    fun submit(client: ProductClient, method: String, intent: JSONObject, localEffect: JSONObject? = null, queued: () -> Unit = {}): JSONObject {
         val identity = client.identity ?: throw ProtocolFailure("NOT_CONNECTED")
         val envelope = JSONObject().put("commandId", store.newId()).put("dataGeneration", identity.dataGeneration).put("expectedServiceInstanceId", identity.serviceInstanceId).put("intent", intent)
         client.validateRequest(method, envelope)
         if (method == "chat.submitInput" && !client.isConnected) throw ProtocolFailure("NOT_CONNECTED")
-        return deliver(client, store.queue(identity.partition, method, envelope, localEffect))
+        val item = store.queue(identity.partition, method, envelope, localEffect)
+        queued()
+        return deliver(client, item)
     }
     fun retry(client: ProductClient, item: OutboxItem): JSONObject {
         val checked = reconcile(client, item)

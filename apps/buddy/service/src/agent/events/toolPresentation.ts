@@ -26,7 +26,6 @@ import {
   createImageTransformRunOutput,
   createImageTransformToolPresentation,
 } from '../../images/imageTransformToolContract'
-import { createPetToolPresentation } from '../../pet/petToolContract'
 import { createSystemToolPresentation } from '../../system/systemToolContract'
 import { createWebToolPresentation } from '../../web/webToolPresentation'
 import { TOOL_SEARCH_NAME } from '../extensions/discovery/toolDiscoveryContract'
@@ -59,7 +58,6 @@ export function createBuddyToolPresentation(
   return createPiToolPresentation(input)
     ?? createSessionReferenceToolPresentation(input)
     ?? createWebToolPresentation(input)
-    ?? createPetToolPresentation(input)
     ?? createImageGenerationToolPresentation(input)
     ?? createImageTransformToolPresentation(input)
     ?? createAutomationToolPresentation(input)
@@ -85,9 +83,9 @@ function createPiToolPresentation(
       card: 'terminal',
       ...(shellDialect ? { shellDialect } : {}),
       command: redactShellCommand(readString(arguments_, 'command')),
-      cwd: input.canonicalRoot
+      cwd: readOptionalString(arguments_, 'workdir') ?? (input.canonicalRoot
         ? '.'
-        : displayOptionalPath(readOptionalString(arguments_, 'cwd'), input.canonicalRoot),
+        : displayOptionalPath(readOptionalString(arguments_, 'cwd'), input.canonicalRoot)),
       description,
       exitCode: readExitCode(input.result, input.isError),
       signal: readSignal(input.result, input.isError),
@@ -100,7 +98,7 @@ function createPiToolPresentation(
       description,
       language: languageFromPath(readString(arguments_, 'path')),
       lineStart: readPositiveInteger(arguments_, 'offset') ?? 1,
-      path: displayPath(readString(arguments_, 'path'), input.canonicalRoot),
+      path: displayToolPath(readString(arguments_, 'path'), input.canonicalRoot),
       ...preview,
     }
   }
@@ -111,7 +109,7 @@ function createPiToolPresentation(
       diff: readDiff(input.result),
       firstChangedLine: readPositiveInteger(readToolDetails(input.result), 'firstChangedLine'),
       operation: input.toolName === 'write' ? 'created' : 'edited',
-      path: displayPath(readString(arguments_, 'path'), input.canonicalRoot),
+      path: displayToolPath(readString(arguments_, 'path'), input.canonicalRoot),
       ...preview,
     }
   }
@@ -181,7 +179,7 @@ function readSignal(value: unknown, isError: boolean | undefined): string | null
   return match?.[1]?.toUpperCase() ?? null
 }
 
-function displayPath(path: string, canonicalRoot: string | undefined): string {
+export function displayToolPath(path: string, canonicalRoot: string | undefined): string {
   if (!canonicalRoot)
     return path || '.'
   try {
@@ -198,7 +196,7 @@ function displayOptionalPath(
   path: string | null,
   canonicalRoot: string | undefined,
 ): string | null {
-  return path === null ? null : displayPath(path, canonicalRoot)
+  return path === null ? null : displayToolPath(path, canonicalRoot)
 }
 
 const LANGUAGE_BY_EXTENSION = new Map([

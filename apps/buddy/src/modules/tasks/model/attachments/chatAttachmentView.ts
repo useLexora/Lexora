@@ -1,8 +1,8 @@
 import type { LocalAttachment } from '@buddy-shared/conversation/attachmentApi'
 import type { BuddyComposerResource } from '@buddy-shared/conversation/composerResource'
-import type { BuddyLocalResource } from '@buddy-shared/conversation/localResource'
+import type { BuddyLocalResource, BuddyWorkspaceResource } from '@buddy-shared/conversation/localResource'
 import { isImageMimeType } from '@buddy-shared/files/fileMimeTypes'
-import { taskFileMediaUrl } from '@buddy-shared/files/mediaPreview'
+import { spaceFileMediaUrl, taskFileMediaUrl } from '@buddy-shared/files/mediaPreview'
 
 export { getChatImageLabels } from '@buddy-shared/conversation/imageLabels'
 
@@ -13,12 +13,12 @@ export function resolveBuddyAttachmentPreviewUrl(attachment: LocalAttachment): s
     ?? `lexora-attachment://preview/${encodeURIComponent(attachment.attachmentId)}`
 }
 
-export function resolveMessageResourcePreviewUrl(resource: LocalAttachment | BuddyLocalResource, conversationId: string): string | null {
+export function resolveMessageResourcePreviewUrl(resource: LocalAttachment | BuddyLocalResource | BuddyWorkspaceResource, conversationId: string): string | null {
   if ('attachmentId' in resource)
     return resolveBuddyAttachmentPreviewUrl(resource)
-  return resource.kind === 'file' && isImageMimeType(resource.mimeType)
-    ? taskFileMediaUrl({ conversationId, path: resource.path })
-    : null
+  if (resource.kind !== 'file' || !isImageMimeType(resource.mimeType))
+    return null
+  return 'target' in resource ? spaceFileMediaUrl(resource.target) : taskFileMediaUrl({ conversationId, path: resource.path })
 }
 
 export function resolveComposerResourcePreviewUrl(resource: BuddyComposerResource): string | null {
@@ -26,6 +26,8 @@ export function resolveComposerResourcePreviewUrl(resource: BuddyComposerResourc
     return null
   if ('attachmentId' in resource)
     return resource.previewUrl ?? `lexora-attachment://preview/${encodeURIComponent(resource.attachmentId)}`
+  if ('workspaceReference' in resource.source)
+    return spaceFileMediaUrl(resource.source.workspaceReference.target)
   if ('localReference' in resource.source)
     return `lexora-attachment://local-preview/${encodeURIComponent(resource.draftId)}/${encodeURIComponent(resource.resourceId)}`
   if ('attachmentId' in resource.source)

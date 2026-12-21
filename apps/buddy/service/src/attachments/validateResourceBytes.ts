@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { runNativeImage } from '../images/runNativeImage'
 import { AttachmentError } from './AttachmentService'
 import { hasDocumentSignature } from './validateDocumentBytes'
@@ -19,10 +20,12 @@ export async function validateResourceBytes(resource: { mimeType: string, sizeBy
         throw new AttachmentError('ATTACHMENT_INVALID')
       return
     }
-    if (!resource.mimeType.startsWith('image/')) {
+    if (isTextAttachmentMimeType(resource.mimeType)) {
       new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       return
     }
+    if (!isAttachmentImageMimeType(resource.mimeType))
+      return
     const result = await runNativeImage(bytes, { operation: 'validate', options: { mimeType: resource.mimeType } })
     const info = imageInfoSchema.parse(JSON.parse(result.toString('utf8')))
     if (info.mimeType !== resource.mimeType)

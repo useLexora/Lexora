@@ -195,6 +195,32 @@ describe('registerConversationRpc', () => {
       }],
     })
     expect(timeline).not.toHaveProperty('runs.0.piSessionFile')
+    const append = database.prepare('INSERT INTO run_events(run_id,sequence,event_type,payload_json,created_at) VALUES (?,?,?,?,?)')
+    const presentation = { card: 'generic', description: null, argumentNames: [], output: 'tool details', truncated: false }
+    append.run(run.id, 1, 'tool.completed', JSON.stringify({ ...toolEvent.payload, presentation }), toolEvent.createdAt)
+    append.run(run.id, 2, 'output.produced', JSON.stringify(outputEvent.payload), outputEvent.createdAt)
+    append.run(run.id, 3, 'message.block.completed', JSON.stringify({ kind: 'reasoning', messageId: 'message-assistant', contentIndex: 0, content: 'reasoning details' }), outputEvent.createdAt)
+    append.run(run.id, 4, 'message.block.delta', JSON.stringify({ kind: 'reasoning', messageId: 'interrupted', contentIndex: 0, delta: ' ' }), outputEvent.createdAt)
+    append.run(run.id, 5, 'session.recovery.degraded', JSON.stringify({ missingAttachmentCount: 2 }), outputEvent.createdAt)
+    const outline = await harness.invoke('conversations.listOutline', { conversationId: run.conversationId, branchId: run.branchId })
+    expect(outline).toMatchObject([
+      { id: 'message-user', sender: { kind: 'user', deviceId: null, source: 'unknown' } },
+      { id: 'message-assistant', triggeringMessageId: 'message-user', sender: { kind: 'assistant' } },
+      { id: 'public-child-answer', triggeringMessageId: 'message-user', sender: { kind: 'assistant', actorId: actor.id } },
+    ])
+    const reading = await harness.invoke('conversations.listTimeline', { conversationId: run.conversationId, eventView: 'reading', limit: 2 })
+    expect(reading).toMatchObject({
+      eventWindows: [{ runId: run.id, throughSequence: 5, count: 5, summarized: true }],
+      items: [{ id: 'message-user' }, { id: 'message-assistant' }, { id: 'public-child-answer' }],
+      outputs: [{ runId: run.id, artifacts: [{ artifactId: 'artifact-1' }] }],
+      runEvents: [
+        { sequence: 1, detailDeferred: true, payload: { presentation: { card: 'generic', output: null } } },
+        { sequence: 3, detailDeferred: true, payload: { kind: 'reasoning', contentIndex: 0 } },
+        { sequence: 4, detailDeferred: true, payload: { kind: 'reasoning', messageId: 'interrupted' } },
+        { sequence: 5, type: 'session.recovery.degraded', payload: { missingAttachmentCount: 2 } },
+      ],
+    })
+    expect(JSON.stringify(reading)).not.toMatch(/tool details|reasoning details|Stored tool result/)
     database.prepare('UPDATE runs SET root_run_id = id WHERE id = ?').run(child.id)
     await expect(harness.invoke('conversations.listTimeline', { conversationId: 'conversation-1', limit: 2 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
   })

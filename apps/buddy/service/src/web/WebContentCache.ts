@@ -1,7 +1,60 @@
+import type { Buffer } from 'node:buffer'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
+import type { SessionToolResults } from '../toolResults/SessionToolResults'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { WebError } from '../../../shared/network/webProtocol'
+
+const PAGE_BYTES = 24 * 1024
+
+export function webTextPage(bytes: Buffer, start = 0) {
+  let end = Math.min(bytes.length, start + PAGE_BYTES)
+  while (end < bytes.length && (bytes[end]! & 0xC0) === 0x80)
+    end--
+  return { content: bytes.subarray(start, end).toString('utf8'), end }
+}
+
+export class WebContentPages {
+  readonly #results?: SessionToolResults
+  readonly #entries = new Map<string, { url: string, resultId: string, provider: string, acquisitionIncomplete: boolean }>()
+
+  constructor(results?: SessionToolResults) {
+    this.#results = results
+  }
+
+  writer() {
+    const writer = this.#results?.writer()
+    return (url: string, text: string, end: number, provider: string, acquisitionIncomplete: boolean) => {
+      const reference = writer?.saveText(text)
+      if (!reference)
+        throw new WebError('WEB_CACHE_FAILED')
+      const id = randomUUID()
+      this.#entries.set(id, { url, resultId: reference.resultId, provider, acquisitionIncomplete })
+      if (this.#entries.size > 16)
+        this.#entries.delete(this.#entries.keys().next().value!)
+      return { nextCursor: `${id}:${end}`, resultId: reference.resultId }
+    }
+  }
+
+  read(url: string, cursor: string, provider?: string) {
+    const [id, offset] = cursor.split(':')
+    const entry = id && this.#entries.get(id)
+    const start = Number(offset)
+    if (!entry || url !== entry.url || (provider && provider !== 'auto' && provider !== entry.provider)
+      || cursor !== `${id}:${start}` || !Number.isSafeInteger(start) || start < 0) {
+      throw new Error('WEB_CURSOR_INVALID_OR_EXPIRED')
+    }
+    if (!this.#results?.has(entry.resultId))
+      throw new Error('WEB_CURSOR_INVALID_OR_EXPIRED')
+    const bytes = this.#results.bytes(entry.resultId)
+    if (start >= bytes.length || (bytes[start]! & 0xC0) === 0x80)
+      throw new Error('WEB_CURSOR_INVALID_OR_EXPIRED')
+    const { content, end } = webTextPage(bytes, start)
+    const outputTruncated = end < bytes.length
+    return { ok: true as const, ...entry, content, contentPath: null, outputTruncated, nextCursor: outputTruncated ? `${id}:${end}` : null }
+  }
+}
 
 export interface WebCacheReceipt {
   readonly path: string

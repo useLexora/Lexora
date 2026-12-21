@@ -63,7 +63,7 @@ describe('registerBrowserHostRpc', () => {
     const owner = { runId: 'run-a', buddyId: 'actor-a' }
     const state = fixture.host.ensureAgentSession('task', owner)
     const request = fixture.webContents.session.webRequest.onBeforeRequest.mock.calls.at(-1)!.at(-1) as unknown as (details: object, callback: (result: object) => void) => void
-    const access = () => new Promise(resolve => request({ resourceType: 'xhr', url: 'https://example.com/data', webContentsId: fixture.webContents.id }, resolve))
+    const access = () => new Promise(resolve => request({ id: 1, method: 'GET', resourceType: 'xhr', url: 'https://example.com/data', webContentsId: fixture.webContents.id }, resolve))
     const peer = createPeerFixture()
     registerHostRpc(peer.peer, { getHost: () => fixture.host })
     expect(await access()).toEqual({ cancel: false })
@@ -143,7 +143,7 @@ describe('registerBrowserHostRpc', () => {
     for (const [method, params, code, recovery] of [
       ['host.browser.act', { ...input, controlEpoch: 1 }, 'BROWSER_TARGET_STALE', 'read_again'],
       ['host.browser.validateAction', input, 'BROWSER_TARGET_STALE', 'read_again'],
-      ['host.browser.releaseControl', { controlEpoch: 1, pageId: PAGE_ID, sessionId: SESSION_ID }, 'BROWSER_CONTROL_REQUIRED', 'request_human_control'],
+      ['host.browser.releaseControl', { controlEpoch: 1, pageId: PAGE_ID, sessionId: SESSION_ID }, 'BROWSER_CONTROL_REQUIRED', 'list_tabs'],
     ] as const) {
       const stale = await fixture.invoke(method, params)
       expect(stale).toEqual({ error: { code, reason: null, recovery }, ok: false })
@@ -163,7 +163,7 @@ describe('registerBrowserHostRpc', () => {
     expect(host.validateAction).toHaveBeenCalledOnce()
   })
 
-  it('returns sensitive input as an explicit human handoff without diagnostics', async () => {
+  it('returns a field-specific recovery without exposing diagnostics', async () => {
     const fixture = createPeerFixture()
     const host = {
       act: vi.fn().mockRejectedValue(Object.assign(
@@ -187,7 +187,7 @@ describe('registerBrowserHostRpc', () => {
       error: {
         code: 'BROWSER_HUMAN_INPUT_REQUIRED',
         reason: null,
-        recovery: 'request_human_control',
+        recovery: 'request_human_input',
       },
       ok: false,
     })
@@ -340,6 +340,7 @@ describe('registerBrowserHostRpc', () => {
     const host = {
       ensureAgentSession: vi.fn().mockReturnValue(BLANK_STATE),
       getState: vi.fn().mockReturnValue({ ...READY_STATE, url: privateUrl }),
+      getRuntimeState: vi.fn().mockReturnValue({ ...READY_STATE, url: privateUrl }),
       navigate: vi.fn().mockResolvedValue({ ...READY_STATE, url: privateUrl }),
       observe: vi.fn().mockResolvedValue({ ...OBSERVATION, url: privateUrl }),
     } as unknown as BrowserHost

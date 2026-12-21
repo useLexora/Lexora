@@ -11,6 +11,7 @@ export function createTaskMarksApi(): Pick<LocalChatApi, 'taskMarks'> {
       delete: (id, expectedRevision) => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksDelete, { id, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }),
       states: conversationIds => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksStates, { conversationIds }),
       assign: (conversationId, markId, expectedAssignmentRevision) => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksAssign, { conversationId, markId, ...(expectedAssignmentRevision !== undefined ? { expectedAssignmentRevision } : {}) }),
+      acknowledgeRunResult: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksAcknowledgeRunResult, input),
       setRead: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksSetRead, input),
       clear: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.taskMarksClear, input),
     }),

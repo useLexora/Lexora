@@ -121,6 +121,19 @@ const resources = computed<ReviewResource[]>(() => {
       scope: english.value ? 'Read-only sources within the scope bound by the host to this view. Task metrics include task and branch IDs; context usage also includes actor and run IDs. No message text, logs or credentials; no arbitrary task access.' : '仅读取宿主为当前视图绑定范围内的数据源。任务统计包含任务、分支标识，上下文用量还包含角色、运行标识；不读取正文、日志或凭据，不任意访问其他任务。',
     },
     {
+      key: 'repository',
+      title: english.value ? 'Repository' : '绑定仓库',
+      icon: Document20Regular,
+      operations: [
+        { key: 'repository.changes', label: english.value ? 'Changed paths and status' : '文件变更路径与状态', permissions: p.data.includes('repository.changes') ? ['data:repository.changes'] : [] },
+        { key: 'repositoryWrite', label: english.value ? 'Stage, unstage, discard and commit' : '暂存、取消暂存、丢弃与提交', permissions: p.repositoryWrite ? ['repositoryWrite'] : [] },
+        { key: 'repository.history', label: english.value ? 'Commit history' : '提交历史', permissions: p.data.includes('repository.history') ? ['data:repository.history'] : [] },
+      ],
+      scope: p.repositoryWrite
+        ? english.value ? 'Only the bound directory. Discarding changes and committing staged files require confirmation. File contents are not shared.' : '仅限绑定目录。丢弃更改和提交暂存区内容都需你确认。插件无法读取文件正文。'
+        : english.value ? 'Limited to this view’s directory. History includes commit summaries, authors and refs. Listed files can open in the file manager. File contents are not shared.' : '仅限绑定目录。历史包含提交摘要、作者和引用。插件可在文件管理中打开变更文件，无法读取文件正文。',
+    },
+    {
       key: 'selectedContent',
       title: english.value ? 'Selected content' : '选中内容',
       icon: Document20Regular,

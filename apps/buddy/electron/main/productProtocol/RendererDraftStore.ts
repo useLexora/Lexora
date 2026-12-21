@@ -6,40 +6,72 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { isMissing, readStorageJson, writeStorageJson } from '../../../platform/storage/storageFiles'
-import { draftRecoveryOwnerSchema, draftRecoveryRecordSchema } from '../../../shared/conversation/draftRecovery'
+import { draftRecoveryOwnerSchema, draftRecoveryRecordSchema, draftRecoveryWorkspaceKey } from '../../../shared/conversation/draftRecovery'
 
 const entrySchema = z.object({ owner: draftRecoveryOwnerSchema, sequence: z.number().int().nonnegative(), editorSessionId: z.uuid(), record: draftRecoveryRecordSchema.nullable() }).strict()
 const maxBytes = 8 * 1024 * 1024
+const maxRecords = 1000
+
+type WorkspaceFiles = Map<string, Set<string>>
+
+function addFile(index: WorkspaceFiles, workspace: string, name: string): void {
+  const names = index.get(workspace)
+  if (names)
+    names.add(name)
+  else
+    index.set(workspace, new Set([name]))
+}
+function entryName(owner: DraftRecoveryOwner, editorSessionId: string): string {
+  return `${createHash('sha256').update(JSON.stringify([owner.serviceId, owner.profileId, owner.dataGeneration, owner.deviceId, editorSessionId])).digest('hex')}.json`
+}
+function parseEntry(name: string, raw: unknown): z.infer<typeof entrySchema> {
+  const entry = entrySchema.parse(raw)
+  const { record } = entry
+  if (name !== entryName(entry.owner, entry.editorSessionId))
+    throw new Error('DRAFT_RECOVERY_CORRUPTED')
+  if (record && (!isDeepStrictEqual(record.owner, entry.owner) || record.sequence !== entry.sequence || record.snapshot.editorSessionId !== entry.editorSessionId))
+    throw new Error('DRAFT_RECOVERY_CORRUPTED')
+  return entry
+}
+async function listEntryNames(directory: string): Promise<string[]> {
+  try {
+    return (await readdir(directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name))
+  }
+  catch (error) {
+    if (isMissing(error))
+      return []
+    throw error
+  }
+}
 
 export class RendererDraftStore {
   readonly #directory: string
-  #tail: Promise<unknown> = Promise.resolve()
+  #index: WorkspaceFiles | null = null
+  #tail: Promise<void> = Promise.resolve()
 
   constructor(directory: string) {
     this.#directory = directory
   }
 
-  load(): Promise<DraftRecoveryRecord[]> {
+  load(targetKey?: string): Promise<DraftRecoveryRecord[]> {
     return this.#serial(async () => {
-      const files = await readdir(this.#directory).catch((error: unknown) => {
-        if (isMissing(error))
-          return []
-        throw error
-      })
+      const workspace = targetKey === undefined ? undefined : draftRecoveryWorkspaceKey(targetKey)
+      const indexedNames = workspace !== undefined && this.#index ? this.#index.get(workspace) ?? [] : undefined
+      const rebuilt: WorkspaceFiles | null = indexedNames === undefined ? new Map() : null
       const records: DraftRecoveryRecord[] = []
-      for (const name of files) {
-        if (!/^[a-f0-9]{64}\.json$/.test(name))
+      for (const name of indexedNames ?? await listEntryNames(this.#directory)) {
+        const { record } = parseEntry(name, await readStorageJson(join(this.#directory, name), maxBytes))
+        if (!record)
           continue
-        const entry = entrySchema.parse(await readStorageJson(join(this.#directory, name), maxBytes))
-        if (name !== this.#name(entry.owner, entry.editorSessionId))
-          throw new Error('DRAFT_RECOVERY_CORRUPTED')
-        if (entry.record) {
-          if (!isDeepStrictEqual(entry.record.owner, entry.owner) || entry.record.sequence !== entry.sequence || entry.record.snapshot.editorSessionId !== entry.editorSessionId)
-            throw new Error('DRAFT_RECOVERY_CORRUPTED')
-          records.push(entry.record)
-        }
+        const key = draftRecoveryWorkspaceKey(record.snapshot.targetKey)
+        if (rebuilt)
+          addFile(rebuilt, key, name)
+        if ((workspace === undefined || key === workspace) && records.length <= maxRecords)
+          records.push(record)
       }
-      if (records.length > 1000)
+      if (rebuilt)
+        this.#index = rebuilt
+      if (records.length > maxRecords)
         throw new Error('DRAFT_RECOVERY_LIMIT')
       return records
     })
@@ -59,28 +91,42 @@ export class RendererDraftStore {
   #write(value: z.infer<typeof entrySchema>): Promise<void> {
     const entry = entrySchema.parse(value)
     return this.#serial(async () => {
-      const path = join(this.#directory, this.#name(entry.owner, entry.editorSessionId))
-      const previous = await readStorageJson(path, maxBytes).then(value => value === null ? null : entrySchema.parse(value)).catch((error: unknown) => {
-        if (isMissing(error))
-          return null
-        throw error
-      })
-      if (previous && (!isDeepStrictEqual(previous.owner, entry.owner) || previous.editorSessionId !== entry.editorSessionId))
-        throw new Error('DRAFT_RECOVERY_CORRUPTED')
+      const name = entryName(entry.owner, entry.editorSessionId)
+      const path = join(this.#directory, name)
+      const raw = await readStorageJson(path, maxBytes)
+      const previous = raw === null ? null : parseEntry(name, raw)
       if (previous && (previous.sequence > entry.sequence || (previous.sequence === entry.sequence && !isDeepStrictEqual(previous, entry))))
         throw new Error('DRAFT_RECOVERY_STALE_WRITE')
-      if (!previous || previous.sequence !== entry.sequence)
+      if (previous?.sequence === entry.sequence)
+        return
+      try {
         await writeStorageJson(path, entry)
+      }
+      catch (error) {
+        this.#index = null
+        throw error
+      }
+      const index = this.#index
+      if (!index)
+        return
+      const oldKey = previous?.record && draftRecoveryWorkspaceKey(previous.record.snapshot.targetKey)
+      const newKey = entry.record && draftRecoveryWorkspaceKey(entry.record.snapshot.targetKey)
+      if (oldKey === newKey)
+        return
+      if (oldKey) {
+        const names = index.get(oldKey)
+        names?.delete(name)
+        if (!names?.size)
+          index.delete(oldKey)
+      }
+      if (newKey)
+        addFile(index, newKey, name)
     })
   }
 
-  #name(owner: DraftRecoveryOwner, editorSessionId: string): string {
-    return `${createHash('sha256').update(JSON.stringify([owner.serviceId, owner.profileId, owner.dataGeneration, owner.deviceId, editorSessionId])).digest('hex')}.json`
-  }
-
   #serial<T>(operation: () => Promise<T>): Promise<T> {
-    const pending = this.#tail.catch(() => {}).then(operation)
-    this.#tail = pending
+    const pending = this.#tail.then(operation)
+    this.#tail = pending.then(() => {}, () => {})
     return pending
   }
 }

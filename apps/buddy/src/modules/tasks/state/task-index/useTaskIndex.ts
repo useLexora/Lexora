@@ -21,11 +21,9 @@ interface TaskIndexOptions {
   ready: Readonly<Ref<boolean>>
   beforeTaskDelete?: (id: string) => Promise<boolean>
   beforeTaskMove?: (id: string) => Promise<boolean>
-  onTaskDeleted?: (id: string) => void
+  onTaskRemoved?: (id: string, source: 'history' | 'archive') => void
   onSpaceCreated?: (id: string) => Promise<void>
 }
-
-const activityEvents = new Set(['approval.requested', 'approval.resolved', 'run.cancelled', 'run.completed', 'run.failed', 'run.started'])
 
 export function useTaskIndex(options: TaskIndexOptions) {
   const { api, applicationSettings } = options
@@ -38,6 +36,20 @@ export function useTaskIndex(options: TaskIndexOptions) {
   const data = useTaskIndexData({ api, onError: setError })
   const activity = useTaskActivities({ api: api.executions, tasks: data.conversations, onError: setError })
   const stopConversationChanges = api.conversations.onChanged(conversation => data.applyConversation(conversation))
+  const refreshSpaces = useDebounceFn(() => disposed ? undefined : data.refreshSpaces().catch(setError), 50, { maxWait: 250 })
+  const changedIds = new Set<string>()
+  const refreshChanged = useDebounceFn(() => {
+    if (disposed)
+      return
+    const ids = [...changedIds]
+    changedIds.clear()
+    void data.refreshChanged(ids).catch(setError)
+  }, 16, { maxWait: 100 })
+  const stopHistoryChanges = api.conversations.onHistoryChanged(({ conversationId }) => {
+    changedIds.add(conversationId)
+    void refreshChanged()
+    void refreshSpaces()
+  })
   const pins = useTaskPinnedItems(applicationSettings)
   const sidebar = useTaskSidebarPreferences(applicationSettings)
   const marks = useTaskMarks({
@@ -74,7 +86,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
       api: api.conversations,
       ready: options.ready,
       beforeClose: options.beforeTaskDelete,
-      onClosed: id => !disposed && options.onTaskDeleted?.(id),
+      onClosed: id => !disposed && options.onTaskRemoved?.(id, 'archive'),
       refresh: refreshAfterMutation,
     }),
     activities: activity.activities,
@@ -124,7 +136,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
         if (!options.ready.value || !await api.conversations.delete(id, ...expectedRevision !== undefined ? [expectedRevision] as const : []))
           return
         if (!disposed)
-          options.onTaskDeleted?.(id)
+          options.onTaskRemoved?.(id, 'history')
         await Promise.all([data.refreshConversations(), marks.refresh()]).catch(setError)
       }
       catch (error) {
@@ -161,8 +173,9 @@ export function useTaskIndex(options: TaskIndexOptions) {
       }
     },
     async openSpaceDirectory(spaceId) {
-      const directory = data.spaces.value.find(space => space.id === spaceId && !space.revokedAt)?.primaryDirectory
-      if (!directory || directory.revokedAt)
+      const space = data.spaces.value.find(space => space.id === spaceId && !space.revokedAt)
+      const directory = space?.primaryDirectory
+      if (space?.ssh || !directory || directory.revokedAt)
         return false
       try {
         await api.spaces.revealFile({ spaceId, directoryId: directory.id, revision: directory.revision, path: '' })
@@ -174,9 +187,7 @@ export function useTaskIndex(options: TaskIndexOptions) {
       }
     },
   }
-  const refreshActivity = useDebounceFn(() => disposed ? undefined : data.refreshAttention().catch(setError), 100)
   const spaceRevisions = new Map<string, number>()
-  const refreshSpaces = useDebounceFn(() => disposed ? undefined : data.refreshSpaces().catch(setError), 50)
   const stopSpaceChanges = api.spaces.onChanged((event) => {
     if (disposed || (spaceRevisions.get(event.sourceId) ?? 0) >= event.revision)
       return
@@ -185,14 +196,10 @@ export function useTaskIndex(options: TaskIndexOptions) {
       spaceRevisions.delete(spaceRevisions.keys().next().value!)
     void refreshSpaces()
   })
-  const stopEvents = api.chat.onRunEvent((event) => {
-    if (activityEvents.has(event.type))
-      void refreshActivity()
-  })
   function dispose() {
     disposed = true
-    stopEvents()
     activity.dispose()
+    stopHistoryChanges()
     stopConversationChanges()
     stopSpaceChanges()
     stopPins()

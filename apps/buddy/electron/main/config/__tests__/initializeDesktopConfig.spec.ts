@@ -12,26 +12,26 @@ async function fixture() {
   return { options, store: new LexoraConfigStore(options) }
 }
 
-it('initializes only fresh profiles and persists language, incomplete setup and completion across restarts', async () => {
+it('initializes fresh profiles with space-linked resources and preserves user choices across restarts', async () => {
   const { options, store } = await fixture()
-  expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ language: 'en-US', onboardingCompleted: false })
+  expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ language: 'en-US', onboardingCompleted: false, contextPanelMode: 'space' })
   await store.update({ desktop: { language: 'zh-CN' } })
-  expect((await initializeDesktopConfig(new LexoraConfigStore(options), options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: false })
-  await store.update({ desktop: { onboardingCompleted: true, navigationLayout: 'immersive' }, pet: { enabled: false } })
-  expect(await initializeDesktopConfig(new LexoraConfigStore(options), options)).toMatchObject({ desktop: { language: 'zh-CN', onboardingCompleted: true, navigationLayout: 'immersive' }, pet: { enabled: false } })
+  expect((await initializeDesktopConfig(new LexoraConfigStore(options), options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: false, contextPanelMode: 'space' })
+  await store.update({ desktop: { onboardingCompleted: true, navigationLayout: 'immersive', contextPanelMode: 'independent' } })
+  expect((await initializeDesktopConfig(new LexoraConfigStore(options), options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: true, navigationLayout: 'immersive', contextPanelMode: 'independent' })
 })
 
 it('persists the exit default without enrolling existing profiles or dropping unknown preferences', async () => {
   for (const content of ['', '[desktop]\nlanguage="zh-CN"\n[pet]\nenabled=false\n']) {
     const { options, store } = await fixture()
     await writeFile(options.configPath, content)
-    expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: true })
+    expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ language: 'zh-CN', onboardingCompleted: true, contextPanelMode: 'task' })
     expect(parse(await readFile(options.configPath, 'utf8'))).toMatchObject({ ...parse(content), desktop: { ...(parse(content).desktop as object ?? {}), exit_behavior: 'stop_service' } })
   }
   const { options, store } = await fixture()
   await mkdir(options.buddyHome)
   await writeFile(join(options.buddyHome, 'buddy.sqlite3'), 'existing data')
-  expect((await initializeDesktopConfig(store, options)).desktop.onboardingCompleted).toBe(true)
+  expect((await initializeDesktopConfig(store, options)).desktop).toMatchObject({ onboardingCompleted: true, contextPanelMode: 'task' })
   expect(parse(await readFile(options.configPath, 'utf8'))).toEqual({ desktop: { exit_behavior: 'stop_service' } })
 })
 

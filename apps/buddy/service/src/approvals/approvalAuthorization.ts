@@ -1,7 +1,7 @@
 import type { ApprovalReuseScope } from '../../../shared/permissions/approvalReviewPayload'
 import type { ApprovalRequest } from './ApprovalService'
 import { createHash } from 'node:crypto'
-import { dirname, resolve } from 'node:path'
+import path, { posix } from 'node:path'
 import { APPROVAL_REUSE_SCOPES } from '../../../shared/permissions/approvalReviewPayload'
 
 export interface ApprovalAuthorizationKeys {
@@ -19,8 +19,9 @@ export function approvalReuseScopes(keys: ApprovalAuthorizationKeys, scopes: rea
 }
 
 export function createApprovalAuthorizationKeys(input: ApprovalRequest, override = input.reuse): ApprovalAuthorizationKeys {
+  const binding = input.linuxTarget && input.paths?.targets.length ? [input.linuxTarget] : []
   if (override)
-    return keys([input.kind, ...override.operation], override.source && [input.kind, ...override.source])
+    return keys([input.kind, ...binding, ...override.operation], override.source && [input.kind, ...binding, ...override.source])
 
   if (input.networkPermission) {
     const target = ['network', input.networkPermission.host, input.networkPermission.port, input.networkPermission.operation]
@@ -38,11 +39,12 @@ export function createApprovalAuthorizationKeys(input: ApprovalRequest, override
     return keys([...source, command(input)], source)
   }
   if (input.paths?.targets.length) {
-    const paths = input.paths.targets.map(target => resolve(input.cwd ?? '', target.path)).sort()
+    const pathsApi = input.linuxTarget ? posix : path
+    const paths = input.paths.targets.map(target => pathsApi.resolve(input.cwd ?? '', target.path)).sort()
     const source = input.paths.targets.some(target => target.zone === 'sensitive')
       ? undefined
-      : ['paths', input.paths.access, input.paths.grant?.root ?? [...new Set(paths.map(path => dirname(path)))].sort()]
-    return keys(['paths', input.toolName, input.paths.access, paths], source)
+      : ['paths', ...binding, input.paths.access, input.paths.grant?.root ?? [...new Set(paths.map(file => pathsApi.dirname(file)))].sort()]
+    return keys(['paths', ...binding, input.toolName, input.paths.access, paths], source)
   }
   if (input.browser) {
     const review = input.browser

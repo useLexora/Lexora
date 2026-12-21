@@ -1,13 +1,15 @@
 import type { SnapshotManifest } from '../../shared/storage/snapshot'
 import type { StorageReporter } from './storageTree'
 import { randomUUID } from 'node:crypto'
-import { lstat, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { ensurePrivateDirectories } from '../filesystem/privateDirectories'
+import { rawFsPromises } from './rawFs'
 import { readSnapshotManifest, writeSnapshotManifest } from './SnapshotRepository'
 import { canonicalStoragePath, containsStoragePath, isMissing, storageError, syncStorageDirectory } from './storageFiles'
 import { copyStorageTree, syncStorageDirectories } from './storageTree'
 import { verifySnapshotFiles } from './verifySnapshotFiles'
+
+const { lstat, rename, rm } = rawFsPromises
 
 export async function copySnapshot(source: string, target: string, options: { signal: AbortSignal, report: StorageReporter, privateDirectoriesExecutable?: string }): Promise<SnapshotManifest> {
   const manifest = await readSnapshotManifest(source)

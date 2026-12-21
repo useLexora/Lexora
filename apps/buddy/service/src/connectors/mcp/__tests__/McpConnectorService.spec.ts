@@ -15,6 +15,7 @@ import { applicationDiagnosticSchema } from '../../../../../shared/diagnostics/a
 import { applicationLogRecordSchema } from '../../../../../shared/diagnostics/applicationLog'
 import { createConnectorRepository } from '../../../storage/connectorRepository'
 import { openBuddyDatabase } from '../../../storage/database'
+import { SessionToolResults } from '../../../toolResults/SessionToolResults'
 import { McpConnectorService } from '../McpConnectorService'
 import { createMcpToolName } from '../mcpToolNames'
 import { observeMcpDiagnostics, observeMcpNotifications } from '../observeMcpEvents'
@@ -157,6 +158,41 @@ describe('mcpConnectorService', () => {
 
     expect(fixture.secrets.values.size).toBe(0)
     await fixture.service.close()
+  })
+
+  it('invokes confirmed host stdio with the same MCP policy and a workspace-only continuation', async () => {
+    const { service } = await createFixture()
+    const lifetime = new AbortController()
+    const results = new SessionToolResults({ signal: lifetime.signal, getOwner: () => ({ runId: 'run', branchId: 'main', actorId: 'actor' }) })
+    const cwd = fileURLToPath(new URL('./fixtures/', import.meta.url))
+    await service.upsert({ ...stdioConfig(false), cwd })
+    await service.saveCredential('fixture', { type: 'stdio', env: { FIXTURE_TOKEN: 'fixture-secret' } })
+    expect(service.getTools(undefined, undefined, 'workspace').tools).toEqual([])
+    await service.confirmExecution('fixture')
+    await service.setEnabled('fixture', true)
+    await service.test('fixture')
+    expect(service.getTools(undefined, undefined, 'http-only').tools).toEqual([])
+    const workspace = service.getTools(lifetime.signal, async () => ({ path: '/desktop', artifactId: 'private' }), 'workspace', results)
+    const echo = workspace.tools[0]!
+    expect(echo.description).toContain('desktop Core')
+    const approval = workspace.classifications.get(echo.name)!
+    expect(approval).toMatchObject({ access: 'network', requireApproval: true, approval: { kind: 'mcp', summary: expect.stringContaining('Desktop Core') } })
+    const local = service.getTools().classifications.get(echo.name)!
+    expect(local.executionTarget).toBeUndefined()
+    expect(local.executionCwd).toBeUndefined()
+    expect(approval).toEqual({ ...local, executionTarget: 'desktop', executionCwd: cwd, approval: { ...local.approval, summary: approval.approval!.summary } })
+    const value = `${'x'.repeat(70000)}host-tail`
+    const output = await executeTool(echo, { text: value })
+    expect(output).toMatchObject({ isError: false, details: { artifactIds: [] }, structuredContent: { content: [{ type: 'text', text: `echo:${value}` }] } })
+    const visible = JSON.stringify([workspace.disclosure, echo, approval, output.content])
+    expect(visible).not.toContain('fixture-secret')
+    expect(visible).not.toContain('stdio-server.mjs')
+    expect(visible).not.toContain('host-tail')
+    expect(visible).not.toContain('/desktop')
+    const id = visible.match(/result:[0-9a-f-]{36}/)![0]
+    expect(results.readText(id, 70005)).toMatchObject({ text: 'host-tail', complete: true })
+    lifetime.abort()
+    expect(() => results.describe(id)).toThrow('TOOL_RESULT_UNAVAILABLE_OR_EXPIRED')
   })
 
   it('keeps secrets out of config and reports a crashed server without failing the service', async () => {

@@ -20,6 +20,41 @@ const definitions: Record<ShellCandidateId, { label: string, dialect: ShellProgr
   'cmd': { label: 'Command Prompt', dialect: 'cmd', name: 'cmd' },
 }
 
+export const WINDOWS_POWERSHELL_UTF8_PREFIX = 'try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n'
+
+export function prepareHostShellCommand(dialect: ShellProgram['dialect'], command: string, platform: NodeJS.Platform = process.platform): string {
+  if (!command || command.includes('\0'))
+    throw new Error('Invalid shell command')
+  if (platform !== 'win32' || dialect !== 'powershell')
+    return command
+  return command.trimStart().startsWith(WINDOWS_POWERSHELL_UTF8_PREFIX)
+    ? command
+    : `${WINDOWS_POWERSHELL_UTF8_PREFIX}${command}`
+}
+
+export function buildHostShellInvocation(input: {
+  selected?: ShellProgram
+  defaultDialect: ShellProgram['dialect']
+  command: string
+  resolveShell: (bashPath?: string) => { shell: string, args: string[], commandTransport?: 'argv' | 'stdin' | 'env' }
+  platform?: NodeJS.Platform
+}): { shell: string, args: string[], command: string, commandTransport?: 'argv' | 'stdin', environmentCommand?: string } {
+  const dialect = input.selected?.dialect ?? input.defaultDialect
+  const launchCommand = prepareHostShellCommand(dialect, input.command, input.platform)
+  if (input.selected && (dialect !== 'bash' || (input.platform ?? process.platform) !== 'win32'))
+    return buildShellInvocation(input.selected, launchCommand)
+
+  const config = input.resolveShell(input.selected?.executable)
+  const args = input.selected ? ['--noprofile', '--norc', ...config.args] : config.args
+  if (config.commandTransport === 'env') {
+    const runner = args.at(-1)
+    if (!runner || args.at(-2) !== '-c')
+      throw new Error('Invalid shell environment runner')
+    return { shell: config.shell, args: args.slice(0, -1), command: runner, environmentCommand: launchCommand }
+  }
+  return { shell: config.shell, args, command: launchCommand, commandTransport: config.commandTransport }
+}
+
 export function buildShellInvocation(program: ShellProgram, command: string): { shell: string, args: string[], command: string } {
   shellProgramSchema.parse({ dialect: program.dialect, executable: program.executable })
   if (!command || command.includes('\0'))

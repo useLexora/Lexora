@@ -25,6 +25,7 @@ jobs:
       native: ${{ steps.resolve.outputs.native }}
       website: ${{ steps.resolve.outputs.website }}
       repository: ${{ steps.resolve.outputs.repository }}
+      relay: ${{ steps.resolve.outputs.relay }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +51,41 @@ jobs:
           --base "$BASE_SHA"
           --head "$HEAD_SHA"
           --github-output "$GITHUB_OUTPUT"
+
+  relay-checks:
+    name: Relay checks (${{ matrix.label }})
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.relay == 'true'
+    strategy:
+      matrix:
+        include:
+          - label: module
+            versionFile: apps/relay/go.mod
+          - label: container
+            version: '1.26.x'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.version }}
+          go-version-file: ${{ matrix.versionFile }}
+          cache: false
+
+      - name: Vet relay
+        run: go vet ./... ./__tests__
+
+      - name: Test relay with race detection
+        run: go test -race ./... ./__tests__
 
   website-quality:
     name: Website quality
@@ -358,7 +394,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/buddy/.output/build/native
-          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/resources/icons/app-icon.png', 'packages/assets/buddy/pets/default/**') }}
+          key: native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-${{ hashFiles('.cargo/**', 'rust-toolchain*', 'apps/buddy/native/**', 'apps/buddy/shared/platform/windowsArchitectureEnvironment.json', 'apps/buddy/shared/platform/windowsHostShellDirectories.json') }}
           restore-keys: |
             native-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.BUDDY_RUST_TOOLCHAIN }}-${{ hashFiles('apps/buddy/native/Cargo.lock') }}-
           lookup-only: ${{ github.event_name != 'pull_request' }}
@@ -401,7 +437,7 @@ jobs:
             sudo sed -i '/us-east-2\.ec2\.archive\.ubuntu\.com/s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libgtk-3-dev pkg-config
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config
 
       - name: Check Rust formatting
         if: github.event_name == 'pull_request' && matrix.target == 'linux-x64'
@@ -409,15 +445,15 @@ jobs:
 
       - name: Lint native components
         if: github.event_name == 'pull_request'
-        run: cargo clippy --locked --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }} --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/buddy/native/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Test native components
         if: github.event_name == 'pull_request'
-        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }}
+        run: cargo test --locked --manifest-path apps/buddy/native/Cargo.toml --workspace
 
       - name: Compile native tests for cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: cargo test --locked --no-run --manifest-path apps/buddy/native/Cargo.toml --workspace ${{ steps.target.outputs.cargo-args }}
+        run: cargo test --locked --no-run --manifest-path apps/buddy/native/Cargo.toml --workspace
 
       - name: Build Windows sandbox acceptance runtime
         if: runner.os == 'Windows' && (github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true')
@@ -470,7 +506,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [scope, website-quality, repository-checks, native-test-runtime, workspace-checks, workspace-integration, windows-platform-checks, native-checks]
+    needs: [scope, relay-checks, website-quality, repository-checks, native-test-runtime, workspace-checks, workspace-integration, windows-platform-checks, native-checks]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -489,6 +525,8 @@ jobs:
           WEBSITE_RESULT: ${{ needs.website-quality.result }}
           REPOSITORY_REQUIRED: ${{ needs.scope.outputs.repository }}
           REPOSITORY_RESULT: ${{ needs.repository-checks.result }}
+          RELAY_REQUIRED: ${{ needs.scope.outputs.relay }}
+          RELAY_RESULT: ${{ needs.relay-checks.result }}
           SCOPE_RESULT: ${{ needs.scope.result }}
         run: |
           require_success() {
@@ -506,6 +544,7 @@ jobs:
             exit 1
           fi
 
+          require_success "Relay checks" "$RELAY_REQUIRED" "$RELAY_RESULT"
           require_success "Website quality" "$WEBSITE_REQUIRED" "$WEBSITE_RESULT"
           require_success "Repository checks" "$REPOSITORY_REQUIRED" "$REPOSITORY_RESULT"
           require_success "Workspace checks" "$WORKSPACE_REQUIRED" "$WORKSPACE_RESULT"

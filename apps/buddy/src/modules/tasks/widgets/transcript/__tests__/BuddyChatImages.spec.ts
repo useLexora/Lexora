@@ -7,10 +7,12 @@ import { createApp, h, nextTick, shallowRef } from 'vue'
 import { createChatImageResolver } from '@/modules/tasks/state/artifacts/createChatImageResolver'
 import ChatInputImageThumbnail from '../../materials/ChatInputImageThumbnail.vue'
 import BuddyChatMessageContent from '../BuddyChatMessageContent.vue'
+import BuddyChatMessageList from '../BuddyChatMessageList.vue'
 import BuddyChatNarrationBody from '../BuddyChatNarrationBody.vue'
-import { useProvideChatContent } from '../chatContentContext'
+import { provideChatImageScope, useProvideChatContent } from '../chatContentContext'
 
 vi.mock('naive-ui', () => vi.importActual('naive-ui/es/index.mjs'))
+vi.mock('../BuddyChatTranscriptViewport.vue', () => ({ default: { inheritAttrs: false, template: '<slot name="tail" />' } }))
 vi.mock('@/modules/buddies', () => ({ useBuddyIdentity: () => shallowRef(null) }))
 vi.mock('@/shared/ui/desktopUiContext', () => ({ useDesktopUi: () => ({ isDark: shallowRef(false) }) }))
 
@@ -49,12 +51,13 @@ function mount(kind: 'message' | 'narration', resolve: (link: TaskFileLink) => P
   })
   const app = createApp({
     setup() {
+      provideChatImageScope(() => ({ conversationId: kind === 'message' ? message.value.conversationId : activeConversation.value, branchId: 'view-branch' }))
       useProvideChatContent({
         openWebLink() {},
         canPreviewFile: () => true,
         previewFile() {},
         writeClipboardText: async () => {},
-        createImageResolver: conversationId => createChatImageResolver(conversationId ?? activeConversation.value, resolve),
+        createImageResolver: (conversationId, branchId) => createChatImageResolver(conversationId ?? activeConversation.value, resolve, branchId),
       })
       return () => kind === 'message'
         ? h(BuddyChatMessageContent, { message: message.value, language: 'zh-CN', writeClipboardText: async () => {} })
@@ -106,6 +109,30 @@ it('keeps a resolved image mounted while later message text grows', async () => 
   }
 })
 
+it('keeps each screenshot beside its paragraph and scopes legacy previews to the viewing branch', async () => {
+  const f = mount('message', async () => {
+    throw new Error('unexpected file reference')
+  }, 'Before\n\n![First](lexora-artifact://preview/photo-1?v=1)\n\nAfter\n\n![Second](artifact-image:photo-2)')
+  await vi.waitFor(() => expect([...f.root.querySelectorAll('img')].map((image) => {
+    const preceding = document.createRange()
+    preceding.selectNodeContents(f.root)
+    preceding.setEndBefore(image)
+    return [image.alt, image.getAttribute('src'), preceding.toString().trim()]
+  })).toEqual([
+    ['First', 'lexora-artifact://inline-image/?conversationId=message-conversation&branchId=view-branch&artifactId=photo-1', expect.stringMatching(/Before$/)],
+    ['Second', 'lexora-artifact://inline-image/?conversationId=message-conversation&branchId=view-branch&artifactId=photo-2', expect.stringMatching(/After$/)],
+  ]))
+})
+
+it.each(['![Screenshot](URL)', '<p><img src="URL" alt="Screenshot"></p>'])('does not load raw artifact protocol URLs in %s', async (markup) => {
+  const url = 'lexora-artifact://inline-image/?conversationId=other&branchId=other-branch&artifactId=photo-1'
+  const resolve = vi.fn(async ({ conversationId }: TaskFileLink) => file(conversationId))
+  const f = mount('message', resolve, markup.replace('URL', url))
+  await vi.waitFor(() => expect(f.root.querySelector('.markstream-vue')).not.toBeNull())
+  expect(f.root.querySelector('img[src^="lexora-artifact:"]')).toBeNull()
+  expect(resolve).not.toHaveBeenCalled()
+})
+
 it('keeps denied local images out of the browser and retries through the resolver', async () => {
   let denied = true
   const f = mount('message', async ({ conversationId }) => {
@@ -133,7 +160,9 @@ it('preserves encoded local paths and blocks remote images in chat by default', 
   expect(f.root.querySelector('.desktop-markdown-image-blocked')?.textContent).toBe('Remote')
 })
 
-it('loads a sent photo only near the viewport and retries inside the same slot without a caption', async () => {
+it('reveals a sent photo loaded in the same millisecond it is mounted after retry in the transcript', async () => {
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   let intersect!: (visible: boolean) => void
   vi.stubGlobal('IntersectionObserver', class {
     constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
@@ -144,14 +173,25 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     disconnect() {}
   })
   const root = document.createElement('div')
-  const app = createApp(ChatInputImageThumbnail, {
-    src: 'lexora-attachment://preview/photo',
-    name: 'photo.jpg',
-    label: 'photo.jpg',
-    detail: '2 KB',
+  const app = createApp(() => h(BuddyChatMessageList, {
+    activeBranchId: 'branch',
+    branchNavigators: new Map(),
+    conversationId: 'task',
+    displayRows: [],
     language: 'zh-CN',
-    expanded: true,
-  })
+    outlineItems: [],
+    outlineLoading: false,
+    outlinePosition: 'top-right',
+  }, {
+    tail: () => h(ChatInputImageThumbnail, {
+      src: 'lexora-attachment://preview/photo',
+      name: 'photo.jpg',
+      label: 'photo.jpg',
+      detail: '2 KB',
+      language: 'zh-CN',
+      expanded: true,
+    }),
+  }))
   try {
     app.mount(root)
     await nextTick()
@@ -166,6 +206,7 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     img.dispatchEvent(new Event('error'))
     await nextTick()
     expect(root.querySelector('button')!.textContent).toContain('重试')
+    clock.mockReturnValue(now + 1)
     root.querySelector('button')!.click()
     await nextTick()
     const retried = root.querySelector('img')!
@@ -173,11 +214,13 @@ it('loads a sent photo only near the viewport and retries inside the same slot w
     retried.dispatchEvent(new Event('load'))
     await nextTick()
     expect(root.querySelector('[role="status"]')).toBeNull()
-    expect(root.textContent?.trim()).toBe('')
+    expect(retried.closest('button')?.textContent?.trim()).toBe('')
+    expect(retried.classList.contains('opacity-0')).toBe(false)
     expect(retried.alt).toBe('photo.jpg')
   }
   finally {
     app.unmount()
+    clock.mockRestore()
     vi.unstubAllGlobals()
   }
 })

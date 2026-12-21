@@ -7,13 +7,17 @@ import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/provi
 import type { JSONContent } from '@tiptap/core'
 import type { Ref } from 'vue'
 import type { ChatContextUsage } from '../../model/runs/typing'
+import type { RestoreHistoryInput } from '../../state/composer/restoreHistoryInput'
 import type { ChatComposerInteraction, ComposerResourceView } from '../../state/composer/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatComposerTrigger } from '@/modules/prompt-input'
 
 export interface UseChatComposerOptions {
+  isLinuxWorkspace?: Readonly<Ref<boolean>>
+  restoreHistoryInput?: RestoreHistoryInput
   pasteTextAsAttachment: Readonly<Ref<boolean>>
   chineseInputTriggers: Readonly<Ref<boolean>>
+  deepSearch: Readonly<Ref<boolean>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
   draft: Readonly<Ref<string>>
@@ -39,6 +43,7 @@ export interface UseChatComposerOptions {
 }
 
 export interface ChatComposerEditorOptions {
+  restoreHistoryInput?: RestoreHistoryInput
   pasteTextAsAttachment: Readonly<Ref<boolean>>
   chineseInputTriggers: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
@@ -66,6 +71,8 @@ export interface DesktopComposerInputDelivery {
 }
 
 export interface DesktopChatComposerProps {
+  isLinuxWorkspace?: boolean
+  restoreHistoryInput?: RestoreHistoryInput
   inputDelivery?: DesktopComposerInputDelivery
   speechEnabled?: boolean
   isActorInput?: boolean

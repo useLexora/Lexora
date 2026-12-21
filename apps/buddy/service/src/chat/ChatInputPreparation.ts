@@ -1,3 +1,4 @@
+import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { BuddyUserContentV1, BuddyUserMessageResourceSnapshot } from '../../../shared/conversation/buddyUserContent'
 import type { InputMaterialProjectionState } from '../../../shared/conversation/inputMaterialProjection'
 import type { AttachmentService } from '../attachments/AttachmentService'
@@ -11,7 +12,9 @@ import type { PreparedTurnAttachments } from './persistPreparedTurn'
 import type { resolveChatInput } from './resolveChatInput'
 import { randomUUID } from 'node:crypto'
 import { bindResourceAttachments, buddyUserContentToText, buddyUserMessageContentV1Schema, getResourceAttachmentIds } from '../../../shared/conversation/buddyUserContent'
+import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { canReadReferenceSnapshots } from '../conversations/referenceSnapshotToolContract'
+import { canReadSessionReferences } from '../conversations/sessionReferenceToolContract'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { toModelParameters } from './ChatInputMaterializer'
 import { combinePreparedAttachments } from './persistPreparedTurn'
@@ -38,6 +41,18 @@ interface PreparationInput {
   sessionReferences: NonNullable<BuddyUserContentV1['sessionReferences']>
 }
 
+export function assertInputReferencesReadable(
+  tools: BuddySettings['tools'],
+  supportsTools: boolean,
+  sessions: BuddyUserContentV1['sessionReferences'],
+  projection?: InputMaterialProjectionState,
+) {
+  if (sessions?.length && (!supportsTools || !canReadSessionReferences(tools)))
+    throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
+  if (projection?.deferredReferences && (!supportsTools || !canReadReferenceSnapshots(tools)))
+    throw new BuddyServiceError('MODEL_INPUT_UNSUPPORTED')
+}
+
 export class ChatInputPreparation {
   readonly #options: PreparationOptions
 
@@ -49,6 +64,10 @@ export class ChatInputPreparation {
     const { draft, buddyId, actorIds, conversationId, existingConversationId, branchId, space, sessionReferences } = input
     const resolvedActor = await this.#options.definitions.resolve({ buddyId, kind: 'actor', conversationId: existingConversationId, requestedModel: draft.modelSelection })
     const selectedModel = resolvedActor.selection
+    const { tools, requiredSkills } = resolvedActor.definition.settings
+    assertInputReferencesReadable(tools, selectedModel.toolCall !== false, sessionReferences)
+    if (space && linuxWorkspaceOf(space) && requiredSkills?.length)
+      await this.#options.materials.validateRequiredSkills(space, requiredSkills)
     this.#options.definitions.validateActors(actorIds, existingConversationId ?? undefined)
     if (input.newParticipants)
       this.#options.definitions.validateActors(input.newParticipants)
@@ -66,7 +85,7 @@ export class ChatInputPreparation {
       const { attachmentPrompt, prompt, reviewRequested, contextItems, selection, thinkingLevel } = await this.#options.materials.prepare({
         actorId: buddyId,
         attachmentIds,
-        composer: { content: { ...draft.content, sessionReferences }, resourceIds: resourceInputs.map(resource => resource.resourceId), resources: resourceInputs, sourceMessageId: userMessageId, quoteReadAvailable: selectedModel.toolCall !== false && canReadReferenceSnapshots(resolvedActor.definition.settings.tools) },
+        composer: { content: { ...draft.content, sessionReferences }, resourceIds: resourceInputs.map(resource => resource.resourceId), resources: resourceInputs, sourceMessageId: userMessageId, quoteReadAvailable: selectedModel.toolCall !== false && canReadReferenceSnapshots(tools) },
         content: '',
         contextItems: [],
         conversationId,

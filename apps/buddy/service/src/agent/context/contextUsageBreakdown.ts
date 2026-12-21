@@ -5,7 +5,7 @@ import type {
   TextContent,
   Tool,
 } from '@earendil-works/pi-ai'
-import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai'
+import { getCurrentSystemMessage, getSystemMessageText, normalizeContext } from '@earendil-works/pi-ai'
 
 export interface BuddyContextUsageBreakdown {
   mcpTokens: number
@@ -59,15 +59,17 @@ function estimateFixedContextSources(
   context: Context,
 ): Omit<BuddyContextUsageBreakdown, 'messageTokens'> {
   const { messages } = normalizeContext(context)
-  const systemPrompt = getCurrentSystemPrompt(messages)
-  const tools = getCurrentTools(messages)
+  const current = getCurrentSystemMessage(messages)
+  const tools = current?.toolsAdded ?? []
+  const { codemode, ...sections } = current?.sections ?? {}
+  const systemPrompt = current ? getSystemMessageText({ ...current, sections }) : ''
   const skillCatalog = readSkillCatalog(systemPrompt)
   return {
     mcpTokens: estimateTools(tools.filter(tool => tool.name.startsWith('mcp__'))),
     skillTokens: estimateTextTokens(skillCatalog)
       + estimateSelectedSkillTokens(context.messages),
     systemPromptTokens: estimateTextTokens(systemPrompt.replace(skillCatalog, '')),
-    toolTokens: estimateTools(tools.filter(tool => !tool.name.startsWith('mcp__'))),
+    toolTokens: estimateTools(tools.filter(tool => !tool.name.startsWith('mcp__'))) + estimateTextTokens(codemode ?? ''),
   }
 }
 

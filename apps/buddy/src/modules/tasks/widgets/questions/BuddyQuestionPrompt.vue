@@ -29,6 +29,7 @@ const multiline = computed(() => props.content.includes('\n'))
       :write-clipboard-text="actions.writeClipboardText"
       :open-web-link="actions.openWebLink"
       :file-link-menu="actions.fileLinkMenu"
+      :web-link-menu="actions.webLinkMenu"
       :on-link-error="actions.onLinkError"
       @open-link="actions.previewFile"
     />

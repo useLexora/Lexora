@@ -17,6 +17,7 @@ export function useChatQuoteNavigation(options: {
   revealMessage: (messageId: string) => Promise<void>
   loadQuote: (messageId: string, quoteId: string) => Promise<BuddyMessageQuote | null>
   openSource: (source: BuddyMessageQuote['source']) => Promise<'opened' | 'unavailable' | 'cancelled'>
+  locateExternal?: (quote: BuddyMessageQuote) => Promise<boolean>
 }) {
   const message = useMessage()
   const { t } = useBuddyI18n(options.language)
@@ -52,25 +53,43 @@ export function useChatQuoteNavigation(options: {
     return true
   }
 
+  async function revealLocal(value: BuddyMessageQuote, active: () => boolean = () => true): Promise<'located' | 'unavailable' | 'cancelled'> {
+    const request = ++generation
+    highlight.clear()
+    const current = () => request === generation && active()
+    try {
+      if (value.source.conversationId !== options.conversationId() || !current())
+        return current() ? 'unavailable' : 'cancelled'
+      const viewMode = options.viewMode()
+      if (viewMode !== 'canvas') {
+        await options.revealMessage(value.source.messageId)
+        if (!current() || options.viewMode() !== viewMode)
+          return 'cancelled'
+        if (highlightSource(value))
+          return 'located'
+      }
+      const result = await options.openSource(value.source)
+      if (!current() || result === 'cancelled')
+        return 'cancelled'
+      if (result === 'opened' && highlightSource(value))
+        return 'located'
+    }
+    catch {}
+    return current() ? 'unavailable' : 'cancelled'
+  }
+
   async function locate(value: BuddyMessageQuote): Promise<void> {
+    if (value.source.conversationId === options.conversationId()) {
+      const result = await revealLocal(value)
+      if (result === 'unavailable')
+        message.warning(t('desktop.chat.quoteSourceUnavailable'))
+      return
+    }
     const request = ++generation
     highlight.clear()
     try {
-      if (value.source.conversationId === options.conversationId()) {
-        const viewMode = options.viewMode()
-        if (viewMode !== 'canvas') {
-          await options.revealMessage(value.source.messageId)
-          if (request !== generation || options.viewMode() !== viewMode)
-            return
-          if (highlightSource(value))
-            return
-        }
-        const result = await options.openSource(value.source)
-        if (request !== generation || result === 'cancelled')
-          return
-        if (result === 'opened' && highlightSource(value))
-          return
-      }
+      if (await options.locateExternal?.(value))
+        return
     }
     catch {}
     if (request === generation)
@@ -94,5 +113,5 @@ export function useChatQuoteNavigation(options: {
       message.warning(t('desktop.chat.quoteSourceUnavailable'))
   }
 
-  return { locateStored }
+  return { locateStored, revealLocal }
 }

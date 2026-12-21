@@ -1,136 +1,76 @@
 package app.uselexora.mobile.notifications
 
+import app.uselexora.mobile.protocol.ConversationTarget
 import org.json.JSONObject
+import java.time.Instant
 
 internal enum class TaskNotificationKind(val tag: String) {
-    Approval("approval"),
-    Question("question"),
-    Result("result"),
+    Approval("approval"), Question("question"), Result("result"),
 }
 
 internal data class TaskNotificationState(
-    val conversationId: String,
+    val kind: TaskNotificationKind,
+    val objectId: String,
+    val target: ConversationTarget,
     val title: String?,
-    val activity: String,
-    val unread: Boolean,
-    val lastRunStatus: String?,
-    val resultRunId: String?,
-    val resultBranchId: String?,
-    val pendingQuestionCount: Int,
     val preview: String?,
-    val lastActivityAt: Long?,
+    val failed: Boolean,
+    val expiresAt: Instant?,
 ) {
-    val awaitingApproval: Boolean get() = activity == "awaiting_approval"
-    val awaitsAnswer: Boolean get() = pendingQuestionCount > 0
-    val finished: Boolean get() = lastRunStatus == "completed" || lastRunStatus == "failed"
-    val failed: Boolean get() = lastRunStatus == "failed"
+    val id = "${kind.tag}:$objectId"
 
     companion object {
-        fun from(item: JSONObject): TaskNotificationState? {
-            val conversationId = item.optString("id")
-            if (conversationId.isEmpty() || conversationId == "null") return null
-            return TaskNotificationState(
-                conversationId = conversationId,
-                title = item.optString("title").takeUnless { it.isEmpty() || it == "null" },
-                activity = item.optString("activity"),
-                unread = item.optBoolean("unread"),
-                lastRunStatus = item.optString("lastRunStatus").takeUnless { it.isEmpty() || it == "null" },
-                resultRunId = item.optString("resultRunId").takeUnless { it.isEmpty() || it == "null" },
-                resultBranchId = item.optString("resultBranchId").takeUnless { it.isEmpty() || it == "null" },
-                pendingQuestionCount = item.optInt("pendingQuestionCount"),
-                preview = item.optString("previewText").takeUnless { it.isEmpty() || it == "null" },
-                lastActivityAt = runCatching { java.time.Instant.parse(item.getString("lastActivityAt")).toEpochMilli() }.getOrNull(),
-            )
+        fun from(item: JSONObject): TaskNotificationState {
+            val kind = TaskNotificationKind.entries.first { it.tag == item.getString("kind") }
+            val objectId = item.getString(when (kind) {
+                TaskNotificationKind.Approval -> "approvalId"
+                TaskNotificationKind.Question -> "requestId"
+                TaskNotificationKind.Result -> "resultRunId"
+            })
+            val expires = when (kind) {
+                TaskNotificationKind.Approval -> Instant.parse(item.getString("expiresAt"))
+                TaskNotificationKind.Result -> Instant.parse(item.getString("occurredAt")).plusSeconds(600)
+                TaskNotificationKind.Question -> null
+            }
+            return TaskNotificationState(kind, objectId, ConversationTarget.fromTarget(item), item.opt("title") as? String,
+                item.opt("previewText") as? String, item.optString("status") == "failed", expires).also {
+                require(it.id == item.getString("id"))
+            }
         }
     }
 }
 
-internal sealed interface TaskNotificationEvent {
-    val conversationId: String
-    val kind: TaskNotificationKind
-
-    data class Show(
-        override val conversationId: String,
-        override val kind: TaskNotificationKind,
-        val title: String?,
-        val preview: String?,
-        val branchId: String?,
-        val runId: String?,
-        val failed: Boolean,
-    ) : TaskNotificationEvent
-
-    data class Retract(override val conversationId: String, override val kind: TaskNotificationKind) : TaskNotificationEvent
+internal data class AttentionBaseline(val active: Set<String>, val recent: List<String>) {
+    fun advance(ids: Set<String>): AttentionBaseline = if (active == ids) this else
+        AttentionBaseline(ids, ((recent - ids) + (active - ids)).distinct().takeLast(400))
 }
+
+internal data class AttentionUpdate(
+    val next: AttentionBaseline,
+    val retain: Set<String>,
+    val retract: Set<String>,
+    val show: List<TaskNotificationState>,
+    val silent: Boolean,
+)
 
 internal object TaskNotificationPolicy {
-    const val RECENT_RESULT_WINDOW_MS = 10 * 60 * 1000L
-
-    fun runKey(conversationId: String, runId: String): String = "$conversationId\u0000$runId"
-
-    fun evaluate(
-        previous: List<TaskNotificationState>?,
-        current: List<TaskNotificationState>,
-        preferences: NotificationPreferences,
-        quiet: Boolean,
-        nowMillis: Long,
-        muted: Set<String>,
-        notifiedRuns: Set<String>,
-    ): List<TaskNotificationEvent> {
-        val earlier = previous?.associateBy { it.conversationId }
-        val events = mutableListOf<TaskNotificationEvent>()
-
-        for (state in current) {
-            val before = earlier?.get(state.conversationId)
-            val first = before == null
-            fun announce(): Boolean = !quiet && (!first || recent(state, nowMillis))
-
-            val approval = wantsApproval(state, preferences, muted)
-            val approvalBefore = before != null && wantsApproval(before, preferences, muted)
-            if (approval && !approvalBefore && announce())
-                events += TaskNotificationEvent.Show(state.conversationId, TaskNotificationKind.Approval, state.title, state.preview,
-                    state.resultBranchId, null, false)
-            if (approvalBefore && !approval) events += TaskNotificationEvent.Retract(state.conversationId, TaskNotificationKind.Approval)
-
-            val question = wantsAnswer(state, preferences, muted)
-            val questionBefore = before != null && wantsAnswer(before, preferences, muted)
-            if (question && !questionBefore && announce())
-                events += TaskNotificationEvent.Show(state.conversationId, TaskNotificationKind.Question, state.title, state.preview,
-                    state.resultBranchId, null, false)
-            if (questionBefore && !question) events += TaskNotificationEvent.Retract(state.conversationId, TaskNotificationKind.Question)
-
-            val result = wantsResult(state, preferences, muted, notifiedRuns)
-            val resultBefore = before != null && wantsResult(before, preferences, muted, notifiedRuns)
-            if (result && !resultBefore && announce())
-                events += TaskNotificationEvent.Show(state.conversationId, TaskNotificationKind.Result, state.title, state.preview,
-                    state.resultBranchId, state.resultRunId, state.failed)
-            if (resultBefore && !result) events += TaskNotificationEvent.Retract(state.conversationId, TaskNotificationKind.Result)
+    fun evaluate(previous: AttentionBaseline?, items: List<TaskNotificationState>, snapshot: Boolean,
+        preferences: NotificationPreferences, quiet: Boolean, muted: Set<String>, viewing: ConversationTarget?,
+        now: Instant, previouslyNotifiedResult: (TaskNotificationState) -> Boolean = { false }): AttentionUpdate {
+        val ids = items.mapTo(mutableSetOf()) { it.id }
+        val eligible = items.filter { item ->
+            (item.expiresAt == null || item.expiresAt > now) && item.target.conversationId !in muted && when (item.kind) {
+                TaskNotificationKind.Approval -> preferences.approvals
+                TaskNotificationKind.Question -> preferences.questions
+                TaskNotificationKind.Result -> if (item.failed) preferences.failed else preferences.completed
+            }
         }
-
-        earlier?.forEach { (conversationId, before) ->
-            if (current.any { it.conversationId == conversationId }) return@forEach
-            if (before.awaitingApproval) events += TaskNotificationEvent.Retract(conversationId, TaskNotificationKind.Approval)
-            if (before.awaitsAnswer) events += TaskNotificationEvent.Retract(conversationId, TaskNotificationKind.Question)
-            if (before.unread && before.resultRunId != null) events += TaskNotificationEvent.Retract(conversationId, TaskNotificationKind.Result)
+        val retain = eligible.mapTo(mutableSetOf()) { it.id }
+        val show = if (previous == null || quiet) emptyList() else eligible.filter {
+            it.id !in previous.active && it.id !in previous.recent && it.target != viewing &&
+                (it.kind != TaskNotificationKind.Result || !previouslyNotifiedResult(it))
         }
-        return events
-    }
-
-    private fun recent(state: TaskNotificationState, nowMillis: Long): Boolean {
-        val at = state.lastActivityAt ?: return false
-        return nowMillis - at in 0..RECENT_RESULT_WINDOW_MS
-    }
-
-    private fun wantsApproval(state: TaskNotificationState, preferences: NotificationPreferences, muted: Set<String>): Boolean =
-        preferences.approvals && state.conversationId !in muted && state.awaitingApproval
-
-    private fun wantsAnswer(state: TaskNotificationState, preferences: NotificationPreferences, muted: Set<String>): Boolean =
-        preferences.questions && state.conversationId !in muted && state.awaitsAnswer
-
-    private fun wantsResult(state: TaskNotificationState, preferences: NotificationPreferences, muted: Set<String>, notifiedRuns: Set<String>): Boolean {
-        val enabled = if (state.failed) preferences.failed else preferences.completed
-        if (!enabled || state.conversationId in muted) return false
-        if (!state.unread || !state.finished) return false
-        val run = state.resultRunId ?: return false
-        return runKey(state.conversationId, run) !in notifiedRuns
+        return AttentionUpdate(previous?.advance(ids) ?: AttentionBaseline(ids, emptyList()), retain,
+            previous?.active.orEmpty() - retain, show, silent = snapshot)
     }
 }

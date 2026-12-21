@@ -1,12 +1,15 @@
 import type { StorageProgress, StorageUsage, StorageUsageCategoryId, StorageUsageDetailId } from '../../shared/storage/storageApi'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, readdir, readlink, statfs, symlink, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
+import { storageBackupPathCategory } from '../../shared/diagnostics/storageBackupFailure'
 import { storageUsageDetails } from '../../shared/storage/storageApi'
 import { ensurePrivateDirectories } from '../filesystem/privateDirectories'
+import { rawFs, rawFsPromises } from './rawFs'
 import { chromiumCacheEntry, chromiumTransientEntry } from './storageCopyPolicy'
 import { containsStoragePath, isMissing, storageError, syncStorageDirectory } from './storageFiles'
+
+const { createReadStream } = rawFs
+const { lstat, mkdir, open, readdir, readlink, statfs, symlink, unlink } = rawFsPromises
 
 export interface StorageEntry {
   path: string
@@ -39,7 +42,7 @@ export async function* walkStorage(root: string, exclude: (path: string) => bool
       yield { path, size: metadata.size, link: null, mtimeMs: metadata.mtimeMs, directory: false, executable: !!(metadata.mode & 0o111) }
     }
     else {
-      throw storageError('STORAGE_SPECIAL_FILE')
+      throw storageError('STORAGE_SPECIAL_FILE', { category: storageBackupPathCategory(path) })
     }
   }
 }
@@ -80,6 +83,7 @@ export async function copyStorageTree(source: string, target: string, options: {
   privateDirectoriesExecutable?: string
   plan?: StorageCopyPlan
   overwrite?: boolean
+  deferCopyVerification?: (relativePath: string, sha256: string) => void
 }): Promise<void> {
   const { entries, totalBytes } = options.plan ?? await planStorageCopy(source, options)
   await ensurePrivateDirectories([target], options.privateDirectoriesExecutable)
@@ -116,14 +120,14 @@ export async function copyStorageTree(source: string, target: string, options: {
     else {
       const before = await lstat(from)
       if (!before.isFile() || before.size !== entry.size || before.mtimeMs !== entry.mtimeMs)
-        throw storageError('STORAGE_SOURCE_CHANGED')
+        throw storageError('STORAGE_SOURCE_CHANGED', { category: storageBackupPathCategory(entry.path), stage: 'before_open' })
       const input = await open(from, 'r')
       const output = await open(to, options.overwrite ? 'w' : 'wx', before.mode & 0o777)
       const expected = createHash('sha256')
       try {
         const opened = await input.stat()
         if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size || opened.mtimeMs !== before.mtimeMs)
-          throw storageError('STORAGE_SOURCE_CHANGED')
+          throw storageError('STORAGE_SOURCE_CHANGED', { category: storageBackupPathCategory(entry.path), stage: 'opened_stat' })
         const buffer = new Uint8Array(1024 * 1024)
         while (true) {
           options.signal.throwIfAborted()
@@ -150,12 +154,15 @@ export async function copyStorageTree(source: string, target: string, options: {
         await output.sync()
         const after = await input.stat()
         if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
-          throw storageError('STORAGE_SOURCE_CHANGED')
+          throw storageError('STORAGE_SOURCE_CHANGED', { category: storageBackupPathCategory(entry.path), stage: 'after_copy' })
       }
       finally {
         await Promise.all([input.close(), output.close()])
       }
-      if (await hashStorageFile(to, options.signal) !== expected.digest('hex'))
+      const digest = expected.digest('hex')
+      if (options.deferCopyVerification)
+        options.deferCopyVerification(entry.path, digest)
+      else if (await hashStorageFile(to, options.signal) !== digest)
         throw storageError('STORAGE_COPY_INVALID')
     }
     files++

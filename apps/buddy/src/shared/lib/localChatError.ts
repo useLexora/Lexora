@@ -3,13 +3,16 @@ import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 
 import { translateBuddy } from '@/i18n/buddyI18n'
 
+export function readChatCommandFailure(error: unknown) {
+  return error instanceof Error ? parseLocalChatPublicError(error.message) : null
+}
+
 export function isProviderLoginCancelled(error: unknown): boolean {
-  return error instanceof Error
-    && parseLocalChatPublicError(error.message)?.code === 'PROVIDER_LOGIN_CANCELLED'
+  return readChatCommandFailure(error)?.code === 'PROVIDER_LOGIN_CANCELLED'
 }
 
 export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLocale): string {
-  const parsed = error instanceof Error ? parseLocalChatPublicError(error.message) : null
+  const parsed = readChatCommandFailure(error)
   if (!parsed)
     return translateBuddy(language, 'desktop.chat.unknownError')
 
@@ -30,11 +33,17 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     CREDENTIAL_STORE_FAILURE: 'desktop.error.credentialStoreFailure',
     CREDENTIAL_STORE_UNAVAILABLE: 'desktop.error.credentialStore',
     DIRECTORY_NOT_AUTHORIZED: 'desktop.error.directoryNotAuthorized',
+    WORKSPACE_CONNECTION_FAILED: 'desktop.error.workspaceConnectionFailed',
+    WORKSPACE_HOST_DISABLED: 'desktop.error.workspaceHostDisabled',
+    WORKSPACE_IDENTITY_CHANGED: 'desktop.error.workspaceIdentityChanged',
+    WORKSPACE_DIRECTORY_UNAVAILABLE: 'desktop.error.workspaceDirectoryUnavailable',
+    WORKSPACE_RUNTIME_UNAVAILABLE: 'desktop.error.workspaceRuntimeUnavailable',
     BUDDY_DELETED: 'desktop.error.buddyDeleted',
     BUDDY_DISABLED: 'desktop.error.buddyDisabled',
     BUDDY_NOT_ACTOR: 'desktop.error.buddyNotActor',
     BUDDY_NOT_MEMBER: 'desktop.error.buddyNotMember',
     BUDDY_LEADER_PROTECTED: 'desktop.error.buddyLeaderProtected',
+    BUDDY_GALLERY_FULL: 'onboarding.galleryFull',
     BUDDY_INVALID_NPC_BINDING: 'desktop.error.buddyInvalidNpcBinding',
     BUDDY_CAPABILITY_UNAVAILABLE: 'desktop.error.buddyCapabilityUnavailable',
     MCP_MANAGED_READ_ONLY: 'desktop.error.mcpManagedReadOnly',
@@ -46,6 +55,7 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     BUDDY_RESET_UNAVAILABLE: 'desktop.error.buddyResetUnavailable',
     BUDDY_CONFLICT: 'desktop.error.buddyConflict',
     BUDDY_NOT_FOUND: 'desktop.error.buddyNotFound',
+    COMMAND_NOT_ACCEPTED: 'desktop.chat.commandNotAccepted',
     COMMAND_RESULT_UNKNOWN: 'desktop.chat.commandResultUnknown',
     SOURCE_CHANGED: 'desktop.chat.objectChanged',
     QUEUE_CHANGED: 'desktop.chat.objectChanged',
@@ -59,7 +69,7 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     CONVERSATION_QUEUE_NOT_EMPTY: 'desktop.error.conversationQueueNotEmpty',
     CONVERSATION_SPACE_CONFLICT: 'desktop.error.conversationSpaceConflict',
     EVENT_LOG_CORRUPTED: 'desktop.error.taskRecoveryRequired',
-    MUTATION_RESOURCE_UNSAFE: 'desktop.error.resourceRecoveryRequired',
+    MUTATION_RESOURCE_UNSAFE: 'desktop.error.taskMoveSessionNotClosed',
     FILE_CONFLICT: 'desktop.chat.unknownError',
     FILE_RECOVERY_REQUIRED: 'desktop.error.fileRecoveryRequired',
     FILE_OPERATION_CANCELLED: 'desktop.chat.unknownError',

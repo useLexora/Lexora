@@ -80,7 +80,7 @@ pub fn run(path: &Path) -> io::Result<std::convert::Infallible> {
         "APPDATA",
         "LOCALAPPDATA",
     ];
-    for key in NAMES {
+    for &key in NAMES {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
@@ -95,6 +95,8 @@ pub fn run(path: &Path) -> io::Result<std::convert::Infallible> {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 
+        inherit_windows_architecture(&mut command, |key| env::var_os(key))?;
+        capture_windows_host_shell_directories(&mut command, |key| env::var_os(key))?;
         command.creation_flags(DETACHED_PROCESS);
         let _job = crate::runtime_guard::guard_current_process()
             .map_err(|_| io::ErrorKind::PermissionDenied)?;
@@ -108,3 +110,39 @@ pub fn run(path: &Path) -> io::Result<std::convert::Infallible> {
         }
     }
 }
+
+#[cfg(any(windows, test))]
+fn inherit_windows_architecture(
+    command: &mut Command,
+    parent: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<()> {
+    let names: [&str; 2] = serde_json::from_str(include_str!(
+        "../../../shared/platform/windowsArchitectureEnvironment.json"
+    ))?;
+    for name in names {
+        if let Some(value) = parent(name) {
+            command.env(name, value);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn capture_windows_host_shell_directories(
+    command: &mut Command,
+    parent: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<()> {
+    let names: [&str; 4] = serde_json::from_str(include_str!(
+        "../../../shared/platform/windowsHostShellDirectories.json"
+    ))?;
+    for name in names {
+        if let Some(value) = parent(name) {
+            command.env(format!("LEXORA_HOST_SHELL_{name}"), value);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../__tests__/service_launcher_environment.rs"]
+mod tests;

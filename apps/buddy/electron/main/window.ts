@@ -1,12 +1,17 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
-import type { DesktopWindowState } from '../shared/desktopApi'
+import type { DesktopWindowControls } from '../shared/desktopWindowControls'
 import type { DesktopWindowPlacement } from './desktopWindowState'
+import type { DesktopWindowColors } from './windowAppearance'
 import { join } from 'node:path'
 import { BrowserWindow, Menu, shell } from 'electron'
-import { DESKTOP_IPC_CHANNELS } from '../shared/desktopApi'
+import { DESKTOP_IPC_CHANNELS, WORKBENCH_DOCUMENT_ARGUMENT } from '../shared/desktopApi'
+import { installContentWindows, updateContentWindowsAppearance } from './contentWindows'
 import { createDesktopContextMenuTemplate } from './desktopContextMenu'
-import { isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
+import { desktopRendererDocumentUrl, isAllowedExternalUrl, isAllowedRendererNavigation } from './security/navigationPolicy'
 import { microphoneAllowed } from './speech/microphonePermission'
+import { applyWindowFrameAppearance, desktopWindowFrame, electronThemeColor, readDesktopWindowState } from './windowAppearance'
+
+export { readDesktopWindowState } from './windowAppearance'
 
 export interface CreateDesktopWindowOptions {
   appName: string
@@ -16,7 +21,8 @@ export interface CreateDesktopWindowOptions {
   onPlacementChanged?: (placement: DesktopWindowPlacement) => void
   placement?: DesktopWindowPlacement | null
   rendererUrl: string | null
-  backgroundColor?: string
+  colors: DesktopWindowColors
+  controls: DesktopWindowControls
   showOnReady?: boolean
 }
 
@@ -25,10 +31,8 @@ export interface DesktopWindowHandle {
   window: BrowserWindow
 }
 
-const DARK_WINDOW_BACKGROUND = '#171816'
-const LIGHT_WINDOW_BACKGROUND = '#f5f4f1'
-
 export function createDesktopWindow(options: CreateDesktopWindowOptions): DesktopWindowHandle {
+  const rendererDocument = desktopRendererDocumentUrl(options.rendererUrl)
   const windowOptions: BrowserWindowConstructorOptions = {
     width: options.placement?.width ?? 1280,
     height: options.placement?.height ?? 820,
@@ -37,14 +41,15 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
     minWidth: 980,
     minHeight: 640,
     autoHideMenuBar: true,
-    backgroundColor: options.backgroundColor ?? LIGHT_WINDOW_BACKGROUND,
-    frame: false,
+    backgroundColor: electronThemeColor(options.colors.canvas),
+    ...desktopWindowFrame(options.controls, options.colors),
     icon: options.iconPath,
     show: false,
     title: options.appName,
     webPreferences: {
       devTools: true,
       preload: join(__dirname, '../preload/index.cjs'),
+      additionalArguments: [`${WORKBENCH_DOCUMENT_ARGUMENT}${rendererDocument}`],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -109,13 +114,29 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
       clearTimeout(placementTimer)
   })
 
+  const hideToTray = () => {
+    window.hide()
+    options.onHidden?.()
+  }
+  let hideAfterFullscreen = false
   window.on('close', (event) => {
     if (options.isQuitting())
       return
 
     event.preventDefault()
-    window.hide()
-    options.onHidden?.()
+    if (hideAfterFullscreen)
+      return
+    if (options.controls === 'macos-traffic-lights' && window.isFullScreen()) {
+      hideAfterFullscreen = true
+      window.once('leave-full-screen', () => {
+        hideAfterFullscreen = false
+        if (!window.isDestroyed() && !options.isQuitting())
+          hideToTray()
+      })
+      window.setFullScreen(false)
+      return
+    }
+    hideToTray()
   })
 
   window.once('ready-to-show', () => {
@@ -125,12 +146,7 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
       window.show()
   })
 
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url))
-      void shell.openExternal(url)
-
-    return { action: 'deny' }
-  })
+  installContentWindows(window, rendererDocument, options.isQuitting, { controls: options.controls, colors: options.colors, iconPath: options.iconPath })
 
   window.webContents.on('will-navigate', (event, url) => {
     if (isAllowedRendererNavigation(url, trustedRendererUrl))
@@ -153,25 +169,13 @@ export function createDesktopWindow(options: CreateDesktopWindowOptions): Deskto
   return {
     window,
     async load() {
-      if (options.rendererUrl) {
-        trustedRendererUrl = new URL('/', options.rendererUrl).toString()
-        await window.loadURL(`${trustedRendererUrl}#/tasks`)
-        return
-      }
-
-      trustedRendererUrl = 'lexora-app://renderer/index.html'
+      trustedRendererUrl = rendererDocument
       await window.loadURL(`${trustedRendererUrl}#/tasks`)
     },
   }
 }
 
-export function applyDesktopWindowAppearance(window: BrowserWindow, dark: boolean): void {
-  const color = dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND
-  window.setBackgroundColor(color)
-}
-
-export function readDesktopWindowState(window: BrowserWindow): DesktopWindowState {
-  return {
-    isMaximized: window.isMaximized(),
-  }
+export function applyDesktopWindowAppearance(window: BrowserWindow, colors: DesktopWindowColors, controls: DesktopWindowControls): void {
+  applyWindowFrameAppearance(window, colors, controls)
+  updateContentWindowsAppearance(window, colors, controls)
 }

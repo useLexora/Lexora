@@ -51,6 +51,7 @@ export function presentChatActivityLayout(nodes: ChatAgentActivityGroup['nodes']
       ? first
       : {
           ...first,
+          ...(reasoning.some(node => node.deferred) ? { deferred: reasoning.flatMap(node => node.deferred ?? []) } : {}),
           text: reasoning.map(node => node.text).filter(text => text.trim()).join('\n\n'),
           status: reasoning.some(node => node.status === 'running')
             ? 'running'

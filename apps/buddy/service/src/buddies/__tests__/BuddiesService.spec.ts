@@ -43,7 +43,7 @@ describe('companion profiles', () => {
     service.dispose()
     service = new BuddiesService(createBuddyRepository(database))
     expect(service.get(initial.id).settings).toEqual(settings)
-    expect(service.list().buddies.find(buddy => buddy.id === initial.id)?.settings).toEqual(settings)
+    expect(service.list().buddies.find(buddy => buddy.id === initial.id)?.settings).toEqual({ model: settings.model })
     const other = await service.create({ name: 'Other' })
     expect(other.settings).toEqual(DEFAULT_BUDDY_SETTINGS)
     const selected = await service.update({ buddyId: other.id, expectedRevision: other.revision, settings })
@@ -56,7 +56,7 @@ describe('companion profiles', () => {
     const updated = await service.update({ buddyId: initial.id, expectedRevision: initial.revision, name: '小海' })
     service.dispose()
     service = new BuddiesService(createBuddyRepository(database))
-    expect(service.list()).toEqual({ buddies: initialCatalog.buddies.map(buddy => buddy.id === initial.id ? updated : buddy), defaultBuddyId: BUILTIN_BUDDY_ID, revision: initialCatalog.revision + 1 })
+    expect(service.list()).toEqual({ buddies: initialCatalog.buddies.map(buddy => buddy.id === initial.id ? { ...buddy, name: updated.name, updatedAt: updated.updatedAt, revision: updated.revision } : buddy), defaultBuddyId: BUILTIN_BUDDY_ID, revision: initialCatalog.revision + 1 })
     expect(updated).toMatchObject({ id: initial.id, name: '小海', revision: initial.revision + 1, avatar: null })
   })
 

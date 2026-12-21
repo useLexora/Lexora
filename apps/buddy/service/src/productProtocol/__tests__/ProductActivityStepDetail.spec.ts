@@ -5,7 +5,7 @@ import { expect, it } from 'vitest'
 import { productReadActivityStepDetailResultSchema, STEP_DETAIL_TEXT_LIMIT } from '../../../../shared/productProtocol/activityStepDetail'
 import { seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
 import { openBuddyMigrationCandidate } from '../../storage/database'
-import { readActivityStepDetail } from '../ProductActivityStepDetail'
+import { readActivityImage, readActivityStepDetail } from '../ProductActivityStepDetail'
 import { ProductContentReferences } from '../ProductContentReferences'
 import { ProductReadViews } from '../ProductReadViews'
 import { ProductTurnWindow } from '../ProductTurnWindow'
@@ -71,6 +71,20 @@ it('reads only the selected public occurrence; watches contiguous published prev
     expect(preview.text).not.toMatch(/secret-from-split|progress 100/)
     event(190, 'tool.updated', { presentationDelta: { card: 'terminal', outputStart: offset, outputDelta: '\nlatest', truncated: false } }, 'long')
     expect(read(long, preview.revision).text).toContain('latest')
+
+    const image = { card: 'image', prompt: 'Edit token=secretValue', description: null, status: 'completed', artifactIds: ['output'], generatedCount: 1, reference: { mode: 'sources', sources: [{ kind: 'file', name: 'local.png' }, { kind: 'attachment', id: 'original' }] } }
+    const toolName = 'lexora_image_generate'
+    event(191, 'tool.started', { toolName, presentation: image }, 'image')
+    const imageStep = { ...group, stepId: turns.steps(group).items.at(-1)!.id }
+    expect(readActivityImage(db, turns, imageStep)).toBeNull()
+    event(192, 'tool.completed', { toolName, presentation: image }, 'image')
+    event(193, 'tool.completed', { toolName, presentation: { ...image, artifactIds: ['another'] } }, 'other-image')
+    const card = readActivityImage(db, turns, imageStep)
+    expect(card).toMatchObject({ reference: image.reference, artifactIds: ['output'] })
+    expect(JSON.stringify(card)).not.toMatch(/secretValue|RAW PARAMS|RAW LOG/)
+    expect(readActivityImage(db, turns, { ...imageStep, runId: 'private' })).toBeNull()
+    expect(readActivityImage(db, turns, { ...imageStep, groupId: 'wrong' })).toBeNull()
+    expect(readActivityImage(db, turns, long)).toBeNull()
   }
   finally {
     db.close()

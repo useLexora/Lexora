@@ -41,6 +41,8 @@ export class PluginAuthoringService {
   build(context: BuddyCapabilityContext, toolCallId: string, input: { source: string, output: string, review?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown> & { ok: boolean }> {
     if (this.#stop.signal.aborted)
       return Promise.resolve({ ok: false, code: 'EXTENSION_HOST_STOPPED', diagnostics: [] })
+    if (context.linuxWorkspace)
+      return Promise.resolve({ ok: false, code: 'EXTENSION_BUILD_REQUIRES_LOCAL_WORKSPACE', diagnostics: [] })
     const pending = Promise.resolve().then(() => this.#build(context, toolCallId, input, signal)).finally(() => this.#pending.delete(pending))
     this.#pending.add(pending)
     return pending

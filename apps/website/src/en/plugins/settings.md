@@ -15,6 +15,63 @@ Items support boolean, string, number, select and model values with valid defaul
 
 Register configuration.onChange for immediate application and return a Promise that resolves when applying finishes. The ordinary configuration:changed event only observes saved data. Missing handlers, failure or timeout can cause the host to restart the plugin with the saved configuration.
 
+## Translate plugin listings and settings
+
+Add `localizations` at the top level of `extension.json` for `zh-CN` or `en-US`. Keep the original fields. Each missing translation falls back to its original, so you can translate a description and tags without changing a brand name. Marketplace search matches both originals and translations. Publish the same manifest in the catalog and the package.
+
+This example demonstrates the settings UI only. It does not send reminders. The original text is Chinese, so only English translations are needed.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "example.reminder",
+  "name": "喝水提醒",
+  "description": "定时提醒你喝水。",
+  "tags": ["健康", "提醒"],
+  "version": "1.0.0",
+  "apiVersion": 3,
+  "engines": { "lexora": ">=0.16.2" },
+  "contributes": {
+    "settings": {
+      "modules": [{ "id": "example.reminder.page", "title": "喝水提醒", "section": "integrations" }],
+      "groups": [{ "id": "example.reminder.schedule", "module": "example.reminder.page", "title": "时间" }],
+      "items": [{
+        "id": "example.reminder.interval",
+        "group": "example.reminder.schedule",
+        "key": "interval",
+        "type": "select",
+        "title": "间隔",
+        "description": "多久提醒一次？",
+        "default": "30m",
+        "options": [{ "value": "30m", "label": "半小时" }, { "value": "1h", "label": "一小时" }]
+      }]
+    }
+  },
+  "localizations": {
+    "en-US": {
+      "name": "Water Reminder",
+      "description": "Get regular reminders to drink water.",
+      "tags": ["Health", "Reminders"],
+      "settings": {
+        "example.reminder.page": { "title": "Water Reminder" },
+        "example.reminder.schedule": { "title": "Schedule" },
+        "example.reminder.interval": {
+          "title": "Interval",
+          "description": "How often should you be reminded?",
+          "optionLabels": { "30m": "Half an hour", "1h": "One hour" }
+        }
+      }
+    }
+  }
+}
+```
+
+Translated `tags` replace the entire list. Match settings by their full plugin-owned `id`. Modules and groups accept a translated `title`; items also accept a `description`. Select labels match by `value` and fall back individually. Switching languages changes “半小时” to “Half an hour” but keeps the stored value `30m`.
+
+For color themes, add `"themeLabels": { "example.ocean.light": "Sea Salt" }` to a locale entry. Use the full ID from `contributes.themes` to translate the theme name in Appearance.
+
+In a custom view, render with `context.environment.language` and use `context.onEnvironmentChange` to update the content and header actions.
+
 ## Custom settings header actions
 
 A module's `view` may reference its own resource-free page view. Supporting hosts expose `ViewContext.setSettingsHeaderActions([{id,title,icon?,disabled?,progress?}])` and `onSettingsHeaderAction(id => ...)`. The host renders buttons beside the settings title; clicks return only to the originating view, which owns navigation.

@@ -11,6 +11,7 @@ import { extensionConditionDefinitionSchema } from './extensionConditions.ts'
 import { extensionDataSourceSchema } from './extensionData.ts'
 import { extensionAuthorSchema } from './extensionIdentity.ts'
 import { inferenceContributionSchema, inferenceOriginSchema } from './extensionInference.ts'
+import { extensionLocalizationsSchema, extensionMetadataLocalizationsSchema, validateExtensionLocalizations } from './extensionLocalization.ts'
 import { extensionMcpConnectorContributionSchema } from './extensionMcpConnectors.ts'
 import { extensionPathSchema } from './extensionPath.ts'
 import { extensionSettingsGroups, extensionSettingsModules, extensionSettingsSchema, validateExtensionSetting } from './extensionSettings.ts'
@@ -104,6 +105,7 @@ export const extensionPermissionsSchema = z.object({
   localResources: z.boolean().default(false),
   resourceExport: z.boolean().default(false),
   fileEditing: z.boolean().default(false),
+  repositoryWrite: z.boolean().default(false),
   themeManagement: z.boolean().default(false),
   network: z.array(z.string().url().max(512).refine((value) => {
     const url = new URL(value)
@@ -121,6 +123,7 @@ export const extensionMetadataSchema = z.object({
   icon: extensionPathSchema.refine(value => /\.(?:svg|png|jpe?g|webp)$/i.test(value), 'Expected an SVG, PNG, JPEG or WebP icon').optional(),
   categories: z.array(z.string().min(1).max(40)).max(8).default([]),
   tags: z.array(z.string().min(1).max(40)).max(16).default([]),
+  localizations: extensionMetadataLocalizationsSchema,
   version: extensionVersionSchema,
   apiVersion: z.number().int().positive(),
   executionScope: extensionExecutionScopeSchema.optional(),
@@ -130,6 +133,7 @@ export type ExtensionMetadata = z.infer<typeof extensionMetadataSchema>
 
 export const extensionManifestSchema = extensionMetadataSchema.extend({
   schemaVersion: z.literal(1),
+  localizations: extensionLocalizationsSchema,
   format: z.enum(['compiled', 'source']).default('compiled'),
   apiVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(EXTENSION_API_VERSION)]),
   executionScope: extensionExecutionScopeSchema.default('desktop'),
@@ -157,7 +161,7 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     views: z.array(z.object({ id: contributionId, title: z.string().min(1).max(100), entry: extensionPathSchema, stateVersion: z.number().int().min(1).max(10000).default(1), resource: z.enum(['selected-file', 'optional-file', 'none']).default('selected-file'), location: z.enum(['context', 'page', 'window-overlay']).default('context'), when: workbenchConditionSchema.optional() }).strict()).max(16).default([]),
     fileHandlers: z.array(fileHandlerSchema).max(32).default([]),
     fileOpeners: z.array(legacyFileOpenerSchema).max(32).default([]),
-    launchers: z.array(z.object({ id: contributionId, title: z.string().min(1).max(100), view: contributionId }).strict()).max(16).default([]),
+    launchers: z.array(z.object({ id: contributionId, title: z.string().min(1).max(100), view: contributionId, target: z.enum(['files.sidebar', 'resource.header', 'resource.menu']).optional(), icon: z.enum(['branch', 'graph', 'folder', 'changes']).optional() }).strict()).max(16).default([]),
     placements: z.array(extensionPlacementSchema).max(16).default([]),
     navigation: z.object({ title: z.string().min(1).max(40), view: contributionId, showHeader: z.boolean().default(true), when: workbenchConditionSchema.optional() }).strict().optional(),
   }).transform(({ fileOpeners, ...contributes }) => ({
@@ -214,6 +218,8 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     issue('Agent capabilities and settings require API 3')
   if (manifest.permissions.legacyTaskCleanup && (manifest.apiVersion < 5 || manifest.executionScope !== 'desktop' || (!manifest.contributes.views.length && !manifest.contributes.menus.some(menu => menu.target === 'extension.actions'))))
     context.addIssue({ code: 'custom', message: 'Legacy task cleanup requires API 5 and a desktop view or plugin action' })
+  if (manifest.permissions.repositoryWrite && (manifest.apiVersion < 4 || !manifest.permissions.data.includes('repository.changes') || !manifest.contributes.launchers.some(launcher => launcher.target === 'files.sidebar')))
+    issue('Repository writes require API 4, repository changes and a file sidebar')
   if (manifest.apiVersion < 4 && (manifest.permissions.references || manifest.permissions.fileEditing))
     issue('References and file editing require API 4')
   if (manifest.apiVersion < 4 && (manifest.contributes.fileHandlers.length || manifest.contributes.launchers.length || manifest.contributes.views.some(view => view.resource === 'optional-file')))
@@ -273,6 +279,7 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     if (condition.inputs.includes('runtime.task') && manifest.permissions.tasks === 'none')
       issue('Task conditions require task permission')
   }
+  validateExtensionLocalizations(manifest.localizations, manifest.contributes, issue)
   const keys = new Set<string>()
   for (const module of settings.modules) {
     if (module.view && !manifest.contributes.views.some(view => view.id === module.view && view.resource === 'none' && view.location === 'page'))
@@ -281,6 +288,8 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
       issue('Setting modules cannot combine a view with setting groups')
   }
   for (const group of settings.groups) {
+    if (group.program === 'git' && (!settings.modules.some(module => module.id === group.module && module.section === 'integrations') || !manifest.permissions.data.some(source => source === 'repository.changes' || source === 'repository.history')))
+      issue('Git executable settings require a repository data source and an owned integration module')
     if (!settings.modules.some(module => module.id === group.module) && !extensionSettingsModules.includes(group.module))
       issue('Setting groups must reference an owned or built-in module')
   }
@@ -382,6 +391,7 @@ export function addedExtensionPermissions(previous: ExtensionPermissions | undef
     ...(next.localResources && !previous?.localResources ? ['localResources'] : []),
     ...(next.resourceExport && !previous?.resourceExport ? ['resourceExport'] : []),
     ...(next.fileEditing && !previous?.fileEditing ? ['fileEditing'] : []),
+    ...(next.repositoryWrite && !previous?.repositoryWrite ? ['repositoryWrite'] : []),
     ...next.network.filter(origin => !previous?.network.includes(origin)).map(origin => `network:${origin}`),
   ]
 }

@@ -116,7 +116,7 @@ watch(step, focusHeading)
             </NButton>
             <span v-else class="text-[12px] text-muted">{{ t('onboarding.localProfile') }}</span>
             <NButton type="primary" size="large" :loading="busy" :disabled="disabled || (step === 0 && !canContinue)" @click="next">
-              {{ t(step === 2 ? replaying ? 'onboarding.save' : 'onboarding.finish' : step === 1 && !state.providers.models.value.length ? 'onboarding.skipModel' : 'onboarding.next') }}
+              {{ t(step === 2 ? replaying ? 'onboarding.save' : 'onboarding.finish' : step === 1 && !state.providers.chatModelCatalog.models.value.length ? 'onboarding.skipModel' : 'onboarding.next') }}
             </NButton>
           </footer>
         </div>

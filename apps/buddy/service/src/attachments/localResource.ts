@@ -1,6 +1,7 @@
 import type { BuddyLocalResource } from '../../../shared/conversation/localResource'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
+import { filePaths } from '../../../platform/filesystem/filePaths'
 import { buddyLocalResourceSchema, localResourcePathSchema } from '../../../shared/conversation/localResource'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
@@ -14,7 +15,7 @@ export async function inspectLocalResource(path: string): Promise<BuddyLocalReso
     throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
   let canonicalPath: string
   try {
-    canonicalPath = await realpath(path)
+    canonicalPath = await realpath(filePaths.resolveInput(path))
   }
   catch (cause) {
     throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause })

@@ -4,9 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
-import { createRunRepository } from '../../storage/runRepository'
 import { MutationCoordinator } from '../MutationCoordinator'
 import { createMutationEvidenceRepository } from '../mutationEvidenceRepository'
 import { MutationRecoveryService } from '../MutationRecoveryService'
@@ -78,16 +76,6 @@ function verificationGate() {
   return gate
 }
 
-function context(f: ReturnType<typeof fixture>) {
-  const conversations = createConversationRepository(f.database)
-  const runs = createRunRepository(f.database)
-  const now = new Date().toISOString()
-  conversations.create({ id: 'task', branchId: 'task', createdAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: 'Recovery' })
-  conversations.createMessage({ id: 'question', conversationId: 'task', branchId: 'task', role: 'user', runId: null, createdAt: now, content: { text: 'Fixture' } })
-  runs.create({ id: 'old-run', conversationId: 'task', branchId: 'task', triggeringMessageId: 'question', provider: 'fixture', model: 'fixture', purpose: 'chat', status: 'failed', startedAt: now, approvalPolicy: 'policy', executionProfile: 'workspace_write', piSessionFile: null })
-  return { conversations, runs }
-}
-
 describe('bounded mutation recovery scheduling', () => {
   it('starts immediately and continues bounded background checks without blocking new work', async () => {
     const f = fixture()
@@ -140,7 +128,7 @@ describe('bounded mutation recovery scheduling', () => {
     lease.release()
     await f.mutations.waitForSettlements()
     expect(effects).toEqual(['old', 'next'])
-    expect(f.evidence.relatedRuns('old')).toEqual(['next-run'])
+    expect(f.database.prepare('SELECT * FROM run_mutation_evidence WHERE related_run_id IS NOT NULL').all()).toEqual([])
     expect(f.repository.listUnreleased().map(item => item.invocationId)).toEqual(['old'])
     expect(f.mutations.getOwnedProcesses('old')).toEqual([{ processId: native('old'), settlement: 'unknown' }])
     await recovery.recheck()
@@ -280,8 +268,10 @@ describe('bounded mutation recovery scheduling', () => {
       },
     })
     await f.hazard('old')
-    if (kind === 'waived')
-      await expect(f.mutations.waiveHazard('old')).rejects.toThrow('NATIVE_RELEASE_FAILED')
+    if (kind === 'waived') {
+      f.database.prepare(`INSERT INTO run_mutation_evidence (invocation_id, kind, outcome, actor, reason, created_at)
+        VALUES ('old', 'waived', 'requested', 'user', 'USER_ACCEPTED_RISK', ?)`).run(new Date().toISOString())
+    }
     const recovery = f.recovery({ verify: async () => released })
     await recovery.start()
     await flush()
@@ -435,24 +425,6 @@ describe('bounded mutation recovery scheduling', () => {
     await checking
     expect(f.repository.listUnreleased()).toEqual([])
     expect(f.evidence.latest('old')).toMatchObject({ kind: 'quiesced', outcome: 'applied' })
-  })
-
-  it('revalidates a queued waiver after the same invocation becomes active', async () => {
-    const f = fixture()
-    await f.hazard('old')
-    const gate = verificationGate()
-    const recovery = f.recovery({ context: context(f), verify: async () => gate.promise })
-    const item = recovery.list({ conversationId: 'task' })[0]!
-    const checking = recovery.recheck()
-    const resolving = recovery.resolve({ conversationId: 'task', decision: 'waived', items: [item] })
-    const rejected = expect(resolving).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
-    await flush()
-    gate.resolve(active)
-    await checking
-    await rejected
-    expect(f.evidence.decision('old')).toBeNull()
-    expect(recovery.list({ conversationId: 'task' })[0]).toMatchObject({ status: 'active' })
-    expect(f.repository.listUnreleased()).toHaveLength(1)
   })
 
   it('allows new work immediately while historical verification keeps its background order', async () => {

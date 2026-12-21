@@ -3,18 +3,21 @@ import type { Node } from '@antv/x6'
 import type { ConversationCanvasData } from './conversationCanvasContext'
 import { Document20Regular, Keyboard20Regular, Wand20Regular } from '@vicons/fluent'
 import { useIntervalFn } from '@vueuse/core'
-import { NTooltip } from 'naive-ui'
 import { computed, inject, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { resolveBuddyAttachmentPreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { formatChatRunDuration } from '../../model/transcript/chatRunDuration'
+import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import BuddyArtifactCard from '../artifacts/BuddyArtifactCard.vue'
+import { executionStatus } from '../executions/executionPresentation'
 import ChatQuoteStrip from '../quotes/ChatQuoteStrip.vue'
 import BuddyChatTokenUsage from '../transcript/BuddyChatTokenUsage.vue'
 import { conversationCanvasActions, conversationCanvasRendering } from './conversationCanvasContext'
 
 const props = defineProps<{ node: Node }>()
+
 const actions = inject(conversationCanvasActions)!
 const { simplified, interacting } = inject(conversationCanvasRendering, {
   simplified: shallowRef(false),
@@ -33,6 +36,11 @@ const message = computed(() => data.value.message)
 const summary = computed(() => message.value.text.slice(0, 240).replace(/\s+/g, ' ').trim().slice(0, 160))
 const selected = computed(() => actions.selectedNodeId.value === message.value.id)
 const busy = computed(() => message.value.status === 'running' || message.value.status === 'queued')
+const tree = useExecutionTree()
+const waitingStatus = computed(() => {
+  const execution = message.value.status === 'running' && message.value.runId ? tree?.groups.value.byRun.get(message.value.runId) : null
+  return execution && (execution.waitingFor === 'user_answer' || execution.waitingFor === 'approval') ? executionStatus(execution, actions.language.value) : null
+})
 const label = computed(() => t(`desktop.canvas.${message.value.kind}`))
 const duration = computed(() => message.value.metadata
   ? formatChatRunDuration(message.value.metadata.startedAt, message.value.metadata.completedAt, now.value)
@@ -73,39 +81,39 @@ function open(event: MouseEvent) {
     @pointerdown.capture="pointerDown"
     @click="open"
   >
-    <div class="conversation-node__card" :class="{ 'buddy-border-beam': message.status === 'running' }">
+    <div class="conversation-node__card" :class="{ 'buddy-border-beam': message.status === 'running' && !waitingStatus }">
       <header class="conversation-node__header">
         <DesktopIcon class="conversation-node__role" :component="message.kind === 'answer' ? Wand20Regular : Keyboard20Regular" />
         <span v-if="message.toolCount" class="conversation-node__tools">{{ t('desktop.canvas.tools', { count: message.toolCount }) }}</span>
         <div class="conversation-node__trailing flex flex-none items-center gap-[6px] ml-auto">
           <span v-if="message.kind === 'draft'" class="conversation-node__status">{{ label }}</span>
-          <span v-if="message.status && message.status !== 'completed'" class="conversation-node__status" :class="message.status">{{ t(`desktop.canvas.${message.status}`) }}</span>
+          <span v-if="message.status && message.status !== 'completed'" class="conversation-node__status" :class="message.status">{{ waitingStatus ?? t(`desktop.canvas.${message.status}`) }}</span>
           <div v-if="!simplified && message.kind !== 'draft' && !busy" class="conversation-node__actions" role="toolbar" :aria-label="t('desktop.canvas.nodeActions')" @pointerdown.stop @mousedown.stop>
-            <NTooltip v-if="message.kind === 'question'" placement="top">
+            <ContentWindowTooltip v-if="message.kind === 'question'" placement="top">
               <template #trigger>
                 <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.chat.editMessage')" data-testid="canvas-node-edit" @click.stop="actions.edit(message.id)">
                   <DesktopIcon name="edit" />
                 </button>
               </template>
               {{ t('desktop.chat.editMessage') }}
-            </NTooltip>
+            </ContentWindowTooltip>
             <template v-else>
-              <NTooltip placement="top">
+              <ContentWindowTooltip placement="top">
                 <template #trigger>
                   <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.canvas.retry')" data-testid="canvas-node-retry" @click.stop="actions.retry(message.id)">
                     <DesktopIcon name="messageRetry" />
                   </button>
                 </template>
                 {{ t('desktop.canvas.retry') }}
-              </NTooltip>
-              <NTooltip v-if="message.status === 'completed' && message.messageId && message.canFollowup !== false" placement="top">
+              </ContentWindowTooltip>
+              <ContentWindowTooltip v-if="message.status === 'completed' && message.messageId && message.canFollowup !== false" placement="top">
                 <template #trigger>
-                  <button type="button" :disabled="!data.canMutate" :aria-label="t('desktop.chat.followup')" data-testid="canvas-node-followup" @click.stop="actions.followup(message.id)">
+                  <button type="button" :disabled="!actions.canBeginFollowup.value" :aria-label="t('desktop.chat.followup')" data-testid="canvas-node-followup" @click.stop="actions.followup(message.id)">
                     <DesktopIcon name="messageBranch" />
                   </button>
                 </template>
                 {{ t('desktop.chat.followup') }}
-              </NTooltip>
+              </ContentWindowTooltip>
             </template>
           </div>
         </div>
@@ -114,7 +122,7 @@ function open(event: MouseEvent) {
         <p v-if="summary" class="conversation-node__summary-text m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] leading-[1.65]">
           {{ summary }}
         </p>
-        <p v-else-if="busy || message.kind === 'draft'" class="my-[4px] mx-0 text-muted text-[12px] leading-[1.7]">
+        <p v-else-if="!waitingStatus && (busy || message.kind === 'draft')" class="my-[4px] mx-0 text-muted text-[12px] leading-[1.7]">
           {{ t(message.kind === 'draft' ? 'desktop.canvas.writeInComposer' : 'desktop.canvas.generating') }}
         </p>
       </div>
@@ -143,7 +151,7 @@ function open(event: MouseEvent) {
             {{ message.text }}
           </p>
         </div>
-        <p v-else-if="busy || message.kind === 'draft'" class="my-[4px] mx-0 text-muted text-[12px] leading-[1.7]">
+        <p v-else-if="!waitingStatus && (busy || message.kind === 'draft')" class="my-[4px] mx-0 text-muted text-[12px] leading-[1.7]">
           {{ t(message.kind === 'draft' ? 'desktop.canvas.writeInComposer' : 'desktop.canvas.generating') }}
         </p>
         <div v-if="message.artifactCount" class="conversation-node__artifacts">

@@ -6,7 +6,7 @@ import type { McpServerConfig } from './mcpSchemas'
 import { Client, SdkHttpError } from '@modelcontextprotocol/client'
 import { version } from '../../../../package.json'
 import { createMcpTransport } from './createMcpTransport'
-import { McpClientError, mcpErrorCode } from './mcpErrors'
+import { isMcpSessionRejection, McpClientError, mcpErrorCode } from './mcpErrors'
 import { waitForMcpOperation } from './waitForMcpOperation'
 
 export { McpClientError } from './mcpErrors'
@@ -28,6 +28,7 @@ export interface McpClientSessionOptions {
 export class McpClientSession {
   readonly #options: McpClientSessionOptions
   readonly #lifetime = new AbortController()
+  readonly #inFlightCalls = new Map<Client, { count: number, retired: boolean }>()
   #client: Client | null = null
   #closePromise: Promise<void> | null = null
   #connectPromise: Promise<void> | null = null
@@ -131,7 +132,11 @@ export class McpClientSession {
         if (this.#client === client) {
           this.#client = null
           this.#connected = false
-          await client.close()
+          const inFlight = this.#inFlightCalls.get(client)
+          if (inFlight)
+            inFlight.retired = true
+          else
+            await client.close()
         }
         if (!retrying)
           throw new McpClientError(code, { cause: error })
@@ -139,10 +144,14 @@ export class McpClientSession {
     }
   }
 
-  async callTool(name: string, arguments_: unknown, signal?: AbortSignal, onProgress?: (progress: Progress) => void): Promise<CallToolResult> {
+  async callTool(name: string, arguments_: unknown, signal?: AbortSignal, onProgress?: (progress: Progress) => void, revalidateReadOnlyTool?: () => Promise<void>): Promise<CallToolResult> {
     await this.#waitForConnection(signal)
     const client = this.#requireClient()
     const hasHttpSession = this.#hasHttpSession(client)
+    const inFlight = this.#inFlightCalls.get(client) ?? { count: 0, retired: false }
+    inFlight.count++
+    this.#inFlightCalls.set(client, inFlight)
+    let receivedProgress = false
     try {
       return await client.callTool({
         name,
@@ -152,15 +161,40 @@ export class McpClientSession {
         timeout: 60_000,
         maxTotalTimeout: 300_000,
         resetTimeoutOnProgress: true,
-        onprogress: onProgress,
+        onprogress: revalidateReadOnlyTool
+          ? (progress) => {
+              receivedProgress = true
+              onProgress?.(progress)
+            }
+          : onProgress,
       })
     }
     catch (error) {
       if (signal?.aborted)
         throw error
       const code = mcpErrorCode(error, 'MCP_TOOL_FAILED', hasHttpSession)
+      if (code === 'MCP_SESSION_EXPIRED' && revalidateReadOnlyTool && !receivedProgress && isMcpSessionRejection(error)) {
+        try {
+          await revalidateReadOnlyTool()
+        }
+        catch (revalidationError) {
+          this.#reportFailure('tools/call', error, code, false)
+          throw revalidationError
+        }
+        if (this.#client && this.#client !== client) {
+          this.#reportFailure('tools/call', error, code, true)
+          return this.callTool(name, arguments_, signal, onProgress)
+        }
+      }
       this.#reportFailure('tools/call', error, code, false)
       throw new McpClientError(code, { cause: error })
+    }
+    finally {
+      if (--inFlight.count === 0) {
+        this.#inFlightCalls.delete(client)
+        if (inFlight.retired)
+          await client.close()
+      }
     }
   }
 
@@ -173,7 +207,12 @@ export class McpClientSession {
     this.#connected = false
     const client = this.#client
     this.#client = null
-    await client?.close()
+    const clients = new Set(this.#inFlightCalls.keys())
+    if (client)
+      clients.add(client)
+    for (const calls of this.#inFlightCalls.values())
+      calls.retired = false
+    await Promise.all([...clients].map(connection => connection.close()))
     await this.#connectPromise?.catch(() => {})
   }
 

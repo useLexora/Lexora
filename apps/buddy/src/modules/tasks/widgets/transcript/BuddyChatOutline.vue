@@ -14,6 +14,7 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 const props = defineProps<{
   activeMessageId: string | null
   isLoading: boolean
+  failed?: boolean
   items: ReadonlyArray<ChatOutlineItem>
   language: BuddyLocale
   position: DesktopChatOutlinePosition
@@ -34,7 +35,9 @@ const list = useTemplateRef<VirtualListInst>('list')
 const isExpanded = shallowRef(false)
 const scrollTop = shallowRef(0)
 const virtualItems = computed(() => [...props.items])
-const itemIndexes = computed(() => new Map(props.items.map((item, index) => [item.messageId, index])))
+const activeIndex = computed(() => props.items.findIndex(item => item.messageId === props.activeMessageId
+  || item.answers.some(answer => answer.id === props.activeMessageId)))
+const activeId = computed(() => props.items[activeIndex.value]?.messageId)
 const railItems = computed(() => {
   if (props.items.length <= MAX_RAIL_ITEM_COUNT)
     return props.items
@@ -42,14 +45,13 @@ const railItems = computed(() => {
   const indexes = Array.from({ length: MAX_RAIL_ITEM_COUNT }, (_, index) => (
     Math.round(index * (props.items.length - 1) / (MAX_RAIL_ITEM_COUNT - 1))
   ))
-  const activeIndex = itemIndexes.value.get(props.activeMessageId ?? '') ?? -1
-  if (activeIndex >= 0 && !indexes.includes(activeIndex)) {
+  if (activeIndex.value >= 0 && !indexes.includes(activeIndex.value)) {
     let nearestIndex = 0
     for (let index = 1; index < indexes.length; index += 1) {
-      if (Math.abs(indexes[index] - activeIndex) < Math.abs(indexes[nearestIndex] - activeIndex))
+      if (Math.abs(indexes[index] - activeIndex.value) < Math.abs(indexes[nearestIndex] - activeIndex.value))
         nearestIndex = index
     }
-    indexes[nearestIndex] = activeIndex
+    indexes[nearestIndex] = activeIndex.value
   }
 
   return [...new Set(indexes)]
@@ -65,8 +67,9 @@ watch(list, async (value) => {
 }, { flush: 'post' })
 
 function handleListScroll(event: Event) {
-  if (event.target instanceof HTMLElement)
-    scrollTop.value = event.target.scrollTop
+  const element = event.target as HTMLElement | null
+  if (element)
+    scrollTop.value = element.scrollTop
 }
 
 async function handleListKeydown(event: KeyboardEvent, index: number) {
@@ -103,7 +106,7 @@ function collapse() {
 }
 
 function handleFocusOut(event: FocusEvent) {
-  if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget))
+  if (!root.value?.contains(event.relatedTarget as Node | null))
     isExpanded.value = false
 }
 
@@ -133,7 +136,7 @@ function handleRailWheel(event: WheelEvent) {
   const multiplier = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-      ? window.innerHeight
+      ? root.value?.ownerDocument.defaultView?.innerHeight ?? 1
       : 1
   emit('scrollTranscript', delta * multiplier)
 }
@@ -145,6 +148,9 @@ function select(messageId: string) {
 </script>
 
 <template>
+  <button v-if="failed" type="button" class="absolute z-4 top-4 right-4 rounded-micro bg-raised px-2 py-1 text-caption text-muted ui-focus-ring" @click="emit('prepare')">
+    {{ t('desktop.tasks.retryHistory') }}
+  </button>
   <aside
     v-if="items.length"
     ref="root"
@@ -178,26 +184,39 @@ function select(messageId: string) {
         <template #default="{ item, index }">
           <li
             :key="item.messageId"
-            class="buddy-chat-outline__item box-border h-[32px] min-w-0 rounded-micro text-fg py-[2px]"
-            :class="[`is-${item.kind}`, { 'is-active': item.messageId === activeMessageId }]"
+            class="buddy-chat-outline__item flex items-center box-border h-[32px] min-w-0 rounded-micro text-fg py-[2px]"
+            :class="[`is-${item.kind}`, { 'is-active': item.messageId === activeId }]"
             :aria-posinset="index + 1"
             :aria-setsize="items.length"
           >
             <button
               type="button"
-              class="buddy-chat-outline__item-button box-border grid w-full h-full min-w-0 grid-cols-[1rem_minmax(0,_1fr)] items-center gap-[0.375rem] border-0 bg-transparent text-inherit cursor-pointer py-0 px-2 text-left ui-focus-ring"
+              class="buddy-chat-outline__item-button box-border grid flex-1 h-full min-w-0 grid-cols-[1.25rem_minmax(0,_1fr)] items-center gap-[0.375rem] border-0 bg-transparent text-inherit cursor-pointer py-0 px-2 text-left ui-focus-ring"
               :data-outline-index="index"
               :aria-label="itemAriaLabel(item)"
-              :aria-current="item.messageId === activeMessageId ? 'location' : undefined"
+              :aria-current="item.messageId === activeId ? 'location' : undefined"
               @click="select(item.messageId)"
               @keydown="handleListKeydown($event, index)"
             >
+              <span v-if="item.kind === 'input'" class="text-muted text-[0.6875rem] tabular-nums">{{ index + 1 }}</span>
               <DesktopIcon
+                v-else
                 class="buddy-chat-outline__role-icon"
                 :component="roleIcon(item)"
                 aria-hidden="true"
               />
               <span class="overflow-hidden text-[0.75rem] leading-[1.4] text-ellipsis whitespace-nowrap">{{ itemText(item) }}</span>
+            </button>
+            <button
+              v-for="answer in item.answers"
+              :key="answer.id"
+              type="button"
+              class="flex h-full items-center rounded-micro border-0 bg-transparent px-1 text-muted hover:text-accent-text ui-focus-ring cursor-pointer"
+              :aria-label="t('desktop.chat.outlineNavigate', { role: answer.sender.kind === 'assistant' && answer.sender.name || t('desktop.chat.outlineOutput'), text: answer.text || t('desktop.chat.outlineAttachment') })"
+              :title="answer.text || t('desktop.chat.outlineAttachment')"
+              @click="select(answer.id)"
+            >
+              <DesktopIcon :component="Wand20Regular" />
             </button>
           </li>
         </template>
@@ -209,13 +228,13 @@ function select(messageId: string) {
         v-for="item in railItems"
         :key="item.messageId"
         class="buddy-chat-outline__indicator flex w-full max-h-[6px] justify-end"
-        :class="{ 'is-active': item.messageId === activeMessageId }"
+        :class="{ 'is-active': item.messageId === activeId }"
       >
         <button
           type="button"
           class="buddy-chat-outline__indicator-button flex w-full items-center justify-end border-0 bg-transparent cursor-pointer p-0 pointer-events-auto focus-visible:outline-0"
           :aria-label="itemAriaLabel(item)"
-          :aria-current="item.messageId === activeMessageId ? 'location' : undefined"
+          :aria-current="item.messageId === activeId ? 'location' : undefined"
           @click="select(item.messageId)"
           @mouseenter="expand"
         >

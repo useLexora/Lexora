@@ -1,92 +1,25 @@
 import type { Ref } from 'vue'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, useDialog } from 'naive-ui'
-import { h } from 'vue'
+import { useDialog } from 'naive-ui'
 import { workbenchLabels } from '@/workbench/common/workbenchLabels'
+import { confirmViewClose } from './closeConfirmation'
 
 export function useWorkbenchDialogs(language: Readonly<Ref<BuddyLocale>>) {
   const dialog = useDialog()
   const labels = () => workbenchLabels(language.value)
-  function promptUnsentDraftAction(): Promise<'split' | 'discard' | 'cancel'> {
-    return new Promise((resolve) => {
-      let settled = false
-      const finish = (choice: 'split' | 'discard' | 'cancel') => {
-        if (!settled) {
-          settled = true
-          resolve(choice)
-        }
-      }
-      const modal = dialog.warning({
-        title: labels().unsentDraftPrompt,
-        content: labels().unsentDraftDetail,
-        closable: true,
-        onClose: () => finish('cancel'),
-        onMaskClick: () => finish('cancel'),
-        onEsc: () => finish('cancel'),
-        action: () => h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;width:100%' }, [
-          h(NButton, {
-            size: 'small',
-            onClick: () => {
-              finish('cancel')
-              modal.destroy()
-            },
-          }, () => labels().cancel),
-          h(NButton, {
-            size: 'small',
-            type: 'error',
-            onClick: () => {
-              finish('discard')
-              modal.destroy()
-            },
-          }, () => labels().discardDraft),
-          h(NButton, {
-            size: 'small',
-            type: 'primary',
-            onClick: () => {
-              finish('split')
-              modal.destroy()
-            },
-          }, () => labels().splitOpen),
-        ]),
-      })
-    })
+  async function promptUnsentDraftAction(windowId?: string, signal?: AbortSignal): Promise<'split' | 'discard' | 'cancel'> {
+    const text = labels()
+    let selected: 'split' | 'discard' = 'split'
+    const accepted = await confirmViewClose({ title: text.unsentDraftPrompt, content: text.unsentDraftDetail, cancel: text.cancel, choices: [
+      { label: text.discardDraft, type: 'error', accept: () => { selected = 'discard' } },
+      { label: text.splitOpen, type: 'primary' },
+    ] }, windowId, signal)
+    return accepted ? selected : 'cancel'
   }
 
-  function promptUnsentDraftCloseAction(): Promise<boolean> {
-    return new Promise((resolve) => {
-      let settled = false
-      const finish = (confirmed: boolean) => {
-        if (!settled) {
-          settled = true
-          resolve(confirmed)
-        }
-      }
-      const modal = dialog.warning({
-        title: labels().unsentDraftPrompt,
-        content: labels().unsentDraftCloseDetail,
-        closable: true,
-        onClose: () => finish(false),
-        onMaskClick: () => finish(false),
-        onEsc: () => finish(false),
-        action: () => h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;width:100%' }, [
-          h(NButton, {
-            size: 'small',
-            onClick: () => {
-              finish(false)
-              modal.destroy()
-            },
-          }, () => labels().cancel),
-          h(NButton, {
-            size: 'small',
-            type: 'error',
-            onClick: () => {
-              finish(true)
-              modal.destroy()
-            },
-          }, () => labels().discardDraft),
-        ]),
-      })
-    })
+  function promptUnsentDraftCloseAction(windowId?: string, signal?: AbortSignal): Promise<boolean> {
+    const text = labels()
+    return confirmViewClose({ title: text.unsentDraftPrompt, content: text.unsentDraftCloseDetail, cancel: text.cancel, choices: [{ label: text.discardDraft, type: 'error' }] }, windowId, signal)
   }
 
   function confirmSaveFiles(paths: readonly string[]): Promise<boolean> {
@@ -96,35 +29,12 @@ export function useWorkbenchDialogs(language: Readonly<Ref<BuddyLocale>>) {
     })
   }
 
-  function confirmFileClose(title: string, actions: { discard: () => void, save: () => Promise<boolean> }): Promise<boolean> {
-    return new Promise((resolve) => {
-      let settled = false
-      const modal = dialog.warning({
-        title: labels().savePrompt,
-        content: title,
-        onClose: () => finish(false),
-        onMaskClick: () => finish(false),
-        onEsc: () => finish(false),
-        action: () => h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;width:100%' }, [
-          h(NButton, { size: 'small', onClick: () => finish(false) }, () => labels().cancel),
-          h(NButton, { size: 'small', type: 'error', onClick: () => {
-            actions.discard()
-            finish(true)
-          } }, () => labels().discard),
-          h(NButton, { size: 'small', type: 'primary', onClick: async () => {
-            if (await actions.save())
-              finish(true)
-          } }, () => labels().save),
-        ]),
-      })
-      function finish(accepted: boolean) {
-        if (settled)
-          return
-        settled = true
-        resolve(accepted)
-        modal.destroy()
-      }
-    })
+  function confirmFileClose(title: string, actions: { discard: () => void, save: () => Promise<boolean> }, windowId?: string, signal?: AbortSignal): Promise<boolean> {
+    const text = labels()
+    return confirmViewClose({ title: text.savePrompt, content: title, cancel: text.cancel, choices: [
+      { label: text.discard, type: 'error', accept: actions.discard },
+      { label: text.save, type: 'primary', accept: actions.save },
+    ] }, windowId, signal)
   }
 
   return { confirmSaveFiles, confirmFileClose, promptUnsentDraftAction, promptUnsentDraftCloseAction }

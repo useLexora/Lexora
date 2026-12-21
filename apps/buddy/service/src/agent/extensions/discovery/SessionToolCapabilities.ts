@@ -69,6 +69,10 @@ export class SessionToolCapabilities {
     this.#disclosure?.refreshDefinitions(tools)
   }
 
+  canUse(names: readonly string[], context: BuddyToolExposureContext): boolean {
+    return this.#status === 'ready' && this.#disclosure?.canUse(names, context) === true
+  }
+
   search(input: ToolSearchInput, context: BuddyToolExposureContext) {
     this.#assertCurrent()
     if (!this.#disclosure)

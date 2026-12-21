@@ -6,6 +6,7 @@ import type { RunInputRecord } from './runInputRepository'
 import type { RunRecord, RunStatus } from './runRecord'
 import type { CreateRunInput } from './runRepository'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { buddySettingsSchema } from '../../../shared/buddies/buddySettings'
 import { executionMailboxMessageSchema } from '../../../shared/executions/executionApi'
 import { executionReviewSchema, executionSubmissionSchema } from '../../../shared/executions/executionWork'
@@ -18,6 +19,7 @@ import { createConversationPublicationRepository } from './conversationPublicati
 import { withTransaction } from './database'
 import { createExecutionPublicContext } from './executionPublicContext'
 import { createExecutionWorkRepository } from './executionWorkRepository'
+import { canInheritRunTarget, readRunExecutionTarget } from './runExecutionContext'
 import { createRunInputRepository } from './runInputRepository'
 import { createRunRepository } from './runRepository'
 import { createThreadBindingRepository } from './threadBindingRepository'
@@ -210,6 +212,46 @@ export function createExecutionRepository(database: DatabaseSync) {
       WHERE work.work_id = ? AND queue.state = 'sent'`).all(record.work.workId, record.work.workId) as { id: string }[]).map(row => row.id)
   }
 
+  const hasInputFiles = `EXISTS (SELECT 1 FROM attachments WHERE attachments.message_id = messages.id)
+    OR EXISTS (SELECT 1 FROM json_each(messages.content_json, '$.resourceSnapshots') resource
+      WHERE json_type(resource.value, '$.desktopVersion') = 'text')`
+
+  function attachmentMessages(record: ExecutionStateRecord) {
+    const selected = new Set<string>()
+    const visited = new Set<string>()
+    let attempt = record
+    while (true) {
+      if (visited.has(attempt.run.id) || attempt.work.workId !== record.work.workId || attempt.run.threadId !== record.run.threadId
+        || attempt.run.conversationId !== record.run.conversationId || attempt.run.branchId !== record.run.branchId) {
+        throw new ExecutionAdmissionError('unauthorized')
+      }
+      visited.add(attempt.run.id)
+      const sources = attempt.work.contextMode === 'isolated' ? attempt.work.contextSourceIds : null
+      if (!sources || sources.length) {
+        const rows = database.prepare(`SELECT message_id FROM conversation_publications
+          WHERE conversation_id = ? AND sequence <= ? AND message_id IS NOT NULL
+            AND (? IS NULL OR source_id IN (SELECT value FROM json_each(?)))
+            AND EXISTS (SELECT 1 FROM messages WHERE messages.id = conversation_publications.message_id AND (${hasInputFiles}))`)
+          .all(record.run.conversationId, publications.getPublicSnapshot(attempt.run.id), sources ? 1 : null, JSON.stringify(sources))
+        for (const row of rows)
+          selected.add(String(row.message_id))
+      }
+      if (!attempt.work.previousRunId)
+        return selected
+      attempt = requireRecord(attempt.work.previousRunId)
+    }
+  }
+
+  function delegationContext(caller: ExecutionStateRecord) {
+    const materials = publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller))
+    if (caller.run.executionKind === 'root' || caller.work.contextMode !== 'isolated')
+      return { materials, restricted: false }
+    const selected = attachmentMessages(caller)
+    const hasAttachment = database.prepare(`SELECT 1 FROM messages WHERE id = ? AND (${hasInputFiles})`)
+    const visible = materials.filter(item => item.kind !== 'message' || item.role !== 'user' || selected.has(item.messageId) || !hasAttachment.get(item.messageId))
+    return { materials: visible, restricted: visible.length !== materials.length }
+  }
+
   function assertNoForwardFallback(callerId: string, actorId: string): void {
     const latestInput = publicContext.findForwardGuardInput(callerId)
     if (!latestInput)
@@ -261,6 +303,7 @@ export function createExecutionRepository(database: DatabaseSync) {
     },
     find,
     listAttachments,
+    attachmentMessages,
     assertNoForwardFallback,
     requirePublicWork,
     isForwardedPublicInput: publicContext.isForwardedInput,
@@ -329,8 +372,7 @@ export function createExecutionRepository(database: DatabaseSync) {
         ORDER BY child.started_at DESC, child.id DESC LIMIT ? OFFSET ?`).all(caller.run.conversationId, caller.run.branchId, caller.run.buddyId, limit, offset) as { id: string }[]).map(row => requireRecord(row.id))
     },
     listContext(runId: string) {
-      const caller = requireRecord(runId)
-      return publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller))
+      return delegationContext(requireRecord(runId)).materials
     },
     listUnfinishedTree(rootRunId: string): ExecutionStateRecord[] {
       return listTree(rootRunId).filter(record => record.phase !== 'closed' || record.cleanupState !== 'clean')
@@ -355,6 +397,12 @@ export function createExecutionRepository(database: DatabaseSync) {
           || input.run.purpose !== caller.run.purpose) {
           throw new ExecutionAdmissionError('stale')
         }
+        const conversation = database.prepare('SELECT space_id FROM conversations WHERE id = ?').get(caller.run.conversationId) as { space_id: string | null }
+        const targetContext = readRunExecutionTarget(database, conversation.space_id)
+        if (!targetContext || !isDeepStrictEqual(input.run.executionContext ?? null, targetContext.context)
+          || chain.some(ancestor => !isDeepStrictEqual(ancestor.run.executionContext, targetContext.context))) {
+          throw new ExecutionAdmissionError('stale')
+        }
         if (listTree(root.run.id).length - 1 >= MAX_CHILD_ATTEMPTS_PER_ROOT)
           throw new ExecutionAdmissionError('budget_exceeded')
         const snapshot = buddyExecutionDefinitionSchema.parse(input.run.actorSnapshot)
@@ -366,7 +414,7 @@ export function createExecutionRepository(database: DatabaseSync) {
           targetSettings.npcIds = targetSettings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
           snapshot.settings.npcIds = snapshot.settings.npcTeamEnabled ? readAvailableNpcIds(buddies.get, snapshot.settings.npcIds) : []
         }
-        if (!target || target.revision !== snapshot.revision
+        if (!target || (target.executionRevision ?? target.revision) !== snapshot.revision
           || target.kind !== snapshot.kind || JSON.stringify(targetSettings) !== JSON.stringify(snapshot.settings) || snapshot.id !== input.run.buddyId
           || input.run.provider !== snapshot.model.providerId || input.run.model !== snapshot.model.modelId
           || input.initialInput.reasoning !== snapshot.model.reasoning || input.initialInput.serviceTier !== snapshot.model.serviceTier
@@ -404,6 +452,7 @@ export function createExecutionRepository(database: DatabaseSync) {
           const owner = previous.run.parentRunId ? requireRecord(previous.run.parentRunId) : null
           if (!owner || owner.run.buddyId !== caller.run.buddyId || previous.run.conversationId !== caller.run.conversationId
             || previous.run.branchId !== caller.run.branchId || previous.run.buddyId !== snapshot.id
+            || !canInheritRunTarget(targetContext, previous.run.executionContext)
             || previous.phase !== 'closed' || previous.cleanupState !== 'clean' || work.successor(previous.run.id)
             || context.contextMode !== previous.work.contextMode) {
             throw new ExecutionAdmissionError('stale')
@@ -412,8 +461,9 @@ export function createExecutionRepository(database: DatabaseSync) {
         const availableAttachments = new Set([...listAttachments(caller.run.id), ...(previous ? listAttachments(previous.run.id) : [])])
         if (input.initialInput.attachmentIds.some(id => !availableAttachments.has(id)))
           throw new ExecutionAdmissionError('unauthorized')
-        const availableSources = new Set(publications.listPublications(caller.run.conversationId, caller.run.branchId, contextBoundary(caller)).map(material => material.sourceId))
-        if (context.contextSourceIds.some(id => !availableSources.has(id)))
+        const { materials, restricted } = delegationContext(caller)
+        const availableSources = new Set(materials.map(material => material.sourceId))
+        if ((restricted && context.contextMode === 'conversation') || context.contextSourceIds.some(id => !availableSources.has(id)))
           throw new ExecutionAdmissionError('unauthorized')
         if (snapshot.kind === 'actor')
           freezeConversationMemberModel(database, caller.run.conversationId, snapshot.id, snapshot.model)

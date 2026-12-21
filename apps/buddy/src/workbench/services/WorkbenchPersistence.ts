@@ -5,7 +5,7 @@ import type { WorkbenchController } from './WorkbenchController'
 import type { WorkingCopyService } from './WorkingCopyService'
 import { Emitter, filterEvent } from '@buddy-shared/events/Emitter'
 import { copyEventSnapshot } from '@buddy-shared/events/eventSnapshot'
-import { resourceKey } from '../common/workbench'
+import { recoverableLayout, resourceKey } from '../common/workbench'
 import { restoreWorkbenchLayout } from './WorkbenchController'
 import { WorkingCopyBackup } from './WorkingCopyBackup'
 
@@ -95,7 +95,7 @@ export class WorkbenchPersistence {
       const receipt = this.capture()
       const snapshot: WorkbenchState = JSON.parse(JSON.stringify({
         version: 1,
-        layout: { ...this.#controller.layout, views: Object.fromEntries(Object.entries(this.#controller.layout.views).filter(([, view]) => !view.interactionId)) },
+        layout: recoverableLayout(this.#controller.layout),
         backups: this.backups.snapshot().backups,
         configuration: this.#controller.configuration.snapshot(),
       }))

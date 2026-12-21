@@ -1,7 +1,9 @@
 import type { Ref } from 'vue'
 import type { DesktopTaskPinnedDropPosition } from './taskPinnedItems'
-import { useDragDropMonitor, useDraggable, useDroppable } from '@dnd-kit/vue'
-import { nextTick } from 'vue'
+import { KeyboardSensor, useDragDropMonitor, useDraggable, useDroppable } from '@dnd-kit/vue'
+import { computed, nextTick } from 'vue'
+import { contentWindowDrag } from '@/platform/desktop/contentWindowDrag'
+import { insertionEdge } from './taskHistoryInsertion'
 
 export function useTaskHistoryDrag(options: {
   id: () => string
@@ -10,14 +12,17 @@ export function useTaskHistoryDrag(options: {
   data: () => Record<string, unknown>
   type: 'workbench-task' | 'pinned-space'
   disabled?: () => boolean
+  keyboardOnly?: () => boolean
   reorderable: () => boolean
   reorderTarget: () => boolean
   start: () => void
   end: () => void
-  over: (position: DesktopTaskPinnedDropPosition) => void
+  over: (position: DesktopTaskPinnedDropPosition | null) => void
   drop: (position: DesktopTaskPinnedDropPosition) => void
 }) {
-  useDraggable({ id: options.id, type: options.type, element: options.element, handle: options.handle, disabled: options.disabled, data: () => ({ ...options.data(), pinned: options.reorderable() }) })
+  const draggableElement = computed(() => options.disabled?.() ? null : options.element.value)
+  const draggableHandle = computed(() => options.disabled?.() ? null : options.handle.value)
+  useDraggable({ id: options.id, type: options.type, element: draggableElement, handle: draggableHandle, disabled: options.disabled, sensors: () => options.keyboardOnly?.() ? [KeyboardSensor] : undefined, data: () => ({ ...options.data(), pinned: options.reorderable() }) })
   useDroppable({ id: () => `pin:${options.id()}`, element: options.element, accept: ['workbench-task', 'pinned-space'], disabled: () => !options.reorderTarget() })
   let position: DesktopTaskPinnedDropPosition | null = null
   useDragDropMonitor({
@@ -26,15 +31,22 @@ export function useTaskHistoryDrag(options: {
         options.start()
     },
     onDragMove(event) {
-      const bounds = options.element.value?.getBoundingClientRect()
-      const { x, y } = event.to ?? event.operation.position.current
-      position = bounds && options.reorderTarget() && event.operation.source?.data.pinned && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom
-        ? y < bounds.top + bounds.height / 2 ? 'before' : 'after'
+      const row = options.element.value
+      const next = contentWindowDrag.session.value?.type !== 'pointer' && row && event.operation.source?.id !== options.id() && options.reorderTarget() && event.operation.source?.data.pinned
+        ? insertionEdge(row, event.to ?? event.operation.position.current, event.operation.activatorEvent?.type === 'keydown')
         : null
-      if (position)
+      if (position !== next) {
+        position = next
         options.over(position)
+      }
     },
     onDragEnd(event) {
+      if (position && event.nativeEvent?.type === 'pointerup') {
+        const { clientX, clientY } = event.nativeEvent as PointerEvent
+        const row = options.element.value
+        const hit = row?.ownerDocument.elementFromPoint(clientX, clientY)
+        position = hit && row?.contains(hit) ? insertionEdge(row, { x: clientX, y: clientY }) : null
+      }
       if (!event.canceled && position)
         options.drop(position)
       position = null

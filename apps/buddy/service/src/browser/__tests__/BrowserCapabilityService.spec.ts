@@ -119,6 +119,27 @@ describe('browserCapabilityService', () => {
     await service.dispose()
   })
 
+  it('never treats an explicit Linux workspace grant as a host file grant', async () => {
+    const host = createHost()
+    const root = '/home/tester/project'
+    const grants = [{ grantId: 'remote', kind: 'workspace' as const, canonicalRoot: root, root }]
+    const getGrants = vi.fn(() => grants)
+    const service = new BrowserCapabilityService({
+      conversationId: READY_STATE.conversationId,
+      getOwner: () => OWNER,
+      getGrants,
+      host,
+      linuxWorkspace: { alias: 'dev', identity: 'a'.repeat(64), uid: 1000, user: 'tester', home: '/home/tester' },
+    })
+    const target = { kind: 'local-file' as const, entryPath: `${root}/index.html` }
+    await expect(service.open(target, grants)).resolves.toMatchObject({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED' } })
+    await expect(service.open(target)).resolves.toMatchObject({ ok: false, error: { code: 'BROWSER_PERMISSION_DENIED' } })
+    expect(service.snapshot).toMatchObject({ sessionId: null, pending: 0 })
+    expect(getGrants).not.toHaveBeenCalled()
+    expect(host.openLocal).not.toHaveBeenCalled()
+    await service.dispose()
+  })
+
   it('reads and copies the current Pi session grants for local files', async () => {
     const host = createHost()
     host.openLocal.mockResolvedValue({ ok: true, state: READY_STATE })
@@ -386,6 +407,7 @@ describe('browserCapabilityService', () => {
   })
 
   it.each([
+    [{ kind: 'clickAt', x: 10, y: 20, clickCount: 2 }, { kind: 'clickAt', x: 10, y: 20 }],
     [{ kind: 'fill', ref: 'e1', text: 'private draft' }, { kind: 'fill', ref: 'e1', text: 'different draft' }],
     [{ kind: 'select', ref: 'e1', values: ['draft'] }, { kind: 'select', ref: 'e1', values: ['public'] }],
     [{ kind: 'navigate', url: 'https://example.com/a' }, { kind: 'navigate', url: 'https://example.com/b' }],
@@ -410,6 +432,8 @@ describe('browserCapabilityService', () => {
       const classification = service.classifyAction(input)
       if ('blocked' in classification || !classification.approvalReview)
         throw new Error('Expected an action-bound review')
+      if (action.kind === 'clickAt')
+        expect(classification.approvalReview.action).toBe('dblclick')
       expect(JSON.stringify(classification.approvalReview)).not.toContain('private draft')
       expect(classification.approvalReview).not.toHaveProperty('text')
       await expect(service.validateActionApproval({ ...input, action: changedAction }, classification.approvalReview))
@@ -629,6 +653,50 @@ describe('browserCapabilityService', () => {
 
     expect(host.getState).toHaveBeenCalledOnce()
     expect(host.observe).not.toHaveBeenCalled()
+  })
+
+  it('recovers an already-open owned session via findSession and auto-fills latest observation context for simplified act calls', async () => {
+    const host = { ...createHost(), findSession: vi.fn<NonNullable<BrowserCapabilityHost['findSession']>>() }
+    const observation = {
+      ...OBSERVATION,
+      pageId: PAGE_ID,
+      elements: [{ actions: ['click'], frameId: 'main-frame', name: 'Continue', ref: 'e1', role: 'button', states: ['focusable'] }],
+    }
+    host.findSession.mockResolvedValue({ ok: true, state: READY_STATE })
+    host.getState.mockResolvedValue({ ok: true, state: READY_STATE })
+    host.observe.mockResolvedValue({ ok: true, observation })
+    host.acquireControl.mockResolvedValue({
+      lease: { owner: OWNER, controller: 'agent', controlEpoch: 1, pageId: PAGE_ID, sessionId: SESSION_ID },
+      ok: true,
+    })
+    host.releaseControl.mockResolvedValue({ ok: true })
+    host.act.mockResolvedValue({
+      actionKind: 'hover',
+      observation: { ...observation, documentRevision: 3 },
+      ok: true,
+      state: READY_STATE,
+    })
+    const service = createService(host)
+    await expect(service.observe()).resolves.toEqual({ ok: true, observation })
+    expect(host.findSession).toHaveBeenCalledWith('conversation-1', OWNER)
+
+    const simplified = { action: { kind: 'hover' as const, ref: 'e1' } }
+    const classified = service.classifyAction(simplified)
+    expect(classified).toMatchObject({
+      access: 'interaction',
+      approvalReview: { action: 'hover', pageId: PAGE_ID, observationId: OBSERVATION_ID, documentRevision: 2 },
+    })
+
+    await expect(service.act(simplified)).resolves.toMatchObject({ ok: true, actionKind: 'hover' })
+    expect(host.act).toHaveBeenCalledWith(expect.objectContaining({
+      action: { kind: 'hover', ref: 'e1' },
+      documentRevision: 2,
+      frameId: 'main-frame',
+      observationId: OBSERVATION_ID,
+      pageId: PAGE_ID,
+      sessionId: SESSION_ID,
+    }))
+    await service.dispose()
   })
 })
 

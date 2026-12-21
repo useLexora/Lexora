@@ -1,6 +1,8 @@
 package app.uselexora.mobile.notifications
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class NotificationSettingsSnapshot(
     val watchEnabled: Boolean = true,
@@ -20,6 +22,7 @@ internal data class NotificationSettingsSnapshot(
 
 internal class NotificationSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("notifications", Context.MODE_PRIVATE)
+    private val notifier by lazy { MobileNotifier(context.applicationContext) }
 
     fun read(): NotificationSettingsSnapshot = NotificationSettingsSnapshot(
         watchEnabled = prefs.getBoolean(KEY_WATCH, true),
@@ -37,11 +40,23 @@ internal class NotificationSettings(context: Context) {
     fun setWatchEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_WATCH, value).apply()
     fun setApprovals(value: Boolean) = prefs.edit().putBoolean(KEY_APPROVALS, value).apply()
     fun setQuestions(value: Boolean) = prefs.edit().putBoolean(KEY_QUESTIONS, value).apply()
-    fun setCompleted(value: Boolean) = prefs.edit().putBoolean(KEY_COMPLETED, value).apply()
-    fun setFailed(value: Boolean) = prefs.edit().putBoolean(KEY_FAILED, value).apply()
+    fun setCompleted(value: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPLETED, value).apply()
+        if (!value) notifier.clearResults(failed = false)
+    }
+    fun setFailed(value: Boolean) {
+        prefs.edit().putBoolean(KEY_FAILED, value).apply()
+        if (!value) notifier.clearResults(failed = true)
+    }
     fun setQuietHoursEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_QUIET_ENABLED, value).apply()
-    fun setShowTitle(value: Boolean) = prefs.edit().putBoolean(KEY_SHOW_TITLE, value).apply()
-    fun setShowPreview(value: Boolean) = prefs.edit().putBoolean(KEY_SHOW_PREVIEW, value).apply()
+    fun setShowTitle(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_TITLE, value).apply()
+        if (!value) notifier.clearAll()
+    }
+    fun setShowPreview(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_PREVIEW, value).apply()
+        if (!value) notifier.clearKinds(setOf(TaskNotificationKind.Result))
+    }
 
     fun setQuietStart(value: String) {
         val normalized = NotificationPolicy.normalizeTime(value) ?: return
@@ -97,32 +112,32 @@ internal class NotificationSettings(context: Context) {
 
 internal class NotificationLedger(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("notification-ledger", Context.MODE_PRIVATE)
+    private val legacyRuns by lazy { prefs.getString("runs", "").orEmpty().split('\n').toSet() }
+    private var owner: String? = null
+    private var baseline: AttentionBaseline? = null
 
-    fun record(partition: String, conversationId: String, runId: String) {
-        val value = entry(partition, conversationId, runId)
-        val keys = stored().toMutableList()
-        keys.remove(value)
-        keys.add(value)
-        prefs.edit().putString(KEY, keys.takeLast(LIMIT).joinToString(SEPARATOR)).commit()
+    fun previouslyNotified(partition: String, item: TaskNotificationState): Boolean =
+        "${NotificationSettings.taskPrefix(partition)}${item.target.conversationId}\u0000${item.objectId}" in legacyRuns
+
+    fun read(partition: String): AttentionBaseline? {
+        if (partition == owner) return baseline
+        owner = partition
+        baseline = prefs.getString(KEY, null)?.let { raw -> runCatching {
+            val data = JSONObject(raw)
+            if (data.getString("owner") == partition) AttentionBaseline(strings(data.getJSONArray("active")).toSet(), strings(data.getJSONArray("recent"))) else null
+        }.getOrNull() }
+        return baseline
     }
 
-    fun notified(partition: String, states: List<TaskNotificationState>): Set<String> {
-        val prefix = NotificationSettings.taskPrefix(partition)
-        val known = stored().filter { it.startsWith(prefix) }.toSet()
-        return states.mapNotNull { state ->
-            val run = state.resultRunId ?: return@mapNotNull null
-            TaskNotificationPolicy.runKey(state.conversationId, run).takeIf { "$prefix${state.conversationId}\u0000$run" in known }
-        }.toSet()
+    fun save(partition: String, next: AttentionBaseline) {
+        if (owner == partition && baseline == next) return
+        owner = partition
+        baseline = next
+        val data = JSONObject().put("owner", partition).put("active", JSONArray(next.active)).put("recent", JSONArray(next.recent))
+        prefs.edit().putString(KEY, data.toString()).apply()
     }
 
-    private fun stored(): Set<String> = prefs.getString(KEY, "").orEmpty().split(SEPARATOR).filterTo(mutableSetOf()) { it.isNotEmpty() }
+    private fun strings(values: JSONArray) = (0 until values.length()).map { values.getString(it) }
 
-    private fun entry(partition: String, conversationId: String, runId: String): String =
-        "${NotificationSettings.taskPrefix(partition)}$conversationId\u0000$runId"
-
-    companion object {
-        private const val KEY = "runs"
-        private const val SEPARATOR = "\n"
-        private const val LIMIT = 400
-    }
+    companion object { private const val KEY = "attention-baseline-v1" }
 }

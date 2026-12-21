@@ -1,5 +1,6 @@
 package app.uselexora.mobile
 
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.MobileContentAdapter
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
@@ -216,7 +217,7 @@ class DeviceSwitchInstrumentedTest {
                 } finally { automation.serviceInfo = automation.serviceInfo.apply { flags = previousFlags } }
             }
             fun awaitComputer(name: String, config: JSONObject) {
-                waitUntil(30000) { MobileUiTestDriver.contains("$name · 已连接服务") }
+                waitUntil(30000) { MobileUiTestDriver.exists("$name · 已连接") }
                 MobileUiTestDriver.clickTag("home-all-tasks")
                 waitUntil { MobileUiTestDriver.contains(config.getString("assignedTitle")) }
                 MobileUiTestDriver.openWorkbench()
@@ -241,7 +242,7 @@ class DeviceSwitchInstrumentedTest {
             awaitComputer("验收服务 B", second)
             assertFalse(MobileUiTestDriver.contains(first.getString("assignedTitle")))
             switchComputer("验收服务 B", "验收服务 A", first, captureSheet = true)
-            capture("workbench") { MobileUiTestDriver.existsTag("workbench-list") && MobileUiTestDriver.contains("验收服务 A · 已连接服务") }
+            capture("workbench") { MobileUiTestDriver.existsTag("workbench-list") && MobileUiTestDriver.exists("验收服务 A · 已连接") }
             assertFalse(MobileUiTestDriver.contains(second.getString("assignedTitle")))
             clickId("space-filter")
             waitUntil { MobileUiTestDriver.exists(first.getString("spaceName")) }
@@ -261,7 +262,7 @@ class DeviceSwitchInstrumentedTest {
             capture("space-tasks") { MobileUiTestDriver.contains(first.getString("assignedTitle")) && !MobileUiTestDriver.contains(first.getString("unassignedTitle")) }
             openNewTask()
             assertTrue(MobileUiTestDriver.exists(first.getString("spaceName")))
-            waitUntil { MobileUiTestDriver.exists("权限：完全访问") && MobileUiTestDriver.exists("Devices verification") }
+            waitUntil { MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_full_access))) && MobileUiTestDriver.exists("Devices verification") }
             write(firstText, firstIdentity, first)
             capture("new-space-task") { input() == firstText && MobileUiTestDriver.exists("任务设置") }
 
@@ -270,10 +271,10 @@ class DeviceSwitchInstrumentedTest {
             waitUntil { MobileUiTestDriver.contains(second.getString("assignedTitle")) && !MobileUiTestDriver.contains(second.getString("unassignedTitle")) }
             openNewTask()
             assertEquals("", input())
-            waitUntil { MobileUiTestDriver.exists("权限：本机只读") }
+            waitUntil { MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_read_only))) }
             clickId("composer-permission")
             click("人工审批")
-            waitUntil { MobileUiTestDriver.exists("权限：人工审批") }
+            waitUntil { MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_ask_for_approval))) }
             write(secondText, secondIdentity, second)
             switchComputer("验收服务 B", "验收服务 A", first)
             resume(firstText)
@@ -297,7 +298,7 @@ class DeviceSwitchInstrumentedTest {
             resume(secondText)
             assertTrue(MobileUiTestDriver.exists(second.getString("spaceName")))
             scenario.recreate()
-            waitUntil { input() == secondText && MobileUiTestDriver.exists("权限：人工审批") }
+            waitUntil { input() == secondText && MobileUiTestDriver.exists(mobileText(R.string.permissions_summary, mobileText(R.string.label_ask_for_approval))) }
             capture("restored-second-input") { input() == secondText && MobileUiTestDriver.enabled("发送") && MobileUiTestDriver.exists("任务设置") }
             assertEquals(0, store.outbox(secondIdentity.partition).count { it.method == "chat.submitInput" })
         }

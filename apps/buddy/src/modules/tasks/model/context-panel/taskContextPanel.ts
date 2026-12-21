@@ -3,11 +3,14 @@ import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { RepositoryGroup } from '@buddy-shared/spaces/repository'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
+import type { BrowserRestore } from './browserTabRestore'
+import type { WorkbenchContextScope, WorkbenchLauncherIcon } from '@/workbench/common/workbench'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 
 export type ArtifactViewMode = 'preview' | 'source'
-export type ContextPanelScope = `task:${string}` | `draft:${string}` | 'independent' | 'workspace'
+export type ContextPanelScope = WorkbenchContextScope
 export type ContextPanelSelectionScope = ContextPanelScope | `space:${string}`
 
 export function contextPanelSelectionScope(mode: DesktopContextPanelMode, scope: ContextPanelScope, spaceIds: ReadonlyMap<string, string | null>): ContextPanelSelectionScope {
@@ -41,17 +44,36 @@ export interface TaskChangesContextTab extends ContextTabSource {
   kind: 'changes'
 }
 
+export interface TaskTerminalContextTab extends ContextTabSource {
+  kind: 'terminal'
+  id: string
+  sessionId: string
+  cwd?: string
+}
+
 export interface TaskBrowserContextTab extends ContextTabSource {
   conversationId: string | null
   id: string
   kind: 'browser'
   browserKey?: string
+  restore?: BrowserRestore
 }
+
+export interface FileComparison {
+  path: string
+  group: RepositoryGroup
+  status?: 'deleted' | 'untracked'
+  viewId: string
+}
+export type FileDocument = string | FileComparison
 
 export interface TaskFilesContextTab extends ContextTabSource {
   id: string
   kind: 'files'
   target: SpaceFileTarget
+  documents?: readonly string[]
+  comparisons?: { items: readonly FileComparison[], active?: FileComparison }
+  selection?: { line: number, column: number, length?: number }
   treeTarget?: { path: string, kind: 'file' | 'directory' }
   rootName: string
 }
@@ -64,12 +86,18 @@ export interface TaskViewContextTab extends ContextTabSource {
   label: string
 }
 
+export interface ContextPanelGroupTarget { id: string, title: string }
+
 export interface ContextPanelTab {
+  movable?: boolean
   pinned?: boolean
   dirty?: boolean
   id: string
   title: string
-  icon: 'file' | 'folder' | 'changes' | 'browser'
+  tooltip?: string
+  icon: 'file' | 'folder' | 'changes' | 'browser' | 'terminal'
+  launcherIcon?: WorkbenchLauncherIcon
+  favicon?: string
   fileName?: string
 }
 
@@ -77,6 +105,7 @@ export type TaskContextTab = TaskArtifactContextTab
   | TaskBrowserContextTab
   | TaskChangesContextTab
   | TaskFilesContextTab
+  | TaskTerminalContextTab
   | TaskViewContextTab
 
 export function spaceTaskArtifactTabs(
@@ -104,19 +133,21 @@ export function artifactTabId(artifactId: string): string {
 
 export function spaceTaskBrowserTab(
   conversationId: string | null,
+  browserKey?: string,
 ): TaskBrowserContextTab | null {
   return conversationId
     ? {
         conversationId,
         scope: taskContextPanelScope(conversationId),
-        id: browserTabId(conversationId),
+        id: browserTabId(conversationId, browserKey),
         kind: 'browser',
+        ...(browserKey && { browserKey }),
       }
     : null
 }
 
 export function agentBrowserTab(source: ContextPanelSource): TaskBrowserContextTab {
-  const browserKey = browserAgentTabId(source.runId)
+  const browserKey = browserAgentTabId(source.runId, source.tabId)
   return {
     conversationId: source.conversationId,
     scope: taskContextPanelScope(source.conversationId),
@@ -128,7 +159,7 @@ export function agentBrowserTab(source: ContextPanelSource): TaskBrowserContextT
 }
 
 export function isAgentBrowserTab(tab: TaskContextTab): boolean {
-  return tab.kind === 'browser' && !!tab.source && tab.browserKey === browserAgentTabId(tab.source.runId)
+  return tab.kind === 'browser' && !!tab.source && tab.browserKey === browserAgentTabId(tab.source.runId, tab.source.tabId)
 }
 
 export function browserTabId(conversationId: string | null, browserKey?: string): string {
@@ -145,6 +176,8 @@ export function taskContextPanelScope(conversationId: string): ContextPanelScope
 }
 
 export function contextTabSource(tab: TaskContextTab | null): ContextPanelSource | null {
+  if (tab?.kind === 'browser' && tab.source)
+    return { ...tab.source }
   const source = tab?.kind === 'artifact' ? tab.artifact : tab?.kind === 'changes' ? tab.changeSet ?? tab.source : tab?.source
   return source ? { conversationId: source.conversationId, runId: source.runId } : null
 }

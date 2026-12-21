@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LocalBuddy } from '@buddy-shared/buddies/buddyApi'
+import type { BuddySummary } from '@buddy-shared/buddies/buddyApi'
 import { isBuddyNpcBindable } from '@buddy-shared/buddies/buddyAvailability'
 import {
   CheckmarkCircle20Filled,
@@ -22,7 +22,7 @@ import BuddyAvatar from './BuddyAvatar.vue'
 
 const props = defineProps<{
   show: boolean
-  buddies: readonly LocalBuddy[]
+  buddies: readonly BuddySummary[]
   selectedIds: readonly string[]
   disabled: boolean
 }>()
@@ -149,10 +149,10 @@ function confirm() {
                     </div>
                     <div class="mt-1 flex items-center gap-1.5 flex-wrap">
                       <NTag size="tiny" :bordered="false" class="uppercase text-[10px]">
-                        {{ npc.settings.model ? npc.settings.model.modelId : '默认模型' }}
+                        {{ npc.settings.model ? npc.settings.model.modelId : labels.npcModelDefault }}
                       </NTag>
-                      <span v-if="npc.settings.tools.mode === 'selected'" class="text-[11px] text-muted">
-                        {{ npc.settings.tools.ids.length }} 工具
+                      <span v-if="npc.settings.selectedToolCount !== undefined" class="text-[11px] text-muted">
+                        {{ labels.toolCount(npc.settings.selectedToolCount) }}
                       </span>
                     </div>
                   </div>
@@ -196,7 +196,7 @@ function confirm() {
           </span>
         </div>
         <div class="flex items-center gap-2">
-          <NButton size="small" :disabled="disabled" @click="emit('update:show', false)">
+          <NButton size="small" @click="emit('update:show', false)">
             <template #icon>
               <DesktopIcon :component="Dismiss20Regular" />
             </template>

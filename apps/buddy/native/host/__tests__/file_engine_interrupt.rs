@@ -78,7 +78,7 @@ impl Engine {
         };
         assert_eq!(
             engine.output.recv_timeout(Duration::from_secs(10)).unwrap(),
-            json!({"event":"ready","version":2})
+            json!({"event":"ready", "version":2, "search":true, "repository":true})
         );
         assert!(
             engine

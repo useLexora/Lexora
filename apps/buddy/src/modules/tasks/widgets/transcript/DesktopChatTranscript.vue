@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { LocalConversationBranch, LocalConversationTimelineItem, LocalMessage } from '@buddy-shared/conversation/conversationApi'
+import type { LocalConversationBranch, LocalConversationTimelineItem, LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 import type { UserQuestionRequest } from '@buddy-shared/questions/userQuestionApi'
 import type { LocalRun, LocalRunOutput } from '@buddy-shared/runs/runApi'
 
@@ -37,11 +37,12 @@ const props = defineProps<{
   isRestoringPosition?: boolean
   language: BuddyLocale
   stoppingRunId?: string | null
-  loadOutlineMessages: () => Promise<ReadonlyArray<LocalMessage>>
+  loadOutlineMessages: () => Promise<ReadonlyArray<LocalOutlineMessage>>
   runEventBuckets: ChatRunEventBuckets
   runOutputs: ReadonlyArray<LocalRunOutput>
   runs: ReadonlyArray<LocalRun>
   showReturnToLatest: boolean
+  latestItemId?: string | null
   timelineItems: ReadonlyArray<LocalConversationTimelineItem>
   userQuestions?: readonly UserQuestionRequest[]
 }>()
@@ -97,16 +98,19 @@ const branchNavigators = computed(() => branchNavigatorProjector.project(
   transcriptProjection.value,
   props.branches,
   props.activeBranchId,
+  props.timelineItems,
 ))
 const {
   items: outlineItems,
+  failed: outlineFailed,
   isLoading: outlineLoading,
   prepare: prepareOutline,
 } = useConversationOutline({
   activeBranchId,
   activeConversationId,
   loadMessages: () => props.loadOutlineMessages(),
-  transcriptProjection,
+  tail: computed(() => props.latestItemId ?? null),
+  revision: computed(() => props.runs[0]?.status ?? ''),
 })
 
 function prepareTurnReplacement(messageId: string, following: boolean) {
@@ -137,6 +141,10 @@ function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScroll
   return messageList.value?.restoreScrollAnchor(anchor) ?? null
 }
 
+function scrollToResult(resultRunId: string, current: () => boolean): ChatMessageScrollMetrics | null {
+  return messageList.value?.scrollToResult(resultRunId, current) ?? null
+}
+
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
@@ -156,6 +164,7 @@ defineExpose<BuddyChatMessageListHandle>({
   highlightMessage,
   readScrollMetrics,
   restoreScrollAnchor,
+  scrollToResult,
   scrollToMessage,
   scrollToTail,
 })
@@ -181,6 +190,7 @@ defineExpose<BuddyChatMessageListHandle>({
     :outline-items="outlineItems"
     :outline-position="chat.outlinePosition"
     :outline-loading="outlineLoading"
+    :outline-failed="outlineFailed"
     :show-return-to-latest="showReturnToLatest"
     @retry-question="emit('retryQuestion', $event)"
     @activate-branch="emit('activateBranch', $event)"

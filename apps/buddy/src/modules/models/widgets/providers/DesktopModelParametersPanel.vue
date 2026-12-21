@@ -3,10 +3,11 @@ import type { LocalCustomProviderModel, LocalRuntimeModelOption } from '@buddy-s
 
 import type { ModelParameterActions } from './typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NAlert, NButton, NInputNumber } from 'naive-ui'
+import { NAlert, NButton } from 'naive-ui'
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopModelSectionHeader from './DesktopModelSectionHeader.vue'
+import DesktopModelTokenFields from './DesktopModelTokenFields.vue'
 
 const props = defineProps<{
   actions: ModelParameterActions
@@ -17,10 +18,10 @@ const props = defineProps<{
 }>()
 const { t } = useBuddyI18n(() => props.language)
 const editing = shallowRef(false)
-const form = reactive({ contextWindow: 1, maxTokens: 1 })
+const form = reactive<{ contextWindow: number | null, maxTokens: number | null }>({ contextWindow: null, maxTokens: null })
 const valid = computed(() => (
-  form.contextWindow > 0
-  && form.maxTokens > 0
+  form.contextWindow !== null && form.contextWindow > 0
+  && form.maxTokens !== null && form.maxTokens > 0
   && form.maxTokens <= form.contextWindow
 ))
 const defaultParametersLabel = computed(() => t(
@@ -59,7 +60,7 @@ function formatTokens(value: number | null): string {
 }
 
 async function save() {
-  if (!valid.value)
+  if (!valid.value || form.contextWindow === null || form.maxTokens === null)
     return
   let succeeded: boolean
   if (props.model.source === 'manual' && !props.model.hasParameterOverride) {
@@ -128,16 +129,14 @@ async function keepCustomParameters() {
       </div>
     </NAlert>
 
-    <div v-if="editing" class="desktop-model-parameters-panel__form">
-      <label>
-        <span>{{ t('desktop.providers.contextWindow') }}</span>
-        <NInputNumber v-model:value="form.contextWindow" :min="1" :precision="0" :disabled="saving" />
-      </label>
-      <label>
-        <span>{{ t('desktop.providers.maxTokens') }}</span>
-        <NInputNumber v-model:value="form.maxTokens" :min="1" :precision="0" :disabled="saving" />
-      </label>
-    </div>
+    <DesktopModelTokenFields
+      v-if="editing"
+      v-model:context-window="form.contextWindow"
+      v-model:max-tokens="form.maxTokens"
+      :language="language"
+      :disabled="saving"
+      class="border-t border-t-solid border-t-border gap-4 py-[0.85rem] px-4"
+    />
 
     <dl v-else class="desktop-model-parameters-panel__metrics">
       <div>
@@ -207,29 +206,25 @@ async function keepCustomParameters() {
   width: 100%;
 }
 
-.desktop-model-parameters-panel__metrics,
-.desktop-model-parameters-panel__form {
+.desktop-model-parameters-panel__metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid var(--buddy-border-subtle);
   margin: 0;
 }
 
-.desktop-model-parameters-panel__metrics > div,
-.desktop-model-parameters-panel__form > label {
+.desktop-model-parameters-panel__metrics > div {
   display: grid;
   min-width: 0;
   gap: 0.3rem;
   padding: 0.85rem 1rem;
 }
 
-.desktop-model-parameters-panel__metrics > div + div,
-.desktop-model-parameters-panel__form > label + label {
+.desktop-model-parameters-panel__metrics > div + div {
   border-left: 1px solid var(--buddy-border-subtle);
 }
 
-.desktop-model-parameters-panel__metrics dt,
-.desktop-model-parameters-panel__form label > span {
+.desktop-model-parameters-panel__metrics dt {
   color: var(--buddy-text-secondary);
   font-size: 0.65rem;
 }
@@ -242,10 +237,6 @@ async function keepCustomParameters() {
   font-weight: 620;
 }
 
-.desktop-model-parameters-panel__form :deep(.n-input-number) {
-  width: 100%;
-}
-
 @media (max-width: 620px) {
   .desktop-model-parameters-panel__defaults,
   .desktop-model-parameters-panel__notice-content {
@@ -253,13 +244,11 @@ async function keepCustomParameters() {
     flex-direction: column;
   }
 
-  .desktop-model-parameters-panel__metrics,
-  .desktop-model-parameters-panel__form {
+  .desktop-model-parameters-panel__metrics {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .desktop-model-parameters-panel__metrics > div + div,
-  .desktop-model-parameters-panel__form > label + label {
+  .desktop-model-parameters-panel__metrics > div + div {
     border-top: 1px solid var(--buddy-border-subtle);
     border-left: 0;
   }

@@ -1,5 +1,5 @@
 import type { InstalledExtension } from '../ExtensionPackageStore'
-import { readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -226,6 +226,48 @@ describe('extension package contract', () => {
     })).rejects.toThrow('EXTENSION_HOST_STOPPED')
     await store.uninstall('tests.reader')
     expect(await store.data('tests.reader')).toEqual({ version: 2, value: { count: 2 } })
+  })
+  it('removes verified superseded revisions but keeps current, pending and unproven directories', async () => {
+    const { root, store } = await fixture()
+    const id = 'tests.reader'
+    const parent = join(store.root, 'packages', id)
+    await store.install((await reviewPackage(root, store)).token)
+    const first = store.installed[id]!.current
+    await store.install((await reviewPackage(root, store, manifest({ version: '2.0.0' }))).token)
+    const superseded = store.installed[id]!.pending!
+    await store.install((await reviewPackage(root, store, manifest({ version: '3.0.0' }))).token)
+    const pending = store.installed[id]!.pending!
+    const unknown = 'c'.repeat(64)
+    await cp(store.packageRoot(first), join(parent, unknown), { recursive: true })
+    const foreign = 'tests.other'
+    await store.install((await reviewPackage(root, store, manifest({ id: foreign }))).token)
+    const other = store.installed[foreign]!.current
+    await cp(store.packageRoot(other), join(parent, other.revision), { recursive: true })
+
+    expect(await store.pruneUnusedPackages()).toEqual([`${id}/${superseded.revision}`])
+    expect((await readdir(parent)).sort()).toEqual([first.revision, pending.revision, unknown, other.revision].sort())
+  })
+  it.each(['extensions', 'packages', 'plugin', 'revision', 'inside'] as const)('preserves external package trees behind a %s link or junction', async (layer) => {
+    const { root, store } = await fixture()
+    const id = 'tests.reader'
+    await store.install((await reviewPackage(root, store)).token)
+    const original = store.packageRoot(store.installed[id]!.current)
+    await store.install((await reviewPackage(root, store, manifest({ version: '2.0.0' }))).token)
+    await store.promote(id)
+    const external = join(root, 'outside')
+    const link = { extensions: store.root, packages: join(store.root, 'packages'), plugin: join(store.root, 'packages', id), revision: original, inside: join(original, 'nested') }[layer]
+    if (layer === 'inside') {
+      await mkdir(external)
+      await writeFile(join(external, 'keep.txt'), 'external')
+    }
+    else {
+      await rename(link, external)
+    }
+    await symlink(external, link, 'junction')
+    expect(await store.pruneUnusedPackages()).toEqual([])
+    expect(JSON.parse(await readFile(join(original, 'extension.json'), 'utf8')).id).toBe(id)
+    if (layer === 'inside')
+      expect(await readFile(join(external, 'keep.txt'), 'utf8')).toBe('external')
   })
   it('sorts dependencies and rejects cycles, disabled dependencies, and mismatched ranges', () => {
     const a = manifest({ id: 'tests.alpha', dependencies: { 'tests.beta': '^1' } })

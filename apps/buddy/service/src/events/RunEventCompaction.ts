@@ -75,6 +75,12 @@ function shouldRemoveRunEvent(
     const toolCallId = readToolCallId(event.payload) ?? ''
     return facts.completedToolCallIds.has(toolCallId) && !facts.reusedToolCallIds.has(toolCallId)
   }
+  if (event.type === 'tool.phase') {
+    const toolCallId = readToolCallId(event.payload) ?? ''
+    if (!facts.completedToolCallIds.has(toolCallId) || facts.reusedToolCallIds.has(toolCallId))
+      return false
+    return !isCancelledToolPhase(event.payload)
+  }
   if (event.type !== 'tool.updated')
     return false
   const toolCallId = readToolCallId(event.payload) ?? ''
@@ -86,6 +92,12 @@ function shouldRemoveRunEvent(
   return isToolPresentationDelta(event.payload)
     ? latestReplacementSequence !== undefined && event.sequence < latestReplacementSequence
     : latestReplacementSequence !== event.sequence
+}
+
+function isCancelledToolPhase(value: unknown): boolean {
+  const payload = readRecord(value)
+  const timing = readRecord(payload?.timing)
+  return timing?.phase === 'finished' && timing?.outcome === 'cancelled'
 }
 
 function isToolPresentationDelta(value: unknown): boolean {

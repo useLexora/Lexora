@@ -1,3 +1,6 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { withTransaction } from '../transaction'
+
 export const PRIVATE_NETWORK_TABLE_COLUMNS = {
   private_network_state: ['id', 'enabled', 'bind_address', 'port', 'tls_pin', 'last_observed_ms'],
   pairing_tickets: ['id', 'secret_hash', 'issuer_instance_id', 'state', 'expires_ms', 'attempt_id'],
@@ -69,3 +72,16 @@ CREATE TRIGGER pairing_ticket_terminal BEFORE UPDATE OF state ON pairing_tickets
 WHEN OLD.state != 'pending' AND NEW.state != OLD.state
 BEGIN SELECT RAISE(ABORT, 'PAIRING_TICKET_TERMINAL'); END;
 `
+
+export function completePrivateNetworkChannels(database: DatabaseSync): void {
+  if (database.prepare('SELECT 1 FROM pragma_table_info(\'private_network_state\') WHERE name = \'relay_enabled\'').get())
+    return
+  withTransaction(database, () => {
+    database.exec(`
+      ALTER TABLE private_network_state ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1 CHECK (lan_enabled IN (0,1));
+      ALTER TABLE private_network_state ADD COLUMN tailscale_enabled INTEGER NOT NULL DEFAULT 1 CHECK (tailscale_enabled IN (0,1));
+      ALTER TABLE private_network_state ADD COLUMN relay_enabled INTEGER CHECK (relay_enabled IN (0,1));
+      ALTER TABLE pairing_tickets ADD COLUMN relay_allowed INTEGER NOT NULL DEFAULT 0 CHECK (relay_allowed IN (0,1));
+    `)
+  })
+}

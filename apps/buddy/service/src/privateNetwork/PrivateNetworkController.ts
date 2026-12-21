@@ -1,17 +1,21 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { z } from 'zod'
+import type { PrivateNetworkStatus } from '../../../shared/privateNetwork/management'
 import type { RuntimePlatform } from '../platform/RuntimePlatform'
 import type { RuntimeRequestRegistrar } from '../rpc/runtimeRequest'
 import type { AuthenticatedDevice } from './DeviceAuthorizationService'
+import type { DirectAddresses } from './privateNetworkAddress'
 import type { PrivateNetworkServerOptions } from './PrivateNetworkServer'
+import type { RelaySession } from './RelayHost'
 import { privateNetworkManagement, privateNetworkStatusSchema } from '../../../shared/privateNetwork/management'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
 import { registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { withTransaction } from '../storage/transaction'
 import { DeviceAuthorizationService } from './DeviceAuthorizationService'
-import { selectPrivateNetworkAddresses } from './privateNetworkAddress'
+import { explicitPrivateNetworkAddress, selectPrivateNetworkAddresses } from './privateNetworkAddress'
 import { PrivateNetworkServer } from './PrivateNetworkServer'
 import { isPrivateNetworkAddress, loadPrivateNetworkTlsIdentity } from './PrivateNetworkTlsIdentity'
+import { loginRelay, logoutRelay, RelayHost, relayPost, relaySessionSchema } from './RelayHost'
 
 interface PrivateNetworkControllerOptions {
   database: DatabaseSync
@@ -26,11 +30,15 @@ export class PrivateNetworkController {
   readonly auth: DeviceAuthorizationService
   readonly #options: PrivateNetworkControllerOptions
   #server: PrivateNetworkServer | null = null
-  #addresses: string[] = []
+  #relay: RelayHost | null = null
+  #session: RelaySession | null = null
+  #addresses: DirectAddresses = { lan: null, tailscale: null }
+  #discovery?: { ticketId: string, session: RelaySession, started: boolean }
+  #cloud = Promise.resolve()
   readonly #preferredAddress: string | null
   #bindAddress: string | null = null
   #refreshTimer: ReturnType<typeof setTimeout> | undefined
-  #error: z.infer<typeof privateNetworkStatusSchema>['errorCode'] = null
+  #error: PrivateNetworkStatus['errorCode'] = null
   #pending = Promise.resolve()
   #closed = false
 
@@ -38,17 +46,54 @@ export class PrivateNetworkController {
     this.#options = options
     this.#preferredAddress = options.database.prepare('SELECT bind_address FROM private_network_state WHERE id = 1').get()!.bind_address as string | null
     this.auth = new DeviceAuthorizationService(options)
+    this.auth.onDidClosePin(({ ticketId }) => {
+      if (this.#discovery?.ticketId !== ticketId)
+        return
+      const { session, started } = this.#discovery
+      this.#discovery = undefined
+      if (started)
+        this.#postPairing(session, '/v1/relay/pairings/cancel', { ticketId })
+    })
   }
 
-  status() {
+  status(): PrivateNetworkStatus {
     const stored = this.#options.database.prepare('SELECT * FROM private_network_state WHERE id = 1').get()!
     const enabled = stored.enabled === 1
-    const endpoint = this.#endpoints()[0] ?? null
-    return privateNetworkStatusSchema.parse({ enabled, state: endpoint ? 'listening' : enabled ? 'unavailable' : 'disabled', bindAddress: this.#bindAddress, port: stored.port, endpoint, spkiPin: stored.tls_pin, errorCode: this.#error })
+    const endpoints = this.#endpoints()
+    const endpoint = endpoints.lan ?? endpoints.tailscale
+    const session = this.#session
+    const channels = {
+      lan: stored.lan_enabled === 1,
+      tailscale: stored.tailscale_enabled === 1,
+      relay: stored.relay_enabled === null ? !!session : stored.relay_enabled === 1,
+    }
+    const relay = session
+      ? {
+          login: session.login,
+          origin: session.origin,
+          ...this.#relay?.status() ?? { state: Date.parse(session.expiresAt) <= Date.now() ? 'expired' : 'paused', tunnels: 0 },
+        }
+      : null
+    const available = !!endpoint || (channels.relay && relay?.state === 'online')
+    return privateNetworkStatusSchema.parse({
+      enabled,
+      channels,
+      state: !enabled ? 'disabled' : available ? 'listening' : 'unavailable',
+      bindAddress: this.#bindAddress,
+      port: stored.port,
+      endpoint,
+      endpoints,
+      spkiPin: stored.tls_pin,
+      errorCode: this.#error,
+      relay,
+    })
   }
 
   async restore(): Promise<void> {
     await this.#serialize(async () => {
+      const { secrets, profileId } = this.#options
+      const saved = await secrets?.read(`relay:${profileId}`).catch(() => null)
+      this.#session = relaySessionSchema.safeParse(saved).data ?? null
       const status = this.status()
       if (status.enabled)
         await this.#listen(status)
@@ -62,14 +107,57 @@ export class PrivateNetworkController {
       const port = input.port ?? previous.port ?? 19443
       if (address !== null && !isPrivateNetworkAddress(address))
         throw new PrivateNetworkError('INVALID_REQUEST')
-      withTransaction(this.#options.database, () => this.#options.database.prepare('UPDATE private_network_state SET enabled = ?, port = ? WHERE id = 1').run(Number(input.enabled), port))
+      const channels = input.channels ?? previous.channels
+      const { database } = this.#options
+      withTransaction(database, () => {
+        database.prepare(`
+          UPDATE private_network_state SET enabled = ?, port = ?, lan_enabled = ?, tailscale_enabled = ?, relay_enabled = ? WHERE id = 1
+        `).run(Number(input.enabled), port, Number(channels.lan), Number(channels.tailscale), Number(channels.relay))
+        this.auth.cancelTicket()
+      })
       this.#bindAddress = address
-      this.auth.cancelTicket()
-      if (!input.enabled || port !== previous.port)
-        await this.#stopListener()
       if (input.enabled)
-        await this.#listen(this.status())
+        await this.#listen(this.status(), { rebind: port !== previous.port })
+      else
+        await this.#stopListener()
       return this.status()
+    })
+  }
+
+  relayLogin(input: z.output<typeof privateNetworkManagement.relayLogin.input>) {
+    return this.#serialize(async () => {
+      const { secrets, profileId } = this.#options
+      if (!secrets || this.#session || !this.status().enabled)
+        throw new PrivateNetworkError('INVALID_REQUEST')
+      const session = await loginRelay(input)
+      try {
+        await secrets.write(`relay:${profileId}`, session)
+        this.#setRelayEnabled(true)
+      }
+      catch (error) {
+        await secrets.write(`relay:${profileId}`, null).catch(() => {})
+        void logoutRelay(session).catch(() => {})
+        throw error
+      }
+      this.#session = session
+      await this.#listen(this.status())
+      return { ok: true as const }
+    })
+  }
+
+  relayLogout() {
+    return this.#serialize(async () => {
+      const { secrets, profileId } = this.#options
+      const session = this.#session
+      if (session && secrets) {
+        this.#setRelayEnabled(false)
+        this.#stopRelay()
+        await secrets.write(`relay:${profileId}`, null)
+        this.#session = null
+        await this.#cloud
+        await logoutRelay(session).catch(() => {})
+      }
+      return { ok: true as const }
     })
   }
 
@@ -78,7 +166,7 @@ export class PrivateNetworkController {
       this.auth.revokeAll()
       await this.#stopListener()
       if (this.status().enabled) {
-        await this.#listen(this.status(), true)
+        await this.#listen(this.status(), { reset: true })
       }
       else {
         const { database, profileId, secrets } = this.#options
@@ -90,19 +178,34 @@ export class PrivateNetworkController {
     })
   }
 
+  issuePairing() {
+    return this.#serialize(async () => {
+      const status = this.status()
+      const relay = status.channels.relay && status.relay?.state === 'online' ? this.#session : null
+      if (status.state !== 'listening' || !status.spkiPin)
+        throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
+      const [endpoint, alternate] = addressList(status.endpoints)
+      const qr = this.auth.issue(endpoint, status.spkiPin, alternate, relay?.origin)
+      if (relay) {
+        const { serviceId, profileId, spkiPin, expiresAt, ticketId } = qr
+        this.#discovery = { ticketId, session: relay, started: false }
+        this.#postPairing(relay, '/v1/relay/pairings', { serviceId, profileId, spkiPin, expiresAt, ticketId })
+      }
+      return qr
+    })
+  }
+
   register(rpc: RuntimeRequestRegistrar): void {
     registerRuntimeRequest(rpc, privateNetworkManagement.status, () => this.status())
     registerRuntimeRequest(rpc, privateNetworkManagement.configure, input => this.configure(input))
-    registerRuntimeRequest(rpc, privateNetworkManagement.issuePairing, () => {
-      const status = this.status()
-      if (!status.endpoint || !status.spkiPin)
-        throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
-      return this.auth.issue(status.endpoint, status.spkiPin, this.#endpoints()[1])
-    })
-    registerRuntimeRequest(rpc, privateNetworkManagement.cancelPairing, (input) => {
+    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogin, input => this.relayLogin(input))
+    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogout, () => this.relayLogout())
+    registerRuntimeRequest(rpc, privateNetworkManagement.issuePairing, () => this.issuePairing())
+    registerRuntimeRequest(rpc, privateNetworkManagement.pairingPin, input => this.#serialize(async () => this.auth.pairingPin(input.ticketId)))
+    registerRuntimeRequest(rpc, privateNetworkManagement.cancelPairing, input => this.#serialize(async () => {
       this.auth.cancelTicket(input.ticketId)
       return { ok: true as const }
-    })
+    }))
     registerRuntimeRequest(rpc, privateNetworkManagement.devices, () => this.auth.list())
     registerRuntimeRequest(rpc, privateNetworkManagement.revoke, (input) => {
       this.auth.revoke(input.deviceId)
@@ -112,23 +215,55 @@ export class PrivateNetworkController {
   }
 
   async close(): Promise<void> {
+    if (this.#closed)
+      return
     this.#closed = true
-    await this.#pending.catch(() => {})
-    await this.#stopListener()
+    await this.#pending
+    try {
+      this.auth.cancelTicket()
+    }
+    finally {
+      await this.#stopListener()
+      await this.#cloud
+    }
   }
 
-  #endpoints(): string[] {
-    return this.#addresses.map(address => this.#server?.endpoint(address)).filter((endpoint): endpoint is string => !!endpoint)
+  #postPairing(session: RelaySession, path: '/v1/relay/pairings' | '/v1/relay/pairings/cancel', input: { ticketId: string, [key: string]: string }) {
+    this.#cloud = this.#cloud.then(async () => {
+      if (path === '/v1/relay/pairings') {
+        if (this.#discovery?.ticketId !== input.ticketId)
+          return
+        this.#discovery.started = true
+      }
+      await relayPost(session.origin, path, input, session.token, AbortSignal.timeout(2500))
+    }).catch(() => {})
   }
 
-  async #listen(status: ReturnType<PrivateNetworkController['status']>, reset = false) {
+  #setRelayEnabled(enabled: boolean) {
+    const { database } = this.#options
+    withTransaction(database, () => {
+      database.prepare('UPDATE private_network_state SET relay_enabled = ? WHERE id = 1').run(Number(enabled))
+      this.auth.cancelTicket()
+    })
+  }
+
+  #endpoints(): DirectAddresses {
+    const { lan, tailscale } = this.#addresses
+    return {
+      lan: lan ? this.#server?.endpoint(lan) ?? null : null,
+      tailscale: tailscale ? this.#server?.endpoint(tailscale) ?? null : null,
+    }
+  }
+
+  async #listen(status: PrivateNetworkStatus, { reset = false, rebind = false } = {}) {
     const { database, profileId, serviceId, secrets, connect, bytes } = this.#options
     if (!secrets) {
       this.#error = 'CREDENTIAL_STORE_UNAVAILABLE'
       return
     }
     clearTimeout(this.#refreshTimer)
-    if (!status.bindAddress && !this.#closed) {
+    const direct = status.channels.lan || status.channels.tailscale
+    if (direct && !status.bindAddress && !this.#closed) {
       this.#refreshTimer = setTimeout(() => {
         void this.#serialize(async () => {
           const current = this.status()
@@ -137,38 +272,56 @@ export class PrivateNetworkController {
         }).catch(() => {})
       }, 5000).unref()
     }
-    const addresses = status.bindAddress ? [status.bindAddress] : selectPrivateNetworkAddresses(undefined, this.#preferredAddress)
+    const relay = status.channels.relay && this.#session && Date.parse(this.#session.expiresAt) > Date.now() ? this.#session : null
+    if (!relay)
+      this.#stopRelay()
     try {
-      const removed = this.#addresses.filter(address => !addresses.includes(address))
-      this.#addresses = addresses
+      const selected = status.bindAddress ? explicitPrivateNetworkAddress(status.bindAddress) : direct ? selectPrivateNetworkAddresses(undefined, this.#preferredAddress) : null
+      const previous = addressList(this.#addresses)
+      this.#addresses = {
+        lan: status.channels.lan ? selected?.lan ?? null : null,
+        tailscale: status.channels.tailscale ? selected?.tailscale ?? null : null,
+      }
+      const addresses = addressList(this.#addresses)
+      const removed = previous.filter(address => rebind || !addresses.includes(address))
       await Promise.all(removed.map(address => this.#server?.unlisten(address)))
-      if (!addresses.length) {
-        this.#error = 'ADDRESS_UNAVAILABLE'
+      if (!addresses.length && !relay) {
+        this.#error = direct ? 'ADDRESS_UNAVAILABLE' : null
         if (reset)
           await loadPrivateNetworkTlsIdentity({ database, profileId, secrets, addresses: ['127.0.0.1'], reset })
         return
       }
       const missing = addresses.filter(address => !this.#server?.endpoint(address))
-      if (!missing.length) {
+      if (!missing.length && (!relay || this.#relay)) {
         this.#error = null
         return
       }
-      const tls = await loadPrivateNetworkTlsIdentity({ database, profileId, secrets, addresses, reset })
-      this.#server ??= new PrivateNetworkServer({ tls, auth: this.auth, identity: { serviceId, profileId }, connect, bytes, endpoints: () => this.#endpoints() })
+      const tls = await loadPrivateNetworkTlsIdentity({ database, profileId, secrets, addresses: relay ? [...addresses, '127.0.0.1'] : addresses, reset })
+      this.#server ??= new PrivateNetworkServer({ tls, auth: this.auth, identity: { serviceId, profileId }, connect, bytes, endpoints: () => addressList(this.#endpoints()) })
       this.#server.updateTls(tls)
+      if (relay && !this.#relay && !this.#closed) {
+        const server = this.#server
+        this.#relay = new RelayHost(relay, { serviceId, profileId }, socket => server.acceptRelay(socket))
+      }
       const results = await Promise.allSettled(missing.map(address => this.#server!.listen(address, status.port ?? 19443)))
-      this.#error = this.#endpoints().length ? null : listenerError(results.find(result => result.status === 'rejected')?.reason)
+      this.#error = !addresses.length || addressList(this.#endpoints()).length ? null : listenerError(results.find(result => result.status === 'rejected')?.reason)
     }
     catch (error) {
       this.#error = listenerError(error)
     }
   }
 
+  #stopRelay() {
+    this.#relay?.close()
+    this.#relay = null
+  }
+
   async #stopListener() {
     clearTimeout(this.#refreshTimer)
+    this.#stopRelay()
     const server = this.#server
     this.#server = null
-    this.#addresses = []
+    this.#addresses = { lan: null, tailscale: null }
     this.#error = null
     await server?.close()
   }
@@ -184,7 +337,11 @@ export class PrivateNetworkController {
 
 export type PrivateNetworkConnectionFactory = (identity: AuthenticatedDevice, transport: Parameters<PrivateNetworkServerOptions['connect']>[1]) => ReturnType<PrivateNetworkServerOptions['connect']>
 
-function listenerError(error: unknown): NonNullable<ReturnType<PrivateNetworkController['status']>['errorCode']> {
+function addressList({ lan, tailscale }: DirectAddresses): string[] {
+  return [lan, tailscale].filter((address): address is string => !!address)
+}
+
+function listenerError(error: unknown): NonNullable<PrivateNetworkStatus['errorCode']> {
   const code = (error as { code?: string } | undefined)?.code
   if (code === 'EADDRINUSE')
     return 'ADDRESS_IN_USE'

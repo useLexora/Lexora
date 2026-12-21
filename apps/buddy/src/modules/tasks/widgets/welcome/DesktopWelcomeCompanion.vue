@@ -26,7 +26,7 @@ const source = computed(() => resolveCompanionStickerImage(props.image))
   height: calc(var(--welcome-companion-height) + 0.7rem);
 }
 
-@container task-pane (max-height: 340px) {
+@container task-pane style(--task-pane-tiny: 1) {
   .desktop-chat-companion-peeking {
     display: none;
   }

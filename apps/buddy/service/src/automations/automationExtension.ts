@@ -7,7 +7,7 @@ import { classifyAutomationToolCall, createAutomationTool } from './createAutoma
 export function createAutomationCapability(options: CreateAutomationToolOptions): BuddyCapability {
   return {
     extension: createAutomationExtension(options),
-    classify: event => classifyAutomationToolCall(options.service, event),
+    classify: event => classifyAutomationToolCall(options, event),
     disclosure: [{
       source: { kind: 'builtin', id: 'automation', title: 'Automation' },
       exposure: 'on_demand',

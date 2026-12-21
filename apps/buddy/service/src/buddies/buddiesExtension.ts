@@ -1,8 +1,8 @@
-import type { LocalBuddy } from '../../../shared/buddies/buddyApi'
+import type { BuddySummary, LocalBuddy } from '../../../shared/buddies/buddyApi'
 import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddiesService } from './BuddiesService'
-import { extname, resolve } from 'node:path'
+import { extname, posix, resolve } from 'node:path'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
@@ -57,7 +57,11 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
       else {
         return null
       }
-      return { access: 'write', paths: event.input.avatarPath ? [{ path: event.input.avatarPath, mode: 'existing' }] : [] }
+      if (!event.input.avatarPath)
+        return { access: 'write', paths: [] }
+      if (context.linuxWorkspace && !context.linuxSessionWorkspace)
+        return { blocked: true, reason: 'DIRECTORY_NOT_AUTHORIZED' }
+      return { access: 'write', paths: [{ path: event.input.avatarPath, mode: 'existing' }] }
     },
     disclosure: [{
       source: { kind: 'builtin', id: 'buddies', title: 'Companions' },
@@ -78,7 +82,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               if (!Check(empty, input))
                 throw new BuddyServiceError('VALIDATION_FAILED')
               const catalog = service.list()
-              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(profile) }
+              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
         }))
@@ -154,7 +158,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               if (!Check(setDefault, input))
                 throw new BuddyServiceError('VALIDATION_FAILED')
               const catalog = service.setDefault(input, signal ? AbortSignal.any([signal, context.signal]) : context.signal)
-              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(profile) }
+              return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
         }))
@@ -167,17 +171,31 @@ async function readAvatar(context: BuddyCapabilityContext, id: string, avatarPat
   signal.throwIfAborted()
   if (!avatarPath)
     return avatarPath
-  const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[extname(avatarPath).toLowerCase()]
+  const extension = context.linuxWorkspace ? posix.extname(avatarPath) : extname(avatarPath)
+  const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[extension.toLowerCase()]
   if (!mime)
     throw new BuddyServiceError('VALIDATION_FAILED')
-  const path = await resolveGrantedPath(context.getExecutionGrants?.(id) ?? context.grants, resolve(context.cwd, avatarPath), 'existing')
-  const bytes = await readBoundedFile(path.root, path.canonicalPath, BUDDY_AVATAR_MAX_BYTES, signal)
+  const bytes = await readAvatarBytes(context, id, avatarPath, signal)
   return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
+async function readAvatarBytes(context: BuddyCapabilityContext, id: string, avatarPath: string, signal: AbortSignal) {
+  if (context.linuxWorkspace) {
+    if (!context.linuxSessionWorkspace)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    return context.linuxSessionWorkspace.bytes(avatarPath, BUDDY_AVATAR_MAX_BYTES, signal)
+  }
+  const path = await resolveGrantedPath(context.getExecutionGrants?.(id) ?? context.grants, resolve(context.cwd, avatarPath), 'existing')
+  return readBoundedFile(path.root, path.canonicalPath, BUDDY_AVATAR_MAX_BYTES, signal)
+}
+
+function listEntry({ id, kind, name, description, enabled, revision, managed }: BuddySummary) {
+  return { id, kind, name, description, enabled, revision, managed }
+}
+
 function profile(buddy: LocalBuddy) {
-  const { avatar, customAvatars, ...value } = buddy
-  return { ...value, hasCustomAvatar: avatar?.startsWith('data:image/') ?? false, customAvatarCount: customAvatars.length }
+  const { avatar, customAvatars, executionRevision: _version, ...value } = buddy
+  return { ...value, hasCustomAvatar: !!avatar && !avatar.startsWith('preset:'), customAvatarCount: customAvatars.length }
 }
 
 async function respond(operation: () => unknown): Promise<{ content: { type: 'text', text: string }[], details: { ok: boolean, code?: string }, isError: boolean }> {

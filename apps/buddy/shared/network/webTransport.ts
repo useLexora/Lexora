@@ -12,7 +12,8 @@ export type PublicWebGet = (url: string, signal: AbortSignal, limit?: number) =>
 export type ProviderWebFetch = (url: string, init: {
   method: 'POST'
   headers: Headers | Record<string, string>
-  body: string
+  body: string | Uint8Array
+  limit?: number
   signal: AbortSignal
 }) => Promise<Response>
 

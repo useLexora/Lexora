@@ -5,7 +5,7 @@ import { buddyComposerDraftExecutionConfigSchema, buddyComposerDraftOpenSchema, 
 import { conversationRequestSchemas, modelSelectionSchema } from '../conversation/conversationApi'
 import { conversationArchivePolicySchema, conversationArchiveTargetSchema } from '../conversation/conversationArchiveApi'
 import { submitInputIntentSchema } from '../conversation/submittedInput'
-import { taskMarkClearSchema, taskMarkInputSchema, taskMarkReadSchema } from '../conversation/taskMarkApi'
+import { taskMarkClearSchema, taskMarkInputSchema, taskMarkReadSchema, taskResultReadSchema } from '../conversation/taskMarkApi'
 import { resourceDownloadSchema, resourcePrepareSchema } from '../privateNetwork/resources'
 import { uploadCommandIntents, uploadGetSchema, uploadStateSchema } from '../privateNetwork/uploads'
 import { userQuestionRpc } from '../questions/userQuestionApi'
@@ -57,6 +57,7 @@ export const productCommandIntents = {
   'conversations.deleteArchived': conversationArchiveTargetSchema.extend({ expectedRevision: revision }).strict(),
   'conversations.deleteLegacyRemoved': conversationArchiveTargetSchema.extend({ expectedRevision: revision }).strict(),
   'conversations.setArchivePolicy': conversationArchivePolicySchema,
+  'conversations.forkBranch': conversationRequestSchemas.conversationBranchFork,
   'conversations.activateBranch': conversationRequestSchemas.conversationBranchActivation.extend({ expectedRevision: revision }).strict(),
   'conversations.setPermissionSettings': conversationRequestSchemas.conversationPermissionSettings.extend({ expectedRevision: revision }).strict(),
   'conversations.setBuddy': conversationRequestSchemas.conversationBuddy.extend({ expectedRevision: revision }).strict(),
@@ -68,6 +69,7 @@ export const productCommandIntents = {
   'taskMarks.update': taskMarkInputSchema.extend({ id, expectedRevision: revision }).strict(),
   'taskMarks.delete': z.object({ id, expectedRevision: revision }).strict(),
   'taskMarks.assign': z.object({ conversationId: id, markId: id.nullable(), expectedAssignmentRevision: revision }).strict(),
+  'taskMarks.acknowledgeRunResult': taskResultReadSchema.extend({ readRevision: revision }).strict(),
   'taskMarks.setRead': taskMarkReadSchema.extend({ readRevision: revision }).strict(),
   'taskMarks.clear': taskMarkClearSchema.extend({ readRevision: revision, expectedAssignmentRevision: revision }).strict(),
 } as const

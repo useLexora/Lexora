@@ -2,11 +2,11 @@ import type { BuddyExecutionProfile } from '../../../shared/permissions/executio
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { PermissionPath } from './permissionContract'
+import type { PermissionEngine } from './PermissionEngine'
 import { dirname } from 'node:path'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
-import { classifyPath, PathClassificationError } from './classifyPath'
-import { createSensitivePathMatcher } from './sensitivePaths'
+import { PathClassificationError } from './classifyPath'
 
 export interface ToolExecutionPermissionChange {
   readonly revision: number
@@ -23,7 +23,6 @@ export class ToolExecutionPermissions {
   #revision = 0
   #disposed = false
   readonly #releases = new Map<BuddyExtensionRunContext, () => void>()
-  readonly #sensitive = createSensitivePathMatcher()
 
   async authorize(run: BuddyExtensionRunContext, toolCallId: string, input: {
     cwd: string
@@ -31,14 +30,14 @@ export class ToolExecutionPermissions {
     paths: readonly PermissionPath[]
     profile: BuddyExecutionProfile
     reviewedPaths?: readonly { path: string }[]
-  }): Promise<void> {
+  }, engine: PermissionEngine): Promise<void> {
     if (this.#disposed)
       throw new Error('TOOL_PERMISSIONS_STOPPED')
     input = copyEventSnapshot(input)
     const grants: DirectoryGrant[] = []
     for (const [index, path] of input.paths.entries()) {
       run.signal.throwIfAborted()
-      const target = await classifyPath({ ...input, ...path, sensitive: this.#sensitive })
+      const target = await engine.classify({ cwd: input.cwd, grants: input.grants, ...path })
       if (input.reviewedPaths && target.canonicalPath !== input.reviewedPaths[index]?.path)
         throw new PathClassificationError('INVALID_PATH')
       if (target.zone !== 'outside' && !(target.zone === 'sensitive' && input.profile === 'full_access'))

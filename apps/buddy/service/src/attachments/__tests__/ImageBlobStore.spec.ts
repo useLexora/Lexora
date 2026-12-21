@@ -29,6 +29,7 @@ describe('immutable conversation image blobs', () => {
     const data = Buffer.from('original').toString('base64')
     const reference = await store.put(data)
     const path = join(store.directory, reference.sha256)
+    expect((await store.read(reference)).toString()).toBe('original')
     await writeFile(path, 'modified')
     await expect(store.read(reference)).rejects.toThrow('RESOURCE_MATERIALIZATION_FAILED')
     await expect(store.put(data)).rejects.toThrow('RESOURCE_MATERIALIZATION_FAILED')

@@ -2,9 +2,10 @@
 import type { DesktopComposerInputDelivery } from './typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ArrowUp20Regular, Stop20Filled } from '@vicons/fluent'
-import { NButton, NTooltip } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
@@ -18,7 +19,9 @@ const props = defineProps<{
   isLocalCommand: boolean
   issueMessage: string
 }>()
+
 const emit = defineEmits<{ submit: [], stop: [] }>()
+
 const { t } = useBuddyI18n(() => props.language)
 const submitLabel = computed(() => {
   if (props.isLocalCommand)
@@ -50,7 +53,7 @@ const actions = computed(() => [
 </script>
 
 <template>
-  <NTooltip v-for="action in actions" :key="action.id">
+  <ContentWindowTooltip v-for="action in actions" :key="action.id">
     <template #trigger>
       <span class="desktop-chat-composer__send-trigger inline-flex flex-none">
         <NButton
@@ -73,7 +76,7 @@ const actions = computed(() => [
       </span>
     </template>
     {{ action.hint }}
-  </NTooltip>
+  </ContentWindowTooltip>
 </template>
 
 <style scoped lang="scss">

@@ -43,15 +43,7 @@ internal fun ComposerToolbar(state: MobileUiState, onAction: (MobileAction, JSON
             Icon(executionIcon(state.executionSelection), null, Modifier.size(18.dp), tint = if (fullAccess) colors.tertiary else muted)
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            TextButton(
-                onClick = { onAction(MobileAction.ChooseModel, null) }, enabled = state.configEnabled && state.inputEnabled,
-                shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 8.dp),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("model"),
-            ) {
-                Text(state.modelLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.width(4.dp))
-                Icon(desktopSymbol(DesktopSymbol.ChevronDown), null, Modifier.size(14.dp), tint = muted)
-            }
+            ComposerModelSlot(state, onAction)
         }
         if (active.isNotEmpty()) {
             val target = active.singleOrNull()
@@ -79,6 +71,21 @@ internal fun ComposerToolbar(state: MobileUiState, onAction: (MobileAction, JSON
                 else Icon(desktopSymbol(DesktopSymbol.ArrowUp), null, Modifier.size(18.dp), tint = if (enabled) colors.onPrimary else muted)
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerModelSlot(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
+    TextButton(
+        onClick = { onAction(MobileAction.ChooseModel, null) },
+        enabled = state.configEnabled && state.inputEnabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+        shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 48.dp).testTag("model"),
+    ) {
+        Text(state.modelLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(4.dp))
+        Icon(desktopSymbol(DesktopSymbol.ChevronDown), null, Modifier.size(14.dp))
     }
 }
 

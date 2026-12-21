@@ -9,7 +9,7 @@ const { width: containerWidth } = useElementSize(root)
 const maximum = computed(() => Math.max(120, containerWidth.value - 180))
 const renderedWidth = computed(() => Math.min(maximum.value, Math.max(120, width.value)))
 const dragging = shallowRef(false)
-let drag: { x: number, width: number, pointerId: number, element: HTMLElement } | null = null
+let drag: { x: number, width: number, pointerId: number, element: HTMLElement, owner: Window } | null = null
 let resizeFrame: number | null = null
 let pendingWidth: number | null = null
 function flushResize() {
@@ -19,15 +19,17 @@ function flushResize() {
   pendingWidth = null
 }
 function start(event: PointerEvent) {
-  if (event.button !== 0 || !(event.currentTarget instanceof HTMLElement))
+  const element = event.currentTarget as HTMLElement
+  const owner = element.ownerDocument.defaultView
+  if (event.button !== 0 || !owner)
     return
-  drag = { x: event.clientX, width: renderedWidth.value, pointerId: event.pointerId, element: event.currentTarget }
-  event.currentTarget.setPointerCapture(event.pointerId)
+  drag = { x: event.clientX, width: renderedWidth.value, pointerId: event.pointerId, element, owner }
+  element.setPointerCapture(event.pointerId)
   dragging.value = true
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', end)
-  window.addEventListener('pointercancel', end)
-  window.addEventListener('blur', stop)
+  owner.addEventListener('pointermove', move)
+  owner.addEventListener('pointerup', end)
+  owner.addEventListener('pointercancel', end)
+  owner.addEventListener('blur', stop)
   event.preventDefault()
 }
 function move(event: PointerEvent) {
@@ -35,7 +37,7 @@ function move(event: PointerEvent) {
     return
   pendingWidth = drag.width + drag.x - event.clientX
   if (resizeFrame === null)
-    resizeFrame = requestAnimationFrame(flushResize)
+    resizeFrame = drag.owner.requestAnimationFrame(flushResize)
 }
 function end(event: PointerEvent) {
   if (drag?.pointerId !== event.pointerId)
@@ -45,17 +47,18 @@ function end(event: PointerEvent) {
   stop()
 }
 function stop() {
+  const owner = drag?.owner
   if (resizeFrame !== null)
-    cancelAnimationFrame(resizeFrame)
+    owner?.cancelAnimationFrame(resizeFrame)
   flushResize()
   if (drag?.element.hasPointerCapture(drag.pointerId))
     drag.element.releasePointerCapture(drag.pointerId)
   drag = null
   dragging.value = false
-  window.removeEventListener('pointermove', move)
-  window.removeEventListener('pointerup', end)
-  window.removeEventListener('pointercancel', end)
-  window.removeEventListener('blur', stop)
+  owner?.removeEventListener('pointermove', move)
+  owner?.removeEventListener('pointerup', end)
+  owner?.removeEventListener('pointercancel', end)
+  owner?.removeEventListener('blur', stop)
 }
 function resize(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key))

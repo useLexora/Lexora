@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1150" viewBox="0 0 1200 1150" role="img" aria-labelledby="title desc">
   <title id="title">Lexora Desktop architecture</title>
-  <desc id="desc">Vue Renderer connects to Electron Main through Preload IPC. Main connects to an independent Agent Runtime over MessagePort JSON-RPC. Lexora Harness owns product state and execution; Pi owns the agent loop. Tool calls pass through authorization. Runtime connects to models, storage, and Rust Host and Image helpers. Main supervises Rust Pet.</desc>
+  <desc id="desc">Vue Renderer connects to Electron Main through Preload IPC. Main connects to an independent Agent Runtime over MessagePort JSON-RPC. Lexora Harness owns product state and execution; Pi owns the agent loop. Tool calls pass through authorization. Runtime connects to models, storage, and Rust Host and Image helpers.</desc>
   <defs>
     <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".8" fill="#7e94b1" opacity=".12"/></pattern>
     <linearGradient id="runtime" x2="1" y2="1"><stop stop-color="#1d2939"/><stop offset="1" stop-color="#141e2d"/></linearGradient>
@@ -46,8 +46,6 @@
   </g>
   <path d="M930 296V336" class="edge" marker-start="url(#arrow)"/>
   <text x="908" y="320" class="mono" text-anchor="end">MessagePort / versioned JSON-RPC</text>
-  <path d="M1160 222H1180V1036H1135" class="edge" stroke-dasharray="5 5"/>
-  <text x="1158" y="320" class="mono teal" text-anchor="end">Pet supervisor</text>
 
   <g id="agent-runtime">
     <rect x="40" y="348" width="1120" height="466" rx="18" fill="url(#runtime)" stroke="#9b8259" stroke-width="1.4"/>
@@ -118,8 +116,7 @@
     <text x="838" y="916" class="eyebrow teal">RUST / NATIVE COMPONENTS</text>
     <text x="838" y="950" class="body">Host / files, processes, system</text>
     <text x="838" y="985" class="body">Image / validation, transforms</text>
-    <path d="M838 1003H1138" stroke="#35465b"/>
-    <text x="838" y="1036" class="body teal">Pet / Linux desktop companion</text>
+    <text x="838" y="1020" class="body">Terminal / interactive shell</text>
   </g>
   <path d="M40 1091H1160" stroke="#35465b"/>
   <circle cx="48" cy="1119" r="4" fill="#a4d5c3"/>

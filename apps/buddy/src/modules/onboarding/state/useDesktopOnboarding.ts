@@ -6,7 +6,7 @@ import type { Ref } from 'vue'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import type { ModelProvidersStore } from '@/modules/models'
 import type { ApplicationSettings } from '@/modules/settings/contracts'
-import { BUDDY_AVATAR_MAX_BYTES } from '@buddy-shared/buddies/buddyApi'
+import { BUDDY_AVATAR_GALLERY_LIMIT, BUDDY_AVATAR_MAX_BYTES } from '@buddy-shared/buddies/buddyApi'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { readBuddyAvatar } from '@/modules/buddies'
@@ -15,7 +15,6 @@ export interface OnboardingPreferences {
   navigationLayout: DesktopNavigationLayout
   updateNotificationsEnabled: boolean
   autoDownloadUpdates: boolean
-  petEnabled: boolean
 }
 
 export function useDesktopOnboarding(options: {
@@ -35,7 +34,7 @@ export function useDesktopOnboarding(options: {
   const busy = shallowRef(false)
   const reading = shallowRef(false)
   const error = shallowRef<BuddyI18nKey | null>(null)
-  const preferences = shallowRef<OnboardingPreferences>({ navigationLayout: 'full', updateNotificationsEnabled: true, autoDownloadUpdates: true, petEnabled: true })
+  const preferences = shallowRef<OnboardingPreferences>({ navigationLayout: 'full', updateNotificationsEnabled: true, autoDownloadUpdates: true })
   const disabled = computed(() => busy.value || reading.value)
   const canContinue = computed(() => !disabled.value && !!original.value && !!name.value.trim() && error.value !== 'onboarding.buddyConflict')
   let initializedPreferences = false
@@ -45,22 +44,20 @@ export function useDesktopOnboarding(options: {
     original.value = buddy
     name.value = buddy.name
     avatar.value = buddy.avatar ?? 'preset:actor-lexora'
-    customAvatar.value = buddy.avatar?.startsWith('data:') ? buddy.avatar : buddy.customAvatars.at(-1) ?? null
+    customAvatar.value = buddy.avatar && !buddy.avatar.startsWith('preset:') ? buddy.avatar : buddy.customAvatars.at(-1) ?? null
   }
 
   watch([pending, buddies.catalog], ([active, catalog]) => {
     if (!active || replaying.value || original.value || !catalog)
       return
-    const buddy = catalog.buddies.find(buddy => buddy.id === catalog.defaultBuddyId)
-    if (buddy)
-      applyBuddy(buddy)
+    void loadBuddy(catalog)
   }, { immediate: true })
   function applyPreferences() {
     const config = settings.config.value
     if (!config)
       return
     initializedPreferences = true
-    preferences.value = { navigationLayout: config.desktop.navigationLayout, updateNotificationsEnabled: config.desktop.updateNotificationsEnabled, autoDownloadUpdates: config.desktop.autoDownloadUpdates, petEnabled: config.pet.enabled }
+    preferences.value = { navigationLayout: config.desktop.navigationLayout, updateNotificationsEnabled: config.desktop.updateNotificationsEnabled, autoDownloadUpdates: config.desktop.autoDownloadUpdates }
   }
   watch(settings.config, () => {
     if (!initializedPreferences)
@@ -84,18 +81,23 @@ export function useDesktopOnboarding(options: {
       replaying.value = false
   }
 
-  async function reloadBuddy() {
+  function reloadBuddy() {
+    return loadBuddy()
+  }
+
+  async function loadBuddy(current?: BuddyCatalog) {
     if (disabled.value)
       return
     busy.value = true
     try {
-      const catalog = await buddies.api.list()
-      const buddy = catalog.buddies.find(buddy => buddy.id === catalog.defaultBuddyId)
-      if (!buddy)
-        throw new Error('DEFAULT_BUDDY_UNAVAILABLE')
+      const catalog = current ?? await buddies.api.list()
+      const buddy = await buddies.api.get(catalog.defaultBuddyId)
+      if (disposed)
+        return
       applyBuddy(buddy)
       error.value = null
-      await buddies.refresh()
+      if (!current)
+        await buddies.refresh()
     }
     catch { error.value = 'onboarding.saveFailed' }
     finally { busy.value = false }
@@ -104,6 +106,10 @@ export function useDesktopOnboarding(options: {
   async function uploadAvatar(file: File) {
     if (disabled.value)
       return
+    if ((original.value?.customAvatars.length ?? 0) >= BUDDY_AVATAR_GALLERY_LIMIT) {
+      error.value = 'onboarding.galleryFull'
+      return
+    }
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > BUDDY_AVATAR_MAX_BYTES) {
       error.value = 'onboarding.invalidImage'
       return
@@ -160,8 +166,7 @@ export function useDesktopOnboarding(options: {
     busy.value = true
     error.value = null
     try {
-      const { petEnabled, ...desktop } = preferences.value
-      if (!await settings.updateSettings({ desktop: { ...desktop, onboardingCompleted: true }, pet: { enabled: petEnabled } })) {
+      if (!await settings.updateSettings({ desktop: { ...preferences.value, onboardingCompleted: true } })) {
         error.value = 'onboarding.saveFailed'
         return
       }

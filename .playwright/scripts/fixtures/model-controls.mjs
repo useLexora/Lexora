@@ -1,8 +1,7 @@
 import { expect } from './electron.mjs'
 
 export async function selectComposerModel(page, model, reasoning) {
-  await page.locator('.desktop-model-selector__trigger:visible').click()
-  await page.locator('.desktop-model-selector__advanced').click()
+  await page.locator('.desktop-model-selector__model-button:visible').click()
   const advanced = page.locator('.desktop-model-selector__panel--advanced')
   await advanced.getByRole('button', { name: /^模型/ }).click()
   const picker = page.locator('.desktop-model-picker')

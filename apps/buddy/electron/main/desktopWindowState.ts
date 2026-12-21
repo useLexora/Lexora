@@ -80,21 +80,12 @@ export function resolveVisibleWindowPlacement(
   const placement = windowPlacementSchema.safeParse(value)
   if (!placement.success)
     return null
-  const visible = displays.some(display => (
-    intersectionSize(
-      placement.data.x,
-      placement.data.width,
-      display.x,
-      display.width,
-    ) >= 64
-    && intersectionSize(
-      placement.data.y,
-      placement.data.height,
-      display.y,
-      display.height,
-    ) >= 64
-  ))
-  return visible ? placement.data : null
+  return displays.some(display => isWindowPlacementVisible(placement.data, display)) ? placement.data : null
+}
+
+export function isWindowPlacementVisible(placement: DesktopDisplayBounds, display: DesktopDisplayBounds): boolean {
+  return intersectionSize(placement.x, placement.width, display.x, display.width) >= 64
+    && intersectionSize(placement.y, placement.height, display.y, display.height) >= 64
 }
 
 function intersectionSize(start: number, size: number, otherStart: number, otherSize: number) {

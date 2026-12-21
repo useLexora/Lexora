@@ -48,10 +48,31 @@ fn execute(request: &Request, cancelled: &AtomicBool) -> io::Result<i32> {
     }
     let stdin_transport = matches!(request.command_transport, Transport::Stdin);
     let mut command = Command::new(&request.shell);
+    command.args(&request.args).env_clear();
+    if request.wsl_environment {
+        if std::env::current_dir()? != std::path::Path::new(&request.cwd) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        for key in [
+            "WSL_DISTRO_NAME",
+            "WSL_INTEROP",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    } else {
+        command.current_dir(&request.cwd);
+    }
     command
-        .args(&request.args)
-        .current_dir(&request.cwd)
-        .env_clear()
         .envs(&request.environment)
         .stdin(if stdin_transport {
             Stdio::piped()
@@ -84,7 +105,12 @@ fn execute(request: &Request, cancelled: &AtomicBool) -> io::Result<i32> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    cleanup()?;
+    if cleanup()? && request.wsl_environment {
+        eprintln!(
+            "{}",
+            serde_json::json!({"type":"children_reaped","protocol":1})
+        );
+    }
     // The reaper has closed inherited pipes; joining cannot be held open by a detached descendant.
     output.join().map_err(|_| io::ErrorKind::Other)??;
     if let Some(input) = input {
@@ -93,7 +119,8 @@ fn execute(request: &Request, cancelled: &AtomicBool) -> io::Result<i32> {
     result
 }
 
-fn cleanup() -> io::Result<()> {
+fn cleanup() -> io::Result<bool> {
+    let mut reaped = false;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let children =
@@ -111,8 +138,8 @@ fn cleanup() -> io::Result<()> {
         }
         loop {
             match wait(WaitOptions::NOHANG) {
-                Err(rustix::io::Errno::CHILD) => return Ok(()),
-                Ok(Some(_)) => {}
+                Err(rustix::io::Errno::CHILD) => return Ok(reaped),
+                Ok(Some(_)) => reaped = true,
                 Ok(None) => break,
                 Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),

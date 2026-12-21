@@ -1,9 +1,11 @@
 import type { Buffer } from 'node:buffer'
+import type { LinuxShellTarget } from '../linuxWorkspace/workspaceRuntime'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { spawnLinuxShellSupervisor } from '../linuxWorkspace/workspaceRuntime'
 import { supervisedProcessIdentitySchema } from './ownedProcessRecovery'
 
 export interface OwnedProcessSettlement {
@@ -23,9 +25,27 @@ export interface OwnedProcessSupervision {
 
 const diagnosticSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), protocol: z.literal(2), identity: supervisedProcessIdentitySchema }).strict(),
+  z.object({ type: z.literal('children_reaped'), protocol: z.literal(1) }).strict(),
   z.object({ type: z.literal('released'), protocol: z.literal(1) }).strict(),
   z.object({ type: z.literal('failed'), code: z.literal('SHELL_SUPERVISION_FAILED'), nativeCode: z.number().nullable() }).strict(),
 ])
+
+function sshBootstrapDiagnostic(line: string) {
+  if (line === 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE' || line === 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE')
+    return 'SSH_WORKSPACE_DIRECTORY_UNAVAILABLE'
+  if (line === 'WSL_WORKSPACE_USER_CHANGED')
+    return 'SSH_IDENTITY_CHANGED'
+  return 'SSH_RUNTIME_EXECUTION'
+}
+
+function parseDiagnostic(line: string) {
+  try {
+    return diagnosticSchema.parse(JSON.parse(line))
+  }
+  catch {
+    return null
+  }
+}
 
 export async function runSupervisedShellProcess(input: {
   shell: string
@@ -40,35 +60,51 @@ export async function runSupervisedShellProcess(input: {
   onDispatched?: () => void
   onData: (data: Buffer) => void
   onProcess?: (state: { phase: 'exited' | 'closed', pid?: number, exitCode: number | null }) => void
+  linux?: LinuxShellTarget
   executable?: string
-}): Promise<{ exitCode: number | null }> {
+}): Promise<{ exitCode: number | null, childrenReaped?: boolean }> {
   options.signal?.throwIfAborted()
   const executable = options.executable ?? process.env.LEXORA_BUDDY_PROCESS_CONTROL
-  if (!executable)
+  const { linux } = options
+  if ('linux' in options ? !linux?.workspace : !executable)
     throw new Error('SHELL_SUPERVISION_UNAVAILABLE')
   if (options.timeout !== undefined && (!Number.isFinite(options.timeout) || options.timeout <= 0 || options.timeout * 1000 > 2_147_483_647))
     throw new Error('Invalid shell timeout')
   const executionId = z.uuid().parse(options.executionId ?? randomUUID())
   const dispatchId = z.uuid().parse(options.dispatchId ?? randomUUID())
-  const dispatchProcessId = JSON.stringify({ kind: 'native-shell-dispatch', platform: process.platform, version: 3, executionId, dispatchId })
+  const workspace = linux?.workspace
+  const ssh = workspace && 'alias' in workspace
+  const owner = ssh
+    ? { kind: 'ssh-shell', platform: 'linux', identity: workspace.identity, alias: workspace.alias, uid: workspace.uid }
+    : workspace
+      ? { kind: 'wsl-shell', platform: 'linux', distributionId: workspace.distributionId, uid: workspace.uid }
+      : { kind: 'native-shell', platform: process.platform }
+  const dispatchProcessId = JSON.stringify({ ...owner, kind: `${owner.kind}-dispatch`, version: 3, executionId, dispatchId })
   const settle = (processId: string, settlement: OwnedProcessSettlement['settlement'], launchState: OwnedProcessSettlement['launchState']) =>
     options.onSettlement({ processId, settlement, executionId, dispatchId, launchState })
   await settle(dispatchProcessId, 'pending', 'prepared')
   options.signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['--supervise-shell', JSON.stringify({ executionId, dispatchId, receiptDirectory: options.receiptDirectory })], { cwd: input.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const launch = JSON.stringify({ executionId, dispatchId, receiptDirectory: linux ? undefined : options.receiptDirectory })
+    const child = linux
+      ? spawnLinuxShellSupervisor(linux, input.cwd, launch)
+      : spawn(executable!, ['--supervise-shell', launch], { cwd: input.cwd, stdio: 'pipe', windowsHide: true })
     let commandDispatched = false
     let processId: string | undefined
     let released = false
+    let childrenReaped = false
     let failed = false
     let timedOut = false
     let closed = false
     let cancelled = false
     let launchError: Error | undefined
+    let sshDiagnostic: ReturnType<typeof sshBootstrapDiagnostic> | undefined
     let forceKill: ReturnType<typeof setTimeout> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
     let exited = false
     let protocol = Promise.resolve()
+    const cannotDispatch = () => closed || exited || cancelled || options.signal?.aborted || timedOut || launchError !== undefined
+      || child.stdin.destroyed || child.stdin.writableEnded || child.stderr.readableEnded
     const closeUnknownOutput = () => {
       if (exited && child.stderr.readableEnded && !released)
         child.stdout.destroy()
@@ -84,33 +120,61 @@ export async function runSupervisedShellProcess(input: {
     const lines = createInterface({ input: child.stderr })
     lines.on('line', (line) => {
       protocol = protocol.then(async () => {
-        const diagnostic = diagnosticSchema.parse(JSON.parse(line))
+        if (failed)
+          return
+        const preamble = linux && !processId && !line.startsWith('{')
+        const diagnostic = preamble ? null : parseDiagnostic(line)
+        if (!diagnostic) {
+          if (ssh && !processId) {
+            sshDiagnostic = sshBootstrapDiagnostic(line)
+            failed = true
+            return cancel()
+          }
+          if (preamble) {
+            if (line.startsWith('wsl:'))
+              return
+            throw new Error(/^WSL_[A-Z_]+$/.test(line) ? line : 'WSL_RUNTIME_EXECUTION')
+          }
+          throw new Error('SHELL_SUPERVISION_FAILED')
+        }
         if (diagnostic.type === 'ready') {
-          if (processId || diagnostic.identity.pid !== child.pid
-            || !('executionId' in diagnostic.identity) || diagnostic.identity.executionId !== executionId || diagnostic.identity.dispatchId !== dispatchId) {
+          const { identity } = diagnostic
+          if (processId || !('executionId' in identity) || identity.executionId !== executionId || identity.dispatchId !== dispatchId
+            || (linux ? !identity.bootId || identity.jobName || identity.bootEvidence : identity.pid !== child.pid)) {
             throw new Error('SHELL_SUPERVISION_INVALID_IDENTITY')
           }
-          processId = JSON.stringify({ kind: 'native-shell', platform: process.platform, ...diagnostic.identity })
-          if (closed || cancelled || options.signal?.aborted || timedOut)
+          processId = JSON.stringify({ ...owner, ...identity })
+          if (cannotDispatch())
             return cancel()
           await settle(processId, 'pending', 'authorized')
-          if (closed || cancelled || options.signal?.aborted || timedOut)
+          if (cannotDispatch())
             return cancel()
-          commandDispatched = true
           options.onDispatched?.()
-          child.stdin.write(`${JSON.stringify({ ...input, executionId, dispatchId, commandTransport: input.commandTransport ?? 'argv', environment: Object.fromEntries(Object.entries(input.environment).filter((entry): entry is [string, string] => entry[1] !== undefined)) })}\n`)
+          commandDispatched = true
+          child.stdin.write(`${JSON.stringify({ ...input, executionId, dispatchId, wslEnvironment: linux ? true : undefined, commandTransport: input.commandTransport ?? 'argv', environment: Object.fromEntries(Object.entries(input.environment).filter((entry): entry is [string, string] => entry[1] !== undefined)) })}\n`)
         }
-        if (diagnostic.type === 'released')
+        if (diagnostic.type === 'children_reaped') {
+          if (!linux || !commandDispatched || released)
+            throw new Error('SHELL_SUPERVISION_FAILED')
+          childrenReaped = true
+        }
+        if (diagnostic.type === 'released') {
+          if (!processId || released)
+            throw new Error('SHELL_SUPERVISION_FAILED')
           released = true
+        }
         if (diagnostic.type === 'failed')
           failed = true
       }).catch((error) => {
-        launchError = error instanceof Error ? error : new Error('SHELL_SUPERVISION_FAILED')
+        launchError ??= error instanceof Error ? error : new Error('SHELL_SUPERVISION_FAILED')
         failed = true
         cancel()
       })
     })
-    child.stdout.on('data', options.onData)
+    child.stdout.on('data', (data: Buffer) => {
+      if (!linux || commandDispatched)
+        options.onData(data)
+    })
     child.stdin.on('error', () => {})
     child.once('error', (error) => {
       launchError = error
@@ -118,7 +182,7 @@ export async function runSupervisedShellProcess(input: {
     child.stderr.once('end', closeUnknownOutput)
     child.once('exit', (exitCode) => {
       exited = true
-      options.onProcess?.({ phase: 'exited', pid: child.pid, exitCode })
+      options.onProcess?.({ phase: 'exited', pid: linux ? undefined : child.pid, exitCode })
       closeUnknownOutput()
     })
     child.once('close', (exitCode) => {
@@ -129,7 +193,7 @@ export async function runSupervisedShellProcess(input: {
       lines.close()
       void (async () => {
         await protocol
-        options.onProcess?.({ phase: 'closed', pid: child.pid, exitCode })
+        options.onProcess?.({ phase: 'closed', pid: linux ? undefined : child.pid, exitCode })
         const settlement = released || !commandDispatched ? 'released' : 'unknown'
         if (processId)
           await settle(processId, settlement, 'settled')
@@ -140,9 +204,19 @@ export async function runSupervisedShellProcess(input: {
           throw new Error(`timeout:${options.timeout}`)
         if (launchError)
           throw launchError
-        if (!processId || failed || !released)
+        if (ssh && !processId && !commandDispatched) {
+          if (exitCode === 255)
+            throw new Error('SSH_CONNECTION_FAILED')
+          if (exitCode === 7)
+            throw new Error('SSH_IDENTITY_CHANGED')
+          if (exitCode === 9)
+            throw new Error('SSH_TARGET_UNSUPPORTED')
+          if (sshDiagnostic)
+            throw new Error(sshDiagnostic)
+        }
+        if (!commandDispatched || failed || !released)
           throw new Error('SHELL_SUPERVISION_FAILED')
-        return { exitCode }
+        return linux ? { exitCode, childrenReaped } : { exitCode }
       })().then(resolve, reject)
     })
     options.signal?.addEventListener('abort', cancel, { once: true })

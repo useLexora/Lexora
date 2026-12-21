@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-export type BrowserSessionProtection = 'operation' | 'runtime' | 'surface' | 'tab'
+export type BrowserSessionProtection = 'workspace' | 'operation' | 'runtime' | 'surface' | 'tab' | 'devtools'
 export type BrowserSessionTeardownReason = 'closed' | 'disposed' | 'evicted'
 
 export interface BrowserSessionFactoryContext {
@@ -49,6 +49,10 @@ export class BrowserSessionRegistry<Session> {
     this.#maxSessions = options.maxSessions ?? 16
     if (!Number.isInteger(this.#maxSessions) || this.#maxSessions < 1)
       throw new RangeError('Browser session limit must be a positive integer')
+  }
+
+  get hasCapacity(): boolean {
+    return !this.#disposed && this.#bySessionId.size + this.#retiring.size < this.#maxSessions
   }
 
   ensure(

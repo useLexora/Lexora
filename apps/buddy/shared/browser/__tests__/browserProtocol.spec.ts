@@ -223,6 +223,18 @@ describe('browser host protocol', () => {
     }).success).toBe(false)
   })
 
+  it('only advertises a textless login action on an empty protected password field', () => {
+    const action = { kind: 'fillPassword', ref: 'e1' }
+    expect(browserActionSchema.safeParse(action).success).toBe(true)
+    expect(browserActionSchema.safeParse({ ...action, text: 'never' }).success).toBe(false)
+    const field = { ...OBSERVATION.elements[0], role: 'textbox', actions: ['fillPassword'], inputMode: 'password', valueState: 'empty' }
+    const valid = (element: unknown) => browserObservationSchema.safeParse({ ...OBSERVATION, elements: [element] }).success
+    expect(valid(field)).toBe(true)
+    expect(valid({ ...field, actions: ['fill'] })).toBe(false)
+    expect(valid({ ...field, value: 'never', valueState: 'present' })).toBe(false)
+    expect(valid({ ...field, inputMode: undefined })).toBe(false)
+  })
+
   it('makes human-only input and filled state explicit without exposing its value', () => {
     const sensitiveElement = OBSERVATION.elements[1]
     expect(browserObservationSchema.safeParse(OBSERVATION).success).toBe(true)

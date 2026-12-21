@@ -1,10 +1,10 @@
 import type { Input, MouseInputEvent } from 'electron'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserDebugger } from './BrowserDebugger'
+import type { BrowserPageFeedback } from './BrowserPageFeedback'
 import { z } from 'zod'
 import { browserPickResultSchema } from '../../../shared/browser/browserSelection'
 import { cdpFrameTreeNodeSchema, cdpFrameTreeSchema, cdpLayoutMetricsSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
-import { BROWSER_ELEMENT_HIGHLIGHT_CLEAR_SCRIPT, BROWSER_ELEMENT_HIGHLIGHT_SCRIPT } from './browserElementHighlight'
 import { BROWSER_ELEMENT_PICKER_SCROLL_BINDING, BROWSER_ELEMENT_PICKER_SCROLL_CLEAR_SCRIPT, BROWSER_ELEMENT_PICKER_SCROLL_SCRIPT, BROWSER_ELEMENT_SNAPSHOT_SCRIPT } from './browserElementPickerScript'
 
 interface ActivePick {
@@ -32,10 +32,11 @@ export class BrowserElementPicker {
   #disposed = false
   #operations: Promise<unknown> = Promise.resolve()
   #highlightTimer: ReturnType<typeof setTimeout> | undefined
-  #highlightContext: number | undefined
+  readonly #feedback: BrowserPageFeedback
   readonly connection: BrowserDebugger
   readonly zoom: () => number
-  constructor(connection: BrowserDebugger, zoom: () => number) {
+  constructor(connection: BrowserDebugger, zoom: () => number, feedback: BrowserPageFeedback) {
+    this.#feedback = feedback
     this.connection = connection
     this.zoom = zoom
   }
@@ -134,8 +135,12 @@ export class BrowserElementPicker {
         if (!current())
           return false
         await this.#show(input.element.locator)
+        if (!current()) {
+          await this.#hide()
+          return false
+        }
         this.#highlightTimer = setTimeout(() => void this.#queue(() => this.#hide()).catch(() => {}), 2400)
-        return current()
+        return true
       }
       catch {
         return false
@@ -200,7 +205,9 @@ export class BrowserElementPicker {
   }
 
   async #show(locator: z.infer<typeof nodeLocationSchema>): Promise<void> {
-    await this.#callOnElement(locator, BROWSER_ELEMENT_HIGHLIGHT_SCRIPT, true)
+    if (this.#active)
+      await this.#watchScroll(await this.#createWorld(locator.frameId))
+    await this.#feedback.highlight(locator.backendNodeId)
   }
 
   async #createWorld(frameId: string): Promise<number> {
@@ -227,14 +234,8 @@ export class BrowserElementPicker {
     await this.connection.sendCommand('Runtime.removeBinding', { name: BROWSER_ELEMENT_PICKER_SCROLL_BINDING }).catch(() => {})
   }
 
-  async #callOnElement(locator: z.infer<typeof nodeLocationSchema>, functionDeclaration: string, highlight = false): Promise<unknown> {
+  async #callOnElement(locator: z.infer<typeof nodeLocationSchema>, functionDeclaration: string): Promise<unknown> {
     const executionContextId = await this.#createWorld(locator.frameId)
-    if (highlight)
-      await this.#watchScroll(executionContextId)
-    if (highlight && this.#highlightContext !== executionContextId) {
-      await this.#hide()
-      this.#highlightContext = executionContextId
-    }
     const { object } = cdpResolveNodeSchema.parse(await this.connection.sendCommand('DOM.resolveNode', { backendNodeId: locator.backendNodeId, executionContextId }))
     try {
       const result = cdpRuntimeResultSchema.parse(await this.connection.sendCommand('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration, returnByValue: true }))
@@ -248,10 +249,7 @@ export class BrowserElementPicker {
   }
 
   async #hide(): Promise<void> {
-    const contextId = this.#highlightContext
-    this.#highlightContext = undefined
-    if (contextId !== undefined)
-      await this.connection.sendCommand('Runtime.evaluate', { expression: BROWSER_ELEMENT_HIGHLIGHT_CLEAR_SCRIPT, contextId }).catch(() => {})
+    await this.#feedback.clear('element')
   }
 
   #queue<T>(operation: () => Promise<T>): Promise<T> {

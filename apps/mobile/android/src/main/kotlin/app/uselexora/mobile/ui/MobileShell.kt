@@ -4,6 +4,7 @@ import app.uselexora.mobile.i18n.MobileStrings
 import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.R
+import app.uselexora.mobile.session.MobileConnectionPhase
 import android.icu.text.RelativeDateTimeFormatter
 import android.view.Gravity
 import android.view.ViewGroup
@@ -34,6 +35,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +44,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +53,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 import java.time.Instant
+
+internal val LocalReaderExposed = androidx.compose.runtime.compositionLocalOf { true }
 
 private enum class MobileSheet { Task, TaskMore, Queue, Attachments, InputSettings, Devices, Questions, PendingQuestions, UndeliveredResults, Approvals, Runs }
 
@@ -72,17 +77,19 @@ fun MobileShell(
     val savedPages = rememberSaveableStateHolder()
     val conversation = state.screen == MobileScreen.Conversation
     val isNewTask = conversation && state.selectedTask == null && state.viewBranchId == null && state.messages.isEmpty()
-    val newTaskStyle = if (isNewTask) BuiltinSkins.current(LocalContext.current).variant(LocalMobileDarkTheme.current).newTask else null
+    val composerStyle = if (conversation) BuiltinSkins.current(LocalContext.current).variant(LocalMobileDarkTheme.current).newTask else null
     val reconnectMessages = remember(deviceId, state.screen) { SnackbarHostState() }
     var manualReconnect by remember(deviceId, state.screen) { mutableStateOf(false) }
     LaunchedEffect(deviceId, state.screen, state.connected, state.connectionPhase) {
         if (manualReconnect && state.connected) {
             manualReconnect = false
             reconnectMessages.showSnackbar(mobileText(R.string.service_restored))
-        } else if (state.connectionPhase == app.uselexora.mobile.session.MobileConnectionPhase.Unavailable) manualReconnect = false
+        } else if (manualReconnect && state.connectionPhase == MobileConnectionPhase.Unavailable) {
+            manualReconnect = false
+            state.connectionFailure?.let { reconnectMessages.showSnackbar(it.connectionMessage()) }
+        }
     }
     val act: (MobileAction) -> Unit = { onAction(it, null) }
-    val tasks = remember(state.tasks, state.selectedSpaceId) { scopedTasks(state.tasks, state.selectedSpaceId) }
     LaunchedEffect(state.screen, deviceId, state.topic) { sheet = null; state.modelPickerOpen = false; state.executionPickerOpen = false; state.messageMenu = null }
     BackHandler(state.screen != MobileScreen.Workbench && sheet == null && !taskSettings && !appearanceSettings && !state.modelPickerOpen && !fullscreenInput) { act(MobileAction.Back) }
     BackHandler(fullscreenInput && !WindowInsets.isImeVisible) { fullscreenInput = false }
@@ -93,11 +100,17 @@ fun MobileShell(
         val tightInput = conversation && maxHeight < 240.dp
         val inputMaxHeight = if (tightInput) (maxHeight - 100.dp).coerceIn(44.dp, 132.dp) else (maxHeight * 0.24f).coerceIn(48.dp, 132.dp)
         Column(Modifier.fillMaxSize().then(if (taskSettings || appearanceSettings) Modifier.clearAndSetSemantics {} else Modifier)) {
-            if (!tightInput && !fullscreenInput && state.screen != MobileScreen.Workbench) ShellHeader(state, act) {
-                if (conversation) {
-                    taskSettings = true
-                    (composer.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(composer.windowToken, 0)
-                } else appearanceSettings = true
+            val noTranscript = state.messages.isEmpty() && state.runs.isEmpty() && state.activityGroups.isEmpty()
+            val waitingForStructure = state.readingCached && state.awaitingCachedStructure && state.connected && state.syncFailure.isBlank() && !state.showingAcceptedInput
+            if (!tightInput && !fullscreenInput && state.screen != MobileScreen.Workbench && state.screen != MobileScreen.Tasks) {
+                val updating = conversation && (state.viewBranchId != null || state.selectedTask != null) && state.connected && state.readingCached
+                    && !noTranscript && !waitingForStructure && !state.showingAcceptedInput && !state.viewingArchived && state.syncFailure.isBlank()
+                ShellHeader(state, act, updating) {
+                    if (conversation) {
+                        taskSettings = true
+                        (composer.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(composer.windowToken, 0)
+                    } else appearanceSettings = true
+                }
             }
             if (conversation && state.newTaskOpening) {
                 Box(Modifier.fillMaxSize().testTag("new-task-loading"), contentAlignment = Alignment.Center) {
@@ -109,14 +122,11 @@ fun MobileShell(
                 Text(mobileText(R.string.new_task_defaults_retry))
             }
             val connectionNotice = !state.connected && (state.notice == mobileText(R.string.error_not_connected) || state.notice == MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE)
-            if (!conversation && state.notice.isNotBlank() && !connectionNotice) Notice(state.notice) { act(MobileAction.DismissNotice) }
-            val noTranscript = state.messages.isEmpty() && state.runs.isEmpty() && state.activityGroups.isEmpty()
-            val waitingForStructure = state.readingCached && state.awaitingCachedStructure && state.connected && state.syncFailure.isBlank() && !state.showingAcceptedInput
+            val showNotice = !conversation && state.notice.isNotBlank() && !connectionNotice
+            if (showNotice && state.screen != MobileScreen.Tasks) Notice(state.notice) { act(MobileAction.DismissNotice) }
             val conversationStatus = when {
                 state.connected && state.syncFailure.isNotBlank() -> state.syncFailure
                 state.viewingArchived -> mobileText(R.string.mobile_archived_read_only)
-                !state.connected && !noTranscript && !state.showingAcceptedInput -> mobileText(R.string.mobile_offline_conversation_snapshot)
-                state.connected && state.readingCached && !waitingForStructure && !noTranscript && !state.showingAcceptedInput -> mobileText(R.string.mobile_showing_phone_content_updating)
                 else -> null
             }
             if (conversation && (state.viewBranchId != null || state.selectedTask != null) && conversationStatus != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,7 +135,7 @@ fun MobileShell(
             }
             Box(Modifier.fillMaxWidth().then(if (fullscreenInput) Modifier.height(0.dp).clipToBounds().clearAndSetSemantics {} else Modifier.weight(1f))) {
                 if (conversation) {
-                    if (isNewTask) NewTaskIntro(state, newTaskStyle) { act(MobileAction.ChooseSpace) }
+                    if (isNewTask) NewTaskIntro(state, composerStyle) { act(MobileAction.ChooseSpace) }
                     else Column(Modifier.fillMaxSize()) {
                         if ((noTranscript || waitingForStructure) && !state.conversationReady && !state.historyPinned && !state.historyDetached) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -134,18 +144,23 @@ fun MobileShell(
                                     else Text(mobileText(R.string.mobile_connect_to_view_conversation), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                        } else timeline(Modifier.weight(1f).fillMaxWidth())
+                        } else androidx.compose.runtime.CompositionLocalProvider(LocalReaderExposed provides (!fullscreenInput && !taskSettings && !appearanceSettings && sheet == null)) {
+                            timeline(Modifier.weight(1f).fillMaxWidth())
+                        }
                     }
                     key(deviceId, state.topic) {
                         ConversationFeedbackLayer(state, connectionNotice, visible = !fullscreenInput && !taskSettings && !appearanceSettings && sheet == null,
                             onAction = act, modifier = Modifier.matchParentSize())
                     }
                 } else {
-                    savedPages.SaveableStateProvider("$deviceId:${state.screen}:${state.selectedSpaceId ?: "all"}:${state.taskFilter}") {
+                    savedPages.SaveableStateProvider("${state.partition}:${state.screen}:${app.uselexora.mobile.protocol.workbenchOverviewTopic(state.selectedSpaceId)}:${state.taskFilter}") {
                         when (state.screen) {
-                            MobileScreen.Workbench -> PaperWorkbench(state, tasks, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
+                            MobileScreen.Workbench -> PaperWorkbench(state, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
                             MobileScreen.Spaces -> SpaceList(state, onAction)
-                            MobileScreen.Tasks -> TaskDiscoveryPage(state, tasks, onAction)
+                            MobileScreen.Tasks -> TaskDiscoveryPage(state, header = { updating ->
+                                ShellHeader(state, act, updating) { appearanceSettings = true }
+                                if (showNotice) Notice(state.notice) { act(MobileAction.DismissNotice) }
+                            }, onAction = onAction)
                             MobileScreen.Devices -> DeviceList(state, onAction)
                             MobileScreen.Conversation -> Unit
                         }
@@ -172,12 +187,12 @@ fun MobileShell(
                     if (action == MobileAction.Send) fullscreenInput = false
                     onAction(action, payload)
                 }, inputMaxHeight, tightInput, { sheet = MobileSheet.Attachments }, { sheet = MobileSheet.Runs },
-                    newTaskStyle = newTaskStyle, fullscreen = fullscreenInput, onToggleFullscreen = { fullscreenInput = !fullscreenInput },
+                    composerStyle = composerStyle, fullscreen = fullscreenInput, onToggleFullscreen = { fullscreenInput = !fullscreenInput },
                     modifier = if (fullscreenInput) Modifier.weight(1f) else Modifier)
             }
         }
         if (state.screen == MobileScreen.Workbench && !appearanceSettings && sheet == null)
-            SnackbarHost(reconnectMessages, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            MobileMessageHost(reconnectMessages, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         if (downloadsOpen && (taskSettings || appearanceSettings)) {
             DownloadsPage(state.downloadRecords, onDownloadAction) { downloadsOpen = false }
         } else if (taskSettings && !state.newTaskOpening) {
@@ -200,10 +215,8 @@ fun MobileShell(
         onAction(action, payload)
     }) { sheet = null }
     else sheet?.let { current ->
-        ModalBottomSheet(
+        SkinnedBottomSheet(
             onDismissRequest = { sheet = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             LazyColumn(modifier = Modifier.semantics { testTagsAsResourceId = true }, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
                 item {
@@ -248,19 +261,6 @@ fun MobileShell(
                             sheet = null; onAction(MobileAction.StopRun, run)
                         }
                     }
-                    MobileSheet.Devices -> {
-                        items(state.devices, key = { it.id }) { device ->
-                            ActionRow(device.label, Icons.Outlined.Dns, subtitle = if (device.selected) state.connectionLabel else device.address, checked = device.selected) {
-                                sheet = null
-                                onAction(MobileAction.SelectDevice, JSONObject().put("id", device.id))
-                            }
-                        }
-                        item { ActionRow(mobileText(R.string.label_scan_to_connect_alternate), Icons.Outlined.QrCodeScanner) { sheet = null; act(MobileAction.ScanDevice) } }
-                        if (state.devices.isNotEmpty()) {
-                            item { ActionRow(mobileText(R.string.label_manage_services), Icons.Outlined.Settings) { sheet = null; act(MobileAction.ShowDevices) } }
-                            if (!state.connected && state.devices.any { it.selected }) item { ActionRow(mobileText(R.string.label_reconnect), Icons.Outlined.Refresh) { sheet = null; act(MobileAction.Reconnect) } }
-                        }
-                    }
                     MobileSheet.Attachments -> {
                         if (state.canCheckInputReceipt) item {
                             ActionRow(mobileText(R.string.send_check_status), Icons.Outlined.History, subtitle = state.sendFeedback) {
@@ -273,7 +273,7 @@ fun MobileShell(
                                 val payload = JSONObject().put("id", attachment.id)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     ActionRow(attachment.name, Icons.Outlined.AttachFile, subtitle = attachment.stateLabel, modifier = Modifier.weight(1f)) { sheet = null; onAction(MobileAction.OpenAttachment, payload) }
-                                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp)) }
+                                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled && !state.submittingInput, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp)) }
                                 }
                             }
                         }
@@ -298,7 +298,7 @@ fun MobileShell(
                     }
                     else -> {
                         items(sheetEntries(current, state), key = { it.title }) { entry ->
-                            ActionRow(entry.title, entry.icon) {
+                            ActionRow(entry.title, entry.icon, enabled = entry.action != MobileAction.QueueInput || state.sendEnabled) {
                                 if (entry.next != null) sheet = entry.next
                                 else { sheet = null; entry.action?.let(act) }
                             }
@@ -311,7 +311,9 @@ fun MobileShell(
 }
 
 @Composable
-private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, more: () -> Unit) {
+private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updating: Boolean, more: () -> Unit) {
+    val conversation = state.screen == MobileScreen.Conversation
+    val connecting = conversation && !state.connected && (state.connectionPhase == MobileConnectionPhase.Connecting || state.connectionPhase == MobileConnectionPhase.Retrying)
     val title = when (state.screen) {
         MobileScreen.Workbench -> mobileText(R.string.label_workspace)
         MobileScreen.Spaces -> mobileText(R.string.label_spaces)
@@ -319,52 +321,68 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, more:
         MobileScreen.Devices -> mobileText(R.string.label_my_services)
         MobileScreen.Conversation -> state.selectedTask?.let(::taskTitle) ?: mobileText(R.string.label_new_task)
     }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val conversation = state.screen == MobileScreen.Conversation
-        HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        when (state.screen) {
-            MobileScreen.Devices -> HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
-            MobileScreen.Tasks -> {
-                TextButton(
-                    onClick = { act(MobileAction.ChooseSpaceFilter) },
-                    modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 104.dp).testTag("space-filter")
-                        .semantics { contentDescription = mobileText(R.string.mobile_filter_by_space, state.selectedSpaceLabel) },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) {
-                    Text(state.selectedSpaceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
+            Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when (state.screen) {
+                MobileScreen.Devices -> if (state.devices.isNotEmpty()) HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
+                MobileScreen.Tasks -> {
+                    SpaceFilterAction(state) { act(MobileAction.ChooseSpaceFilter) }
+                    if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
+                        checked = state.discovery.archived, onCheckedChange = { act(MobileAction.ToggleArchives) },
+                        modifier = Modifier.size(48.dp).testTag("archive-filter"),
+                        colors = IconButtonDefaults.iconToggleButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                    ) {
+                        Icon(Icons.Outlined.Inventory2, mobileText(if (state.discovery.archived) R.string.mobile_show_active_tasks else R.string.mobile_show_archived_tasks), Modifier.size(20.dp))
+                    }
                 }
-                if (state.discovery.archiveSupported || state.discovery.archived) IconToggleButton(
-                    checked = state.discovery.archived, onCheckedChange = { act(MobileAction.ToggleArchives) },
-                    modifier = Modifier.size(48.dp).testTag("archive-filter"),
-                    colors = IconButtonDefaults.iconToggleButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) {
-                    Icon(Icons.Outlined.Inventory2, mobileText(if (state.discovery.archived) R.string.mobile_show_active_tasks else R.string.mobile_show_archived_tasks), Modifier.size(20.dp))
+                MobileScreen.Conversation -> if (!state.newTaskOpening) {
+                    if (!state.connected && !connecting && state.devices.any { it.selected }) {
+                        val disconnected = mobileText(R.string.label_disconnected)
+                        HeaderAction(mobileText(R.string.label_reconnect), Icons.Outlined.LinkOff,
+                            Modifier.testTag("header-reconnect").semantics { stateDescription = disconnected }, plain = true) {
+                            act(MobileAction.Reconnect)
+                        }
+                    }
+                    HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
                 }
+                else -> HeaderAction(mobileText(R.string.mobile_phone_settings), Icons.Outlined.Tune, action = more)
             }
-            MobileScreen.Conversation -> if (!state.newTaskOpening) HeaderAction(mobileText(R.string.label_task_settings), desktopSymbol(DesktopSymbol.More), Modifier.testTag("task-information"), plain = true, action = more)
-            else -> HeaderAction(mobileText(R.string.mobile_phone_settings), Icons.Outlined.Tune, action = more)
+        }
+        if (conversation) HeaderReconnectLine(connecting, Modifier.align(Alignment.BottomCenter))
+        if (state.screen == MobileScreen.Tasks || conversation) key(state.partition, state.screen, state.topic, state.selectedSpaceId) {
+            val list = state.screen == MobileScreen.Tasks
+            HeaderSyncLine(updating, if (list) R.string.label_syncing_tasks else R.string.mobile_showing_phone_content_updating,
+                if (list) 20.dp else 16.dp, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
 
 @Composable
-private fun DeviceChip(state: MobileUiState, open: () -> Unit) {
-    Row(
-        Modifier.heightIn(min = 48.dp).widthIn(max = 148.dp).clip(MaterialTheme.shapes.small)
-            .semantics { contentDescription = listOf(state.deviceLabel, state.connectionLabel).joinToString(" · ") }
-            .clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun SpaceFilterAction(state: MobileUiState, choose: () -> Unit) {
+    val filtered = state.selectedSpaceId != null
+    val colors = MaterialTheme.colorScheme
+    TextButton(
+        onClick = choose,
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 104.dp).testTag("space-filter")
+            .semantics { contentDescription = mobileText(R.string.mobile_filter_by_space, state.selectedSpaceLabel) },
+        colors = ButtonDefaults.textButtonColors(contentColor = if (filtered) colors.onSurface else colors.onSurfaceVariant),
+        contentPadding = PaddingValues(0.dp),
     ) {
-        Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(if (state.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
-        Spacer(Modifier.width(7.dp))
-        Text(state.deviceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        val surface = if (filtered) {
+            val skin = currentHeaderSkin()
+            Modifier.background(Color(skin.syncLineCore ?: skin.syncLine).copy(alpha = .14f), MaterialTheme.shapes.small)
+        } else Modifier
+        Row(surface.heightIn(min = 28.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(state.selectedSpaceLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (filtered) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+        }
     }
 }
 
@@ -375,8 +393,8 @@ private fun SpaceList(state: MobileUiState, onAction: (MobileAction, JSONObject?
         return
     }
     LazyColumn(state = rememberLazyListState(), modifier = Modifier.fillMaxSize().testTag("space-list"), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-        item { SpaceRow(mobileText(R.string.label_all_tasks), state.tasks.size.takeIf { state.tasksLoaded }, Icons.AutoMirrored.Outlined.ListAlt) { onAction(MobileAction.OpenSpace, JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces))) } }
-        item { SpaceRow(mobileText(R.string.label_no_space), state.tasks.count { taskSpaceId(it) == null }.takeIf { state.tasksLoaded }, Icons.Outlined.FolderOpen) { onAction(MobileAction.OpenSpace, JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) } }
+        item { SpaceRow(mobileText(R.string.label_all_tasks), state.overview?.all?.takeIf { state.selectedSpaceId == null }, Icons.AutoMirrored.Outlined.ListAlt) { onAction(MobileAction.OpenSpace, JSONObject().put("id", JSONObject.NULL).put("name", mobileText(R.string.label_all_spaces))) } }
+        item { SpaceRow(mobileText(R.string.label_no_space), state.overview?.all?.takeIf { state.selectedSpaceId == "" }, Icons.Outlined.FolderOpen) { onAction(MobileAction.OpenSpace, JSONObject().put("id", "").put("name", mobileText(R.string.label_no_space))) } }
         item { SectionHeading(mobileText(R.string.label_spaces_on_your_service)) }
         if (state.spaces.isEmpty()) item {
             Text(
@@ -385,7 +403,7 @@ private fun SpaceList(state: MobileUiState, onAction: (MobileAction, JSONObject?
             )
         }
         items(state.spaces, key = { it.getString("id") }) { space ->
-            SpaceRow(space.optString("name"), state.tasks.count { taskSpaceId(it) == space.optString("id") }.takeIf { state.tasksLoaded }, Icons.Outlined.FolderOpen) {
+            SpaceRow(space.optString("name"), state.overview?.all?.takeIf { state.selectedSpaceId == space.optString("id") }, Icons.Outlined.FolderOpen) {
                 onAction(MobileAction.OpenSpace, JSONObject().put("id", space.getString("id")).put("name", space.optString("name")))
             }
         }
@@ -450,42 +468,34 @@ private fun SectionHeading(title: String, actionLabel: String? = null, action: (
     }
 }
 
-@Composable
-private fun TaskEmptyState(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
-    when {
-        state.devices.isEmpty() -> EmptyPane(mobileText(R.string.label_continue_your_work_here), mobileText(R.string.mobile_connect_to_follow_task_progress_handle_confirmations_or_start), mobileText(R.string.label_connect_service)) { onAction(MobileAction.ScanDevice, null) }
-        state.devices.none { it.selected } -> EmptyPane(mobileText(R.string.label_choose_a_service), mobileText(R.string.mobile_open_a_previously_connected_service_to_view_tasks_and), mobileText(R.string.label_choose_service)) { onAction(MobileAction.ShowDevices, null) }
-        !state.tasksLoaded && !state.connected -> EmptyPane(mobileText(R.string.label_service_disconnected), mobileText(R.string.mobile_tasks_and_spaces_will_appear_when_the_connection_is), mobileText(R.string.label_reconnect)) { onAction(MobileAction.Reconnect, null) }
-        !state.tasksLoaded && state.taskSyncFailed -> EmptyPane(mobileText(R.string.label_tasks_are_temporarily_unavailable), mobileText(R.string.mobile_still_connected_retry_loading_tasks), mobileText(R.string.label_retry)) { onAction(MobileAction.Refresh, null) }
-        !state.tasksLoaded -> EmptyPane(mobileText(R.string.label_loading_tasks), mobileText(R.string.mobile_syncing_this_service_s_tasks_and_spaces))
-        else -> EmptyPane(if (state.selectedSpaceId == null) mobileText(R.string.label_start_with_a_task) else mobileText(R.string.label_no_tasks_in_this_space_yet), mobileText(R.string.mobile_write_a_question_or_idea_lexora_will_send_it), mobileText(R.string.label_new_task)) { onAction(MobileAction.NewTask, null) }
-    }
-}
 
 @Composable
 private fun DeviceList(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
     if (state.devices.isEmpty()) {
-        EmptyPane(mobileText(R.string.label_connect_your_service), mobileText(R.string.mobile_scan_the_pairing_qr_code_on_lexora_desktop_each), mobileText(R.string.label_scan_to_connect)) { onAction(MobileAction.ScanDevice, null) }
+        EmptyPane(mobileText(R.string.label_no_saved_services), mobileText(R.string.service_scan_desktop_code), mobileText(R.string.label_scan_to_connect)) { onAction(MobileAction.ScanDevice, null) }
     } else LazyColumn(state = rememberLazyListState(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
         items(state.devices, key = { it.id }) { device ->
             val payload = JSONObject().put("id", device.id)
+            val recovery = state.serviceAttention.takeIf { device.selected }
             Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { onAction(MobileAction.SelectDevice, payload) }.padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 16.dp),
+                Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                    if (recovery?.scanLabel != null) onAction(MobileAction.ScanDevice, null) else onAction(MobileAction.SelectDevice, payload)
+                }.padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.Dns, null, Modifier.size(24.dp), tint = if (device.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(device.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(when { device.connected -> mobileText(R.string.label_connected); device.selected -> state.connectionLabel; else -> device.lastConnectedLabel ?: mobileText(R.string.label_tap_to_connect) }, style = MaterialTheme.typography.labelMedium, color = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.devices.count { it.label == device.label } > 1) Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (device.selected) Text(recovery?.connectionMessage() ?: mobileText(state.workbenchServiceLabel), style = MaterialTheme.typography.labelMedium, color = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    recovery?.scanLabel?.let { Text(mobileText(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
                 }
                 if (device.selected) Icon(Icons.Outlined.Check, mobileText(R.string.label_current_service), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 IconButton(onClick = { onAction(MobileAction.ManageDevice, payload) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.MoreHoriz, mobileText(R.string.mobile_manage, device.label)) }
             }
             RowDivider()
         }
-        item { ActionRow(mobileText(R.string.label_add_another_service), Icons.Outlined.Add, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.ScanDevice, null) } }
         if (state.connected) item { ActionRow(mobileText(R.string.label_disconnect), Icons.Outlined.LinkOff, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.Disconnect, null) } }
     }
 }
@@ -507,25 +517,18 @@ private fun CompactConversationActions(state: MobileUiState, onAction: (MobileAc
 @Composable
 private fun AttachmentStrip(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
     if (state.attachments.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 8.dp), modifier = Modifier.fillMaxWidth().testTag("attachment-list")) {
-            items(state.attachments, key = { it.id }) { attachment ->
-                val payload = JSONObject().put("id", attachment.id)
-                Row(Modifier.widthIn(min = 160.dp, max = 264.dp).background(MaterialTheme.colorScheme.secondaryContainer, PaintedShape), verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        Modifier.weight(1f).heightIn(min = 64.dp).clickable(role = Role.Button) { onAction(MobileAction.OpenAttachment, payload) }.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(when { attachment.mimeType.startsWith("image/") -> Icons.Outlined.Image; attachment.mimeType == "application/pdf" -> Icons.Outlined.PictureAsPdf; else -> Icons.Outlined.InsertDriveFile }, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(attachment.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (attachment.stateLabel.isNotBlank()) Text(attachment.stateLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (attachment.canRemove) IconButton(onClick = { onAction(MobileAction.RemoveAttachment, payload) }, enabled = state.inputEnabled, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Close, mobileText(R.string.mobile_remove_attachment, attachment.name), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                    }
-                }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxWidth().testTag("attachment-list"),
+        ) {
+            items(state.attachments, key = { it.id }) { item ->
+                val payload = JSONObject().put("id", item.id)
+                ComposerAttachmentCard(
+                    item, state.inputThumbnails, state.inputEnabled && !state.submittingInput,
+                    open = { onAction(MobileAction.OpenAttachment, payload) },
+                    remove = { onAction(MobileAction.RemoveAttachment, payload) },
+                )
             }
         }
     } else if (state.attachmentCount > 0) TextButton(onClick = { onAction(MobileAction.DraftAttachments, null) }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -534,14 +537,14 @@ private fun AttachmentStrip(state: MobileUiState, onAction: (MobileAction, JSONO
 }
 
 @Composable
-private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (MobileAction, JSONObject?) -> Unit, inputMaxHeight: Dp, tight: Boolean, attachments: () -> Unit, runs: () -> Unit, newTaskStyle: NewTaskStyle?, fullscreen: Boolean, onToggleFullscreen: () -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (MobileAction, JSONObject?) -> Unit, inputMaxHeight: Dp, tight: Boolean, attachments: () -> Unit, runs: () -> Unit, composerStyle: NewTaskStyle?, fullscreen: Boolean, onToggleFullscreen: () -> Unit, modifier: Modifier = Modifier) {
     val focused = remember(composer) { mutableStateOf(composer.hasFocus()) }
     val active = activeRuns(state)
     val stopping = active.any { it.optString("id") == state.stoppingRunId }
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = if (tight) 2.dp else 4.dp, bottom = if (tight) 2.dp else 8.dp)) {
         ComposerPhase(state)
-        ComposerSurface(newTaskStyle, focused.value, if (fullscreen) Modifier.weight(1f) else Modifier) {
-            Column(Modifier.fillMaxWidth().then(if (fullscreen) Modifier.fillMaxHeight() else Modifier).padding(if (tight) 0.dp else 6.dp)) {
+        ComposerSurface(composerStyle, focused.value, if (fullscreen) Modifier.weight(1f) else Modifier) {
+            Column(Modifier.fillMaxWidth().then(if (fullscreen) Modifier.fillMaxHeight() else Modifier).padding(horizontal = if (tight) 0.dp else 6.dp)) {
                 if (!tight) AttachmentStrip(state, onAction)
                 NativeComposerInput(composer, state.inputEnabled, inputMaxHeight, fullscreen, onToggleFullscreen,
                     modifier = if (fullscreen) Modifier.weight(1f) else Modifier) { focused.value = it }
@@ -553,9 +556,9 @@ private fun ComposerBar(state: MobileUiState, composer: EditText, onAction: (Mob
 
 @Composable
 private fun Notice(text: String, dismiss: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        MobileFeedbackSurface {
+            Text(text, Modifier.weight(1f, fill = false).padding(vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
             IconButton(onClick = dismiss, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Close, mobileText(R.string.label_dismiss_notice), Modifier.size(18.dp)) }
         }
     }
@@ -634,7 +637,7 @@ internal fun ActionRow(title: String, icon: ImageVector, subtitle: String? = nul
 
 internal fun taskTitle(task: JSONObject) = (task.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_untitled_task)
 private fun taskSpaceId(task: JSONObject): String? = (task.opt("spaceId") as? String)?.takeIf { it.isNotEmpty() }
-private fun scopedTasks(tasks: List<JSONObject>, spaceId: String?): List<JSONObject> = if (spaceId == null) tasks else tasks.filter { taskSpaceId(it).orEmpty() == spaceId }
+
 internal fun taskSpaceLabel(task: JSONObject, spaces: List<JSONObject>): String {
     val id = taskSpaceId(task) ?: return mobileText(R.string.label_no_space)
     return spaces.firstOrNull { it.optString("id") == id }?.optString("name")?.takeIf { it.isNotBlank() } ?: mobileText(R.string.label_space_task)

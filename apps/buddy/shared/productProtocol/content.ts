@@ -1,5 +1,6 @@
 import type { BuddyResourceQuote, BuddyUserContentV1 } from '../conversation/buddyUserContent'
 import { z } from 'zod'
+import { isBuddyRunChatCommand, parseBuddyChatCommand } from '../conversation/buddyChatCommands'
 import { buddyUserContentV1Schema } from '../conversation/buddyUserContent'
 import { ProductProtocolError } from './errors'
 import { productIdSchema } from './scalars'
@@ -35,10 +36,22 @@ export const productContentSchema = z.discriminatedUnion('kind', [
 export function assertProductContentActions(content: ProductEditableContent, allowedActions: ReadonlySet<string>): void {
   for (const paragraph of content.body) {
     for (const node of paragraph.content) {
-      if (node.type === 'prompt_directive' && node.directive === 'slash_command' && node.commandMode === 'action' && (!node.commandId || !allowedActions.has(node.commandId)))
+      if (node.type !== 'prompt_directive' || node.directive !== 'slash_command' || node.commandMode !== 'action')
+        continue
+      if (node.commandId ? !allowedActions.has(node.commandId) : !isAllowedBuiltinActionCommand(node.value, allowedActions))
         throw new ProductProtocolError('ACTION_NOT_ALLOWED')
     }
   }
+}
+
+/**
+ * Built-in action commands are identified by their invocation text, because the desktop writes them
+ * without a `commandId`. Only run-kind built-ins may omit the id, and the resolved name still has to
+ * pass the same whitelist used for explicit ids.
+ */
+function isAllowedBuiltinActionCommand(value: string, allowedActions: ReadonlySet<string>): boolean {
+  const command = parseBuddyChatCommand(value)
+  return Boolean(command && isBuddyRunChatCommand(command.name) && allowedActions.has(command.name))
 }
 
 export function projectProductContent(content: BuddyUserContentV1, publishQuote: (quote: BuddyResourceQuote) => { resourceId: string, title: string }): ProductEditableContent {

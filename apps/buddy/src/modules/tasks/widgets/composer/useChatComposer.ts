@@ -14,6 +14,7 @@ import { useConversationMcpPanel } from '@/modules/tasks/state/runs/conversation
 import { useConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
 import { resolveComposerResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { resolveChatComposerModelInputIssue } from '../../model/composer/chatComposerModelCapability'
+import { workspaceReferenceOf } from '../../model/composer/composerFileInput'
 import { isPastedTextResource } from '../../model/composer/pastedText'
 import { getInputMaterialViews } from '../../model/materials/inputMaterialView'
 import { composerParentDirectory } from './chatComposerSourcePresentation'
@@ -36,7 +37,8 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry])))
   const query = useChatComposerSuggestions(options, selectSuggestion, getImageLabel)
-  const { editor, contentJSON, imageLabels, serializedContent, quotePasteLimitMessage } = useChatComposerEditor({
+  const { editor, contentJSON, imageLabels, serializedContent, pasteIssueMessage, historyPastePending } = useChatComposerEditor({
+    restoreHistoryInput: options.restoreHistoryInput,
     pasteTextAsAttachment: options.pasteTextAsAttachment,
     chineseInputTriggers: options.chineseInputTriggers,
     composerContent: options.composerContent,
@@ -95,6 +97,8 @@ export function useChatComposer(options: UseChatComposerOptions) {
   const resourceQuotes = computed(() => serializedContent.value.userContent?.resourceQuotes ?? [])
   const sessionReferences = computed(() => serializedContent.value.userContent?.sessionReferences ?? [])
   const modelInputIssue = computed(() => resolveChatComposerModelInputIssue({
+    isLinuxWorkspace: options.isLinuxWorkspace?.value,
+    hasSessionReferences: sessionReferences.value.length > 0,
     model: options.selectedModel.value,
     modelSelection: {
       reasoning: options.selectedEffort.value,
@@ -104,13 +108,13 @@ export function useChatComposer(options: UseChatComposerOptions) {
     resources: options.resources.value,
   }))
   const isLocalCommand = computed(() => localCommands.handles(serializedContent.value))
-  const canSubmit = computed(() => isLocalCommand.value
+  const canSubmit = computed(() => !historyPastePending.value && (isLocalCommand.value
     ? !localCommands.pending.value && !options.isSending.value
     : options.canSend.value && modelInputIssue.value === null && (
       (serializedContent.value.userContent?.sessionReferences?.length
         ? serializedContent.value.content.trim().length > 0
         : serializedContent.value.content.length > 0 || resourceIds.value.length > 0 || quotes.value.length > 0 || resourceQuotes.value.length > 0)
-    ) && resourceIds.value.every(id => resourceById.value.get(id)?.resource.state === 'ready'))
+    ) && resourceIds.value.every(id => resourceById.value.get(id)?.resource.state === 'ready')))
   const panelResources = computed(() => (contentJSON.value.attrs?.panelResourceIds as string[] ?? [])
     .flatMap(id => resourceById.value.get(id) ?? []))
   const materials = computed(() => serializedContent.value.userContent
@@ -118,7 +122,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
         const entry = resourceById.value.get(id)
         return entry
           ? {
-              resource: { ...entry.resource, path: entry.resource.localReference?.path ?? entry.resource.sourcePath },
+              resource: { ...entry.resource, path: workspaceReferenceOf(entry.resource)?.path ?? (options.isLinuxWorkspace?.value ? undefined : entry.resource.localReference?.path ?? entry.resource.sourcePath) },
               canRetry: entry.canRetry,
               imageLabel: imageLabels.value.get(id),
               previewUrl: resolveComposerResourcePreviewUrl(entry.resource),
@@ -158,7 +162,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   function submit() {
     const current = editor.value
-    if (!current?.isEditable || options.isSending.value)
+    if (!current?.isEditable || options.isSending.value || historyPastePending.value)
       return
     const payload = serializeChatComposerContent(current.getJSON())
     if (localCommands.handles(payload)) {
@@ -262,7 +266,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   function attachFiles(files: readonly File[], placement: 'panel' | 'both', origin: 'file' | 'clipboard' = 'file') {
     const current = editor.value
-    if (!current || !current.isEditable || options.isSending.value)
+    if (!current?.isEditable || options.isSending.value || historyPastePending.value)
       return
     insertChatComposerResources(current, options.beginImport(files, origin), placement)
   }
@@ -394,7 +398,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
   }
 
   return {
-    quotePasteLimitMessage,
+    pasteIssueMessage,
     materials,
     removeMaterial,
     activeSuggestionIndex: query.activeSuggestionIndex,
@@ -408,8 +412,6 @@ export function useChatComposer(options: UseChatComposerOptions) {
     isLoadingContext: query.isLoadingContext,
     contextLoadFailed: query.contextLoadFailed,
     loadContextOptions: query.loadContextOptions,
-    deepSearch: query.deepSearch,
-    setDeepSearch: query.setDeepSearch,
     navigateDirectory,
     leaveSessions,
     sessionScope: query.sessionScope,

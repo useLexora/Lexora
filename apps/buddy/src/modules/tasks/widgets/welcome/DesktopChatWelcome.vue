@@ -31,7 +31,7 @@ const illustration = computed(() => {
   <section v-if="greeting || heading || illustration" class="desktop-chat-welcome grid w-[min(calc(100%_-_2.5rem),_44rem)] gap-[0.25rem] my-0 mx-auto text-center" :data-variant="custom ? 'theme' : variant?.id">
     <img
       v-if="illustration"
-      class="desktop-chat-welcome__illustration w-[clamp(4rem,_min(20cqh,_40cqw),_12rem)] max-w-full mb-2 select-none"
+      class="desktop-chat-welcome__illustration w-[clamp(4rem,_min(calc(var(--task-pane-height)_*_0.2),_40cqw),_12rem)] max-w-full mb-2 select-none"
       :src="illustration"
       alt=""
       draggable="false"
@@ -81,7 +81,7 @@ const illustration = computed(() => {
   }
 }
 
-@container task-pane (max-height: 620px) {
+@container task-pane style(--task-pane-short: 1) {
   .desktop-chat-welcome__greeting {
     font-size: 0.85rem;
     margin-bottom: 0.25rem;
@@ -92,7 +92,7 @@ const illustration = computed(() => {
   }
 }
 
-@container task-pane (max-height: 340px) {
+@container task-pane style(--task-pane-tiny: 1) {
   .desktop-chat-welcome {
     display: none;
   }

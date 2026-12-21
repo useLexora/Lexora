@@ -20,12 +20,14 @@ export interface ChatRunSyncOptions {
 export interface ChatRunProjectionState {
   approvals: Readonly<Ref<ReadonlyArray<LocalApproval>>>
   changeSets: Readonly<Ref<ReadonlyArray<LocalChangeSetSummary>>>
+  hasNewerMessages: Readonly<Ref<boolean>>
   hasOlderMessages: Readonly<Ref<boolean>>
   messages: Readonly<Ref<ReadonlyArray<LocalMessage>>>
   runEventBuckets: Readonly<Ref<ChatRunEventBuckets>>
   runOutputs: Readonly<Ref<ReadonlyArray<LocalRunOutput>>>
   runs: Readonly<Ref<ReadonlyArray<LocalRun>>>
   runSignalEvents: Readonly<Ref<ReadonlyArray<LocalRunEvent>>>
+  latestItemId: Readonly<Ref<string | null>>
   timelineItems: Readonly<Ref<ReadonlyArray<LocalConversationTimelineItem>>>
 }
 
@@ -38,6 +40,10 @@ export interface ChatRunSync extends ChatRunProjectionState {
   clearConversationState: () => void
   dispose: () => void
   handleRunEvent: (event: LocalRunEvent) => void
+  loadActivityDetail: (details: readonly { runId: string, sequence: number }[]) => Promise<void>
+  seekMessage: (id: string, current: () => boolean) => Promise<boolean>
+  loadNewerMessages: () => Promise<boolean>
+  showLatest: () => void
   loadOlderMessages: () => Promise<boolean>
   refreshActiveConversation: (options?: { waitForEvents?: boolean }) => Promise<void>
   upsertRuns: (incoming: ReadonlyArray<LocalRun>) => void

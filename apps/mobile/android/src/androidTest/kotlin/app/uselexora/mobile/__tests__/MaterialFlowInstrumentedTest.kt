@@ -27,6 +27,15 @@ class MaterialFlowInstrumentedTest {
         val parsed = IncomingMaterial.read(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(uri, uri)).putExtra(Intent.EXTRA_TEXT, "材料说明"), context.packageName)!!
         assertEquals(listOf(uri), parsed.uris)
         assertEquals(parsed, IncomingMaterial.restore(parsed.json()))
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+            for (mime in listOf("application/zip", "application/x-custom")) {
+                val share = Intent(action).setPackage(context.packageName).setType(mime)
+                assertEquals(MainActivity::class.java.name, share.resolveActivity(context.packageManager)?.className)
+                assertTrue(runCatching { IncomingMaterial.read(share, context.packageName) }.isFailure)
+            }
+        }
+        val tooMany = ArrayList((0..IncomingMaterial.MAX_FILES).map { Uri.withAppendedPath(uri, it.toString()) })
+        assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, tooMany), context.packageName) }.isFailure)
         for (blocked in listOf("file:///data/private", "content://${context.packageName}.files/exports/private")) assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, Uri.parse(blocked)), context.packageName) }.isFailure)
         assertTrue(runCatching { IncomingMaterial.read(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "x".repeat(65537)), context.packageName) }.isFailure)
     }
@@ -57,18 +66,21 @@ class MaterialFlowInstrumentedTest {
         val originalLanguage = MobileAppearance.language
         InstrumentationRegistry.getInstrumentation().runOnMainSync { MobileAppearance.selectLanguage(context, "en") }
         val text = "Share acceptance ${UUID.randomUUID()}"
+        val scope = app.uselexora.mobile.protocol.DraftContext.newTaskKey(null)
+        val previous = LocalStore(context).use { it.draft("fixture:service:profile:generation:device", scope) }
+        val expected = listOfNotNull(previous?.value?.getJSONObject("content")?.let(MobileContentAdapter::text)?.takeIf(String::isNotBlank), text).joinToString("\n\n")
         try { ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra("fixture", true)).use { scenario ->
             MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains("Add to a task") }
             scenario.recreate()
             MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains("Add to a task") }
             MobileUiTestDriver.click("New task")
             var input = ""
-            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == text }
+            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == expected }
             scenario.recreate()
-            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == text }
+            MobileUiTestDriver.waitUntil { scenario.onActivity { input = it.findViewById<EditText>(MainActivity.INPUT_ID).text.toString() }; input == expected }
             LocalStore(context).use { store ->
-                val drafts = store.drafts().filter { MobileContentAdapter.text(it.value.getJSONObject("content")) == text }
-                assertEquals(1, drafts.size)
+                val drafts = store.drafts().filter { MobileContentAdapter.text(it.value.getJSONObject("content")).contains(text) }
+                assertEquals(listOf(scope), drafts.map { it.scope })
                 assertTrue(store.outbox(drafts.single().partition).none { it.envelope.toString().contains(text) })
             }
         } } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync { MobileAppearance.selectLanguage(context, originalLanguage) } }

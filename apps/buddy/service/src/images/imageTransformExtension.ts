@@ -1,21 +1,20 @@
-import type { Static, TSchema } from 'typebox'
+import type { TSchema } from 'typebox'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { CapturedFileWriterFactory } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageTransformService } from './ImageTransformService'
 import type { ImageTransformToolDetails } from './imageTransformToolContract'
+import type { LinuxImageBridge } from './LinuxImageBridge'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Check } from 'typebox/value'
+import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { IMAGE_TOOLS } from './imageToolGroup'
 import {
   classifyImageTransformTool,
   IMAGE_TRANSFORM_TOOL_NAME,
   readImageTransformToolDetails,
 } from './imageTransformToolContract'
-import { imageTransformParameters } from './imageTransformToolParameters'
-
-type ImageTransformParameters = Static<typeof imageTransformParameters>
+import { imageTransformParameters, isImageTransformToolInput } from './imageTransformToolParameters'
 
 export function createImageTransformCapability(options: CreateImageTransformExtensionOptions): BuddyCapability {
   return {
@@ -32,6 +31,7 @@ export function createImageTransformCapability(options: CreateImageTransformExte
 }
 
 export interface CreateImageTransformExtensionOptions {
+  linux?: LinuxImageBridge
   createFileWriter?: CapturedFileWriterFactory
   getExecutionGrants?: (toolCallId: string) => readonly DirectoryGrant[]
   conversationId: string
@@ -50,30 +50,33 @@ export function createImageTransformExtension(
       pi.registerTool(defineTool<TSchema, ImageTransformToolDetails>({
         description: [
           'Deterministically remove a solid chroma background from a PNG conversation artifact.',
-          'Creates a new transparent PNG artifact with source lineage and preserves the original canvas.',
+          options.linux
+            ? 'Use a visible PNG artifact snapshot. Creates a new Linux file without overwriting, then delivers its snapshot. The tool preserves the original canvas.'
+            : 'Creates a new transparent PNG artifact with source lineage and preserves the original canvas.',
         ].join(' '),
         execute: async (toolCallId, parameters, signal) => {
-          if (!Check(imageTransformParameters, parameters))
+          if (!isImageTransformToolInput(parameters))
             return imageTransformFailure('VALIDATION_FAILED')
           const runId = options.getRunId()
           if (!runId)
             return imageTransformFailure('VALIDATION_FAILED')
-          const input = parameters as ImageTransformParameters
           try {
+            const linux = options.linux?.output(toolCallId, IMAGE_TRANSFORM_TOOL_NAME, parameters, signal ?? new AbortController().signal)
             const artifact = await options.service.removeChroma({
-              color: input.keyColor ?? '#00ff00',
+              color: parameters.keyColor ?? '#00ff00',
               conversationId: options.conversationId,
               cwd: options.cwd,
-              despill: input.despill ?? 1,
+              despill: parameters.despill ?? 1,
               grants: options.getExecutionGrants?.(toolCallId) ?? options.grants,
-              outputPath: input.outputPath,
-              softness: input.softness ?? 80,
-              sourceArtifactId: input.sourceArtifactId,
-              tolerance: input.tolerance ?? 60,
-            }, signal, options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_TRANSFORM_TOOL_NAME, input: parameters as Record<string, unknown>, signal }))
+              outputPath: parameters.outputPath,
+              softness: parameters.softness ?? 80,
+              sourceArtifactId: parameters.sourceArtifactId,
+              tolerance: parameters.tolerance ?? 60,
+            }, signal, options.createFileWriter?.({ type: 'tool_call', toolCallId, toolName: IMAGE_TRANSFORM_TOOL_NAME, input: parameters as Record<string, unknown>, signal }), linux)
+            const images = [{ name: artifact.name, inlineRef: inlineArtifactImageRef(artifact.id) }]
             return {
               content: [{
-                text: JSON.stringify({ artifactIds: [artifact.id], transformedCount: 1 }),
+                text: JSON.stringify({ artifactIds: [artifact.id], transformedCount: 1, images }),
                 type: 'text' as const,
               }],
               details: { artifactIds: [artifact.id] },
@@ -89,6 +92,7 @@ export function createImageTransformExtension(
         parameters: imageTransformParameters,
         promptGuidelines: [
           'When a PNG conversation artifact has a solid green-screen or other chroma background, use lexora_image_chroma_key with its artifactId instead of shell commands, interpreters, or host image packages.',
+          'Use the returned `inlineRef` as the Markdown image destination when showing the transformed image inline.',
           'Set outputPath to the intended PNG path in the current workspace; use keyColor, tolerance, softness, and despill only when the defaults do not match the source.',
         ],
       }))

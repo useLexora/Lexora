@@ -11,7 +11,7 @@ import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, realpath, rmdir
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
 import { fileStorage } from '../../../platform/filesystem/fileStorage'
-import { isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import {
   BUDDY_ATTACHMENT_COUNT_LIMIT,
   BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT,
@@ -22,6 +22,7 @@ import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { mediaFileIdentity } from '../../../shared/files/mediaPreview'
 import { ATTACHMENT_PREVIEW_BYTES_LIMIT } from '../../../shared/runtime/attachmentHostProtocol'
+import { detectReadingImageMime } from '../images/detectReadingImageMime'
 import { readTransactionFailure } from '../storage/transaction'
 import { AttachmentError } from './AttachmentError'
 
@@ -42,9 +43,12 @@ export interface AttachmentServiceOptions {
   repository: AttachmentRepository
 }
 
-export interface AttachmentFileReader {
-  (path: string): Promise<Buffer>
-  (path: string, encoding: 'utf8'): Promise<string>
+export type AttachmentFileReader = (path: string) => Promise<Buffer>
+
+interface AttachmentReadOptions {
+  signal?: AbortSignal
+  expected?: string
+  readFile?: AttachmentFileReader
 }
 
 export interface AttachmentStorageReconciliation {
@@ -90,29 +94,43 @@ export class AttachmentService {
   readonly onDidChange = this.#changes.event
   readonly #leasedPaths = new Map<string, number>()
   readonly #ownerInstance = randomUUID()
-  readonly #pendingReads = new Set<Promise<Buffer>>()
+  readonly #pendingReads = new Set<Promise<unknown>>()
+  #cachedText?: { runId: string, record: AttachmentRecord, version: string, text: string, timer: NodeJS.Timeout }
   #revision = 0
   #storageTail = Promise.resolve()
   #stopping = false
   readonly #projector: InputMaterialProjector
   readonly #materializer: AttachmentInputMaterializer
   readonly #paths: BuddyDataPaths
-  readonly #readFile: AttachmentFileReader
+  readonly #readFile?: AttachmentFileReader
   readonly #repository: AttachmentRepository
   readonly #assertConversationWritable?: (conversationId: string) => void
 
   constructor(options: AttachmentServiceOptions) {
     this.#paths = options.paths
-    this.#readFile = options.readFile ?? readFile
+    this.#readFile = options.readFile
     this.#repository = options.repository
     this.#assertConversationWritable = options.assertConversationWritable
     const reader = {
       get: (id: string, scope: AttachmentInputScope) => this.#requireForPrompt(id, scope.conversationId, scope.draftId ?? null, scope.legacyResourceDraftId),
-      read: (record: AttachmentRecord) => this.#readBytes(record),
+      read: (record: AttachmentRecord, intent?: 'delivery') => this.#readBytes(record, {
+        readFile: this.#readFile,
+        expected: intent === 'delivery' ? this.#deliveryHash(record) : undefined,
+      }),
       inspect: async (record: AttachmentRecord) => {
         this.#assertFileReady(record)
-        const metadata = await stat(record.storedPath)
-        return { isFile: metadata.isFile(), size: metadata.size }
+        try {
+          const metadata = await lstat(record.storedPath)
+          this.#assertCurrent(record)
+          return { isFile: metadata.isFile(), size: metadata.size, sha256: this.#repository.persistence?.get(record.storedPath)?.sha256 }
+        }
+        catch (error) {
+          if (isFileNotFound(error)) {
+            this.#repository.persistence?.unavailable(record.storedPath)
+            throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause: error })
+          }
+          throw error
+        }
       },
     }
     this.#projector = new InputMaterialProjector(reader)
@@ -239,6 +257,7 @@ export class AttachmentService {
 
   async dispose(): Promise<void> {
     this.#stopping = true
+    this.#clearCachedText()
     let tail: Promise<void>
     do {
       tail = this.#storageTail
@@ -310,7 +329,7 @@ export class AttachmentService {
         const proof = await publishFile(sourcePath, storedPath, record.sizeBytes, undefined, preparation?.temporaryPath ?? undefined)
         this.#repository.persistence?.publish(storedPath, proof)
         this.#publish('file-published', 'import', [record.id], operationId)
-        if (isDocumentMimeType(mimeType) && !hasDocumentSignature(mimeType, await this.#readFile(storedPath)))
+        if (isDocumentMimeType(mimeType) && !hasDocumentSignature(mimeType, await (this.#readFile ?? readFile)(storedPath)))
           throw new AttachmentError('ATTACHMENT_INVALID')
         this.#repository.create(record)
         this.#repository.persistence?.settle([storedPath], 'commit')
@@ -534,7 +553,7 @@ export class AttachmentService {
     if (!record)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     this.#assertFileReady(record)
-    if (!record.mimeType.startsWith('image/'))
+    if (!isAttachmentImageMimeType(record.mimeType))
       throw new AttachmentError('VALIDATION_FAILED')
     return record
   }
@@ -549,47 +568,68 @@ export class AttachmentService {
     if (record.sizeBytes > ATTACHMENT_PREVIEW_BYTES_LIMIT)
       throw new AttachmentError('ATTACHMENT_TOO_LARGE')
 
-    let version: string | undefined
-    if (record.messageId && ifVersion !== undefined) {
-      const metadata = await lstat(record.storedPath, { bigint: true }).catch(() => null)
-      const current = this.#visibleImage(id)
-      if (this.#stopping)
-        throw new AttachmentError('RUNTIME_OFFLINE')
-      if (current.storedPath !== record.storedPath || current.messageId !== record.messageId || current.mimeType !== record.mimeType)
-        throw new AttachmentError('ATTACHMENT_NOT_FOUND')
-      if (metadata?.isFile() && metadata.size === BigInt(record.sizeBytes)) {
-        version = createHash('sha256').update(JSON.stringify([this.#ownerInstance, id, record.mimeType, mediaFileIdentity(metadata)])).digest('hex')
-        if (version === ifVersion)
-          return { unchanged: version }
-      }
-    }
-    const bytes = await this.#readBytes(record, () => readBoundedFile(dirname(record.storedPath), record.storedPath, ATTACHMENT_PREVIEW_BYTES_LIMIT))
-    return { mimeType: record.mimeType, data: bytes.toString('base64'), ...(version && { version }) }
+    const result = await this.#lease(record, async (identity) => {
+      const version = record.messageId && ifVersion !== undefined
+        ? createHash('sha256').update(JSON.stringify([this.#ownerInstance, id, record.mimeType, identity])).digest('hex')
+        : undefined
+      if (version && version === ifVersion)
+        return { unchanged: version }
+      const bytes = await this.#load(record)
+      if (detectReadingImageMime(bytes) !== record.mimeType)
+        throw new AttachmentError('ATTACHMENT_INVALID')
+      return { mimeType: record.mimeType, data: bytes.toString('base64'), ...(version && { version }) }
+    })
+    this.#visibleImage(id)
+    return result
   }
 
-  #readBytes(record: AttachmentRecord, read: () => Promise<Buffer> = () => this.#readFile(record.storedPath)): Promise<Buffer> {
+  #assertCurrent(record: AttachmentRecord) {
     if (this.#stopping)
-      return Promise.reject(new AttachmentError('RUNTIME_OFFLINE'))
-    const result = this.#readLeasedBytes(record, read)
+      throw new AttachmentError('RUNTIME_OFFLINE')
+    const current = this.#requireAvailable(record.id)
+    if (current.messageId !== record.messageId || current.draftId !== record.draftId || current.conversationId !== record.conversationId
+      || current.storedPath !== record.storedPath || current.sizeBytes !== record.sizeBytes || current.mimeType !== record.mimeType) {
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    }
+  }
+
+  async #version(record: AttachmentRecord) {
+    const metadata = await lstat(record.storedPath, { bigint: true })
+    if (!metadata.isFile() || metadata.size !== BigInt(record.sizeBytes) || await realpath(record.storedPath) !== record.storedPath) {
+      this.#repository.persistence?.unavailable(record.storedPath)
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    }
+    return mediaFileIdentity(metadata)
+  }
+
+  #lease<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const result = this.#readLeased(record, read, signal)
     this.#pendingReads.add(result)
     void result.then(() => this.#pendingReads.delete(result), () => this.#pendingReads.delete(result))
     return result
   }
 
-  async #readLeasedBytes(record: AttachmentRecord, read: () => Promise<Buffer>): Promise<Buffer> {
-    this.#assertFileReady(record)
+  async #readLeased<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
+    this.#assertCurrent(record)
+    if (record.sizeBytes > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
+      throw new AttachmentError('ATTACHMENT_TOO_LARGE')
     const path = normalize(record.storedPath)
     this.#leasedPaths.set(path, (this.#leasedPaths.get(path) ?? 0) + 1)
     try {
-      const bytes = await read()
-      const expected = this.#repository.persistence?.get(record.storedPath)
-      if (bytes.byteLength !== record.sizeBytes || (expected?.sha256 && createHash('sha256').update(bytes).digest('hex') !== expected.sha256)) {
-        this.#repository.persistence?.unavailable(record.storedPath)
+      const version = await this.#version(record)
+      signal?.throwIfAborted()
+      const result = await read(version)
+      if (await this.#version(record) !== version)
         throw new AttachmentError('ATTACHMENT_INVALID')
-      }
-      return bytes
+      signal?.throwIfAborted()
+      this.#assertCurrent(record)
+      return result
     }
     catch (error) {
+      if (this.#cachedText?.record.id === record.id)
+        this.#clearCachedText()
+      signal?.throwIfAborted()
       if (isFileNotFound(error)) {
         this.#repository.persistence?.unavailable(record.storedPath)
         throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause: error })
@@ -604,14 +644,72 @@ export class AttachmentService {
     }
   }
 
-  async readText(id: string, draftId: string | null, conversationId: string | null): Promise<string> {
+  #readBytes(record: AttachmentRecord, options: AttachmentReadOptions = {}) {
+    return this.#lease(record, () => this.#load(record, options), options.signal)
+  }
+
+  async #load(record: AttachmentRecord, options: AttachmentReadOptions = {}) {
+    const bytes = options.readFile
+      ? await options.readFile(record.storedPath)
+      : await readBoundedFile(dirname(record.storedPath), record.storedPath, record.sizeBytes, options.signal)
+    if (bytes.length !== record.sizeBytes || (options.expected && createHash('sha256').update(bytes).digest('hex') !== options.expected)) {
+      this.#repository.persistence?.unavailable(record.storedPath)
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    }
+    return bytes
+  }
+
+  async readSnapshotBytes(id: string, conversationId: string, signal?: AbortSignal): Promise<Buffer> {
+    return this.#readBytes(this.#requireForPrompt(id, conversationId, null), { signal })
+  }
+
+  #deliveryHash(record: AttachmentRecord) {
+    const persistence = this.#repository.persistence
+    if (!persistence)
+      return undefined
+    const digest = persistence.get(record.storedPath)?.sha256
+    if (!digest)
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    return digest
+  }
+
+  async prepareSnapshotDelivery(id: string, conversationId: string, signal: AbortSignal) {
+    const record = this.#requireForPrompt(id, conversationId, null)
+    const expected = this.#deliveryHash(record)
+      ?? createHash('sha256').update(await this.#readBytes(record, { signal })).digest('hex')
+    return {
+      sha256: expected,
+      read: (signal: AbortSignal) => this.#readBytes(record, { signal, expected }),
+    }
+  }
+
+  async readText(id: string, draftId: string | null, conversationId: string | null, page?: { runId: string, signal: AbortSignal }): Promise<string> {
     const record = this.#requireForPrompt(id, conversationId, draftId)
     if (!isTextAttachmentMimeType(record.mimeType))
       throw new AttachmentError('ATTACHMENT_UNSUPPORTED')
     if (record.sizeBytes > BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT)
       throw new AttachmentError('ATTACHMENT_TOO_LARGE')
-    const bytes = await this.#readBytes(record, () => readBoundedFile(dirname(record.storedPath), record.storedPath, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT))
-    return bytes.toString('utf8')
+    const result = await this.#lease(record, async (version) => {
+      const cached = this.#cachedText
+      if (page && cached && cached.runId === page.runId && cached.version === version && cached.record.id === id
+        && cached.record.storedPath === record.storedPath && cached.record.messageId === record.messageId && cached.record.conversationId === conversationId) {
+        return cached
+      }
+      const bytes = await this.#load(record, { signal: page?.signal })
+      return { version, text: bytes.toString('utf8') }
+    }, page?.signal)
+    if (page && record.messageId && !this.#stopping && result !== this.#cachedText) {
+      this.#clearCachedText()
+      const timer = setTimeout(() => this.#clearCachedText(), 30_000).unref()
+      this.#cachedText = { runId: page.runId, record, version: result.version, text: result.text, timer }
+    }
+    return result.text
+  }
+
+  #clearCachedText() {
+    if (this.#cachedText)
+      clearTimeout(this.#cachedText.timer)
+    this.#cachedText = undefined
   }
 
   async #release(ids: readonly string[]): Promise<string[]> {
@@ -704,11 +802,43 @@ export class AttachmentService {
       }
     }
 
+    await this.#pruneEmptyDraftDirectories(records)
+
     this.#publish('reconciled', 'recovery', [...invalidAttachmentIds, ...missingAttachmentIds], randomUUID(), removedOrphanFiles)
     return {
       invalidAttachmentIds: invalidAttachmentIds.sort(),
       missingAttachmentIds: missingAttachmentIds.sort(),
       removedOrphanFiles,
+    }
+  }
+
+  async #pruneEmptyDraftDirectories(records: readonly AttachmentRecord[]): Promise<void> {
+    const root = this.#paths.draftsDirectory
+    const directories = await listDirectories(root)
+    if (!directories.length)
+      return
+    const retained = new Set(this.#repository.listComposerDraftIds().map(id => id.toLowerCase()))
+    const keepPath = (path: string) => retained.add(relative(root, path).split(sep)[0]!.toLowerCase())
+    for (const record of records) {
+      if (record.draftId)
+        retained.add(record.draftId.toLowerCase())
+      keepPath(record.storedPath)
+    }
+    for (const path of this.#leasedPaths.keys()) keepPath(path)
+    for (const path of this.#repository.persistence?.protectedPaths() ?? []) keepPath(path)
+    for (const directory of directories) {
+      if (retained.has(basename(directory).toLowerCase()))
+        continue
+      const children = await readdir(directory, { withFileTypes: true }).catch(() => null)
+      if (!children)
+        continue
+      if (children.length) {
+        if (children.length !== 1 || !children[0]!.isDirectory() || children[0]!.name !== 'attachments')
+          continue
+        if (!await rmdir(join(directory, 'attachments')).then(() => true, () => false))
+          continue
+      }
+      await rmdir(directory).catch(() => {})
     }
   }
 
@@ -907,6 +1037,8 @@ async function publishFile(sourcePath: string, storedPath: string, expectedSize:
 
 async function listDirectories(root: string): Promise<string[]> {
   try {
+    if (!(await lstat(root)).isDirectory())
+      return []
     return (await readdir(root, { withFileTypes: true }))
       .filter(entry => entry.isDirectory())
       .map(entry => join(root, entry.name))
@@ -921,6 +1053,8 @@ async function listDirectories(root: string): Promise<string[]> {
 async function listFilesRecursively(root: string): Promise<string[]> {
   let entries
   try {
+    if (!(await lstat(root)).isDirectory())
+      return []
     entries = await readdir(root, { withFileTypes: true })
   }
   catch (error) {

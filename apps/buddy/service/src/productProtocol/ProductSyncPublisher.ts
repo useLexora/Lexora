@@ -21,6 +21,8 @@ interface TopicDefinition {
   change: ZodType<JsonValue>
   readSnapshot: () => ProductSnapshotPage
   openSnapshot?: () => ProductSnapshotReader
+  beforeSubscribe?: () => void
+  freshSnapshotOnSubscribe?: boolean
   resumeBudget?: { items: number, bytes: number }
 }
 interface Change {
@@ -90,7 +92,7 @@ export class ProductSyncPublisher {
   register(topic: string, definition: TopicDefinition): () => void {
     if (this.#topics.has(topic))
       throw new Error('Topic already registered')
-    this.#topics.set(topic, { definition, epoch: randomUUID(), seq: 0n, retained: [], items: 0, bytes: 0, valid: true, reading: false })
+    this.#topics.set(topic, { definition, epoch: randomUUID(), seq: 0n, retained: [], items: 0, bytes: 0, valid: false, reading: false })
     return () => {
       this.invalidate(topic)
       this.#topics.delete(topic)
@@ -132,9 +134,10 @@ export class ProductSyncPublisher {
     const topic = this.#topics.get(request.topic)
     if (!topic || connection.subscriptions.has(request.subscriptionId) || connection.subscriptions.size >= PRODUCT_LIMITS.subscriptionsPerConnection)
       throw new ProductProtocolError('SYNC_INVALID')
+    topic.definition.beforeSubscribe?.()
     const floor = topic.retained[0]?.from ?? topic.seq
     const base = request.base && BigInt(request.base.seq)
-    const resume = topic.valid && request.base?.syncEpoch === topic.epoch && base !== undefined && base >= floor && base <= topic.seq && fitsResumeBudget(topic, base)
+    const resume = !topic.definition.freshSnapshotOnSubscribe && topic.valid && request.base?.syncEpoch === topic.epoch && base !== undefined && base >= floor && base <= topic.seq && fitsResumeBudget(topic, base)
     const captured = resume ? base as bigint : topic.seq
     const cursor = { syncEpoch: topic.epoch, seq: encodeProductRevision(captured) }
     let snapshot: ProductSyncSnapshot<JsonValue>

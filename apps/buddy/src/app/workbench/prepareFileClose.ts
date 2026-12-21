@@ -8,11 +8,11 @@ export function createFileClosePreparation(options: {
   controller: WorkbenchController
   copies: WorkingCopyService
   persistence: WorkbenchPersistence
-  confirm: (title: string, actions: { discard: () => void, save: () => Promise<boolean> }) => Promise<boolean>
+  confirm: (title: string, actions: { discard: () => void, save: () => Promise<boolean> }, windowId?: string, signal?: AbortSignal) => Promise<boolean>
   onError: (error: unknown) => void
 }) {
   const { controller, copies, persistence } = options
-  return async (view: WorkbenchView, closing: ReadonlySet<string> = new Set()): Promise<ViewCloseDecision> => {
+  return async (view: WorkbenchView, closing: ReadonlySet<string> = new Set(), windowId?: string, signal?: AbortSignal): Promise<ViewCloseDecision> => {
     const first = [...closing].find(id => resourceKey(controller.layout.views[id]?.resource ?? { scheme: '', id: '', data: {} }) === resourceKey(view.resource))
     if (first && first !== view.id)
       return true
@@ -54,7 +54,7 @@ export function createFileClosePreparation(options: {
           return false
         }
       },
-    })
+    }, windowId, signal)
     return accepted ? decision : false
   }
 }

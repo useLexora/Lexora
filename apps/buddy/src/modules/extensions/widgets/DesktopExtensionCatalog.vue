@@ -4,6 +4,7 @@ import { NAlert, NButton, NEmpty, NInput, NSelect, NSpin } from 'naive-ui'
 import { gt } from 'semver'
 import { computed, shallowRef } from 'vue'
 import { useExtensionContext } from '../extensionContext'
+import { extensionSearchText } from '../extensionDisplay'
 import { extensionLabels } from '../extensionLabels'
 import DesktopExtensionCatalogCard from './DesktopExtensionCatalogCard.vue'
 import DesktopExtensionCompatibilityHint from './DesktopExtensionCompatibilityHint.vue'
@@ -16,11 +17,11 @@ const category = shallowRef<string | null>(null)
 const en = computed(() => language.value === 'en-US')
 const labels = computed(() => extensionLabels(language.value))
 const categories = computed(() => [...new Set(props.snapshot?.plugins.flatMap(item => item.manifest.categories) ?? [])].map(value => ({ label: value, value })))
-const plugins = computed(() => (props.snapshot?.plugins ?? []).filter((item) => {
-  const { manifest } = item
-  const text = [manifest.id, manifest.author, manifest.name, manifest.description, ...manifest.tags].join(' ').toLocaleLowerCase()
-  return (!category.value || manifest.categories.includes(category.value)) && text.includes(query.value.trim().toLocaleLowerCase())
-}).map((item) => {
+const catalog = computed(() => (props.snapshot?.plugins ?? []).map(item => ({ item, text: extensionSearchText(item.manifest) })))
+const search = computed(() => query.value.trim().toLowerCase())
+const plugins = computed(() => catalog.value.filter(({ item, text }) => {
+  return (!category.value || item.manifest.categories.includes(category.value)) && text.includes(search.value)
+}).map(({ item }) => {
   const installed = state.installed.value.find(next => next.manifest.id === item.manifest.id)
   const retained = state.unavailable.value.find(next => next.manifest.id === item.manifest.id && !next.pending)
   const version = installed?.pending?.manifest.version ?? installed?.manifest.version ?? retained?.manifest.version

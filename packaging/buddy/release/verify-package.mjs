@@ -7,11 +7,12 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { PACKAGED_SERVICE_RESOURCES } from '../../../apps/buddy/platform/service/serviceResources.ts'
 import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
 import { assertNativeExecutable, verifyNativeHostFiles } from './native-host.mjs'
 import { desktopNativeVersions } from './native-version.mjs'
-import { platformSkills } from './platform-definition.mjs'
+import { builtinSkills } from './platform-definition.mjs'
 import { readBuddyProductMetadata } from './release-metadata.mjs'
 import { verifySearchToolFiles } from './search-tools.mjs'
 import { checkServiceFileModes } from './service-file-modes.mjs'
@@ -27,13 +28,13 @@ export function verifyDesktopResources(directory, targetId, cwd = repoRoot, veri
   assertNativeExecutable(readFileSync(executablePath), platform, executablePath)
   const resources = join(directory, platformId === OPERATING_SYSTEM.MacOS ? 'Contents/Resources' : 'resources')
   const serviceResources = join(resources, PACKAGED_SERVICE_RESOURCES)
-  for (const path of ['native-host', 'native-image', 'search-tools', 'service/resources/skills']) {
+  for (const path of ['native-host', 'native-image', 'native-pet', 'search-tools', 'service/resources/skills']) {
     if (existsSync(join(resources, path)))
-      throw new Error(`Desktop contains a duplicate service resource: ${path}`)
+      throw new Error(`Unexpected Desktop resource: ${path}`)
   }
   verifyNativeHostFiles(entry => readFileSync(join(serviceResources, entry)), platform)
   verifySearchToolFiles(entry => readFileSync(join(serviceResources, 'search-tools', entry)), platformId, platform.architecture, { signed: platformId === OPERATING_SYSTEM.MacOS })
-  const skills = platformSkills(platform)
+  const skills = builtinSkills
   for (const name of skills) {
     if (!existsSync(join(serviceResources, 'skills', name, 'SKILL.md')))
       throw new Error(`Desktop is missing the built-in Skill: ${name}`)
@@ -46,10 +47,6 @@ export function verifyDesktopResources(directory, targetId, cwd = repoRoot, veri
     verifyShellSandboxFiles(entry => readFileSync(join(resources, 'shell-sandbox', entry)), platform)
   else if (existsSync(join(resources, 'shell-sandbox')))
     throw new Error(`${platformId} Desktop must not contain the Linux shell sandbox`)
-  if (platform.features.includes('nativePet'))
-    assertNativeExecutable(readFileSync(join(resources, 'native-pet/lexora-buddy-pet')), platform, 'native pet')
-  else if (existsSync(join(resources, 'native-pet')))
-    throw new Error(`${platformId} Desktop must not contain the native pet`)
   if (platformId === OPERATING_SYSTEM.Linux)
     checkServiceFileModes(join(resources, 'lexora-service'))
   const { version, prerelease } = readBuddyProductMetadata(cwd)
@@ -131,6 +128,14 @@ export function verifyDesktopDirectory(directory, targetId, cwd = repoRoot) {
   }
   const packaged = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'))
   const { version } = readBuddyReleaseMetadata(cwd)
+  if (platform.platform === OPERATING_SYSTEM.Windows) {
+    for (const target of workspaceRuntimeTargets) {
+      const entry = join(workspaceRuntimeChecksumDirectory, `${workspaceRuntimeArtifactName(version, target)}.sha256`)
+      const source = join(cwd, 'apps/buddy', entry)
+      if (existsSync(source) && !asar.extractFile(archive, entry).equals(readFileSync(source)))
+        throw new Error(`Packaged WSL checksum differs from the build for ${target}`)
+    }
+  }
   if (packaged.version !== version)
     throw new Error('Desktop version does not match Buddy metadata')
   return { executablePath, version }
@@ -199,8 +204,10 @@ export function verifyLinuxMetadata(target, content, version, buildTarget) {
     ? (fields.get('Depends') ?? []).flatMap(value => value.split(',').map(item => item.trim().split(/[ (]/)[0]))
     : fields.get('depend') ?? []
   const required = deb
-    ? ['git', 'libcap2', 'socat', 'libgtk-3-0', 'libgtk-layer-shell0', 'webp-pixbuf-loader']
-    : ['git', 'libcap', 'socat', 'which', 'gtk3', 'gtk-layer-shell', ...(rpm ? ['webp-pixbuf-loader'] : [])]
+    ? ['git', 'libcap2', 'socat', 'libgtk-3-0']
+    : ['git', 'libcap', 'socat', 'which', 'gtk3']
+  if (target === 'pacman')
+    required.push('zstd')
   for (const dependency of required) {
     if (!dependencies.includes(dependency))
       throw new Error(`${target} dependency is missing: ${dependency}`)

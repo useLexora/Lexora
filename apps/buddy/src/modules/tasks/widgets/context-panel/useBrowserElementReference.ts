@@ -12,12 +12,20 @@ export function browserElementPickMenuPosition(anchor: BrowserElementPickAnchor,
   return { x: rect.left + anchor.x * rect.width, y: rect.top + anchor.y * rect.height }
 }
 
+export type BrowserElementReferenceFeedback
+  = | 'added'
+    | 'duplicate'
+    | 'limit'
+    | 'no-target'
+    | 'target-changed'
+    | 'pick-unavailable'
+
 export function useBrowserElementReference(options: {
   api: DesktopBrowserApi
   state: Readonly<Ref<DesktopBrowserState | null>>
   viewId: Readonly<Ref<string>>
   visible: Readonly<Ref<boolean>>
-  feedback: (result: 'added' | 'duplicate' | 'limit' | 'unavailable', title?: string) => void
+  feedback: (result: BrowserElementReferenceFeedback, title?: string) => void
   choose: (request: SelectionReferenceRequest, anchor: BrowserElementPickAnchor) => void
 }) {
   const references = useSelectionReferences()
@@ -43,7 +51,7 @@ export function useBrowserElementReference(options: {
     if (!state || !scope || !options.visible.value || state.controller === 'agent' || state.status !== 'ready')
       return
     if (!scope.targets.length) {
-      options.feedback('unavailable')
+      options.feedback('no-target')
       return
     }
     const id = ++operation
@@ -58,24 +66,27 @@ export function useBrowserElementReference(options: {
       if (result.status === 'cancelled')
         return
       if (result.status !== 'selected') {
-        options.feedback(result.status)
+        options.feedback(result.status === 'limit' ? 'limit' : 'pick-unavailable')
         return
       }
       const quote: BuddyResourceQuote = { id: crypto.randomUUID(), contentKind: 'element', text: result.text, source: result.source, element: result.element }
       const request = { ...scope, quote }
       if (!references!.isSourceCurrent(request)) {
-        options.feedback('unavailable')
+        options.feedback('target-changed')
         return
       }
       const target = getDirectSelectionReferenceTarget(request)
-      if (target)
-        options.feedback(references!.add(request, target.id), target.label)
-      else
+      if (target) {
+        const added = references!.add(request, target.id)
+        options.feedback(added === 'unavailable' ? 'target-changed' : added, target.label)
+      }
+      else {
         options.choose(request, result.anchor)
+      }
     }
     catch {
       if (id === operation)
-        options.feedback('unavailable')
+        options.feedback('pick-unavailable')
     }
     finally {
       if (id === operation) {

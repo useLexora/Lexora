@@ -10,6 +10,11 @@ import { BUDDY_SERVICE_TIERS, BUDDY_THINKING_LEVELS } from './modelSelection'
 
 export const CONVERSATION_CHANGED = 'conversations.changed'
 
+export const conversationHistoryChanged = {
+  method: 'conversations.history.changed',
+  params: z.object({ conversationId: idSchema }).strict(),
+} as const
+
 export const conversationTimelineChanged = {
   method: 'conversations.timeline.changed',
   params: z.object({ sourceId: z.uuid(), revision: z.number().int().positive(), conversationId: idSchema, branchId: idSchema }).strict(),
@@ -87,11 +92,23 @@ export const conversationSummarySchema = conversationSchema.extend({
   }).strict().nullable(),
 }).strict()
 
+export const branchNavigationSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('empty') }).strict(),
+  z.object({ kind: z.literal('reply'), forkBranchId: idSchema.nullable() }).strict(),
+  z.object({
+    kind: z.literal('input'),
+    forkBranchId: idSchema.nullable(),
+    originalInputId: idSchema.nullable(),
+    inputId: idSchema,
+  }).strict(),
+])
+
 export const conversationBranchSchema = z.object({
   conversationId: idSchema,
   createdAt: timestampSchema,
   forkedFromMessageId: z.string().nullable(),
   id: idSchema,
+  navigation: branchNavigationSchema.optional(),
   parentBranchId: z.string().nullable(),
 }).strict()
 
@@ -133,6 +150,17 @@ export type LocalConversationBranch = DeepReadonly<z.infer<typeof conversationBr
 
 export type LocalMessage = DeepReadonly<z.infer<typeof messageSchema>>
 
+const outlineMessageSchema = z.object({
+  id: idSchema,
+  text: z.string().max(160),
+  triggeringMessageId: idSchema.nullable(),
+  sender: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('user'), deviceId: idSchema.nullable(), source: z.enum(['desktop', 'mobile', 'remote', 'unknown']) }).strict(),
+    z.object({ kind: z.literal('assistant'), actorId: idSchema.nullable(), name: z.string().nullable() }).strict(),
+  ]),
+}).strict()
+export type LocalOutlineMessage = DeepReadonly<z.infer<typeof outlineMessageSchema>>
+
 export type LocalMessagePage = DeepReadonly<z.infer<typeof conversationResponseSchemas.messagePage>>
 
 export type LocalConversationTimelineItem = DeepReadonly<z.infer<typeof conversationTimelineItemSchema>>
@@ -147,6 +175,7 @@ export const conversationListFilterSchema = z.object({
 export type ConversationListFilter = z.infer<typeof conversationListFilterSchema>
 
 export const timelineEventWindowSchema = z.object({
+  summarized: z.literal(true).optional(),
   runId: idSchema,
   throughSequence: z.number().int().nonnegative(),
   count: z.number().int().nonnegative(),
@@ -156,6 +185,7 @@ export type LocalTimelineEventWindow = z.infer<typeof timelineEventWindowSchema>
 export const conversationRequestSchemas = {
   list: validationRequestSchemas.limit.extend({ filter: conversationListFilterSchema.optional() }),
   conversationMutation: z.object({ conversationId: idSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(),
+  conversationBranchFork: z.object({ conversationId: idSchema, sourceBranchId: idSchema }).strict(),
   conversationBranchActivation: z.object({
     expectedRevision: z.number().int().nonnegative().optional(),
     branchId: idSchema,
@@ -193,7 +223,9 @@ export const conversationRequestSchemas = {
     modelSelection: modelSelectionSchema.nullable(),
   }).strict(),
   conversationTimeline: z.object({
-    eventView: z.literal('paged').optional(),
+    anchorMessageId: idSchema.optional(),
+    newerCursor: optionalCursorSchema,
+    eventView: z.enum(['paged', 'reading']).optional(),
     branchId: idSchema.optional(),
     conversationId: idSchema,
     cursor: optionalCursorSchema,
@@ -210,12 +242,13 @@ export const conversationResponseSchemas = {
     nextCursor: z.string().regex(/^[\w-]+$/).max(2_048).nullable(),
   }).strict(),
   timelinePage: z.object({
+    newerCursor: optionalCursorSchema,
     eventWindows: z.array(timelineEventWindowSchema).optional(),
     changeSets: z.array(changeSetSummarySchema),
     items: z.array(conversationTimelineItemSchema),
     nextCursor: z.string().regex(/^[\w-]+$/).max(2_048).nullable(),
     outputs: z.array(runOutputSchema),
-    runEvents: z.array(runEventSchema),
+    runEvents: z.array(runEventSchema.safeExtend({ detailDeferred: z.literal(true).optional() })),
     runs: z.array(runSchema),
   }).strict(),
 } as const
@@ -228,6 +261,7 @@ export const conversationsRpc = {
   get: { method: 'conversations.get', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversation },
   getModelControls: { method: 'conversations.getModelControls', input: conversationRequestSchemas.modelControls, response: conversationModelControlsSchema },
   delete: { method: 'conversations.delete', input: conversationRequestSchemas.conversationMutation, response: validationResponseSchemas.deleted },
+  forkBranch: { method: 'conversations.forkBranch', input: conversationRequestSchemas.conversationBranchFork.extend({ requestId: idSchema }).strict(), response: conversationBranchSchema },
   activateBranch: { method: 'conversations.activateBranch', input: conversationRequestSchemas.conversationBranchActivation, response: conversationResponseSchemas.conversation },
   listBranches: { method: 'conversations.listBranches', input: conversationRequestSchemas.conversationId, response: conversationResponseSchemas.conversationBranches },
   listMessages: { method: 'conversations.listMessages', input: conversationRequestSchemas.conversationMessages, response: conversationResponseSchemas.messagePage },
@@ -236,5 +270,6 @@ export const conversationsRpc = {
   setBuddy: { method: 'conversations.setBuddy', input: conversationRequestSchemas.conversationBuddy, response: conversationResponseSchemas.conversation },
   moveToSpace: { method: 'conversations.moveToSpace', input: conversationRequestSchemas.conversationMoveToSpace, response: conversationResponseSchemas.conversation },
   setModelSelection: { method: 'conversations.setModelSelection', input: conversationRequestSchemas.conversationModelSelection, response: conversationResponseSchemas.conversation },
+  listOutline: { method: 'conversations.listOutline', input: z.object({ conversationId: idSchema, branchId: idSchema }).strict(), response: z.array(outlineMessageSchema) },
   listTimeline: { method: 'conversations.listTimeline', input: conversationRequestSchemas.conversationTimeline, response: conversationResponseSchemas.timelinePage },
 } as const satisfies Record<string, RuntimeRequestContract>

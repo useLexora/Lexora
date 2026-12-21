@@ -426,7 +426,7 @@ async function createFixture(actorModel: BuddyComposerDraftModelSelection | null
     drafts,
     selection,
     conversationModel: () => actorModel,
-    isModelCatalogReady: computed(() => !catalog.isLoadingModelCatalog.value && catalog.models.value.length > 0),
+    isModelCatalogReady: computed(() => !catalog.isLoadingModelCatalog.value && catalog.chatModelCatalog.models.value.length > 0),
   })
   const commands = useTaskModelPersistence({
     activeConversationId: shallowRef(null),

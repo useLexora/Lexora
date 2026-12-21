@@ -85,10 +85,8 @@ internal fun AppearanceSettings(openDownloads: (() -> Unit)? = null, close: () -
             }
         }
     }
-    if (languagePicker) ModalBottomSheet(
+    if (languagePicker) SkinnedBottomSheet(
         onDismissRequest = { languagePicker = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp).selectableGroup()) {
             Text(mobileText(R.string.label_language), Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)

@@ -22,11 +22,23 @@ export function useChatWorkspace(
     activeBranchId: computed(() => session.value.activeBranchId.value),
     activeConversationId: computed(() => session.value.activeConversationId.value),
     revealMessageId,
+    resultIntent: computed(() => {
+      const intent = props.resultIntent
+      const location = intent?.location
+      return props.active !== false && props.viewMode !== 'canvas' && location && location.branchId === session.value.activeBranchId.value
+        && (!location.viewId || location.viewId === props.viewId)
+        ? intent
+        : null
+    }),
     hasOlderMessages: computed(() => transcript.value.hasOlderMessages.value),
     isLoading: computed(() => status.value.isLoading.value),
     isLoadingOlderMessages: computed(() => transcript.value.isLoadingOlderMessages.value),
     list: messageList,
     loadOlderMessages: () => transcript.value.loadOlderMessages(),
+    hasNewerMessages: computed(() => transcript.value.hasNewerMessages?.value ?? false),
+    loadNewerMessages: () => transcript.value.loadNewerMessages(),
+    seekMessage: (id, current) => transcript.value.seekMessage(id, current),
+    showLatest: () => transcript.value.showLatest?.(),
     timelineItems: computed(() => transcript.value.timelineItems.value),
   })
 
@@ -71,7 +83,7 @@ export function useChatWorkspace(
       activeBranchId,
       conversationId,
       actionsDisabled: !currentExecution.canMutateBranch.value,
-      branchNavigationDisabled: currentExecution.isSending.value || currentExecution.isMutatingBranch.value || currentExecution.editingMessageId.value !== null,
+      branchNavigationDisabled: !currentExecution.canNavigateBranches.value || status.value.isClosing.value,
       editingMessageId: currentExecution.editingMessageId.value,
       branches: currentTranscript.branches.value,
       changeSets: currentTranscript.changeSets.value,
@@ -79,11 +91,12 @@ export function useChatWorkspace(
       isLoadingOlderMessages: currentTranscript.isLoadingOlderMessages.value,
       isRestoringPosition: viewport.isRestoringPosition.value,
       language: language.value,
-      loadOutlineMessages: currentSession.listActiveConversationMessages,
+      loadOutlineMessages: currentSession.listActiveOutline,
       runEventBuckets: currentTranscript.runEventBuckets.value,
       runOutputs: currentTranscript.runOutputs.value,
       runs: currentTranscript.runs.value,
       showReturnToLatest: viewport.showReturnToLatest.value,
+      latestItemId: currentTranscript.latestItemId?.value,
       timelineItems: currentTranscript.timelineItems.value,
       userQuestions: workspace.value.questions.records.value,
     }

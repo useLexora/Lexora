@@ -16,6 +16,20 @@ import { useProviderDetail } from '../useProviderDetail'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
+function mountProviderDetail(store: ModelProvidersStore) {
+  const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(720)
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp({ setup: () => () => h(DesktopProviderDetail, { providerSettings: store, providerId: 'service' }) })
+  app.mount(root)
+  cleanups.push(() => {
+    app.unmount()
+    root.remove()
+    height.mockRestore()
+  })
+  return root
+}
+
 describe('provider settings prop reactivity', () => {
   it.each(['settings', 'detail', 'wizard'] as const)('%s follows catalog refill, replacement props and locale changes', async (surface) => {
     const first = createStore('Alpha')
@@ -394,16 +408,7 @@ describe('provider settings prop reactivity', () => {
       store.registeredModels.value = []
       return true
     }
-    const root = document.createElement('div')
-    document.body.append(root)
-    const app = createApp({
-      setup: () => () => h(DesktopProviderDetail, { providerId: 'service', providerSettings: store }),
-    })
-    app.mount(root)
-    cleanups.push(() => {
-      app.unmount()
-      root.remove()
-    })
+    const root = mountProviderDetail(store)
     await nextTick()
 
     const row = root.querySelector('.desktop-provider-detail__model-row')
@@ -426,16 +431,7 @@ describe('provider settings prop reactivity', () => {
 
   it('keeps manage and enable controls on available models', async () => {
     const store = createStore('Alpha')
-    const root = document.createElement('div')
-    document.body.append(root)
-    const app = createApp({
-      setup: () => () => h(DesktopProviderDetail, { providerId: 'service', providerSettings: store }),
-    })
-    app.mount(root)
-    cleanups.push(() => {
-      app.unmount()
-      root.remove()
-    })
+    const root = mountProviderDetail(store)
     await nextTick()
 
     const row = root.querySelector('.desktop-provider-detail__model-row')
@@ -522,14 +518,7 @@ describe('provider settings prop reactivity', () => {
     const source: LocalProvider = { ...provider('Configured'), custom: true, api: 'openai-responses', baseUrl: 'https://example.invalid/v1' }
     store.providers.value = [source]
     store.registeredModels.value = [{ ...model('Existing model'), available: false }]
-    const root = document.createElement('div')
-    document.body.append(root)
-    const app = createApp({ setup: () => () => h(DesktopProviderDetail, { providerSettings: store, providerId: source.id }) })
-    app.mount(root)
-    cleanups.push(() => {
-      app.unmount()
-      root.remove()
-    })
+    const root = mountProviderDetail(store)
     Array.from(root.querySelectorAll('button')).find(button => button.textContent?.includes('编辑'))?.click()
     await nextTick()
     const dialog = document.querySelector('.desktop-provider-connection-dialog')
@@ -855,7 +844,7 @@ function createStore(name: string, locale: BuddyLocale = 'zh-CN') {
     isRefreshingModelSnapshot: shallowRef(false),
     language: shallowRef(locale),
     modelProviderError: shallowRef(null),
-    models: registeredModels,
+    chatModelCatalog: { models: registeredModels, providers },
     modelSnapshot: shallowRef(null),
     mutatingProviderId: shallowRef(null),
     providers,

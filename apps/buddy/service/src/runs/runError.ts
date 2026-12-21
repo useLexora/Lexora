@@ -1,4 +1,7 @@
+import { WORKSPACE_FAILURES } from '../spaces/linuxWorkspaceFailure'
+
 export const STABLE_RUN_ERROR_CODES = [
+  ...WORKSPACE_FAILURES,
   'AGENT_RUN_FAILED',
   'AUTHENTICATION_REQUIRED',
   'AUTOMATION_RUN_TIMEOUT',

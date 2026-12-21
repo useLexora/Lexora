@@ -1,7 +1,9 @@
+import type { SshHostStore } from '../../platform/ssh/sshHosts'
+import type { ImagePreviewSessions } from './images/registerImageSessionIpc'
 import type { BuddyServiceSupervisor } from './runtime/BuddyServiceSupervisor'
 import { dirname } from 'node:path'
 import process from 'node:process'
-import { app, protocol } from 'electron'
+import { app, net, protocol } from 'electron'
 import { readNativeBoundedFile } from '../../platform/filesystem/nativeBoundedFile'
 import { resolveBuddyFileReader } from '../../platform/native/nativeHost'
 import { attachmentsRequestSchemas } from '../../shared/conversation/attachmentApi'
@@ -12,7 +14,16 @@ import { createAttachmentPreviewCache } from './attachmentPreviewCache'
 import { handleMediaRequest } from './mediaProtocol'
 import { resolveDevelopmentRendererUrl } from './security/navigationPolicy'
 
-export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>): () => void {
+export function createLocalPreviewReader(runtime: Pick<BuddyServiceSupervisor, 'request'>, sshHosts?: SshHostStore) {
+  const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
+  return (url: URL, signal: AbortSignal) => {
+    if (url.protocol === 'lexora-attachment:')
+      return net.fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })
+    return handleMediaRequest(new Request(url, { signal }), runtime, fileReader, true, sshHosts)
+  }
+}
+
+export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 'request' | 'requestHost'>, images: ImagePreviewSessions, sshHosts?: SshHostStore): () => void {
   const fileReader = resolveBuddyFileReader({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const developmentUrl = resolveDevelopmentRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
   const rendererOrigin = developmentUrl ? new URL(developmentUrl).origin : 'lexora-app://renderer'
@@ -35,6 +46,14 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
       return new Response(null, { status: 405 })
 
     const url = new URL(request.url)
+    if (url.hostname === 'opened-image') {
+      for (const { session } of images.values()) {
+        const response = session.response(request.url)
+        if (response)
+          return response
+      }
+      return new Response(null, { status: 404 })
+    }
     if (url.hostname === 'local-preview') {
       try {
         const [draftId, resourceId, extra] = url.pathname.slice(1).split('/').map(decodeURIComponent)
@@ -68,7 +87,9 @@ export function installAttachmentProtocol(runtime: Pick<BuddyServiceSupervisor, 
 
   void protocol.handle(ARTIFACT_PROTOCOL, allowRendererRead(request => handleMediaRequest(request, runtime, fileReader)))
 
-  void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader))
+  // File media includes audio and video. Only a prepared image may be read
+  // by the owner through the CORS-enabled attachment endpoint.
+  void protocol.handle(FILE_PROTOCOL, request => handleMediaRequest(request, runtime, fileReader, false, sshHosts))
 
   return () => {
     previews.clear()

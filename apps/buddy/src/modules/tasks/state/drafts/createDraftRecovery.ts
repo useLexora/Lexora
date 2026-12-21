@@ -1,6 +1,6 @@
 import type { DraftRecoveryApi, DraftRecoveryOwner, DraftRecoveryRecord } from '@buddy-shared/conversation/draftRecovery'
 import type { ChatDrafts } from './typing'
-import { sameDraftRecoveryOwner } from '@buddy-shared/conversation/draftRecovery'
+import { draftRecoveryWorkspaceKey, sameDraftRecoveryOwner } from '@buddy-shared/conversation/draftRecovery'
 import { computed, shallowReactive, shallowRef } from 'vue'
 
 export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: ChatDrafts, onError: (error: unknown) => void }) {
@@ -8,14 +8,14 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
   const recoveredTargets = new Set<string>()
   const available = shallowReactive(new Map<string, DraftRecoveryRecord[]>())
   const owned = new Map<string, { sequence: number, fingerprint: string }>()
-  let owner: DraftRecoveryOwner | null = null
+  const workspaces = new Map<string, Promise<void>>()
+  let owner: DraftRecoveryOwner | null | undefined
   let initialized = false
-  let initialization: Promise<void> | null = null
   let pending: Promise<void> | null = null
   let requested = false
   let scheduled = false
 
-  function restoreScope(targetKey: string) {
+  function applyScope(targetKey: string) {
     const records = available.get(targetKey)
     if (!records)
       return
@@ -29,62 +29,88 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
     recoveredTargets.add(targetKey)
   }
 
-  function initialize(): Promise<void> {
-    initialization ??= (async () => {
-      const loaded = await options.api?.load()
-      owner = loaded?.owner ?? null
-      if (owner) {
-        for (const record of loaded!.records) {
-          if (!sameDraftRecoveryOwner(owner, record.owner)) {
-            copies.value = [...copies.value, record]
-            continue
-          }
-          const records = available.get(record.snapshot.targetKey) ?? []
-          available.set(record.snapshot.targetKey, [...records, record])
+  function loadWorkspace(key: string): Promise<void> {
+    const existing = workspaces.get(key)
+    if (existing)
+      return existing
+    const request = (async () => {
+      const loaded = await options.api?.load(key)
+      const identity = loaded?.owner ?? null
+      if (owner !== undefined && (owner === null || identity === null ? owner !== identity : !sameDraftRecoveryOwner(owner, identity)))
+        throw new Error('DRAFT_RECOVERY_IDENTITY_CHANGED')
+      owner = identity
+      if (!loaded || !identity)
+        return
+      for (const record of loaded.records) {
+        const target = record.snapshot.targetKey
+        if (draftRecoveryWorkspaceKey(target) !== key)
+          continue
+        if (!sameDraftRecoveryOwner(identity, record.owner)) {
+          copies.value = [...copies.value, record]
+          continue
         }
-        for (const snapshot of options.drafts.listSnapshots())
-          restoreScope(snapshot.targetKey)
+        const records = available.get(target) ?? []
+        available.set(target, [...records, record])
       }
-      initialized = true
+      for (const snapshot of options.drafts.listSnapshots()) {
+        if (draftRecoveryWorkspaceKey(snapshot.targetKey) === key)
+          applyScope(snapshot.targetKey)
+      }
     })().catch((error) => {
-      initialization = null
+      workspaces.delete(key)
       throw error
     })
-    return initialization
+    workspaces.set(key, request)
+    return request
+  }
+
+  async function initialize() {
+    const keys = new Set(options.drafts.listSnapshots().map(snapshot => draftRecoveryWorkspaceKey(snapshot.targetKey)))
+    await Promise.all([...keys].map(loadWorkspace))
+    initialized = true
+  }
+
+  function restoreScope(targetKey: string) {
+    applyScope(targetKey)
+    if (initialized)
+      void loadWorkspace(draftRecoveryWorkspaceKey(targetKey)).catch(options.onError)
   }
 
   async function drain() {
     while (requested) {
       requested = false
-      if (!owner || !options.api)
+      await initialize()
+      const identity = owner
+      if (!identity || !options.api)
         return
-      const snapshots = options.drafts.listSnapshots().filter(snapshot => snapshot.editVersion > 0 || snapshot.revision !== null || owned.has(snapshot.editorSessionId))
-      for (const snapshot of snapshots) {
+      const current = new Set<string>()
+      for (const snapshot of options.drafts.listSnapshots()) {
+        const id = snapshot.editorSessionId
+        current.add(id)
+        const previous = owned.get(id)
+        if (snapshot.editVersion === 0 && !recoveredTargets.has(snapshot.targetKey)
+          && (snapshot.revision === null ? !previous : options.drafts.isPersisted(snapshot))) {
+          continue
+        }
         const fingerprint = JSON.stringify(snapshot)
-        const previous = owned.get(snapshot.editorSessionId)
         if (previous?.fingerprint === fingerprint)
           continue
         const sequence = (previous?.sequence ?? 0) + 1
-        await options.api.write({ owner, sequence, snapshot })
-        owned.set(snapshot.editorSessionId, { sequence, fingerprint })
+        await options.api.write({ owner: identity, sequence, snapshot })
+        owned.set(id, { sequence, fingerprint })
       }
-      const current = new Set(snapshots.map(snapshot => snapshot.editorSessionId))
       for (const [editorSessionId, record] of owned) {
         if (current.has(editorSessionId))
           continue
-        await options.api.remove({ owner, editorSessionId, sequence: record.sequence + 1 })
+        await options.api.remove({ owner: identity, editorSessionId, sequence: record.sequence + 1 })
         owned.delete(editorSessionId)
       }
     }
   }
 
-  async function flush(): Promise<void> {
-    if (!initialized)
-      await initialize()
+  function flush(): Promise<void> {
     requested = true
-    if (pending)
-      return pending
-    pending = drain().then(() => {
+    pending ??= drain().then(() => {
       pending = null
       return requested ? flush() : undefined
     }, (error) => {

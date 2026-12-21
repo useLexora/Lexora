@@ -20,12 +20,14 @@ import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { RuntimeNetwork } from './network/runtimeNetwork'
 import { openBuddyDatabase, openBuddySqliteDatabase, resolveBuddyDatabasePath } from './storage/database'
 import { guardStorageDatabase, StorageIsolatedError } from './storage/StorageIsolation'
+import { startHistoryBackfill } from './storage/taskHistoryOrder'
 
 export interface ServiceRuntimeOptions {
   events?: ApplicationEvents
   buddyHome: string
   serviceInstanceId?: string
   builtinSkillsDirectories: readonly string[]
+  workspaceRuntimeDevelopmentDirectory?: string
   proxy: RuntimeProxy
   forceEventRecovery?: boolean
   storageAuthority?: 'legacy_jsonl' | 'sqlite'
@@ -135,6 +137,7 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
         serviceInstanceId,
         ...(options.storageAuthority === 'sqlite' ? { productIdentity: await readOrCreateProductIdentity(dirname(buddyHome)) } : {}),
         builtinSkillsDirectories: options.builtinSkillsDirectories,
+        workspaceRuntimeDevelopmentDirectory: options.workspaceRuntimeDevelopmentDirectory,
         database: openedDatabase,
         eventLog: eventLog!,
         platform: options.platform,
@@ -142,6 +145,8 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
         lifecycle,
       })
       defer(() => serviceHandle!.dispose())
+      if (options.storageAuthority === 'sqlite')
+        defer(startHistoryBackfill(openedDatabase, error => record({ event: 'observer.failed', component: 'runtime.task_history', level: 'warn', errorCode: readDiagnosticErrorCode(error) })))
     })
     return {
       ...serviceHandle!,

@@ -8,10 +8,11 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import BuddyUserQuestionCard from './BuddyUserQuestionCard.vue'
 
-const props = defineProps<{ controller: UserQuestionsController, language: BuddyLocale, compact?: boolean }>()
-const emit = defineEmits<{ open: [] }>()
+const props = defineProps<{ controller: UserQuestionsController, language: BuddyLocale, initiallyCollapsed?: boolean }>()
 const { t } = useBuddyI18n(() => props.language)
-const { pending, selected, drafts, expandedIds, selectedQuestionIds, resolvingIds, errors, loadError, ready } = props.controller
+const pending = computed(() => props.controller.pending.value)
+const selected = computed(() => props.controller.selected.value)
+const expanded = computed(() => !!selected.value && (props.controller.expansion.value.get(selected.value.id) ?? !props.initiallyCollapsed))
 const selectedIndex = computed(() => pending.value.findIndex(request => request.id === selected.value?.id))
 function navigate(offset: number) {
   const request = pending.value[(selectedIndex.value + offset + pending.value.length) % pending.value.length]
@@ -21,8 +22,8 @@ function navigate(offset: number) {
 </script>
 
 <template>
-  <section v-if="pending.length || loadError" class="buddy-user-questions flex min-h-0 min-w-0 flex-col gap-2" :aria-label="t('questions.toolLabel')">
-    <p v-if="loadError" class="m-0 text-sm text-muted" role="status">
+  <section v-if="pending.length || controller.loadError.value" class="buddy-user-questions flex min-h-0 min-w-0 flex-col gap-2" :aria-label="t('questions.toolLabel')">
+    <p v-if="controller.loadError.value" class="m-0 text-sm text-muted" role="status">
       {{ t('questions.loadFailed') }} <NButton text size="small" @click="controller.refresh()">
         {{ t('questions.retry') }}
       </NButton>
@@ -32,14 +33,14 @@ function navigate(offset: number) {
       :key="selected.id"
       :request="selected"
       :show-author="pending.length > 1"
-      :answers="drafts.get(selected.id) ?? []"
-      :question-id="selectedQuestionIds.get(selected.id)"
+      :answers="controller.drafts.value.get(selected.id) ?? []"
+      :question-id="controller.selectedQuestionIds.value.get(selected.id)"
       :language="language"
-      :expanded="!compact && expandedIds.has(selected.id)"
-      :busy="resolvingIds.has(selected.id)"
-      :error="errors.has(selected.id)"
-      :ready="ready"
-      @toggle="compact ? emit('open') : controller.toggleExpanded(selected.id)"
+      :expanded="expanded"
+      :busy="controller.resolvingIds.value.has(selected.id)"
+      :error="controller.errors.value.has(selected.id)"
+      :ready="controller.ready.value"
+      @toggle="controller.setExpanded(selected.id, !expanded)"
       @change="controller.updateAnswer(selected.id, $event)"
       @select-question="controller.selectQuestion(selected.id, $event)"
       @resolve="controller.resolve(selected.id, $event)"

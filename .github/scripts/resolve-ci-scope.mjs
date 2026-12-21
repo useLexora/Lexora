@@ -15,7 +15,6 @@ const rustInputs = new Set([
   'rust-toolchain.toml',
   '.github/scripts/buddy-test-runtime.mjs',
   '.github/workflows/buddy-build.yml',
-  'apps/buddy/resources/icons/app-icon.png',
   'packaging/buddy/release/native-host.mjs',
   'packaging/buddy/release/targets.mjs',
   'apps/buddy/platform/targets.json',
@@ -27,7 +26,6 @@ const rustPrefixes = [
   'apps/buddy/native/',
   'apps/buddy/platform/native/',
   'apps/buddy/shared/platform/',
-  'packages/assets/buddy/pets/default/',
 ]
 const workspaceInputs = new Set([
   '.node-version',
@@ -84,6 +82,7 @@ export function classifyCiScope(files) {
   let native = false
   let website = false
   let repository = false
+  let relay = false
 
   for (const input of files) {
     const path = normalizePath(input)
@@ -97,6 +96,11 @@ export function classifyCiScope(files) {
       native = true
       if (path.startsWith('.github/') || path.startsWith('packages/assets/'))
         repository = true
+      continue
+    }
+
+    if (path.startsWith('apps/relay/')) {
+      relay = true
       continue
     }
 
@@ -135,7 +139,7 @@ export function classifyCiScope(files) {
     return fullScope()
   }
 
-  return { workspace, integration, native, website, repository }
+  return { workspace, integration, native, website, repository, relay }
 }
 
 export function listChangedFiles(base, head, cwd = repoRoot) {
@@ -164,6 +168,7 @@ function fullScope() {
     native: true,
     website: true,
     repository: true,
+    relay: true,
   }
 }
 

@@ -40,6 +40,7 @@ export async function nativeIcons() {
     smartApproval: await fluentIcon(ShieldTask20Regular),
     fullAccess: await fluentIcon(LockOpen20Regular),
     awaitingApproval: await fluentIcon(ApprovalsApp20Regular),
+    messageBranch: pathIcon(await readFile(new URL('../shared/ui/icon/assets/message-branch.svg', import.meta.url), 'utf8')),
     awaitingAnswer: pathIcon(await readFile(new URL('../shared/ui/icon/assets/message-awaiting-input.svg', import.meta.url), 'utf8')),
     partners: {
       width: 24,

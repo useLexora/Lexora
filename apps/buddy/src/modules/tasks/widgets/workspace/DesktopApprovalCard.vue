@@ -6,9 +6,10 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatApprovalDecision } from '@/modules/tasks/model/runs/typing'
 import { ChevronUp16Regular, ShieldError20Regular, Warning20Regular } from '@vicons/fluent'
 import { useIntervalFn, useNow } from '@vueuse/core'
-import { NButton, NDropdown } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import { computed, h, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { projectApprovalDecisions } from '../../model/approvals/approvalDecisions'
 import { translateSystemAction } from '../../model/approvals/systemActionPresentation'
@@ -230,8 +231,9 @@ function renderScopeLabel(option: DropdownOption) {
           >
             {{ approveActionLabel }}
           </NButton>
-          <NDropdown
+          <ContentWindowDropdown
             v-if="reuseOptions.length"
+            v-slot="triggerProps"
             v-model:show="scopeMenuOpen"
             trigger="click"
             placement="top-end"
@@ -241,7 +243,7 @@ function renderScopeLabel(option: DropdownOption) {
             @select="approveForScope"
           >
             <NButton
-              class="desktop-approval-card__scope-button"
+              class="desktop-approval-card__scope-button" v-bind="triggerProps"
               size="small"
               type="primary"
               :disabled="isResolving || !canApprove"
@@ -256,7 +258,7 @@ function renderScopeLabel(option: DropdownOption) {
                 />
               </template>
             </NButton>
-          </NDropdown>
+          </ContentWindowDropdown>
         </div>
       </div>
     </footer>
