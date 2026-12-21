@@ -3,6 +3,7 @@ import type { AgentToolResult, ExtensionAPI } from '@earendil-works/pi-coding-ag
 import type { BuddyDocumentMimeType } from '../../../../shared/conversation/attachmentFormats'
 import type { CodemodeMode, CodemodeTextModel } from '../../../../shared/runtime/runtimePreferences'
 import type { AttachmentFileInput } from '../../attachments/AttachmentDocumentReference'
+import type { LocalMediaAccess } from '../../attachments/localMedia'
 import type { InputModel } from '../../providers/modelCapabilities'
 import type { ProviderExecutionModelResolver } from '../../providers/ProviderExecutionModelResolver'
 import type { UsageService } from '../../usage/UsageService'
@@ -13,8 +14,10 @@ import { randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
 import { isDocumentMimeType } from '../../../../shared/conversation/attachmentFormats'
 import { DEFAULT_CODEMODE_MODEL_CONCURRENCY } from '../../../../shared/runtime/runtimePreferences'
+import { resolveLocalMedia } from '../../attachments/localMedia'
 import { applyDocumentInputPayload } from '../../providers/documentInputPayload'
 import { supportsModelFileInput } from '../../providers/modelCapabilities'
+import { classifyMediaPaths, mediaPathsSchema } from './codemodeMedia'
 import { createCodemodeModelLimiter } from './codemodeModelLimiter'
 
 export const CODEMODE_TEXT_EXTENSION = 'lexora-codemode-text'
@@ -54,6 +57,8 @@ const generateTextParameters = Type.Object({
   prompt: Type.String({ minLength: 1, description: 'Input prompt text for single-shot generation.' }),
   system: Type.Optional(Type.String({ description: 'Optional system instructions.' })),
   maxTokens: Type.Optional(Type.Integer({ minimum: 1, description: 'Optional output token limit.' })),
+  imagePaths: mediaPathsSchema('images'),
+  filePaths: mediaPathsSchema('files'),
   images: Type.Optional(Type.Array(imageSchema, { maxItems: 8, description: 'Images to include. Allowed only when the selected chat model supports image input.' })),
   files: Type.Optional(Type.Array(fileSchema, { maxItems: 8, description: 'PDF, audio, or video files. Each file is allowed only when the selected chat model supports that input.' })),
   model: Type.Optional(Type.Object({
@@ -82,6 +87,7 @@ export interface CodemodeTextCapabilityOptions {
   textModels: Pick<ProviderExecutionModelResolver, 'isChatModelAvailable' | 'resolveSession'>
   usage?: Pick<UsageService, 'record'>
   runContext: BuddyExtensionRunContextStore
+  mediaAccess?: LocalMediaAccess
   limiter?: CodemodeModelLimiter
   maxConcurrency?: number
 }
@@ -90,6 +96,8 @@ interface GenerateTextArgs {
   prompt: string
   system?: string
   maxTokens?: number
+  imagePaths?: string[]
+  filePaths?: string[]
   images?: ImageContent[]
   files?: AttachmentFileInput[]
   model?: { providerId: string, modelId: string }
@@ -155,8 +163,13 @@ export function createCodemodeTextCapability(options: CodemodeTextCapabilityOpti
       model = resolved.model.id
       if (signal?.aborted)
         return abortedResult(provider, model, signal)
-      const images = parameters.images ?? []
-      const files = parameters.files ?? []
+      if ((parameters.images?.length ?? 0) + (parameters.imagePaths?.length ?? 0) > 8 || (parameters.files?.length ?? 0) + (parameters.filePaths?.length ?? 0) > 8)
+        return errorResult(provider, model, 'At most 8 images and 8 files are allowed including local paths.')
+      if (parameters.imagePaths?.length && !resolved.model.input?.includes('image'))
+        return errorResult(provider, model, IMAGE_UNSUPPORTED_MESSAGE)
+      const local = await resolveLocalMedia(options.mediaAccess, toolCallId, parameters, signal)
+      const images = [...parameters.images ?? [], ...local.images]
+      const files = [...parameters.files ?? [], ...local.files]
       const unsupported = unsupportedMedia(resolved.model, images, files)
       if (unsupported)
         return errorResult(provider, model, unsupported)
@@ -187,7 +200,7 @@ export function createCodemodeTextCapability(options: CodemodeTextCapabilityOpti
   const definition = () => ({
     name: CODEMODE_TEXT_TOOL_NAME,
     label: 'Generate text',
-    description: 'Generate text for one prompt with the configured CodeMode text model. Accepts an optional system prompt, an optional output token limit, optional images and PDF, audio, or video files when the selected chat model supports that input, and an optional enabled chat model override. Media the model cannot accept is rejected. Reasoning is not requested. The call returns structured text and does not throw when generation fails.',
+    description: 'Generate text for one prompt with the configured CodeMode text model. Accepts an optional system prompt, an optional output token limit, optional images and PDF, audio, or video files when the selected chat model supports that input, and an optional enabled chat model override. Media the model cannot accept is rejected. Reasoning is not requested. Use imagePaths and filePaths (PDF, WAV, MP3, M4A, MP4, WebM) for local files; the host sends their contents to the selected model. The call returns structured text and does not throw when generation fails.',
     exposure: isAvailable() ? 'codemode' as const : 'hidden' as const,
     parameters: generateTextParameters,
     outputSchema,
@@ -207,7 +220,7 @@ export function createCodemodeTextCapability(options: CodemodeTextCapabilityOpti
         })
       },
     },
-    classify: event => event.toolName === CODEMODE_TEXT_TOOL_NAME ? { access: 'read', paths: [] } : null,
+    classify: event => event.toolName === CODEMODE_TEXT_TOOL_NAME ? classifyMediaPaths(event.input) : null,
     disclosure: [{
       source: { kind: 'builtin', id: 'codemode-text', title: 'CodeMode text generation' },
       exposure: 'codemode',

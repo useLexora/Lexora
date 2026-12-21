@@ -1,11 +1,13 @@
 import type { Api, AssistantMessage, ClassifierApi, ClassifierModel, ClassifierResult, Model, ToolCall } from '@earendil-works/pi-ai'
 import type { RuntimePreferences } from '../../../../../shared/runtime/runtimePreferences'
 import type { BuddySessionExtensionServices } from '../../extensions/createBuddySessionExtensions'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { Buffer } from 'node:buffer'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { PhotonImage } from '@silvia-odwyer/photon-node'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../../../shared/runtime/runtimePreferences'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
@@ -33,6 +35,36 @@ afterEach(async () => {
 })
 
 describe('codemode model tools in real Pi AgentSession + QuickJS', () => {
+  it('loads workspace images and PDFs for model calls without passing bytes through QuickJS', async () => {
+    const fixture = await createCodemodeModelFixture()
+    const pixels = new PhotonImage(new Uint8Array(8 * 4 * 4).fill(255), 8, 4)
+    const data = Buffer.from(pixels.get_bytes()).toString('base64')
+    pixels.free()
+    await writeFile(join(fixture.cwd, '图.png'), Buffer.from(data, 'base64'))
+    await writeFile(join(fixture.cwd, '合同.pdf'), '%PDF-1.7\n%%EOF')
+    fixture.apply({
+      codemode: 'on',
+      codemodeTextModel: { providerId: 'fixture', modelId: 'fast-llm' },
+      codemodeClassifierModel: { providerId: 'xycai-jev', modelId: 'jev-latest' },
+    })
+    await fixture.turn({ name: 'codemode', arguments: {
+      code: `
+const imagePaths = ['图.png'];
+const text = await tools.lexora_generate_text({ prompt: 'Review', imagePaths, filePaths: ['合同.pdf'] });
+const decision = await tools.lexora_classify({ state: {}, imagePaths, questions: {
+  department: { type: 'choice', instructions: 'Route', criteria: { billing: 'Payments', tech: 'Bugs' } }
+} });
+return [text.stopReason, decision.stopReason, text.errorMessage, decision.errorMessage];`,
+    } })
+    expect(fixture.lastResult()).not.toContain(data)
+    expect(fixture.lastResult()).toContain('stop')
+    const image = { type: 'image', mimeType: 'image/png', data }
+    expect(fixture.fakeTextRuntime.completeSimple).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      messages: [expect.objectContaining({ content: [{ type: 'text', text: 'Review' }, image, { type: 'text', text: expect.stringMatching(/^buddy-file:/) }] })],
+    }), expect.objectContaining({ onPayload: expect.any(Function) }))
+    expect(fixture.fakeClassifierRuntime.classify).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ images: [image] }), expect.anything())
+  })
+
   it('runs lexora_generate_text and lexora_classify inside a real CodeMode script with structured results, shared concurrency, and opt-in gating', async () => {
     const fixture = await createCodemodeModelFixture()
 
@@ -156,13 +188,14 @@ async function createCodemodeModelFixture() {
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
   const mainModel = runtime.getModels().find(model => model.provider === 'anthropic')!
   await runtime.setRuntimeApiKey(mainModel.provider, 'offline-fixture')
-  const fastTextModel: Model<Api> = {
+  const fastTextModel: Model<Api> & { pdfInput: boolean } = {
+    pdfInput: true,
     api: 'openai-completions',
     baseUrl: 'https://fixture.local/v1',
     contextWindow: 128_000,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     id: 'fast-llm',
-    input: ['text'],
+    input: ['text', 'image'],
     maxTokens: 4096,
     name: 'Fast LLM',
     provider: 'fixture',
@@ -276,7 +309,7 @@ async function createCodemodeModelFixture() {
         model: jevModel,
         runtime: fakeClassifierRuntime,
         displayName: jevModel.name,
-        input: ['text'],
+        input: ['text', 'image'],
       }),
     } as unknown as BuddySessionExtensionServices['classifiers'],
     usage: {
@@ -334,6 +367,9 @@ async function createCodemodeModelFixture() {
 
   const controller = new AbortController()
   return {
+    cwd,
+    fakeTextRuntime,
+    fakeClassifierRuntime,
     requests,
     textCalls,
     classifyCalls,

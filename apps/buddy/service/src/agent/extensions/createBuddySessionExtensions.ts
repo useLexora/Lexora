@@ -210,7 +210,14 @@ export async function createBuddySessionExtensions(
       }
     },
   })
+  const executionPermissions = new ToolExecutionPermissions()
+  // Never resolve a Linux workspace path against the desktop host.
+  const mediaAccess = linux ? undefined : {
+    cwd: options.canonicalRoot,
+    getGrants: (toolCallId: string) => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+  }
   const codemodeClassifier = createCodemodeClassifierCapability({
+    mediaAccess,
     getCodemodeMode: () => codemodeMode,
     getConfiguredModel: () => codemodeClassifierModel,
     classifiers: services.classifiers ?? unavailableClassifiers,
@@ -219,6 +226,7 @@ export async function createBuddySessionExtensions(
     limiter: codemodeModelLimiter,
   })
   const codemodeText = createCodemodeTextCapability({
+    mediaAccess,
     getCodemodeMode: () => codemodeMode,
     getConfiguredModel: () => codemodeTextModel,
     textModels: services.textModels ?? unavailableTextModels,
@@ -229,7 +237,6 @@ export async function createBuddySessionExtensions(
   const fileAccessLimit = options.fileAccessLimit ?? 'inherit'
   const getFileExecutionProfile = () => fileAccessLimit === 'read_only' ? 'read_only' : permissionSettings.executionProfile
   const inputReferences: BuddyInputReferenceStore = { pending: null }
-  const executionPermissions = new ToolExecutionPermissions()
   const diagnostics = observeSessionPermissions({ grants: grants.onDidChange, sandbox: sandboxDirectories.onDidChange, tools: executionPermissions.onDidChange }, options.conversationId, services.recordPermissions)
   let toolCapabilities: SessionToolCapabilities | undefined
   let stopToolDiagnostics: { dispose: () => void } | undefined

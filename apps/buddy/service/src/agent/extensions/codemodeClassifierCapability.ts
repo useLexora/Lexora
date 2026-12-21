@@ -1,6 +1,7 @@
 import type { ClassifierContext, ClassifierResult, Usage } from '@earendil-works/pi-ai'
 import type { AgentToolResult, ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { CodemodeClassifierModel, CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
+import type { LocalMediaAccess } from '../../attachments/localMedia'
 import type { ProviderExecutionModelResolver } from '../../providers/ProviderExecutionModelResolver'
 import type { UsageService } from '../../usage/UsageService'
 import type { BuddyCapability } from './BuddyCapability'
@@ -8,6 +9,8 @@ import type { BuddyExtensionRunContextStore } from './BuddyExtensionRunContext'
 import type { CodemodeModelLimiter } from './codemodeModelLimiter'
 import { Type } from 'typebox'
 import { DEFAULT_CODEMODE_MODEL_CONCURRENCY } from '../../../../shared/runtime/runtimePreferences'
+import { resolveLocalMedia } from '../../attachments/localMedia'
+import { classifyMediaPaths, mediaPathsSchema } from './codemodeMedia'
 import { createCodemodeModelLimiter } from './codemodeModelLimiter'
 
 export const CODEMODE_CLASSIFIER_EXTENSION = 'lexora-codemode-classifier'
@@ -40,6 +43,7 @@ const boolQuestionSchema = Type.Object({
 const classifyParameters = Type.Object({
   state: Type.Record(Type.String(), Type.Unknown(), { description: 'Structured data to classify.' }),
   questions: Type.Record(Type.String(), Type.Union([choiceQuestionSchema, scoreQuestionSchema, boolQuestionSchema]), { description: 'Questions keyed by ID.' }),
+  imagePaths: mediaPathsSchema('images'),
   images: Type.Optional(Type.Array(Type.Object({
     type: Type.Literal('image'),
     data: Type.String({ minLength: 1 }),
@@ -83,6 +87,7 @@ export interface CodemodeClassifierCapabilityOptions {
   classifiers: Pick<ProviderExecutionModelResolver, 'isClassifierModelAvailable' | 'resolveClassifierSession'>
   usage?: Pick<UsageService, 'record'>
   runContext: BuddyExtensionRunContextStore
+  mediaAccess?: LocalMediaAccess
   limiter?: CodemodeModelLimiter
   maxConcurrency?: number
 }
@@ -90,6 +95,7 @@ export interface CodemodeClassifierCapabilityOptions {
 interface ClassifyArgs {
   state: Record<string, unknown>
   questions: Record<string, unknown>
+  imagePaths?: string[]
   images?: Array<{ type: 'image', data: string, mimeType: string }>
   model?: { providerId: string, modelId: string }
 }
@@ -169,7 +175,7 @@ export function createCodemodeClassifierCapability(options: CodemodeClassifierCa
       model = resolved.model.id
       if (signal?.aborted)
         return abortedResult(provider, model, signal)
-      if (parameters.images?.length && !resolved.input.includes('image')) {
+      if ((parameters.images?.length || parameters.imagePaths?.length) && !resolved.input.includes('image')) {
         return toolResult({
           provider: resolved.model.provider,
           model: resolved.model.id,
@@ -178,10 +184,14 @@ export function createCodemodeClassifierCapability(options: CodemodeClassifierCa
           errorMessage: IMAGE_UNSUPPORTED_MESSAGE,
         })
       }
+      if (parameters.imagePaths?.length && (parameters.images?.length ?? 0) + parameters.imagePaths.length > 8)
+        throw new Error('At most 8 images are allowed including local paths.')
+      const local = await resolveLocalMedia(options.mediaAccess, toolCallId, { imagePaths: parameters.imagePaths }, signal)
+      const images = [...parameters.images ?? [], ...local.images]
       const result = await resolved.runtime.classify(resolved.model, {
         state: parameters.state,
         questions: parameters.questions,
-        ...(parameters.images?.length ? { images: parameters.images } : {}),
+        ...(images.length ? { images } : {}),
       } as ClassifierContext, { signal })
       await recordUsage(options, toolCallId, result)
       return toolResult(payloadFromResult(result))
@@ -205,7 +215,7 @@ export function createCodemodeClassifierCapability(options: CodemodeClassifierCa
   const definition = () => ({
     name: CODEMODE_CLASSIFIER_TOOL_NAME,
     label: 'Classify',
-    description: 'Classify, score, or answer yes/no for one structured item with the configured CodeMode decision model. questions accepts choice, score, and bool entries. images are accepted only when the selected model supports image input. An optional model override must be an enabled, available classifier model. The call returns a structured result and does not throw when classification fails.',
+    description: 'Classify, score, or answer yes/no for one structured item with the configured CodeMode decision model. questions accepts choice, score, and bool entries. images are accepted only when the selected model supports image input. An optional model override must be an enabled, available classifier model. Use imagePaths for local files; the host sends their contents to the selected model. The call returns a structured result and does not throw when classification fails.',
     exposure: isAvailable() ? 'codemode' as const : 'hidden' as const,
     parameters: classifyParameters,
     outputSchema: classifyOutputSchema,
@@ -225,7 +235,7 @@ export function createCodemodeClassifierCapability(options: CodemodeClassifierCa
         })
       },
     },
-    classify: event => event.toolName === CODEMODE_CLASSIFIER_TOOL_NAME ? { access: 'read', paths: [] } : null,
+    classify: event => event.toolName === CODEMODE_CLASSIFIER_TOOL_NAME ? classifyMediaPaths(event.input) : null,
     disclosure: [{
       source: { kind: 'builtin', id: 'codemode-classifier', title: 'CodeMode classification' },
       exposure: 'codemode',
