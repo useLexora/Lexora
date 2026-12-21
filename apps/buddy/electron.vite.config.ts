@@ -6,6 +6,7 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'electron-vite'
 import UnoCSS from 'unocss/vite'
 import { extensionRuntimePlugin } from './electron/extensionRuntimePlugin.ts'
+import { relayEnvironment } from './relayEnvironment.ts'
 import corePackage from './service/package.json'
 
 function allowDevelopmentWebSockets(): Plugin {
@@ -30,6 +31,7 @@ const electronCacheRoot = fileURLToPath(
 
 export default defineConfig(({ mode }) => ({
   main: {
+    define: relayEnvironment(mode),
     cacheDir: join(electronCacheRoot, 'main'),
     plugins: [extensionRuntimePlugin()],
     build: {

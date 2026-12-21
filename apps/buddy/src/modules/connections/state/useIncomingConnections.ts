@@ -5,6 +5,7 @@ import { useIntervalFn } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { loadDesktopAppInfo } from '@/platform/desktop/desktopCapabilities'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -94,13 +95,17 @@ export function useIncomingConnections() {
     finally { openingRelease.value = false }
   }
 
+  watch(status, (current, previous) => {
+    if (previous?.relayAuthorization === 'pending' && current?.relayAuthorization === null && current.enabled && current.channels.relay && current.relay && current.relay.state !== 'expired')
+      contentWindows.focus('main')
+  })
   watch(ready, (value) => {
     revision++
     if (value)
       void refresh(true)
     else unavailable.value = true
   }, { immediate: true })
-  useIntervalFn(() => refresh(), 5000)
+  useIntervalFn(() => refresh(), computed(() => status.value?.relayAuthorization === 'pending' ? 1000 : 5000))
   onScopeDispose(() => {
     disposed = true
     revision++

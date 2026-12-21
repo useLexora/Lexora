@@ -21,6 +21,14 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <activity android:name=".ui.RelayCallbackActivity" android:exported="true" android:noHistory="true" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${applicationId}" android:host="relay" android:path="/callback" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ui.PairingCaptureActivity" android:screenOrientation="portrait" android:exported="false" android:clearTaskOnLaunch="true" android:stateNotNeeded="true" android:theme="@style/zxing_CaptureTheme" android:windowSoftInputMode="stateAlwaysHidden" />
         <activity android:name=".preview.PreviewActivity" android:exported="false" />
         <service android:name=".preview.PreviewService" android:exported="false" android:isolatedProcess="true" android:process=":preview" />

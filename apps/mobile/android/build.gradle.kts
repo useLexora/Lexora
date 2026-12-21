@@ -1,3 +1,5 @@
+import com.android.build.api.variant.BuildConfigField
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -30,6 +32,8 @@ android {
         versionCode = mobileVersionCode
         versionName = mobileVersionName
         buildConfigField("boolean", "PROBE_ENABLED", "false")
+        buildConfigField("String", "CLOUD_ORIGIN", "\"https://cloud.uselexora.app\"")
+        buildConfigField("String", "RELAY_ORIGIN", "\"https://relay.uselexora.app\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -61,6 +65,28 @@ android {
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/reader").get().asFile)
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/skins").get().asFile)
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/brand").get().asFile)
+}
+
+fun debugOrigin(name: String, fallback: String, allowLocalHttp: Boolean = false) =
+    providers.environmentVariable(name).orElse(fallback).map { raw ->
+        val uri = raw.takeIf { it.length <= 2048 }?.let { runCatching { URI(it).parseServerAuthority() }.getOrNull() }
+        val port = uri?.port ?: -1
+        val suffix = if (port == -1) "" else ":$port"
+        require(uri != null && !uri.host.isNullOrEmpty() && '%' !in uri.host && uri.rawUserInfo == null && uri.rawAuthority == uri.host + suffix &&
+            uri.rawPath == "" && uri.rawQuery == null && uri.rawFragment == null && (port == -1 || port in 1..65535) &&
+            (uri.scheme == "https" || allowLocalHttp && uri.scheme == "http" && uri.host == "127.0.0.1")) {
+            "$name must be an HTTPS origin without credentials, path, query or fragment" +
+                if (allowLocalHttp) " (HTTP is allowed only for 127.0.0.1)" else ""
+        }
+        val defaultPort = if (uri.scheme == "https") 443 else 80
+        val origin = "${uri.scheme}://${uri.host.lowercase()}" + if (port == defaultPort) "" else suffix
+        BuildConfigField("String", "\"$origin\"", null)
+    }
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    val fields = requireNotNull(variant.buildConfigFields)
+    fields.put("CLOUD_ORIGIN", debugOrigin("LEXORA_CLOUD_ORIGIN", "http://127.0.0.1:3000", allowLocalHttp = true))
+    fields.put("RELAY_ORIGIN", debugOrigin("LEXORA_RELAY_ORIGIN", "https://127.0.0.1:8443"))
 }
 
 val verifyResources by tasks.registering(Exec::class) {

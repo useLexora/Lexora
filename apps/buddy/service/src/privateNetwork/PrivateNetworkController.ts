@@ -23,6 +23,7 @@ interface PrivateNetworkControllerOptions {
   profileId: string
   serviceInstanceId: string
   secrets: RuntimePlatform['privateNetworkSecrets']
+  openExternal: RuntimePlatform['openExternal']
   connect: PrivateNetworkServerOptions['connect']
   bytes?: PrivateNetworkServerOptions['bytes']
 }
@@ -32,6 +33,8 @@ export class PrivateNetworkController {
   #server: PrivateNetworkServer | null = null
   #relay: RelayHost | null = null
   #session: RelaySession | null = null
+  #login?: AbortController
+  #loginIssue: Exclude<PrivateNetworkStatus['relayAuthorization'], 'pending'> = null
   #addresses: DirectAddresses = { lan: null, tailscale: null }
   #discovery?: { ticketId: string, session: RelaySession, started: boolean }
   #cloud = Promise.resolve()
@@ -65,12 +68,11 @@ export class PrivateNetworkController {
     const channels = {
       lan: stored.lan_enabled === 1,
       tailscale: stored.tailscale_enabled === 1,
-      relay: stored.relay_enabled === null ? !!session : stored.relay_enabled === 1,
+      relay: !!session && stored.relay_enabled !== 0,
     }
     const relay = session
       ? {
           login: session.login,
-          origin: session.origin,
           ...this.#relay?.status() ?? { state: Date.parse(session.expiresAt) <= Date.now() ? 'expired' : 'paused', tunnels: 0 },
         }
       : null
@@ -86,6 +88,7 @@ export class PrivateNetworkController {
       spkiPin: stored.tls_pin,
       errorCode: this.#error,
       relay,
+      relayAuthorization: this.#login ? 'pending' : this.#loginIssue,
     })
   }
 
@@ -94,6 +97,8 @@ export class PrivateNetworkController {
       const { secrets, profileId } = this.#options
       const saved = await secrets?.read(`relay:${profileId}`).catch(() => null)
       this.#session = relaySessionSchema.safeParse(saved).data ?? null
+      if (saved && !this.#session)
+        this.#loginIssue = 'required'
       const status = this.status()
       if (status.enabled)
         await this.#listen(status)
@@ -116,31 +121,38 @@ export class PrivateNetworkController {
         this.auth.cancelTicket()
       })
       this.#bindAddress = address
-      if (input.enabled)
+      if (input.enabled) {
         await this.#listen(this.status(), { rebind: port !== previous.port })
-      else
+      }
+      else {
+        this.#endLogin(null)
         await this.#stopListener()
+      }
       return this.status()
     })
   }
 
-  relayLogin(input: z.output<typeof privateNetworkManagement.relayLogin.input>) {
+  relayLogin() {
     return this.#serialize(async () => {
-      const { secrets, profileId } = this.#options
-      if (!secrets || this.#session || !this.status().enabled)
+      const { secrets } = this.#options
+      const { enabled, relay } = this.status()
+      if (this.#closed || !secrets || this.#login || !enabled || (relay && relay.state !== 'expired'))
         throw new PrivateNetworkError('INVALID_REQUEST')
-      const session = await loginRelay(input)
-      try {
-        await secrets.write(`relay:${profileId}`, session)
-        this.#setRelayEnabled(true)
-      }
-      catch (error) {
-        await secrets.write(`relay:${profileId}`, null).catch(() => {})
-        void logoutRelay(session).catch(() => {})
-        throw error
-      }
-      this.#session = session
-      await this.#listen(this.status())
+      const login = new AbortController()
+      this.#login = login
+      this.#loginIssue = null
+      void this.#finishLogin(login, secrets).catch((error) => {
+        if (this.#login === login)
+          this.#endLogin(error instanceof Error && error.message === 'RELAY_LOGIN_DENIED' ? 'denied' : 'failed')
+      })
+      return { ok: true as const }
+    })
+  }
+
+  cancelRelayLogin() {
+    this.#login?.abort()
+    return this.#serialize(async () => {
+      this.#endLogin(null)
       return { ok: true as const }
     })
   }
@@ -148,6 +160,7 @@ export class PrivateNetworkController {
   relayLogout() {
     return this.#serialize(async () => {
       const { secrets, profileId } = this.#options
+      this.#endLogin(null)
       const session = this.#session
       if (session && secrets) {
         this.#setRelayEnabled(false)
@@ -185,7 +198,7 @@ export class PrivateNetworkController {
       if (status.state !== 'listening' || !status.spkiPin)
         throw new PrivateNetworkError('PAIRING_UNAVAILABLE')
       const [endpoint, alternate] = addressList(status.endpoints)
-      const qr = this.auth.issue(endpoint, status.spkiPin, alternate, relay?.origin)
+      const qr = this.auth.issue(endpoint, status.spkiPin, alternate, !!relay)
       if (relay) {
         const { serviceId, profileId, spkiPin, expiresAt, ticketId } = qr
         this.#discovery = { ticketId, session: relay, started: false }
@@ -198,7 +211,8 @@ export class PrivateNetworkController {
   register(rpc: RuntimeRequestRegistrar): void {
     registerRuntimeRequest(rpc, privateNetworkManagement.status, () => this.status())
     registerRuntimeRequest(rpc, privateNetworkManagement.configure, input => this.configure(input))
-    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogin, input => this.relayLogin(input))
+    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogin, () => this.relayLogin())
+    registerRuntimeRequest(rpc, privateNetworkManagement.cancelRelayLogin, () => this.cancelRelayLogin())
     registerRuntimeRequest(rpc, privateNetworkManagement.relayLogout, () => this.relayLogout())
     registerRuntimeRequest(rpc, privateNetworkManagement.issuePairing, () => this.issuePairing())
     registerRuntimeRequest(rpc, privateNetworkManagement.pairingPin, input => this.#serialize(async () => this.auth.pairingPin(input.ticketId)))
@@ -218,6 +232,7 @@ export class PrivateNetworkController {
     if (this.#closed)
       return
     this.#closed = true
+    this.#endLogin(null)
     await this.#pending
     try {
       this.auth.cancelTicket()
@@ -228,6 +243,44 @@ export class PrivateNetworkController {
     }
   }
 
+  #endLogin(issue: Exclude<PrivateNetworkStatus['relayAuthorization'], 'pending'>) {
+    this.#login?.abort()
+    this.#login = undefined
+    this.#loginIssue = issue
+  }
+
+  async #finishLogin(login: AbortController, secrets: NonNullable<RuntimePlatform['privateNetworkSecrets']>) {
+    const timeout = setTimeout(() => {
+      if (this.#login === login)
+        this.#endLogin('timeout')
+    }, 300_000).unref()
+    const session = await loginRelay(this.#options.openExternal, login.signal).finally(() => clearTimeout(timeout))
+    try {
+      await this.#serialize(async () => {
+        login.signal.throwIfAborted()
+        const key = `relay:${this.#options.profileId}`
+        await secrets.write(key, session)
+        try {
+          login.signal.throwIfAborted()
+          this.#setRelayEnabled(true)
+        }
+        catch (error) {
+          await secrets.write(key, this.#session).catch(() => {})
+          throw error
+        }
+        this.#stopRelay()
+        this.#session = session
+        this.#login = undefined
+        await this.#listen(this.status())
+      })
+    }
+    catch (error) {
+      if (this.#session !== session)
+        void logoutRelay(session).catch(() => {})
+      throw error
+    }
+  }
+
   #postPairing(session: RelaySession, path: '/v1/relay/pairings' | '/v1/relay/pairings/cancel', input: { ticketId: string, [key: string]: string }) {
     this.#cloud = this.#cloud.then(async () => {
       if (path === '/v1/relay/pairings') {
@@ -235,7 +288,7 @@ export class PrivateNetworkController {
           return
         this.#discovery.started = true
       }
-      await relayPost(session.origin, path, input, session.token, AbortSignal.timeout(2500))
+      await relayPost(path, input, session.token, AbortSignal.timeout(2500))
     }).catch(() => {})
   }
 

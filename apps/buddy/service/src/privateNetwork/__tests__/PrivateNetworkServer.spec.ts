@@ -147,7 +147,7 @@ describe('private TLS transport', () => {
     const f = await fixture()
     const { viaRelay, close } = await relayFixture(f)
     try {
-      const qr = f.auth.issue(undefined, f.tls.spkiPin, undefined, 'https://cloud.example.org')
+      const qr = f.auth.issue(undefined, f.tls.spkiPin, undefined, true)
       const pin = f.auth.pairingPin(qr.ticketId)
       expect(await viaRelay('/v1/pairing/pin', pin)).toEqual({ status: 200, body: qr })
       expect((await f.call('/v1/pairing/pin', pin)).status).toBe(400)

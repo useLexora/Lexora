@@ -84,7 +84,8 @@ describe('durable device authorization', () => {
 
   it('preserves v3 relay recovery after QR expiry, replacement and a service restart without reopening PIN exchange', () => {
     const f = fixture()
-    const qr = f.auth.issue(undefined, `sha256/${'A'.repeat(43)}=`, undefined, 'https://cloud.example.org')
+    const qr = f.auth.issue(undefined, `sha256/${'A'.repeat(43)}=`, undefined, true)
+    expect(qr).toMatchObject({ version: 3, relayOrigin: 'https://cloud.uselexora.app' })
     const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = qr
     const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
     const pin = f.auth.pairingPin(ticketId)

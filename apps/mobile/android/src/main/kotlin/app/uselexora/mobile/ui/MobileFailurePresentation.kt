@@ -11,14 +11,14 @@ internal val MobileOperationFailure.scanLabel: Int? get() = when (code) {
 }
 
 internal val MobileUiState.serviceAttention: MobileOperationFailure? get() =
-    connectionFailure?.takeIf { !connected && (it.scanLabel != null || it.code == "PROTOCOL_INCOMPATIBLE") }
+    connectionFailure?.takeIf { !connected && (it.scanLabel != null || it.code == "PROTOCOL_INCOMPATIBLE" || it.code?.startsWith("RELAY_") == true) }
 
 internal fun MobileOperationFailure.connectionMessage(): String = when (code) {
     "NOT_AUTHORIZED" -> mobileText(R.string.service_authorization_expired)
     "TLS_IDENTITY_MISMATCH" -> mobileText(R.string.service_identity_mismatch)
     "DATA_GENERATION_CHANGED" -> mobileText(R.string.service_data_changed)
     "PROTOCOL_INCOMPATIBLE", "INVALID_ENDPOINT", "INVALID_PAIRING_CODE", "PAIRING_EXPIRED", "PAIRING_UNAVAILABLE", "RECOVERY_CLOSED", "SERVICE_UNREACHABLE" -> MobileFailurePresentation.message(this)
-    else -> mobileText(R.string.mobile_pairing_failed)
+    else -> if (code?.startsWith("RELAY_") == true || code?.startsWith("PIN_") == true) MobileFailurePresentation.message(this) else mobileText(R.string.mobile_pairing_failed)
 }
 
 internal fun fileErrorLabel(code: String?): Int? = when (code) {
@@ -40,7 +40,18 @@ object MobileFailurePresentation {
         "NOT_CONNECTED" -> mobileText(R.string.error_not_connected)
         "INVALID_ENDPOINT" -> mobileText(R.string.error_invalid_endpoint)
         "INVALID_PAIRING_CODE" -> mobileText(R.string.error_invalid_pairing_code)
-        "PAIRING_EXPIRED", "PAIRING_UNAVAILABLE", "RECOVERY_CLOSED" -> mobileText(R.string.error_pairing_expired)
+        "PAIRING_EXPIRED", "PAIRING_UNAVAILABLE", "PAIRING_USED", "RECOVERY_CLOSED" -> mobileText(R.string.error_pairing_expired)
+        "PIN_INVALID" -> mobileText(R.string.pin_invalid)
+        "PIN_UNAVAILABLE" -> mobileText(R.string.pin_unavailable)
+        "PIN_RATE_LIMITED" -> mobileText(R.string.pin_rate_limited)
+        "RELAY_LOGIN_REQUIRED" -> mobileText(R.string.relay_expired)
+        "RELAY_LOGIN_FAILED" -> mobileText(R.string.relay_login_failed)
+        "RELAY_LOGIN_TIMEOUT" -> mobileText(R.string.relay_login_timeout)
+        "RELAY_FORBIDDEN" -> mobileText(R.string.relay_forbidden)
+        "RELAY_RATE_LIMITED" -> mobileText(R.string.relay_rate_limited)
+        "RELAY_UNAVAILABLE" -> mobileText(R.string.relay_unavailable)
+        "RELAY_ORIGIN_MISMATCH", "RELAY_TLS_FAILED" -> mobileText(R.string.relay_verification_failed)
+        "RELAY_INVALID_RESPONSE" -> mobileText(R.string.relay_invalid_response)
         "TLS_IDENTITY_MISMATCH" -> mobileText(R.string.error_tls_identity_mismatch)
         "NOT_AUTHORIZED" -> mobileText(R.string.error_not_authorized)
         "PROTOCOL_INCOMPATIBLE" -> mobileText(R.string.error_protocol_incompatible)

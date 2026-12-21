@@ -14,18 +14,18 @@ afterEach(async () => {
   await cleanup?.()
 })
 
-async function fixture(status = 200, lifetime = 60_000) {
-  const auth = { origin: 'https://cloud.invalid', token: 't'.repeat(43), login: 'test', expiresAt: new Date(Date.now() + lifetime).toISOString() }
+async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.uselexora.app') {
+  const auth = { origin: 'https://cloud.uselexora.app', token: 't'.repeat(43), login: 'test', expiresAt: new Date(Date.now() + lifetime).toISOString() } as const
   const controls: Duplex[] = []
   const work = new Map<string, Duplex>()
   const tickets = new Set<string>()
   const received: Buffer[][] = []
   const pongs: Buffer[] = []
-  const state = { status, issuing: 0, hold: false }
+  const state = { status, issuing: 0, hold: false, upgrades: 0 }
   const server = createServer(async (request, response) => {
     let body = ''
     for await (const part of request) body += part
-    if (request.method !== 'POST' || request.url !== '/v1/relay/tickets' || request.headers.authorization !== `Bearer ${auth.token}` || body !== JSON.stringify({ role: 'host', ...identity })) {
+    if (request.headers.host !== 'cloud.uselexora.app' || request.method !== 'POST' || request.url !== '/v1/relay/tickets' || request.headers.authorization !== `Bearer ${auth.token}` || body !== JSON.stringify({ role: 'host', ...identity })) {
       response.writeHead(400).end()
       return
     }
@@ -36,13 +36,14 @@ async function fixture(status = 200, lifetime = 60_000) {
     }
     const ticket = String(state.issuing).padStart(43, 'a')
     tickets.add(ticket)
-    response.end(JSON.stringify({ origin: 'https://relay.invalid', ticket, expiresAt: auth.expiresAt }))
+    response.end(JSON.stringify({ origin, ticket, expiresAt: auth.expiresAt }))
   })
   server.on('upgrade', (request, socket) => {
+    state.upgrades++
     socket.on('error', () => socket.destroy())
     const id = request.headers['x-lexora-request']
     const token = request.headers.authorization?.slice(7)
-    if (request.url !== '/v1/tunnel' || request.headers.upgrade !== 'lexora-relay-v1' || !token || !tickets.delete(token)) {
+    if (request.headers.host !== 'relay.uselexora.app' || request.url !== '/v1/tunnel' || request.headers.upgrade !== 'lexora-relay-v1' || !token || !tickets.delete(token)) {
       socket.destroy()
       return
     }
@@ -124,6 +125,13 @@ describe('relayHost', () => {
     await vi.waitFor(() => expect(host.status()).toEqual({ state: status === 403 ? 'paused' : 'offline', tunnels: 0 }))
     state.status = 200
     await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3000 })
+  })
+
+  it.each(['https://relay.invalid', 'https://relay.uselexora.app:8443'])('rejects a ticket naming %s before upgrading', async (origin) => {
+    const { host, state } = await fixture(200, 60_000, origin)
+    await vi.waitFor(() => expect(host.status().state).toBe('offline'))
+    expect(state.issuing).toBe(1)
+    expect(state.upgrades).toBe(0)
   })
 
   it('does not open a control with an expired session', async () => {

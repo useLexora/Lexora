@@ -107,7 +107,7 @@ export function useMobilePairing(state: IncomingConnections) {
     () => status.value?.channels.relay,
     () => status.value?.endpoints.lan,
     () => status.value?.endpoints.tailscale,
-    () => status.value?.relay?.state === 'online' ? status.value.relay.origin : null,
+    () => status.value?.relay?.state === 'online',
     () => status.value?.relay?.login,
   ], () => {
     end()

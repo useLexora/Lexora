@@ -20,7 +20,7 @@ class ApprovalDocuments(private val connection: MobileConnection) {
         if (prepared.getString("resourceId") != resourceId || prepared.getString("sizeBytes").toLong() != size || prepared.getString("mimeType").substringBefore(';') != "application/json") throw ProtocolFailure("REVIEW_CHANGED")
         val digest = prepared.getString("contentVersion")
         val identity = client.identity ?: throw ProtocolFailure("NOT_CONNECTED")
-        val bytes = connection.http(identity) { transport, credential ->
+        val bytes = connection.http(identity, client) { transport, credential ->
             transport.request("/v1/resources/${prepared.getString("downloadId")}", credential = credential, headers = mapOf("If-Match" to "\"$digest\"", "Range" to "bytes=0-${size - 1}")).use { response ->
                 if (response.code != 206 || response.header("ETag") != "\"$digest\"" || response.header("Content-Range") != "bytes 0-${size - 1}/$size") throw ProtocolFailure("RESOURCE_UNAVAILABLE")
                 val body = response.body ?: throw ProtocolFailure("RESOURCE_UNAVAILABLE")

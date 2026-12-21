@@ -131,6 +131,69 @@ class DeviceDirectoryTest {
         directory.select(firstId)
         assertEquals("service-first", directory.current()!!.getString("serviceId"))
     }
+    @Test fun relayOnlyPairingAtomicallyKeepsTheAccountOffTheDeviceCredentialAndNeedsNoFakeAddress() {
+        val directory = DeviceDirectory(credential("previous"))
+        val previous = directory.active()!!
+        val account = JSONObject().put("origin", "https://cloud.example").put("token", "synthetic")
+        val pending = directory.beginPairing(JSONObject().put("stage", "credential_saved").put("relaySession", account), directory.selection())
+        val onlyRelay = credential("remote").apply { remove("endpoint"); put("relayOrigin", "https://cloud.example") }
+        directory.completePairing(pending, onlyRelay, account)
+        val restored = DeviceDirectory(JSONObject(directory.value.toString()))
+        val current = restored.active()!!
+        val display = restored.savedDevices().first { it.selected }
+        assertTrue(display.name.isEmpty())
+        assertNull(display.endpoint)
+        assertFalse(current.credential.has("endpoint"))
+        assertFalse(current.credential.has("alternateEndpoint"))
+        assertFalse(current.credential.has("relaySession"))
+        assertEquals(account.toString(), restored.relaySession(current.id).toString())
+        assertNull(restored.relaySession(previous.id))
+        assertNull(restored.pending())
+        assertTrue(restored.connected(current, "Remote service"))
+        val blocked = JSONObject(account.toString()).put("blocked", "RELAY_FORBIDDEN")
+        restored.replaceRelaySession(current.id, account, blocked)
+        assertSourceChanged { restored.replaceRelaySession(current.id, account, null) }
+        restored.replaceRelaySession(current.id, blocked, null)
+        assertNull(restored.relaySession(current.id))
+        assertEquals(onlyRelay.toString(), restored.active()!!.credential.toString())
+    }
+
+    @Test fun browserLoginIsBoundToTheSelectionRevisionAndNeverReplacesANewerSession() {
+        val directory = DeviceDirectory(credential("first"))
+        val first = directory.active()!!
+        val legacy = JSONObject().put("origin", "https://legacy.invalid").put("token", "old")
+        directory.replaceRelaySession(first.id, null, legacy)
+        pair(directory, credential("second"))
+        val second = directory.active()!!
+        val fresh = JSONObject().put("origin", "https://cloud.uselexora.app").put("token", "new")
+        assertSourceChanged { directory.saveRelayLogin(first.selection, legacy, fresh) }
+        directory.select(first.id)
+        assertSourceChanged { directory.saveRelayLogin(first.selection, legacy, fresh) }
+        directory.saveRelayLogin(directory.selection(), legacy, fresh)
+        assertSourceChanged { directory.saveRelayLogin(directory.selection(), legacy, fresh) }
+        assertEquals(fresh.toString(), directory.relaySession(first.id).toString())
+        assertNull(directory.relaySession(second.id))
+        assertEquals(first.credential.toString(), directory.active()!!.credential.toString())
+    }
+
+    @Test fun lateRelayRefreshAndChangedIdentityCannotOverwriteAnotherDeviceOrItsAccount() {
+        val first = credential("first")
+        val directory = DeviceDirectory(first)
+        val original = directory.active()!!
+        pair(directory, credential("second"))
+        val other = directory.active()!!
+        assertSourceChanged { directory.refresh(original, first, JSONObject().put("token", "late")) }
+        for ((field, code) in listOf("spkiPin" to "TLS_IDENTITY_MISMATCH", "dataGeneration" to "DATA_GENERATION_CHANGED")) {
+            val attempt = directory.beginPairing(JSONObject().put("stage", "prepared"), directory.selection())
+            val changed = JSONObject(first.toString()).put(field, "changed")
+            val failure = assertThrows(ProtocolFailure::class.java) { directory.completePairing(attempt, changed, JSONObject().put("token", "late")) }
+            assertEquals(code, failure.code)
+            assertEquals(other.id, directory.active()!!.id)
+            assertEquals(first.toString(), directory.paired(first)!!.credential.toString())
+            assertNull(directory.relaySession(original.id))
+        }
+    }
+
     @Test fun legacyPendingPairingRemainsReadableUntilItsOwnCompletion() {
         val original = JSONObject().put("stage", "credential_saved").put("credential", "synthetic")
         val directory = DeviceDirectory(original)

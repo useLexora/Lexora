@@ -1,21 +1,24 @@
 import type { Buffer } from 'node:buffer'
 import type { Duplex } from 'node:stream'
-import type { relayLoginSchema, RelayStatus } from '../../../shared/privateNetwork/management'
+import type { RelayStatus } from '../../../shared/privateNetwork/management'
 import { setTimeout as delay } from 'node:timers/promises'
 import { request, upgrade } from 'undici'
 import { z } from 'zod'
-import { relayOriginSchema } from '../../../shared/privateNetwork/management'
+import { privateNetworkSecretSchema } from '../../../shared/privateNetwork/pairing'
+import { requestRelayAuthorization } from './relayAuthorization'
+import { relayOrigins } from './relayOrigins'
 
-const token = z.string().regex(/^[\w-]{43}$/)
-const session = z.strictObject({ login: z.string().min(3).max(32), token, expiresAt: z.iso.datetime() })
-const ticket = z.strictObject({ origin: relayOriginSchema, ticket: token, expiresAt: z.iso.datetime() })
-export const relaySessionSchema = session.extend({ origin: relayOriginSchema })
+const session = z.strictObject({ login: z.string().min(3).max(32), token: privateNetworkSecretSchema, expiresAt: z.iso.datetime() })
+const ticket = z.strictObject({ origin: z.literal(relayOrigins.relay), ticket: privateNetworkSecretSchema, expiresAt: z.iso.datetime() })
+export const relaySessionSchema = session.extend({ origin: z.literal(relayOrigins.cloud) })
 export type RelaySession = z.infer<typeof relaySessionSchema>
 const protocol = 'lexora-relay-v1'
 
-export async function relayPost(origin: string, path: string, input: object, bearer?: string, signal?: AbortSignal) {
+type RelayPath = '/v1/auth/exchange' | '/v1/auth/logout' | '/v1/relay/tickets' | '/v1/relay/pairings' | '/v1/relay/pairings/cancel'
+
+export async function relayPost(path: RelayPath, input: object, bearer?: string, signal?: AbortSignal) {
   const deadline = AbortSignal.timeout(8000)
-  const response = await request(`${origin}${path}`, {
+  const response = await request(`${relayOrigins.cloud}${path}`, {
     method: 'POST',
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
@@ -40,14 +43,16 @@ export async function relayPost(origin: string, path: string, input: object, bea
   return JSON.parse(text) as unknown
 }
 
-export async function loginRelay({ origin, invitation, login, password }: z.output<typeof relayLoginSchema>): Promise<RelaySession> {
-  const path = invitation ? '/v1/auth/register' : '/v1/auth/login'
-  const result = session.parse(await relayPost(origin, path, { login, password, invitation }))
-  return { ...result, origin }
+export async function loginRelay(openExternal: (url: string) => Promise<void>, signal: AbortSignal): Promise<RelaySession> {
+  const input = await requestRelayAuthorization(openExternal, signal)
+  const result = session.parse(await relayPost('/v1/auth/exchange', input, undefined, signal))
+  if (Date.parse(result.expiresAt) <= Date.now())
+    throw new Error('RELAY_INVALID_RESPONSE')
+  return { ...result, origin: relayOrigins.cloud }
 }
 
-export async function logoutRelay({ origin, token }: RelaySession) {
-  await relayPost(origin, '/v1/auth/logout', {}, token)
+export async function logoutRelay({ token }: RelaySession) {
+  await relayPost('/v1/auth/logout', {}, token)
 }
 
 function monitor(socket: Duplex, open: (id: string) => void): Promise<void> {
@@ -97,7 +102,7 @@ export class RelayHost {
   #expiry?: ReturnType<typeof setTimeout>
 
   constructor(auth: RelaySession, identity: { serviceId: string, profileId: string }, accept: (socket: Duplex) => void) {
-    this.#session = auth
+    this.#session = relaySessionSchema.parse(auth)
     this.#identity = identity
     this.#accept = accept
     this.#checkExpiry()
@@ -136,9 +141,8 @@ export class RelayHost {
   }
 
   async #connect(signal: AbortSignal, id?: string) {
-    const { origin, token } = this.#session
-    const issued = ticket.parse(await relayPost(origin, '/v1/relay/tickets', { role: 'host', ...this.#identity }, token, signal))
-    const { socket, headers } = await upgrade(`${issued.origin}/v1/tunnel`, {
+    const issued = ticket.parse(await relayPost('/v1/relay/tickets', { role: 'host', ...this.#identity }, this.#session.token, signal))
+    const { socket, headers } = await upgrade(`${relayOrigins.relay}/v1/tunnel`, {
       protocol,
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       headers: { authorization: `Bearer ${issued.ticket}`, ...(id ? { 'x-lexora-request': id } : {}) },

@@ -27,7 +27,7 @@ The first time you choose a WSL working folder on Windows, Lexora prepares its f
 
 ## Connect a mobile device
 
-Allow incoming connections under **Connections → This computer**. You can enable LAN, Tailscale, and the experimental official relay together. Android tries direct connections first. LAN and Tailscale do not require a Cloud account. To use the relay, sign in to the same Cloud account on both devices. Registration requires an invitation code.
+Allow incoming connections under **Connections → This computer**. You can enable LAN, Tailscale, and the experimental official relay together. Android tries direct connections first. LAN and Tailscale do not require a Cloud account. To use the official relay, select **Sign in** on both Desktop and Android. Sign in to the same Lexora Cloud account in your browser, or register with an invitation code. You’ll return to the app automatically. No server address is needed.
 
 Open **Connections → Mobile devices** and scan the pairing code with Lexora Android. To pair with an 8-digit PIN instead, enter the direct address shown on the computer or choose the relay. Check that the service fingerprints match before entering the PIN. Keep the QR code and PIN private.
 
