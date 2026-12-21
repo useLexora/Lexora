@@ -1,4 +1,5 @@
 import type { Api, AssistantMessage, Context, Model, ToolCall } from '@earendil-works/pi-ai'
+import type { ImageReader } from '../../../images/ImageReadingService'
 import { Buffer } from 'node:buffer'
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,9 +13,23 @@ import { CODEMODE_EXTENSION } from '../../extensions/codemodeExtension'
 import { createReusableBuddySession } from '../createReusableBuddySession'
 import { createIsolatedBuddySession } from './isolatedBuddySession'
 
-const pixels = new PhotonImage(new Uint8Array(8 * 4 * 4).fill(255), 8, 4)
-const png = Buffer.from(pixels.get_bytes())
-pixels.free()
+function createPng(width: number, height: number) {
+  const pixels = new PhotonImage(new Uint8Array(width * height * 4).fill(255), width, height)
+  try {
+    return Buffer.from(pixels.get_bytes())
+  }
+  finally {
+    pixels.free()
+  }
+}
+
+const png = createPng(8, 4)
+const preview = { type: 'image', mimeType: 'image/png', data: createPng(4, 2).toString('base64') } as const
+const previewNote = 'Original 8x4, displayed at 4x2.'
+const readPreview: ImageReader = async ({ images }) => ({
+  kind: 'native',
+  images: images.map(({ reference }) => ({ reference, image: preview, note: previewNote })),
+})
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse())
@@ -23,11 +38,11 @@ afterEach(async () => {
 
 describe('pi tool media persistence', () => {
   it('keeps one immutable binary snapshot through repeated reads, restart, deleted source and copied data root', async () => {
-    const fixture = await createFixture()
-    let created = await fixture.open(undefined, fixture.conversations, true)
+    const fixture = await createFixture(readPreview)
+    let created = await fixture.open()
     await fixture.turn(created, { name: 'read', arguments: { path: fixture.source } })
     const image = images(fixture.requests.at(-1)!).at(-1)!
-    expect(Buffer.from(image.data, 'base64').subarray(0, 8)).toEqual(png.subarray(0, 8))
+    expect(image).toMatchObject(preview)
     await fixture.turn(created, { name: 'read', arguments: { path: fixture.source } })
     const journal = await readFile(created.piSessionFile, 'utf8')
     expect(journal).not.toContain(image.data)
@@ -52,12 +67,21 @@ describe('pi tool media persistence', () => {
   })
 
   it.each([false, true])('preserves the typed CodeMode read result and externalizes its emitted image (reader: %s)', async (nativeReader) => {
-    const fixture = await createFixture()
-    const created = await fixture.open(undefined, fixture.conversations, nativeReader)
-    await fixture.turn(created, { name: 'codemode', arguments: { code: `const result = await tools.read({ path: ${JSON.stringify(fixture.source)} }); image(result);` } })
-    expect(created.session.messages.findLast(message => message.role === 'toolResult')).toMatchObject({ toolName: 'codemode', isError: false, buddyToolMedia: { version: 1 } })
-    expect(images(fixture.requests.at(-1)!)).toHaveLength(1)
-    expect(await readFile(created.piSessionFile, 'utf8')).not.toContain(images(fixture.requests.at(-1)!)[0]!.data)
+    const fixture = await createFixture(nativeReader ? readPreview : undefined)
+    const created = await fixture.open()
+    const code = `const result = await tools.read({ path: ${JSON.stringify(fixture.source)} }); text(result.note); image(result);`
+    await fixture.turn(created, { name: 'codemode', arguments: { code } })
+    const result = created.session.messages.findLast(message => message.role === 'toolResult')
+    expect(result).toMatchObject({ toolName: 'codemode', isError: false, buddyToolMedia: { version: 1 } })
+    const emitted = images(fixture.requests.at(-1)!)
+    expect(emitted).toHaveLength(1)
+    if (nativeReader) {
+      expect(emitted[0]).toMatchObject(preview)
+      expect(result?.content).toContainEqual({ type: 'text', text: expect.stringContaining(previewNote) })
+    }
+    const journal = await readFile(created.piSessionFile, 'utf8')
+    expect(journal).not.toContain(emitted[0]!.data)
+    expect(journal).not.toContain(png.toString('base64'))
   })
 
   it('blocks missing or corrupted referenced bytes before making a model request', async () => {
@@ -120,7 +144,7 @@ describe('pi tool media persistence', () => {
   })
 })
 
-async function createFixture() {
+async function createFixture(readImage?: ImageReader) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-tool-media-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const source = join(root, 'image.png')
@@ -146,7 +170,7 @@ async function createFixture() {
     blobs,
     requests,
     model,
-    async open(piSessionFile?: string, conversationsDirectory = conversations, nativeReader = false) {
+    async open(piSessionFile?: string, conversationsDirectory = conversations) {
       const created = await createIsolatedBuddySession({
         agentDir: join(root, 'agent'),
         canonicalRoot: root,
@@ -159,7 +183,7 @@ async function createFixture() {
         executionProfile: 'workspace_write',
         model,
         modelRuntime: runtime,
-        readImage: nativeReader ? async ({ images }) => ({ kind: 'native', images: [...images] }) : undefined,
+        readImage,
         thinkingLevel: 'off',
         resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'empty' },
         inProcessExtensions: [{ name: CODEMODE_EXTENSION, factory: createCodemodeExtension({ mode: 'on', models: false }) }],
