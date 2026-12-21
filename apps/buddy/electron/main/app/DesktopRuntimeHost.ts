@@ -375,7 +375,7 @@ export class DesktopRuntimeHost {
     const previousLaunchAtLogin = this.#config?.desktop.launchAtLogin
     const previous = this.#config?.runtime
     this.#config = config
-    if (previous?.cacheWarming !== config.runtime.cacheWarming || previous?.codemode !== config.runtime.codemode || previous?.modelRetryLimit !== config.runtime.modelRetryLimit || previous?.codemodeWorkerLimit !== config.runtime.codemodeWorkerLimit || previous?.codemodeOverflow !== config.runtime.codemodeOverflow)
+    if (previous?.cacheWarming !== config.runtime.cacheWarming || previous?.codemode !== config.runtime.codemode || previous?.modelRetryLimit !== config.runtime.modelRetryLimit || previous?.codemodeWorkerLimit !== config.runtime.codemodeWorkerLimit || previous?.codemodeOverflow !== config.runtime.codemodeOverflow || previous?.codemodeClassifierModel?.providerId !== config.runtime.codemodeClassifierModel?.providerId || previous?.codemodeClassifierModel?.modelId !== config.runtime.codemodeClassifierModel?.modelId || previous?.codemodeTextModel?.providerId !== config.runtime.codemodeTextModel?.providerId || previous?.codemodeTextModel?.modelId !== config.runtime.codemodeTextModel?.modelId || previous?.codemodeModelConcurrency !== config.runtime.codemodeModelConcurrency)
       this.#service?.notify(runtimePreferencesRpc.changed, config.runtime)
     if (app.isPackaged && this.#environment.paths.profile === 'stable' && previousLaunchAtLogin !== undefined && previousLaunchAtLogin !== config.desktop.launchAtLogin)
       await this.#environment.setAutostart(config.desktop.launchAtLogin)

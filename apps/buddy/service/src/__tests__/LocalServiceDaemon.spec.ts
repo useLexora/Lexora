@@ -144,7 +144,7 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
     fixture.servers.find(server => server.options.endpoint.address === bootstrap.endpoint).options.connected(service)
     this.peer.onRequest('host.stop', (() => ({ accepted: true })) satisfies RuntimeRequestHandler)
     this.peer.onRequest('host.openDesktop', (input, signal) => fixture.openDesktop?.(input, signal) ?? { visible: true })
-    this.readyHost = (id = bootstrap.hostInstanceId) => this.peer!.request('host.ready', { hostInstanceId: id, windowsPowerShell: fixture.hostShell, preferences: { cacheWarming: 'off', codemode: 'off', codemodeWorkerLimit: 2, codemodeOverflow: 'wait', modelRetryLimit: 2 }, display: true, proxy: { httpProxy: 'http://127.0.0.1:10000', httpsProxy: 'http://127.0.0.1:10000', noProxy: '' } })
+    this.readyHost = (id = bootstrap.hostInstanceId) => this.peer!.request('host.ready', { hostInstanceId: id, windowsPowerShell: fixture.hostShell, preferences: { cacheWarming: 'off', codemode: 'off', codemodeWorkerLimit: 2, codemodeOverflow: 'wait', codemodeClassifierModel: null, codemodeTextModel: null, codemodeModelConcurrency: 4, modelRetryLimit: 2 }, display: true, proxy: { httpProxy: 'http://127.0.0.1:10000', httpsProxy: 'http://127.0.0.1:10000', noProxy: '' } })
     if (!fixture.holdReady)
       await this.readyHost()
   }

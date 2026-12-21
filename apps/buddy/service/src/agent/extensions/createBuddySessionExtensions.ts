@@ -7,7 +7,7 @@ import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approva
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import type { BuddySessionMode } from '../../../../shared/permissions/sessionMode'
-import type { CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
+import type { CodemodeClassifierModel, CodemodeMode, CodemodeTextModel } from '../../../../shared/runtime/runtimePreferences'
 import type { ApprovalService } from '../../approvals/ApprovalService'
 import type { BuddyToolClassificationResult } from '../../approvals/toolClassification'
 import type { AttachmentService } from '../../attachments/AttachmentService'
@@ -24,12 +24,14 @@ import type { ImageReadingMaterialWriter } from '../../images/ImageReadingMateri
 import type { ImageReadingService } from '../../images/ImageReadingService'
 import type { NetworkPermissionsStore } from '../../permissions/NetworkPermissionsClient'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
+import type { ProviderExecutionModelResolver } from '../../providers/ProviderExecutionModelResolver'
 import type { UserQuestionService } from '../../questions/UserQuestionService'
 import type { ShellSandboxClient } from '../../sandbox/ShellSandboxClient'
 import type { ExtensionShellRegistry } from '../../sandbox/ShellSelection'
 import type { DesktopSkillReference } from '../../skills/desktopSkill'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { ExtensionReferenceRepository } from '../../storage/extensionReferenceRepository'
+import type { UsageService } from '../../usage/UsageService'
 import type { BuddyInputReferenceStore } from '../context/BuddyInputReference'
 import type { CodemodeWorkerPool } from '../execution/CodemodeWorkerPool'
 import type { ExecutionDelegationService } from '../execution/ExecutionDelegationService'
@@ -38,6 +40,7 @@ import type { BuddyExtensionRunContext, BuddyExtensionRunContextStore } from './
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyToolExposureResolver } from './discovery/toolDiscoveryContract'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
+import { DEFAULT_CODEMODE_MODEL_CONCURRENCY } from '../../../../shared/runtime/runtimePreferences'
 import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
 import { ReferenceSnapshotAccess } from '../../conversations/ReferenceSnapshotAccess'
@@ -58,7 +61,10 @@ import { SessionToolResults, toolResultNotice } from '../../toolResults/SessionT
 import { createAskUserCapability } from './askUserCapability'
 import { createMutationToolWrapper } from './changeCaptureExtension'
 import { createChatQueueExtension } from './chatQueueExtension'
+import { createCodemodeClassifierCapability } from './codemodeClassifierCapability'
 import { createCodemodeCapability } from './codemodeExtension'
+import { createCodemodeModelLimiter } from './codemodeModelLimiter'
+import { createCodemodeTextCapability } from './codemodeTextCapability'
 import { createCompactionTimingExtension } from './compactionTimingExtension'
 import { createDelegationCapability } from './delegationCapability'
 import { observeSessionTools } from './discovery/observeSessionTools'
@@ -71,8 +77,25 @@ import { createLinuxFileExtension, LINUX_FILE_TOOLS } from './linuxFileExtension
 import { createModelSwitchExtension } from './modelSwitchExtension'
 import { createToolPolicyExtension } from './toolPolicyExtension'
 
+const unavailableClassifiers: Pick<ProviderExecutionModelResolver, 'isClassifierModelAvailable' | 'resolveClassifierSession'> = {
+  isClassifierModelAvailable: () => false,
+  resolveClassifierSession: async () => {
+    throw new Error('CLASSIFIER_UNAVAILABLE')
+  },
+}
+
+const unavailableTextModels: Pick<ProviderExecutionModelResolver, 'isChatModelAvailable' | 'resolveSession'> = {
+  isChatModelAvailable: () => false,
+  resolveSession: async () => {
+    throw new Error('TEXT_MODEL_UNAVAILABLE')
+  },
+}
+
 export interface BuddySessionExtensionServices {
   codemodeWorkers: CodemodeWorkerPool
+  classifiers?: Pick<ProviderExecutionModelResolver, 'isClassifierModelAvailable' | 'resolveClassifierSession'>
+  textModels?: Pick<ProviderExecutionModelResolver, 'isChatModelAvailable' | 'resolveSession'>
+  usage?: Pick<UsageService, 'record'>
   resolveInputAttachment?: (conversationId: string, runId: string, attachmentId: string, sourceMessageId: string, signal: AbortSignal) => { sourceMessageId: string, referenceId: string } | undefined
   desktopReferences?: Pick<ReferenceSnapshotAccessOptions, 'references' | 'executions' | 'attachments'>
   getInputProjection?: ExtensionReferenceRepository['inputProjection']
@@ -122,6 +145,9 @@ export interface BuddySessionExtensions {
   getPermissionSettings: () => ExecutionPermissionSettings
   updatePermissionSettings: (settings: BuddyPermissionSettings) => void
   setCodemodeMode: (mode: CodemodeMode) => void
+  setCodemodeClassifierModel: (model: CodemodeClassifierModel | null) => void
+  setCodemodeTextModel: (model: CodemodeTextModel | null) => void
+  setCodemodeModelConcurrency: (limit: number) => void
   assertCodemodeReady: () => void
   toolCapabilities: Pick<SessionToolCapabilities, 'onDidChange' | 'snapshot' | 'canUse'>
   dispose: () => Promise<void>
@@ -153,6 +179,10 @@ export async function createBuddySessionExtensions(
   let permissionSettings: BuddyPermissionSettings = { approvalPolicy: options.approvalPolicy, executionProfile: options.executionProfile }
   let toolScope: SessionToolScope | undefined
   let codemodeMode: CodemodeMode = 'off'
+  let codemodeClassifierModel: CodemodeClassifierModel = null
+  let codemodeTextModel: CodemodeTextModel = null
+  let codemodeModelConcurrency = DEFAULT_CODEMODE_MODEL_CONCURRENCY
+  const codemodeModelLimiter = createCodemodeModelLimiter(() => codemodeModelConcurrency)
   const codemode = createCodemodeCapability(() => codemodeMode, {
     beginManagedOutput: linux
       ? () => {
@@ -180,10 +210,33 @@ export async function createBuddySessionExtensions(
       }
     },
   })
+  const executionPermissions = new ToolExecutionPermissions()
+  // Never resolve a Linux workspace path against the desktop host.
+  const mediaAccess = linux ? undefined : {
+    cwd: options.canonicalRoot,
+    getGrants: (toolCallId: string) => [...grants.snapshot, ...executionPermissions.get(runContext.current, toolCallId)],
+  }
+  const codemodeClassifier = createCodemodeClassifierCapability({
+    mediaAccess,
+    getCodemodeMode: () => codemodeMode,
+    getConfiguredModel: () => codemodeClassifierModel,
+    classifiers: services.classifiers ?? unavailableClassifiers,
+    usage: services.usage,
+    runContext,
+    limiter: codemodeModelLimiter,
+  })
+  const codemodeText = createCodemodeTextCapability({
+    mediaAccess,
+    getCodemodeMode: () => codemodeMode,
+    getConfiguredModel: () => codemodeTextModel,
+    textModels: services.textModels ?? unavailableTextModels,
+    usage: services.usage,
+    runContext,
+    limiter: codemodeModelLimiter,
+  })
   const fileAccessLimit = options.fileAccessLimit ?? 'inherit'
   const getFileExecutionProfile = () => fileAccessLimit === 'read_only' ? 'read_only' : permissionSettings.executionProfile
   const inputReferences: BuddyInputReferenceStore = { pending: null }
-  const executionPermissions = new ToolExecutionPermissions()
   const diagnostics = observeSessionPermissions({ grants: grants.onDidChange, sandbox: sandboxDirectories.onDidChange, tools: executionPermissions.onDidChange }, options.conversationId, services.recordPermissions)
   let toolCapabilities: SessionToolCapabilities | undefined
   let stopToolDiagnostics: { dispose: () => void } | undefined
@@ -254,7 +307,7 @@ export async function createBuddySessionExtensions(
         throw new Error('TOOL_AUTHORIZATION_EXPIRED')
       return permit
     }
-    capabilities.push(codemode, ...await services.createCapabilities({
+    capabilities.push(codemode, codemodeClassifier, codemodeText, ...await services.createCapabilities({
       toolResults: linux ? toolResults : undefined,
       canUseImageReader: () => toolScope?.denial('lexora_image_read') === null,
       assertExecutionPermit,
@@ -490,6 +543,16 @@ export async function createBuddySessionExtensions(
         refreshShell?.()
       },
       setCodemodeMode: mode => codemodeMode = mode,
+      setCodemodeClassifierModel: (model) => {
+        codemodeClassifierModel = model
+      },
+      setCodemodeTextModel: (model) => {
+        codemodeTextModel = model
+      },
+      setCodemodeModelConcurrency: (limit) => {
+        codemodeModelConcurrency = Math.max(1, Math.floor(limit))
+        codemodeModelLimiter.drain()
+      },
       assertCodemodeReady: codemode.assertReady,
       dispose,
       resourceRevisions,

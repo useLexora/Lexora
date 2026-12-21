@@ -9,4 +9,5 @@ export const desktopProviderApiOptions: Array<{
   { label: 'Anthropic Messages', value: 'anthropic-messages' },
   { label: 'Google Generative AI', value: 'google-generative-ai' },
   { label: 'Mistral Conversations', value: 'mistral-conversations' },
+  { label: 'TypeSafe System One', value: 'typesafe-system-one' },
 ]

@@ -2,3 +2,4 @@ export { modelKey, resolveConcreteEffort, resolveModelConfigurationIssue } from 
 export { useChatModelCatalog, useModelProviders, useProvideModelsContext } from './modelsContext'
 export type { ModelProvidersStore } from './state/typing'
 export { useModelProvidersStore } from './state/useModelProvidersStore'
+export { classifierSupportsImageInput } from './widgets/providers/classifierImageInput'
