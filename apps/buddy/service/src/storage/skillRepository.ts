@@ -77,6 +77,13 @@ export function createSkillRepository(database: DatabaseSync) {
         completeCleanup(dirname(dirname(record.path)))
       }
     }),
+    pruneApplicationSkills(builtinNames: readonly string[]) {
+      database.prepare(`
+        DELETE FROM skill_installations
+        WHERE managed_by = 'application' AND space_id IS NULL
+          AND name NOT IN (SELECT value FROM json_each(?))
+      `).run(JSON.stringify(builtinNames))
+    },
     remove: (id: string) => withTransaction(database, () => {
       const record = database.prepare('SELECT * FROM skill_installations WHERE id = ?').get(id) as unknown as SkillRow | undefined
       if (record?.managed_by === 'user')

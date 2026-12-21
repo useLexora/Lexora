@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BUDDY_BUILTIN_SKILLS } from '../../../../shared/platform'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { openBuddyDatabase } from '../../storage/database'
 import { createSkillRepository } from '../../storage/skillRepository'
@@ -230,6 +231,30 @@ describe('skill installation lifecycle', () => {
     await f.service.list('space-a')
     expect((await f.service.loadForSpace('space-a')).skills).toEqual([])
     expect((await f.service.list('space-a')).skills.find(skill => skill.id === local.id)?.status).toBe('invalid')
+  })
+
+  it('releases retired application names without removing missing built-ins or user installations', async () => {
+    const f = await fixture()
+    const name = 'retired-workflow'
+    const retained = BUDDY_BUILTIN_SKILLS[0]!
+    const source = await f.source(name)
+    await cp(source, join(f.builtin, name), { recursive: true })
+    await cp(await f.source(retained), join(f.builtin, retained), { recursive: true })
+    expect((await f.service.list(null)).skills).toContainEqual(expect.objectContaining({ name, managedBy: 'application' }))
+    const local = await f.install(source, 'space-a')
+    await rm(f.builtin, { recursive: true })
+
+    const upgraded = f.createService()
+    await upgraded.initialize()
+    expect((await upgraded.list(null)).skills).toMatchObject([{ name: retained, status: 'invalid' }])
+    expect((await upgraded.loadForSpace('space-a')).skills).toMatchObject([{ id: local.id }])
+
+    const preview = await upgraded.preview({ spaceId: null, source: { kind: 'directory', location: source } })
+    const installed = await upgraded.install({ previewId: preview.id, candidateIds: [preview.candidates[0]!.id] })
+    const global = installed.skills.find(skill => skill.name === name)!
+    const restarted = f.createService()
+    await restarted.initialize()
+    expect((await restarted.loadForSpace(null)).skills).toMatchObject([{ id: global.id, name }])
   })
 
   it('keeps application packages immutable and allows same-name space installations', async () => {
