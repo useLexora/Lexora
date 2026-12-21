@@ -15,11 +15,13 @@ const emit = defineEmits<{ revoke: [id: string] }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const fields = computed(() => {
-  const { device } = props.node
+  const { device, routeLabels, relayNode } = props.node
   const date = new Intl.DateTimeFormat(language.value, { dateStyle: 'medium', timeStyle: 'short' })
   const unknown = t('desktop.settings.devices.unknownValue')
   return [
     [t('connections.authorization'), t(`desktop.settings.devices.state.${device.state}`)],
+    [t('connections.route'), routeLabels.join(' · ')],
+    ...relayNode ? [[t('connections.relayNode'), relayNode] as const] : [],
     [t('desktop.settings.devices.lastSeen'), device.lastSeenAt ? date.format(new Date(device.lastSeenAt)) : t('desktop.settings.devices.neverSeen')],
     [t('desktop.settings.devices.pairedAt'), device.confirmedAt ? date.format(new Date(device.confirmedAt)) : unknown],
     [t('desktop.settings.devices.manufacturer'), device.profile?.manufacturer ?? unknown],

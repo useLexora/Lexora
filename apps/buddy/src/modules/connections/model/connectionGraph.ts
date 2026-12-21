@@ -12,7 +12,7 @@ export type ConnectionNode = {
   status: NodeStatus
 } & (
   | { kind: 'local' | 'runtime' }
-  | { kind: 'mobile', device: PairedDevice, tablet: boolean }
+  | { kind: 'mobile', device: PairedDevice, tablet: boolean, routeLabels: string[], relayNode?: string }
   | { kind: 'ssh', host: SshHost }
   | { kind: 'wsl', distribution: WslDistribution }
 )
@@ -53,14 +53,26 @@ export function branchLayout(count: number, right: boolean, compact: boolean, he
   return { iconHeight, point }
 }
 
+const straightThreshold = 12
+
+export function mobileRouteLayout(device: Point, hub: Point, tablet: boolean) {
+  const dx = hub.x - device.x
+  const dy = hub.y - device.y
+  if (dx < Math.max(tablet ? 280 : 215, hub.x * 0.5))
+    return null
+  const straight = Math.abs(dy) < straightThreshold
+  const ratio = (straight ? 0.4 : 0.36) + (tablet ? 0.05 : 0)
+  return { x: dx * ratio, y: straight ? dy * ratio : 0, nodeWidth: dx * 0.44 }
+}
+
 export function connectionWire(start: Point, end: Point, incoming: boolean) {
   const dx = end.x - start.x
   const dy = end.y - start.y
-  const joint = start.x + dx * (incoming ? 0.485 : 0.381)
-  const radius = Math.min(46, Math.abs(dy) * 0.46, Math.abs(dx) * 0.24)
+  const joint = start.x + dx * (incoming ? 0.33 : 0.381)
+  const radius = Math.min(46, Math.abs(dy) * 0.46, Math.abs(dx) * (incoming ? 0.08 : 0.24))
   const rx = Math.sign(dx) * radius
   const ry = Math.sign(dy) * radius
-  if (Math.abs(dy) < 12)
+  if (Math.abs(dy) < straightThreshold)
     return `M${start.x} ${start.y} L${end.x} ${end.y}`
   return `M${start.x} ${start.y} H${joint - rx} Q${joint} ${start.y} ${joint} ${start.y + ry} V${end.y - ry} Q${joint} ${end.y} ${joint + rx} ${end.y} H${end.x}`
 }

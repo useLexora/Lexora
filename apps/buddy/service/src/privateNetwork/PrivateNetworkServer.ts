@@ -2,8 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Server } from 'node:https'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
+import type { DeviceRoute } from '../../../shared/privateNetwork/management'
 import type { ProductConnection } from '../productProtocol/ProductConnection'
 import type { AuthenticatedDevice, DeviceAuthorizationService } from './DeviceAuthorizationService'
+import type { DirectAddresses } from './privateNetworkAddress'
 import type { PrivateNetworkTlsIdentity } from './PrivateNetworkTlsIdentity'
 import { Buffer } from 'node:buffer'
 import { createServer } from 'node:https'
@@ -37,9 +39,9 @@ export class PrivateNetworkServer {
   readonly #listeners = new Map<string, { server: Server, endpoint: string }>()
   readonly #sockets = new Map<Socket, string>()
   #tls: PrivateNetworkTlsIdentity
-  #relayServer?: Server
+  #relayServer?: { node: string, server: Server }
   readonly #websocket = new WebSocketServer({ noServer: true, maxPayload: PRODUCT_LIMITS.frameBytes, perMessageDeflate: false, clientTracking: false })
-  readonly #connections = new Map<WebSocket, { identity: AuthenticatedDevice, product: ProductConnection }>()
+  readonly #connections = new Map<WebSocket, { identity: AuthenticatedDevice, product: ProductConnection, route: DeviceRoute }>()
   readonly #requests = new Map<ServerResponse, string>()
   readonly #rates = new Map<string, { start: number, count: number }>()
   readonly #unsubscribe: { dispose: () => void }
@@ -78,25 +80,39 @@ export class PrivateNetworkServer {
       return
     for (const { server } of this.#listeners.values())
       server.setSecureContext({ key: tls.privateKey, cert: tls.certificate, minVersion: 'TLSv1.2' })
-    this.#relayServer?.setSecureContext({ key: tls.privateKey, cert: tls.certificate, minVersion: 'TLSv1.2' })
+    this.#relayServer?.server.setSecureContext({ key: tls.privateKey, cert: tls.certificate, minVersion: 'TLSv1.2' })
     this.#tls = tls
   }
 
-  acceptRelay(socket: Duplex): void {
+  acceptRelay(socket: Duplex, node: string): void {
     if (this.#closed) {
       socket.destroy()
       return
     }
-    this.#relayServer ??= this.#createServer('relay')
-    this.#relayServer.emit('connection', socket)
+    if (this.#relayServer?.node !== node)
+      this.#relayServer = { node, server: this.#createServer('relay', { channel: 'relay', node }) }
+    this.#relayServer.server.emit('connection', socket)
   }
 
   endpoint(address: string): string | undefined {
     return this.#listeners.get(address)?.endpoint
   }
 
-  #createServer(address: string): Server {
-    const viaRelay = address === 'relay'
+  deviceRoutes(): Map<string, DeviceRoute[]> {
+    const routes = new Map<string, DeviceRoute[]>()
+    for (const [socket, { identity, route }] of this.#connections) {
+      if (socket.readyState !== WebSocket.OPEN)
+        continue
+      const current = routes.get(identity.deviceId) ?? []
+      if (!current.some(item => item.channel === route.channel))
+        current.push(route)
+      routes.set(identity.deviceId, current)
+    }
+    return routes
+  }
+
+  #createServer(address: string, route: DeviceRoute): Server {
+    const viaRelay = route.channel === 'relay'
     const server = createServer({ key: this.#tls.privateKey, cert: this.#tls.certificate, minVersion: 'TLSv1.2', maxHeaderSize: limits.requestBytes, requestTimeout: limits.requestTimeoutMs, headersTimeout: limits.requestTimeoutMs, keepAliveTimeout: 5000 }, (request, response) => {
       response.setHeader('Cache-Control', 'no-store')
       response.setHeader('X-Content-Type-Options', 'nosniff')
@@ -121,7 +137,7 @@ export class PrivateNetworkServer {
         const { identity } = this.#authenticate(request, viaRelay)
         if (this.#connections.size >= limits.connections || [...this.#connections.values()].filter(item => item.identity.deviceId === identity.deviceId).length >= limits.connectionsPerDevice)
           throw new PrivateNetworkError('LIMIT_EXCEEDED')
-        this.#websocket.handleUpgrade(request, socket, head, websocket => this.#connected(websocket, identity))
+        this.#websocket.handleUpgrade(request, socket, head, websocket => this.#connected(websocket, identity, route))
       }
       catch (error) {
         const code = error instanceof PrivateNetworkError ? error.code : 'STORAGE_UNAVAILABLE'
@@ -132,10 +148,10 @@ export class PrivateNetworkServer {
     return server
   }
 
-  async listen(address: string, port: number): Promise<string> {
+  async listen(address: string, port: number, channel: keyof DirectAddresses): Promise<string> {
     if (!isPrivateNetworkAddress(address) || !Number.isInteger(port) || port < 0 || port > 65535 || this.#closed || this.#listeners.has(address))
       throw new PrivateNetworkError('INVALID_REQUEST')
-    const server = this.#createServer(address)
+    const server = this.#createServer(address, { channel })
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, address, () => {
@@ -183,7 +199,7 @@ export class PrivateNetworkServer {
     await Promise.all([...this.#listeners.keys()].map(address => this.unlisten(address)))
   }
 
-  #connected(socket: WebSocket, identity: AuthenticatedDevice) {
+  #connected(socket: WebSocket, identity: AuthenticatedDevice, route: DeviceRoute) {
     try {
       this.#options.auth.assertCurrent(identity)
       const product = this.#options.connect(identity, {
@@ -207,7 +223,7 @@ export class PrivateNetworkServer {
         },
         close: () => socket.terminate(),
       })
-      this.#connections.set(socket, { identity, product })
+      this.#connections.set(socket, { identity, product, route })
       socket.on('message', (data, binary) => {
         if (binary) {
           socket.terminate()

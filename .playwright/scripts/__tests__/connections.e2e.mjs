@@ -2,10 +2,13 @@ import { Buffer } from 'node:buffer'
 import { createHash, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
 import { request } from 'node:https'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import process from 'node:process'
 import { connect } from 'node:tls'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
+
+const { WebSocket } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('ws')
 
 test('mobile connections can pair and revoke devices without manual addressing', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('connections-settings')
@@ -104,7 +107,7 @@ test('mobile connections can pair and revoke devices without manual addressing',
   const qr = await page.evaluate(() => window.lexoraDesktop.localChat.privateNetwork.issuePairing({}))
   const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = qr
   const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
-  const call = await pairedTransport(qr)
+  const { call, openRpc } = await pairedTransport(qr)
   const prepared = await call('/v1/pairing/prepare', { ...context, deviceName: '测试手机' })
   const credentials = await call('/v1/pairing/redeem', { ...context, attemptId: prepared.attemptId, recoverySecret: prepared.recoverySecret })
   const bearer = `${credentials.credentialId}.${credentials.credentialSecret}`
@@ -114,14 +117,28 @@ test('mobile connections can pair and revoke devices without manual addressing',
     const endpoints = [qr.endpoint, qr.alternateEndpoint]
     expect(qr.version).toBe(2)
     expect(endpoints).toContain(`https://${tailscaleAddress}:${port}`)
-    const alternateCall = await pairedTransport({ ...qr, endpoint: qr.alternateEndpoint })
+    const { call: alternateCall } = await pairedTransport({ ...qr, endpoint: qr.alternateEndpoint })
     expect(await alternateCall('/v1/device/endpoints', undefined, bearer)).toEqual({ endpoints })
   }
 
-  await expect(device).toHaveAccessibleName(/测试手机.*已授权.*平台未上报/, { timeout: 15000 })
+  const route = device.getByTestId('device-route')
+  await expect(device).toHaveAccessibleName(/测试手机.*已授权.*未连接.*平台未上报/, { timeout: 15000 })
+  await expect(route).toHaveCount(0)
   await call('/v1/device/profile', { platform: 'android', manufacturer: 'Xiaomi', model: '23127PN0CC', osVersion: '15', appVersion: '0.1.0-beta.1' }, bearer)
-  await expect(device).toHaveAccessibleName(/Xiaomi 23127PN0CC.*Android 15/, { timeout: 15000 })
-  await expect(device).toHaveAccessibleName(new RegExp(credentials.deviceId.slice(-6)))
+  const rpc = await openRpc(bearer)
+  try {
+    const channel = (await status()).endpoints.tailscale === qr.endpoint ? 'Tailscale' : 'Wi-Fi / 局域网'
+    await expect(route).toHaveText(channel, { timeout: 15000 })
+    await expect(device).toHaveAccessibleName(/Xiaomi 23127PN0CC.*Android 15/)
+    await expect(device).toHaveAccessibleName(new RegExp(credentials.deviceId.slice(-6)))
+    await device.click()
+    await expect(details).toContainText(channel)
+    await testInfo.attach('connections-live-device', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  }
+  finally { rpc.close() }
+  await expect(details).toContainText('未连接', { timeout: 15000 })
+  await expect(route).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await settings.getByTestId('pair-mobile-device').click()
   await expect(code).toBeVisible()
   await expect(pairingCode.getByRole('button', { name: '重新生成配对码' })).toBeEnabled()
@@ -159,6 +176,52 @@ test('mobile connections can pair and revoke devices without manual addressing',
   await expect(details.getByRole('button', { name: 'Sign in to Lexora Cloud' })).toBeEnabled()
   await details.getByRole('button', { name: 'Download mobile app', exact: true }).click()
   await expect.poll(releaseUrls).toEqual([releaseUrl, releaseUrl])
+  expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('the connection map labels each active mobile route and identifies only its own relay node', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('mobile-routes')
+  const desktop = await instance.launch({ storageAuthority: 'sqlite' })
+  const { page } = desktop
+  const status = await page.evaluate(() => window.lexoraDesktop.localChat.privateNetwork.status({}))
+  await desktop.app.evaluate(({ ipcMain }, current) => {
+    const routes = [[{ channel: 'lan' }], [{ channel: 'tailscale' }], [{ channel: 'relay', node: 'eu-west-1.relay.uselexora.app' }]]
+    for (const [method, handler] of Object.entries({
+      status: () => ({ ...current, enabled: true, state: 'listening', channels: { lan: true, tailscale: true, relay: true }, relay: { state: 'online', tunnels: 1 } }),
+      devices: () => routes.map((paths, i) => ({ deviceId: `mobile-${i}`, state: 'active', name: `Phone ${i + 1}`, routes: paths })),
+    })) {
+      const channel = `lexora:buddy:private-network:${method}`
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, handler)
+    }
+  }, status)
+  await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
+  const map = page.getByTestId('connection-map')
+  const details = page.getByTestId('connection-details')
+  const phone = i => map.getByRole('button', { name: new RegExp(`Phone ${i}`) })
+  await expect(phone(1).getByTestId('device-route')).toHaveText('Wi-Fi / 局域网')
+  await expect(phone(2).getByTestId('device-route')).toHaveText('Tailscale')
+  const relayRoute = phone(3).getByTestId('device-route')
+  await expect(relayRoute).toContainText('官方中继')
+  await expect(relayRoute.getByText('eu-west-1')).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('mobile-routes.png') })
+  await relayRoute.click()
+  await expect(details).toContainText('官方中继')
+  await expect(details).toContainText('eu-west-1.relay.uselexora.app')
+  await phone(2).click()
+  await expect(details).toContainText('Tailscale')
+  await expect(details).not.toContainText('中继节点')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-dark' } }))
+  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'dark')
+  await desktop.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.getTitle().includes('Lexora')).setSize(980, 640))
+  await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { language: 'en-US' } }))
+  await expect(relayRoute).toContainText('Official relay')
+  await expect(relayRoute.getByText('eu-west-1')).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('mobile-routes-narrow.png') })
+  await phone(3).click()
+  await expect(details).toContainText('Relay node')
+  await expect(details).toContainText('eu-west-1.relay.uselexora.app')
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
@@ -254,7 +317,7 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
     }
     const devices = 'lexora:buddy:private-network:devices'
     ipcMain.removeHandler(devices)
-    ipcMain.handle(devices, () => ['Pixel 9', 'Pixel Tablet'].map((name, i) => ({ deviceId: `test-device-${i}`, state: 'active', name })))
+    ipcMain.handle(devices, () => ['Pixel 9', 'Pixel Tablet'].map((name, i) => ({ deviceId: `test-device-${i}`, state: 'active', name, routes: [] })))
   })
   await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
   const map = page.getByTestId('connection-map')
@@ -393,7 +456,7 @@ test('connection map scrolls to search results on both sides without hiding devi
     const devices = 'lexora:buddy:private-network:devices'
     const hosts = 'lexora:app:ssh:list-hosts'
     ipcMain.removeHandler(devices)
-    ipcMain.handle(devices, () => Array.from({ length: 12 }, (_, i) => ({ deviceId: `test-${i}`, state: 'active', name: `Phone ${i + 1}` })))
+    ipcMain.handle(devices, () => Array.from({ length: 12 }, (_, i) => ({ deviceId: `test-${i}`, state: 'active', name: `Phone ${i + 1}`, routes: [] })))
     ipcMain.removeHandler(hosts)
     ipcMain.handle(hosts, () => Array.from({ length: 20 }, (_, i) => ({ alias: `build-${i + 1}`, enabled: true, available: true, target: 'linux-x64' })))
   })
@@ -441,7 +504,12 @@ async function pairedTransport(qr) {
   const pin = `sha256/${createHash('sha256').update(certificate.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')}`
   expect(pin).toBe(qr.spkiPin)
 
-  return async (path, body, bearer) => {
+  async function openRpc(bearer) {
+    const rpc = new WebSocket(`${qr.endpoint.replace('https:', 'wss:')}/v1/rpc`, { ca: certificate.toString(), headers: { Authorization: `Bearer ${bearer}` } })
+    await once(rpc, 'open')
+    return rpc
+  }
+  async function call(path, body, bearer) {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const headers = bearer ? { Authorization: `Bearer ${bearer}` } : {}
     if (payload !== undefined)
@@ -459,4 +527,5 @@ async function pairedTransport(qr) {
       throw new Error(`${path}: HTTP ${response.statusCode}`)
     return JSON.parse(Buffer.concat(chunks).toString())
   }
+  return { call, openRpc }
 }
