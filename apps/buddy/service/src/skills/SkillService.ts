@@ -18,6 +18,7 @@ import { basename, dirname, join, posix, relative } from 'node:path'
 import { Emitter, filterEvent } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { extensionCommandNamespace } from '../../../shared/extensions/extensionCommands'
+import { BUDDY_BUILTIN_SKILLS } from '../../../shared/platform'
 import { isSkillAvailable, skillInvocationName, skillsRpc } from '../../../shared/skills/skillApi'
 import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { registerRuntimeRequest } from '../rpc/runtimeRequest'
@@ -135,6 +136,7 @@ export class SkillService {
   }
 
   async initialize() {
+    this.#options.repository.pruneApplicationSkills(BUDDY_BUILTIN_SKILLS)
     await this.#cleanup()
     const imports = join(this.#options.paths.root, 'skill-imports')
     try {
