@@ -336,7 +336,11 @@ export class DesktopIntegrations {
         },
       }),
     })
-    this.#subscriptions.push(terminals.dispose)
+    runtime.terminalAgent = terminals.agent
+    this.#subscriptions.push(() => {
+      runtime.terminalAgent = null
+      return terminals.dispose()
+    })
     this.#subscriptions.push(registerStartupIpc(this.#environment.startup, () => windows.window))
     this.#subscriptions.push(registerApplicationLogIpc(new ApplicationLogReader(paths.logs, diagnostics.launchId, homedir()), () => windows.window, event => diagnostics.record(event), () => diagnostics.flushWithin(1000)))
     this.#subscriptions.push(registerPerformanceIpc(runtime, () => windows.window, this.#environment.events.publish))
@@ -501,6 +505,7 @@ export class DesktopIntegrations {
         }
       },
       runtime: productGateway ?? service,
+      adoptDraftTerminals: terminals.adoptDraft,
     }))
   }
 

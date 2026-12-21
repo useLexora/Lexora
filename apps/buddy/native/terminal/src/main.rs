@@ -133,7 +133,7 @@ fn start() -> Result<u32> {
         "terminal takes no arguments"
     );
     #[cfg(windows)]
-    platform::use_system_libraries()?;
+    platform::initialize()?;
     let command = platform::shell()?;
     let pair = native_pty_system().openpty(PtySize::default())?;
     let clients = platform::Clients::new()?;
@@ -144,6 +144,10 @@ fn start() -> Result<u32> {
 fn run(command: CommandBuilder, pair: PtyPair, clients: &platform::Clients) -> Result<u32> {
     let reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
+    #[cfg(target_os = "linux")]
+    let (mut command, _bash_init) = platform::with_bash_integration(command);
+    #[cfg(target_os = "linux")]
+    let _zsh_init = platform::init_zsh(&mut command);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
 

@@ -5,7 +5,7 @@ import type { ManualSshHost, SshHostKey } from '../../shared/spaces/sshPassword.
 import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import { isAbsolute, join, win32 } from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { manualSshSchema, sshKeySchema, sshPasswordSchema } from '../../shared/spaces/sshPassword.ts'
+import { windowsProgramDataEnvironment } from '../process/windowsHostShellDirectories.ts'
 
 export interface SshLogin {
   host: ManualSshHost
@@ -33,7 +34,21 @@ export function sshLogin(workspace: SshWorkspace) {
 }
 
 export function sshBinary(tool: 'ssh' | 'ssh-keyscan') {
-  return process.platform === 'win32' ? win32.join(process.env.SystemRoot!, 'System32', 'OpenSSH', `${tool}.exe`) : `/usr/bin/${tool}`
+  if (process.platform !== 'win32')
+    return `/usr/bin/${tool}`
+  const { ProgramFiles, SystemRoot } = process.env
+  // The inbox Windows 9.5 key scanner can fail negotiation even when ssh.exe works.
+  if (tool === 'ssh-keyscan' && ProgramFiles && /^[a-z]:[\\/]/i.test(ProgramFiles)) {
+    const scanner = win32.join(ProgramFiles, 'OpenSSH', 'ssh-keyscan.exe')
+    if (statSync(scanner, { throwIfNoEntry: false })?.isFile())
+      return scanner
+  }
+  return win32.join(SystemRoot!, 'System32', 'OpenSSH', `${tool}.exe`)
+}
+
+export function openSshEnvironment() {
+  const { SystemRoot, SystemDrive, TEMP, TMP } = process.env
+  return { SystemRoot, SystemDrive, TEMP, TMP, ...windowsProgramDataEnvironment() }
 }
 
 export function sshFingerprint(key: SshHostKey) {
@@ -42,13 +57,12 @@ export function sshFingerprint(key: SshHostKey) {
 
 export async function scanHostKey(input: ManualSshHost, signal: AbortSignal) {
   const { hostname, port } = manualSshSchema.parse(input)
-  const { SystemRoot, SystemDrive, TEMP, TMP } = process.env
   const { stdout } = await promisify(execFile)(sshBinary('ssh-keyscan'), ['-T', '7', '-t', 'ed25519,ecdsa,rsa', '-p', String(port), hostname], {
     signal,
     windowsHide: true,
     timeout: 15000,
     maxBuffer: 65536,
-    env: { SystemRoot, SystemDrive, TEMP, TMP },
+    env: openSshEnvironment(),
   }).catch(() => { throw new Error('SSH_HOST_KEY_UNAVAILABLE') })
   const keys = stdout.split(/\r?\n/).flatMap((line) => {
     const [, type, data] = line.trim().split(/\s+/)

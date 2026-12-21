@@ -1,30 +1,35 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { TerminalEvent, TerminalSnapshot } from '../../../shared/terminal/desktopTerminal'
+import type { TerminalScreenOptions } from './TerminalScreen'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { SerializeAddon } from '@xterm/addon-serialize/lib/addon-serialize.mjs'
 import headless from '@xterm/headless'
 import { TerminalPalette } from '../../../shared/terminal/terminalPalette'
+import { TerminalScreen } from './TerminalScreen'
 
 export class DesktopTerminalSession {
   readonly id = randomUUID()
   readonly #ready = Promise.withResolvers<void>()
   readonly ready = this.#ready.promise
   readonly #screen = new headless.Terminal({ cols: 80, rows: 24, scrollback: 1000, allowProposedApi: true })
+  readonly #model = new TerminalScreen(this.#screen)
   readonly #serializer = new SerializeAddon()
   readonly #palette = new TerminalPalette(this.#screen.parser)
   readonly #child: ChildProcessWithoutNullStreams
   readonly #onEvent: (event: TerminalEvent) => void
   readonly #finished: Promise<void>
   readonly #decoder = new StringDecoder('utf8')
-  #seq = 0
+  #eventSeq = 0
+  #resizes = 0
   #exitCode: number | null = null
   #closing?: Promise<void>
 
   constructor(child: ChildProcessWithoutNullStreams, onEvent: (event: TerminalEvent) => void, startTimeoutMs: number) {
     this.#onEvent = onEvent
     this.#screen.loadAddon(this.#serializer)
+    this.#screen.onResize(() => this.#resizes++)
     this.#child = child
     this.#child.stdin.on('error', () => {})
     const closed = Promise.withResolvers<void>()
@@ -41,13 +46,25 @@ export class DesktopTerminalSession {
     }), closed.promise]).then(([code]) => {
       this.#ready.reject(new Error('TERMINAL_START_FAILED'))
       this.#exitCode = this.#child.exitCode === 0 ? code ?? -1 : -1
-      this.#onEvent({ id: this.id, seq: ++this.#seq, type: 'exit', code: this.#exitCode })
+      this.#onEvent({ id: this.id, seq: ++this.#eventSeq, type: 'exit', code: this.#exitCode })
     })
     this.ready.then(() => clearTimeout(timer), () => clearTimeout(timer))
   }
 
+  get seq(): number {
+    return this.#eventSeq + this.#resizes
+  }
+
+  get exitCode(): number | null {
+    return this.#exitCode
+  }
+
+  readScreen(options: TerminalScreenOptions = {}) {
+    return this.#model.read(this.seq, this.#exitCode, options)
+  }
+
   snapshot(): TerminalSnapshot {
-    return { seq: this.#seq, rows: this.#screen.rows, cols: this.#screen.cols, data: this.#palette.serialize() + this.#serializer.serialize(), exitCode: this.#exitCode }
+    return { seq: this.#eventSeq, rows: this.#screen.rows, cols: this.#screen.cols, data: this.#palette.serialize() + this.#serializer.serialize(), exitCode: this.#exitCode }
   }
 
   write(data: string) {
@@ -119,7 +136,7 @@ export class DesktopTerminalSession {
       return
     return new Promise((resolve) => {
       this.#screen.write(data, () => {
-        this.#onEvent({ id: this.id, seq: ++this.#seq, type: 'data', data })
+        this.#onEvent({ id: this.id, seq: ++this.#eventSeq, type: 'data', data })
         resolve()
       })
     })

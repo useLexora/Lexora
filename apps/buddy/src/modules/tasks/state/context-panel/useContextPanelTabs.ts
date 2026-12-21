@@ -69,9 +69,13 @@ export function useContextPanelTabs(options: {
     return visible.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
   }
 
+  function canAutoSelect(tab: TaskContextTab) {
+    return !isAgentBrowserTab(tab) && !(tab.kind === 'terminal' && tab.background)
+  }
+
   function selectedTab(scope: ContextPanelSelectionScope) {
     const tabs = scopeTabs(scope)
-    return tabs.find(tab => tab.id === selections.get(scope)) ?? tabs.findLast(tab => !isAgentBrowserTab(tab)) ?? null
+    return tabs.find(tab => tab.id === selections.get(scope)) ?? tabs.findLast(canAutoSelect) ?? null
   }
 
   function groupTabs(groupId: string) {
@@ -82,7 +86,7 @@ export function useContextPanelTabs(options: {
     if (groupId === 'main')
       return activeTab.value
     const members = groupTabs(groupId)
-    return members.find(tab => tab.id === windowSelections.get(groupId)) ?? members.find(tab => !isAgentBrowserTab(tab)) ?? null
+    return members.find(tab => tab.id === windowSelections.get(groupId)) ?? members.find(canAutoSelect) ?? null
   }
 
   function select(id: string) {
@@ -261,5 +265,5 @@ export function useContextPanelTabs(options: {
     }
   }
 
-  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, put, insertAfter, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
+  return { place, resolveScope, acceptsSlot: slots.acceptsSlot, originOf: slots.originOf, openEmptyGroup: slots.openEmptyGroup, closeEmptyGroup, groupOf, groupTabs, groupActiveTab, groupIds, focusGroup: (id: string) => focusedGroup.value = id, focusedTab: computed(() => groupActiveTab(focusedGroup.value)), restoreGroups, snapshot, restoreSelections, activeTab: readonly(activeTab), tabs: readonly(tabs), resources: readonly(resources), scope: readonly(scope), selectionScope: readonly(selectionScope), select, rememberSelection, put, insertAfter, close, setPinned, move, update, retain, discard, discardDraft, adoptDraft }
 }

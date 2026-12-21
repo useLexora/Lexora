@@ -8,7 +8,7 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { openSshAliasSchema, sshWorkspaceSchema } from '../../shared/spaces/linuxWorkspace.ts'
 import { manualAliasSchema, manualSshSchema } from '../../shared/spaces/sshPassword.ts'
-import { bindSshLogin, createAskpass, sshBinary, sshLogin } from './sshPassword.ts'
+import { bindSshLogin, createAskpass, openSshEnvironment, sshBinary, sshLogin } from './sshPassword.ts'
 
 const execute = promisify(execFile)
 
@@ -52,7 +52,7 @@ function controlOptions(alias: string, service: boolean) {
 }
 
 function ssh(alias: string, script: string, args: string[], service = false, login?: SshLogin) {
-  const { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, TEMP, TMP, HOME, PATH, SSH_AUTH_SOCK } = process.env
+  const { USERPROFILE, LOCALAPPDATA, HOME, PATH, SSH_AUTH_SOCK } = process.env
   const command = ['exec /bin/sh -c', quote(script), 'lexora-workspace-runtime', ...args.map(quote)].join(' ')
   const host = login && manualSshSchema.parse(login.host)
   const destination = host ? host.hostname : openSshAliasSchema.parse(alias)
@@ -103,7 +103,7 @@ function ssh(alias: string, script: string, args: string[], service = false, log
       destination,
       command,
     ],
-    env: { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, TEMP, TMP, HOME, PATH, ...askpass ? askpass.env : { SSH_AUTH_SOCK, SSH_ASKPASS_REQUIRE: 'never' } },
+    env: { ...openSshEnvironment(), USERPROFILE, LOCALAPPDATA, HOME, PATH, ...askpass ? askpass.env : { SSH_AUTH_SOCK, SSH_ASKPASS_REQUIRE: 'never' } },
   }
 }
 

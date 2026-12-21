@@ -1,6 +1,6 @@
 import type { DesktopTerminalApi } from '../../shared/terminal/desktopTerminal'
 import { ipcRenderer } from 'electron'
-import { TERMINAL_CHANNEL, TERMINAL_EVENT } from '../../shared/terminal/desktopTerminal'
+import { TERMINAL_CHANNEL, TERMINAL_EVENT, TERMINAL_PRESENT } from '../../shared/terminal/desktopTerminal'
 import { subscribe } from './subscribe'
 
 export function createTerminalApi(): DesktopTerminalApi {
@@ -11,5 +11,6 @@ export function createTerminalApi(): DesktopTerminalApi {
     resize: (id, cols, rows) => ipcRenderer.invoke(TERMINAL_CHANNEL, { action: 'resize', id, cols, rows }),
     close: id => ipcRenderer.invoke(TERMINAL_CHANNEL, { action: 'close', id }),
     onEvent: listener => subscribe(TERMINAL_EVENT, listener),
+    onPresentation: listener => subscribe(TERMINAL_PRESENT, listener),
   })
 }

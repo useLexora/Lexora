@@ -1,7 +1,7 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
-import type { TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
+import type { TerminalPresentation, TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -17,6 +17,13 @@ type PanelOptions = Parameters<typeof useTaskResourcePanel>[0]
 
 function fixture(overrides: Partial<PanelOptions> = {}) {
   const f = contextPanelFixture({ activeConversationId: shallowRef('task-a'), activeRunId: shallowRef('latest-run-a') })
+  let presentation: ((event: TerminalPresentation) => void) | undefined
+  f.options.terminal.api.onPresentation = (listener) => {
+    presentation = listener
+    return () => {
+      presentation = undefined
+    }
+  }
   const input: Omit<PanelOptions, 'guestCatalog'> = {
     ...f.options,
     autoCollapse: shallowRef(true),
@@ -44,7 +51,7 @@ function fixture(overrides: Partial<PanelOptions> = {}) {
   onTestFinished(() => guestCatalog.dispose())
   const options: PanelOptions = { ...input, guestCatalog }
   const panel = f.scope.run(() => useTaskResourcePanel(options))!
-  return { ...f, options, panel }
+  return { ...f, options, panel, present: (event: TerminalPresentation) => presentation?.(event) }
 }
 
 function state(sessionId: string, conversationId: string | null = null) {
@@ -78,6 +85,81 @@ function artifact(artifactId = 'report'): LocalArtifact {
 }
 
 describe('terminal tab ownership', () => {
+  it('reveals the same session without launching a shell, recording a user action or echoing a host close', async () => {
+    const f = fixture()
+    const event = { action: 'show', conversationId: 'task-a', id: crypto.randomUUID(), cwd: '/example' } as const
+    const id = `terminal:${event.id}`
+    const commands: string[] = []
+    f.options.terminal.api.create = async () => {
+      commands.push('create')
+      return null
+    }
+    f.options.terminal.api.close = async () => {
+      commands.push('close')
+    }
+    f.options.terminal.api.write = async () => {
+      commands.push('write')
+    }
+    f.options.terminal.api.snapshot = async () => ({ seq: 0, cols: 80, rows: 24, data: '', exitCode: null })
+    f.present(event)
+    expect(f.panel.activeTab.value).toMatchObject({ id, sessionId: event.id, cwd: event.cwd, scope: 'task:task-a' })
+    expect(f.panel.isOpen.value).toBe(true)
+    expect(f.operations).toEqual([])
+    f.panel.setTabPinned(id, true)
+    const pinned = f.panel.activeTab.value
+    f.panel.openView('document', 'Report')
+    await f.panel.closePanel(null)
+    f.present({ ...event, cwd: '/other' })
+    expect(f.panel.activeTab.value).toBe(pinned)
+    expect(f.panel.tabs.value.map(tab => tab.id)).toEqual([id, 'document'])
+    expect(f.panel.isOpen.value).toBe(true)
+    f.present({ ...event, conversationId: 'task-b' })
+    f.present({ ...event, conversationId: 'task-b', action: 'close' })
+    expect(f.panel.activeTab.value).toBe(pinned)
+    f.present({ ...event, action: 'close' })
+    expect(f.panel.tabs.value.map(tab => tab.id)).toEqual(['document'])
+    expect(f.panel.activeTab.value?.id).toBe('document')
+    f.scope.stop()
+    f.present(event)
+    expect(f.panel.hasTab(id)).toBe(false)
+    expect(commands).toEqual([])
+  })
+
+  it.each(['task', 'space', 'independent'] as const)('does not focus a different task in %s mode, even with an empty selection', async (mode) => {
+    const activeConversationId = shallowRef('task-a')
+    const taskVisible = shallowRef(true)
+    const scopeSpaceIds = shallowRef(new Map([['task:task-a', 'space'], ['task:task-b', 'space']]))
+    const panelMode = shallowRef<'task' | 'space' | 'independent'>(mode)
+    const f = fixture({ activeConversationId, taskVisible, scopeSpaceIds, mode: panelMode })
+    const event = { action: 'show', conversationId: 'task-b', id: crypto.randomUUID(), cwd: '/example' } as const
+    f.present(event)
+    expect(f.panel.allTabs.value).toMatchObject([{ kind: 'terminal', scope: 'task:task-b' }])
+    expect(f.panel.activeTab.value).toBeNull()
+    expect(f.panel.isOpen.value).toBe(false)
+    panelMode.value = 'independent'
+    expect(f.panel.activeTab.value).toBeNull()
+    panelMode.value = mode
+    f.panel.openView('document', 'Report')
+    await f.panel.closePanel(null)
+    f.present(event)
+    expect(f.panel.activeTab.value?.id).toBe('document')
+    taskVisible.value = false
+    activeConversationId.value = 'task-b'
+    if (mode === 'task')
+      expect(f.panel.activeTab.value?.id).toBe(`terminal:${event.id}`)
+    f.present(event)
+    expect(f.panel.isOpen.value).toBe(false)
+    taskVisible.value = true
+    f.present(event)
+    expect(f.panel.activeTab.value?.id).toBe(`terminal:${event.id}`)
+    expect(f.panel.isOpen.value).toBe(true)
+    await f.panel.closePanel(null)
+    f.panel.discardConversation('task-b')
+    f.present(event)
+    expect(f.panel.hasTab(`terminal:${event.id}`)).toBe(false)
+    expect(f.panel.isOpen.value).toBe(false)
+  })
+
   it('keeps a deferred open with its original task, and restores only an opaque session reference', async () => {
     const id = crypto.randomUUID()
     const gate = deferred<{ id: string, cwd: string }>()
@@ -543,6 +625,37 @@ describe('standalone context window resource creation', () => {
       },
     }
   }
+
+  it('focuses an adopted terminal in its original window only for the task owning the draft receipt', async () => {
+    const activeConversationId = shallowRef<string | null>(null)
+    const f = fixture({ activeConversationId, activeDraftId: shallowRef('draft') })
+    const host = connectHost(f.panel)
+    const session = { id: crypto.randomUUID(), cwd: '/example' }
+    f.options.terminal.api.create = async () => session
+    await f.panel.addTerminal()
+    const id = `terminal:${session.id}`
+    await f.panel.transferTab(id, 'new')
+    const group = f.panel.groupOf(id)
+    expect(group).not.toBe('main')
+    await f.panel.closePanel(null)
+    host.focused.length = 0
+    const event = { ...session, action: 'show', conversationId: 'task-a' } as const
+    f.present(event)
+    expect(f.panel.groupActiveTab(group)?.scope).toBe('draft:draft')
+    f.panel.adoptDraft('draft', 'task-a')
+    activeConversationId.value = 'task-b'
+    f.present(event)
+    expect(host.focused).toEqual([])
+    activeConversationId.value = 'task-a'
+    f.present(event)
+    expect(host.focused).toEqual([group])
+    expect(f.panel.focusedTab.value).toMatchObject({ id, scope: 'task:task-a' })
+    expect(f.panel.isOpen.value).toBe(false)
+    expect(f.panel.allTabs.value).toHaveLength(1)
+    f.present({ ...event, action: 'close' })
+    await nextTick()
+    expect(host.windows.has(group)).toBe(false)
+  })
 
   it('adopts pending launcher targets on draft commit and invalidates discarded drafts and tasks', async () => {
     const { panel } = fixture()

@@ -106,6 +106,22 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     return true
   }
 
+  function presentTerminal(tab: TaskTerminalContextTab) {
+    const current = options.taskVisible.value && options.activeConversationId.value !== null
+      && tab.scope === taskContextPanelScope(options.activeConversationId.value)
+    const group = store.groupOf(tab.id)
+    if (!hasTab(tab.id) && !openTab(current ? tab : { ...tab, background: true }, undefined, false))
+      return
+    if (current || (group === 'main' && options.mode.value === 'task'))
+      store.rememberSelection(tab)
+    if (!current)
+      return
+    store.focusGroup(group)
+    if (group === 'main')
+      void control.open(null)
+    options.focusContextGroup?.(group)
+  }
+
   function currentSource(): ContextPanelSource | undefined {
     const conversationId = options.activeConversationId.value
     const runId = options.activeRunId.value
@@ -281,7 +297,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     groupActiveTab: store.groupActiveTab,
     focusedTab: store.focusedTab,
     focusGroup: store.focusGroup,
-    openPanel: control.open,
+    openPanel: () => control.open(),
     snapshot: store.snapshot,
     rememberBrowserFile(id: string, restore: BrowserLocalRestore) {
       store.update(tab => tab.kind === 'browser' && tab.id === id ? { ...tab, restore } : tab)
@@ -304,6 +320,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     scope: store.scope,
     resolveScope: store.resolveScope,
     registerTerminal: (tab: TaskTerminalContextTab, activate: boolean, targetGroup?: string) => openTab(tab, targetGroup, activate),
+    presentTerminal,
     adoptDraft: store.adoptDraft,
     discardDraft: store.discardDraft,
     addBrowser,

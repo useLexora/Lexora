@@ -1,6 +1,6 @@
 import type { startLocalServiceSupervisor } from './LocalServiceSupervisor'
 import process from 'node:process'
-import { captureHostShellDirectories } from './platform/hostShellDirectories'
+import { captureHostShellDirectories } from '../../platform/process/windowsHostShellDirectories'
 import { writeServiceStderr } from './writeServiceStderr'
 
 async function main() {

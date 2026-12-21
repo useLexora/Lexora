@@ -258,6 +258,12 @@ export async function createBuddySessionExtensions(
       toolResults: linux ? toolResults : undefined,
       canUseImageReader: () => toolScope?.denial('lexora_image_read') === null,
       assertExecutionPermit,
+      assertShellExecutionAllowed() {
+        const run = runContext.current
+        if (!run)
+          throw new Error('RUN_CONTEXT_UNAVAILABLE')
+        services.delegation?.assertShellExecutionAllowed(run.runId, linux ? 'workspace' : 'desktop')
+      },
       linuxWorkspace: linux?.environment,
       linuxSessionWorkspace: linux,
       getExecutionInputFiles: (id, name, input) => assertExecutionPermit(id, name, input).inputFiles ?? [],

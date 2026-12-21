@@ -36,6 +36,58 @@ pub fn shell() -> Result<CommandBuilder> {
     Ok(cmd)
 }
 
+#[cfg(target_os = "linux")]
+pub fn with_bash_integration(
+    mut cmd: CommandBuilder,
+) -> (CommandBuilder, Option<tempfile::TempPath>) {
+    use std::io::Write;
+
+    fn init_file() -> std::io::Result<tempfile::TempPath> {
+        let mut file = tempfile::NamedTempFile::with_prefix("lexora-bash-")?;
+        file.write_all(include_bytes!("integration.bash"))?;
+        Ok(file.into_temp_path())
+    }
+
+    if matches!(
+        cmd.get_env("SHELL").and_then(|s| s.to_str()),
+        Some("/bin/bash" | "/usr/bin/bash")
+    ) && let Ok(path) = init_file()
+    {
+        cmd.arg("--rcfile");
+        cmd.arg(&path);
+        return (cmd, Some(path));
+    }
+    (cmd, None)
+}
+
+#[cfg(target_os = "linux")]
+pub fn init_zsh(cmd: &mut CommandBuilder) -> Option<tempfile::TempDir> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    if !matches!(
+        cmd.get_env("SHELL").and_then(|s| s.to_str()),
+        Some("/bin/zsh" | "/usr/bin/zsh")
+    ) || cmd.get_env("LEXORA_ORIGINAL_ZDOTDIR").is_some()
+    {
+        return None;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("lexora-zsh-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .ok()?;
+    fs::write(
+        dir.path().join(".zshenv"),
+        include_bytes!("integration.zsh"),
+    )
+    .ok()?;
+    if let Some(original) = cmd.get_env("ZDOTDIR").map(ToOwned::to_owned) {
+        cmd.env("LEXORA_ORIGINAL_ZDOTDIR", original);
+    }
+    cmd.env("ZDOTDIR", dir.path());
+    Some(dir)
+}
+
 fn shell_pid(child: &Shell) -> Result<Pid> {
     child
         .process_id()

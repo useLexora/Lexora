@@ -1178,6 +1178,7 @@ export async function startBuddyService(
         attachmentService,
         automationService,
         browserHost,
+        terminalAgent: options.platform.terminalAgent,
         presentBrowser: async (source) => {
           try {
             if (!options.platform.presentBrowser)

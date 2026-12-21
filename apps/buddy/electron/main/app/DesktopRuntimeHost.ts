@@ -2,6 +2,7 @@ import type { ExtensionInspection } from '../../../shared/extensions/extensionAu
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { DesktopOpenIntent, DesktopOpenResult } from '../../../shared/service/localServiceProtocol'
 import type { SpeechProvider } from '../../../shared/speech/speechApi'
+import type { TerminalAgentHost } from '../../../shared/terminal/terminalAgent'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { BrowserIntegration } from '../browser/BrowserIntegration'
 import type { registerExtensionIpc } from '../extensions/registerExtensionIpc'
@@ -36,6 +37,7 @@ import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/work
 import { runtimePreferencesRpc } from '../../../shared/runtime/runtimePreferences'
 import { desktopOpenIntentSchema } from '../../../shared/service/localServiceProtocol'
 import { HOST_SPEECH_MODELS } from '../../../shared/speech/speechApi'
+import { terminalAgentRequestSchema, terminalAgentRpc } from '../../../shared/terminal/terminalAgent'
 import { installAttachmentProtocol } from '../attachmentProtocol'
 import { installAvatarProtocol } from '../avatarProtocol'
 import { registerBrowserHostRpc } from '../browser/registerBrowserHostRpc'
@@ -66,6 +68,7 @@ import { SshPasswords } from './SshPasswords'
 
 export class DesktopRuntimeHost {
   openDesktop: ((intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>) | null = null
+  terminalAgent: TerminalAgentHost | null = null
   readonly performance: DesktopPerformanceMonitor
   inspectExtension: ((id: string) => Promise<ExtensionInspection>) | null = null
   extensionAgent: ReturnType<typeof registerExtensionIpc>['agent'] | null = null
@@ -293,6 +296,7 @@ export class DesktopRuntimeHost {
           await this.configStore.allowNetworkPermission(input.host, input.operation, () => signal?.throwIfAborted())
           return {}
         }),
+        peer.onRequest(terminalAgentRpc, (params, signal) => this.terminalAgent?.(terminalAgentRequestSchema.parse(params), signal) ?? { error: 'TERMINAL_DESKTOP_UNAVAILABLE' }),
         peer.onRequest(contextPanelRpc.presentBrowser, (params) => {
           const { buddyId, turn, lookupOnly, ...source } = browserPresentationSourceSchema.parse(params)
           const host = this.#browser.host

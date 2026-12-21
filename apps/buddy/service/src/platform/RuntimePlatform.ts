@@ -6,6 +6,7 @@ import type { BuddyPermissionMode } from '../../../shared/permissions/permission
 import type { RuntimePreferences } from '../../../shared/runtime/runtimePreferences'
 import type { DesktopOpenIntent, DesktopOpenResult } from '../../../shared/service/localServiceProtocol'
 import type { SkillInstallPreview } from '../../../shared/skills/skillApi'
+import type { TerminalAgentHost } from '../../../shared/terminal/terminalAgent'
 import type { registerAttachmentRpc } from '../attachments/registerAttachmentRpc'
 import type { BrowserCapabilityHost } from '../browser/BrowserCapabilityService'
 import type { ConnectorSecretStore } from '../connectors/mcp/McpConnectorService'
@@ -41,6 +42,7 @@ export interface RuntimePlatform {
   connectorSecrets: ConnectorSecretStore
   webSecrets: WebSecretStore
   browser: BrowserCapabilityHost
+  terminalAgent?: TerminalAgentHost
   createWeb: () => Omit<WebHostClient, 'peer'>
   createSandbox: () => Pick<ShellSandboxClient, keyof ShellSandboxClient>
   createPluginImages: () => Pick<PluginImageGateway, 'models' | 'generate' | 'dispose'>

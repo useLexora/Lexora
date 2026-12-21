@@ -7,11 +7,13 @@ import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw
 import { spawnLinuxTerminal } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { createChildProcessEnvironment } from '../../../platform/process/childProcessEnvironment'
 import { createToolchainEnvironment } from '../../../platform/process/toolchainEnvironment'
+import { windowsProgramDataEnvironment } from '../../../platform/process/windowsHostShellDirectories'
 
 function spawnLocalTerminal(executable: string, cwd: string) {
   const source = process.env
   const env = createChildProcessEnvironment({ source, additions: {
     ...createToolchainEnvironment(source),
+    ...windowsProgramDataEnvironment(),
     SHELL: source.SHELL,
     ZDOTDIR: source.ZDOTDIR,
     STARSHIP_CONFIG: source.STARSHIP_CONFIG,
