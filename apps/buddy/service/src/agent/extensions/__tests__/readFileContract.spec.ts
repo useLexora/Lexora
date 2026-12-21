@@ -24,6 +24,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3xQAAAAASUVORK5CYII=', 'base64')
 const formats: [string, Buffer][] = [
   ['WAV audio', Buffer.concat([Buffer.from('RIFF'), Buffer.from([0xB6, 0x50, 0x0D, 0]), Buffer.from('WAVEfmt '), Buffer.alloc(50_000)])],
   ['AVI video', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('AVI '), Buffer.alloc(32)])],
@@ -92,10 +93,16 @@ describe('buddy read adapter contract', () => {
   })
 
   it('continues returning images as native content', async () => {
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3xQAAAAASUVORK5CYII=', 'base64')
     await writeFile(join(root, 'pixel.png'), png)
     const result = await createReadTool(root, { autoResizeImages: false }).execute('read', { path: 'pixel.png' })
     expect(result.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.any(String) }))
+  })
+
+  it('rejects an empty native image result instead of returning an empty success', async () => {
+    await writeFile(join(root, 'pixel.png'), png)
+    const tool = createBuddyReadTool(root, undefined, async () => ({ kind: 'native', images: [] }))
+    const context = { cwd: root, model: { input: ['text', 'image'] } } as ExtensionToolContext
+    await expect(tool.execute('read', { path: 'pixel.png' }, undefined, undefined, context)).rejects.toThrow('IMAGE_READING_UNSUPPORTED')
   })
 
   it('keeps filesystem failures and cancellation as failures', async () => {
