@@ -42,6 +42,9 @@ watch(ready, (value) => {
 
 <template>
   <DesktopSettingRow :label="label ?? 'Lexora Cloud'" :description="details" :error="error" class="[overflow-wrap:anywhere]" toggle>
+    <template #labelExtra>
+      <slot name="labelExtra" />
+    </template>
     <template #default="{ controlAttrs }">
       <NButton v-if="authorization === 'pending'" size="small" :disabled="blocked" :aria-describedby="controlAttrs['aria-describedby']" data-testid="cloud-cancel-login" @click="run('cancelCloudLogin')">
         {{ t('common.cancel') }}

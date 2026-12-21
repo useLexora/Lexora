@@ -14,7 +14,7 @@ export default {
   'desktop.cloud.failed': 'Sign-in failed. Try again.',
   'desktop.cloud.actionFailed': 'Account action failed. Try again.',
   'desktop.cloud.exitConfirm': 'Signing out of Lexora Cloud turns off the official relay. Your local profile, direct connections and device authorizations are kept.',
-  'desktop.settings.relay.title': 'Official relay (experimental)',
+  'desktop.settings.relay.title': 'Official relay',
   'desktop.settings.relay.signedOut': 'You can turn on the relay after signing in.',
   'desktop.settings.relay.paused': 'Relay paused. It will reconnect automatically when available.',
   'desktop.settings.relay.connecting': 'Connecting',
