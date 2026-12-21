@@ -1,5 +1,6 @@
 export const builtinSettingsCatalog = {
   'general': { section: 'personal', requiresRuntime: false },
+  'profile': { section: 'personal', requiresRuntime: false },
   'appearance': { section: 'personal', requiresRuntime: false },
   'notifications': { section: 'personal', requiresRuntime: false },
   'speech': { section: 'personal', requiresRuntime: false },

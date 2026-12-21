@@ -1,4 +1,4 @@
-import type { DesktopAppInfo, DesktopNavigationLayout, DesktopUserProfileConfig } from '@buddy-electron/shared/desktopApi'
+import type { DesktopAppInfo, DesktopNavigationLayout } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
 import type { useDesktopLifecycle } from '../bootstrap/useDesktopLifecycle'
 import type { DesktopNavigation } from '../bootstrap/useDesktopNavigation'
@@ -7,6 +7,7 @@ import type { DesktopOnboarding, FeatureDiscovery } from '@/modules/onboarding'
 import type { ShortcutSettings } from '@/modules/settings/contracts'
 import type { TaskChatWorkspace, TaskIndex, TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { DesktopNavigationEntry } from '@/shared/navigation/desktopPages'
+import type { ResolvedUserProfile } from '@/shared/ui/profile/userProfile'
 
 export interface DesktopShellBindings {
   onboarding: DesktopOnboarding
@@ -18,12 +19,11 @@ export interface DesktopShellBindings {
   lifecycle: ReturnType<typeof useDesktopLifecycle>
   navigation: Pick<DesktopNavigation, 'navigate' | 'openNotification'>
   notifications: Pick<NotificationCenterStore, 'items' | 'isLoading' | 'unseenCount' | 'load' | 'markAllSeen'>
-  profileConfig: Readonly<Ref<DesktopUserProfileConfig>>
+  userProfile: Readonly<Ref<ResolvedUserProfile>>
   resourceContext: TaskChatWorkspace['context']
   resources: TaskResourcePanel
   shortcuts: ShortcutSettings
   taskIndex: TaskIndex
   toggleAppSidebar: () => void
-  updateProfile: (profile: Partial<DesktopUserProfileConfig>) => Promise<boolean>
   workbench: import('../workbench/desktopWorkbenchContext').DesktopWorkbench
 }

@@ -3,6 +3,7 @@ import type { Component } from 'vue'
 import { defineAsyncComponent } from 'vue'
 
 export const settingsPageRenderers: Record<Exclude<BuiltinSettingsCategory, 'general'>, Component> = {
+  'profile': defineAsyncComponent(() => import('./DesktopProfileSettingsView.vue')),
   'appearance': defineAsyncComponent(() => import('./DesktopAppearanceSettingsView.vue')),
   'notifications': defineAsyncComponent(() => import('./DesktopNotificationsSettingsView.vue')),
   'speech': defineAsyncComponent(() => import('./DesktopSpeechSettingsView.vue')),

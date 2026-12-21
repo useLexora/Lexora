@@ -7,7 +7,7 @@ import DesktopNavigationButton from './DesktopNavigationButton.vue'
 import DesktopNavigationControls from './DesktopNavigationControls.vue'
 
 const props = defineProps<{ bindings: DesktopShellBindings, compact: boolean }>()
-defineEmits<{ navigate: [id: string] }>()
+defineEmits<{ navigate: [id: string], openProfile: [] }>()
 const sidebar = useTemplateRef<HTMLElement>('sidebar')
 useWorkbenchAnchor('app.sidebar', () => sidebar.value)
 </script>
@@ -27,7 +27,7 @@ useWorkbenchAnchor('app.sidebar', () => sidebar.value)
         <DesktopNavigationButton v-for="entry in bindings.pages.navigation.value" :key="entry.id" :entry="entry" :icon-only="compact" :history-expanded="!compact && entry.active && entry.id === 'lexora.tasks' ? !bindings.taskIndex.sidebar.collapsed.value : undefined" @navigate="$emit('navigate', $event)" />
       </nav>
       <footer class="flex-none border-t-1 border-t-solid border-t-border">
-        <DesktopNavigationControls :bindings="props.bindings" :presentation="compact ? 'compact' : 'full'" />
+        <DesktopNavigationControls :bindings="props.bindings" :presentation="compact ? 'compact' : 'full'" @open-profile="$emit('openProfile')" />
       </footer>
     </component>
   </aside>

@@ -163,6 +163,10 @@ test('updates stay discoverable after dismissal, persist and restore skips, and 
   await expect(dialog().getByRole('button', { name: '恢复此版本提醒', exact: true })).toBeVisible()
   await dialog().getByRole('button', { name: '稍后', exact: true }).click()
   await expect(dialog()).toHaveCount(0)
+  await desktop.page.locator('.desktop-app-sidebar__profile').click()
+  await desktop.page.locator('.desktop-account-menu').getByRole('button', { name: /检查更新/ }).click()
+  await expect(dialog()).toContainText(version)
+  await expect(desktop.page.locator('.desktop-account-menu')).toBeHidden()
   expect(desktop.diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
 })
 

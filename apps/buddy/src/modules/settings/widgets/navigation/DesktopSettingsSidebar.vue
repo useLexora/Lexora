@@ -25,6 +25,7 @@ import DataStorageIcon from '@/shared/ui/icon/DataStorageIcon.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopPluginIcon from '@/shared/ui/icon/DesktopPluginIcon.vue'
 import ModelIcon from '@/shared/ui/icon/ModelIcon.vue'
+import ProfileIcon from '@/shared/ui/icon/ProfileIcon.vue'
 import RuntimeIcon from '@/shared/ui/icon/RuntimeIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
 import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
@@ -40,7 +41,7 @@ const props = defineProps<{
 const route = useRoute()
 const { registry, appInfo } = useSettingsContext()
 const { t } = useBuddyI18n(() => props.language)
-const icons = { 'general': Settings20Regular, 'appearance': PaintBrush20Regular, 'notifications': Alert20Regular, 'speech': Mic20Regular, 'shortcuts': Keyboard20Regular, 'task-archive': Archive20Regular, 'models': ModelIcon, 'runtime': RuntimeIcon, 'prompts': TextDescription20Regular, 'mcp': PlugConnected20Regular, 'skills': SkillIcon, 'usage': DataUsage20Regular, 'web': Globe20Regular, 'browser': Window20Regular, 'file-opening': Open20Regular, 'storage': DataStorageIcon, 'proxy': Server20Regular, 'logs': DocumentTextClock20Regular, 'about': Info20Regular }
+const icons = { 'general': Settings20Regular, 'profile': ProfileIcon, 'appearance': PaintBrush20Regular, 'notifications': Alert20Regular, 'speech': Mic20Regular, 'shortcuts': Keyboard20Regular, 'task-archive': Archive20Regular, 'models': ModelIcon, 'runtime': RuntimeIcon, 'prompts': TextDescription20Regular, 'mcp': PlugConnected20Regular, 'skills': SkillIcon, 'usage': DataUsage20Regular, 'web': Globe20Regular, 'browser': Window20Regular, 'file-opening': Open20Regular, 'storage': DataStorageIcon, 'proxy': Server20Regular, 'logs': DocumentTextClock20Regular, 'about': Info20Regular }
 const activeModuleId = computed(() => route.meta.settingsModule ?? route.params.moduleId)
 const visibleGroups = computed(() => {
   const platform = appInfo.value?.platform

@@ -2,12 +2,10 @@
 import type { ThemeDescriptor } from '@buddy-shared/theme/themeDocument'
 import type { SelectGroupOption, SelectOption } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { useMessage } from 'naive-ui'
-import { computed, h, shallowRef } from 'vue'
+import { computed, h } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import DesktopSelect from '@/shared/ui/select/DesktopSelect.vue'
-import { useDesktopTheme } from '@/theme/useDesktopTheme'
+import { useThemePreference } from '@/theme/useThemePreference'
 import { useSettingsContext } from '../../settingsContext'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
@@ -21,10 +19,8 @@ interface ThemeOption extends SelectOption {
 
 const props = defineProps<{ language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
-const { snapshot } = useDesktopTheme()
+const { snapshot, pending, update } = useThemePreference(() => props.language)
 const { registry } = useSettingsContext()
-const message = useMessage()
-const pending = shallowRef(false)
 const options = computed<Array<SelectGroupOption | SelectOption>>(() => {
   const groups = (['light', 'dark'] as const).map(appearance => ({
     type: 'group',
@@ -52,14 +48,6 @@ function renderLabel(option: ThemeOption | SelectGroupOption) {
     return h('span', { class: 'text-[11px] font-600 tracking-wide' }, String(option.label))
   const theme = option as ThemeOption
   return h(DesktopThemeOption, { label: String(theme.label), source: theme.source ?? '', swatch: theme.swatch, preview: theme.preview, system: theme.value === 'system' })
-}
-async function update(id: string) {
-  pending.value = true
-  try {
-    await requireDesktopApi().themes.request({ action: 'preference', preference: { id } })
-  }
-  catch { message.error(t('desktop.settings.saveFailed')) }
-  finally { pending.value = false }
 }
 </script>
 

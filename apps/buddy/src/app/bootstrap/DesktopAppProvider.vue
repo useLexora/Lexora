@@ -39,6 +39,7 @@ import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useProvideWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { useProvideWorkbenchUi } from '@/shared/ui/contributions/workbenchUiContext'
 import { useProvideDesktopUi } from '@/shared/ui/desktopUiContext'
+import { resolveUserProfile } from '@/shared/ui/profile/userProfile'
 import { useProvideBrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
 import ReferenceTargetPicker from '@/shared/ui/selection/ReferenceTargetPicker.vue'
 import { useReferenceTargetPicker } from '@/shared/ui/selection/useReferenceTargetPicker'
@@ -55,7 +56,6 @@ import { contextViewTab } from '@/workbench/common/contextViewTab'
 import { commandLabel } from '@/workbench/common/workbench'
 import { useDesktopPages } from '../router/useDesktopPages'
 import { useDesktopShellState } from '../shell/useDesktopShellState'
-import { resolveUserProfile } from '../shell/userProfile'
 import { closeConfirmations, confirmViewClose } from '../workbench/closeConfirmation'
 import { createBrowserDraftAttachmentHost } from '../workbench/createBrowserDraftAttachmentHost'
 import { createWorkbenchDataPort } from '../workbench/createWorkbenchDataPort'
@@ -492,6 +492,10 @@ const featureDiscovery = useFeatureDiscovery({
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })
 watch(() => router.currentRoute.value.fullPath, () => featureDiscovery.routeChanged())
+const userProfile = computed(() => resolveUserProfile(
+  stores.applicationSettings.config.value?.desktop.profile,
+  shell.appInfo.value,
+))
 const shellBindings: DesktopShellBindings = {
   onboarding,
   featureDiscovery,
@@ -513,20 +517,10 @@ const shellBindings: DesktopShellBindings = {
   appInfo: shell.appInfo,
   navigation,
   notifications: stores.notifications,
-  profileConfig: computed(() => stores.applicationSettings.config.value?.desktop.profile ?? { avatar: '', deviceName: '', userName: '' }),
+  userProfile,
   taskIndex: taskIndex.index,
   toggleAppSidebar,
-  updateProfile: async (patch) => {
-    const saved = await stores.applicationSettings.updateSettings({ desktop: { profile: patch } })
-    if (saved)
-      message.success(translateBuddy(stores.applicationSettings.language.value, 'desktop.account.saveSuccess'))
-    return saved
-  },
 }
-const userProfile = computed(() => resolveUserProfile(
-  stores.applicationSettings.config.value?.desktop.profile,
-  shell.appInfo.value,
-))
 
 useProvideConnections({
   api: api.localChat.privateNetwork,

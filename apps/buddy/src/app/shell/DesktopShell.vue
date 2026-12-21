@@ -57,6 +57,11 @@ function togglePrimarySidebar() {
     historyDrawerOpen.value = !historyDrawerOpen.value
   }
 }
+function openProfile() {
+  historyDrawerOpen.value = false
+  void bindings.navigation.navigate(desktopRouteLocations.settings('profile'))
+}
+
 function navigate(id: string) {
   if (navigationLayout.value === 'full' && tasksVisible.value && id === activeView.value) {
     void toggleTaskHistory()
@@ -94,13 +99,13 @@ function showTasks() {
           <Transition name="desktop-app-sidebar">
             <DesktopAppSidebar
               v-if="navigationLayout === 'compact' || (navigationLayout === 'full' && !appSidebarCollapsed)"
-              :bindings="bindings" :compact="navigationLayout === 'compact'" @navigate="navigate"
+              :bindings="bindings" :compact="navigationLayout === 'compact'" @navigate="navigate" @open-profile="openProfile"
             />
           </Transition>
           <WorkbenchMountPoint target="workbench" class="desktop-shell__workbench" data-theme-surface="layout">
             <DesktopWorkbenchArea :bindings="bindings" :tasks-visible="tasksVisible">
               <template v-if="navigationLayout === 'immersive'" #sidebar-footer>
-                <DesktopImmersiveNavigation :bindings="bindings" :visible="!bindings.taskIndex.sidebar.collapsed.value" @navigate="navigate" />
+                <DesktopImmersiveNavigation :bindings="bindings" :visible="!bindings.taskIndex.sidebar.collapsed.value" @navigate="navigate" @open-profile="openProfile" />
               </template>
             </DesktopWorkbenchArea>
           </WorkbenchMountPoint>
@@ -112,7 +117,7 @@ function showTasks() {
         >
           <DesktopTaskHistory :bindings="bindings" @navigate="showTasks">
             <template v-if="navigationLayout === 'immersive'" #footer>
-              <DesktopImmersiveNavigation :bindings="bindings" :visible="historyDrawerOpen" @navigate="navigate" />
+              <DesktopImmersiveNavigation :bindings="bindings" :visible="historyDrawerOpen" @navigate="navigate" @open-profile="openProfile" />
             </template>
           </DesktopTaskHistory>
         </NDrawer>
