@@ -9,11 +9,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.uselexora.mobile.MobileApplication
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
-import app.uselexora.mobile.network.RelaySession
+import app.uselexora.mobile.network.ServiceRelayState
 import app.uselexora.mobile.session.MobileOperationFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,56 +26,73 @@ internal fun relayError(error: Throwable): String {
 }
 
 @Composable
-internal fun RelaySettings(device: MobileDeviceItem, failureCode: String?, revision: Int, signIn: () -> Unit, changed: () -> Unit) {
+internal fun RelaySettings(device: MobileDeviceItem, failureCode: String?, revision: Int, enable: () -> Unit, changed: () -> Unit) {
     val connection = (LocalContext.current.applicationContext as MobileApplication).connection
     val scope = rememberCoroutineScope()
-    var session by remember(device.id) { mutableStateOf<RelaySession?>(null) }
+    var settings by remember(device.id, revision) { mutableStateOf<ServiceRelayState?>(null) }
+    var reload by remember(device.id) { mutableIntStateOf(0) }
     var open by remember(device.id) { mutableStateOf(false) }
     var failed by remember(device.id) { mutableStateOf("") }
     var busy by remember(device.id) { mutableStateOf(false) }
-    var loaded by remember(device.id, revision) { mutableStateOf(false) }
-    LaunchedEffect(device.id, device.connected, device.usingRelay, failureCode, revision) {
-        val result = withContext(Dispatchers.IO) { runCatching { connection.relaySession(device.id) } }
-        session = result.getOrNull()
-        failed = result.exceptionOrNull()?.let(::relayError).orEmpty()
-        loaded = true
+    LaunchedEffect(device.id, device.connected, device.usingRelay, failureCode, revision, reload) {
+        val result = withContext(Dispatchers.IO) { runCatching { connection.relaySettings(device.id) } }
+        result.onSuccess { settings = it }.onFailure { failed = relayError(it) }
     }
-    val current = session
+    val snapshot = settings
+    val current = snapshot?.session
+    val account = snapshot?.account
     val reason = current?.blockedReason ?: failureCode
     val subtitle = when {
         failed.isNotBlank() -> failed
+        snapshot?.enabled != true -> mobileText(R.string.relay_disabled)
+        current == null -> mobileText(R.string.relay_legacy_origin)
         reason == "RELAY_FORBIDDEN" -> mobileText(R.string.relay_forbidden)
-        reason == "RELAY_LOGIN_REQUIRED" -> mobileText(R.string.relay_expired)
-        current == null -> mobileText(R.string.relay_hint)
-        device.connected && device.usingRelay -> mobileText(R.string.relay_active, current.login)
-        else -> mobileText(R.string.relay_enabled, current.login)
+        reason == "RELAY_LOGIN_REQUIRED" -> mobileText(if (account == null) R.string.relay_expired else R.string.relay_session_expired)
+        device.connected && device.usingRelay -> mobileText(R.string.relay_active)
+        else -> mobileText(R.string.relay_enabled)
     }
     fun change(operation: () -> Unit) {
         busy = true; failed = ""
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching(operation) }
             busy = false
-            result.onSuccess { open = false; changed() }.onFailure { failed = relayError(it) }
+            result.onSuccess { open = false; changed() }.onFailure { failed = relayError(it); reload++ }
         }
     }
-    ActionRow(mobileText(if (loaded && current == null) R.string.relay_sign_in else R.string.relay_title), Icons.Outlined.Cloud,
-        subtitle = subtitle, enabled = loaded && !busy, tag = "relay-settings", modifier = Modifier.padding(horizontal = 8.dp)) {
-        if (current == null) signIn() else open = true
+    ActionRow(mobileText(R.string.relay_title), Icons.Outlined.Cloud, subtitle = subtitle, enabled = !busy && (snapshot != null || failed.isNotEmpty()),
+        tag = "relay-settings", modifier = Modifier.padding(horizontal = 8.dp)) {
+        failed = ""
+        if (snapshot == null) reload++ else open = true
     }
-    if (!open || current == null) return
+    if (!open || snapshot == null) return
     AlertDialog(
+        properties = privateDialog,
         onDismissRequest = { if (!busy) open = false },
         title = { Text(mobileText(R.string.relay_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(device.label, style = MaterialTheme.typography.titleMedium)
-                if (current.blockedReason != null) Text(current.login)
-                Text(subtitle, color = if (failed.isNotBlank() || current.blockedReason != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                if (reason == "RELAY_FORBIDDEN" || device.usingRelay) TextButton(enabled = !busy, onClick = { change { connection.retryRelay(device.id) } }) {
-                    Text(mobileText(if (device.usingRelay) R.string.relay_try_direct else R.string.relay_retry))
+                (if (snapshot.enabled) current else account)?.let { Text(it.login) }
+                Text(if (snapshot.enabled) subtitle else mobileText(R.string.relay_hint),
+                    color = if (failed.isNotBlank() || current?.blockedReason != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!snapshot.enabled || current != null && reason == "RELAY_LOGIN_REQUIRED") {
+                    if (current != null && account != null && current.login != account.login) Text(mobileText(R.string.relay_account_mismatch))
+                    else TextButton(modifier = Modifier.testTag("relay-enable"), enabled = !busy, onClick = { open = false; enable() }) {
+                        Text(mobileText(when {
+                            !snapshot.enabled -> R.string.relay_enable
+                            account == null -> R.string.cloud_sign_in_again
+                            else -> R.string.relay_retry
+                        }))
+                    }
+                } else if (current != null && reason == "RELAY_FORBIDDEN") TextButton(enabled = !busy, onClick = {
+                    change { connection.retryRelay(snapshot) }
+                }) { Text(mobileText(R.string.relay_retry)) }
+                else if (device.usingRelay) TextButton(enabled = !busy, onClick = { open = false; changed() }) {
+                    Text(mobileText(R.string.relay_try_direct))
                 }
-                TextButton(enabled = !busy, onClick = { open = false; signIn() }) { Text(mobileText(R.string.relay_sign_in_again)) }
-                TextButton(enabled = !busy, onClick = { change { connection.logoutRelay(device.id) } }) { Text(mobileText(R.string.relay_sign_out)) }
+                if (snapshot.enabled) TextButton(modifier = Modifier.testTag("relay-disable"), enabled = !busy, onClick = {
+                    change { connection.disableRelay(snapshot) }
+                }) { Text(mobileText(R.string.relay_disable)) }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },

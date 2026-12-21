@@ -45,14 +45,17 @@ internal fun JSONObject.saveEndpoints(preferred: String?, available: List<String
 }
 
 internal inline fun <T> connectSavedRoutes(
-    endpoints: List<String>, scanned: JSONObject?, account: RelaySession?, direct: () -> T, relay: (RelaySession) -> T,
+    endpoints: List<String>, scanned: JSONObject?, account: RelaySession?, restoreError: Throwable? = null,
+    direct: () -> T, relay: (RelaySession) -> T,
 ): T {
     val unavailable = try { return direct() } catch (failure: Exception) {
         if (!failure.canUseRelay()) throw failure
         failure
     }
     if (account == null) {
-        if (endpoints.isEmpty() || scanned?.relayOrigin() != null) throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
+        if (restoreError != null && (endpoints.isEmpty() || scanned != null)) throw ProtocolFailure("RELAY_CREDENTIAL_UNAVAILABLE")
+        if (scanned?.relayOrigin() != null) throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
+        if (endpoints.isEmpty()) throw ProtocolFailure("RELAY_DISABLED")
         throw unavailable
     }
     try { return relay(account) } catch (failure: Exception) {

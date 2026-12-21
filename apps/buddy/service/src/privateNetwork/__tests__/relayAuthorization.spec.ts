@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { privateNetworkManagement } from '../../../../shared/privateNetwork/management'
-import { loginRelay } from '../RelayHost'
+import { getCloudAccount, loginCloud } from '../cloudSession'
 import { resolveRelayOrigins } from '../relayOrigins'
 
 const original = getGlobalDispatcher()
@@ -27,7 +27,7 @@ afterEach(async () => {
 
 async function start() {
   const browser = Promise.withResolvers<URL>()
-  const result = loginRelay(async url => browser.resolve(new URL(url)), controller.signal)
+  const result = loginCloud(async url => browser.resolve(new URL(url)), controller.signal)
   void result.catch(browser.reject)
   const url = await browser.promise
   const redirect = new URL(url.searchParams.get('redirect_uri')!)
@@ -49,7 +49,7 @@ function callback(redirect: URL, query: string, { host = redirect.host, path = r
 describe('relay environments', () => {
   it('keeps the production pair separate from development defaults and overrides', () => {
     expect(resolveRelayOrigins()).toEqual({ cloud: origin, relay: 'https://relay.uselexora.app' })
-    expect(resolveRelayOrigins({})).toEqual({ cloud: 'http://127.0.0.1:3000', relay: 'https://127.0.0.1:8443' })
+    expect(resolveRelayOrigins({})).toEqual({ cloud: 'http://127.0.0.1:9080', relay: 'https://127.0.0.1:8443' })
     expect(resolveRelayOrigins({ LEXORA_CLOUD_ORIGIN: 'http://127.0.0.1:3301', LEXORA_RELAY_ORIGIN: 'https://relay.example.org' }))
       .toEqual({ cloud: 'http://127.0.0.1:3301', relay: 'https://relay.example.org' })
   })
@@ -60,7 +60,7 @@ describe('relay environments', () => {
   })
 })
 
-describe('official desktop relay authorization', () => {
+describe('desktop Cloud authorization', () => {
   it('uses an ephemeral loopback URI, validates the callback, then exchanges a single code with the matching PKCE verifier', async () => {
     const session = { login: 'fixture', token: 't'.repeat(43), expiresAt: new Date(Date.now() + 60_000).toISOString() }
     let exchange: Record<string, string> | undefined
@@ -82,7 +82,7 @@ describe('official desktop relay authorization', () => {
     expect(exchange).toBeUndefined()
     expect(await callback(redirect, valid)).toBe(200)
     expect(await result).toEqual({ ...session, origin })
-    expect(exchange).toEqual({ client_id: 'desktop', code, redirect_uri: redirect.href, code_verifier: expect.stringMatching(/^[\w-]{43}$/) })
+    expect(exchange).toEqual({ client_id: 'desktop', platform: expect.stringMatching(/^(?:Linux|Windows|macOS)$/), code, redirect_uri: redirect.href, code_verifier: expect.stringMatching(/^[\w-]{43}$/) })
     const verifier = exchange!.code_verifier!
     expect(verifier).not.toBe(state)
     expect([...url.searchParams]).toEqual([
@@ -98,7 +98,7 @@ describe('official desktop relay authorization', () => {
   it('closes the listener on denial or local cancellation and rejects callbacks from a previous attempt', async () => {
     const first = await start()
     expect(await callback(first.redirect, `error=access_denied&state=${first.state}`)).toBe(200)
-    await expect(first.result).rejects.toThrow('RELAY_LOGIN_DENIED')
+    await expect(first.result).rejects.toThrow('CLOUD_LOGIN_DENIED')
     await expect(callback(first.redirect, `code=${code}&state=${first.state}`)).rejects.toMatchObject({ code: 'ECONNREFUSED' })
     const second = await start()
     expect(second.state).not.toBe(first.state)
@@ -110,13 +110,13 @@ describe('official desktop relay authorization', () => {
 
   it('closes the listener even if the browser fails or does not finish opening', async () => {
     let redirect: URL | undefined
-    await expect(loginRelay(async (url) => {
+    await expect(loginCloud(async (url) => {
       redirect = new URL(new URL(url).searchParams.get('redirect_uri')!)
       throw new Error('No browser')
     }, controller.signal)).rejects.toThrow('No browser')
     await expect(callback(redirect!, '')).rejects.toMatchObject({ code: 'ECONNREFUSED' })
     const browser = Promise.withResolvers<void>()
-    const result = loginRelay(async () => {
+    const result = loginCloud(async () => {
       controller.abort()
       await browser.promise
     }, controller.signal)
@@ -124,8 +124,18 @@ describe('official desktop relay authorization', () => {
     browser.resolve()
   })
 
+  it('checks an existing app session using an empty POST without exposing the token in the account', async () => {
+    const session = { origin, login: 'fixture', token: 't'.repeat(43), expiresAt: new Date(Date.now() + 60_000).toISOString() }
+    const account = { login: session.login, expiresAt: session.expiresAt, relayPaused: true }
+    const request = { path: '/v1/auth/me', method: 'POST', body: '{}', headers: { authorization: `Bearer ${session.token}` } }
+    cloud.get(origin).intercept(request).reply(200, account)
+    await expect(getCloudAccount(session)).resolves.toEqual(account)
+    cloud.get(origin).intercept(request).reply(401)
+    await expect(getCloudAccount(session)).rejects.toThrow('CLOUD_UNAUTHORIZED')
+  })
+
   it('does not accept the legacy address or credential fields over management IPC', () => {
-    const { input } = privateNetworkManagement.relayLogin
+    const { input } = privateNetworkManagement.cloudLogin
     expect(input.parse({})).toEqual({})
     for (const field of ['origin', 'login', 'password', 'invitation', 'code_verifier', 'token'])
       expect(input.safeParse({ [field]: 'fixture' }).success).toBe(false)

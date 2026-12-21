@@ -38,7 +38,7 @@ class ConnectionEndpointsTest {
         }
     }
 
-    @Test fun relayOnlyAndExplicitPairingStillReportLoginOrSuspension() {
+    @Test fun disabledServiceDoesNotRequestLoginButExplicitPairingStillOffersRelay() {
         for (session in listOf(null, account("RELAY_LOGIN_REQUIRED"), account("RELAY_FORBIDDEN"))) {
             for ((endpoints, pairing) in listOf(emptyList<String>() to null, listOf(lan) to scan)) {
                 val failure = assertThrows(ProtocolFailure::class.java) {
@@ -46,7 +46,7 @@ class ConnectionEndpointsTest {
                         it.transport("service", "profile", "unused")
                     }
                 }
-                assertEquals(session?.blockedReason ?: "RELAY_LOGIN_REQUIRED", failure.code)
+                assertEquals(session?.blockedReason ?: if (pairing == null) "RELAY_DISABLED" else "RELAY_LOGIN_REQUIRED", failure.code)
             }
         }
     }

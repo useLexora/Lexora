@@ -3,19 +3,20 @@ import type { z } from 'zod'
 import type { PrivateNetworkStatus } from '../../../shared/privateNetwork/management'
 import type { RuntimePlatform } from '../platform/RuntimePlatform'
 import type { RuntimeRequestRegistrar } from '../rpc/runtimeRequest'
+import type { CloudSession } from './cloudSession'
 import type { AuthenticatedDevice } from './DeviceAuthorizationService'
 import type { DirectAddresses } from './privateNetworkAddress'
 import type { PrivateNetworkServerOptions } from './PrivateNetworkServer'
-import type { RelaySession } from './RelayHost'
 import { privateNetworkManagement, privateNetworkStatusSchema } from '../../../shared/privateNetwork/management'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
 import { registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { withTransaction } from '../storage/transaction'
+import { cloudPost, cloudSessionSchema, getCloudAccount, loginCloud, logoutCloud } from './cloudSession'
 import { DeviceAuthorizationService } from './DeviceAuthorizationService'
 import { explicitPrivateNetworkAddress, selectPrivateNetworkAddresses } from './privateNetworkAddress'
 import { PrivateNetworkServer } from './PrivateNetworkServer'
 import { isPrivateNetworkAddress, loadPrivateNetworkTlsIdentity } from './PrivateNetworkTlsIdentity'
-import { loginRelay, logoutRelay, RelayHost, relayPost, relaySessionSchema } from './RelayHost'
+import { RelayHost } from './RelayHost'
 
 interface PrivateNetworkControllerOptions {
   database: DatabaseSync
@@ -32,11 +33,12 @@ export class PrivateNetworkController {
   readonly #options: PrivateNetworkControllerOptions
   #server: PrivateNetworkServer | null = null
   #relay: RelayHost | null = null
-  #session: RelaySession | null = null
+  #session: CloudSession | null = null
+  #verification?: { session: CloudSession, pending: Promise<void> }
   #login?: AbortController
-  #loginIssue: Exclude<PrivateNetworkStatus['relayAuthorization'], 'pending'> = null
+  #loginIssue: Exclude<PrivateNetworkStatus['cloudAuthorization'], 'pending'> = null
   #addresses: DirectAddresses = { lan: null, tailscale: null }
-  #discovery?: { ticketId: string, session: RelaySession, started: boolean }
+  #discovery?: { ticketId: string, session: CloudSession, started: boolean }
   #cloud = Promise.resolve()
   readonly #preferredAddress: string | null
   #bindAddress: string | null = null
@@ -64,18 +66,13 @@ export class PrivateNetworkController {
     const enabled = stored.enabled === 1
     const endpoints = this.#endpoints()
     const endpoint = endpoints.lan ?? endpoints.tailscale
-    const session = this.#session
+    const session = this.#activeSession()
     const channels = {
       lan: stored.lan_enabled === 1,
       tailscale: stored.tailscale_enabled === 1,
-      relay: !!session && stored.relay_enabled !== 0,
+      relay: !!session && stored.relay_enabled === 1,
     }
-    const relay = session
-      ? {
-          login: session.login,
-          ...this.#relay?.status() ?? { state: Date.parse(session.expiresAt) <= Date.now() ? 'expired' : 'paused', tunnels: 0 },
-        }
-      : null
+    const relay = channels.relay ? this.#relay?.status() ?? null : null
     const available = !!endpoint || (channels.relay && relay?.state === 'online')
     return privateNetworkStatusSchema.parse({
       enabled,
@@ -87,16 +84,17 @@ export class PrivateNetworkController {
       endpoints,
       spkiPin: stored.tls_pin,
       errorCode: this.#error,
+      cloudAccount: session ? { login: session.login, expiresAt: session.expiresAt } : null,
+      cloudAuthorization: this.#login ? 'pending' : this.#loginIssue ?? (this.#session && !session ? 'required' : null),
       relay,
-      relayAuthorization: this.#login ? 'pending' : this.#loginIssue,
     })
   }
 
   async restore(): Promise<void> {
     await this.#serialize(async () => {
       const { secrets, profileId } = this.#options
-      const saved = await secrets?.read(`relay:${profileId}`).catch(() => null)
-      this.#session = relaySessionSchema.safeParse(saved).data ?? null
+      const saved = await secrets?.read(`cloud:${profileId}`).catch(() => null)
+      this.#session = cloudSessionSchema.safeParse(saved).data ?? null
       if (saved && !this.#session)
         this.#loginIssue = 'required'
       const status = this.status()
@@ -113,6 +111,8 @@ export class PrivateNetworkController {
       if (address !== null && !isPrivateNetworkAddress(address))
         throw new PrivateNetworkError('INVALID_REQUEST')
       const channels = input.channels ?? previous.channels
+      if (channels.relay && !previous.cloudAccount)
+        throw new PrivateNetworkError('INVALID_REQUEST')
       const { database } = this.#options
       withTransaction(database, () => {
         database.prepare(`
@@ -121,57 +121,78 @@ export class PrivateNetworkController {
         this.auth.cancelTicket()
       })
       this.#bindAddress = address
-      if (input.enabled) {
+      if (input.enabled)
         await this.#listen(this.status(), { rebind: port !== previous.port })
-      }
-      else {
-        this.#endLogin(null)
+      else
         await this.#stopListener()
-      }
       return this.status()
     })
   }
 
-  relayLogin() {
+  cloudLogin() {
     return this.#serialize(async () => {
       const { secrets } = this.#options
-      const { enabled, relay } = this.status()
-      if (this.#closed || !secrets || this.#login || !enabled || (relay && relay.state !== 'expired'))
+      if (this.#closed || !secrets || this.#login || this.#activeSession())
         throw new PrivateNetworkError('INVALID_REQUEST')
       const login = new AbortController()
       this.#login = login
       this.#loginIssue = null
       void this.#finishLogin(login, secrets).catch((error) => {
-        if (this.#login === login)
-          this.#endLogin(error instanceof Error && error.message === 'RELAY_LOGIN_DENIED' ? 'denied' : 'failed')
+        if (this.#login === login && !login.signal.aborted)
+          this.#endLogin(error instanceof Error && error.message === 'CLOUD_LOGIN_DENIED' ? 'denied' : 'failed')
       })
       return { ok: true as const }
     })
   }
 
-  cancelRelayLogin() {
-    this.#login?.abort()
+  cancelCloudLogin() {
+    const login = this.#login
+    login?.abort()
     return this.#serialize(async () => {
-      this.#endLogin(null)
+      if (this.#login === login)
+        this.#endLogin(null)
       return { ok: true as const }
     })
   }
 
-  relayLogout() {
-    return this.#serialize(async () => {
+  async cloudLogout() {
+    this.#login?.abort()
+    const session = await this.#serialize(async () => {
       const { secrets, profileId } = this.#options
       this.#endLogin(null)
-      const session = this.#session
-      if (session && secrets) {
-        this.#setRelayEnabled(false)
-        this.#stopRelay()
-        await secrets.write(`relay:${profileId}`, null)
+      const current = this.#session
+      if (current && secrets) {
+        this.#disableRelay()
+        await secrets.write(`cloud:${profileId}`, null)
         this.#session = null
-        await this.#cloud
-        await logoutRelay(session).catch(() => {})
       }
-      return { ok: true as const }
+      return current
     })
+    if (!session)
+      return { confirmed: true }
+    await this.#cloud
+    try {
+      await logoutCloud(session)
+      return { confirmed: true }
+    }
+    catch {
+      return { confirmed: false }
+    }
+  }
+
+  async refreshCloudAccount() {
+    const session = this.#activeSession()
+    if (session && !this.#closed) {
+      if (this.#verification?.session !== session) {
+        const pending = this.#verifySession(session).finally(() => {
+          if (this.#verification?.session === session)
+            this.#verification = undefined
+        })
+        this.#verification = { session, pending }
+      }
+      await this.#verification.pending
+    }
+    return { ok: true as const }
   }
 
   resetIdentity() {
@@ -211,9 +232,10 @@ export class PrivateNetworkController {
   register(rpc: RuntimeRequestRegistrar): void {
     registerRuntimeRequest(rpc, privateNetworkManagement.status, () => this.status())
     registerRuntimeRequest(rpc, privateNetworkManagement.configure, input => this.configure(input))
-    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogin, () => this.relayLogin())
-    registerRuntimeRequest(rpc, privateNetworkManagement.cancelRelayLogin, () => this.cancelRelayLogin())
-    registerRuntimeRequest(rpc, privateNetworkManagement.relayLogout, () => this.relayLogout())
+    registerRuntimeRequest(rpc, privateNetworkManagement.cloudLogin, () => this.cloudLogin())
+    registerRuntimeRequest(rpc, privateNetworkManagement.cancelCloudLogin, () => this.cancelCloudLogin())
+    registerRuntimeRequest(rpc, privateNetworkManagement.cloudLogout, () => this.cloudLogout())
+    registerRuntimeRequest(rpc, privateNetworkManagement.refreshCloudAccount, () => this.refreshCloudAccount())
     registerRuntimeRequest(rpc, privateNetworkManagement.issuePairing, () => this.issuePairing())
     registerRuntimeRequest(rpc, privateNetworkManagement.pairingPin, input => this.#serialize(async () => this.auth.pairingPin(input.ticketId)))
     registerRuntimeRequest(rpc, privateNetworkManagement.cancelPairing, input => this.#serialize(async () => {
@@ -243,7 +265,44 @@ export class PrivateNetworkController {
     }
   }
 
-  #endLogin(issue: Exclude<PrivateNetworkStatus['relayAuthorization'], 'pending'>) {
+  #activeSession() {
+    return this.#session && Date.parse(this.#session.expiresAt) > Date.now() ? this.#session : null
+  }
+
+  async #verifySession(session: CloudSession) {
+    let account
+    try {
+      account = await getCloudAccount(session)
+    }
+    catch (error) {
+      if (error instanceof Error && error.message === 'CLOUD_UNAUTHORIZED')
+        await this.#expireSession(session)
+      return
+    }
+    if (account.login !== session.login || Date.parse(account.expiresAt) <= Date.now())
+      return this.#expireSession(session)
+    if (account.relayPaused && !this.#closed) {
+      await this.#serialize(async () => {
+        if (this.#session !== session)
+          return
+        this.#relay?.pause()
+        this.auth.cancelPendingRelayTicket()
+      })
+    }
+  }
+
+  #expireSession(session: CloudSession) {
+    return this.#serialize(async () => {
+      if (this.#session !== session)
+        return
+      this.#disableRelay()
+      this.#session = null
+      this.#loginIssue = 'required'
+      await this.#options.secrets?.write(`cloud:${this.#options.profileId}`, null)
+    }).catch(() => {})
+  }
+
+  #endLogin(issue: Exclude<PrivateNetworkStatus['cloudAuthorization'], 'pending'>) {
     this.#login?.abort()
     this.#login = undefined
     this.#loginIssue = issue
@@ -254,50 +313,50 @@ export class PrivateNetworkController {
       if (this.#login === login)
         this.#endLogin('timeout')
     }, 300_000).unref()
-    const session = await loginRelay(this.#options.openExternal, login.signal).finally(() => clearTimeout(timeout))
+    const session = await loginCloud(this.#options.openExternal, login.signal).finally(() => clearTimeout(timeout))
     try {
       await this.#serialize(async () => {
         login.signal.throwIfAborted()
-        const key = `relay:${this.#options.profileId}`
+        const key = `cloud:${this.#options.profileId}`
+        this.#disableRelay()
         await secrets.write(key, session)
-        try {
-          login.signal.throwIfAborted()
-          this.#setRelayEnabled(true)
-        }
-        catch (error) {
+        if (login.signal.aborted) {
           await secrets.write(key, this.#session).catch(() => {})
-          throw error
+          login.signal.throwIfAborted()
         }
-        this.#stopRelay()
         this.#session = session
         this.#login = undefined
-        await this.#listen(this.status())
+        this.#loginIssue = null
       })
     }
     catch (error) {
       if (this.#session !== session)
-        void logoutRelay(session).catch(() => {})
+        void logoutCloud(session).catch(() => {})
       throw error
     }
   }
 
-  #postPairing(session: RelaySession, path: '/v1/relay/pairings' | '/v1/relay/pairings/cancel', input: { ticketId: string, [key: string]: string }) {
+  #postPairing(session: CloudSession, path: '/v1/relay/pairings' | '/v1/relay/pairings/cancel', input: { ticketId: string, [key: string]: string }) {
     this.#cloud = this.#cloud.then(async () => {
       if (path === '/v1/relay/pairings') {
         if (this.#discovery?.ticketId !== input.ticketId)
           return
         this.#discovery.started = true
       }
-      await relayPost(path, input, session.token, AbortSignal.timeout(2500))
-    }).catch(() => {})
+      await cloudPost(path, input, session.token, AbortSignal.timeout(2500))
+    }).catch(async (error) => {
+      if (error instanceof Error && error.message === 'CLOUD_UNAUTHORIZED')
+        await this.#expireSession(session)
+    })
   }
 
-  #setRelayEnabled(enabled: boolean) {
+  #disableRelay() {
     const { database } = this.#options
     withTransaction(database, () => {
-      database.prepare('UPDATE private_network_state SET relay_enabled = ? WHERE id = 1').run(Number(enabled))
-      this.auth.cancelTicket()
+      database.prepare('UPDATE private_network_state SET relay_enabled = 0 WHERE id = 1').run()
+      this.auth.cancelPendingRelayTicket()
     })
+    this.#stopRelay()
   }
 
   #endpoints(): DirectAddresses {
@@ -325,7 +384,7 @@ export class PrivateNetworkController {
         }).catch(() => {})
       }, 5000).unref()
     }
-    const relay = status.channels.relay && this.#session && Date.parse(this.#session.expiresAt) > Date.now() ? this.#session : null
+    const relay = status.channels.relay ? this.#activeSession() : null
     if (!relay)
       this.#stopRelay()
     try {
@@ -354,7 +413,7 @@ export class PrivateNetworkController {
       this.#server.updateTls(tls)
       if (relay && !this.#relay && !this.#closed) {
         const server = this.#server
-        this.#relay = new RelayHost(relay, { serviceId, profileId }, socket => server.acceptRelay(socket))
+        this.#relay = new RelayHost(relay, { serviceId, profileId }, socket => server.acceptRelay(socket), () => this.#expireSession(relay))
       }
       const results = await Promise.allSettled(missing.map(address => this.#server!.listen(address, status.port ?? 19443)))
       this.#error = !addresses.length || addressList(this.#endpoints()).length ? null : listenerError(results.find(result => result.status === 'rejected')?.reason)

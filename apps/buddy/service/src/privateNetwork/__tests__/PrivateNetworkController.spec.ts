@@ -1,5 +1,5 @@
 import type { RuntimeRequestHandler } from '../../../../shared/runtime/rpcPeer'
-import type { RelaySession } from '../RelayHost'
+import type { CloudSession } from '../cloudSession'
 import { X509Certificate } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { request } from 'node:https'
@@ -7,38 +7,57 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { deviceBearer } from '../../../../shared/privateNetwork/pairing'
 import { openBuddyMigrationCandidate } from '../../storage/database'
+import { cloudPost, getCloudAccount, loginCloud, logoutCloud } from '../cloudSession'
 import * as addresses from '../privateNetworkAddress'
 import { PrivateNetworkController } from '../PrivateNetworkController'
-import { loginRelay, logoutRelay, relayPost } from '../RelayHost'
 
 const relay = vi.hoisted(() => ({
   origin: 'https://cloud.uselexora.app' as const,
   login: 'fixture',
   token: 'a'.repeat(43),
   hosts: new Set<object>(),
+  expire: () => {},
 }))
-vi.mock('../RelayHost', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../RelayHost')>()
+vi.mock('../cloudSession', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../cloudSession')>()
   return {
     ...original,
-    loginRelay: vi.fn(async () => session()),
-    logoutRelay: vi.fn(async () => {}),
-    relayPost: vi.fn(async () => null),
-    RelayHost: class {
-      constructor() { relay.hosts.add(this) }
-      status() { return { state: 'online', tunnels: 1 } }
-      close() { relay.hosts.delete(this) }
-    },
+    loginCloud: vi.fn(async () => session()),
+    logoutCloud: vi.fn(async () => {}),
+    getCloudAccount: vi.fn(async ({ login, expiresAt }: CloudSession) => ({ login, expiresAt, relayPaused: false })),
+    cloudPost: vi.fn(async () => null),
   }
 })
+vi.mock('../RelayHost', () => ({
+  RelayHost: class {
+    paused = false
 
-function session(): RelaySession {
+    constructor(_session: CloudSession, _identity: object, _accept: unknown, expire: () => void) {
+      relay.hosts.add(this)
+      relay.expire = expire
+    }
+
+    status() { return this.paused ? { state: 'paused', tunnels: 0 } : { state: 'online', tunnels: 1 } }
+    pause() { this.paused = true }
+    close() { relay.hosts.delete(this) }
+  },
+}))
+
+function session(): CloudSession {
   return { origin: relay.origin, login: relay.login, token: relay.token, expiresAt: new Date(Date.now() + 60_000).toISOString() }
 }
 
 async function signIn(controller: PrivateNetworkController) {
-  await controller.relayLogin()
+  await controller.cloudLogin()
+  await vi.waitFor(() => expect(controller.status().cloudAccount).not.toBeNull())
+  expect(controller.status()).toMatchObject({ cloudAuthorization: null, channels: { relay: false }, relay: null })
+}
+
+async function enableRelay(controller: PrivateNetworkController) {
+  const { enabled, channels } = controller.status()
+  await controller.configure({ enabled, channels: { ...channels, relay: true } })
   await vi.waitFor(() => expect(controller.status().relay?.state).toBe('online'))
 }
 
@@ -109,6 +128,190 @@ function connectionInfo(endpoint: string) {
   })
 }
 
+describe('desktop Cloud accounts', () => {
+  it('signs in without incoming access, keeps direct access off, and restores only this profile', async () => {
+    const { controller, stored, restart } = fixture()
+    const other = { ...session(), login: 'another', token: 'b'.repeat(43) }
+    stored.set('cloud:other', other)
+    const initial = controller.status()
+    await expect(controller.configure({ enabled: true, channels: { ...initial.channels, relay: true } })).rejects.toThrow('INVALID_REQUEST')
+    await signIn(controller)
+    const signedIn = controller.status()
+    expect(signedIn).toEqual({ ...initial, cloudAccount: { login: relay.login, expiresAt: expect.any(String) } })
+    expect(JSON.stringify(signedIn)).not.toContain(relay.token)
+    expect(relay.hosts.size).toBe(0)
+    await expect(controller.cloudLogin()).rejects.toThrow('INVALID_REQUEST')
+    const current = await restart()
+    expect(current.status()).toEqual(signedIn)
+    await current.configure({ enabled: false, channels: { ...signedIn.channels, relay: true } })
+    expect(current.status()).toMatchObject({ enabled: false, channels: { relay: true }, relay: null })
+    expect(relay.hosts.size).toBe(0)
+    await expect(current.cloudLogout()).resolves.toEqual({ confirmed: true })
+    expect(current.status()).toMatchObject({ enabled: false, cloudAccount: null, channels: { relay: false } })
+    expect(stored.get('cloud:profile')).toBeNull()
+    expect(stored.get('cloud:other')).toEqual(other)
+  })
+
+  it.each(['NULL', '1', '0'])('only restores relay with an explicit opt-in: %s', async (preference) => {
+    const { controller, stored, database } = fixture()
+    const existing = session()
+    stored.set('cloud:profile', existing)
+    database.exec(`UPDATE private_network_state SET enabled = 1, lan_enabled = 0, tailscale_enabled = 0, relay_enabled = ${preference}`)
+    await controller.restore()
+    const enabled = preference === '1'
+    expect(controller.status()).toMatchObject({ cloudAccount: { login: existing.login }, channels: { relay: enabled }, relay: enabled ? { state: 'online' } : null })
+    expect(relay.hosts.size).toBe(Number(enabled))
+    expect(stored.get('cloud:profile')).toEqual(existing)
+  })
+
+  it('keeps a paused or unreachable account, expires on 401 and never re-enables relay on reauthorization', async () => {
+    const { controller, stored } = fixture()
+    const { endpoint, spkiPin } = await controller.configure({ enabled: true, port: await freePort(), bindAddress: '127.0.0.1' })
+    await signIn(controller)
+    const existing = controller.status().cloudAccount!
+    vi.mocked(getCloudAccount).mockResolvedValueOnce({ ...existing, relayPaused: true }).mockRejectedValueOnce(new Error('CLOUD_UNAVAILABLE'))
+    await controller.refreshCloudAccount()
+    await controller.refreshCloudAccount()
+    expect(controller.status().cloudAccount).toEqual(existing)
+    expect(stored.get('cloud:profile')).toMatchObject({ token: relay.token })
+    await enableRelay(controller)
+    vi.mocked(getCloudAccount).mockRejectedValueOnce(new Error('CLOUD_UNAUTHORIZED'))
+    await controller.refreshCloudAccount()
+    expect(controller.status()).toMatchObject({ cloudAccount: null, cloudAuthorization: 'required', channels: { relay: false }, endpoint, spkiPin })
+    expect(stored.get('cloud:profile')).toBeNull()
+    expect(relay.hosts.size).toBe(0)
+    await signIn(controller)
+    await expect(connectionInfo(endpoint!)).resolves.toBe(200)
+  })
+
+  it.each([false, true])('stops offering relay pairing immediately on a Cloud pause, with direct access %s', async (lan) => {
+    const { controller, stored } = fixture()
+    await controller.configure({ enabled: true, port: await freePort(), bindAddress: '127.0.0.1', channels: { lan, tailscale: false, relay: false } })
+    await signIn(controller)
+    await enableRelay(controller)
+    const previous = controller.status()
+    const qr = await controller.issuePairing()
+    expect(qr.version).toBe(3)
+    vi.mocked(getCloudAccount).mockResolvedValueOnce({ ...previous.cloudAccount!, relayPaused: true })
+    await controller.refreshCloudAccount()
+    expect(controller.status()).toMatchObject({
+      cloudAccount: previous.cloudAccount,
+      channels: previous.channels,
+      state: lan ? 'listening' : 'unavailable',
+      relay: { state: 'paused', tunnels: 0 },
+    })
+    expect(stored.get('cloud:profile')).toMatchObject({ token: relay.token })
+    expect(() => controller.auth.pairingPin(qr.ticketId)).toThrow('PAIRING_UNAVAILABLE')
+    if (lan)
+      expect(await controller.issuePairing()).toMatchObject({ version: 1, endpoint: previous.endpoint })
+    else
+      await expect(controller.issuePairing()).rejects.toThrow('PAIRING_UNAVAILABLE')
+  })
+
+  it('preserves a paired device and direct listener across offline logout, restart and a new login', async () => {
+    const { controller, restart } = fixture()
+    vi.spyOn(addresses, 'selectPrivateNetworkAddresses').mockReturnValue({ lan: '127.0.0.1', tailscale: null })
+    const { endpoint, spkiPin } = await controller.configure({ enabled: true, port: await freePort() })
+    const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = await controller.issuePairing()
+    const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
+    const { attemptId, recoverySecret } = controller.auth.prepare({ ...context, deviceName: 'Phone' })
+    const bearer = deviceBearer(controller.auth.redeem({ ...context, attemptId, recoverySecret }))
+    controller.auth.confirm(bearer)
+    const device = controller.auth.authenticate(bearer)
+    await signIn(controller)
+    await enableRelay(controller)
+    vi.mocked(logoutCloud).mockRejectedValueOnce(new Error('CLOUD_UNAVAILABLE'))
+    await expect(controller.cloudLogout()).resolves.toEqual({ confirmed: false })
+    expect(controller.status()).toMatchObject({ enabled: true, endpoint, spkiPin, cloudAccount: null, channels: { relay: false } })
+    expect(controller.auth.authenticate(bearer)).toEqual(device)
+    await expect(connectionInfo(endpoint!)).resolves.toBe(200)
+    const current = await restart()
+    expect(current.status()).toMatchObject({ cloudAccount: null, endpoint, spkiPin })
+    await signIn(current)
+    expect(current.auth.authenticate(bearer)).toEqual(device)
+  })
+
+  it.each(['logout', '401', 'expiry'])('rejects a PIN-exchanged relay QR on direct prepare and redeem immediately after %s', async (reason) => {
+    const { controller, database } = fixture()
+    await controller.configure({ enabled: true, port: await freePort(), bindAddress: '127.0.0.1' })
+    await signIn(controller)
+    await enableRelay(controller)
+    const qr = await controller.issuePairing()
+    expect(qr).toMatchObject({ version: 3, endpoint: controller.status().endpoint })
+    const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = controller.auth.exchangePin(controller.auth.pairingPin(qr.ticketId), true)
+    const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
+    const prepare = { ...context, deviceName: 'Phone' }
+    const { attemptId, recoverySecret } = controller.auth.prepare(prepare, true)
+    if (reason === 'logout') {
+      await controller.cloudLogout()
+    }
+    else if (reason === '401') {
+      vi.mocked(getCloudAccount).mockRejectedValueOnce(new Error('CLOUD_UNAUTHORIZED'))
+      await controller.refreshCloudAccount()
+    }
+    else {
+      relay.expire()
+      await vi.waitFor(() => expect(controller.status().cloudAccount).toBeNull())
+    }
+    expect(() => controller.auth.prepare(prepare)).toThrow('PAIRING_UNAVAILABLE')
+    expect(() => controller.auth.redeem({ ...context, attemptId, recoverySecret })).toThrow('PAIRING_UNAVAILABLE')
+    expect(database.prepare('SELECT state FROM pairing_tickets WHERE id = ?').get(ticketId)?.state).toBe('cancelled')
+  })
+
+  it('keeps a direct-only PIN and a completed v3 pairing across Cloud account changes', async () => {
+    const { controller, restart } = fixture()
+    vi.spyOn(addresses, 'selectPrivateNetworkAddresses').mockReturnValue({ lan: '127.0.0.1', tailscale: null })
+    await controller.configure({ enabled: true, port: await freePort() })
+    await signIn(controller)
+    await enableRelay(controller)
+    const { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret } = await controller.issuePairing()
+    const context = { serviceId, profileId, issuerInstanceId, ticketId, ticketSecret }
+    const { attemptId, recoverySecret } = controller.auth.prepare({ ...context, deviceName: 'Phone' }, true)
+    const bearer = deviceBearer(controller.auth.redeem({ ...context, attemptId, recoverySecret }, true))
+    controller.auth.confirm(bearer, true)
+    const device = controller.auth.authenticate(bearer)
+    await controller.configure({ enabled: true, channels: { ...controller.status().channels, relay: false } })
+    const direct = await controller.issuePairing()
+    expect(direct.version).toBe(1)
+    const pin = controller.auth.pairingPin(direct.ticketId)
+    await controller.cloudLogout()
+    vi.mocked(loginCloud).mockResolvedValueOnce({ ...session(), login: 'different', token: 'n'.repeat(43) })
+    await signIn(controller)
+    expect(controller.auth.exchangePin(pin)).toEqual(direct)
+    const current = await restart()
+    expect(current.auth.authenticate(bearer)).toEqual(device)
+  })
+
+  it.each(['revoked', 'paused'])('ignores a late %s response or relay expiry for a signed-out account after switching', async (result) => {
+    const { controller, stored } = fixture()
+    await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
+    await signIn(controller)
+    await enableRelay(controller)
+    const expire = relay.expire
+    const existing = controller.status().cloudAccount!
+    const verification = Promise.withResolvers<Awaited<ReturnType<typeof getCloudAccount>>>()
+    vi.mocked(getCloudAccount).mockReturnValueOnce(verification.promise)
+    const first = controller.refreshCloudAccount()
+    const duplicate = controller.refreshCloudAccount()
+    await controller.cloudLogout()
+    const next = { ...session(), login: 'different', token: 'n'.repeat(43) }
+    vi.mocked(loginCloud).mockResolvedValueOnce(next)
+    await signIn(controller)
+    await enableRelay(controller)
+    expire()
+    if (result === 'paused')
+      verification.resolve({ ...existing, relayPaused: true })
+    else
+      verification.reject(new Error('CLOUD_UNAUTHORIZED'))
+    await Promise.all([first, duplicate])
+    expect(getCloudAccount).toHaveBeenCalledTimes(1)
+    expect(controller.status()).toMatchObject({ cloudAccount: { login: next.login }, relay: { state: 'online' } })
+    expect(stored.get('cloud:profile')).toEqual(next)
+    relay.expire()
+    await vi.waitFor(() => expect(controller.status()).toMatchObject({ cloudAccount: null, cloudAuthorization: 'required', relay: null }))
+  })
+})
+
 describe('mobile connection configuration', () => {
   it('filters LAN and Tailscale independently, preserving preferences and the TLS key across restarts', async () => {
     vi.spyOn(addresses, 'selectPrivateNetworkAddresses').mockReturnValue({ lan: '127.0.0.1', tailscale: '::1' })
@@ -152,6 +355,7 @@ describe('mobile connection configuration', () => {
     await controller.configure({ enabled: true, channels: paused, port })
     await expect(controller.issuePairing()).rejects.toThrow('PAIRING_UNAVAILABLE')
     await signIn(controller)
+    await enableRelay(controller)
     const [host] = relay.hosts
     expect(host).toBeDefined()
     expect(controller.status()).toMatchObject({ channels: onlyRelay, endpoint: null, endpoints: { lan: null, tailscale: null }, state: 'listening', errorCode: null })
@@ -162,7 +366,7 @@ describe('mobile connection configuration', () => {
     const { serviceId, profileId, ticketId, expiresAt, spkiPin } = qr
     const pin = await handlers.get('privateNetwork.pairingPin')!({ ticketId })
     expect(pin).toEqual({ pin: expect.stringMatching(/^\d{8}$/) })
-    expect(vi.mocked(relayPost).mock.calls[0]?.slice(0, 3)).toEqual(['/v1/relay/pairings', { serviceId, profileId, ticketId, expiresAt, spkiPin }, relay.token])
+    expect(vi.mocked(cloudPost).mock.calls[0]?.slice(0, 3)).toEqual(['/v1/relay/pairings', { serviceId, profileId, ticketId, expiresAt, spkiPin }, relay.token])
     await handlers.get('privateNetwork.cancelPairing')!({ ticketId })
     expect(() => controller.auth.pairingPin(ticketId)).toThrow('PAIRING_UNAVAILABLE')
     const all = { lan: true, tailscale: true, relay: true }
@@ -174,21 +378,21 @@ describe('mobile connection configuration', () => {
     expect(relay.hosts.size).toBe(1)
     expect(relay.hosts.has(host!)).toBe(true)
     await expect(connectionInfo(direct.endpoint!)).resolves.toBe(200)
-    expect(vi.mocked(relayPost).mock.calls[1]?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId }, relay.token])
+    expect(vi.mocked(cloudPost).mock.calls[1]?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId }, relay.token])
     const off = { ...all, relay: false }
-    expect(await controller.configure({ enabled: true, channels: off })).toMatchObject({ endpoint: direct.endpoint, relay: { state: 'paused' } })
+    expect(await controller.configure({ enabled: true, channels: off })).toMatchObject({ endpoint: direct.endpoint, relay: null, cloudAccount: { login: relay.login } })
     expect(relay.hosts.size).toBe(0)
-    expect(stored.get('relay:profile')).toMatchObject({ token: relay.token })
+    expect(stored.get('cloud:profile')).toMatchObject({ token: relay.token })
     const next = await restart()
-    expect(next.status()).toMatchObject({ channels: off, relay: { state: 'paused' } })
+    expect(next.status()).toMatchObject({ channels: off, relay: null, cloudAccount: { login: relay.login } })
     expect(relay.hosts.size).toBe(0)
     expect(await next.configure({ enabled: true, channels: all })).toMatchObject({ relay: { state: 'online' }, spkiPin })
     const online = await next.issuePairing()
-    await next.relayLogout()
-    expect(next.status()).toMatchObject({ channels: off, relay: null, spkiPin, endpoint: direct.endpoint })
-    expect(stored.get('relay:profile')).toBeNull()
+    await next.cloudLogout()
+    expect(next.status()).toMatchObject({ channels: off, cloudAccount: null, relay: null, spkiPin, endpoint: direct.endpoint })
+    expect(stored.get('cloud:profile')).toBeNull()
     expect(relay.hosts.size).toBe(0)
-    expect(vi.mocked(relayPost).mock.calls.at(-1)?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId: online.ticketId }, relay.token])
+    expect(vi.mocked(cloudPost).mock.calls.at(-1)?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId: online.ticketId }, relay.token])
     await expect(connectionInfo(direct.endpoint!)).resolves.toBe(200)
   })
 
@@ -196,19 +400,20 @@ describe('mobile connection configuration', () => {
     const { controller } = fixture()
     const { endpoint } = await controller.configure({ enabled: true, port: await freePort(), bindAddress: '127.0.0.1' })
     await signIn(controller)
+    await enableRelay(controller)
     const pending = Promise.withResolvers<never>()
-    vi.mocked(relayPost).mockReturnValueOnce(pending.promise)
+    vi.mocked(cloudPost).mockReturnValueOnce(pending.promise)
     const qr = await controller.issuePairing()
     expect(qr).toMatchObject({ version: 3, endpoint, relayOrigin: relay.origin })
     const replacement = await controller.issuePairing()
     expect(() => controller.auth.pairingPin(qr.ticketId)).toThrow('PAIRING_UNAVAILABLE')
     const disabled = await controller.configure({ enabled: false })
     pending.reject(new Error('UNAVAILABLE'))
-    expect(disabled).toMatchObject({ state: 'disabled', endpoint: null, relay: { state: 'paused' }, channels: { relay: true } })
+    expect(disabled).toMatchObject({ state: 'disabled', endpoint: null, relay: null, cloudAccount: { login: relay.login }, channels: { relay: true } })
     expect(relay.hosts.size).toBe(0)
     expect(() => controller.auth.pairingPin(replacement.ticketId)).toThrow('PAIRING_UNAVAILABLE')
     await controller.close()
-    expect(vi.mocked(relayPost).mock.calls.map(([path, input]) => [path, (input as { ticketId: string }).ticketId])).toEqual([
+    expect(vi.mocked(cloudPost).mock.calls.map(([path, input]) => [path, (input as { ticketId: string }).ticketId])).toEqual([
       ['/v1/relay/pairings', qr.ticketId],
       ['/v1/relay/pairings/cancel', qr.ticketId],
     ])
@@ -218,45 +423,46 @@ describe('mobile connection configuration', () => {
     const { controller, stored, database } = fixture()
     database.exec('UPDATE private_network_state SET enabled = 1, lan_enabled = 0, tailscale_enabled = 0, relay_enabled = 1')
     const old = { ...session(), origin, token: 'x'.repeat(43) }
-    stored.set('relay:profile', old)
+    stored.set('cloud:profile', old)
     await controller.restore()
-    expect(controller.status()).toMatchObject({ relay: null, relayAuthorization: 'required', channels: { relay: false } })
+    expect(controller.status()).toMatchObject({ relay: null, cloudAuthorization: 'required', channels: { relay: false } })
     await expect(controller.issuePairing()).rejects.toThrow('PAIRING_UNAVAILABLE')
     expect(relay.hosts.size).toBe(0)
     await signIn(controller)
-    expect(stored.get('relay:profile')).toMatchObject({ origin: relay.origin, token: relay.token })
+    expect(stored.get('cloud:profile')).toMatchObject({ origin: relay.origin, token: relay.token })
+    await enableRelay(controller)
     expect(await controller.issuePairing()).toMatchObject({ version: 3, relayOrigin: relay.origin })
-    expect(vi.mocked(relayPost).mock.calls.every(([, , token]) => token !== old.token)).toBe(true)
-    expect(logoutRelay).not.toHaveBeenCalledWith(old)
+    expect(vi.mocked(cloudPost).mock.calls.every(([, , token]) => token !== old.token)).toBe(true)
+    expect(logoutCloud).not.toHaveBeenCalledWith(old)
   })
 
   it('keeps settings available during authorization and rejects duplicate and late attempts', async () => {
     const { controller, stored } = fixture()
     const channels = { lan: false, tailscale: false, relay: false }
     await controller.configure({ enabled: true, channels })
-    const late = Promise.withResolvers<RelaySession>()
-    vi.mocked(loginRelay).mockReturnValueOnce(late.promise)
-    await controller.relayLogin()
-    expect(controller.status()).toMatchObject({ relay: null, relayAuthorization: 'pending' })
-    await expect(controller.relayLogin()).rejects.toThrow('INVALID_REQUEST')
+    const late = Promise.withResolvers<CloudSession>()
+    vi.mocked(loginCloud).mockReturnValueOnce(late.promise)
+    await controller.cloudLogin()
+    expect(controller.status()).toMatchObject({ relay: null, cloudAuthorization: 'pending' })
+    await expect(controller.cloudLogin()).rejects.toThrow('INVALID_REQUEST')
     const port = await freePort()
-    expect(await controller.configure({ enabled: true, channels, port })).toMatchObject({ port, relayAuthorization: 'pending' })
-    await controller.cancelRelayLogin()
-    expect(vi.mocked(loginRelay).mock.calls[0]![1].aborted).toBe(true)
-    expect(controller.status().relayAuthorization).toBeNull()
+    expect(await controller.configure({ enabled: true, channels, port })).toMatchObject({ port, cloudAuthorization: 'pending' })
+    await controller.cancelCloudLogin()
+    expect(vi.mocked(loginCloud).mock.calls[0]![1].aborted).toBe(true)
+    expect(controller.status().cloudAuthorization).toBeNull()
     await signIn(controller)
     const stale = { ...session(), login: 'stale', token: 'z'.repeat(43) }
     late.resolve(stale)
-    await vi.waitFor(() => expect(logoutRelay).toHaveBeenCalledWith(stale))
-    expect(stored.get('relay:profile')).toMatchObject({ login: relay.login, token: relay.token })
-    expect(controller.status().relay).toEqual({ login: relay.login, state: 'online', tunnels: 1 })
-    expect(relay.hosts.size).toBe(1)
+    await vi.waitFor(() => expect(logoutCloud).toHaveBeenCalledWith(stale))
+    expect(stored.get('cloud:profile')).toMatchObject({ login: relay.login, token: relay.token })
+    expect(controller.status().cloudAccount?.login).toBe(relay.login)
+    expect(relay.hosts.size).toBe(0)
   })
 
   it('restores the prior credential when canceled during the vault write', async () => {
     const { controller, secrets, stored } = fixture()
     const expired = { ...session(), expiresAt: new Date(0).toISOString() }
-    stored.set('relay:profile', expired)
+    stored.set('cloud:profile', expired)
     await controller.restore()
     await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
     const writing = Promise.withResolvers<void>()
@@ -266,49 +472,50 @@ describe('mobile connection configuration', () => {
       await release.promise
       stored.set(key, value)
     })
-    await controller.relayLogin()
+    await controller.cloudLogin()
     await writing.promise
-    const canceled = controller.cancelRelayLogin()
+    const canceled = controller.cancelCloudLogin()
     release.resolve()
     await canceled
-    expect(stored.get('relay:profile')).toEqual(expired)
-    expect(controller.status()).toMatchObject({ relayAuthorization: null, relay: { state: 'expired' }, channels: { relay: false } })
+    expect(stored.get('cloud:profile')).toEqual(expired)
+    expect(controller.status()).toMatchObject({ cloudAuthorization: 'required', cloudAccount: null, channels: { relay: false } })
     expect(relay.hosts.size).toBe(0)
   })
 
-  it('aborts after five minutes, on disable and on shutdown without waiting for the browser', async () => {
+  it('aborts on timeout, explicit cancellation and shutdown, but not when inbound access is disabled', async () => {
     const { controller, stored } = fixture()
     await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
     vi.useFakeTimers()
     const waitForAbort = (_open: unknown, signal: AbortSignal) => new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     })
-    vi.mocked(loginRelay).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort)
-    await controller.relayLogin()
+    vi.mocked(loginCloud).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort)
+    await controller.cloudLogin()
     await vi.advanceTimersByTimeAsync(299_999)
-    expect(controller.status().relayAuthorization).toBe('pending')
+    expect(controller.status().cloudAuthorization).toBe('pending')
     await vi.advanceTimersByTimeAsync(1)
-    expect(controller.status().relayAuthorization).toBe('timeout')
-    await controller.relayLogin()
-    expect(await controller.configure({ enabled: false })).toMatchObject({ relay: null, relayAuthorization: null })
-    await controller.configure({ enabled: true })
-    await controller.relayLogin()
+    expect(controller.status().cloudAuthorization).toBe('timeout')
+    await controller.cloudLogin()
+    expect(await controller.configure({ enabled: false })).toMatchObject({ relay: null, cloudAuthorization: 'pending' })
+    expect(vi.mocked(loginCloud).mock.calls.at(-1)![1].aborted).toBe(false)
+    await controller.cancelCloudLogin()
+    await controller.cloudLogin()
     await controller.close()
-    expect(vi.mocked(loginRelay).mock.calls.map(([, signal]) => signal.aborted)).toEqual([true, true, true])
-    expect(stored.has('relay:profile')).toBe(false)
+    expect(vi.mocked(loginCloud).mock.calls.map(([, signal]) => signal.aborted)).toEqual([true, true, true])
+    expect(stored.has('cloud:profile')).toBe(false)
   })
 
   it('reports denial and failure without exposing provider errors and permits retry', async () => {
     const { controller } = fixture()
     await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
-    vi.mocked(loginRelay).mockRejectedValueOnce(new Error('RELAY_LOGIN_DENIED')).mockRejectedValueOnce(new Error('private details'))
-    await controller.relayLogin()
-    await vi.waitFor(() => expect(controller.status().relayAuthorization).toBe('denied'))
-    await controller.relayLogin()
-    await vi.waitFor(() => expect(controller.status().relayAuthorization).toBe('failed'))
+    vi.mocked(loginCloud).mockRejectedValueOnce(new Error('CLOUD_LOGIN_DENIED')).mockRejectedValueOnce(new Error('private details'))
+    await controller.cloudLogin()
+    await vi.waitFor(() => expect(controller.status().cloudAuthorization).toBe('denied'))
+    await controller.cloudLogin()
+    await vi.waitFor(() => expect(controller.status().cloudAuthorization).toBe('failed'))
     expect(JSON.stringify(controller.status())).not.toContain('private details')
     await signIn(controller)
-    expect(controller.status().relayAuthorization).toBeNull()
+    expect(controller.status().cloudAuthorization).toBeNull()
   })
 
   it('does not expose relay secrets or require an active account for direct connections', async () => {
@@ -316,15 +523,18 @@ describe('mobile connection configuration', () => {
     const port = await freePort()
     const { controller, stored } = fixture({ address: '127.0.0.1', port })
     const origin = 'https://cloud.uselexora.app'
-    stored.set('relay:profile', { origin, login: 'fixture', token: 'a'.repeat(43), expiresAt: new Date(0).toISOString() })
+    stored.set('cloud:profile', { origin, login: 'fixture', token: 'a'.repeat(43), expiresAt: new Date(0).toISOString() })
     await controller.restore()
-    const { relay, endpoint, spkiPin } = controller.status()
-    expect(relay).toEqual({ login: 'fixture', state: 'expired', tunnels: 0 })
+    const { endpoint, spkiPin } = controller.status()
+    expect(controller.status()).toMatchObject({ cloudAuthorization: 'required', cloudAccount: null, relay: null })
     expect(spkiPin).toMatch(/^sha256\//)
     await expect(connectionInfo(endpoint!)).resolves.toBe(200)
     await controller.configure({ enabled: false })
-    expect(await controller.configure({ enabled: true })).toMatchObject({ state: 'listening', endpoint, spkiPin, relay })
+    expect(await controller.configure({ enabled: true })).toMatchObject({ state: 'listening', endpoint, spkiPin, relay: null })
+    const ticket = await controller.issuePairing()
     await signIn(controller)
+    expect(controller.auth.pairingPin(ticket.ticketId)).toHaveProperty('pin')
+    await enableRelay(controller)
     expect(controller.status()).toMatchObject({ endpoint, spkiPin, relay: { state: 'online' }, channels: { relay: true } })
     await expect(connectionInfo(endpoint!)).resolves.toBe(200)
   })

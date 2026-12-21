@@ -65,7 +65,7 @@ async function copy(address: string) {
     </div>
     <div class="flex gap-3 items-center border-b border-b-solid border-b-border">
       <DesktopIcon :component="Cloud20Regular" :size="20" :class="status.relay?.state === 'online' ? 'text-accent-text' : 'text-muted'" />
-      <DesktopRelaySettings :status="status" :disabled="disabled" :act="act" @toggle="emit('channel', 'relay', $event)" />
+      <DesktopRelaySettings :status="status" :disabled="disabled" @toggle="emit('channel', 'relay', $event)" />
     </div>
     <NPopconfirm v-if="status.errorCode === 'TLS_IDENTITY_UNAVAILABLE'" @positive-click="act(() => api.resetIdentity({}))">
       <template #trigger>

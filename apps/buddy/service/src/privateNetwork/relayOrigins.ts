@@ -16,7 +16,7 @@ export function resolveRelayOrigins(development?: RelayEnvironment) {
   if (!development)
     return { cloud: 'https://cloud.uselexora.app', relay: 'https://relay.uselexora.app' }
   return {
-    cloud: origin(development.LEXORA_CLOUD_ORIGIN ?? 'http://127.0.0.1:3000', true),
+    cloud: origin(development.LEXORA_CLOUD_ORIGIN ?? 'http://127.0.0.1:9080', true),
     relay: origin(development.LEXORA_RELAY_ORIGIN ?? 'https://127.0.0.1:8443'),
   }
 }

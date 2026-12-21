@@ -20,6 +20,7 @@ import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.network.PinTarget
 import app.uselexora.mobile.network.RelaySession
 import app.uselexora.mobile.network.probePairingEndpoint
+import app.uselexora.mobile.network.relayFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,7 +39,7 @@ internal fun PairingDialog(prompt: PairingPrompt, close: () -> Unit) {
             title = { Text(mobileText(R.string.relay_title)) },
             text = { Text(mobileText(R.string.relay_pairing_login)) },
             dismissButton = { TextButton(onClick = close) { Text(mobileText(R.string.relay_cancel)) } },
-            confirmButton = { TextButton(modifier = Modifier.testTag("relay-submit"), onClick = prompt.signIn) { Text(mobileText(R.string.relay_sign_in)) } },
+            confirmButton = { TextButton(modifier = Modifier.testTag("relay-submit"), onClick = prompt.signIn) { Text(mobileText(R.string.pin_use_relay)) } },
         )
         is PairingPrompt.Manual -> ManualPairingDialog(prompt, close)
     }
@@ -57,13 +58,13 @@ private fun ConfirmationRow(label: String, checked: Boolean, enabled: Boolean, t
 private fun ManualPairingDialog(prompt: PairingPrompt.Manual, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var endpoint by remember { mutableStateOf("") }
-    var relay by remember { mutableStateOf(prompt.initialSession) }
+    var retryLabel by remember { mutableStateOf<Int?>(null) }
     var choices by remember { mutableStateOf(emptyList<PinTarget>()) }
     var selected by remember { mutableStateOf<PinTarget?>(null) }
     var failed by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val target = selected
-    val session = relay
+    val session = prompt.initialSession
     var confirmed by remember(target) { mutableStateOf(false) }
     var pin by remember(target) { mutableStateOf("") }
     fun <T> request(operation: () -> T, success: (T) -> Unit) {
@@ -71,7 +72,15 @@ private fun ManualPairingDialog(prompt: PairingPrompt.Manual, close: () -> Unit)
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching(operation) }
             busy = false
-            result.onSuccess(success).onFailure { failed = relayError(it) }
+            result.onSuccess(success).onFailure {
+                failed = relayError(it)
+                retryLabel = when (it.relayFailure()?.code) {
+                    "RELAY_LOGIN_REQUIRED" -> R.string.cloud_sign_in_again
+                    "RELAY_FORBIDDEN" -> R.string.relay_retry
+                    else -> return@onFailure
+                }
+                selected = null; choices = emptyList()
+            }
         }
     }
     fun lookup(account: RelaySession) {
@@ -81,16 +90,10 @@ private fun ManualPairingDialog(prompt: PairingPrompt.Manual, close: () -> Unit)
             selected = items.singleOrNull()
         }
     }
-    fun leaveRelay(then: () -> Unit) {
-        if (session == null) return then()
-        request({ runCatching { session.signOut() }; Unit }) {
-            choices = emptyList(); selected = null; relay = null
-            then()
-        }
-    }
-    LaunchedEffect(prompt) { prompt.initialSession?.let(::lookup) }
+    LaunchedEffect(prompt) { session?.let(::lookup) }
     AlertDialog(
-        onDismissRequest = { if (!busy) leaveRelay(close) },
+        properties = privateDialog,
+        onDismissRequest = { if (!busy) close() },
         title = { Text(mobileText(when {
             target != null -> R.string.pin_verify
             session != null -> R.string.pin_choose
@@ -123,7 +126,6 @@ private fun ManualPairingDialog(prompt: PairingPrompt.Manual, close: () -> Unit)
                                 }
                             }
                         }
-                        TextButton(enabled = !busy, onClick = { leaveRelay(prompt.signIn) }) { Text(mobileText(R.string.relay_sign_in_again)) }
                     }
                     else -> {
                         Text(mobileText(R.string.pin_direct_hint))
@@ -139,14 +141,16 @@ private fun ManualPairingDialog(prompt: PairingPrompt.Manual, close: () -> Unit)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = { leaveRelay(close) }) { Text(mobileText(R.string.relay_cancel)) } },
+        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text(mobileText(R.string.relay_cancel)) } },
         confirmButton = {
+            val retry = retryLabel
             when {
                 target != null -> TextButton(enabled = !busy && confirmed && pin.length == 8, modifier = Modifier.testTag("pin-submit"), onClick = {
                     val value = pin
                     pin = ""
                     request({ prompt.exchange(target, target.fingerprint, value) }) { prompt.ready(it, target.relay) }
                 }) { Text(mobileText(R.string.service_connect)) }
+                retry != null -> TextButton(enabled = !busy, onClick = prompt.signIn) { Text(mobileText(retry)) }
                 session != null -> TextButton(enabled = !busy, onClick = { lookup(session) }) { Text(mobileText(R.string.label_refresh)) }
                 else -> TextButton(enabled = !busy && endpoint.isNotBlank(), modifier = Modifier.testTag("pin-probe"), onClick = {
                     val address = endpoint.trim()

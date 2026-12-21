@@ -85,7 +85,7 @@ fun debugOrigin(name: String, fallback: String, allowLocalHttp: Boolean = false)
 
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     val fields = requireNotNull(variant.buildConfigFields)
-    fields.put("CLOUD_ORIGIN", debugOrigin("LEXORA_CLOUD_ORIGIN", "http://127.0.0.1:3000", allowLocalHttp = true))
+    fields.put("CLOUD_ORIGIN", debugOrigin("LEXORA_CLOUD_ORIGIN", "http://127.0.0.1:9080", allowLocalHttp = true))
     fields.put("RELAY_ORIGIN", debugOrigin("LEXORA_RELAY_ORIGIN", "https://127.0.0.1:8443"))
 }
 

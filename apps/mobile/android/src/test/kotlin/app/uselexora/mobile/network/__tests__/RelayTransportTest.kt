@@ -120,6 +120,67 @@ class RelayTransportTest {
         }
     }
 
+    @Test fun disablingAServiceAndSigningOutStopItsIndependentTransfersWithoutStoppingOtherRoutes() {
+        val connections = RelayTransports()
+        val respond = CountDownLatch(1)
+        MockWebServer().use { cloud ->
+            cloud.useHttps(HandshakeCertificates.Builder().heldCertificate(edge).build().sslSocketFactory(), false)
+            cloud.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path == "/v1/device") return MockResponse().setBody("direct")
+                    respond.await(8, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(429)
+                }
+            }
+            cloud.start(InetAddress.getByName(address), 0)
+            val client = OkHttpClient.Builder().sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager).build().routeCloud(cloud)
+            val enabled = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply { addAll(listOf("one", "two", "other")) }
+            fun session(id: String, token: Char) = RelaySession(JSONObject().put("origin", CLOUD_ORIGIN).put("login", "fixture-$token")
+                .put("token", token.toString().repeat(43)).put("expiresAt", Instant.now().plusSeconds(60).toString()),
+                client, connections.Owner(id) { enabled.contains(id) })
+            val first = session("one", 'a')
+            val second = session("two", 'a')
+            val other = session("other", 'b')
+            val pin = CertificatePinner.pin(core.certificate)
+            val download = first.transport("one", "profile", pin)
+            val upload = first.transport("one", "profile", pin)
+            val shared = second.transport("two", "profile", pin)
+            val separate = other.transport("other", "profile", pin)
+            val direct = PinnedTransport("https://$address:${cloud.port}", CertificatePinner.pin(edge.certificate))
+            fun start(transport: PinnedTransport): CompletableFuture<Throwable?> {
+                val request = CompletableFuture.supplyAsync { runCatching { transport.request("/v1/device").close() }.exceptionOrNull() }
+                assertEquals("/v1/relay/tickets", cloud.takeRequest(3, TimeUnit.SECONDS)?.path)
+                return request
+            }
+            fun assertStopped(transport: PinnedTransport) {
+                assertEquals("CONNECTION_CLOSED", assertThrows(ProtocolFailure::class.java) { transport.request("/v1/device").close() }.code)
+            }
+            try {
+                val inFlight = start(download)
+                val stillRunning = start(shared)
+                val unaffected = start(separate)
+                enabled.remove("one")
+                connections.disable("one", first)
+                assertNotNull(inFlight.get(2, TimeUnit.SECONDS))
+                assertStopped(download)
+                assertStopped(upload)
+                assertEquals("RELAY_DISABLED", assertThrows(ProtocolFailure::class.java) { first.transport("one", "profile", pin) }.code)
+                assertFalse(stillRunning.isDone)
+                enabled.remove("two")
+                connections.signOut(listOf(first.record()))
+                assertNotNull(stillRunning.get(2, TimeUnit.SECONDS))
+                assertStopped(shared)
+                assertEquals(3, cloud.requestCount)
+                respond.countDown()
+                assertEquals("RELAY_RATE_LIMITED", (unaffected.get(3, TimeUnit.SECONDS) as ProtocolFailure).code)
+                assertEquals("direct", direct.request("/v1/device").use { it.body!!.string() })
+            } finally {
+                respond.countDown()
+                listOf(download, upload, shared, separate, direct).forEach(PinnedTransport::close)
+            }
+        }
+    }
+
     private fun SSLSocket.expectDisconnect() {
         soTimeout = 2500
         try { assertEquals(-1, inputStream.read()) }

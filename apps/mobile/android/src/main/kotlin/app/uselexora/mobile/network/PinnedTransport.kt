@@ -29,8 +29,12 @@ internal class CoreTrust(private val expected: ByteArray?) : X509TrustManager {
     fun context(): SSLContext = SSLContext.getInstance("TLS").also { it.init(null, arrayOf(this), null) }
 }
 
-class PinnedTransport internal constructor(val endpoint: String?, pin: String, connectTimeoutSeconds: Long = 10, private val relay: RelaySocketFactory? = null) {
+class PinnedTransport internal constructor(
+    val endpoint: String?, pin: String, connectTimeoutSeconds: Long = 10,
+    private val relay: RelaySocketFactory? = null, private val permit: RelayTransports.Permit? = null,
+) {
     val usingRelay = relay != null
+    internal fun usesSession(session: RelaySession): Boolean = !closed.get() && permit?.session?.sameToken(session.record()) == true
     private val origin = if (usingRelay) "https://127.0.0.1" else connectionEndpoint(requireNotNull(endpoint))
     private val client: OkHttpClient
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -76,6 +80,7 @@ class PinnedTransport internal constructor(val endpoint: String?, pin: String, c
     }
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        permit?.release()
         cleanup.execute {
             relay?.close()
             client.dispatcher.cancelAll()

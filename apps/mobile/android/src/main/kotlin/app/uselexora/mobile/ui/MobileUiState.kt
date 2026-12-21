@@ -24,7 +24,7 @@ enum class MobileAction {
     Approvals, InspectOrphanDownloads, RecoverDownloads, Files, DraftAttachments, LocalFileRecords, AttachImages, AttachFile, TakePhoto, OpenResource, ResourceActions, MoreFiles,
     ChooseModel, ToggleFast, ApplyModel, ChooseExecution, ApplyExecution, ChooseSpace, Send,
     MoreHistory, Refresh, Reconnect, TaskControls, TaskQueue,
-    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, LoginRelay, RelayChanged, MessageActions, DismissNotice,
+    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, LoginCloud, EnableRelay, RelayChanged, MessageActions, DismissNotice,
     CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail, JumpToMessageBranch,
     StopRun, ReviewApproval, AnswerQuestion, OpenAttachment, RemoveAttachment,
 }
