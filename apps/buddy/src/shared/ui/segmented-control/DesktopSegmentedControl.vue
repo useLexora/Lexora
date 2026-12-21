@@ -1,14 +1,16 @@
 <script setup lang="ts" generic="T extends string | number">
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { NTab, NTabs } from 'naive-ui'
+import { computed } from 'vue'
 
 const props = defineProps<{
   options: readonly { label: string, value: T, disabled?: boolean }[]
+  compact?: boolean
   disabled?: boolean
 }>()
 defineSlots<{ option?: (slot: { option: (typeof props.options)[number] }) => unknown }>()
 const value = defineModel<T>({ required: true })
-const themeOverrides: GlobalThemeOverrides['Tabs'] = {
+const themeOverrides = computed<GlobalThemeOverrides['Tabs']>(() => ({
   colorSegment: 'var(--buddy-surface-subtle)',
   tabColorSegment: 'var(--buddy-surface-raised)',
   tabTextColorSegment: 'var(--buddy-text-secondary)',
@@ -18,8 +20,8 @@ const themeOverrides: GlobalThemeOverrides['Tabs'] = {
   tabFontWeight: '400',
   fontWeightStrong: '400',
   tabBorderRadius: 'var(--buddy-radius-micro)',
-  tabPaddingSmallSegment: '4px 12px',
-}
+  tabPaddingSmallSegment: props.compact ? '3px 8px' : '4px 12px',
+}))
 
 function select(next: string | number) {
   const option = props.options.find(option => option.value === next)

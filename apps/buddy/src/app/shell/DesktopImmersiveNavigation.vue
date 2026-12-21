@@ -12,7 +12,7 @@ import DesktopNavigationControls from './DesktopNavigationControls.vue'
 import DesktopNavigationIcon from './DesktopNavigationIcon.vue'
 
 const props = defineProps<{ bindings: DesktopShellBindings, visible: boolean }>()
-const emit = defineEmits<{ navigate: [id: string] }>()
+const emit = defineEmits<{ navigate: [id: string], openProfile: [] }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const navigation = computed(() => props.bindings.pages.navigation.value)
@@ -37,7 +37,7 @@ const pluginOptions = computed<DropdownOption[]>(() => {
 
 <template>
   <footer class="desktop-immersive-navigation flex-none border-t-1 border-r-1 border-t-solid border-r-solid border-t-border border-r-border bg-workspace-sidebar text-app-sidebar-fg" data-theme-surface="layout">
-    <DesktopNavigationControls v-slot="{ openPanel, setPanel, closePanel }" :bindings="bindings" presentation="immersive" :visible="visible">
+    <DesktopNavigationControls v-slot="{ openPanel, setPanel, closePanel }" :bindings="bindings" presentation="immersive" :visible="visible" @open-profile="emit('openProfile')">
       <nav class="flex min-w-0 flex-1 items-center justify-center">
         <DesktopNavigationButton v-for="entry in coreEntries" :key="entry.id" :entry="entry" icon-only dense @navigate="closePanel(); emit('navigate', $event)" />
         <NDropdown

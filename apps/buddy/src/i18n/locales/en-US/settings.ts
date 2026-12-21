@@ -503,6 +503,7 @@ export default {
   'desktop.settings.group.integrations': 'Integrations',
   'desktop.settings.group.system': 'System',
   'desktop.settings.category.general': 'General',
+  'desktop.settings.category.profile': 'Profile',
   'desktop.settings.category.appearance': 'Appearance',
   'desktop.settings.category.notifications': 'Notifications',
   'desktop.settings.category.proxy': 'Network proxy',

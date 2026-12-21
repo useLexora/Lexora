@@ -501,6 +501,7 @@ export default {
   'desktop.settings.group.integrations': '集成',
   'desktop.settings.group.system': '系统',
   'desktop.settings.category.general': '常规',
+  'desktop.settings.category.profile': '个人资料',
   'desktop.settings.category.appearance': '外观',
   'desktop.settings.category.notifications': '通知',
   'desktop.settings.category.proxy': '网络代理',
