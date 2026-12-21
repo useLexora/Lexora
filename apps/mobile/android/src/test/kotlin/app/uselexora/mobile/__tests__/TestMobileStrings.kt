@@ -9,8 +9,11 @@ import org.w3c.dom.Element
 
 internal object TestMobileStrings : MobileStringResources {
     private val catalogs = listOf("en" to "values", "zh" to "values-zh").associate { (language, directory) ->
-        language to DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/$directory/strings.xml"))
-            .documentElement.childNodes.let { nodes -> (0 until nodes.length).mapNotNull { nodes.item(it) as? Element }.associateBy { it.getAttribute("name") } }
+        val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        language to File("src/main/res/$directory").listFiles().orEmpty().filter { it.extension == "xml" }.flatMap { file ->
+            val nodes = parser.parse(file).documentElement.childNodes
+            (0 until nodes.length).mapNotNull { nodes.item(it) as? Element }
+        }.filter { it.tagName == "string" || it.tagName == "plurals" }.associateBy { it.getAttribute("name") }
     }
     private val strings = R.string::class.java.fields.associate { it.getInt(null) to it.name }
     private val plurals = R.plurals::class.java.fields.associate { it.getInt(null) to it.name }

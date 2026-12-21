@@ -11,6 +11,11 @@
     <string name="download_running">正在下载</string>
     <string name="download_verifying">正在校验文件</string>
     <string name="download_failed">下载失败</string>
+    <string name="download_service_busy">文件传输繁忙，请稍后重试。</string>
+    <string name="download_export_limit">服务的临时文件副本已达上限，请稍后重试。</string>
+    <string name="download_file_unavailable">文件暂时不可用，请刷新后重试。</string>
+    <string name="download_file_too_large">文件超出大小限制，请在桌面端查看。</string>
+    <string name="file_copy_failed">未能准备文件副本，请重试。</string>
     <string name="download_interrupted">已中断</string>
     <string name="download_pause">暂停下载</string>
     <string name="download_resume">继续下载</string>

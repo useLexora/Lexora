@@ -2518,7 +2518,7 @@ class MainActivity : ComponentActivity() {
         if (!downloadingResources.add(request)) return
         val panel = ui.taskFiles?.takeIf { it.items.any { item -> item.optString("resourceId") == resourceId } }
         if (panel != null) ui.taskFiles = panel.copy(transfers = panel.transfers + (resourceId to (panel.transfers[resourceId] ?: TaskFileTransferState()).copy(loading = true, error = null, retryAction = action)))
-        if (panel == null) showNotice(mobileText(R.string.file_preparing_copy))
+        val preparingNotice = if (panel == null) mobileText(R.string.file_preparing_copy).also(::showNotice) else null
         val followup = if (selectedTask != null && composer.isEnabled) JSONObject().put("id", store.newId()).put("partition", partition).put("scope", scope) else null
         val gallery = if (action == R.string.preview_action) ReaderMessagePhotos.gallery(ui.messages, resource) else null
         work {
@@ -2532,7 +2532,8 @@ class MainActivity : ComponentActivity() {
             }
             onUi {
                 downloadingResources.remove(request)
-                val failure = result.exceptionOrNull()?.let { MobileFailurePresentation.message(MobileOperationFailure.from(it)) }
+                if (downloadingResources.isEmpty() && ui.notice == preparingNotice) ui.notice = ""
+                val failure = result.exceptionOrNull()?.let { MobileFailurePresentation.fileMessage(MobileOperationFailure.from(it)) }
                 val latest = ui.taskFiles
                 if (partition == owner.partition && panel != null && latest?.id == panel.id) ui.taskFiles = latest.copy(transfers = latest.transfers +
                     (resourceId to TaskFileTransferState(error = failure, localCopy = result.isSuccess, retryAction = action)))

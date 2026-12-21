@@ -11,6 +11,11 @@
     <string name="download_running">Downloading</string>
     <string name="download_verifying">Verifying file</string>
     <string name="download_failed">Download failed</string>
+    <string name="download_service_busy">File transfers are busy. Try again shortly.</string>
+    <string name="download_export_limit">The service has reached its temporary file copy limit. Try again later.</string>
+    <string name="download_file_unavailable">The file is unavailable. Refresh and try again.</string>
+    <string name="download_file_too_large">The file exceeds the size limit. Open it on the desktop.</string>
+    <string name="file_copy_failed">Could not prepare a file copy. Try again.</string>
     <string name="download_interrupted">Interrupted</string>
     <string name="download_pause">Pause download</string>
     <string name="download_resume">Resume download</string>

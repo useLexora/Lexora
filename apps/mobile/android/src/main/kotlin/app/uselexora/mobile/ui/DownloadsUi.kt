@@ -172,9 +172,7 @@ private fun DownloadDetail(record: DownloadRecord, onAction: ((DownloadUiAction,
 private fun DownloadDestinationLabel(record: DownloadRecord) = DetailField(R.string.download_location,
     mobileText(if (record.customFolder) R.string.download_selected_location else R.string.download_default_folder))
 
-private fun downloadErrorLabel(code: String) = when (code) {
-    "VERSION_CHANGED", "CONTENT_HASH_MISMATCH" -> R.string.mobile_content_changed_or_verification_failed_load_it_again
-    "RESOURCE_UNAVAILABLE", "OBJECT_DELETED" -> R.string.error_resource_unavailable
+private fun downloadErrorLabel(code: String) = fileErrorLabel(code) ?: when (code) {
     "SERVICE_UNREACHABLE", "NOT_CONNECTED", "CONNECTION_CLOSED", "TIMEOUT" -> R.string.error_service_unreachable
     "LOCAL_STORAGE_FAILED", "DOWNLOAD_DIRECTORY_REQUIRED" -> R.string.download_destination_failed
     "NOT_AUTHORIZED" -> R.string.error_not_authorized

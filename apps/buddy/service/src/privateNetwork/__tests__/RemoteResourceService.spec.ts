@@ -6,6 +6,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { PRIVATE_NETWORK_LIMITS as limits } from '../../../../shared/privateNetwork/limits'
+import { projectProductError } from '../../../../shared/productProtocol/errors'
 import { ArtifactService } from '../../artifacts/ArtifactService'
 import { createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
 import { ProductQueries } from '../../productProtocol/ProductQueries'
@@ -35,10 +37,15 @@ async function fixture() {
   const paths = new BuddyDataPaths(root)
   const workspace = paths.conversationWorkspace('task-1')
   await mkdir(workspace, { recursive: true })
-  const source = join(workspace, 'result.txt')
-  await writeFile(source, 'original bytes')
   const artifacts = createArtifactRepository(database)
-  artifacts.save({ id: 'artifact', conversationId: 'task-1', currentPath: source, directoryRoot: workspace, directoryGrantId: 'task-1', relativePath: 'result.txt', kind: 'file', name: 'result.txt', mimeType: 'text/plain', sizeBytes: 14, sourceArtifactId: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+  async function addArtifact(id: string) {
+    const name = `${id}.txt`
+    const source = join(workspace, name)
+    await writeFile(source, 'original bytes')
+    artifacts.save({ id, conversationId: 'task-1', currentPath: source, directoryRoot: workspace, directoryGrantId: 'task-1', relativePath: name, kind: 'file', name, mimeType: 'text/plain', sizeBytes: 14, sourceArtifactId: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+    return source
+  }
+  const source = await addArtifact('artifact')
   const artifactService = new ArtifactService({ repository: artifacts })
   const views = (actor: string) => new ProductQueries(database, actor, 'instance').views
   const options = { database, root, instanceId: 'instance', views, artifacts: artifactService }
@@ -71,7 +78,7 @@ async function fixture() {
     database.close()
     await rm(root, { recursive: true, force: true })
   })
-  return { database, root, source, service, prepare, get, restart, revoke: () => active = false }
+  return { database, root, source, service, prepare, get, restart, addArtifact, revoke: () => active = false }
 }
 
 describe('immutable authorized resource downloads', () => {
@@ -92,6 +99,32 @@ describe('immutable authorized resource downloads', () => {
     expect((await f.get(resource, { Range: 'bytes=14-' })).status).toBe(409)
     const changed = await f.prepare()
     expect(changed.contentVersion).not.toBe(resource.contentVersion)
+  })
+
+  it('keeps the first range ticket usable through a burst of distinct exports and rejects only at the export quota', async () => {
+    const f = await fixture()
+    const first = await f.prepare()
+    expect(await (await f.get(first, { Range: 'bytes=0-7' })).text()).toBe('original')
+    for (let start = 1; start < 256; start += 16) {
+      const ids = Array.from({ length: Math.min(16, 256 - start) }, (_, i) => `file-${start + i}`)
+      await Promise.all(ids.map(f.addArtifact))
+      await Promise.all(ids.map(id => f.prepare(`artifact:${id}`)))
+    }
+    expect(f.database.prepare('SELECT count(*) AS count FROM remote_exports WHERE state = \'ready\'').get()?.count).toBe(256)
+    await expect(f.prepare().catch(error => projectProductError(error))).resolves.toMatchObject({ code: 'RESOURCE_EXPORT_LIMIT', acceptance: 'not_accepted' })
+    expect(await (await f.get(first, { Range: 'bytes=8-' })).text()).toBe(' bytes')
+    f.database.prepare('UPDATE private_network_state SET last_observed_ms = ?').run(Date.parse(first.expiresAt) + 1)
+    await expect(f.prepare()).resolves.toMatchObject({ contentVersion: first.contentVersion })
+  })
+
+  it('enforces the shared byte budget independently of the device count and reports stale revisions', async () => {
+    const f = await fixture()
+    await expect(f.service.prepare({ resourceId: 'artifact:artifact', expectedVersion: 'stale' }, createLocalCommandPrincipal(f.database))
+      .catch(error => projectProductError(error))).resolves.toMatchObject({ code: 'VERSION_CHANGED' })
+    await f.prepare()
+    f.database.prepare(`INSERT INTO remote_exports (id,actor_id,data_generation,grant_generation,source_id,source_version,file_id,name,mime_type,size_bytes,state,expires_ms)
+      SELECT 'reserved',actor_id,data_generation,grant_generation,source_id,source_version,file_id,name,mime_type,?,'preparing',expires_ms FROM remote_exports LIMIT 1`).run(limits.resourceReservedBytes - 14)
+    await expect(f.prepare()).rejects.toMatchObject({ code: 'RESOURCE_EXPORT_LIMIT' })
   })
 
   it('does not export a substituted symlink outside the authorized workspace', async () => {

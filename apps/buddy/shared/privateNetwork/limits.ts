@@ -24,6 +24,11 @@ export const PRIVATE_NETWORK_LIMITS = Object.freeze({
   resourceFileBytes: 16 * 1024 ** 3,
   resourceDocumentBytes: 256 * 1024 ** 2,
   resourceReservedBytes: 32 * 1024 ** 3,
-  resourceStreams: 8,
+  resourceExportsPerDevice: 256,
+  resourcePreparations: 8,
+  resourceStreams: 32,
+  resourceStreamsPerDevice: 8,
+  resourceQueueSize: 32,
+  resourceQueueTimeoutMs: 3000,
   resourceLifetimeMs: 30 * 60 * 1000,
 })

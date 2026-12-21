@@ -21,9 +21,20 @@ internal fun MobileOperationFailure.connectionMessage(): String = when (code) {
     else -> mobileText(R.string.mobile_pairing_failed)
 }
 
+internal fun fileErrorLabel(code: String?): Int? = when (code) {
+    "LIMIT_EXCEEDED" -> R.string.download_service_busy
+    "RESOURCE_EXPORT_LIMIT" -> R.string.download_export_limit
+    "VERSION_CHANGED", "CONTENT_HASH_MISMATCH" -> R.string.mobile_content_changed_or_verification_failed_load_it_again
+    "RESOURCE_UNAVAILABLE", "OBJECT_DELETED" -> R.string.download_file_unavailable
+    "FILE_TOO_LARGE" -> R.string.download_file_too_large
+    else -> null
+}
+
 object MobileFailurePresentation {
     val NETWORK_UNAVAILABLE_NOTICE get() = mobileText(R.string.error_service_unreachable)
-    fun message(failure: MobileOperationFailure): String = when (failure.code) {
+    fun fileMessage(failure: MobileOperationFailure): String = fileErrorLabel(failure.code)?.let { mobileText(it) }
+        ?: message(failure, R.string.file_copy_failed)
+    fun message(failure: MobileOperationFailure, fallback: Int = R.string.error_unknown): String = when (failure.code) {
         "COMMAND_RESULT_UNKNOWN" -> mobileText(R.string.error_command_result_unknown)
         "DATA_GENERATION_CHANGED" -> mobileText(R.string.error_data_generation_changed)
         "NOT_CONNECTED" -> mobileText(R.string.error_not_connected)
@@ -63,6 +74,6 @@ object MobileFailurePresentation {
         "CONTENT_UNSUPPORTED" -> mobileText(R.string.error_content_unsupported)
         "LIMIT_EXCEEDED", "PAGE_TOO_LARGE" -> mobileText(R.string.error_sync_capacity)
         "SYNC_INVALID", "RESYNC_REQUIRED" -> mobileText(R.string.error_sync_interrupted)
-        else -> mobileText(R.string.error_unknown)
+        else -> mobileText(fileErrorLabel(failure.code) ?: fallback)
     }
 }
