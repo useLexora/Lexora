@@ -48,6 +48,63 @@ class DeviceRegistryInstrumentedTest {
             assertEquals(credential("second").toString(), store.read()!!.toString())
         } finally { store.clear() }
     }
+    @Test fun versionThreeNeedsNoFakeAddressAndDirectRecoveryKeepsTheSameAttemptAndCredential() {
+        val store = SecretStore(context, "test-relay-recovery-${UUID.randomUUID()}")
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val expiry = Instant.now().plusSeconds(120).toString()
+        val qr = JSONObject().put("format", "lexora-pairing").put("version", 3).put("relayOrigin", BuildConfig.CLOUD_ORIGIN)
+            .put("serviceId", "service").put("profileId", "profile").put("issuerInstanceId", "issuer")
+            .put("ticketId", "ticket").put("ticketSecret", "s".repeat(43)).put("expiresAt", expiry)
+            .put("spkiPin", CertificatePinner.pin(certificate.certificate))
+        val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
+        val pairing = PairingClient(store, schemas, BuildConfig.VERSION_NAME)
+        fun expect(code: String, operation: () -> Unit) {
+            try { operation(); fail("Expected a protocol failure") } catch (failure: ProtocolFailure) { assertEquals(code, failure.code) }
+        }
+        try {
+            expect("RELAY_LOGIN_REQUIRED") { pairing.start(qr.toString(), "Test phone") }
+            assertNull(store.read())
+            for (other in listOf("https://cloud.uselexora.app", "http://127.0.0.1:3000", "https://cloud.uselexora.app:444").filterNot { it == BuildConfig.CLOUD_ORIGIN }) {
+                val foreign = JSONObject(qr.toString()).put("relayOrigin", other)
+                expect("RELAY_ORIGIN_MISMATCH") { pairing.start(foreign.toString(), "Test phone") }
+            }
+            val invalid = JSONObject(qr.toString()).apply { remove("relayOrigin") }
+            expect("INVALID_PAIRING_CODE") { pairing.start(invalid.toString(), "Test phone") }
+            MockWebServer().use { server ->
+                server.useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory(), false)
+                server.start()
+                qr.put("endpoint", server.url("/").toString().trimEnd('/'))
+                fun info() = server.enqueue(MockResponse().setBody("{\"serviceId\":\"service\",\"profileId\":\"profile\"}"))
+                fun interrupted() = server.enqueue(MockResponse().setResponseCode(503).setBody("{\"error\":\"STORAGE_UNAVAILABLE\"}"))
+                info()
+                server.enqueue(MockResponse().setBody(JSONObject().put("attemptId", "attempt").put("recoverySecret", "r".repeat(43)).put("expiresAt", expiry).toString()))
+                interrupted()
+                expect("STORAGE_UNAVAILABLE") { pairing.start(qr.toString(), "Test phone") }
+                assertEquals("prepared", store.read()!!.getString("stage"))
+                val credential = JSONObject().put("deviceId", "device").put("credentialId", "credential").put("credentialSecret", "c".repeat(43))
+                    .put("grantGeneration", "1").put("expiresAt", expiry).put("absoluteExpiresAt", expiry)
+                info()
+                server.enqueue(MockResponse().setResponseCode(400).setBody("{\"error\":\"RECOVERY_REQUIRED\"}"))
+                server.enqueue(MockResponse().setBody(credential.toString()))
+                interrupted()
+                expect("STORAGE_UNAVAILABLE") { pairing.resume() }
+                val recorded = store.read()!!
+                assertEquals("credential_saved", recorded.getString("stage"))
+                assertFalse(recorded.has("relaySession"))
+                info(); interrupted()
+                expect("STORAGE_UNAVAILABLE") { pairing.resume() }
+                assertEquals(recorded.toString(), store.read()!!.toString())
+                val requests = (0 until server.requestCount).map { server.takeRequest() }
+                assertEquals(listOf("connection-info", "prepare", "redeem", "connection-info", "redeem", "recover", "confirm", "connection-info", "confirm"),
+                    requests.map { it.path!!.substringAfterLast('/') })
+                val recovery = JSONObject(requests[5].body.readUtf8())
+                assertEquals("attempt", recovery.getString("attemptId"))
+                assertFalse(recovery.has("ticketSecret"))
+                assertEquals(requests[6].getHeader("Authorization"), requests[8].getHeader("Authorization"))
+            }
+        } finally { store.clear() }
+    }
+
     @Test fun failedPairingWithAnotherComputerKeepsTheWorkingIdentityAndItsRecoveryState() {
         val store = SecretStore(context, "test-pairing-failure-${UUID.randomUUID()}")
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()

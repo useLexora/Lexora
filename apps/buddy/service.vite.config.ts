@@ -5,6 +5,7 @@ import { isBuiltin } from 'node:module'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
+import { relayEnvironment } from './relayEnvironment.ts'
 
 const externalPackages = new Set(['@earendil-works/pi-codemode', '@silvia-odwyer/photon-node', 'yauzl'])
 
@@ -65,7 +66,8 @@ function serviceResources(): Plugin {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  define: relayEnvironment(mode),
   plugins: [serviceResources()],
   ssr: { noExternal: true },
   build: {
@@ -85,4 +87,4 @@ export default defineConfig({
       output: { entryFileNames: '[name].mjs', format: 'es' },
     },
   },
-})
+}))

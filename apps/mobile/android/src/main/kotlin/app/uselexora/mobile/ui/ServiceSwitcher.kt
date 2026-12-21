@@ -59,7 +59,13 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(mobileText(R.string.label_connect_service), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = { close(); onAction(MobileAction.ShowDevices, null) }, modifier = Modifier.testTag("manage-services")) { Icon(Icons.Outlined.Settings, mobileText(R.string.label_manage_services), Modifier.size(21.dp)) }
-                if (state.devices.isNotEmpty()) IconButton(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) { Icon(Icons.Outlined.QrCodeScanner, mobileText(R.string.label_scan_to_connect_alternate), Modifier.size(21.dp)) }
+                if (state.devices.isNotEmpty()) {
+                    IconButton(onClick = { close(); onAction(MobileAction.PairWithPin, null) }, modifier = Modifier.testTag("pair-with-pin")) { Icon(Icons.Outlined.Dialpad, mobileText(R.string.pin_pair), Modifier.size(21.dp)) }
+                    IconButton(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) { Icon(Icons.Outlined.QrCodeScanner, mobileText(R.string.label_scan_to_connect_alternate), Modifier.size(21.dp)) }
+                }
+            }
+            if (state.hasPendingPairing) ActionRow(mobileText(R.string.pairing_resume), Icons.Outlined.Link, modifier = Modifier.padding(horizontal = 12.dp)) {
+                close(); onAction(MobileAction.ResumePairing, null)
             }
             if (state.devices.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 32.dp).testTag("service-empty-area"), contentAlignment = Alignment.Center) {
@@ -67,6 +73,9 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
                         Text(mobileText(R.string.service_scan_desktop_code), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                         Button(onClick = { close(); onAction(MobileAction.ScanDevice, null) }, modifier = Modifier.testTag("scan-service")) {
                             Text(mobileText(R.string.label_scan_to_connect))
+                        }
+                        TextButton(onClick = { close(); onAction(MobileAction.PairWithPin, null) }, modifier = Modifier.testTag("pair-with-pin")) {
+                            Text(mobileText(R.string.pin_pair))
                         }
                     }
                 }
@@ -101,6 +110,9 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
                                     connecting -> Row(Modifier.testTag("service-status-${device.id}"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                                         Text(mobileText(R.string.service_connecting), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    device.selected && recovery?.code in setOf("RELAY_LOGIN_REQUIRED", "RELAY_FORBIDDEN") -> ServiceConnectButton(device, R.string.relay_manage) {
+                                        close(); onAction(MobileAction.ShowDevices, null)
                                     }
                                     device.selected -> ServiceConnectButton(device, recovery?.scanLabel) {
                                         if (recovery?.scanLabel == null) connect() else { close(); onAction(MobileAction.ScanDevice, null) }

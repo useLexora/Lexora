@@ -11,6 +11,7 @@ import { encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { CommandAdmissionError } from '../commands/CommandAdmissionError'
 import { requireSqliteAuthority } from '../storage/sqliteAuthority'
 import { afterTransactionCommit, withTransaction } from '../storage/transaction'
+import { relayOrigins } from './relayOrigins'
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>
 export interface AuthenticatedDevice {
@@ -45,7 +46,7 @@ export class DeviceAuthorizationService {
     withTransaction(this.#database, () => this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\' AND issuer_instance_id != ?').run(options.serviceInstanceId))
   }
 
-  issue(endpoint: string | undefined, spkiPin: string, alternateEndpoint?: string, relayOrigin?: string) {
+  issue(endpoint: string | undefined, spkiPin: string, alternateEndpoint?: string, viaRelay = false) {
     this.sweep()
     return withTransaction(this.#database, () => {
       const now = this.#now()
@@ -53,7 +54,7 @@ export class DeviceAuthorizationService {
       const ticketSecret = secret()
       const qr = pairingQrSchema.parse({
         format: 'lexora-pairing',
-        version: relayOrigin ? 3 : alternateEndpoint ? 2 : 1,
+        version: viaRelay ? 3 : alternateEndpoint ? 2 : 1,
         serviceId: this.#identity.serviceId,
         profileId: this.#identity.profileId,
         issuerInstanceId: this.#identity.serviceInstanceId,
@@ -63,7 +64,7 @@ export class DeviceAuthorizationService {
         expiresAt: iso(now + limits.ticketLifetimeMs),
         ...(endpoint && { endpoint }),
         ...(alternateEndpoint && { alternateEndpoint }),
-        ...(relayOrigin && { relayOrigin }),
+        ...(viaRelay && { relayOrigin: relayOrigins.cloud }),
       })
       const pin = randomInt(100_000_000).toString().padStart(8, '0')
       this.#database.prepare('UPDATE pairing_tickets SET state = \'cancelled\' WHERE state = \'pending\'').run()

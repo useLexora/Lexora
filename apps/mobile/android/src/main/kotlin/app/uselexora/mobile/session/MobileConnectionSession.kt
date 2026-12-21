@@ -18,6 +18,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 
 enum class MobileConnectionPhase { Idle, Connecting, Retrying, Unavailable }
 
@@ -162,17 +163,19 @@ class MobileConnectionSession(
             return
         }
         val failure = MobileOperationFailure.from(result.exceptionOrNull() ?: ProtocolFailure("SERVICE_UNREACHABLE"))
-        if (failure.code != "SERVICE_UNREACHABLE") {
-            reconnectAllowed = false
+        val temporaryRelay = failure.code == "RELAY_UNAVAILABLE" || failure.code == "RELAY_RATE_LIMITED"
+        if (failure.code != "SERVICE_UNREACHABLE" && !temporaryRelay) {
+            if (failure.code != "RELAY_LOGIN_REQUIRED" && failure.code != "RELAY_FORBIDDEN") reconnectAllowed = false
             status(MobileConnectionPhase.Unavailable, failure)
             return
         }
-        status(MobileConnectionPhase.Retrying, null)
-        if (reconnectRequested) requestReconnect()
+        status(MobileConnectionPhase.Retrying, failure.takeIf { temporaryRelay })
+        if (reconnectRequested && !temporaryRelay) requestReconnect()
         else {
-            val delay = (1000L shl reconnectAttempts.coerceAtMost(4)).coerceAtMost(15000L)
+            val delay = if (failure.code == "RELAY_RATE_LIMITED") 15000L else (1000L shl reconnectAttempts.coerceAtMost(4)).coerceAtMost(15000L)
+            val jitter = if (temporaryRelay) Random.nextLong(delay / 10) else 0L
             reconnectAttempts++
-            handler.postDelayed(retry, delay)
+            handler.postDelayed(retry, delay + jitter)
         }
     }
     private fun attach(candidate: ProductClient, identity: ProductIdentity) {

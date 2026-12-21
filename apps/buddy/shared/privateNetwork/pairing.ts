@@ -18,7 +18,7 @@ export const pairingQrSchema = z.discriminatedUnion('version', [
   pairingQrBase.extend({ version: z.literal(2), alternateEndpoint: privateNetworkEndpointSchema }).strict(),
   pairingQrBase.extend({
     version: z.literal(3),
-    relayOrigin: privateNetworkEndpointSchema,
+    relayOrigin: z.string().max(2048).regex(/^(?:https:\/\/[^\s\\/?#@]+|http:\/\/127\.0\.0\.1(?::\d+)?)$/).refine(value => URL.parse(value)?.origin === value),
     endpoint: privateNetworkEndpointSchema.optional(),
     alternateEndpoint: privateNetworkEndpointSchema.optional(),
   }).strict().refine(value => !value.alternateEndpoint || !!value.endpoint),

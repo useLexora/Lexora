@@ -1,4 +1,5 @@
 import type { RuntimeRequestHandler } from '../../../../shared/runtime/rpcPeer'
+import type { RelaySession } from '../RelayHost'
 import { X509Certificate } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { request } from 'node:https'
@@ -9,10 +10,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openBuddyMigrationCandidate } from '../../storage/database'
 import * as addresses from '../privateNetworkAddress'
 import { PrivateNetworkController } from '../PrivateNetworkController'
-import { relayPost } from '../RelayHost'
+import { loginRelay, logoutRelay, relayPost } from '../RelayHost'
 
 const relay = vi.hoisted(() => ({
-  origin: 'https://cloud.example.org',
+  origin: 'https://cloud.uselexora.app' as const,
   login: 'fixture',
   token: 'a'.repeat(43),
   hosts: new Set<object>(),
@@ -21,8 +22,8 @@ vi.mock('../RelayHost', async (importOriginal) => {
   const original = await importOriginal<typeof import('../RelayHost')>()
   return {
     ...original,
-    loginRelay: async () => ({ origin: relay.origin, login: relay.login, token: relay.token, expiresAt: new Date(Date.now() + 60_000).toISOString() }),
-    logoutRelay: async () => {},
+    loginRelay: vi.fn(async () => session()),
+    logoutRelay: vi.fn(async () => {}),
     relayPost: vi.fn(async () => null),
     RelayHost: class {
       constructor() { relay.hosts.add(this) }
@@ -32,9 +33,19 @@ vi.mock('../RelayHost', async (importOriginal) => {
   }
 })
 
+function session(): RelaySession {
+  return { origin: relay.origin, login: relay.login, token: relay.token, expiresAt: new Date(Date.now() + 60_000).toISOString() }
+}
+
+async function signIn(controller: PrivateNetworkController) {
+  await controller.relayLogin()
+  await vi.waitFor(() => expect(controller.status().relay?.state).toBe('online'))
+}
+
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.clearAllMocks()
   relay.hosts.clear()
@@ -46,15 +57,17 @@ function fixture(legacy?: { address: string, port: number }) {
   if (legacy)
     database.prepare('UPDATE private_network_state SET enabled = 1, bind_address = ?, port = ?').run(legacy.address, legacy.port)
   const stored = new Map<string, unknown>()
+  const secrets = {
+    read: async (id: string) => stored.get(id) ?? null,
+    write: async (id: string, value: unknown) => { stored.set(id, structuredClone(value)) },
+  }
   const start = (serviceInstanceId: string) => new PrivateNetworkController({
     database,
     serviceId: 'service',
     profileId: 'profile',
     serviceInstanceId,
-    secrets: {
-      read: async id => stored.get(id) ?? null,
-      write: async (id, value) => { stored.set(id, structuredClone(value)) },
-    },
+    openExternal: async () => { throw new Error('Unexpected browser launch') },
+    secrets,
     connect: () => { throw new Error('Unexpected product connection') },
   })
   let controller = start('instance')
@@ -69,7 +82,7 @@ function fixture(legacy?: { address: string, port: number }) {
     database.close()
     rmSync(directory, { recursive: true, force: true })
   })
-  return { controller, database, stored, restart }
+  return { controller, database, stored, secrets, restart }
 }
 async function freePort() {
   const server = createServer()
@@ -82,7 +95,7 @@ async function freePort() {
 }
 function connectionInfo(endpoint: string) {
   return new Promise<number>((resolve, reject) => {
-    const req = request(`${endpoint}/v1/connection-info`, { rejectUnauthorized: false }, (response) => {
+    const req = request(`${endpoint}/v1/connection-info`, { agent: false, rejectUnauthorized: false }, (response) => {
       const certificate = new X509Certificate((response.socket as import('node:tls').TLSSocket).getPeerCertificate().raw)
       if (!certificate.checkIP(new URL(endpoint).hostname.replace(/^\[|\]$/g, ''))) {
         reject(new Error('Certificate does not cover the listener'))
@@ -138,7 +151,7 @@ describe('mobile connection configuration', () => {
     const port = await freePort()
     await controller.configure({ enabled: true, channels: paused, port })
     await expect(controller.issuePairing()).rejects.toThrow('PAIRING_UNAVAILABLE')
-    await controller.relayLogin({ origin: relay.origin, login: relay.login, password: 'test-password' })
+    await signIn(controller)
     const [host] = relay.hosts
     expect(host).toBeDefined()
     expect(controller.status()).toMatchObject({ channels: onlyRelay, endpoint: null, endpoints: { lan: null, tailscale: null }, state: 'listening', errorCode: null })
@@ -149,7 +162,7 @@ describe('mobile connection configuration', () => {
     const { serviceId, profileId, ticketId, expiresAt, spkiPin } = qr
     const pin = await handlers.get('privateNetwork.pairingPin')!({ ticketId })
     expect(pin).toEqual({ pin: expect.stringMatching(/^\d{8}$/) })
-    expect(vi.mocked(relayPost).mock.calls[0]?.slice(0, 4)).toEqual([relay.origin, '/v1/relay/pairings', { serviceId, profileId, ticketId, expiresAt, spkiPin }, relay.token])
+    expect(vi.mocked(relayPost).mock.calls[0]?.slice(0, 3)).toEqual(['/v1/relay/pairings', { serviceId, profileId, ticketId, expiresAt, spkiPin }, relay.token])
     await handlers.get('privateNetwork.cancelPairing')!({ ticketId })
     expect(() => controller.auth.pairingPin(ticketId)).toThrow('PAIRING_UNAVAILABLE')
     const all = { lan: true, tailscale: true, relay: true }
@@ -161,7 +174,7 @@ describe('mobile connection configuration', () => {
     expect(relay.hosts.size).toBe(1)
     expect(relay.hosts.has(host!)).toBe(true)
     await expect(connectionInfo(direct.endpoint!)).resolves.toBe(200)
-    expect(vi.mocked(relayPost).mock.calls[1]?.slice(0, 4)).toEqual([relay.origin, '/v1/relay/pairings/cancel', { ticketId }, relay.token])
+    expect(vi.mocked(relayPost).mock.calls[1]?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId }, relay.token])
     const off = { ...all, relay: false }
     expect(await controller.configure({ enabled: true, channels: off })).toMatchObject({ endpoint: direct.endpoint, relay: { state: 'paused' } })
     expect(relay.hosts.size).toBe(0)
@@ -175,14 +188,14 @@ describe('mobile connection configuration', () => {
     expect(next.status()).toMatchObject({ channels: off, relay: null, spkiPin, endpoint: direct.endpoint })
     expect(stored.get('relay:profile')).toBeNull()
     expect(relay.hosts.size).toBe(0)
-    expect(vi.mocked(relayPost).mock.calls.at(-1)?.slice(0, 4)).toEqual([relay.origin, '/v1/relay/pairings/cancel', { ticketId: online.ticketId }, relay.token])
+    expect(vi.mocked(relayPost).mock.calls.at(-1)?.slice(0, 3)).toEqual(['/v1/relay/pairings/cancel', { ticketId: online.ticketId }, relay.token])
     await expect(connectionInfo(direct.endpoint!)).resolves.toBe(200)
   })
 
   it('does not block a direct QR while Cloud discovery is unavailable and stops all channels on disable', async () => {
     const { controller } = fixture()
     const { endpoint } = await controller.configure({ enabled: true, port: await freePort(), bindAddress: '127.0.0.1' })
-    await controller.relayLogin({ origin: relay.origin, login: relay.login, password: 'test-password' })
+    await signIn(controller)
     const pending = Promise.withResolvers<never>()
     vi.mocked(relayPost).mockReturnValueOnce(pending.promise)
     const qr = await controller.issuePairing()
@@ -195,25 +208,125 @@ describe('mobile connection configuration', () => {
     expect(relay.hosts.size).toBe(0)
     expect(() => controller.auth.pairingPin(replacement.ticketId)).toThrow('PAIRING_UNAVAILABLE')
     await controller.close()
-    expect(vi.mocked(relayPost).mock.calls.map(([, path, input]) => [path, (input as { ticketId: string }).ticketId])).toEqual([
+    expect(vi.mocked(relayPost).mock.calls.map(([path, input]) => [path, (input as { ticketId: string }).ticketId])).toEqual([
       ['/v1/relay/pairings', qr.ticketId],
       ['/v1/relay/pairings/cancel', qr.ticketId],
     ])
+  })
+
+  it.each(['https://cloud.example.org', 'https://cloud.uselexora.app:8443'])('requires new authorization instead of using a session from %s', async (origin) => {
+    const { controller, stored, database } = fixture()
+    database.exec('UPDATE private_network_state SET enabled = 1, lan_enabled = 0, tailscale_enabled = 0, relay_enabled = 1')
+    const old = { ...session(), origin, token: 'x'.repeat(43) }
+    stored.set('relay:profile', old)
+    await controller.restore()
+    expect(controller.status()).toMatchObject({ relay: null, relayAuthorization: 'required', channels: { relay: false } })
+    await expect(controller.issuePairing()).rejects.toThrow('PAIRING_UNAVAILABLE')
+    expect(relay.hosts.size).toBe(0)
+    await signIn(controller)
+    expect(stored.get('relay:profile')).toMatchObject({ origin: relay.origin, token: relay.token })
+    expect(await controller.issuePairing()).toMatchObject({ version: 3, relayOrigin: relay.origin })
+    expect(vi.mocked(relayPost).mock.calls.every(([, , token]) => token !== old.token)).toBe(true)
+    expect(logoutRelay).not.toHaveBeenCalledWith(old)
+  })
+
+  it('keeps settings available during authorization and rejects duplicate and late attempts', async () => {
+    const { controller, stored } = fixture()
+    const channels = { lan: false, tailscale: false, relay: false }
+    await controller.configure({ enabled: true, channels })
+    const late = Promise.withResolvers<RelaySession>()
+    vi.mocked(loginRelay).mockReturnValueOnce(late.promise)
+    await controller.relayLogin()
+    expect(controller.status()).toMatchObject({ relay: null, relayAuthorization: 'pending' })
+    await expect(controller.relayLogin()).rejects.toThrow('INVALID_REQUEST')
+    const port = await freePort()
+    expect(await controller.configure({ enabled: true, channels, port })).toMatchObject({ port, relayAuthorization: 'pending' })
+    await controller.cancelRelayLogin()
+    expect(vi.mocked(loginRelay).mock.calls[0]![1].aborted).toBe(true)
+    expect(controller.status().relayAuthorization).toBeNull()
+    await signIn(controller)
+    const stale = { ...session(), login: 'stale', token: 'z'.repeat(43) }
+    late.resolve(stale)
+    await vi.waitFor(() => expect(logoutRelay).toHaveBeenCalledWith(stale))
+    expect(stored.get('relay:profile')).toMatchObject({ login: relay.login, token: relay.token })
+    expect(controller.status().relay).toEqual({ login: relay.login, state: 'online', tunnels: 1 })
+    expect(relay.hosts.size).toBe(1)
+  })
+
+  it('restores the prior credential when canceled during the vault write', async () => {
+    const { controller, secrets, stored } = fixture()
+    const expired = { ...session(), expiresAt: new Date(0).toISOString() }
+    stored.set('relay:profile', expired)
+    await controller.restore()
+    await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
+    const writing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.spyOn(secrets, 'write').mockImplementationOnce(async (key, value) => {
+      writing.resolve()
+      await release.promise
+      stored.set(key, value)
+    })
+    await controller.relayLogin()
+    await writing.promise
+    const canceled = controller.cancelRelayLogin()
+    release.resolve()
+    await canceled
+    expect(stored.get('relay:profile')).toEqual(expired)
+    expect(controller.status()).toMatchObject({ relayAuthorization: null, relay: { state: 'expired' }, channels: { relay: false } })
+    expect(relay.hosts.size).toBe(0)
+  })
+
+  it('aborts after five minutes, on disable and on shutdown without waiting for the browser', async () => {
+    const { controller, stored } = fixture()
+    await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
+    vi.useFakeTimers()
+    const waitForAbort = (_open: unknown, signal: AbortSignal) => new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    vi.mocked(loginRelay).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort).mockImplementationOnce(waitForAbort)
+    await controller.relayLogin()
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(controller.status().relayAuthorization).toBe('pending')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(controller.status().relayAuthorization).toBe('timeout')
+    await controller.relayLogin()
+    expect(await controller.configure({ enabled: false })).toMatchObject({ relay: null, relayAuthorization: null })
+    await controller.configure({ enabled: true })
+    await controller.relayLogin()
+    await controller.close()
+    expect(vi.mocked(loginRelay).mock.calls.map(([, signal]) => signal.aborted)).toEqual([true, true, true])
+    expect(stored.has('relay:profile')).toBe(false)
+  })
+
+  it('reports denial and failure without exposing provider errors and permits retry', async () => {
+    const { controller } = fixture()
+    await controller.configure({ enabled: true, channels: { lan: false, tailscale: false, relay: false } })
+    vi.mocked(loginRelay).mockRejectedValueOnce(new Error('RELAY_LOGIN_DENIED')).mockRejectedValueOnce(new Error('private details'))
+    await controller.relayLogin()
+    await vi.waitFor(() => expect(controller.status().relayAuthorization).toBe('denied'))
+    await controller.relayLogin()
+    await vi.waitFor(() => expect(controller.status().relayAuthorization).toBe('failed'))
+    expect(JSON.stringify(controller.status())).not.toContain('private details')
+    await signIn(controller)
+    expect(controller.status().relayAuthorization).toBeNull()
   })
 
   it('does not expose relay secrets or require an active account for direct connections', async () => {
     vi.spyOn(addresses, 'selectPrivateNetworkAddresses').mockReturnValue({ lan: '127.0.0.1', tailscale: null })
     const port = await freePort()
     const { controller, stored } = fixture({ address: '127.0.0.1', port })
-    const origin = 'https://cloud.example.org'
+    const origin = 'https://cloud.uselexora.app'
     stored.set('relay:profile', { origin, login: 'fixture', token: 'a'.repeat(43), expiresAt: new Date(0).toISOString() })
     await controller.restore()
     const { relay, endpoint, spkiPin } = controller.status()
-    expect(relay).toEqual({ login: 'fixture', origin, state: 'expired', tunnels: 0 })
+    expect(relay).toEqual({ login: 'fixture', state: 'expired', tunnels: 0 })
     expect(spkiPin).toMatch(/^sha256\//)
     await expect(connectionInfo(endpoint!)).resolves.toBe(200)
     await controller.configure({ enabled: false })
     expect(await controller.configure({ enabled: true })).toMatchObject({ state: 'listening', endpoint, spkiPin, relay })
+    await signIn(controller)
+    expect(controller.status()).toMatchObject({ endpoint, spkiPin, relay: { state: 'online' }, channels: { relay: true } })
+    await expect(connectionInfo(endpoint!)).resolves.toBe(200)
   })
 
   it('starts without a supplied address and keeps its TLS identity after disabling and reenabling', async () => {

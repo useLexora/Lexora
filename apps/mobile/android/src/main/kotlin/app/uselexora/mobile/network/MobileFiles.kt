@@ -205,7 +205,7 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         if (state.getString("state") == "receiving") {
             var confirmed = state.getLong("confirmedBytes")
             if (confirmed !in 0..file.length()) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-            connection.http(identity) { transport, credential ->
+            connection.http(identity, client) { transport, credential ->
                 localIO { RandomAccessFile(file, "r") }.use { input ->
                     localIO { input.seek(confirmed) }
                     while (confirmed < file.length()) {
@@ -444,7 +444,7 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         if (offset < 0 || offset > partial.length() || offset > size) offset = 0
         if (partial.exists() && partial.length() != offset) localIO { RandomAccessFile(partial, "rw").use { it.setLength(offset) } }
         localIO { localFiles.reserve(size - offset, record) }
-        connection.http(identity) { transport, credential ->
+        connection.http(identity, client) { transport, credential ->
             localIO { RandomAccessFile(partial, "rw") }.use { output ->
                 localIO { output.seek(offset) }
                 while (offset < size) {

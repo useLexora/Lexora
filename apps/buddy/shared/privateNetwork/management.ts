@@ -4,22 +4,7 @@ import { deviceProfileSchema, deviceStateSchema, pairingPinSchema, pairingQrSche
 
 export const pairedDeviceSchema = deviceStateSchema.extend({ profile: deviceProfileSchema.optional() }).strict()
 
-export const relayOriginSchema = z.url({ protocol: /^https$/ }).refine((value) => {
-  if (!URL.canParse(value))
-    return false
-  const url = new URL(value)
-  return url.href === `${url.origin}/`
-}).transform(value => new URL(value).origin)
-
-export const relayLoginSchema = z.strictObject({
-  origin: relayOriginSchema,
-  login: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_.-]{2,31}$/),
-  password: z.string().min(12).max(128),
-  invitation: z.string().trim().regex(/^[\w-]{43}$/).optional(),
-})
-
 const relayStatusSchema = z.strictObject({
-  origin: z.string(),
   login: z.string(),
   state: z.enum(['paused', 'connecting', 'online', 'offline', 'expired']),
   tunnels: z.number().int().nonnegative(),
@@ -40,13 +25,15 @@ export const privateNetworkStatusSchema = z.strictObject({
   spkiPin: privateNetworkPinSchema.nullable(),
   errorCode: z.enum(['CREDENTIAL_STORE_UNAVAILABLE', 'TLS_IDENTITY_UNAVAILABLE', 'ADDRESS_INVALID', 'ADDRESS_IN_USE', 'ADDRESS_UNAVAILABLE', 'LISTEN_FAILED']).nullable(),
   relay: relayStatusSchema.nullable().optional(),
+  relayAuthorization: z.enum(['pending', 'required', 'denied', 'timeout', 'failed']).nullable(),
 })
 const empty = z.object({}).strict()
 const result = z.object({ ok: z.literal(true) }).strict()
 export const privateNetworkManagement = {
   status: { method: 'privateNetwork.status', input: empty, response: privateNetworkStatusSchema },
   configure: { method: 'privateNetwork.configure', input: z.strictObject({ enabled: z.boolean(), channels: privateNetworkChannelsSchema.optional(), bindAddress: z.string().max(256).optional(), port: z.number().int().min(1).max(65535).optional() }), response: privateNetworkStatusSchema },
-  relayLogin: { method: 'privateNetwork.relayLogin', input: relayLoginSchema, response: result },
+  relayLogin: { method: 'privateNetwork.relayLogin', input: empty, response: result },
+  cancelRelayLogin: { method: 'privateNetwork.cancelRelayLogin', input: empty, response: result },
   relayLogout: { method: 'privateNetwork.relayLogout', input: empty, response: result },
   issuePairing: { method: 'privateNetwork.issuePairing', input: empty, response: pairingQrSchema },
   pairingPin: { method: 'privateNetwork.pairingPin', input: z.strictObject({ ticketId: productIdSchema }), response: pairingPinSchema },

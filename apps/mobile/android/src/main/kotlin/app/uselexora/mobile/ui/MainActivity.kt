@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.pm.PackageManager
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
@@ -45,6 +46,9 @@ import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.storage.TransferStore
 import app.uselexora.mobile.storage.panelIds
 import app.uselexora.mobile.network.MobileConnection
+import app.uselexora.mobile.network.RelayLoginBinding
+import app.uselexora.mobile.network.RelaySession
+import app.uselexora.mobile.network.relayOrigin
 import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.session.MobileConnectionSession
 import app.uselexora.mobile.session.AcceptedInputEcho
@@ -94,6 +98,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private val ui = MobileUiState()
+    private val relaySignIn by viewModels<RelaySignIn>()
     private val screenHistory = ArrayDeque<MobileScreen>()
     private var details by androidx.compose.runtime.mutableStateOf<Map<String, MobileMessageDetail>>(emptyMap())
     private val navigationStore by lazy { getSharedPreferences("mobile-navigation", MODE_PRIVATE) }
@@ -102,6 +107,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var schemas: ProtocolSchemas
     private lateinit var avatars: ReaderAvatars
     private lateinit var connection: MobileConnection
+    private var pairingActive = false
     private lateinit var transfers: TransferStore
     private lateinit var files: MobileFiles
     private lateinit var attachmentWork: ComposerAttachmentWork
@@ -252,7 +258,7 @@ class MainActivity : ComponentActivity() {
                 }
             })
         session = MobileConnectionSession(connection, schemas, getSystemService(ConnectivityManager::class.java), streamHandler,
-            enabled = { !demo && !disconnecting }, topic = { activeTopic }, work = ::work, onUi = ::onUi,
+            enabled = { !demo && !disconnecting && !pairingActive }, topic = { activeTopic }, work = ::work, onUi = ::onUi,
             metadataChanged = ::refreshDevices,
             allowHandoff = { NotificationSettings(this).read().watchEnabled },
             released = {
@@ -327,6 +333,7 @@ class MainActivity : ComponentActivity() {
             if (ui.screen == MobileScreen.Tasks) loadTaskPage()
         }
         if (savedIdentity.isFailure) ui.notice = mobileText(R.string.mobile_unable_to_read_the_phone_s_connection_identity_your)
+        if (state?.getBoolean("relaySignIn") == true && relaySignIn.pending == null) ui.notice = mobileText(R.string.relay_login_failed)
         restoreInput(); refreshPendingOperations()
         if (demo) {
             loadFixture()
@@ -407,6 +414,7 @@ class MainActivity : ComponentActivity() {
                         resultRunId = ui.resultRead?.onlyRun.takeIf { readerResumed && ui.conversationReady && !ui.historyDetached },
                         resultReadToken = ui.resultRead?.token.takeIf { readerResumed && ui.conversationReady && !ui.historyDetached }, onReadResult = ::readVisibleResult, onMessageAction = ::messageActions, onQuickAction = ::messageQuickAction, onResource = ::openResource, onLoadDetail = ::loadMessageDetail)
                 }
+                RelaySignInPanel(relaySignIn, readerResumed, connection, ::finishRelaySignIn)
             }
         }
         syncUi()
@@ -433,7 +441,7 @@ class MainActivity : ComponentActivity() {
             MobileAction.AddMember, MobileAction.RemoveMember, MobileAction.SelectBuddy -> payload?.let { changeMember(action, it) }
             MobileAction.ReturnLatest -> returnLatest()
             MobileAction.ExitHistoryInput -> conversationTarget?.let { scope = it.localKey; restoreInput() }
-            MobileAction.ClosePairing -> { ui.pairingPhase = null; ui.pairingError = "" }
+            MobileAction.ClosePairing -> { ui.pairingPhase = null; ui.pairingError = ""; ui.retryPairing = null; ui.pairingPrompt = null }
             MobileAction.NewTask -> newTask()
             MobileAction.OpenTask -> payload?.let(::openTask)
             MobileAction.OpenTaskQuestions -> payload?.let { task -> openTaskAt(task) { it.optInt("pendingQuestionCount") > 0 } }
@@ -450,6 +458,8 @@ class MainActivity : ComponentActivity() {
             MobileAction.ShowPending -> showRoot(MobileScreen.Workbench)
             MobileAction.ShowDevices -> { navigate(MobileScreen.Devices); refreshDevices() }
             MobileAction.ScanDevice -> IntentIntegrator(this).setCaptureActivity(PairingCaptureActivity::class.java).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt(mobileText(R.string.mobile_scan_the_pairing_qr_code_from_your_lexora_service)).setBeepEnabled(false).initiateScan()
+            MobileAction.PairWithPin -> if (!pairingActive) showPinPairing()
+            MobileAction.ResumePairing -> onPairingCode(null)
             MobileAction.SelectDevice -> payload?.optString("id")?.let(::switchDevice)
             MobileAction.ManageDevice -> payload?.optString("id")?.let(::manageDevice)
             MobileAction.Approvals -> showApprovals()
@@ -493,6 +503,15 @@ class MainActivity : ComponentActivity() {
             MobileAction.OpenOnDesktop -> openOnDesktop()
             MobileAction.ReadState -> selectedTask?.let { operations.readState(JSONObject(it.toString())) }
             MobileAction.Disconnect -> disconnect()
+            MobileAction.LoginRelay -> payload?.optString("id")?.let { startRelaySignIn(RelayDestination.Service(it)) }
+            MobileAction.RelayChanged -> if (payload?.optString("id") == connection.activeDeviceId()) {
+                ui.relayRevision++
+                if (client?.usingRelay == true || client?.isConnected != true) {
+                    session.invalidate()
+                    resumeConnection()
+                }
+                refreshDevices()
+            }
             MobileAction.MessageActions -> payload?.let(::messageActions)
             MobileAction.CopyMessage, MobileAction.EditMessage, MobileAction.ContinueMessage, MobileAction.RegenerateMessage, MobileAction.OpenMessageDetail, MobileAction.JumpToMessageBranch -> performMessageAction(action, payload)
             MobileAction.DismissNotice -> ui.notice = ""
@@ -734,7 +753,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         val devices = connection.savedDevices()
-        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint, it.selected, it.selected && client?.isConnected == true, platform = it.platform) }
+        ui.hasPendingPairing = connection.hasPendingPairing()
+        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint ?: mobileText(R.string.relay_title), it.selected,
+            it.selected && client?.isConnected == true, platform = it.platform, usingRelay = it.selected && client?.usingRelay == true) }
         val selected = devices.firstOrNull { it.selected }
         ui.deviceLabel = selected?.name ?: mobileText(R.string.label_connect_service)
         ui.devicePlatform = selected?.platform
@@ -1772,18 +1793,18 @@ class MainActivity : ComponentActivity() {
                 message = if (current == null) {
                     mobileText(R.string.mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code)
                 } else {
-                    mobileText(
-                        R.string.mobile_address,
-                        current.getString("endpoint"),
-                        ui.connectionFailure?.connectionMessage() ?: mobileText(ui.workbenchServiceLabel),
-                    )
+                    val status = ui.connectionFailure?.connectionMessage() ?: mobileText(ui.workbenchServiceLabel)
+                    (current.opt("endpoint") as? String)?.let { mobileText(R.string.mobile_address, it, status) } ?: status
                 },
                 icon = Icons.Outlined.Dns,
                 selectable = true,
                 negative = MobileDialogAction(mobileText(R.string.review_close)),
-                positive = if (current != null && client?.isConnected != true) {
-                    MobileDialogAction(mobileText(ui.connectionFailure?.scanLabel ?: R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
-                } else null,
+                positive = when {
+                    current == null && ui.hasPendingPairing -> MobileDialogAction(mobileText(R.string.pairing_resume)) { handleAction(MobileAction.ResumePairing, null) }
+                    ui.connectionFailure?.code?.startsWith("RELAY_") == true -> MobileDialogAction(mobileText(R.string.relay_title)) { handleAction(MobileAction.ShowDevices, null) }
+                    current != null && client?.isConnected != true -> MobileDialogAction(mobileText(ui.connectionFailure?.scanLabel ?: R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
+                    else -> null
+                },
                 neutral = if (hasSaved) {
                     MobileDialogAction(
                         label = if (current == null) mobileText(R.string.mobile_cancel_pairing) else mobileText(R.string.mobile_unpair),
@@ -2153,6 +2174,7 @@ class MainActivity : ComponentActivity() {
         state.putString("partition", partition); state.putString("scope", scope); state.putString("topic", activeTopic)
         state.putString("task", selectedTask?.toString())
         state.putBoolean("reconnectAllowed", session.reconnectAllowed)
+        state.putBoolean("relaySignIn", relaySignIn.pending != null)
         super.onSaveInstanceState(state)
     }
     @Deprecated("Android activity result compatibility")
@@ -2699,27 +2721,88 @@ class MainActivity : ComponentActivity() {
         }
         syncUi()
     }
-    private fun onPairingCode(value: String) {
-        if (disconnecting) return
+    private fun startRelaySignIn(destination: RelayDestination) {
+        if (disconnecting || pairingActive || !foreground) return
+        try {
+            relaySignIn.start(this, destination, connection)
+            ui.pairingPrompt = null
+        } catch (error: Exception) { showNotice(relayError(error)) }
+    }
+    private fun finishRelaySignIn(attempt: RelaySignIn.Attempt) {
+        val account = attempt.session
+        val destination = attempt.destination
+        if (destination is RelayDestination.Service) {
+            if (account != null) handleAction(MobileAction.RelayChanged, JSONObject().put("id", destination.id))
+            return
+        }
+        try { connection.checkRelayLogin(attempt.binding) } catch (error: Exception) {
+            if (account != null) work { runCatching { account.signOut() } }
+            showNotice(relayError(error))
+            return
+        }
+        if (destination is RelayDestination.Scan) {
+            if (account == null) promptRelayPairing(destination.code)
+            else onPairingCode(destination.code, account, attempt.binding)
+        } else showPinPairing(account, attempt.binding)
+    }
+    private fun promptRelayPairing(value: String?) {
+        ui.pairingPrompt = PairingPrompt.Login { startRelaySignIn(RelayDestination.Scan(value)) }
+    }
+    private fun showPinPairing(account: RelaySession? = null, binding: RelayLoginBinding? = null) {
+        ui.pairingPrompt = PairingPrompt.Manual(account, { startRelaySignIn(RelayDestination.Pin) }, connection::pairingCode) { code, relay ->
+            onPairingCode(code, relay, binding)
+        }
+    }
+    private fun onPairingCode(value: String?, relay: RelaySession? = null, binding: RelayLoginBinding? = null) {
+        if (disconnecting || pairingActive) return
         rememberNavigation()
+        val flushed = input.flush()
         val previous = connection.activeDeviceId()
         val generation = session.invalidate()
+        pairingActive = true
+        ui.pairingPrompt = null; ui.retryPairing = null
         ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
         ui.pairingPhase = "verifying"; ui.pairingError = ""
         work {
-            try {
-                connection.pair(value)
-                onUi { if (generation == connectionGeneration) { if (ui.pairingPhase != null) ui.pairingPhase = "syncing"; ui.notice = ""; refreshDevices(); resumeConnection() } }
-            } catch (failure: Exception) {
-                onUi {
-                    if (generation == connectionGeneration) {
-                        val message = MobileOperationFailure.from(failure).connectionMessage()
-                        if (ui.pairingPhase != null) { ui.pairingPhase = "failed"; ui.pairingError = message }
-                        else ui.notice = message
-                        refreshDevices()
-                        if (previous != null && previous == connection.activeDeviceId()) resumeConnection()
-                    }
+            val result = runCatching {
+                flushed?.get()
+                if (relay != null && binding != null) connection.pairAfterLogin(value, relay, binding)
+                else if (value == null) connection.resumePairing(relay) ?: throw ProtocolFailure("PAIRING_EXPIRED")
+                else connection.pair(value, relay)
+            }
+            val failure = result.exceptionOrNull()?.let(MobileOperationFailure::from)
+            val origin = if (failure?.code == "RELAY_LOGIN_REQUIRED" || failure?.code == "RELAY_FORBIDDEN") runCatching {
+                if (value == null) connection.pendingRelayOrigin() else JSONObject(value).relayOrigin()
+            }.getOrNull() else null
+            onUi {
+                pairingActive = false
+                refreshDevices()
+                if (generation != connectionGeneration) {
+                    ui.pairingPhase = null
+                    if (!disconnecting && foreground && session.reconnectAllowed) resumeConnection()
+                    return@onUi
                 }
+                if (failure == null) {
+                    if (ui.pairingPhase != null) ui.pairingPhase = "syncing"
+                    ui.notice = ""; resumeConnection()
+                    return@onUi
+                }
+                val message = when (failure.code) {
+                    "NOT_AUTHORIZED", "DATA_GENERATION_CHANGED" -> mobileText(R.string.pairing_existing_invalid)
+                    else -> failure.connectionMessage()
+                }
+                if (ui.pairingPhase == null) ui.notice = message
+                else if (origin != null && failure.code == "RELAY_LOGIN_REQUIRED") {
+                    ui.pairingPhase = null
+                    promptRelayPairing(value)
+                } else {
+                    ui.pairingPhase = "failed"; ui.pairingError = message
+                    if (origin != null) ui.retryPairing = {
+                        ui.pairingPhase = null; ui.retryPairing = null
+                        promptRelayPairing(value)
+                    } else if (failure.code in setOf("SERVICE_UNREACHABLE", "RELAY_UNAVAILABLE", "RELAY_RATE_LIMITED")) ui.retryPairing = { onPairingCode(value, relay, binding) }
+                }
+                if (previous != null && previous == connection.activeDeviceId()) resumeConnection()
             }
         }
     }

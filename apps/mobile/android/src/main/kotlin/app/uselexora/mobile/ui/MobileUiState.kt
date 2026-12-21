@@ -20,11 +20,11 @@ enum class MobileAction {
     ShowMembers, AddMember, RemoveMember, SelectBuddy, ReturnLatest, ExitHistoryInput, ClosePairing,
     NewTask, OpenTask, OpenTaskQuestions, OpenRunningTask, OpenTaskResult, ShowTasks, ShowPending, ShowDevices,
     ShowWorkbench, ShowSpaces, OpenSpace, ChooseSpaceFilter, ShowTaskFilter, Back, ReviewTaskApproval,
-    ScanDevice, SelectDevice, ManageDevice,
+    ScanDevice, PairWithPin, ResumePairing, SelectDevice, ManageDevice,
     Approvals, InspectOrphanDownloads, RecoverDownloads, Files, DraftAttachments, LocalFileRecords, AttachImages, AttachFile, TakePhoto, OpenResource, ResourceActions, MoreFiles,
     ChooseModel, ToggleFast, ApplyModel, ChooseExecution, ApplyExecution, ChooseSpace, Send,
     MoreHistory, Refresh, Reconnect, TaskControls, TaskQueue,
-    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, MessageActions, DismissNotice,
+    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, LoginRelay, RelayChanged, MessageActions, DismissNotice,
     CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail, JumpToMessageBranch,
     StopRun, ReviewApproval, AnswerQuestion, OpenAttachment, RemoveAttachment,
 }
@@ -36,6 +36,7 @@ data class MobileDeviceItem(
     val selected: Boolean = false,
     val connected: Boolean = false,
     val platform: String? = null,
+    val usingRelay: Boolean = false,
 )
 
 enum class AttachmentRetry(val labelRes: Int) {
@@ -121,6 +122,10 @@ class MobileUiState {
     var anchorRequestId by mutableStateOf<String?>(null)
     var pairingPhase by mutableStateOf<String?>(null)
     var pairingError by mutableStateOf("")
+    internal var pairingPrompt by mutableStateOf<PairingPrompt?>(null)
+    internal var relayRevision by mutableStateOf(0)
+    internal var retryPairing by mutableStateOf<(() -> Unit)?>(null)
+    internal var hasPendingPairing by mutableStateOf(false)
     var incomingMaterial by mutableStateOf<IncomingMaterial?>(null)
     var importingMaterial by mutableStateOf(false)
     var materialError by mutableStateOf("")

@@ -167,7 +167,7 @@ class Downloads internal constructor(private val context: Context) {
                 id to source
             }
             try {
-                connection.http(identity) { transport, credential ->
+                connection.http(identity, client) { transport, credential ->
                     ticket.transport = transport
                     try { receive(ticket, spec) { offset, _, output, buffer ->
                         DownloadBytes.fetch(transport, credential, downloadId, spec, offset, output, buffer, ticket::check)

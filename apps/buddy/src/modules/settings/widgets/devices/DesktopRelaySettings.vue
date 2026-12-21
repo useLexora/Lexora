@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import type { PrivateNetworkStatus } from '@buddy-shared/privateNetwork/management'
-import { relayLoginSchema } from '@buddy-shared/privateNetwork/management'
-import { NButton, NFormItem, NInput, NPopconfirm, NSwitch } from 'naive-ui'
-import { computed, shallowRef } from 'vue'
+import { NButton, NPopconfirm, NSwitch } from 'naive-ui'
+import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
@@ -18,16 +16,24 @@ const emit = defineEmits<{ toggle: [value: boolean] }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const api = requireDesktopApi().localChat.privateNetwork
-const open = shallowRef(false)
-const register = shallowRef(false)
-const origin = shallowRef('')
-const login = shallowRef('')
-const password = shallowRef('')
-const invitation = shallowRef('')
+const pending = computed(() => props.status.relayAuthorization === 'pending')
+const expired = computed(() => props.status.relay?.state === 'expired' || props.status.relayAuthorization === 'required')
+const error = computed(() => {
+  const issue = props.status.relayAuthorization
+  return issue === 'timeout' || issue === 'failed' ? t(`desktop.settings.relay.${issue}`) : null
+})
 const description = computed(() => {
-  const { relay, channels, enabled } = props.status
+  const { relay, channels, enabled, relayAuthorization } = props.status
+  if (pending.value)
+    return t('desktop.settings.relay.pending')
+  if (relayAuthorization === 'denied')
+    return t('desktop.settings.relay.denied')
+  if (!enabled && (!relay || expired.value))
+    return t('desktop.settings.relay.allowFirst')
+  if (expired.value)
+    return t('desktop.settings.relay.expired')
   if (!relay)
-    return t(enabled ? 'desktop.settings.relay.signedOut' : 'desktop.settings.relay.allowFirst')
+    return t('desktop.settings.relay.signedOut')
   if (!channels.relay)
     return t('connections.disabled')
   if (!enabled)
@@ -35,32 +41,13 @@ const description = computed(() => {
   const state = relay.state === 'online' && relay.tunnels ? 'active' : relay.state
   return t(`desktop.settings.relay.${state}`)
 })
-const input = computed(() => relayLoginSchema.safeParse({
-  origin: origin.value.trim(),
-  login: login.value,
-  password: password.value,
-  invitation: register.value ? invitation.value : undefined,
-}).data)
-function close() {
-  password.value = ''
-  invitation.value = ''
-  register.value = false
-  open.value = false
-}
-async function submit() {
-  const request = input.value
-  if (!request || props.disabled || !props.status.enabled || props.status.relay)
-    return
-  if (await props.act(() => api.relayLogin(request)))
-    close()
-}
 </script>
 
 <template>
-  <DesktopSettingRow :label="t('desktop.settings.relay.title')" :description="description" toggle>
-    <template v-if="status.relay" #hint>
+  <DesktopSettingRow :label="t('desktop.settings.relay.title')" :description="description" :error="error" toggle>
+    <template v-if="status.relay && !pending" #hint>
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-        <span>{{ status.relay.login }} · {{ status.relay.origin }}</span>
+        <span>{{ status.relay.login }}</span>
         <NPopconfirm :positive-text="t('desktop.settings.relay.signOut')" :negative-text="t('common.cancel')" @positive-click="act(() => api.relayLogout({}))">
           <template #trigger>
             <NButton text size="tiny" :disabled="disabled" data-testid="relay-sign-out">
@@ -72,37 +59,13 @@ async function submit() {
       </div>
     </template>
     <template #default="{ controlAttrs }">
-      <NSwitch v-if="status.relay" v-bind="controlAttrs" data-testid="connection-channel-relay" :round="false" :value="status.channels.relay" :disabled="disabled" :aria-disabled="disabled" @update:value="emit('toggle', $event)" />
-      <NButton v-else size="small" :disabled="disabled || !status.enabled" :aria-describedby="controlAttrs['aria-describedby']" data-testid="relay-sign-in" @click="open = true">
-        {{ t('desktop.settings.relay.signIn') }}
+      <NButton v-if="pending" size="small" :disabled="disabled" :aria-describedby="controlAttrs['aria-describedby']" data-testid="relay-cancel-login" @click="act(() => api.cancelRelayLogin({}))">
+        {{ t('common.cancel') }}
       </NButton>
+      <NButton v-else-if="!status.relay || expired" size="small" :disabled="disabled || !status.enabled" :aria-describedby="controlAttrs['aria-describedby']" data-testid="relay-sign-in" @click="act(() => api.relayLogin({}))">
+        {{ t(expired ? 'desktop.settings.relay.signInAgain' : 'desktop.settings.relay.signIn') }}
+      </NButton>
+      <NSwitch v-else v-bind="controlAttrs" data-testid="connection-channel-relay" :round="false" :value="status.channels.relay" :disabled="disabled" :aria-disabled="disabled" @update:value="emit('toggle', $event)" />
     </template>
   </DesktopSettingRow>
-  <ContentWindowModal :show="open" preset="card" class="w-[min(26rem,calc(100vw-2rem))]" :title="t('desktop.settings.relay.title')" @update:show="close">
-    <form data-testid="relay-login-form" @submit.prevent="submit">
-      <p class="mt-0 mb-4 text-sm text-muted">
-        {{ t('desktop.settings.relay.hint') }}
-      </p>
-      <NFormItem :label="t('desktop.settings.relay.origin')">
-        <NInput v-model:value="origin" placeholder="https://…" />
-      </NFormItem>
-      <NFormItem :label="t('desktop.settings.relay.login')">
-        <NInput v-model:value="login" :placeholder="t('desktop.settings.relay.loginHint')" :maxlength="32" />
-      </NFormItem>
-      <NFormItem :label="t('desktop.settings.relay.password')">
-        <NInput v-model:value="password" type="password" show-password-on="click" :placeholder="t('desktop.settings.relay.passwordHint')" :maxlength="128" />
-      </NFormItem>
-      <NFormItem v-if="register" :label="t('desktop.settings.relay.invitation')">
-        <NInput v-model:value="invitation" type="password" :placeholder="t('desktop.settings.relay.invitation')" />
-      </NFormItem>
-      <div class="flex items-center justify-between gap-2">
-        <NButton text :disabled="disabled" @click="register = !register">
-          {{ t(register ? 'desktop.settings.relay.existing' : 'desktop.settings.relay.register') }}
-        </NButton>
-        <NButton type="primary" attr-type="submit" :disabled="disabled || !input || !status.enabled || !!status.relay">
-          {{ t(register ? 'desktop.settings.relay.create' : 'desktop.settings.relay.signIn') }}
-        </NButton>
-      </div>
-    </form>
-  </ContentWindowModal>
 </template>

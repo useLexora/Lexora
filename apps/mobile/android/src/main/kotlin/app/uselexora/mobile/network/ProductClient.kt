@@ -31,7 +31,8 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
     private var serviceTime: ServiceTime? = null
     private var capabilities = emptySet<String>()
     fun supports(method: String) = isConnected && method in capabilities
-    val endpoint: String get() = transport.endpoint
+    val endpoint: String? get() = transport.endpoint
+    val usingRelay: Boolean get() = transport.usingRelay
     internal fun reportDeviceProfile(version: String) {
         val profile = androidDeviceProfile(version)
         val schema = schemas.document.getJSONObject("pairing").getJSONObject("deviceProfileSchema")
@@ -92,7 +93,8 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (generation == connection) fail(ProtocolFailure("SERVICE_UNREACHABLE")) }
         })
-        ready.get(connectionTimeoutSeconds, TimeUnit.SECONDS)
+        try { ready.get(connectionTimeoutSeconds, TimeUnit.SECONDS) }
+        catch (failure: java.util.concurrent.ExecutionException) { throw failure.relayFailure() ?: failure }
         val requestStarted = SystemClock.elapsedRealtimeNanos()
         val result = call("initialize", ProductProtocol.initialize(version), connectionTimeoutSeconds)
         if (!socketOpen) throw ProtocolFailure("SERVICE_UNREACHABLE")

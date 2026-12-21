@@ -47,6 +47,11 @@ test('mobile connections can pair and revoke devices without manual addressing',
   await desktop.app.evaluate(({ shell }) => {
     globalThis.mobileReleaseUrls = []
     shell.openExternal = async (url) => {
+      const { origin, pathname, searchParams } = new URL(url)
+      if (pathname === '/v1/auth/authorize') {
+        globalThis.relayAuthorization = { origin, client: searchParams.get('client_id'), method: searchParams.get('code_challenge_method') }
+        return
+      }
       globalThis.mobileReleaseUrls.push(url)
     }
   })
@@ -70,9 +75,15 @@ test('mobile connections can pair and revoke devices without manual addressing',
   })
   const firstCode = await renderedCode()
   await settings.getByRole('button', { name: '登录并启用' }).click()
-  await expect(page.getByText('Cloud 服务地址', { exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByText('Cloud 服务地址', { exact: true })).toBeHidden()
+  await expect.poll(() => desktop.app.evaluate(() => globalThis.relayAuthorization)).toEqual({
+    origin: 'https://cloud.uselexora.app',
+    client: 'desktop',
+    method: 'S256',
+  })
+  await expect.poll(status).toMatchObject({ relayAuthorization: 'pending', relay: null })
+  await settings.getByTestId('relay-cancel-login').click()
+  await expect.poll(status).toMatchObject({ relayAuthorization: null, relay: null })
+  await expect.poll(renderedCode).toEqual(firstCode)
   await expect(code).toBeVisible()
   await pairingCode.getByRole('button', { name: '重新生成配对码' }).click()
   await expect.poll(renderedCode).not.toEqual(firstCode)
