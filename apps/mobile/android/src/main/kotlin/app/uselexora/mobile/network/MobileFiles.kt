@@ -450,10 +450,8 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
                 while (offset < size) {
                     val end = minOf(size - 1, offset + CHUNK_BYTES - 1)
                     transport.request("/v1/resources/${prepared.getString("downloadId")}", credential = credential, headers = mapOf("If-Match" to "\"$version\"", "Range" to "bytes=$offset-$end")).use { response ->
-                        if (response.code != 206 || response.header("ETag") != "\"$version\"" || response.header("Content-Range") != "bytes $offset-$end/$size") throw ProtocolFailure("RESOURCE_UNAVAILABLE")
-                        val body = response.body ?: throw ProtocolFailure("RESOURCE_UNAVAILABLE")
-                        if (body.contentLength() != end - offset + 1) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-                        val bytes = body.bytes(); if (bytes.size.toLong() != end - offset + 1) throw ProtocolFailure("RESOURCE_UNAVAILABLE")
+                        val bytes = DownloadBytes.rangeBody(response, version, offset, end, size).bytes()
+                        if (bytes.size.toLong() != end - offset + 1) throw ProtocolFailure("RESOURCE_UNAVAILABLE")
                         localIO { output.write(bytes); output.fd.sync() }; offset += bytes.size
                         record.put("confirmedBytes", offset); transfers.save(record)
                     }

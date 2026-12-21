@@ -16,6 +16,9 @@ import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { RelayPairingDenied } from './DeviceAuthorizationService'
 import { isPrivateNetworkAddress } from './PrivateNetworkTlsIdentity'
 
+const downloadRequests = limits.resourceStreams + limits.resourceQueueSize
+const maxSockets = limits.httpRequests + downloadRequests + limits.connections
+
 interface ConnectionTransport {
   send: (frame: string) => boolean
   close: () => void
@@ -42,6 +45,7 @@ export class PrivateNetworkServer {
   readonly #unsubscribe: { dispose: () => void }
   readonly #expiration: ReturnType<typeof setInterval>
   #inFlight = 0
+  #downloads = 0
   #closed = false
 
   constructor(options: PrivateNetworkServerOptions) {
@@ -99,9 +103,9 @@ export class PrivateNetworkServer {
       response.setHeader('Content-Security-Policy', 'default-src \'none\'; sandbox')
       void this.#handle(request, response, viaRelay).catch(error => this.#failure(response, error))
     })
-    server.maxConnections = limits.httpRequests + limits.connections
+    server.maxConnections = maxSockets
     server.on('connection', (socket) => {
-      if (this.#sockets.size >= limits.httpRequests + limits.connections) {
+      if (this.#sockets.size >= maxSockets) {
         socket.destroy()
         return
       }
@@ -221,11 +225,14 @@ export class PrivateNetworkServer {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse, viaRelay: boolean) {
-    if (this.#closed || this.#inFlight >= limits.httpRequests)
+    const route = request.url ?? ''
+    const download = route.startsWith('/v1/resources/') && (request.method === 'GET' || request.method === 'HEAD')
+    if (this.#closed || (download ? this.#downloads >= downloadRequests : this.#inFlight >= limits.httpRequests))
       throw new PrivateNetworkError('LIMIT_EXCEEDED')
-    this.#inFlight++
+    if (download)
+      this.#downloads++
+    else this.#inFlight++
     try {
-      const route = request.url ?? ''
       if (route.includes('?') || route.includes('#')) {
         this.#rate(request, viaRelay)
         throw new PrivateNetworkError('INVALID_REQUEST')
@@ -296,7 +303,9 @@ export class PrivateNetworkServer {
     }
     finally {
       this.#requests.delete(response)
-      this.#inFlight--
+      if (download)
+        this.#downloads--
+      else this.#inFlight--
     }
   }
 

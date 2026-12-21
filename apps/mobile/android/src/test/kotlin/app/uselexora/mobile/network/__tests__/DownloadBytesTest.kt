@@ -29,6 +29,11 @@ class DownloadBytesTest {
                 for (wrong in listOf(response().setResponseCode(200), response().setHeader("ETag", "other"), response().setHeader("Content-Range", "bytes 0-2/3"), response().setBody("wrong size"))) {
                     out.reset(); server.enqueue(wrong); assertThrows(ProtocolFailure::class.java) { fetch() }; assertEquals(0, out.size())
                 }
+                for ((status, code) in listOf(429 to "LIMIT_EXCEEDED", 412 to "VERSION_CHANGED", 401 to "NOT_AUTHORIZED", 404 to "RESOURCE_UNAVAILABLE")) {
+                    server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"$code"}"""))
+                    assertEquals(code, assertThrows(ProtocolFailure::class.java) { fetch() }.code)
+                    assertEquals(0, out.size())
+                }
                 assertEquals(1L, DownloadBytes.length(Long.MAX_VALUE - 1, Long.MAX_VALUE))
             } finally { transport.close() }
         }

@@ -170,6 +170,32 @@ describe('private TLS transport', () => {
     finally { close() }
   })
 
+  it('leaves HTTP capacity for queued downloads and device requests when all transfer slots are occupied', async () => {
+    const full = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let active = 0
+    const f = await fixture(async (request, response) => {
+      if (request.url === '/v1/resources/active') {
+        if (++active === limits.resourceStreams)
+          full.resolve()
+        await release.promise
+      }
+      response.writeHead(204).end()
+      return true
+    })
+    const token = pairedDevice(f)
+    const downloads = Array.from({ length: limits.resourceStreams }, () => f.call('/v1/resources/active', undefined, token))
+    try {
+      await full.promise
+      expect((await f.call('/v1/resources/queued', undefined, token)).status).toBe(204)
+      expect((await f.call('/v1/device', undefined, token)).status).toBe(200)
+    }
+    finally {
+      release.resolve()
+      await Promise.all(downloads)
+    }
+  })
+
   it('limits relay traffic by authenticated device, separating full-size attachment transfers and anonymous pairing', async () => {
     let received = 0
     const f = await fixture(async (request, response) => {

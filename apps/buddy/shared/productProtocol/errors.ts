@@ -43,8 +43,9 @@ export const PRODUCT_ERROR_CODES = [
 ] as const
 export const productErrorCodeSchema = z.enum(PRODUCT_ERROR_CODES)
 export type ProductErrorCode = z.infer<typeof productErrorCodeSchema>
+const rpcErrorCodeSchema = z.enum([...PRODUCT_ERROR_CODES, 'LIMIT_EXCEEDED', 'RESOURCE_EXPORT_LIMIT', 'VERSION_CHANGED', 'FILE_TOO_LARGE'])
 export const productErrorSchema = z.object({
-  code: productErrorCodeSchema,
+  code: rpcErrorCodeSchema,
   message: z.string().max(128),
   acceptance: z.enum(['not_accepted', 'unknown']),
   recovery: z.enum(['none', 'correct_request', 'initialize', 'refresh', 'query_command', 'reauthenticate']),
@@ -52,10 +53,10 @@ export const productErrorSchema = z.object({
 export type ProductError = z.infer<typeof productErrorSchema>
 
 export class ProductProtocolError extends Error {
-  readonly code: ProductErrorCode
+  readonly code: ProductError['code']
   readonly acceptance: ProductError['acceptance']
 
-  constructor(code: ProductErrorCode, acceptance: ProductError['acceptance'] = 'not_accepted') {
+  constructor(code: ProductError['code'], acceptance: ProductError['acceptance'] = 'not_accepted') {
     super(code)
     this.code = code
     this.acceptance = acceptance
@@ -63,7 +64,7 @@ export class ProductProtocolError extends Error {
 }
 
 export function projectProductError(error: unknown, commandDispatched = false, outcomeMayBeCommitted = false): ProductError {
-  const code = productErrorCodeSchema.safeParse(error instanceof ProductProtocolError ? error.code : error && typeof error === 'object' && 'code' in error ? error.code : null)
+  const code = rpcErrorCodeSchema.safeParse(error instanceof ProductProtocolError ? error.code : error && typeof error === 'object' && 'code' in error ? error.code : null)
   const safeCode = code.success ? code.data : 'INTERNAL_ERROR'
   const unknown = outcomeMayBeCommitted || safeCode === 'COMMAND_RESULT_UNKNOWN' || (error instanceof ProductProtocolError ? error.acceptance === 'unknown' : commandDispatched)
   return {

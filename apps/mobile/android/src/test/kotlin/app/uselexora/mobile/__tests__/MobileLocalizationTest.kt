@@ -6,6 +6,9 @@ import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.ApprovalReview
 import app.uselexora.mobile.protocol.ExecutionSettings
 import app.uselexora.mobile.protocol.MobileContentAdapter
+import app.uselexora.mobile.protocol.ProtocolFailure
+import app.uselexora.mobile.session.MobileOperationFailure
+import app.uselexora.mobile.ui.MobileFailurePresentation
 import app.uselexora.mobile.ui.ReaderProjection
 import app.uselexora.mobile.ui.ReaderSnapshot
 import org.json.JSONObject
@@ -28,6 +31,17 @@ class MobileLocalizationTest {
         assertEquals("0 tasks", mobileQuantity(R.plurals.mobile_tasks, 0))
         MobileStrings.language = "zh"
         assertEquals("2 个任务", mobileQuantity(R.plurals.mobile_tasks, 2))
+    }
+    @Test fun fileLimitsAndVersionChangesHaveSpecificRecoveryMessagesInBothLanguages() {
+        fun failure(code: String) = MobileOperationFailure.from(ProtocolFailure(code))
+        for (language in listOf("zh", "en")) {
+            MobileStrings.language = language
+            assertEquals(mobileText(R.string.download_export_limit), MobileFailurePresentation.fileMessage(failure("RESOURCE_EXPORT_LIMIT")))
+            assertEquals(mobileText(R.string.download_service_busy), MobileFailurePresentation.fileMessage(failure("LIMIT_EXCEEDED")))
+            assertEquals(mobileText(R.string.error_sync_capacity), MobileFailurePresentation.message(failure("LIMIT_EXCEEDED")))
+            assertEquals(mobileText(R.string.mobile_content_changed_or_verification_failed_load_it_again), MobileFailurePresentation.fileMessage(failure("VERSION_CHANGED")))
+            assertEquals(mobileText(R.string.file_copy_failed), MobileFailurePresentation.fileMessage(failure("INTERNAL_ERROR")))
+        }
     }
     @Test fun approvalParametersAndMessageContentAreNotTranslated() {
         MobileStrings.language = "en"

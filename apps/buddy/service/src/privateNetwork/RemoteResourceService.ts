@@ -15,9 +15,11 @@ import { fileStorage } from '../../../platform/filesystem/fileStorage'
 import { PRIVATE_NETWORK_LIMITS as limits } from '../../../shared/privateNetwork/limits'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
 import { resourceDownloadSchema } from '../../../shared/privateNetwork/resources'
+import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { createAttachmentPersistenceRepository } from '../storage/attachmentPersistenceRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
 import { withTransaction } from '../storage/transaction'
+import { ResourceConcurrency } from './ResourceConcurrency'
 import { indexSnapshot, snapshotFile, snapshotIdentity, verifiedRange } from './resourceSnapshot'
 
 interface ExportRow {
@@ -56,8 +58,7 @@ export class RemoteResourceService {
   readonly #reviews = new Map<string, number>()
   readonly #controllers = new Set<AbortController>()
   readonly #timer: ReturnType<typeof setInterval>
-  #preparing = 0
-  #streams = 0
+  readonly #concurrency = new ResourceConcurrency()
   #closed = false
 
   constructor(options: Options) {
@@ -79,13 +80,8 @@ export class RemoteResourceService {
   }
 
   prepare(input: z.infer<typeof resourcePrepareSchema>, principal: TrustedCommandPrincipal) {
-    if (this.#closed || this.#preparing >= limits.resourceStreams)
-      return Promise.reject(new PrivateNetworkError('LIMIT_EXCEEDED'))
-    this.#preparing++
-    const operation = this.#prepare(input, principal).finally(() => {
-      this.#preparing--
-      this.#operations.delete(operation)
-    })
+    const operation = this.#concurrency.prepare(() => this.#prepare(input, principal))
+      .finally(() => this.#operations.delete(operation))
     this.#operations.add(operation)
     return operation
   }
@@ -102,9 +98,26 @@ export class RemoteResourceService {
       return false
     if (!['GET', 'HEAD'].includes(request.method ?? ''))
       throw new PrivateNetworkError('INVALID_REQUEST')
-    if (this.#closed || this.#streams >= limits.resourceStreams)
-      throw new PrivateNetworkError('LIMIT_EXCEEDED')
-    const id = match[1]!
+    if (response.destroyed)
+      return true
+    const controller = new AbortController()
+    const disconnect = () => {
+      if (!response.writableFinished)
+        controller.abort()
+    }
+    response.once('close', disconnect)
+    this.#controllers.add(controller)
+    try {
+      await this.#concurrency.transfer(principal.actorId, controller.signal, () => this.#stream(match[1]!, request, response, principal, controller))
+      return true
+    }
+    finally {
+      this.#controllers.delete(controller)
+      response.off('close', disconnect)
+    }
+  }
+
+  async #stream(id: string, request: IncomingMessage, response: ServerResponse, principal: TrustedCommandPrincipal, controller: AbortController) {
     const row = this.#row(id)
     this.#authorize(row, principal)
     if (row.file_state !== 'ready' || row.state !== 'ready' || row.expires_ms <= this.#now() || !row.sha256)
@@ -122,16 +135,8 @@ export class RemoteResourceService {
       if (![start, end].every(Number.isSafeInteger) || start > end || end >= row.size_bytes)
         throw new PrivateNetworkError('RANGE_INVALID')
     }
-    this.#streams++
     this.#active.set(id, (this.#active.get(id) ?? 0) + 1)
-    const controller = new AbortController()
-    this.#controllers.add(controller)
     const timeout = setTimeout(() => controller.abort(), 60_000)
-    const disconnect = () => {
-      if (!response.writableFinished)
-        controller.abort()
-    }
-    response.once('close', disconnect)
     const authorization = setInterval(() => {
       try {
         this.#authorize(row, principal)
@@ -185,18 +190,14 @@ export class RemoteResourceService {
     }
     finally {
       await source?.close()
-      this.#controllers.delete(controller)
       clearTimeout(timeout)
       clearInterval(authorization)
-      response.off('close', disconnect)
-      this.#streams--
       const remaining = this.#active.get(id)! - 1
       if (remaining)
         this.#active.set(id, remaining)
       else this.#active.delete(id)
       this.sweep()
     }
-    return true
   }
 
   sweep(): void {
@@ -223,6 +224,7 @@ export class RemoteResourceService {
 
   async close(): Promise<void> {
     this.#closed = true
+    this.#concurrency.close()
     clearInterval(this.#timer)
     for (const controller of this.#controllers) controller.abort()
     await Promise.allSettled(this.#operations)
@@ -241,7 +243,7 @@ export class RemoteResourceService {
     const size = Number(resource.sizeBytes)
     const maxBytes = resource.kind === 'artifact' || resource.kind === 'attachment' ? limits.resourceFileBytes : limits.resourceDocumentBytes
     if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes)
-      throw new PrivateNetworkError('LIMIT_EXCEEDED')
+      throw new ProductProtocolError('FILE_TOO_LARGE')
     const directory = join(this.#options.root, 'managed-files', 'exports')
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const id = randomUUID()
@@ -267,8 +269,8 @@ export class RemoteResourceService {
       if (views.resource(input.resourceId)?.revision !== input.expectedVersion)
         throw new PrivateNetworkError('VERSION_CHANGED')
       const totals = database.prepare('SELECT COALESCE(SUM(size_bytes),0) AS bytes, COALESCE(SUM(actor_id = ?),0) AS count FROM remote_exports WHERE state IN (\'preparing\',\'ready\')').get(principal.actorId)!
-      if (Number(totals.count) >= limits.resourceStreams || Number(totals.bytes) + size > limits.resourceReservedBytes)
-        throw new PrivateNetworkError('LIMIT_EXCEEDED')
+      if (Number(totals.count) >= limits.resourceExportsPerDevice || Number(totals.bytes) + size > limits.resourceReservedBytes)
+        throw new ProductProtocolError('RESOURCE_EXPORT_LIMIT')
       const file = selected ? this.#files.get(selected.storedPath)! : this.#files.prepare({ actorId: principal.actorId, operationId: id, availableBytes: available, stagingDirectory: join(directory, 'staging'), ownerInstance: this.#options.instanceId, kind: 'export', targetOwnerId: id, path: join(directory, id), sizeBytes: size })
       if (selected && (!file || file.state !== 'ready' || file.sha256 !== input.expectedVersion))
         throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')

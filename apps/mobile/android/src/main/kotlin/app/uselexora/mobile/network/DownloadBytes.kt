@@ -4,6 +4,8 @@ import app.uselexora.mobile.protocol.ProtocolFailure
 import android.content.Context
 import app.uselexora.mobile.storage.LocalFiles
 import app.uselexora.mobile.storage.TransferStore
+import okhttp3.Response
+import okhttp3.ResponseBody
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
@@ -57,6 +59,16 @@ internal object DownloadBytes {
         check()
         return input.read() == -1 && MobileFiles.hex(digest.digest()) == hash
     }
+    fun rangeBody(response: Response, version: String, start: Long, end: Long, size: Long): ResponseBody {
+        if (response.code != 206) {
+            val code = runCatching { JSONObject(response.peekBody(4096).string()).optString("error") }.getOrNull()
+            throw ProtocolFailure(code?.takeIf { it in setOf("VERSION_CHANGED", "NOT_AUTHORIZED", "RESOURCE_UNAVAILABLE", "LIMIT_EXCEEDED") } ?: "RESOURCE_UNAVAILABLE")
+        }
+        val body = response.body ?: throw ProtocolFailure("RESOURCE_UNAVAILABLE")
+        if (response.header("ETag") != "\"$version\"") throw ProtocolFailure("VERSION_CHANGED")
+        if (response.header("Content-Range") != "bytes $start-$end/$size" || body.contentLength() != end - start + 1) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
+        return body
+    }
     fun fetch(transport: PinnedTransport, credential: String, downloadId: String, spec: DownloadSpec, offset: Long,
               output: OutputStream, buffer: ByteArray, check: () -> Unit) {
         if (!downloadId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
@@ -65,14 +77,7 @@ internal object DownloadBytes {
         val etag = "\"${spec.version}\""
         transport.request("/v1/resources/$downloadId", credential = credential, headers = mapOf("If-Match" to etag,
             "Range" to "bytes=$offset-$end", "Accept-Encoding" to "identity")).use { response ->
-            if (response.code != 206) {
-                val code = runCatching { JSONObject(response.peekBody(4096).string()).optString("error") }.getOrNull()
-                throw ProtocolFailure(code?.takeIf { it in setOf("VERSION_CHANGED", "NOT_AUTHORIZED", "RESOURCE_UNAVAILABLE", "LIMIT_EXCEEDED") } ?: "RESOURCE_UNAVAILABLE")
-            }
-            val body = response.body ?: throw ProtocolFailure("RESOURCE_UNAVAILABLE")
-            if (response.header("ETag") != etag) throw ProtocolFailure("VERSION_CHANGED")
-            if (response.header("Content-Range") != "bytes $offset-$end/${spec.size}" || body.contentLength() != n) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
-            val stream = body.byteStream()
+            val stream = rangeBody(response, spec.version, offset, end, spec.size).byteStream()
             copy(stream, output, n, buffer, check)
             if (stream.read() != -1) throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
         }
