@@ -6,6 +6,7 @@ import { useEventListener } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { contentOverlayTarget } from '@/platform/desktop/contentOverlay'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { getDirectSelectionReferenceTarget, useSelectionReferences } from './workbenchSelectionReferences'
 
@@ -106,7 +107,11 @@ export function useResourceSelectionQuote(options: {
 
   watch([options.viewId, options.ownerKey, options.visible, ownerDocument], close, { flush: 'sync' })
   useEventListener(ownerWindow, 'resize', close)
-  useEventListener(ownerWindow, 'blur', close)
+  useEventListener(ownerWindow, 'blur', () => {
+    // A native overlay takes focus on mouse down and handles its own dismissal.
+    if (!pending.value || !contentOverlayTarget(ownerDocument.value))
+      close()
+  })
   useEventListener(ownerDocument, 'keydown', (event: KeyboardEvent) => {
     if (event.key === 'Escape' || event.key === 'Tab')
       close()
