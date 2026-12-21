@@ -24,7 +24,7 @@ afterEach(async () => {
 describe('pi tool media persistence', () => {
   it('keeps one immutable binary snapshot through repeated reads, restart, deleted source and copied data root', async () => {
     const fixture = await createFixture()
-    let created = await fixture.open()
+    let created = await fixture.open(undefined, fixture.conversations, true)
     await fixture.turn(created, { name: 'read', arguments: { path: fixture.source } })
     const image = images(fixture.requests.at(-1)!).at(-1)!
     expect(Buffer.from(image.data, 'base64').subarray(0, 8)).toEqual(png.subarray(0, 8))
@@ -51,9 +51,9 @@ describe('pi tool media persistence', () => {
     expect(images(fixture.requests.at(-1)!)).toEqual([image, image])
   })
 
-  it('preserves the typed read result used by Code Mode and externalizes its emitted image', async () => {
+  it.each([false, true])('preserves the typed CodeMode read result and externalizes its emitted image (reader: %s)', async (nativeReader) => {
     const fixture = await createFixture()
-    const created = await fixture.open()
+    const created = await fixture.open(undefined, fixture.conversations, nativeReader)
     await fixture.turn(created, { name: 'codemode', arguments: { code: `const result = await tools.read({ path: ${JSON.stringify(fixture.source)} }); image(result);` } })
     expect(created.session.messages.findLast(message => message.role === 'toolResult')).toMatchObject({ toolName: 'codemode', isError: false, buddyToolMedia: { version: 1 } })
     expect(images(fixture.requests.at(-1)!)).toHaveLength(1)
@@ -146,7 +146,7 @@ async function createFixture() {
     blobs,
     requests,
     model,
-    async open(piSessionFile?: string, conversationsDirectory = conversations) {
+    async open(piSessionFile?: string, conversationsDirectory = conversations, nativeReader = false) {
       const created = await createIsolatedBuddySession({
         agentDir: join(root, 'agent'),
         canonicalRoot: root,
@@ -159,6 +159,7 @@ async function createFixture() {
         executionProfile: 'workspace_write',
         model,
         modelRuntime: runtime,
+        readImage: nativeReader ? async ({ images }) => ({ kind: 'native', images: [...images] }) : undefined,
         thinkingLevel: 'off',
         resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'empty' },
         inProcessExtensions: [{ name: CODEMODE_EXTENSION, factory: createCodemodeExtension({ mode: 'on', models: false }) }],

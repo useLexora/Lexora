@@ -55,7 +55,11 @@ export function createBuddyReadTool(cwd: string, options?: Pick<ReadToolOptions,
       }
       if (snapshot.kind === 'image' && readImage && context.model) {
         const result = await readImage({ operation: input.imagePurpose ?? 'understand', request: imageReadingRequest(context), question: input.imageQuestion ?? '', images: [{ reference: input.path, image: { type: 'image', data: snapshot.bytes.toString('base64'), mimeType: snapshot.mimeType } }], model: context.model, signal: signal ?? new AbortController().signal })
-        return imageReadingToolResult(result, [input.path], signal, writeImageMaterial)
+        const output = await imageReadingToolResult(result, [input.path], signal, writeImageMaterial)
+        const nativeImage = result.kind === 'native' && result.images[0]
+        if (nativeImage)
+          return { ...output, structuredContent: { ...nativeImage.image, note: nativeImage.note ?? '' } }
+        return output
       }
       const start = snapshot.kind === 'text' ? textFileReadStart(snapshot.text, input.offset, input.cursor) : undefined
       const cursorRead = snapshot.kind === 'text' && input.cursor !== undefined
