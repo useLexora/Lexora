@@ -56,13 +56,13 @@ export class RelayHost {
   readonly #session: CloudSession
   readonly #onExpired?: () => void
   readonly #identity: { serviceId: string, profileId: string }
-  readonly #accept: (socket: Duplex) => void
+  readonly #accept: (socket: Duplex, node: string) => void
   #state: RelayStatus['state'] = 'connecting'
   #generation?: AbortController
   #control?: Duplex
   #expiry?: ReturnType<typeof setTimeout>
 
-  constructor(auth: CloudSession, identity: { serviceId: string, profileId: string }, accept: (socket: Duplex) => void, onExpired?: () => void) {
+  constructor(auth: CloudSession, identity: { serviceId: string, profileId: string }, accept: (socket: Duplex, node: string) => void, onExpired?: () => void) {
     this.#session = cloudSessionSchema.parse(auth)
     this.#onExpired = onExpired
     this.#identity = identity
@@ -123,13 +123,13 @@ export class RelayHost {
       socket.destroy()
       throw new Error('RELAY_PROTOCOL')
     }
-    return socket
+    return { socket, origin: issued.origin }
   }
 
   async #open(signal: AbortSignal, id: string) {
     let tunnel: Duplex | undefined
     try {
-      const socket = await this.#connect(signal, id)
+      const { socket, origin } = await this.#connect(signal, id)
       if (signal.aborted || !this.#control || this.#control.destroyed || this.#tunnels.size >= 24) {
         socket.destroy()
         return
@@ -137,7 +137,7 @@ export class RelayHost {
       tunnel = socket
       this.#tunnels.add(socket)
       socket.once('close', () => this.#tunnels.delete(socket))
-      this.#accept(socket)
+      this.#accept(socket, new URL(origin).host)
     }
     catch (error) {
       tunnel?.destroy()
@@ -155,7 +155,7 @@ export class RelayHost {
       const active = AbortSignal.any([signal, generation.signal])
       let paused = false
       try {
-        const control = await this.#connect(active)
+        const { socket: control } = await this.#connect(active)
         if (active.aborted || control.destroyed) {
           control.destroy()
           throw new Error('RELAY_DISCONNECTED')

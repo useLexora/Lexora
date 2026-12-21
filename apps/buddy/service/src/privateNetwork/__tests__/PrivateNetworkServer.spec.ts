@@ -44,7 +44,7 @@ async function fixture(bytes?: PrivateNetworkServerOptions['bytes']) {
   const auth = new DeviceAuthorizationService({ database, serviceId: 'service', profileId: 'profile', serviceInstanceId: 'instance' })
   const server = new PrivateNetworkServer({ auth, identity: { serviceId: 'service', profileId: 'profile' }, tls, bytes, endpoints: () => [], connect: (identity, transport) => new ProductConnection({ ...transport, context: auth.context(identity), assertCurrent: () => auth.assertCurrent(identity), phase: () => 'ready', handlers: { 'conversations.list': { handle: () => ({ items: [], nextCursor: null }) } } }) })
   servers.push(server)
-  const endpoint = await server.listen('127.0.0.1', 0)
+  const endpoint = await server.listen('127.0.0.1', 0, 'lan')
   const call = (path: string, body?: unknown, bearer?: string, pin = tls.spkiPin, origin = endpoint) => new Promise<{ status: number, body: any }>((resolve, reject) => {
     const payload = Buffer.isBuffer(body) ? body : body === undefined ? undefined : JSON.stringify(body)
     const req = request(`${origin}${path}`, { method: Buffer.isBuffer(payload) ? 'PUT' : payload === undefined ? 'GET' : 'POST', ca: tls.certificate, checkServerIdentity: (host, cert) => {
@@ -65,8 +65,8 @@ async function fixture(bytes?: PrivateNetworkServerOptions['bytes']) {
   return { database, secrets, tls, auth, server, endpoint, call }
 }
 
-async function relayFixture(f: Awaited<ReturnType<typeof fixture>>) {
-  const relay = createServer(socket => f.server.acceptRelay(socket))
+async function relayFixture(f: Awaited<ReturnType<typeof fixture>>, node = 'relay.example.test') {
+  const relay = createServer(socket => f.server.acceptRelay(socket, node))
   relay.listen(0, '127.0.0.1')
   await once(relay, 'listening')
   const address = relay.address()
@@ -74,7 +74,7 @@ async function relayFixture(f: Awaited<ReturnType<typeof fixture>>) {
     throw new Error('Missing relay address')
   const origin = `https://127.0.0.1:${address.port}`
   const viaRelay = (path: string, body?: unknown, token?: string) => f.call(path, body, token, f.tls.spkiPin, origin)
-  return { viaRelay, close: () => relay.close() }
+  return { origin, viaRelay, close: () => relay.close() }
 }
 
 function pairedDevice(f: Awaited<ReturnType<typeof fixture>>) {
@@ -223,6 +223,50 @@ describe('private TLS transport', () => {
     }
     finally { close() }
   }, 30_000)
+
+  it('reports only live RPC routes per device across overlapping connections and listener changes', async () => {
+    const f = await fixture()
+    const relay = await relayFixture(f)
+    const phone = pairedDevice(f)
+    const tablet = pairedDevice(f)
+    const phoneId = f.auth.authenticate(phone).deviceId
+    const tabletId = f.auth.authenticate(tablet).deviceId
+    const viaRelay = { channel: 'relay', node: 'relay.example.test' }
+    async function open(origin: string, token: string) {
+      const socket = new WebSocket(`${origin.replace('https:', 'wss:')}/v1/rpc`, { ca: f.tls.certificate, headers: { Authorization: `Bearer ${token}` } })
+      await once(socket, 'open')
+      return socket
+    }
+    try {
+      expect((await relay.viaRelay('/v1/device', undefined, phone)).status).toBe(200)
+      expect(f.server.deviceRoutes().size).toBe(0)
+      const first = await open(f.endpoint, phone)
+      await open(f.endpoint, phone)
+      await open(relay.origin, tablet)
+      expect(f.server.deviceRoutes()).toEqual(new Map([[phoneId, [{ channel: 'lan' }]], [tabletId, [viaRelay]]]))
+      first.close()
+      await once(first, 'close')
+      const tunnel = await open(relay.origin, phone)
+      expect(f.server.deviceRoutes().get(phoneId)).toEqual([{ channel: 'lan' }, viaRelay])
+      await f.server.unlisten('127.0.0.1')
+      await expect.poll(() => f.server.deviceRoutes().get(phoneId)).toEqual([viaRelay])
+      const tailscale = await f.server.listen('127.0.0.1', 0, 'tailscale')
+      await open(tailscale, phone)
+      tunnel.close()
+      await expect.poll(() => f.server.deviceRoutes().get(phoneId)).toEqual([{ channel: 'tailscale' }])
+      f.auth.revoke(phoneId)
+      expect(f.server.deviceRoutes()).toEqual(new Map([[tabletId, [viaRelay]]]))
+      const next = await relayFixture(f, 'other.relay.example.test')
+      try {
+        const other = pairedDevice(f)
+        await open(next.origin, other)
+        expect(f.server.deviceRoutes().get(f.auth.authenticate(other).deviceId)).toEqual([{ channel: 'relay', node: 'other.relay.example.test' }])
+        expect(f.server.deviceRoutes().get(tabletId)).toEqual([viaRelay])
+      }
+      finally { next.close() }
+    }
+    finally { relay.close() }
+  })
 
   it('returns 429 rather than an authorization failure when the WebSocket slot limit is reached', async () => {
     const f = await fixture()

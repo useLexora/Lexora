@@ -9,11 +9,13 @@ import runtime from '../assets/runtime.webp'
 import ssh from '../assets/ssh.webp'
 import tablet from '../assets/tablet.webp'
 import wsl from '../assets/wsl.webp'
+import { mobileRouteLayout } from '../model/connectionGraph'
 import ConnectionComputer from './ConnectionComputer.vue'
 
 const props = defineProps<{
   item: ConnectionNode
   point: Point
+  hub: Point
   selected: boolean
   match: boolean
   dim: boolean
@@ -24,10 +26,14 @@ const emit = defineEmits<{ select: [], start: [event: PointerEvent] }>()
 const images = { mobile, tablet, ssh, wsl, runtime }
 const art = computed(() => 'tablet' in props.item && props.item.tablet ? 'tablet' : props.item.kind)
 const label = computed(() => `${props.item.name} · ${props.item.description}`)
+const route = computed(() => mobileRouteLayout(props.point, props.hub, art.value === 'tablet'))
+const relayNode = computed(() => props.item.kind === 'mobile' ? props.item.relayNode : undefined)
+const nodeName = computed(() => relayNode.value?.replace(/\.relay\.uselexora\.app$/, ''))
+const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayNode.value)
 </script>
 
 <template>
-  <NTooltip :delay="360" :disabled="item.kind !== 'runtime'" class="pointer-events-none">
+  <NTooltip :delay="360" :disabled="!hint" class="pointer-events-none">
     <template #trigger>
       <button
         type="button" class="map-node absolute grid place-items-center p-0 border-0 bg-transparent text-fg cursor-pointer ui-focus-ring"
@@ -48,6 +54,15 @@ const label = computed(() => `${props.item.name} · ${props.item.description}`)
           </span>
           <span v-else class="dot absolute bottom-1 right-0" />
         </template>
+        <span
+          v-if="item.kind === 'mobile' && item.status === 'active'"
+          class="route absolute grid justify-items-center whitespace-nowrap rounded-micro border border-solid border-border bg-raised px-2 py-0.5 text-xs font-600 text-accent-text"
+          :style="route && { left: `calc(50% + ${route.x}px)`, top: `calc(50% + ${route.y}px)` }"
+          data-testid="device-route" aria-hidden="true"
+        >
+          <span v-for="name in item.routeLabels" :key="name">{{ name }}</span>
+          <span v-if="nodeName && route" class="absolute top-full mt-1 w-max truncate text-muted font-400" :style="{ maxWidth: `${route.nodeWidth}px` }">{{ nodeName }}</span>
+        </span>
         <span class="caption absolute flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-micro">
           <span v-if="item.kind !== 'local' && item.kind !== 'runtime'" class="dot" />
           <span class="truncate">{{ item.name }}</span>
@@ -55,7 +70,7 @@ const label = computed(() => `${props.item.name} · ${props.item.description}`)
       </button>
     </template>
     <div class="max-w-70 break-all">
-      {{ label }}
+      {{ hint }}
     </div>
   </NTooltip>
 </template>
@@ -143,6 +158,12 @@ const label = computed(() => `${props.item.name} · ${props.item.description}`)
   }
 }
 
+.route {
+  left: 50%;
+  top: 90%;
+  translate: -50% -50%;
+}
+
 .caption {
   top: calc(100% + clamp(5px, 1.3cqh, 10px));
   left: 50%;
@@ -193,6 +214,12 @@ const label = computed(() => `${props.item.name} · ${props.item.description}`)
 .error .dot {
   background: var(--buddy-status-danger-text);
   border-color: transparent;
+}
+
+@container (max-width: 920px) {
+  .route {
+    padding-inline: 4px;
+  }
 }
 
 @container (max-width: 640px) {

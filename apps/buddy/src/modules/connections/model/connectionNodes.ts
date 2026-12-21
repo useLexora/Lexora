@@ -10,21 +10,32 @@ export function deviceSystem(device: PairedDevice, t: BuddyTranslate) {
   return [platform === 'android' ? 'Android' : 'iOS', osVersion].filter(Boolean).join(' ')
 }
 
-export function mobileNode(device: PairedDevice, accepting: boolean, t: BuddyTranslate): ConnectionNode {
+export function mobileNode(device: PairedDevice, accepting: boolean | null, t: BuddyTranslate): ConnectionNode {
   const model = device.profile?.model ?? device.name
   const manufacturer = device.profile?.manufacturer
   const name = !manufacturer || model.toLowerCase().startsWith(manufacturer.toLowerCase())
     ? model
     : `${manufacturer[0]!.toUpperCase()}${manufacturer.slice(1)} ${model}`
-  const status = accepting ? device.state === 'pending' ? 'pending' : 'active' : 'idle'
+  const routes = accepting && device.state === 'active' ? device.routes : []
+  const status = routes.length ? 'active' : accepting && device.state === 'pending' ? 'pending' : 'idle'
   const state = t(`desktop.settings.devices.state.${device.state}`)
+  const routeLabels = routes.map(({ channel }) => {
+    if (channel === 'tailscale')
+      return 'Tailscale'
+    return t(channel === 'lan' ? 'connections.localRoute' : 'desktop.settings.relay.title')
+  })
+  const relayNode = routes.find(route => route.channel === 'relay')?.node
+  if (!routeLabels.length)
+    routeLabels.push(t(accepting === null ? 'desktop.settings.devices.unknownValue' : accepting ? 'connections.disconnected' : 'connections.paused'))
   return {
     id: `mobile:${device.deviceId}`,
     kind: 'mobile',
     name,
     tablet: /\b(?:tablet|ipad|pad|tab)\b/i.test(`${device.name} ${model}`),
     status,
-    description: [state, !accepting && t('connections.paused'), deviceSystem(device, t), `ID …${device.deviceId.slice(-6)}`].filter(Boolean).join(' · '),
+    routeLabels,
+    relayNode,
+    description: [state, ...routeLabels, relayNode, deviceSystem(device, t), `ID …${device.deviceId.slice(-6)}`].filter(Boolean).join(' · '),
     device,
   }
 }

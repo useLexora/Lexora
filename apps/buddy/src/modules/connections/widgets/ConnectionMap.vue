@@ -43,7 +43,7 @@ const scene = computed(() => {
       lines.push({ id: item.id, kind: item.kind, active: item.status === 'active', d: connectionWire(right ? engine : hub, position, !right) })
     })
   }
-  return { nodes, lines }
+  return { nodes, lines, hub }
 })
 
 watch([() => props.highlight || props.selected, rows, () => laneHeight()], ([id]) => {
@@ -68,7 +68,7 @@ watch([() => props.highlight || props.selected, rows, () => laneHeight()], ([id]
           </svg>
           <ConnectionMapNode
             v-for="{ item, point, position, iconHeight, lane } in scene.nodes" :key="item.id" :item="item" :icon-height="iconHeight"
-            :point="position" :selected="item.id === selected"
+            :point="position" :hub="scene.hub" :selected="item.id === selected"
             :dragging="dragging === item.id" :match="item.id === highlight" :dim="!!highlight && item.id !== highlight && item.kind !== 'local' && item.kind !== 'runtime'"
             @select="emit('select', item.id === selected ? undefined : item.id)" @start="start($event, item.id, point, lane)"
           />

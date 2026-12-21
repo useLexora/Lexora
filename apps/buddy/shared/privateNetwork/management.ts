@@ -2,7 +2,16 @@ import { z } from 'zod'
 import { productIdSchema } from '../productProtocol/scalars'
 import { deviceProfileSchema, deviceStateSchema, pairingPinSchema, pairingQrSchema, privateNetworkPinSchema } from './pairing'
 
-export const pairedDeviceSchema = deviceStateSchema.extend({ profile: deviceProfileSchema.optional() }).strict()
+const deviceRouteSchema = z.discriminatedUnion('channel', [
+  z.strictObject({ channel: z.enum(['lan', 'tailscale']) }),
+  z.strictObject({ channel: z.literal('relay'), node: z.string().min(1).max(260) }),
+])
+export type DeviceRoute = z.infer<typeof deviceRouteSchema>
+
+export const pairedDeviceSchema = deviceStateSchema.extend({
+  profile: deviceProfileSchema.optional(),
+  routes: z.array(deviceRouteSchema).max(3),
+}).strict()
 
 export const cloudAccountSchema = z.strictObject({ login: z.string().min(3).max(32), expiresAt: z.iso.datetime() })
 

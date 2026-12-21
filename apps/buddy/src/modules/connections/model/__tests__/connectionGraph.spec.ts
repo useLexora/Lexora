@@ -10,7 +10,7 @@ function branch(kind: 'ssh' | 'wsl' | 'mobile', count: number) {
       return { ...base, kind, host: { alias: `host-${i}`, enabled: false, available: true } }
     if (kind === 'wsl')
       return { ...base, kind, distribution: { id, name: id } }
-    return { ...base, kind, tablet: false, device: { deviceId: id, name: id, state: 'active', grantGeneration: '1', createdAt: '', confirmedAt: null, lastSeenAt: null, expiresAt: '', absoluteExpiresAt: '' } }
+    return { ...base, kind, tablet: false, routeLabels: [], device: { deviceId: id, name: id, state: 'active', grantGeneration: '1', createdAt: '', confirmedAt: null, lastSeenAt: null, expiresAt: '', absoluteExpiresAt: '', routes: [] } }
   })
 }
 

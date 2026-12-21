@@ -242,7 +242,11 @@ export class PrivateNetworkController {
       this.auth.cancelTicket(input.ticketId)
       return { ok: true as const }
     }))
-    registerRuntimeRequest(rpc, privateNetworkManagement.devices, () => this.auth.list())
+    registerRuntimeRequest(rpc, privateNetworkManagement.devices, () => {
+      const devices = this.auth.list()
+      const routes = this.#server?.deviceRoutes()
+      return devices.map(device => ({ ...device, routes: routes?.get(device.deviceId) ?? [] }))
+    })
     registerRuntimeRequest(rpc, privateNetworkManagement.revoke, (input) => {
       this.auth.revoke(input.deviceId)
       return { ok: true as const }
@@ -413,9 +417,13 @@ export class PrivateNetworkController {
       this.#server.updateTls(tls)
       if (relay && !this.#relay && !this.#closed) {
         const server = this.#server
-        this.#relay = new RelayHost(relay, { serviceId, profileId }, socket => server.acceptRelay(socket), () => this.#expireSession(relay))
+        this.#relay = new RelayHost(relay, { serviceId, profileId }, (socket, node) => server.acceptRelay(socket, node), () => this.#expireSession(relay))
       }
-      const results = await Promise.allSettled(missing.map(address => this.#server!.listen(address, status.port ?? 19443)))
+      const results = await Promise.allSettled(missing.map(address => this.#server!.listen(
+        address,
+        status.port ?? 19443,
+        address === this.#addresses.tailscale ? 'tailscale' : 'lan',
+      )))
       this.#error = !addresses.length || addressList(this.#endpoints()).length ? null : listenerError(results.find(result => result.status === 'rejected')?.reason)
     }
     catch (error) {

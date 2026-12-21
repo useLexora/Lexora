@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { PairedDevice, PairingCode } from '../../../shared/privateNetwork/management'
+import type { PairingCode } from '../../../shared/privateNetwork/management'
 import type { TrustedProductContext } from '../../../shared/productProtocol/identity'
 import type { TrustedCommandPrincipal } from '../commands/CommandAdmissionService'
 import { Buffer } from 'node:buffer'
@@ -268,7 +268,7 @@ export class DeviceAuthorizationService {
     })
   }
 
-  list(): PairedDevice[] {
+  list() {
     this.sweep()
     return this.#database.prepare(`
       SELECT d.*, p.platform, p.manufacturer, p.model, p.os_version, p.app_version

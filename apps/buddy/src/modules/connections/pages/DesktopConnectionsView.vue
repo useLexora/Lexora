@@ -52,7 +52,7 @@ const runtime = computed<ConnectionNode>(() => {
 const nodes = computed<ConnectionNode[]>(() => [
   { kind: 'local', id: 'local', name: hostName.value, description: `${t('connections.local')} · ${platformName.value} · ${t(incomingAllowed.value ? 'desktop.settings.devices.enable' : 'connections.paused')}`, status: incomingAllowed.value ? 'active' : 'idle' },
   runtime.value,
-  ...devices.value.map(device => mobileNode(device, accepting.value, t)),
+  ...devices.value.map(device => mobileNode(device, unavailable.value ? null : accepting.value, t)),
   ...ssh.hosts.value.map(host => sshNode(host, ssh.pending.get(host.alias) === 'test', ssh.results.get(host.alias), t)),
   ...workspace.distributions.value.map((distribution): ConnectionNode => {
     const ready = workspace.ready(distribution.id)
