@@ -1,3 +1,4 @@
+import type { LocalTurnStart } from '../../../shared/conversation/chatApi'
 import type { LocalChatIpcContext } from './registrar'
 import { chatRequestSchemas, chatRpc } from '../../../shared/conversation/chatApi'
 import { chatQueueRpc } from '../../../shared/conversation/chatQueueApi'
@@ -89,11 +90,16 @@ export function registerConversationIpc(context: LocalChatIpcContext): void {
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListOutline, (_event, input) => request(conversationsRpc.listOutline, conversationsRpc.listOutline.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListTimeline, (_event, input) => request(conversationsRpc.listTimeline, conversationRequestSchemas.conversationTimeline.parse(input)))
 
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatStartTurn, (_event, input) => request(chatRpc.startTurn, chatRequestSchemas.startTurn.parse(input)))
+  function adoptDraft(turn: LocalTurnStart) {
+    if (turn.draftReceipt)
+      context.options.adoptDraftTerminals?.(turn.draftReceipt.draftId, turn.conversationId)
+    return turn
+  }
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatStartTurn, (_event, input) => request(chatRpc.startTurn, chatRequestSchemas.startTurn.parse(input)).then(adoptDraft))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.chatEditUserMessage, (_event, input) => request(chatRpc.editUserMessage, chatRequestSchemas.editUserMessage.parse(input)))
 
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatExecuteCommand, (_event, input) => request(chatRpc.executeCommand, chatRequestSchemas.chatCommand.parse(input)))
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatExecuteCommand, (_event, input) => request(chatRpc.executeCommand, chatRequestSchemas.chatCommand.parse(input)).then(adoptDraft))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.chatRegenerateAssistant, (_event, input) => request(chatRpc.regenerateAssistant, chatRequestSchemas.regenerateAssistant.parse(input)))
 

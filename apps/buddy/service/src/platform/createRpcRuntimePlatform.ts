@@ -18,6 +18,7 @@ import { runtimePreferencesRpc, runtimePreferencesSchema } from '../../../shared
 import { desktopOpenResultSchema } from '../../../shared/service/localServiceProtocol'
 import { skillReviewRequested } from '../../../shared/skills/skillApi'
 import { sshPasswordSchema, sshSecretAvailable, sshSecretRequest } from '../../../shared/spaces/sshPassword'
+import { terminalAgentResultSchema, terminalAgentRpc } from '../../../shared/terminal/terminalAgent'
 import { registerAttachmentRpc } from '../attachments/registerAttachmentRpc'
 import { BrowserHostClient } from '../browser/BrowserHostClient'
 import { createPluginImageBackends } from '../images/createPluginImageBackends'
@@ -86,6 +87,12 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
       },
     },
     browser: new BrowserHostClient(peer),
+    terminalAgent: display
+      ? async (input, signal) => {
+        const timeout = input.command.action === 'open' ? 360_000 : 45_000
+        return terminalAgentResultSchema.parse(await peer.request(terminalAgentRpc, input, timeout, signal))
+      }
+      : undefined,
     createWeb: () => new WebHostClient(peer),
     createSandbox: () => new ShellSandboxClient(peer),
     createPluginImages: () => new PluginImageGateway(peer),

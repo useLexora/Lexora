@@ -5,8 +5,8 @@ import process from 'node:process'
 import { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
 import { buildHostShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
+import { createHostShellEnvironment } from '../../../platform/process/windowsHostShellDirectories'
 import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
-import { hostShellEnvironment } from '../platform/hostShellDirectories'
 
 export async function runNativeShell(command: string, cwd: string, execOptions: Parameters<BashOperations['exec']>[2], options: {
   defaultDialect: 'bash' | 'powershell'
@@ -22,7 +22,7 @@ export async function runNativeShell(command: string, cwd: string, execOptions: 
     command,
     resolveShell: bashPath => !bashPath && defaultDialect === 'powershell' ? getPowerShellConfig() : getShellConfig(bashPath),
   })
-  const source = hostShellEnvironment(execOptions.env ?? process.env)
+  const source = createHostShellEnvironment(execOptions.env ?? process.env)
   const environment = selected ? createShellProgramEnvironment(selected, source) : source
   if (environmentCommand !== undefined)
     environment[SHELL_COMMAND_ENV_VAR] = environmentCommand

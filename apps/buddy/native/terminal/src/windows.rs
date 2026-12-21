@@ -12,6 +12,7 @@ use win32job::{ExtendedLimitInfo, Job};
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
+        Console::SetConsoleCtrlHandler,
         JobObjects::IsProcessInJob,
         LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
         Threading::{
@@ -23,10 +24,14 @@ use windows_sys::Win32::{
 
 use crate::Shell;
 
-pub fn use_system_libraries() -> Result<()> {
+pub fn initialize() -> Result<()> {
     // SAFETY: This process-wide setting prevents ConPTY's optional DLL lookup from searching the terminal cwd.
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: A null handler clears the inherited Ctrl+C ignore flag before spawning the shell.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(io::Error::last_os_error()).context("restore Ctrl+C handling");
     }
     Ok(())
 }
@@ -131,7 +136,12 @@ pub fn shell() -> Result<CommandBuilder> {
     for (key, value) in env::vars_os() {
         cmd.env(key, value);
     }
-    cmd.arg("-NoLogo");
+    cmd.args([
+        "-NoLogo",
+        "-NoExit",
+        "-Command",
+        include_str!("integration.ps1"),
+    ]);
     cmd.cwd(env::current_dir()?);
     Ok(cmd)
 }

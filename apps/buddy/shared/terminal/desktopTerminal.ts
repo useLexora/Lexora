@@ -22,6 +22,13 @@ export type TerminalEvent
   = | { id: string, seq: number, type: 'data', data: string }
     | { id: string, seq: number, type: 'exit', code: number }
 
+export interface TerminalPresentation {
+  action: 'show' | 'close'
+  conversationId: string
+  id: string
+  cwd: string
+}
+
 export interface TerminalSnapshot {
   seq: number
   cols: number
@@ -40,7 +47,20 @@ export interface DesktopTerminalApi {
   resize: (id: string, cols: number, rows: number) => Promise<void>
   close: (id: string) => Promise<void>
   onEvent: (listener: (event: TerminalEvent) => void) => () => void
+  onPresentation?: (listener: (event: TerminalPresentation) => void) => () => void
 }
 
 export const TERMINAL_CHANNEL = 'lexora:desktop-terminal'
 export const TERMINAL_EVENT = 'lexora:desktop-terminal:event'
+export const TERMINAL_PRESENT = 'lexora:desktop-terminal:present'
+
+export function isTerminalReply(data: string): boolean {
+  // The host answers cursor reports; CSI 1;...R from the viewport is modified F3.
+  if (data.startsWith('\x1B['))
+    return /^(?:[IO]|\?1;2c|>0;276;0c|\??\d+;[0-4]\$y|[468];\d+;\d+t)$/u.test(data.slice(2))
+  if (!data.endsWith('\x1B\\'))
+    return false
+  if (data.startsWith('\x1B]'))
+    return /^(?:1[012]|4;\d{1,3});rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}$/u.test(data.slice(2, -2))
+  return data.startsWith('\x1BP') && /^(?:0\$r|1\$r(?:0m|\d+;\d+r|[01]"q|61;1"p|[1-6] q))$/u.test(data.slice(2, -2))
+}

@@ -1,6 +1,7 @@
 import type { BrowserPresentationSource } from '../../shared/context-panel/contextPanel'
 import type { ApplicationDiagnosticReporter } from '../../shared/diagnostics/applicationDiagnostic'
 import type { BuddyFeatureId, BuddyPlatform } from '../../shared/platform'
+import type { TerminalAgentHost } from '../../shared/terminal/terminalAgent'
 import type { BuddyCapability, BuddyCapabilityContext, BuddyCapabilityFactory } from './agent/extensions/BuddyCapability'
 import type { ArtifactService } from './artifacts/ArtifactService'
 import type { AttachmentService } from './attachments/AttachmentService'
@@ -43,6 +44,7 @@ import { createPluginAuthoringCapability } from './plugins/pluginAuthoringCapabi
 import { createSkillAuthoringCapability } from './skills/skillAuthoringCapability'
 import { createSystemHost } from './system/createSystemHost'
 import { createSystemCapability } from './system/systemExtension'
+import { createTerminalCapability } from './terminal/terminalCapability'
 import { createToolResultCapability } from './toolResults/toolResultExtension'
 import { createWebCapability } from './web/webExtension'
 
@@ -58,6 +60,7 @@ export interface BuddyCapabilityServices {
   attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes' | 'prepareSnapshotDelivery'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost
+  terminalAgent?: TerminalAgentHost
   presentBrowser: (source: BrowserPresentationSource) => Promise<void>
   connectorService: Pick<McpConnectorService, 'getTools'>
   imageRequests?: ImageRequestStore
@@ -171,6 +174,8 @@ export function createBuddyCapabilityFactory(
         capabilities.push(...supported.map(create => create(context)))
       }
       if (context.sessionMode === 'interactive') {
+        if (services.terminalAgent)
+          capabilities.push(createTerminalCapability(context, services.terminalAgent))
         capabilities.push(createBuddiesCapability(context, services.buddies, () => {
           const runId = context.getRunId()
           return runId ? services.getRunBuddyId(runId) : null

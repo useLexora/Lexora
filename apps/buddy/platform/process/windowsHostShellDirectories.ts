@@ -1,5 +1,5 @@
 import process from 'node:process'
-import directoryNames from '../../shared/platform/windowsHostShellDirectories.json'
+import directoryNames from '../../shared/platform/windowsHostShellDirectories.json' with { type: 'json' }
 
 const names = new Set(directoryNames)
 const prefix = 'LEXORA_HOST_SHELL_'
@@ -30,7 +30,21 @@ export function takeWindowsHostShellDirectories(environment: NodeJS.ProcessEnv, 
   return directories
 }
 
-export function createHostShellEnvironment(source: NodeJS.ProcessEnv, directories: Readonly<Record<string, string>>, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+let captured: Readonly<Record<string, string>> = {}
+
+// Keep host-only directories out of the stdio MCP SDK's ambient defaults.
+export function captureHostShellDirectories() {
+  captured = takeWindowsHostShellDirectories(process.env)
+}
+
+export function windowsProgramDataEnvironment(): Record<string, string> {
+  if (process.platform !== 'win32')
+    return {}
+  const value = captured.PROGRAMDATA ?? process.env.ProgramData
+  return value && !value.startsWith('()') ? { PROGRAMDATA: value } : {}
+}
+
+export function createHostShellEnvironment(source: NodeJS.ProcessEnv, directories: Readonly<Record<string, string>> = captured, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   if (platform !== 'win32' || !Object.keys(directories).length)
     return source
   const environment = { ...source }

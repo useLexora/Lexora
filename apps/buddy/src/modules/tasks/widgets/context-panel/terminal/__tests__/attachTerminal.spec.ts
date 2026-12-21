@@ -1,6 +1,6 @@
 import type { DesktopTerminalApi, TerminalEvent, TerminalSnapshot } from '@buddy-shared/terminal/desktopTerminal'
 import type { TerminalDisplayState } from '../attachTerminal'
-import { TERMINAL_INPUT_CHUNK } from '@buddy-shared/terminal/desktopTerminal'
+import { isTerminalReply, TERMINAL_INPUT_CHUNK } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
 import { attachTerminal } from '../attachTerminal'
@@ -68,6 +68,19 @@ describe('terminal attachment', () => {
     expect(f.states.at(-1)).toEqual({ kind: 'exited', code: 127 })
     expect(f.listeners.size).toBe(0)
     expect(f.input).toEqual(['\u0003'])
+  })
+
+  it('forwards both xterm replies and user input, but only treats complete reports as automatic', async () => {
+    const f = fixture()
+    f.snapshot.resolve({ ...initial, data: '' })
+    await f.snapshot.promise
+    const replies = ['\x1B[I', '\x1B[O', '\x1B[?1;2c', '\x1B[>0;276;0c', '\x1B[?2004;1$y', '\x1B]11;rgb:aaaa/bbbb/cccc\x1B\\', '\x1BP1$r0m\x1B\\']
+    const keys = ['x', '\x03', '\x1B[A', '\x1B[1;2R', '\x1B[<0;5;6M', '\x1B[Itext', '\x1B[200~hello\x1B[201~']
+    for (const data of [...replies, ...keys])
+      f.connection.input(data)
+    await vi.waitFor(() => expect(f.input).toEqual([...replies, ...keys]))
+    expect(f.input.filter(isTerminalReply)).toEqual(replies)
+    f.connection.dispose()
   })
 
   it('delivers pasted Unicode text in order without splitting surrogate pairs', async () => {

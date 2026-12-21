@@ -9,6 +9,7 @@ import { currentPlatform } from '../../platform/currentPlatform'
 import { localTransports } from '../../platform/ipc/localTransport'
 import { createBuddyNativeEnvironment, resolveBuddyProcessControl } from '../../platform/native/nativeHost'
 import { createProxyEnvironment } from '../../platform/process/proxyEnvironment'
+import { windowsProgramDataEnvironment } from '../../platform/process/windowsHostShellDirectories'
 import { HostConnection } from '../../platform/service/HostConnection'
 import { LocalServiceServer } from '../../platform/service/LocalServiceServer'
 import { createPrivateStartupRecord } from '../../platform/service/privateStartupRecord'
@@ -351,7 +352,7 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
       await server.listen()
       if (stopping)
         throw new Error('SERVICE_STOPPING')
-      const child = new ServiceChildProcess({ executable: config.hostExecutable, args: [...config.hostArguments, '--lexora-platform-host'], processControl, runtimeGuard: createBuddyNativeEnvironment(nativePaths).LEXORA_BUDDY_RUNTIME_GUARD, env: { ...process.env, ...createBuddyNativeEnvironment(nativePaths), LEXORA_HOME: config.defaultRoot ?? config.profileRoot, LEXORA_BUDDY_PROFILE: config.profile, LEXORA_BUDDY_STORAGE_AUTHORITY: config.storageAuthority }, output: (_stream, value) => writeServiceStderr(value) })
+      const child = new ServiceChildProcess({ executable: config.hostExecutable, args: [...config.hostArguments, '--lexora-platform-host'], processControl, runtimeGuard: createBuddyNativeEnvironment(nativePaths).LEXORA_BUDDY_RUNTIME_GUARD, env: { ...process.env, ...windowsProgramDataEnvironment(), ...createBuddyNativeEnvironment(nativePaths), LEXORA_HOME: config.defaultRoot ?? config.profileRoot, LEXORA_BUDDY_PROFILE: config.profile, LEXORA_BUDDY_STORAGE_AUTHORITY: config.storageAuthority }, output: (_stream, value) => writeServiceStderr(value) })
       const launched = { id, server, child, intentional: false, cancelReady: () => reject(new Error('SERVICE_STOPPING')) }
       current = launched
       generation = launched

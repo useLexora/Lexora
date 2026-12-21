@@ -49,6 +49,7 @@ export interface TaskTerminalContextTab extends ContextTabSource {
   id: string
   sessionId: string
   cwd?: string
+  background?: boolean
 }
 
 export interface TaskBrowserContextTab extends ContextTabSource {

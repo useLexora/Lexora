@@ -40,6 +40,7 @@ export interface BuddyCapabilityContext {
   getExecutionInputFiles?: (toolCallId: string, toolName: string, input: unknown) => readonly string[]
   writeImageMaterial?: ImageReadingExtensionOptions['writeMaterial']
   imageReading?: Pick<ImageReadingExtensionOptions, 'store' | 'readImage'>
+  assertShellExecutionAllowed?: () => void
   assertExecutionPermit?: (toolCallId: string, toolName: string, input: unknown) => void
   writeGeneratedImageMaterial?: ImageGenerationMaterialWriter
   createFileWriter?: CapturedFileWriterFactory

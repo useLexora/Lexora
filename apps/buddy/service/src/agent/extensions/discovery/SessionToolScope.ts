@@ -11,7 +11,7 @@ import { TOOL_SEARCH_NAME } from './toolDiscoveryContract'
 import { workspaceToolOptions } from './workspaceToolOptions'
 
 const CONTROL_TOOLS = new Set([TOOL_SEARCH_NAME, CODEMODE_TOOL_NAME, 'lexora_agents', 'lexora_ask_user', 'lexora_wait_user'])
-const READ_ONLY_EXCLUDED_TOOLS = new Set(['write', 'edit', 'lexora_host_shell', 'lexora_desktop_shell', 'lexora_result_copy', 'lexora_reference_materialize', 'lexora_workspace_preview', 'lexora_authorize_directory'])
+const READ_ONLY_EXCLUDED_TOOLS = new Set(['write', 'edit', 'lexora_host_shell', 'lexora_desktop_shell', 'lexora_terminal_open', 'lexora_terminal_write', 'lexora_terminal_act', 'lexora_result_copy', 'lexora_reference_materialize', 'lexora_workspace_preview', 'lexora_authorize_directory'])
 
 interface ScopedTool {
   readonly id: string
