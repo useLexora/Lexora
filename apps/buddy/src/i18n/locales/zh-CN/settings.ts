@@ -12,7 +12,7 @@ export default {
   'desktop.cloud.failed': '登录失败，请重试。',
   'desktop.cloud.actionFailed': '账号操作失败，请重试。',
   'desktop.cloud.exitConfirm': '退出 Lexora Cloud 将关闭官方中继。本地资料、直连和设备授权不受影响。',
-  'desktop.settings.relay.title': '官方中继（实验性）',
+  'desktop.settings.relay.title': '官方中继',
   'desktop.settings.relay.signedOut': '登录后可单独开启中继。',
   'desktop.settings.relay.paused': '中继已暂停，恢复后会自动重连',
   'desktop.settings.relay.connecting': '正在连接',

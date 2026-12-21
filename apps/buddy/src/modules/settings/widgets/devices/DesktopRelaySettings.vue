@@ -4,6 +4,7 @@ import { NSwitch } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
+import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
 import DesktopCloudAccountRow from '../profile/DesktopCloudAccountRow.vue'
 
 const props = defineProps<{ status: PrivateNetworkStatus, disabled: boolean }>()
@@ -23,6 +24,9 @@ const description = computed(() => {
 
 <template>
   <DesktopCloudAccountRow :label="t('desktop.settings.relay.title')" :description="description" :disabled="disabled">
+    <template #labelExtra>
+      <DesktopExperimentalTag :language="language" />
+    </template>
     <template #signedIn="{ controlAttrs, disabled: blocked }">
       <NSwitch v-bind="controlAttrs" data-testid="connection-channel-relay" :round="false" :value="status.channels.relay" :disabled="blocked" :aria-disabled="blocked" @update:value="emit('toggle', $event)" />
     </template>

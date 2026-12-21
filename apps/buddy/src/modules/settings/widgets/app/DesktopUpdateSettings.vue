@@ -6,6 +6,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useDesktopUpdatesContext } from '@/modules/updates'
 import DesktopSegmentedControl from '@/shared/ui/segmented-control/DesktopSegmentedControl.vue'
+import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
 import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
@@ -174,7 +175,11 @@ async function retryCheck() {
         :error="error"
         :language="language"
         :update-settings="updateSettings"
-      />
+      >
+        <template #labelExtra>
+          <DesktopExperimentalTag :language="language" />
+        </template>
+      </DesktopApplicationToggle>
       <DesktopSettingRow
         v-if="ignoredVersion"
         v-slot="{ controlAttrs }"
