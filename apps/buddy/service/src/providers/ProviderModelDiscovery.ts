@@ -93,7 +93,10 @@ export class OpenAiCompatibleModelDiscovery implements ProviderModelDiscovery {
           headers.set(name, value)
       }
       const baseUrl = input.baseUrl.endsWith('/') ? input.baseUrl : `${input.baseUrl}/`
-      const response = await this.#request(new URL('models', baseUrl), {
+      const modelsUrl = new URL('models', baseUrl)
+      if (isOpenRouterBaseUrl(modelsUrl))
+        modelsUrl.searchParams.set('output_modalities', 'all')
+      const response = await this.#request(modelsUrl, {
         headers,
         redirect: 'error',
         signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(input.signal ? [input.signal] : [])]),
@@ -106,7 +109,9 @@ export class OpenAiCompatibleModelDiscovery implements ProviderModelDiscovery {
       if (!response.ok)
         throw new ProviderModelSyncError()
       failureStage = 'decode'
-      const body: unknown = await response.json()
+      let body: unknown = await response.json()
+      if (isOpenRouterBaseUrl(modelsUrl))
+        body = await readOpenRouterPages(body, modelsUrl, headers, this.#request, input.signal)
       failureStage = 'schema'
       const models = isRecord(body) && Array.isArray(body.models) ? parseCliProxyApiModels(body) : parseModelDefinitions(body)
       if (new Set(models.map(model => model.id)).size !== models.length)
@@ -162,13 +167,15 @@ function parseModelDefinitions(value: unknown): readonly ProviderModelDefinition
   return value.data.map((item) => {
     if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim())
       throw new ProviderModelSyncError()
-    const type = providerModelTypeSchema.safeParse(item.type)
+    const declaredType = providerModelTypeSchema.safeParse(item.type)
     const name = typeof item.name === 'string' ? item.name.trim() : ''
     const metadata = parseServiceMetadata(item)
+    const id = item.id.trim()
+    const type = declaredType.success ? declaredType.data : inferDiscoveredModelType(metadata)
     return {
-      id: item.id.trim(),
-      ...(item.owned_by === 'antigravity' && item.id.trim() === 'gemini-3.8-flash-tiered' ? { catalogAlias: 'gemini-3.8-flash' } : {}),
-      ...(type.success || Object.keys(metadata).length ? { metadata: { ...metadata, ...(type.success ? { type: type.data } : {}) } } : {}),
+      id,
+      ...(item.owned_by === 'antigravity' && id === 'gemini-3.8-flash-tiered' ? { catalogAlias: 'gemini-3.8-flash' } : {}),
+      ...(type || Object.keys(metadata).length ? { metadata: { ...metadata, ...(type ? { type } : {}) } } : {}),
       ...(name ? { name } : {}),
     }
   })
@@ -181,7 +188,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const serviceModelMetadataSchema = z.object({
   context_window: z.number().int().positive().optional(),
   max_tokens: z.number().int().positive().optional(),
-  input_modalities: discoveredModelMetadataSchema.shape.input,
+  input_modalities: z.array(z.string()).optional(),
+  output_modalities: z.array(z.string()).optional(),
+  architecture: z.object({
+    input_modalities: z.array(z.string()).optional(),
+    output_modalities: z.array(z.string()).optional(),
+  }).optional(),
   tool_call: discoveredModelMetadataSchema.shape.toolCall,
   supported_reasoning_levels: z.array(z.object({
     effort: z.string().min(1).max(32).regex(/^[a-z0-9_-]+$/u),
@@ -207,8 +219,11 @@ function parseCliProxyApiModels(value: unknown): readonly ProviderModelDefinitio
 
 function parseServiceMetadata(value: Record<string, unknown>): DiscoveredModelMetadata {
   const model = serviceModelMetadataSchema.parse(value)
+  const input = normalizeModalities(model.input_modalities ?? model.architecture?.input_modalities)
+  const output = normalizeModalities(model.output_modalities ?? model.architecture?.output_modalities)
   return discoveredModelMetadataSchema.parse({
-    ...(model.input_modalities ? { input: [...new Set(model.input_modalities)] } : {}),
+    ...(input.length ? { input } : {}),
+    ...(output.length ? { output } : {}),
     ...(model.supported_reasoning_levels
       ? { reasoningOptions: [...new Set(model.supported_reasoning_levels.map(level => level.effort === 'none' ? 'off' : level.effort))] }
       : {}),
@@ -216,4 +231,51 @@ function parseServiceMetadata(value: Record<string, unknown>): DiscoveredModelMe
     ...(model.context_window !== undefined ? { contextWindow: model.context_window } : {}),
     ...(model.max_tokens !== undefined ? { maxTokens: model.max_tokens } : {}),
   })
+}
+
+function normalizeModalities(values: readonly string[] | undefined): string[] {
+  return [...new Set((values ?? []).map(value => value === 'file' ? 'pdf' : value === 'embeddings' ? 'embedding' : value).filter(value => ['text', 'image', 'pdf', 'audio', 'video', 'embedding', 'rerank'].includes(value)))]
+}
+
+function inferDiscoveredModelType(metadata: DiscoveredModelMetadata) {
+  if (metadata.output?.includes('image'))
+    return 'image-generation' as const
+  return undefined
+}
+
+function isOpenRouterBaseUrl(url: URL): boolean {
+  return url.hostname === 'openrouter.ai' || url.hostname.endsWith('.openrouter.ai')
+}
+
+async function readOpenRouterPages(
+  firstBody: unknown,
+  firstUrl: URL,
+  headers: Headers,
+  request: typeof fetch,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!isRecord(firstBody) || !Array.isArray(firstBody.data))
+    return firstBody
+  const data = [...firstBody.data]
+  let token = typeof firstBody.next_page_token === 'string' ? firstBody.next_page_token : undefined
+  for (let page = 0; token && page < 50; page++) {
+    const url = new URL(firstUrl)
+    url.searchParams.set('page_token', token)
+    const response = await request(url, {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
+    })
+    if (!response.ok)
+      break
+    const body: unknown = await response.json()
+    if (!isRecord(body) || !Array.isArray(body.data))
+      break
+    const before = data.length
+    data.push(...body.data)
+    token = typeof body.next_page_token === 'string' ? body.next_page_token : undefined
+    if (data.length === before)
+      break
+  }
+  return { ...firstBody, data, ...(token ? { next_page_token: token } : { next_page_token: null }) }
 }

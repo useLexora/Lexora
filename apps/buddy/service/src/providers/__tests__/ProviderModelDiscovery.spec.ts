@@ -34,6 +34,31 @@ describe('providerModelDiscovery', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-api-key')
   })
 
+  it('requests the complete OpenRouter catalog, classifies image output, and follows page tokens', async () => {
+    const requests: string[] = []
+    const discovery = new OpenAiCompatibleModelDiscovery({
+      credentials: { read: async () => ({ key: 'fixture-key', type: 'api_key' as const }) },
+      request: async (url) => {
+        requests.push(String(url))
+        return Response.json(requests.length === 1
+          ? { data: [{ id: 'vendor/image-model', architecture: { input_modalities: ['text'], output_modalities: ['image'] } }], next_page_token: 'next-page' }
+          : { data: [{ id: 'vendor/text-model', architecture: { input_modalities: ['text'], output_modalities: ['text'] } }], next_page_token: null })
+      },
+    })
+
+    await expect(discovery.discover({ api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1', providerId: 'openrouter' })).resolves.toMatchObject({
+      complete: true,
+      models: [
+        { id: 'vendor/image-model', metadata: { type: 'image-generation', output: ['image'] } },
+        { id: 'vendor/text-model', metadata: { output: ['text'] } },
+      ],
+    })
+    expect(requests).toEqual([
+      'https://openrouter.ai/api/v1/models?output_modalities=all',
+      'https://openrouter.ai/api/v1/models?output_modalities=all&page_token=next-page',
+    ])
+  })
+
   it('requires a local API key before model discovery', async () => {
     const request = vi.fn()
     const discovery = new OpenAiCompatibleModelDiscovery({
