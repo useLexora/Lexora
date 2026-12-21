@@ -1,1 +1,1 @@
-export { useProvideConnections } from './connectionsContext'
+export { useCloudAccount, useProvideConnections } from './connectionsContext'

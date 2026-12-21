@@ -13,7 +13,7 @@ internal sealed interface RelayReply {
 
 internal class RelayGrant(private val redirect: String, private val code: String, private val verifier: String) : RelayReply {
     fun body(): JSONObject = JSONObject().put("client_id", "android").put("redirect_uri", redirect)
-        .put("code", code).put("code_verifier", verifier)
+        .put("code", code).put("code_verifier", verifier).put("model", androidDeviceModel())
 }
 
 internal class RelayAuthorization(applicationId: String, private val startedAt: Long) {

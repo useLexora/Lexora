@@ -23,9 +23,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface RelayDestination {
+    object Account : RelayDestination
     class Service(val id: String) : RelayDestination
     class Scan(val code: String?) : RelayDestination
     object Pin : RelayDestination
@@ -38,6 +41,20 @@ internal class RelaySignIn : ViewModel() {
         var exchanging by mutableStateOf(false)
         var failure by mutableStateOf("")
         var session by mutableStateOf<RelaySession?>(null)
+        private val terminal = AtomicBoolean()
+        @Volatile private var request: Call? = null
+        fun bind(call: Call) {
+            request = call
+            val remaining = authorization.remainingMs(SystemClock.elapsedRealtime())
+            if (terminal.get() || remaining == 0L) throw ProtocolFailure("RELAY_LOGIN_TIMEOUT")
+            call.timeout().deadline(remaining, TimeUnit.MILLISECONDS)
+        }
+        fun claim() = terminal.compareAndSet(false, true)
+        fun cancel(): Boolean {
+            if (!claim()) return failure.isNotEmpty()
+            request?.cancel()
+            return true
+        }
     }
 
     var pending by mutableStateOf<Attempt?>(null)
@@ -50,6 +67,7 @@ internal class RelaySignIn : ViewModel() {
             destination is RelayDestination.Scan && destination.code == null)
         val attempt = Attempt(destination, binding)
         pending = attempt
+        if (binding.account != null) return
         waiting?.expire()
         waiting = this
         try {
@@ -78,36 +96,36 @@ internal class RelaySignIn : ViewModel() {
     fun resume(connection: MobileConnection) {
         val attempt = pending ?: return
         if (attempt.exchanging || attempt.failure.isNotEmpty() || attempt.session != null) return
-        if (attempt.authorization.expired(SystemClock.elapsedRealtime())) return expire()
-        when (val reply = attempt.reply) {
-            null -> return
-            RelayReply.Expired -> expire()
-            RelayReply.Denied -> attempt.failure = mobileText(R.string.relay_login_cancelled)
-            is RelayGrant -> {
-                attempt.exchanging = true
-                viewModelScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            connection.checkRelayLogin(attempt.binding)
-                            val session = RelaySession.exchange(reply) { call ->
-                                val remaining = attempt.authorization.remainingMs(SystemClock.elapsedRealtime())
-                                if (!isActive || remaining == 0L) throw ProtocolFailure("RELAY_LOGIN_TIMEOUT")
-                                call.timeout().deadline(remaining, TimeUnit.MILLISECONDS)
-                            }
-                            if (!isActive || attempt.authorization.expired(SystemClock.elapsedRealtime())) {
-                                runCatching { session.signOut() }
-                                throw ProtocolFailure("RELAY_LOGIN_TIMEOUT")
-                            }
-                            if (attempt.destination is RelayDestination.Service) connection.loginRelay(attempt.binding, session)
-                            session
-                        }
+        val reply = attempt.reply
+        val existing = attempt.binding.account
+        when {
+            reply == RelayReply.Denied -> return clear()
+            reply == RelayReply.Expired || attempt.authorization.expired(SystemClock.elapsedRealtime()) -> return expire()
+            existing == null && reply !is RelayGrant -> return
+        }
+        attempt.exchanging = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    connection.checkRelayLogin(attempt.binding)
+                    if (existing != null && attempt.destination == RelayDestination.Account) return@runCatching existing
+                    existing?.checkRelayAccess(attempt::bind)
+                    val session = existing ?: RelaySession.exchange(reply as RelayGrant, bind = attempt::bind)
+                    try {
+                        if (!isActive || attempt.authorization.expired(SystemClock.elapsedRealtime()) || !attempt.claim())
+                            throw ProtocolFailure("RELAY_LOGIN_TIMEOUT")
+                        connection.loginCloud(attempt.binding, session)
+                    } catch (error: Exception) {
+                        if (existing == null) runCatching { session.signOut() }
+                        throw error
                     }
-                    result.onSuccess { attempt.session = it }.onFailure {
-                        if (attempt.authorization.expired(SystemClock.elapsedRealtime())) expire() else attempt.failure = relayError(it)
-                    }
-                    attempt.exchanging = false
                 }
             }
+            if (pending !== attempt) return@launch
+            result.onSuccess { attempt.session = it }.onFailure {
+                if (attempt.authorization.expired(SystemClock.elapsedRealtime())) expire() else attempt.failure = relayError(it)
+            }
+            attempt.exchanging = false
         }
     }
 
@@ -116,7 +134,10 @@ internal class RelaySignIn : ViewModel() {
         pending = null
     }
 
-    override fun onCleared() = clear()
+    override fun onCleared() {
+        pending?.cancel()
+        clear()
+    }
 
     companion object {
         private var waiting: RelaySignIn? = null
@@ -150,23 +171,24 @@ internal fun RelaySignInPanel(model: RelaySignIn, resumed: Boolean, connection: 
         if (attempt.session == null) model.resume(connection)
         else { model.clear(); finish(attempt) }
     }
+    if (attempt.reply == RelayReply.Denied) return
     fun cancel() {
-        if (attempt.exchanging || attempt.session != null) return
+        if (model.pending !== attempt || attempt.session != null || !attempt.cancel()) return
         model.clear()
-        finish(attempt)
+        if (attempt.failure.isNotEmpty()) finish(attempt)
     }
     AlertDialog(
         onDismissRequest = ::cancel,
-        title = { Text(mobileText(R.string.relay_title)) },
+        title = { Text(mobileText(R.string.cloud_title)) },
         text = {
             Column {
                 if (attempt.failure.isNotEmpty()) Text(attempt.failure, color = MaterialTheme.colorScheme.error)
-                else if (attempt.exchanging) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (attempt.exchanging || attempt.binding.account != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else Text(mobileText(R.string.relay_login_waiting))
             }
         },
         confirmButton = {
-            if (!attempt.exchanging) TextButton(onClick = ::cancel) {
+            TextButton(onClick = ::cancel) {
                 Text(mobileText(if (attempt.failure.isEmpty()) R.string.relay_cancel else R.string.review_close))
             }
         },

@@ -19,6 +19,26 @@ test('mobile connections can pair and revoke devices without manual addressing',
   await page.evaluate(port => window.lexoraDesktop.localChat.privateNetwork.configure({ enabled: false, port }), port)
   const status = () => page.evaluate(() => window.lexoraDesktop.localChat.privateNetwork.status({}))
 
+  await desktop.app.evaluate(({ shell }) => {
+    globalThis.mobileReleaseUrls = []
+    shell.openExternal = async (url) => {
+      const { origin, pathname, searchParams } = new URL(url)
+      if (pathname === '/v1/auth/authorize') {
+        globalThis.cloudAuthorization = { origin, client: searchParams.get('client_id'), method: searchParams.get('code_challenge_method') }
+        return
+      }
+      globalThis.mobileReleaseUrls.push(url)
+    }
+  })
+  await page.locator('.desktop-app-sidebar__profile').click()
+  await page.locator('.desktop-account-menu').getByRole('button', { name: '个人资料' }).click()
+  await page.getByRole('button', { name: '登录 Lexora Cloud' }).click()
+  await expect.poll(() => desktop.app.evaluate(() => globalThis.cloudAuthorization)).toEqual({
+    origin: 'https://cloud.uselexora.app',
+    client: 'desktop',
+    method: 'S256',
+  })
+  await expect.poll(status).toMatchObject({ enabled: false, channels: { relay: false }, cloudAuthorization: 'pending', cloudAccount: null })
   const navigation = page.locator('#desktop-app-sidebar nav')
   const connections = navigation.getByRole('button', { name: '连接', exact: true })
   await connections.click()
@@ -33,6 +53,11 @@ test('mobile connections can pair and revoke devices without manual addressing',
   await expect(indicator).toHaveCount(0)
   await expect(computer).toBeVisible()
   await expect(device).toHaveCount(0)
+  await computer.click()
+  await details.getByTestId('cloud-cancel-login').click()
+  await expect(details.getByRole('button', { name: '登录 Lexora Cloud' })).toBeEnabled()
+  await expect.poll(status).toMatchObject({ enabled: false, cloudAuthorization: null, cloudAccount: null })
+  await page.keyboard.press('Escape')
   await map.getByRole('button', { name: /共享运行时/ }).click()
   await expect(details.locator('[data-runtime-target]')).toHaveCount(2)
   await page.keyboard.press('Escape')
@@ -44,17 +69,6 @@ test('mobile connections can pair and revoke devices without manual addressing',
 
   const { version } = await page.evaluate(() => window.lexoraDesktop.app.getInfo())
   const releaseUrl = `https://github.com/useLexora/Lexora/releases/tag/v${version}`
-  await desktop.app.evaluate(({ shell }) => {
-    globalThis.mobileReleaseUrls = []
-    shell.openExternal = async (url) => {
-      const { origin, pathname, searchParams } = new URL(url)
-      if (pathname === '/v1/auth/authorize') {
-        globalThis.relayAuthorization = { origin, client: searchParams.get('client_id'), method: searchParams.get('code_challenge_method') }
-        return
-      }
-      globalThis.mobileReleaseUrls.push(url)
-    }
-  })
   const releaseUrls = () => desktop.app.evaluate(() => globalThis.mobileReleaseUrls)
   await settings.getByTestId('pair-mobile-device').click()
   await page.getByRole('button', { name: '允许并配对' }).click()
@@ -74,15 +88,10 @@ test('mobile connections can pair and revoke devices without manual addressing',
     return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)))
   })
   const firstCode = await renderedCode()
-  await settings.getByRole('button', { name: '登录并启用' }).click()
-  await expect.poll(() => desktop.app.evaluate(() => globalThis.relayAuthorization)).toEqual({
-    origin: 'https://cloud.uselexora.app',
-    client: 'desktop',
-    method: 'S256',
-  })
-  await expect.poll(status).toMatchObject({ relayAuthorization: 'pending', relay: null })
-  await settings.getByTestId('relay-cancel-login').click()
-  await expect.poll(status).toMatchObject({ relayAuthorization: null, relay: null })
+  await settings.getByRole('button', { name: '登录 Lexora Cloud' }).click()
+  await expect.poll(status).toMatchObject({ cloudAuthorization: 'pending', cloudAccount: null, relay: null })
+  await settings.getByTestId('cloud-cancel-login').click()
+  await expect.poll(status).toMatchObject({ cloudAuthorization: null, cloudAccount: null, relay: null })
   await expect.poll(renderedCode).toEqual(firstCode)
   await expect(code).toBeVisible()
   await pairingCode.getByRole('button', { name: '重新生成配对码' }).click()
@@ -147,8 +156,78 @@ test('mobile connections can pair and revoke devices without manual addressing',
 
   await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { language: 'en-US' } }))
   await computer.click()
+  await expect(details.getByRole('button', { name: 'Sign in to Lexora Cloud' })).toBeEnabled()
   await details.getByRole('button', { name: 'Download mobile app', exact: true }).click()
   await expect.poll(releaseUrls).toEqual([releaseUrl, releaseUrl])
+  expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('one Cloud sign-in gives the profile and relay controls the same account without enabling either switch', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('cloud-account')
+  const desktop = await instance.launch({ storageAuthority: 'sqlite' })
+  const { page } = desktop
+  const status = () => page.evaluate(() => window.lexoraDesktop.localChat.privateNetwork.status({}))
+  await desktop.app.evaluate(({ ipcMain }, current) => {
+    const ok = { ok: true }
+    globalThis.finishCloudSignIn = () => {
+      current.cloudAuthorization = null
+      current.cloudAccount = { login: 'cloud-fixture', expiresAt: new Date(Date.now() + 60_000).toISOString() }
+    }
+    for (const [method, handler] of Object.entries({
+      status: () => current,
+      refreshCloudAccount: () => ok,
+      cloudLogin: () => {
+        current.cloudAuthorization = 'pending'
+        return ok
+      },
+      cloudLogout: () => {
+        current.cloudAccount = null
+        current.channels.relay = false
+        return { confirmed: false }
+      },
+      configure: (_, patch) => Object.assign(current, patch),
+    })) {
+      const channel = `lexora:buddy:private-network:${method}`
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, handler)
+    }
+  }, await status())
+  const openProfile = async () => {
+    await page.locator('.desktop-app-sidebar__profile').click()
+    await page.locator('.desktop-account-menu').getByRole('button', { name: '个人资料' }).click()
+  }
+  const local = { userName: 'Taylor', deviceName: 'Workstation' }
+  await page.evaluate(profile => window.lexoraDesktop.settings.update({ desktop: { profile } }), local)
+  await openProfile()
+  await page.getByRole('button', { name: '登录 Lexora Cloud' }).click()
+  await expect(page.getByTestId('cloud-cancel-login')).toBeVisible()
+  await desktop.app.evaluate(() => globalThis.finishCloudSignIn())
+  const signOut = page.getByTestId('cloud-sign-out')
+  await expect(signOut).toBeEnabled()
+  await expect(page.getByText('cloud-fixture', { exact: true })).toBeVisible()
+  await testInfo.attach('cloud-profile', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
+  await page.locator('[data-connection-kind="local"]').click()
+  const relay = page.getByTestId('connection-channel-relay')
+  const incoming = page.getByRole('switch', { name: '允许连接到本机' })
+  await expect(page.getByTestId('connection-details')).toContainText('cloud-fixture')
+  await expect(page.getByTestId('cloud-sign-in')).toHaveCount(0)
+  await expect(incoming).not.toBeChecked()
+  await expect(relay).not.toBeChecked()
+  await relay.click()
+  await expect(relay).toBeChecked()
+  await expect(incoming).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await openProfile()
+  await signOut.click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect.poll(status).toMatchObject({ cloudAccount: { login: 'cloud-fixture' }, channels: { relay: true } })
+  await signOut.click()
+  await page.getByRole('button', { name: '退出登录', exact: true }).last().click()
+  await expect(page.getByTestId('cloud-sign-in')).toBeEnabled()
+  await expect(page.getByText(/本机已退出，云端撤销未确认/)).toBeVisible()
+  await expect.poll(status).toMatchObject({ enabled: false, cloudAccount: null, channels: { relay: false } })
+  expect(await page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.profile)).toMatchObject(local)
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 

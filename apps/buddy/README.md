@@ -19,6 +19,6 @@ Buddy 的产品数据与授权配置保存在本机，模型请求发送给用�
 pnpm dev:buddy
 ```
 
-联调官方中继时，`pnpm dev:buddy` 的登录、邀请码注册和 Cloud API 默认使用 `http://127.0.0.1:3000`，中继节点默认使用 `https://127.0.0.1:8443`。可在启动前设置 `LEXORA_CLOUD_ORIGIN` 和 `LEXORA_RELAY_ORIGIN`，只填源地址（不含路径或末尾斜杠）。除本机 `127.0.0.1` 的 Cloud 外均须使用受信任的 HTTPS。正式构建不读取这两个覆盖值。
+联调官方中继时，`pnpm dev:buddy` 的登录、邀请码注册和 Cloud API 默认使用 `http://127.0.0.1:9080`，中继节点默认使用 `https://127.0.0.1:8443`。可在启动前设置 `LEXORA_CLOUD_ORIGIN` 和 `LEXORA_RELAY_ORIGIN`，只填源地址（不含路径或末尾斜杠）。除本机 `127.0.0.1` 的 Cloud 外均须使用受信任的 HTTPS。正式构建不读取这两个覆盖值。
 
 构建与发布见 [`packaging/buddy/README.md`](../../packaging/buddy/README.md)。

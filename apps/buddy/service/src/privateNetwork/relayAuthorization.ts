@@ -5,7 +5,7 @@ import { relayOrigins } from './relayOrigins'
 
 const callbackPath = '/relay/callback'
 
-export async function requestRelayAuthorization(openExternal: (url: string) => Promise<void>, signal: AbortSignal) {
+export async function requestCloudAuthorization(openExternal: (url: string) => Promise<void>, signal: AbortSignal) {
   signal.throwIfAborted()
   const state = randomBytes(32).toString('base64url')
   const verifier = randomBytes(32).toString('base64url')
@@ -39,7 +39,7 @@ export async function requestRelayAuthorization(openExternal: (url: string) => P
     }
     else {
       response.end('已取消授权，可以关闭此页面。')
-      callback.reject(new Error('RELAY_LOGIN_DENIED'))
+      callback.reject(new Error('CLOUD_LOGIN_DENIED'))
     }
   })
   const abort = () => callback.reject(signal.reason)
@@ -49,7 +49,7 @@ export async function requestRelayAuthorization(openExternal: (url: string) => P
     server.listen({ host: '127.0.0.1', port: 0, signal }, () => {
       const address = server.address()
       if (!address || typeof address === 'string' || address.port < 1024 || address.port > 65535 || signal.aborted) {
-        callback.reject(new Error('RELAY_CALLBACK_UNAVAILABLE'))
+        callback.reject(new Error('CLOUD_CALLBACK_UNAVAILABLE'))
         return
       }
       redirect = new URL(`http://127.0.0.1:${address.port}${callbackPath}`)

@@ -111,7 +111,7 @@ internal fun ServiceSwitcher(state: MobileUiState, onAction: (MobileAction, JSON
                                         CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                                         Text(mobileText(R.string.service_connecting), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    device.selected && recovery?.code in setOf("RELAY_LOGIN_REQUIRED", "RELAY_FORBIDDEN") -> ServiceConnectButton(device, R.string.relay_manage) {
+                                    device.selected && recovery.requiresRelaySettings -> ServiceConnectButton(device, R.string.relay_manage) {
                                         close(); onAction(MobileAction.ShowDevices, null)
                                     }
                                     device.selected -> ServiceConnectButton(device, recovery?.scanLabel) {

@@ -1,9 +1,6 @@
 package app.uselexora.mobile.network
 
-import android.content.Context
 import app.uselexora.mobile.protocol.ProtocolFailure
-import app.uselexora.mobile.storage.DeviceSelection
-import app.uselexora.mobile.storage.SecretStore
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -15,64 +12,47 @@ import java.net.Proxy
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
-internal class RelayAccount(context: Context, private val id: String, private val secrets: SecretStore = SecretStore(context)) {
-    private val legacy = SecretStore(context, "relay-$id")
-
-    fun record(): JSONObject? {
-        val existing = secrets.devices { it.relaySession(id) }
-        if (existing != null) return existing
-        val previous = legacy.read() ?: return null
-        secrets.devices { it.replaceRelaySession(id, null, previous) }
-        legacy.clearIfMatches(previous)
-        return previous
-    }
-    fun read(): RelaySession? = record()?.let { value ->
-        RelaySession.restore(value) { reason ->
-            val blocked = JSONObject(value.toString()).put("blocked", reason)
-            secrets.devices { it.replaceRelaySession(id, value, blocked) }
-        }
-    }
-    fun login(selection: DeviceSelection, previous: JSONObject?, session: RelaySession) {
-        try { secrets.devices { it.saveRelayLogin(selection, previous, session.record()) } }
-        catch (error: Exception) {
-            runCatching { session.signOut() }
-            throw error
-        }
-        if (previous != null && previous.optString("token") != session.record().getString("token")) runCatching { RelaySession.restore(previous)?.signOut() }
-    }
-    fun retry() {
-        val previous = record() ?: throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
-        if (RelaySession.restore(previous) == null) throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
-        if (previous.optString("blocked") != "RELAY_FORBIDDEN") return
-        val enabled = JSONObject(previous.toString()).apply { remove("blocked") }
-        secrets.devices { it.replaceRelaySession(id, previous, enabled) }
-    }
-    fun logout() {
-        val current = record() ?: return
-        legacy.clear()
-        secrets.devices { it.replaceRelaySession(id, current, null) }
-        runCatching { RelaySession.restore(current)?.signOut() }
-    }
-    fun forgetLegacy() = legacy.clear()
-}
-
 class RelaySession internal constructor(
     private val value: JSONObject,
     private val client: OkHttpClient = cloud,
+    private val owner: RelayTransports.Owner? = null,
     private val onBlocked: (String) -> Unit = {},
 ) {
     init { if (value.opt("origin") != CLOUD_ORIGIN) throw ProtocolFailure("RELAY_LOGIN_REQUIRED") }
     val login = value.getString("login")
     private val token = value.getString("token").also { require(secret.matches(it)) }
-    private val expiresAt = Instant.parse(value.getString("expiresAt"))
+    internal val expiresAt = Instant.parse(value.getString("expiresAt"))
     val expired: Boolean get() = !Instant.now().isBefore(expiresAt)
     val blockedReason: String? get() = if (expired) "RELAY_LOGIN_REQUIRED" else value.opt("blocked") as? String
     internal fun record(): JSONObject = JSONObject(value, arrayOf("origin", "login", "token", "expiresAt", "blocked"))
-    fun signOut() { cloudPost(client, "/v1/auth/logout", JSONObject(), token) }
+    internal fun sameToken(record: JSONObject): Boolean = record.opt("origin") == CLOUD_ORIGIN && record.opt("token") == token
+    internal val signedIn: Boolean get() = blockedReason != "RELAY_LOGIN_REQUIRED"
+    internal fun signOut() { cloudPost(client, "/v1/auth/logout", JSONObject(), token) }
+    internal fun checkSignIn(): Boolean {
+        if (!signedIn) return false
+        return try {
+            checkRelayAccess()
+            true
+        } catch (failure: ProtocolFailure) {
+            failure.code != "RELAY_LOGIN_REQUIRED"
+        }
+    }
+    internal fun checkRelayAccess(bind: ((Call) -> Unit)? = null) = authenticated {
+        if (!signedIn) throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
+        val response = cloudPost(client, "/v1/auth/me", JSONObject(), token, bind)
+        val paused = validCloudResponse {
+            require(response.opt("login") == login && Instant.parse(response.getString("expiresAt")) == expiresAt)
+            response.get("relayPaused") as Boolean
+        }
+        if (paused) throw ProtocolFailure("RELAY_FORBIDDEN")
+    }
 
     private fun post(path: String, body: JSONObject, bind: ((Call) -> Unit)? = null): JSONObject {
         blockedReason?.let { throw ProtocolFailure(it) }
-        return try { cloudPost(client, path, body, token, bind) }
+        return authenticated { cloudPost(client, path, body, token, bind) }
+    }
+    private inline fun <T> authenticated(operation: () -> T): T {
+        return try { operation() }
         catch (failure: ProtocolFailure) {
             if (failure.code == "RELAY_LOGIN_REQUIRED" || failure.code == "RELAY_FORBIDDEN") runCatching { onBlocked(failure.code) }
             throw failure
@@ -89,18 +69,24 @@ class RelaySession internal constructor(
     internal fun transport(serviceId: String, profileId: String, pin: String): PinnedTransport {
         blockedReason?.let { throw ProtocolFailure(it) }
         val target = JSONObject().put("role", "client").put("serviceId", serviceId).put("profileId", profileId)
-        return PinnedTransport(null, pin, relay = RelaySocketFactory(client) { bind ->
-            val result = post("/v1/relay/tickets", target, bind)
+        val permit = owner?.permit(this)
+        val sockets = RelaySocketFactory(client) { bind ->
+            val result = post("/v1/relay/tickets", target) { call ->
+                bind(call)
+                permit?.check()
+            }
+            permit?.check()
             validCloudResponse {
                 require(result.opt("origin") == RELAY_ORIGIN)
                 (result.get("ticket") as String).also { require(secret.matches(it)) }
             }
-        })
+        }
+        return PinnedTransport(null, pin, relay = sockets, permit = permit).also { permit?.attach(it) }
     }
 
     companion object {
-        internal fun restore(value: JSONObject, onBlocked: (String) -> Unit = {}): RelaySession? =
-            if (value.opt("origin") == CLOUD_ORIGIN) RelaySession(value, onBlocked = onBlocked) else null
+        internal fun restore(value: JSONObject, owner: RelayTransports.Owner? = null, onBlocked: (String) -> Unit = {}): RelaySession? =
+            if (value.opt("origin") == CLOUD_ORIGIN) RelaySession(value, owner = owner, onBlocked = onBlocked) else null
 
         internal fun exchange(grant: RelayGrant, client: OkHttpClient = cloud, bind: ((Call) -> Unit)? = null): RelaySession {
             val response = cloudPost(client, "/v1/auth/exchange", grant.body(), bind = bind)

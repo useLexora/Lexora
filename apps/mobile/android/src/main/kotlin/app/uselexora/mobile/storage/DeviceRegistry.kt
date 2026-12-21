@@ -13,7 +13,7 @@ data class SavedDevice(
 
 private fun JSONObject.address(): String = opt("endpoint") as? String ?: getString("relayOrigin")
 internal data class DeviceSelection(val id: String?, val revision: Long)
-internal data class DeviceSnapshot(val id: String, val selection: DeviceSelection, val credential: JSONObject)
+internal data class DeviceSnapshot(val id: String, val selection: DeviceSelection, val credential: JSONObject, val cloudRevision: Long)
 internal data class PendingPairing(val id: String, val selection: DeviceSelection, val state: JSONObject)
 
 internal class DeviceRegistry(private val secrets: SecretStore) {
@@ -54,11 +54,11 @@ internal class DeviceDirectory(stored: JSONObject?) {
     }
     fun current(): JSONObject? = active()?.credential ?: pending()?.takeIf { it.selection == selection() }?.state
     fun active(): DeviceSnapshot? = entries().firstOrNull { it.getString("id") == selectedId() }
-        ?.let { DeviceSnapshot(it.getString("id"), selection(), copy(it.getJSONObject("credential"))) }
+        ?.let { DeviceSnapshot(it.getString("id"), selection(), copy(it.getJSONObject("credential")), cloudRevision) }
     fun paired(qr: JSONObject): DeviceSnapshot? = entries().firstOrNull { item ->
         val saved = item.getJSONObject("credential")
         saved.optString("serviceId") == qr.getString("serviceId") && saved.optString("profileId") == qr.getString("profileId")
-    }?.let { DeviceSnapshot(it.getString("id"), selection(), copy(it.getJSONObject("credential"))) }
+    }?.let { DeviceSnapshot(it.getString("id"), selection(), copy(it.getJSONObject("credential")), cloudRevision) }
     fun savedDevices(): List<SavedDevice> = entries().map {
         val saved = it.getJSONObject("credential")
         val name = it.getString("name")
@@ -97,18 +97,61 @@ internal class DeviceDirectory(stored: JSONObject?) {
     fun refresh(snapshot: DeviceSnapshot, credential: JSONObject, relay: JSONObject?) {
         val entry = requireEntry(snapshot.id)
         if (snapshot.selection != selection() || entry.getJSONObject("credential").toString() != snapshot.credential.toString()) throw ProtocolFailure("SOURCE_CHANGED")
+        if (relay != null) {
+            if (snapshot.cloudRevision != cloudRevision) throw ProtocolFailure("SOURCE_CHANGED")
+            requireCloudAccount(relay)
+            requireCompatibleRelay(relaySession(snapshot.id), relay)
+            entry.put("relaySession", copy(relay))
+        }
         entry.put("credential", copy(credential))
-        if (relay != null) entry.put("relaySession", copy(relay))
         if (snapshot.id != selectedId()) advanceSelection(snapshot.id)
+    }
+    val cloudRevision: Long get() = value.optLong("cloudRevision")
+    val cloudSession: JSONObject? get() = value.optJSONObject("cloudSession")?.let(::copy)
+    fun saveCloudSession(session: JSONObject?) {
+        value.put("cloudSession", session?.let(::copy)).put("cloudRevision", cloudRevision + 1)
+    }
+    fun requireCloudAccount(session: JSONObject) {
+        val current = cloudSession ?: throw ProtocolFailure("SOURCE_CHANGED")
+        if (!session.sameToken(current) || current.opt("blocked") != session.opt("blocked") || current.optString("blocked") == "RELAY_LOGIN_REQUIRED")
+            throw ProtocolFailure("SOURCE_CHANGED")
+    }
+    private fun relayOwners(): List<JSONObject> = entries() + listOfNotNull(value.optJSONObject("pending")?.optJSONObject("state"))
+    fun relaySessions(): List<JSONObject> = relayOwners().mapNotNull { it.optJSONObject("relaySession")?.let(::copy) }
+    fun usesSession(session: JSONObject): Boolean = session.sameToken(cloudSession) || relaySessions().any { session.sameToken(it) }
+    fun updateRelayStatus(session: JSONObject, reason: String?) {
+        val records = relayOwners().mapNotNull { it.optJSONObject("relaySession") } + listOfNotNull(value.optJSONObject("cloudSession"))
+        for (current in records) {
+            if (!session.sameToken(current) || current.optString("blocked") == "RELAY_LOGIN_REQUIRED") continue
+            current.put("blocked", reason)
+        }
+    }
+    fun signOutCloud(expected: JSONObject): List<JSONObject> {
+        if (!expected.sameToken(cloudSession)) throw ProtocolFailure("SOURCE_CHANGED")
+        val removed = mutableListOf(expected)
+        for (owner in relayOwners()) {
+            val current = owner.optJSONObject("relaySession") ?: continue
+            if (current.opt("origin") != expected.getString("origin") || current.opt("login") != expected.getString("login")) continue
+            removed.add(current)
+            owner.remove("relaySession")
+        }
+        saveCloudSession(null)
+        return removed.distinctBy { it.getString("token") }
     }
     fun relaySession(id: String): JSONObject? = requireEntry(id).optJSONObject("relaySession")?.let(::copy)
     fun saveRelayLogin(expected: DeviceSelection, previous: JSONObject?, session: JSONObject) {
         if (selection() != expected || expected.id == null) throw ProtocolFailure("SOURCE_CHANGED")
+        requireCompatibleRelay(previous, session)
         replaceRelaySession(expected.id, previous, session)
     }
+    fun matchesRelaySession(id: String, expected: JSONObject?): Boolean {
+        val current = relaySession(id) ?: return expected == null
+        return expected != null && current.length() == expected.length() && current.keys().asSequence().all { current.get(it) == expected.opt(it) }
+    }
     fun replaceRelaySession(id: String, expected: JSONObject?, session: JSONObject?) {
-        if (relaySession(id)?.toString() != expected?.toString()) throw ProtocolFailure("SOURCE_CHANGED")
+        if (!matchesRelaySession(id, expected)) throw ProtocolFailure("SOURCE_CHANGED")
         requireEntry(id).put("relaySession", session?.let(::copy))
+        value.put("cloudRevision", cloudRevision + 1)
     }
     fun connected(snapshot: DeviceSnapshot, serviceName: String? = null, platform: String? = null, credential: JSONObject = snapshot.credential): Boolean {
         if (!matches(snapshot)) return false
@@ -128,6 +171,7 @@ internal class DeviceDirectory(stored: JSONObject?) {
     }
     fun beginPairing(state: JSONObject, expected: DeviceSelection): PendingPairing {
         if (selection() != expected) throw ProtocolFailure("SOURCE_CHANGED")
+        state.optJSONObject("relaySession")?.let(::requireCloudAccount)
         value.put("pending", pendingValue(state, expected))
         return pending()!!
     }
@@ -137,7 +181,15 @@ internal class DeviceDirectory(stored: JSONObject?) {
         return value.getJSONObject("pending")
     }
     fun advancePairing(expected: PendingPairing, state: JSONObject): PendingPairing {
-        requirePending(expected).put("state", copy(state))
+        val current = requirePending(expected)
+        val previous = expected.state.optJSONObject("relaySession")
+        state.optJSONObject("relaySession")?.let {
+            if (!it.sameToken(previous)) {
+                requireCompatibleRelay(previous, it)
+                requireCloudAccount(it)
+            }
+        }
+        current.put("state", copy(state))
         return pending()!!
     }
     fun completePairing(expected: PendingPairing, credential: JSONObject, relay: JSONObject? = null) {
@@ -146,6 +198,10 @@ internal class DeviceDirectory(stored: JSONObject?) {
         if (existing != null) {
             if (existing.credential.optString("spkiPin") != credential.optString("spkiPin")) throw ProtocolFailure("TLS_IDENTITY_MISMATCH")
             if (existing.credential.optString("dataGeneration") != credential.optString("dataGeneration")) throw ProtocolFailure("DATA_GENERATION_CHANGED")
+        }
+        if (relay != null) {
+            if (!relay.sameToken(expected.state.optJSONObject("relaySession"))) throw ProtocolFailure("SOURCE_CHANGED")
+            requireCompatibleRelay(existing?.let { relaySession(it.id) }, relay)
         }
         val target = existing?.let { requireEntry(it.id) } ?: entry(credential).also { value.getJSONArray("devices").put(it) }
         target.put("credential", copy(credential)).put("lastConnectedAt", System.currentTimeMillis())
@@ -171,6 +227,12 @@ internal class DeviceDirectory(stored: JSONObject?) {
     }
     private fun requireEntry(id: String): JSONObject = entries().firstOrNull { it.getString("id") == id } ?: throw ProtocolFailure("SOURCE_CHANGED")
     companion object {
+        private fun JSONObject.sameToken(other: JSONObject?): Boolean = other != null && opt("origin") == other.opt("origin") &&
+            opt("token") is String && opt("token") == other.opt("token")
+        fun requireCompatibleRelay(previous: JSONObject?, next: JSONObject) {
+            if (previous?.has("login") == true && (previous.opt("origin") != next.opt("origin") || previous.opt("login") != next.opt("login")))
+                throw ProtocolFailure("RELAY_ACCOUNT_MISMATCH")
+        }
         private const val KIND = "lexora-device-directory"
         fun isDirectory(value: JSONObject?): Boolean = value?.optString("kind") == KIND
         private fun copy(value: JSONObject) = JSONObject(value.toString())

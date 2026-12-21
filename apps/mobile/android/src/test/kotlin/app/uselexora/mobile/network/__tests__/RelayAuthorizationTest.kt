@@ -26,6 +26,7 @@ class RelayAuthorizationTest {
     private fun redirect(auth: RelayAuthorization) = auth.url.queryParameter("redirect_uri")!!
     private fun state(auth: RelayAuthorization) = auth.url.queryParameter("state")!!
     private fun callback(auth: RelayAuthorization) = "${redirect(auth)}?code=$code&state=${state(auth)}"
+    private fun denial(auth: RelayAuthorization) = "${redirect(auth)}?error=access_denied&state=${state(auth)}"
     private fun session() = JSONObject().put("login", "fixture").put("expiresAt", Instant.now().plusSeconds(120).toString())
         .put("token", token).put("origin", CLOUD_ORIGIN)
 
@@ -78,7 +79,10 @@ class RelayAuthorizationTest {
 
     @Test fun cancellationDenialAndFiveMinuteDeadlineAreTerminal() {
         val denied = RelayAuthorization(app, start)
-        assertSame(RelayReply.Denied, denied.receive("${redirect(denied)}?error=access_denied&state=${state(denied)}", start))
+        assertNull(denied.receive(denial(RelayAuthorization(app, start)), start))
+        assertNull(denied.receive("${denial(denied)}&code=$code", start))
+        assertSame(RelayReply.Denied, denied.receive(denial(denied), start))
+        assertNull(denied.receive(denial(denied), start))
         assertNull(denied.receive(callback(denied), start))
         val cancelled = RelayAuthorization(app, start)
         cancelled.cancel()
@@ -86,6 +90,8 @@ class RelayAuthorizationTest {
         val expired = RelayAuthorization(app, start)
         assertSame(RelayReply.Expired, expired.receive(callback(expired), start + 300000))
         assertNull(expired.receive(callback(expired), start))
+        val lateDenial = RelayAuthorization(app, start)
+        assertSame(RelayReply.Expired, lateDenial.receive(denial(lateDenial), start + RelayAuthorization.TIMEOUT_MS))
     }
 
     @Test fun exchangeIsUnauthenticatedAndOnlyTheConfiguredSessionFieldsAreSaved() {

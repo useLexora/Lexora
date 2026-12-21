@@ -8,6 +8,7 @@ import { resolveUserProfile } from '@/shared/ui/profile/userProfile'
 import DesktopSettingsModuleLayout from '../layouts/DesktopSettingsModuleLayout.vue'
 import { useSettingsContext } from '../settingsContext'
 import { useSettingMutation } from '../state/useSettingMutation'
+import DesktopCloudAccountRow from '../widgets/profile/DesktopCloudAccountRow.vue'
 import DesktopSettingRow from '../widgets/shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../widgets/shared/DesktopSettingsGroup.vue'
 
@@ -121,6 +122,9 @@ async function selectAvatar() {
             </NButton>
           </div>
         </DesktopSettingRow>
+      </DesktopSettingsGroup>
+      <DesktopSettingsGroup>
+        <DesktopCloudAccountRow />
       </DesktopSettingsGroup>
     </section>
   </DesktopSettingsModuleLayout>

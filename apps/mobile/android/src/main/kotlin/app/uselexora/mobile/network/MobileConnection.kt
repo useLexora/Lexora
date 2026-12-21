@@ -9,21 +9,20 @@ import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.ProductIdentity
 import app.uselexora.mobile.protocol.ProtocolFailure
 import app.uselexora.mobile.protocol.ProtocolSchemas
+import app.uselexora.mobile.storage.DeviceDirectory
 import app.uselexora.mobile.storage.DeviceRegistry
-import app.uselexora.mobile.storage.DeviceSelection
 import app.uselexora.mobile.storage.DeviceSnapshot
 import app.uselexora.mobile.storage.SavedDevice
 import app.uselexora.mobile.storage.SecretStore
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-internal class RelayLoginBinding(val selection: DeviceSelection, val previous: JSONObject?, val pendingId: String?)
+internal class CloudSignOut(val disconnectedId: String?, val confirmed: Boolean)
 
 class MobileConnection(context: Context, private val schemas: ProtocolSchemas, private val version: String, private val secrets: SecretStore = SecretStore(context)) {
     private val devices = DeviceRegistry(secrets)
-    private val app = context.applicationContext
-    private fun relay(id: String) = RelayAccount(app, id, secrets)
-    private val pairing = PairingClient(secrets, schemas, version)
+    private val cloud = CloudAccounts(secrets)
+    private val pairing = PairingClient(secrets, schemas, version, cloud::restorePending)
     private val connectionLock = Any()
     @Volatile internal var reconnectAllowed = true
     private var connectionGeneration = 0L
@@ -43,27 +42,35 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
     private fun pending() = devices.pending()?.takeIf { it.selection == devices.selection() }
     fun hasPendingPairing(): Boolean = pending() != null
     fun pendingRelayOrigin(): String? = pending()?.state?.optJSONObject("qr")?.relayOrigin()
-    fun relaySession(id: String): RelaySession? = relay(id).read()
-    internal fun bindRelayLogin(deviceId: String?, resumePairing: Boolean): RelayLoginBinding {
-        val selection = devices.selection()
-        if (deviceId != null && deviceId != selection.id) throw ProtocolFailure("SOURCE_CHANGED")
-        val pendingId = if (resumePairing) pending()?.id ?: throw ProtocolFailure("PAIRING_EXPIRED") else null
-        return RelayLoginBinding(selection, deviceId?.let { relay(it).record() }, pendingId)
+    internal fun cloudAccount(): RelaySession? = cloud.account()
+    internal fun relaySettings(id: String) = cloud.settings(id)
+    internal fun bindRelayLogin(deviceId: String?, resumePairing: Boolean) = cloud.bind(deviceId, resumePairing)
+    internal fun checkRelayLogin(binding: RelayLoginBinding) = secrets.devices(binding::check)
+    internal fun loginCloud(binding: RelayLoginBinding, session: RelaySession): RelaySession {
+        val saved = cloud.commit(binding, session)
+        binding.deviceId?.let(::invalidateRelay)
+        return saved
     }
-    internal fun checkRelayLogin(binding: RelayLoginBinding) {
-        if (devices.selection() != binding.selection || binding.pendingId != null && pending()?.id != binding.pendingId)
-            throw ProtocolFailure("SOURCE_CHANGED")
+    internal fun signOutCloud(expected: RelaySession): CloudSignOut {
+        val (removed, affected) = synchronized(connectionLock) {
+            cloud.signOut(expected).also { (_, id) -> id?.let(::invalidateRelay) }
+        }
+        var confirmed = true
+        for (record in removed) {
+            val session = RelaySession.restore(record) ?: continue
+            if (!session.signedIn) continue
+            try { session.signOut() } catch (failure: ProtocolFailure) {
+                if (failure.code != "RELAY_LOGIN_REQUIRED") confirmed = false
+            }
+        }
+        return CloudSignOut(affected, confirmed)
     }
-    internal fun loginRelay(binding: RelayLoginBinding, session: RelaySession) {
-        val id = requireNotNull(binding.selection.id)
-        relay(id).login(binding.selection, binding.previous, session)
-        invalidateRelay(id)
+    internal fun disableRelay(expected: ServiceRelayState) {
+        cloud.disable(expected)
+        invalidateRelay(expected.id)
+        expected.session?.let(cloud::revokeIfUnused)
     }
-    fun logoutRelay(id: String) {
-        relay(id).logout()
-        invalidateRelay(id)
-    }
-    fun retryRelay(id: String) = relay(id).retry()
+    internal fun retryRelay(expected: ServiceRelayState) = cloud.retry(expected)
     private fun invalidateRelay(id: String) = synchronized(connectionLock) {
         if (devices.selection().id == id && active?.client?.usingRelay != false) closeActive()
     }
@@ -75,7 +82,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
         val selected = id == devices.selection().id
         devices.forget(id)
         if (selected) closeActive()
-        relay(id).forgetLegacy()
+        cloud.forget(id)
     }
     private fun closeActive() {
         connectionGeneration++
@@ -177,14 +184,13 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
                 revoked = true
             } finally { transport.close() }
         } catch (error: Exception) { if (generateSequence<Throwable>(error) { it.cause }.take(12).none { it is ProtocolFailure && it.code == "NOT_AUTHORIZED" }) throw error }
-        val account = relay(snapshot.id)
-        val session = runCatching { account.read() }.getOrNull()
+        val session = runCatching { cloud.relay(snapshot.id) }.getOrNull()
         synchronized(connectionLock) {
             if (!devices.remove(snapshot)) throw ProtocolFailure("SOURCE_CHANGED")
             closeActive()
         }
-        account.forgetLegacy()
-        runCatching { session?.signOut() }
+        cloud.forget(snapshot.id)
+        if (session != null) cloud.revokeIfUnused(session)
         return revoked
     }
     fun forget(expected: JSONObject?) = synchronized(connectionLock) {
@@ -196,7 +202,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
             if (saved.optString("stage") == "active" || !secrets.clearIfMatches(saved)) throw ProtocolFailure("SOURCE_CHANGED")
         }
         closeActive()
-        if (snapshot != null) relay(snapshot.id).forgetLegacy()
+        if (snapshot != null) cloud.forget(snapshot.id)
     }
     private fun expectedActive(expected: JSONObject?): DeviceSnapshot? {
         val snapshot = devices.active() ?: run {
@@ -210,6 +216,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
         val snapshot = devices.paired(qr) ?: return null
         val saved = snapshot.credential
         if (qr.getString("spkiPin") != saved.getString("spkiPin")) throw ProtocolFailure("TLS_IDENTITY_MISMATCH")
+        if (supplied != null) DeviceDirectory.requireCompatibleRelay(secrets.devices { it.relaySession(snapshot.id) }, supplied.record())
         val candidate = connectSaved(snapshot, qr, supplied)
         try {
             val updated = JSONObject(saved.toString())
@@ -225,7 +232,10 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
     private fun connectSaved(snapshot: DeviceSnapshot, scanned: JSONObject? = null, supplied: RelaySession? = null): ProductClient {
         val saved = snapshot.credential
         val endpoints = scanned?.connectionEndpoints()?.ifEmpty { saved.connectionEndpoints() } ?: saved.connectionEndpoints()
-        val account = supplied ?: runCatching { relay(snapshot.id).read() }.getOrNull()?.takeIf { scanned == null || scanned.relayOrigin() == CLOUD_ORIGIN }
+        val restored = runCatching {
+            supplied ?: if (scanned == null || scanned.relayOrigin() == CLOUD_ORIGIN) cloud.relay(snapshot.id) else null
+        }
+        val account = restored.getOrNull()
         val hasFallback = endpoints.size > 1 || (account != null && account.blockedReason == null)
         fun open(endpoint: String) = ProductClient(
             PinnedTransport(endpoint, saved.getString("spkiPin"), if (hasFallback) 3 else 10),
@@ -237,7 +247,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
                 identity.dataGeneration != saved.getString("dataGeneration") || identity.deviceId != saved.getString("deviceId"))
                 throw ProtocolFailure("DATA_GENERATION_CHANGED")
         }
-        return connectSavedRoutes(endpoints, scanned, account, direct = {
+        return connectSavedRoutes(endpoints, scanned, account, restored.exceptionOrNull(), direct = {
             connectVerifiedEndpoint(endpoints, ::open, ::verify)
         }) { relay ->
             val client = ProductClient(relay.transport(saved), saved.getString("credential"), schemas)
@@ -247,7 +257,9 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
     private fun transferTransport(snapshot: DeviceSnapshot, client: ProductClient?): PinnedTransport {
         val saved = snapshot.credential
         if (client?.usingRelay == true || !saved.has("endpoint")) {
-            return relay(snapshot.id).read()?.transport(saved) ?: throw ProtocolFailure("RELAY_LOGIN_REQUIRED")
+            val relay = cloud.relay(snapshot.id) ?: throw ProtocolFailure("RELAY_DISABLED")
+            if (client != null && !client.usesSession(relay)) throw ProtocolFailure("SOURCE_CHANGED")
+            return relay.transport(saved)
         }
         return PinnedTransport(client?.endpoint ?: saved.getString("endpoint"), saved.getString("spkiPin"))
     }
@@ -275,7 +287,7 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
         return try { operation(transport, saved.getString("credential")) } finally { transport.close() }
     }
     internal fun pairAfterLogin(code: String?, session: RelaySession, binding: RelayLoginBinding): ProductIdentity = synchronized(pairing) {
-        checkRelayLogin(binding)
+        secrets.devices { binding.checkPairing(it, session) }
         if (code != null) pair(code, session) else resumePairing(session) ?: throw ProtocolFailure("PAIRING_EXPIRED")
     }
     fun pair(code: String, relay: RelaySession? = null): ProductIdentity = synchronized(pairing) {

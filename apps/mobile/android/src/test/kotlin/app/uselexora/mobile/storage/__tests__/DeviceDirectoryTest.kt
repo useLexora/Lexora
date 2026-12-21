@@ -135,6 +135,7 @@ class DeviceDirectoryTest {
         val directory = DeviceDirectory(credential("previous"))
         val previous = directory.active()!!
         val account = JSONObject().put("origin", "https://cloud.example").put("token", "synthetic")
+        directory.saveCloudSession(account)
         val pending = directory.beginPairing(JSONObject().put("stage", "credential_saved").put("relaySession", account), directory.selection())
         val onlyRelay = credential("remote").apply { remove("endpoint"); put("relayOrigin", "https://cloud.example") }
         directory.completePairing(pending, onlyRelay, account)

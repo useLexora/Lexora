@@ -503,14 +503,17 @@ class MainActivity : ComponentActivity() {
             MobileAction.OpenOnDesktop -> openOnDesktop()
             MobileAction.ReadState -> selectedTask?.let { operations.readState(JSONObject(it.toString())) }
             MobileAction.Disconnect -> disconnect()
-            MobileAction.LoginRelay -> payload?.optString("id")?.let { startRelaySignIn(RelayDestination.Service(it)) }
-            MobileAction.RelayChanged -> if (payload?.optString("id") == connection.activeDeviceId()) {
+            MobileAction.LoginCloud -> startRelaySignIn(RelayDestination.Account)
+            MobileAction.EnableRelay -> payload?.optString("id")?.let { startRelaySignIn(RelayDestination.Service(it)) }
+            MobileAction.RelayChanged -> {
                 ui.relayRevision++
-                if (client?.usingRelay == true || client?.isConnected != true) {
-                    session.invalidate()
-                    resumeConnection()
+                if (payload != null && payload.optString("id") == connection.activeDeviceId()) {
+                    if (client?.usingRelay == true || client?.isConnected != true) {
+                        session.invalidate()
+                        resumeConnection()
+                    }
+                    refreshDevices()
                 }
-                refreshDevices()
             }
             MobileAction.MessageActions -> payload?.let(::messageActions)
             MobileAction.CopyMessage, MobileAction.EditMessage, MobileAction.ContinueMessage, MobileAction.RegenerateMessage, MobileAction.OpenMessageDetail, MobileAction.JumpToMessageBranch -> performMessageAction(action, payload)
@@ -2731,19 +2734,14 @@ class MainActivity : ComponentActivity() {
     private fun finishRelaySignIn(attempt: RelaySignIn.Attempt) {
         val account = attempt.session
         val destination = attempt.destination
-        if (destination is RelayDestination.Service) {
-            if (account != null) handleAction(MobileAction.RelayChanged, JSONObject().put("id", destination.id))
-            return
+        val service = (destination as? RelayDestination.Service)?.takeIf { account != null }
+        handleAction(MobileAction.RelayChanged, service?.let { JSONObject().put("id", it.id) })
+        when (destination) {
+            RelayDestination.Account, is RelayDestination.Service -> Unit
+            is RelayDestination.Scan -> if (account == null) promptRelayPairing(destination.code)
+                else onPairingCode(destination.code, account, attempt.binding)
+            RelayDestination.Pin -> showPinPairing(account, attempt.binding)
         }
-        try { connection.checkRelayLogin(attempt.binding) } catch (error: Exception) {
-            if (account != null) work { runCatching { account.signOut() } }
-            showNotice(relayError(error))
-            return
-        }
-        if (destination is RelayDestination.Scan) {
-            if (account == null) promptRelayPairing(destination.code)
-            else onPairingCode(destination.code, account, attempt.binding)
-        } else showPinPairing(account, attempt.binding)
     }
     private fun promptRelayPairing(value: String?) {
         ui.pairingPrompt = PairingPrompt.Login { startRelaySignIn(RelayDestination.Scan(value)) }

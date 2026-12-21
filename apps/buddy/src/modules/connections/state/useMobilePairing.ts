@@ -108,7 +108,6 @@ export function useMobilePairing(state: IncomingConnections) {
     () => status.value?.endpoints.lan,
     () => status.value?.endpoints.tailscale,
     () => status.value?.relay?.state === 'online',
-    () => status.value?.relay?.login,
   ], () => {
     end()
     queued.value = !pairedId.value && !expired.value

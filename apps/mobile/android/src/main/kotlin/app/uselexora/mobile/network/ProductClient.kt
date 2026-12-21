@@ -20,6 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeoutException
 
 class ProductClient(private val transport: PinnedTransport, private val credential: String, private val schemas: ProtocolSchemas) {
+    internal fun usesSession(session: RelaySession) = transport.usesSession(session)
     private val pending = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
     private val deadlines = Executors.newSingleThreadScheduledExecutor()
     private var socket: WebSocket? = null

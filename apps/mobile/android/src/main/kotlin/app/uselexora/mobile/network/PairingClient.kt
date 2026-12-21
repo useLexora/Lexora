@@ -13,7 +13,10 @@ internal fun JSONObject.checkRelay(relay: RelaySession?) {
     if (relayOrigin() == null && relay != null) throw ProtocolFailure("RELAY_ORIGIN_MISMATCH")
 }
 
-class PairingClient(secrets: SecretStore, private val schemas: ProtocolSchemas, private val version: String) {
+class PairingClient(
+    secrets: SecretStore, private val schemas: ProtocolSchemas, private val version: String,
+    private val restoreRelay: (JSONObject?) -> RelaySession? = { secrets.restoreSession(it) },
+) {
     private val devices = DeviceRegistry(secrets)
     fun start(raw: String, deviceName: String, relay: RelaySession? = null): ProductIdentity = start(readCode(raw), deviceName, relay)
 
@@ -55,7 +58,7 @@ class PairingClient(secrets: SecretStore, private val schemas: ProtocolSchemas, 
         val saved = JSONObject(initial.state.toString())
         val qr = saved.getJSONObject("qr")
         val attempt = saved.getJSONObject("attempt")
-        val relay = supplied ?: saved.optJSONObject("relaySession")?.let { RelaySession.restore(it) }
+        val relay = supplied ?: restoreRelay(saved.optJSONObject("relaySession"))
         qr.checkRelay(relay)
         if (supplied != null && prepared == null) {
             saved.put("relaySession", supplied.record())
@@ -91,13 +94,6 @@ class PairingClient(secrets: SecretStore, private val schemas: ProtocolSchemas, 
                 client.reportDeviceProfile(version)
                 return identity
             } finally { client.close() }
-        } catch (error: Exception) {
-            val reason = error.relayFailure()?.code
-            if (relay != null && (reason == "RELAY_LOGIN_REQUIRED" || reason == "RELAY_FORBIDDEN")) {
-                saved.put("relaySession", relay.record().put("blocked", reason))
-                devices.advancePairing(pending, saved)
-            }
-            throw error
         } finally { transport.close() }
     }
     private fun pairingTransport(qr: JSONObject, relay: RelaySession?, preferred: String? = null): PinnedTransport {

@@ -2,6 +2,7 @@ import type { Duplex } from 'node:stream'
 import { Buffer } from 'node:buffer'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Agent, buildConnector, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RelayHost } from '../RelayHost'
@@ -21,7 +22,7 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
   const tickets = new Set<string>()
   const received: Buffer[][] = []
   const pongs: Buffer[] = []
-  const state = { status, issuing: 0, hold: false, upgrades: 0 }
+  const state = { status, issuing: 0, hold: false, issueDelay: 0, upgrades: 0 }
   const server = createServer(async (request, response) => {
     let body = ''
     for await (const part of request) body += part
@@ -36,6 +37,8 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
     }
     const ticket = String(state.issuing).padStart(43, 'a')
     tickets.add(ticket)
+    if (state.issueDelay)
+      await delay(state.issueDelay)
     response.end(JSON.stringify({ origin, ticket, expiresAt: auth.expiresAt }))
   })
   server.on('upgrade', (request, socket) => {
@@ -119,6 +122,41 @@ describe('relayHost', () => {
     expect(host.status()).toEqual({ state: 'offline', tunnels: 0 })
     expect(received).toHaveLength(0)
   })
+
+  it('shares one deadline across work ticket and upgrade, freeing the slot for the next request', async () => {
+    const { host, controls, work, state, received } = await fixture()
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    state.hold = true
+    state.issueDelay = 1500
+    const started = performance.now()
+    const frame = (id: number) => Buffer.concat([Buffer.from([1]), Buffer.alloc(16, id)])
+    controls[0]!.write(Buffer.concat(Array.from({ length: 8 }, (_, i) => frame(i))))
+    await vi.waitFor(() => expect(work.size).toBe(8), { timeout: 3500 })
+    for (const socket of work.values()) socket.resume()
+    await vi.waitFor(() => expect([...work.values()].every(socket => socket.readableEnded || socket.destroyed)).toBe(true), { timeout: 5000 })
+    expect(performance.now() - started).toBeLessThan(6500)
+    state.issueDelay = 0
+    state.hold = false
+    controls[0]!.write(frame(9))
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(host.status()).toEqual({ state: 'online', tunnels: 1 })
+  }, 9000)
+
+  it('closes live tunnels on an account pause and resumes only with a fresh control ticket', async () => {
+    const { host, controls, state } = await fixture()
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 16)]))
+    await vi.waitFor(() => expect(host.status().tunnels).toBe(1))
+    state.status = 403
+    host.pause()
+    expect(host.status()).toEqual({ state: 'paused', tunnels: 0 })
+    await vi.waitFor(() => expect(state.issuing).toBeGreaterThan(2), { timeout: 2500 })
+    expect(host.status()).toEqual({ state: 'paused', tunnels: 0 })
+    expect(controls).toHaveLength(1)
+    state.status = 200
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3500 })
+    expect(controls).toHaveLength(2)
+  }, 7000)
 
   it.each([403, 503])('retries a %i pause without expiring the session', async (status) => {
     const { host, state } = await fixture(status)

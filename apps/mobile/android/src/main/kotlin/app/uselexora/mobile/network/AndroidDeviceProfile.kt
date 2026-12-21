@@ -3,12 +3,14 @@ package app.uselexora.mobile.network
 import android.os.Build
 import org.json.JSONObject
 
-internal fun androidDeviceName(): String = profileText(Build.MODEL) ?: "Android"
+internal fun androidDeviceModel(): String? = profileText(Build.MODEL)
+
+internal fun androidDeviceName(): String = androidDeviceModel() ?: "Android"
 
 internal fun androidDeviceProfile(version: String) = JSONObject()
     .put("platform", "android")
     .put("manufacturer", profileText(Build.MANUFACTURER))
-    .put("model", profileText(Build.MODEL))
+    .put("model", androidDeviceModel())
     .put("osVersion", profileText(Build.VERSION.RELEASE))
     .put("appVersion", version)
 

@@ -10,6 +10,9 @@ internal val MobileOperationFailure.scanLabel: Int? get() = when (code) {
     else -> null
 }
 
+internal val MobileOperationFailure?.requiresRelaySettings: Boolean get() =
+    this?.code in setOf("RELAY_DISABLED", "RELAY_CREDENTIAL_UNAVAILABLE", "RELAY_LOGIN_REQUIRED", "RELAY_FORBIDDEN")
+
 internal val MobileUiState.serviceAttention: MobileOperationFailure? get() =
     connectionFailure?.takeIf { !connected && (it.scanLabel != null || it.code == "PROTOCOL_INCOMPATIBLE" || it.code?.startsWith("RELAY_") == true) }
 
@@ -44,7 +47,10 @@ object MobileFailurePresentation {
         "PIN_INVALID" -> mobileText(R.string.pin_invalid)
         "PIN_UNAVAILABLE" -> mobileText(R.string.pin_unavailable)
         "PIN_RATE_LIMITED" -> mobileText(R.string.pin_rate_limited)
+        "RELAY_DISABLED" -> mobileText(R.string.relay_enable_required)
+        "RELAY_CREDENTIAL_UNAVAILABLE" -> mobileText(R.string.relay_credential_unavailable)
         "RELAY_LOGIN_REQUIRED" -> mobileText(R.string.relay_expired)
+        "RELAY_ACCOUNT_MISMATCH" -> mobileText(R.string.relay_account_mismatch)
         "RELAY_LOGIN_FAILED" -> mobileText(R.string.relay_login_failed)
         "RELAY_LOGIN_TIMEOUT" -> mobileText(R.string.relay_login_timeout)
         "RELAY_FORBIDDEN" -> mobileText(R.string.relay_forbidden)

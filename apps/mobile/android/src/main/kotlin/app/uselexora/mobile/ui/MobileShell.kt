@@ -198,7 +198,11 @@ fun MobileShell(
         } else if (taskSettings && !state.newTaskOpening) {
             ConversationSettings(state, onAction, openDownloads = { downloadsOpen = true }) { taskSettings = false }
         } else if (appearanceSettings) {
-            AppearanceSettings(openDownloads = { downloadsOpen = true }) { appearanceSettings = false }
+            AppearanceSettings(openDownloads = { downloadsOpen = true }, account = {
+                CloudAccountSettings(state.relayRevision, signIn = { act(MobileAction.LoginCloud) }) { id ->
+                    onAction(MobileAction.RelayChanged, id?.let { JSONObject().put("id", it) })
+                }
+            }) { appearanceSettings = false }
         }
     }
     state.taskFiles?.let { TaskFilesPanel(it, onAction) { state.taskFiles = null } }
@@ -508,7 +512,7 @@ private fun DeviceList(state: MobileUiState, onAction: (MobileAction, JSONObject
             item(key = "relay-${device.id}") {
                 val payload = JSONObject().put("id", device.id)
                 RelaySettings(device, state.connectionFailure?.code, state.relayRevision,
-                    signIn = { onAction(MobileAction.LoginRelay, payload) }, changed = { onAction(MobileAction.RelayChanged, payload) })
+                    enable = { onAction(MobileAction.EnableRelay, payload) }, changed = { onAction(MobileAction.RelayChanged, payload) })
             }
         }
         if (state.connected) item { ActionRow(mobileText(R.string.label_disconnect), Icons.Outlined.LinkOff, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.Disconnect, null) } }

@@ -107,6 +107,14 @@ export class DeviceAuthorizationService {
     })
   }
 
+  cancelPendingRelayTicket(): void {
+    withTransaction(this.#database, () => {
+      const ticket = this.#database.prepare('SELECT id FROM pairing_tickets WHERE state = \'pending\' AND relay_allowed = 1').get()
+      if (ticket)
+        this.cancelTicket(String(ticket.id))
+    })
+  }
+
   prepare(raw: unknown, viaRelay = false) {
     const input = pairingPrepareSchema.parse(raw)
     this.sweep()
