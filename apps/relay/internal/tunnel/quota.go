@@ -1,7 +1,7 @@
 package tunnel
 
 import (
-	"math"
+	"container/list"
 	"net/http"
 	"time"
 )
@@ -10,18 +10,24 @@ const (
 	maxControls     = 1024
 	accountControls = 32
 	sessionControls = 8
-	maxPending      = 128
-	accountPending  = 16
-	sessionPending  = 8
+	maxClients      = 1024
+	accountClients  = 32
+	sessionClients  = 8
 	sessionTunnels  = 24
 )
 
 type quota struct {
 	accountID string
 	controls  int
-	pending   int
+	clients   int
+	opening   int
 	tunnels   int
 	traffic   bucket
+	turn      *list.Element
+	waiting   list.List
+	sparse    activity
+	deficit   int
+	lastTurn  time.Time
 }
 
 type streamQuotas struct {
@@ -51,87 +57,44 @@ func (h *Hub) trackLocked(l lease) (*quota, *quota) {
 }
 
 func (h *Hub) pruneLocked(l lease) {
-	if q := h.sessions[l.SessionID]; q.controls+q.tunnels+q.pending == 0 {
+	now := time.Now()
+	if h.sessions[l.SessionID].disposable(now) {
 		delete(h.sessions, l.SessionID)
 	}
-	if q := h.accounts[l.AccountID]; q.controls+q.tunnels+q.pending == 0 {
+	if h.accounts[l.AccountID].disposable(now) {
 		delete(h.accounts, l.AccountID)
 	}
 }
 
-func (h *Hub) capacityLocked(s *stream) int {
-	if h.node.tunnels >= h.policy.MaxTunnels {
+func (h *Hub) capacityLocked(scopes streamQuotas) int {
+	if h.node.tunnels+h.node.opening >= h.policy.MaxTunnels {
 		return http.StatusServiceUnavailable
 	}
-	if s.host.account.tunnels >= h.policy.MaxAccountTunnels {
+	if scopes.account.tunnels+scopes.account.opening >= h.policy.MaxAccountTunnels {
 		return http.StatusTooManyRequests
 	}
-	for _, q := range s.quotas.sessions {
-		if q.tunnels >= sessionTunnels {
+	for _, q := range scopes.sessions {
+		if q.tunnels+q.opening >= sessionTunnels {
 			return http.StatusTooManyRequests
 		}
 	}
 	return 0
 }
 
-type bucket struct {
-	rate   int64
-	last   time.Time
-	credit float64
+func (q *quota) unused() bool { return q.controls == 0 && q.clients == 0 }
+
+// Retain depleted buckets across quick reconnects, not as live sessions. Even a
+// 1 byte/s bucket is full again after a second.
+func (q *quota) disposable(now time.Time) bool {
+	return q.unused() && (q.traffic.rate == 0 || now.Sub(q.traffic.last) >= time.Second)
 }
 
-func (b *bucket) refill(now time.Time, rate int64) int {
-	if b.rate != rate {
-		*b = bucket{rate: rate, last: now}
-	}
-	if rate == 0 {
-		return math.MaxInt
-	}
-	burst := max(1, int(min(rate/10, 1<<20)))
-	b.credit = min(float64(burst), b.credit+now.Sub(b.last).Seconds()*float64(rate))
-	b.last = now
-	return burst
-}
-
-// Charge each distinct scope once, atomically across both directions.
-func (h *Hub) permit(s *stream, size int) (int, time.Duration) {
-	if !h.limited.Load() {
-		select {
-		case <-s.done:
-			return 0, 0
-		default:
-			return size, 0
-		}
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, active := s.host.streams[s]; !active {
-		return 0, 0
-	}
-	now := time.Now()
-	for q := range s.quotas.all {
-		rate := h.policy.SessionBps
-		switch q {
-		case &h.node:
-			rate = h.policy.NodeBps
-		case s.host.account:
-			rate = h.policy.AccountBps
-		}
-		size = min(size, q.traffic.refill(now, rate))
-	}
-	var delay time.Duration
-	for q := range s.quotas.all {
-		b := &q.traffic
-		if b.rate > 0 && b.credit < float64(size) {
-			delay = max(delay, time.Duration(math.Ceil((float64(size)-b.credit)*1e9/float64(b.rate))))
-		}
-	}
-	if delay == 0 {
-		for q := range s.quotas.all {
-			if q.traffic.rate > 0 {
-				q.traffic.credit -= float64(size)
+func (h *Hub) sweepLocked(now time.Time) {
+	for _, m := range []map[string]*quota{h.sessions, h.accounts} {
+		for id, q := range m {
+			if q.disposable(now) {
+				delete(m, id)
 			}
 		}
 	}
-	return size, delay
 }

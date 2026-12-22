@@ -15,7 +15,7 @@ const (
 )
 
 type report struct {
-	PendingSessions   []string `json:"pendingSessions"`
+	IdleSessions      []string `json:"idleSessions"`
 	AppliedGeneration int32    `json:"appliedGeneration"`
 	PolicyAgeMs       int64    `json:"policyAgeMs"`
 	Version           string   `json:"version"`
@@ -86,33 +86,40 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *Hub) report() report {
+func (h *Hub) report() (report, map[string]*link) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.sweepLocked(time.Now())
 	sessions := make([]string, 0, len(h.sessions))
-	pending := make([]string, 0, h.node.pending)
+	idle := make([]string, 0, h.node.clients)
 	for id, q := range h.sessions {
+		if q.unused() {
+			continue
+		}
 		sessions = append(sessions, id)
-		if q.controls == 0 && q.tunnels == 0 && q.pending > 0 {
-			pending = append(pending, id)
+		if q.controls == 0 && q.tunnels == 0 && q.clients > 0 {
+			idle = append(idle, id)
 		}
 	}
 	routes := make([]string, 0, len(h.routes))
-	for route := range h.routes {
+	// A route can acquire a new valid host while the heartbeat is in flight.
+	reported := make(map[string]*link, len(h.routes))
+	for route, host := range h.routes {
+		reported[route] = host
 		routes = append(routes, route)
 	}
 	return report{
-		Version:           "1",
+		Version:           "2",
 		Routes:            routes,
 		Tunnels:           h.node.tunnels,
 		Sessions:          sessions,
-		PendingSessions:   pending,
+		IdleSessions:      idle,
 		AppliedGeneration: h.policy.DisconnectGeneration,
 		PolicyAgeMs:       h.policyAgeLocked(),
 		BytesIn:           strconv.FormatUint(h.metrics.bytesIn.Load(), 10),
 		BytesOut:          strconv.FormatUint(h.metrics.bytesOut.Load(), 10),
 		Rejected:          h.metrics.rejected.Load(),
-	}
+	}, reported
 }
 
 func (p policy) valid() bool {
@@ -129,7 +136,8 @@ func (p policy) valid() bool {
 
 func (h *Hub) heartbeat(ctx context.Context) {
 	p := policy{DisconnectGeneration: -1, MaxTunnels: -1, MaxAccountTunnels: -1, NodeBps: -1, AccountBps: -1, SessionBps: -1}
-	err := h.cloud.post(ctx, "heartbeat", h.report(), &p, 4<<20)
+	snapshot, reported := h.report()
+	err := h.cloud.post(ctx, "heartbeat", snapshot, &p, 4<<20)
 	h.mu.Lock()
 	defer h.unlockAndClose()
 	if ctx.Err() != nil {
@@ -157,6 +165,7 @@ func (h *Hub) heartbeat(ctx context.Context) {
 			h.disableLocked()
 		}
 	})
+	ratesChanged := p.NodeBps != h.policy.NodeBps || p.AccountBps != h.policy.AccountBps || p.SessionBps != h.policy.SessionBps
 	h.policy = p
 	h.limited.Store(p.NodeBps > 0 || p.AccountBps > 0 || p.SessionBps > 0)
 	for id, expiry := range h.revoked {
@@ -169,7 +178,7 @@ func (h *Hub) heartbeat(ctx context.Context) {
 		h.revoked[id] = h.validUntil
 	}
 	for _, route := range p.RevokedRoutes {
-		if host := h.routes[route]; host != nil {
+		if host := reported[route]; host != nil {
 			h.dropLocked(host, nodeStopped)
 		}
 	}
@@ -178,13 +187,14 @@ func (h *Hub) heartbeat(ctx context.Context) {
 			h.dropLocked(host, sessionRevoked)
 			continue
 		}
-		for s := range host.streams {
-			if h.isRevokedLocked(s.client.SessionID) {
-				h.releaseLocked(s, http.StatusServiceUnavailable, sessionRevoked)
-			} else if p.State == "draining" && s.work == nil {
-				h.releaseLocked(s, http.StatusServiceUnavailable, nodeStopped)
+		for client := range host.clients {
+			if h.isRevokedLocked(client.SessionID) {
+				h.dropLocked(client, sessionRevoked)
 			}
 		}
+	}
+	if ratesChanged {
+		h.dispatchLocked(time.Now())
 	}
 }
 

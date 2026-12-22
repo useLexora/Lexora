@@ -23,6 +23,12 @@ go build -o ./dist/ .
 
 使用 Docker 时，在本目录执行 `docker build -t lexora-relay .`。仅在隔离的容器网络中设置 `RELAY_DOCKER=1` 和 `RELAY_LISTEN=0.0.0.0:8080`。同机可通过容器服务名访问私网控制服务，如 `http://cloud-internal:3000`。
 
-对外仅通过 HTTPS 反向代理开放 `GET /v1/tunnel`。上游使用 HTTP/1.1，保留 `Authorization`、`Connection: Upgrade`、`Upgrade: lexora-relay-v1` 和 `X-Lexora-Request`，支持升级后的双向传输。不要记录票据或密钥。
+对外仅通过 HTTPS 反向代理开放 `GET /v2/tunnel`。上游使用 HTTP/1.1，保留 `Authorization`、`Connection: Upgrade` 和 `Upgrade: lexora-relay-v2`，支持升级后的长连接与双向字节流。不要记录票据或密钥。V2 要求控制服务、网关、节点与两端应用同步更新，不支持旧客户端。
 
-本机回环地址的 `GET /healthz` 在节点持有有效策略时返回 200，未就绪时返回 503。维护或停用不代表进程故障。每分钟输出一次不含身份信息的累计指标。收到 `SIGTERM` 或 `SIGINT` 时，节点停止接入，最多等待 8 秒让已匹配隧道结束。
+本机回环地址的 `GET /healthz` 在节点持有有效策略时返回 200，未就绪时返回 503。维护或停用不代表进程故障。收到 `SIGTERM` 或 `SIGINT` 时，节点停止接入，最多等待 8 秒让已匹配隧道结束。
+
+控制服务下发的节点、账号和会话带宽单位是字节/秒，0 表示该层不限；同一层所有流共享双向额度。若要保护同机网站和控制面，应给节点设置低于实际出口的上限，并按高峰负载留出 TLS、协议开销和重传余量。只配账号上限无法控制节点总出口。所有带宽上限为 0 时，不启用带宽排队。
+
+排查连接时，`relay totals` 中的 `controls` 和 `clients` 统计物理连接，`tunnels` 统计活动逻辑流。`consume` 是核销耗时，`stream_open` 是节点接收流到本地排队完成的耗时，不是端到端延迟。对比相邻记录的增量；`host_rtt_snapshot` 则是当前宿主往返时间的快照。耗时总量用微秒，`buckets` 按 `bounds_ms` 的毫秒上界分桶，末桶为超出上界的次数。
+
+`bandwidth_queue.directions`、`accounts` 是采样时等待带宽的流方向数和账号数，`peak` 是进程启动以来等待方向数的峰值。`short_grants` 统计使用优先额度的次数，`expired` 统计等待超时的次数；它们都不是业务消息数。`throttle_wait` 统计一次排队获得发送额度的耗时。若等待尾延迟持续上升或出现超时，结合实际出口流量、各层限额和有效业务回包判断瓶颈，不要仅提高隧道数。

@@ -25,6 +25,11 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
     private val pairing = PairingClient(secrets, schemas, version, cloud::restorePending)
     private val connectionLock = Any()
     @Volatile internal var reconnectAllowed = true
+        set(value) {
+            field = value
+            if (!value) synchronized(connectionLock) { active?.saved?.id?.let(cloud::forget) }
+        }
+    private var relayNetwork: Network? = null
     private var connectionGeneration = 0L
     private class Active(val client: ProductClient, val network: Network?, var saved: DeviceSnapshot) {
         var expiry: Runnable? = null
@@ -107,10 +112,18 @@ class MobileConnection(context: Context, private val schemas: ProtocolSchemas, p
         current.expiry = expiry
         handler.postDelayed(expiry, HANDOFF_MS)
     }
+    internal fun networkChanged(network: Network?) = synchronized(connectionLock) {
+        if (network != relayNetwork) {
+            resetCloudConnections()
+            if (relayNetwork != null) cloud.disconnect()
+        }
+        relayNetwork = network
+    }
     fun connect(): ProductClient? = connect(null) { true }
     internal fun connect(network: Network?, valid: () -> Boolean): ProductClient? {
         val generation = synchronized(connectionLock) {
             if (!valid()) return null
+            networkChanged(network)
             val current = active
             val expiry = current?.expiry
             if (expiry != null && current.network == network && current.client.isConnected) {

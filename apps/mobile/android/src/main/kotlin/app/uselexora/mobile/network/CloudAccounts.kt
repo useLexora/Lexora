@@ -67,7 +67,10 @@ internal class CloudAccounts(private val secrets: SecretStore) {
         }
     })
     fun restorePending(record: JSONObject?): RelaySession? = secrets.restoreSession(record, transports.Owner(null) {
-        secrets.devices { it.pending()?.state?.optJSONObject("relaySession")?.opt("token") == record?.opt("token") }
+        secrets.devices { directory ->
+            val current = directory.pending()?.state?.optJSONObject("relaySession")
+            current != null && current.opt("token") == record?.opt("token") && current.opt("blocked") == record?.opt("blocked")
+        }
     })
     fun account(): RelaySession? = secrets.devices { restore(it.cloudSession) }
     fun relay(id: String): RelaySession? = secrets.devices { restore(it.relaySession(id), id) }
@@ -85,13 +88,17 @@ internal class CloudAccounts(private val secrets: SecretStore) {
         if (current != null) DeviceDirectory.requireCompatibleRelay(previous ?: pending?.state?.optJSONObject("relaySession"), current.record())
         RelayLoginBinding(selection, directory.cloudRevision, current, deviceId, previous, pending?.id)
     }
-    fun commit(binding: RelayLoginBinding, session: RelaySession): RelaySession = secrets.devices { directory ->
-        binding.commit(directory, session)
-        requireNotNull(restore(directory.cloudSession))
-    }.also {
+    fun commit(binding: RelayLoginBinding, session: RelaySession): RelaySession {
+        val (previous, saved) = secrets.devices { directory ->
+            val previous = directory.cloudSession
+            binding.commit(directory, session)
+            previous to requireNotNull(restore(directory.cloudSession))
+        }
+        if (previous != null && !saved.sameToken(previous)) transports.signOut(listOf(previous))
         val id = binding.deviceId
         if (id != null && binding.previous != null && !session.sameToken(binding.previous))
             RelaySession.restore(binding.previous)?.let { old -> transports.disable(id, old) }
+        return saved
     }
     fun retry(expected: ServiceRelayState) {
         requireNotNull(expected.session).checkRelayAccess()
@@ -107,6 +114,7 @@ internal class CloudAccounts(private val secrets: SecretStore) {
         removed to active?.takeIf { directory.relaySession(it) == null }
     }.also { (removed, _) -> transports.signOut(removed) }
     fun forget(id: String) = transports.forget(id)
+    fun disconnect() = transports.disconnect()
     fun revokeIfUnused(session: RelaySession) {
         runCatching {
             if (session.signedIn && !secrets.devices { it.usesSession(session.record()) }) session.signOut()

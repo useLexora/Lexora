@@ -10,12 +10,12 @@ import (
 )
 
 type Hub struct {
-	cloud    control
-	cancel   context.CancelFunc
-	auth     chan struct{}
-	workAuth chan struct{}
-	metrics  metrics
-	limited  atomic.Bool
+	cloud   control
+	cancel  context.CancelFunc
+	auth    chan struct{}
+	windows atomic.Int64
+	metrics metrics
+	limited atomic.Bool
 
 	mu         sync.Mutex
 	stopping   bool
@@ -25,9 +25,9 @@ type Hub struct {
 	validUntil time.Time
 	watchdog   *time.Timer
 	revoked    map[string]time.Time
-	routes     map[string]*desktop
-	pending    map[string]*stream
+	routes     map[string]*link
 	node       quota
+	bandwidth  bandwidthQueue
 	accounts   map[string]*quota
 	sessions   map[string]*quota
 }
@@ -39,10 +39,8 @@ func newHub(cloud control, cancel context.CancelFunc) *Hub {
 		drained:  make(chan struct{}),
 		policy:   policy{DisconnectGeneration: -1},
 		auth:     make(chan struct{}, 128),
-		workAuth: make(chan struct{}, 64),
 		revoked:  make(map[string]time.Time),
-		routes:   make(map[string]*desktop),
-		pending:  make(map[string]*stream),
+		routes:   make(map[string]*link),
 		accounts: make(map[string]*quota),
 		sessions: make(map[string]*quota),
 	}
@@ -59,12 +57,20 @@ func (h *Hub) admitLocked(l lease) int {
 	if h.isRevokedLocked(l.SessionID) || !time.Now().Before(l.ExpiresAt) {
 		return http.StatusUnauthorized
 	}
-	if q := h.sessions[l.SessionID]; q != nil {
-		if q.accountID != l.AccountID {
-			return http.StatusUnauthorized
+	if q := h.sessions[l.SessionID]; q != nil && q.accountID != l.AccountID {
+		return http.StatusUnauthorized
+	}
+	// Reconnect credit is retained briefly, even when just one layer is
+	// limited. Bound both registries, not only the active session count.
+	full := func() bool {
+		return len(h.sessions) >= maxSessions && h.sessions[l.SessionID] == nil ||
+			len(h.accounts) >= maxSessions && h.accounts[l.AccountID] == nil
+	}
+	if full() {
+		h.sweepLocked(time.Now())
+		if full() {
+			return http.StatusServiceUnavailable
 		}
-	} else if len(h.sessions) >= maxSessions {
-		return http.StatusServiceUnavailable
 	}
 	return 0
 }
@@ -81,9 +87,6 @@ func (h *Hub) unlockAndClose() {
 func (h *Hub) Shutdown(ctx context.Context) error {
 	h.mu.Lock()
 	h.stopping = true
-	for _, s := range h.pending {
-		h.releaseLocked(s, http.StatusServiceUnavailable, nodeStopped)
-	}
 	active := h.node.tunnels > 0
 	h.unlockAndClose()
 	defer h.Close()

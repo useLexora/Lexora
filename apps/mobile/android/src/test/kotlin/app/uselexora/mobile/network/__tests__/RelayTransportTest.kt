@@ -3,6 +3,7 @@ package app.uselexora.mobile.network
 import app.uselexora.mobile.protocol.ProtocolFailure
 import okhttp3.Call
 import okhttp3.CertificatePinner
+import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -18,11 +19,16 @@ import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.ExtendedSSLSession
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
@@ -50,13 +56,12 @@ class RelayTransportTest {
                 (listener.accept() as SSLSocket).use { outer ->
                     outer.soTimeout = 5000
                     val request = outer.headers()
-                    assertEquals("GET /v1/tunnel HTTP/1.1", request.first())
+                    assertEquals("GET /v2/tunnel HTTP/1.1", request.first())
                     assertTrue(request.contains("Host: ${java.net.URI(RELAY_ORIGIN).rawAuthority}"))
+                    assertTrue(request.contains("Upgrade: lexora-relay-v2"))
                     assertTrue(request.contains("Authorization: Bearer relay-ticket"))
                     assertFalse(request.any { it.contains("device-credential") || it.contains("saved.invalid") })
-                    outer.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())
-                    (inner.createSocket(outer, address, 443, true) as SSLSocket).use { tunnel ->
-                        tunnel.useClientMode = false
+                    RelayPeer(outer).core(inner, 1) { tunnel ->
                         val headers = try { tunnel.headers() } catch (error: IOException) {
                             if (accepted) throw error
                             emptyList()
@@ -111,17 +116,89 @@ class RelayTransportTest {
                             val request = outer.headers()
                             val sni = (outer.session as ExtendedSSLSession).requestedServerNames.single() as SNIHostName
                             assertEquals(expected.host, sni.asciiName)
-                            assertEquals("GET /v1/tunnel HTTP/1.1", request.first())
+                            assertEquals("GET /v2/tunnel HTTP/1.1", request.first())
                             assertTrue(request.contains("Host: ${expected.host}"))
                             assertTrue(request.contains("Connection: Upgrade"))
-                            assertTrue(request.contains("Upgrade: lexora-relay-v1"))
+                            assertTrue(request.contains("Upgrade: lexora-relay-v2"))
                             assertTrue(request.contains("Authorization: Bearer ${grant.value}"))
-                            outer.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())
+                            val peer = RelayPeer(outer)
                             assertNull(connecting.get(5, TimeUnit.SECONDS))
+                            peer.syn(1)
+                            peer.send(3, 0, 0)
+                            socket.soTimeout = 3000
+                            assertEquals(-1, socket.inputStream.read())
                         }
                     }
                 }
             }
+        }
+    }
+
+    private inner class DualStack(private val relayPort: Int?) {
+        val ipv6 = InetAddress.getByName("::1")
+        val ipv4 = InetAddress.getByName(address)
+        val attempts = CopyOnWriteArrayList<InetAddress>()
+        val blocked = CountDownLatch(if (relayPort == null) 2 else 1)
+        val cancelled = CountDownLatch(if (relayPort == null) 2 else 1)
+        val client = OkHttpClient.Builder().sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager)
+            .dns(object : Dns {
+                override fun lookup(hostname: String) = listOf(ipv6, InetAddress.getByName("::2"), ipv4)
+            }).socketFactory(testSockets {
+                object : Socket() {
+                    private val stopped = CountDownLatch(1)
+                    override fun connect(endpoint: SocketAddress, timeout: Int) {
+                        val ip = (endpoint as InetSocketAddress).address
+                        attempts.add(ip)
+                        check(timeout in 1..8000)
+                        if (ip == ipv4 && relayPort != null) {
+                            super.connect(InetSocketAddress(ip, relayPort), timeout)
+                            return
+                        }
+                        blocked.countDown()
+                        if (stopped.await(5, TimeUnit.SECONDS)) cancelled.countDown()
+                        throw SocketException("Unreachable candidate")
+                    }
+                    override fun close() { stopped.countDown(); super.close() }
+                }
+            }).build()
+    }
+
+    @Test fun aStalledFirstAddressDoesNotBlockTheOtherFamilyOrExposeTheTicketTwice() {
+        val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
+        server.createServerSocket(0, 1, InetAddress.getByName(address)).use { listener ->
+            listener.soTimeout = 3000
+            val dns = DualStack(listener.localPort)
+            val issued = AtomicInteger()
+            RelaySocketFactory(dns.client) { issued.incrementAndGet(); RelayTicket(RELAY_ORIGIN, "fixture") }.use { factory ->
+                val opening = CompletableFuture.runAsync { factory.createSocket().connect(InetSocketAddress(address, 443), 4000) }
+                (listener.accept() as SSLSocket).use { outer ->
+                    outer.soTimeout = 3000
+                    val headers = outer.headers()
+                    assertTrue(headers.contains("Authorization: Bearer fixture"))
+                    assertTrue(headers.contains("Host: ${RELAY_ORIGIN.removePrefix("https://")}"))
+                    val peer = RelayPeer(outer)
+                    opening.get(3, TimeUnit.SECONDS)
+                    peer.syn(1)
+                    assertTrue(dns.cancelled.await(2, TimeUnit.SECONDS))
+                    assertEquals(listOf(dns.ipv6, dns.ipv4), dns.attempts)
+                    assertEquals(1, issued.get())
+                }
+            }
+        }
+    }
+
+    @Test fun cancellingDuringAddressSelectionClosesBothProbesWithoutStartingTheThird() {
+        val dns = DualStack(null)
+        RelaySocketFactory(dns.client) { RelayTicket(RELAY_ORIGIN, "fixture") }.use { factory ->
+            val socket = factory.createSocket()
+            val opening = CompletableFuture.supplyAsync {
+                runCatching { socket.connect(InetSocketAddress(address, 443), 4000) }.exceptionOrNull()
+            }
+            assertTrue(dns.blocked.await(2, TimeUnit.SECONDS))
+            socket.close()
+            assertTrue(opening.get(2, TimeUnit.SECONDS) is IOException)
+            assertTrue(dns.cancelled.await(2, TimeUnit.SECONDS))
+            assertEquals(listOf(dns.ipv6, dns.ipv4), dns.attempts)
         }
     }
 
@@ -143,12 +220,12 @@ class RelayTransportTest {
             cloud.start(InetAddress.getByName(address), 0)
             val session = RelaySession(JSONObject().put("origin", CLOUD_ORIGIN).put("login", "fixture")
                 .put("token", "t".repeat(43)).put("expiresAt", Instant.now().plusSeconds(60).toString()), client.routeCloud(cloud))
-            fun transport() = session.transport("service", "profile", CertificatePinner.pin(core.certificate))
+            fun transport(profile: String) = session.transport("service", profile, CertificatePinner.pin(core.certificate))
             fun start(transport: PinnedTransport) = CompletableFuture.supplyAsync {
                 runCatching { transport.request("/v1/device").close() }.exceptionOrNull()
             }
-            val previous = transport()
-            val replacement = transport()
+            val previous = transport("previous")
+            val replacement = transport("next")
             try {
                 val first = start(previous)
                 assertEquals("/v1/relay/tickets", cloud.takeRequest(3, TimeUnit.SECONDS)?.path)
@@ -193,7 +270,7 @@ class RelayTransportTest {
             val download = first.transport("one", "profile", pin)
             val upload = first.transport("one", "profile", pin)
             val shared = second.transport("two", "profile", pin)
-            val separate = other.transport("other", "profile", pin)
+            val separate = other.transport("one", "profile", pin)
             val direct = PinnedTransport("https://$address:${cloud.port}", CertificatePinner.pin(edge.certificate))
             fun start(transport: PinnedTransport): CompletableFuture<Throwable?> {
                 val request = CompletableFuture.supplyAsync { runCatching { transport.request("/v1/device").close() }.exceptionOrNull() }
@@ -236,12 +313,18 @@ class RelayTransportTest {
         catch (_: IOException) { }
     }
 
-    @Test fun closingDuringUpgradeOrAfterBridgingReleasesOnlyThatTunnel() {
+    @Test fun concurrentOpensShareOneUpgradeAndCancellingTheFirstDoesNotStopTheSecond() {
         val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
         val target = InetSocketAddress(address, 443)
         server.createServerSocket(0, 2, InetAddress.getByName(address)).use { listener ->
             listener.soTimeout = 4000
-            RelaySocketFactory(edgeClient(listener.localPort)) { RelayTicket(RELAY_ORIGIN, "fixture") }.use { factory ->
+            val joined = CountDownLatch(2)
+            val tunnel = RelayTunnel(edgeClient(listener.localPort), { RelayTicket(RELAY_ORIGIN, "fixture") })
+            RelaySocketFactory(tunnel) { bridge ->
+                val opening = tunnel.reserve()
+                joined.countDown()
+                opening.open(bridge) {}
+            }.use { factory ->
                 val old = factory.createSocket()
                 val waiting = CompletableFuture.supplyAsync { runCatching { old.connect(target, 8000) }.exceptionOrNull() }
                 (listener.accept() as SSLSocket).use { previous ->
@@ -249,26 +332,100 @@ class RelayTransportTest {
                     assertTrue(previous.headers().isNotEmpty())
                     val next = factory.createSocket()
                     val connecting = CompletableFuture.runAsync { next.connect(target, 8000) }
-                    (listener.accept() as SSLSocket).use { current ->
-                        current.soTimeout = 3000
-                        assertTrue(current.headers().isNotEmpty())
-                        old.close()
-                        old.close()
-                        previous.expectDisconnect()
-                        assertTrue(waiting.get(2, TimeUnit.SECONDS) is IOException)
-                        current.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())
-                        connecting.get(2, TimeUnit.SECONDS)
-                        next.outputStream.write(42)
-                        assertEquals(42, current.inputStream.read())
-                        current.outputStream.write(24)
-                        next.soTimeout = 2000
-                        assertEquals(24, next.inputStream.read())
-                        factory.close()
-                        assertTrue(next.isClosed)
-                        current.expectDisconnect()
+                    assertTrue(joined.await(2, TimeUnit.SECONDS))
+                    old.close()
+                    old.close()
+                    assertTrue(waiting.get(2, TimeUnit.SECONDS) is IOException)
+                    val peer = RelayPeer(previous)
+                    connecting.get(2, TimeUnit.SECONDS)
+                    peer.syn(1)
+                    next.outputStream.write(42)
+                    assertArrayEquals(byteArrayOf(42), peer.next().bytes)
+                    peer.send(0, 2, 1, bytes = byteArrayOf(24))
+                    next.soTimeout = 2000
+                    assertEquals(24, next.inputStream.read())
+                    factory.close()
+                    assertTrue(next.isClosed)
+                    previous.expectDisconnect()
+                }
+            }
+        }
+    }
+
+    @Test fun temporaryAndDevicePermitsShareOneRouteButRevokingOneOwnerKeepsTheOtherAlive() {
+        val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
+        server.createServerSocket(0, 1, InetAddress.getByName(address)).use { listener ->
+            listener.soTimeout = 4000
+            val links = RelayTransports()
+            val http = edgeClient(listener.localPort)
+            val account = RelaySession(JSONObject().put("origin", CLOUD_ORIGIN).put("login", "fixture")
+                .put("token", "t".repeat(43)).put("expiresAt", Instant.now().plusSeconds(60).toString()), http)
+            val grants = AtomicInteger()
+            fun connect(id: String?): Pair<PinnedTransport, Socket> {
+                val permit = links.Owner(id) { true }.permit(account)
+                val factory = RelaySocketFactory { bridge ->
+                    permit.open(bridge, http, "service", "profile") { grants.incrementAndGet(); RelayTicket(RELAY_ORIGIN, "fixture") }
+                }
+                val transport = PinnedTransport(null, CertificatePinner.pin(core.certificate), relay = factory, permit = permit).also(permit::attach)
+                return transport to factory.createSocket().apply { connect(InetSocketAddress(address, 443), 3000); soTimeout = 3000 }
+            }
+            val initial = CompletableFuture.supplyAsync { connect(null) }
+            (listener.accept() as SSLSocket).use { outer ->
+                outer.soTimeout = 4000
+                assertTrue(outer.headers().isNotEmpty())
+                val peer = RelayPeer(outer)
+                peer.syn(1)
+                initial.get(3, TimeUnit.SECONDS).first.close()
+                assertEquals(8, peer.next().flags)
+                val (previous, _) = connect("old")
+                peer.syn(3)
+                val (current, active) = connect("current")
+                peer.syn(5)
+                links.disable("old", account)
+                val reset = peer.next()
+                assertEquals(3, reset.id)
+                assertEquals(8, reset.flags)
+                links.forget("old")
+                peer.send(0, 2, 5, bytes = byteArrayOf(91))
+                assertEquals(91, active.inputStream.read())
+                assertEquals("CONNECTION_CLOSED", assertThrows(ProtocolFailure::class.java) { previous.request("/v1/device").close() }.code)
+                current.close()
+                assertEquals(8, peer.next().flags)
+                links.disable("current", account)
+                outer.expectDisconnect()
+                assertEquals(1, grants.get())
+            }
+        }
+    }
+
+    @Test fun refusedStreamReportsCapacityOrUnavailableInsteadOfAnInnerTlsError() {
+        val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
+        val cases = listOf(429 to "RELAY_RATE_LIMITED", 503 to "RELAY_UNAVAILABLE")
+        server.createServerSocket(0, 1, InetAddress.getByName(address)).use { listener ->
+            listener.soTimeout = 4000
+            val node = CompletableFuture.runAsync {
+                (listener.accept() as SSLSocket).use { outer ->
+                    outer.soTimeout = 4000
+                    assertTrue(outer.headers().isNotEmpty())
+                    val peer = RelayPeer(outer)
+                    cases.forEachIndexed { index, (status, _) ->
+                        val id = 2 * index + 1
+                        peer.syn(id)
+                        peer.send(1, 2, id)
+                        assertEquals(0, peer.next().type)
+                        peer.send(1, 8, id, status)
                     }
                 }
             }
+            val factory = RelaySocketFactory(edgeClient(listener.localPort)) { RelayTicket(RELAY_ORIGIN, "fixture") }
+            val transport = PinnedTransport(null, CertificatePinner.pin(core.certificate), relay = factory)
+            try {
+                for ((_, reason) in cases) {
+                    val failure = assertThrows(ProtocolFailure::class.java) { transport.request("/v1/device", timeoutMs = 4000).close() }
+                    assertEquals(reason, failure.code)
+                }
+                node.get(4, TimeUnit.SECONDS)
+            } finally { transport.close() }
         }
     }
 

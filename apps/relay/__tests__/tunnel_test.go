@@ -3,8 +3,9 @@ package tunnel_test
 import (
 	"bufio"
 	"bytes"
-	"encoding/hex"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-yamux/v5"
 	"github.com/useLexora/Lexora/apps/relay/internal/tunnel"
 )
 
@@ -64,7 +66,7 @@ func online() policy {
 type heartbeat struct {
 	AppliedGeneration int32    `json:"appliedGeneration"`
 	PolicyAgeMs       int64    `json:"policyAgeMs"`
-	PendingSessions   []string `json:"pendingSessions"`
+	IdleSessions      []string `json:"idleSessions"`
 	Version           string   `json:"version"`
 	Routes            []string `json:"routes"`
 	Tunnels           int      `json:"tunnels"`
@@ -75,14 +77,15 @@ type heartbeat struct {
 }
 
 type fixture struct {
-	t       *testing.T
-	addr    string
-	hub     *tunnel.Hub
-	mu      sync.Mutex
-	next    int
-	tickets map[string]lease
-	policy  policy
-	reports chan heartbeat
+	t         *testing.T
+	addr      string
+	hub       *tunnel.Hub
+	mu        sync.Mutex
+	next      int
+	tickets   map[string]lease
+	policy    policy
+	reports   chan heartbeat
+	holdReply <-chan struct{}
 }
 
 func relay(t *testing.T, config policy) *fixture {
@@ -94,27 +97,36 @@ func relay(t *testing.T, config policy) *fixture {
 			w.WriteHeader(400)
 			return
 		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		dec := json.NewDecoder(req.Body)
 		dec.DisallowUnknownFields()
 		switch req.URL.Path {
 		case "/internal/relay/heartbeat":
 			var h heartbeat
-			if dec.Decode(&h) != nil || h.Version != "1" || h.Sessions == nil || h.PendingSessions == nil || h.Routes == nil || len(h.Routes) > 1024 || len(h.Sessions) > 4096 || len(h.PendingSessions) > 128 {
+			if dec.Decode(&h) != nil || h.Version != "2" || h.Sessions == nil || h.IdleSessions == nil || h.Routes == nil || len(h.Routes) > 1024 || len(h.Sessions) > 4096 || len(h.IdleSessions) > 1024 {
+				t.Error("invalid relay heartbeat")
 				w.WriteHeader(400)
 				return
 			}
+			f.mu.Lock()
+			policy, hold := f.policy, f.holdReply
+			f.mu.Unlock()
 			f.reports <- h
-			switch f.policy.State {
+			if hold != nil {
+				select {
+				case <-hold:
+				case <-req.Context().Done():
+					return
+				}
+			}
+			switch policy.State {
 			case "unavailable":
 				w.WriteHeader(http.StatusServiceUnavailable)
 			case "missing-generation":
-				io.WriteString(w, `{"state":"online","revoked":[],"maxTunnels":32,"maxAccountTunnels":8,"nodeBps":0,"accountBps":0,"sessionBps":0}`)
+				io.WriteString(w, `{"state":"online","revoked":[],"revokedRoutes":[],"maxTunnels":32,"maxAccountTunnels":8,"nodeBps":0,"accountBps":0,"sessionBps":0}`)
 			case "denied":
 				w.WriteHeader(http.StatusForbidden)
 			default:
-				json.NewEncoder(w).Encode(f.policy)
+				json.NewEncoder(w).Encode(policy)
 			}
 		case "/internal/relay/consume":
 			var data struct{ Ticket string }
@@ -122,13 +134,15 @@ func relay(t *testing.T, config policy) *fixture {
 				w.WriteHeader(400)
 				return
 			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			l, exists := f.tickets[data.Ticket]
 			delete(f.tickets, data.Ticket)
 			if !exists {
 				w.WriteHeader(401)
 				return
 			}
-			if l.Role == "unavailable" || f.policy.State == "disabled" || (l.Role == "client" && f.policy.State == "draining") {
+			if l.Role == "unavailable" {
 				w.WriteHeader(503)
 				return
 			}
@@ -148,7 +162,7 @@ func relay(t *testing.T, config policy) *fixture {
 	f.hub = handler
 	f.addr = server.Listener.Addr().String()
 	h := f.report()
-	if h.AppliedGeneration != -1 || h.PolicyAgeMs != -1 || len(h.PendingSessions) != 0 || len(h.Routes) != 0 || h.Tunnels != 0 || h.BytesIn != "0" || h.BytesOut != "0" || h.Rejected != 0 || len(h.Sessions) != 0 {
+	if h.AppliedGeneration != -1 || h.PolicyAgeMs != -1 || len(h.IdleSessions) != 0 || len(h.Routes) != 0 || h.Tunnels != 0 || h.BytesIn != "0" || h.BytesOut != "0" || h.Rejected != 0 || len(h.Sessions) != 0 {
 		t.Fatal("unexpected startup counters")
 	}
 	return f
@@ -180,231 +194,362 @@ func (f *fixture) issue(l lease) string {
 	return id
 }
 
-type peer struct {
+const ioTimeout = 3 * time.Second
+
+type bufferedConn struct {
 	net.Conn
-	t     *testing.T
 	input *bufio.Reader
 }
 
-func (f *fixture) dial(ticket, path, extra string, early []byte) peer {
+func (c bufferedConn) Read(p []byte) (int, error) { return c.input.Read(p) }
+
+func request(ticket string) string {
+	return "GET /v2/tunnel HTTP/1.1\r\nHost: relay.test\r\nAuthorization: Bearer " + ticket + "\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v2\r\n\r\n"
+}
+
+func (f *fixture) dial(req string, want int) net.Conn {
 	f.t.Helper()
-	conn, err := net.DialTimeout("tcp", f.addr, time.Second)
+	conn, err := net.DialTimeout("tcp", f.addr, ioTimeout)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { conn.Close() })
-	conn.SetDeadline(time.Now().Add(23 * time.Second))
-	headers := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: relay.test\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n%s\r\n", path, ticket, extra)
-	p := peer{conn, f.t, bufio.NewReader(conn)}
-	p.send(append([]byte(headers), early...))
-	return p
-}
-
-func (f *fixture) open(l lease, id string, early []byte) peer {
-	f.t.Helper()
-	var extra string
-	if id != "" {
-		extra = "X-Lexora-Request: " + id + "\r\n"
+	conn.SetDeadline(time.Now().Add(ioTimeout))
+	if _, err := io.WriteString(conn, req); err != nil {
+		f.t.Fatal(err)
 	}
-	return f.dial(f.issue(l), "/v1/tunnel", extra, early)
-}
-
-func (f *fixture) control(l lease) peer {
-	f.t.Helper()
-	p := f.open(l, "", nil)
-	p.status(101)
-	p.receive([]byte{0})
-	p.send([]byte{0})
-	return p
-}
-
-func (f *fixture) pair(c peer, host, client lease) (peer, peer) {
-	f.t.Helper()
-	phone := f.open(client, "", nil)
-	work := f.open(host, c.request(), nil)
-	work.status(101)
-	phone.status(101)
-	return phone, work
-}
-
-func (p peer) status(status int) {
-	p.t.Helper()
-	res, err := http.ReadResponse(p.input, nil)
+	input := bufio.NewReader(conn)
+	res, err := http.ReadResponse(input, nil)
 	if err != nil {
-		p.t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != status {
-		p.t.Fatalf("got status %d, want %d", res.StatusCode, status)
+	if res.StatusCode != want {
+		f.t.Fatalf("got status %d, want %d", res.StatusCode, want)
 	}
-	if status == 101 && (res.Proto != "HTTP/1.1" || res.Header.Get("Upgrade") != "lexora-relay-v1" || res.Header.Get("Connection") != "Upgrade") {
-		p.t.Fatal("wrong upgrade response")
+	if want != 101 {
+		conn.Close()
+		return nil
+	}
+	if res.Proto != "HTTP/1.1" || res.Header.Get("Upgrade") != "lexora-relay-v2" || res.Header.Get("Connection") != "Upgrade" {
+		f.t.Fatal("wrong upgrade response")
+	}
+	conn.SetDeadline(time.Time{})
+	return bufferedConn{conn, input}
+}
+
+func (f *fixture) reject(l lease, status int) {
+	f.t.Helper()
+	f.dial(request(f.issue(l)), status)
+}
+
+type link struct {
+	*yamux.Session
+	t *testing.T
+}
+
+func (f *fixture) mux(conn net.Conn, role string) link {
+	f.t.Helper()
+	start := yamux.Client
+	if role == "host" {
+		start = yamux.Server
+	}
+	config := yamux.DefaultConfig()
+	config.ReadBufSize = 0
+	config.LogOutput = io.Discard
+	session, err := start(conn, config, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { session.Close() })
+	if role == "host" {
+		if _, err := session.Ping(); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return link{session, f.t}
+}
+
+func (f *fixture) connect(l lease) link {
+	f.t.Helper()
+	return f.mux(f.dial(request(f.issue(l)), 101), l.Role)
+}
+
+func (l link) closed() {
+	l.t.Helper()
+	select {
+	case <-l.CloseChan():
+	case <-time.After(ioTimeout):
+		l.t.Fatal("link did not disconnect")
 	}
 }
 
-func (p peer) request() string {
-	p.t.Helper()
-	for {
-		kind, err := p.input.ReadByte()
-		if err != nil {
-			p.t.Fatal(err)
-		}
-		if kind == 0 {
-			p.send([]byte{0})
-			continue
-		}
-		var id [16]byte
-		if _, err := io.ReadFull(p.input, id[:]); kind != 1 || err != nil {
-			p.t.Fatal("invalid work request")
-		}
-		return hex.EncodeToString(id[:])
+type stream struct {
+	*yamux.Stream
+	t *testing.T
+}
+
+func (l link) open() stream {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(l.t.Context(), ioTimeout)
+	defer cancel()
+	s, err := l.OpenStream(ctx)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return stream{s, l.t}
+}
+
+func (l link) pair(host link) (stream, stream) {
+	l.t.Helper()
+	return l.open(), host.accept()
+}
+
+func (host link) accept() stream {
+	host.t.Helper()
+	timer := time.AfterFunc(ioTimeout, func() { host.Close() })
+	defer timer.Stop()
+	desktop, err := host.AcceptStream()
+	if err != nil {
+		host.t.Fatalf("host did not accept stream: %v", err)
+	}
+	return stream{desktop, host.t}
+}
+
+func (l link) refused(code uint32) {
+	l.t.Helper()
+	s := l.open()
+	s.SetReadDeadline(time.Now().Add(ioTimeout))
+	_, err := s.Read(make([]byte, 1))
+	if !errors.Is(err, &yamux.StreamError{Remote: true, ErrorCode: code}) {
+		l.t.Fatalf("expected remote stream reset %d, got %v", code, err)
 	}
 }
 
-func (p peer) send(data []byte) {
-	p.t.Helper()
-	if _, err := p.Write(data); err != nil {
-		p.t.Fatal(err)
+func (s stream) send(data []byte) {
+	s.t.Helper()
+	s.SetWriteDeadline(time.Now().Add(ioTimeout))
+	if _, err := s.Write(data); err != nil {
+		s.t.Fatal(err)
 	}
 }
 
-func (p peer) receive(expected []byte) {
-	p.t.Helper()
+func (s stream) receive(expected []byte) {
+	s.t.Helper()
+	s.SetReadDeadline(time.Now().Add(ioTimeout))
 	data := make([]byte, len(expected))
-	if _, err := io.ReadFull(p.input, data); err != nil {
-		p.t.Fatal(err)
+	if _, err := io.ReadFull(s, data); err != nil {
+		s.t.Fatal(err)
 	}
 	if !bytes.Equal(data, expected) {
-		p.t.Fatalf("invalid %d-byte payload", len(data))
+		s.t.Fatalf("invalid %d-byte payload", len(data))
 	}
 }
 
-func (p peer) closed() {
-	p.t.Helper()
-	if _, err := p.input.ReadByte(); err == nil || isTimeout(err) {
-		p.t.Fatalf("peer did not disconnect: %v", err)
+func (s stream) closed() {
+	s.t.Helper()
+	s.SetReadDeadline(time.Now().Add(ioTimeout))
+	_, err := s.Read(make([]byte, 1))
+	if !errors.Is(err, io.EOF) && !errors.Is(err, yamux.ErrStreamReset) {
+		s.t.Fatalf("stream did not disconnect: %v", err)
 	}
 }
 
-func isTimeout(err error) bool {
-	e, ok := err.(net.Error)
-	return ok && e.Timeout()
+func TestTunnelAdmission(t *testing.T) {
+	t.Parallel()
+	f := relay(t, online())
+	req := request(f.issue(hostA))
+	for _, change := range [][2]string{
+		{"GET ", "POST "}, {"HTTP/1.1", "HTTP/1.0"}, {"/v2/tunnel", "/v2/tunnel?target=example.org"},
+		{"/v2/tunnel", "/v2/other"}, {"lexora-relay-v2", "websocket"}, {"Connection: Upgrade", "Connection: close"},
+		{"Bearer ", "Basic "}, {"Authorization: ", "Authorization: duplicate\r\nAuthorization: "},
+		{"Host: ", "Origin: https://example.org\r\nHost: "}, {"Host: ", "X-Lexora-Request: " + strings.Repeat("a", 32) + "\r\nHost: "},
+	} {
+		f.dial(strings.Replace(req, change[0], change[1], 1), 400)
+	}
+	f.dial(request("short"), 400)
+	f.dial(request(strings.Repeat("x", 43)), 401)
+	f.reject(lease{Role: "unavailable"}, 503)
+	f.reject(clientA, 503)
+	expired := hostA
+	expired.ExpiresAt = time.Now().Add(-time.Second)
+	f.reject(expired, 401)
+	f.reject(grant("unknown", "a", "other", "one"), 401)
+	f.reject(grant("host", "z", "other", "one"), 401)
+	host := f.mux(f.dial(req, 101), "host")
+	host.refused(0) // Only clients may initiate streams.
+	f.dial(req, 401)
+	f.reject(hostA, 409)
+	f.reject(grant("client", "a", "other", "two"), 503)
+	f.reject(grant("client", "b", "other", "one"), 503)
+	f.connect(hostB)
+	f.reject(grant("client", "b", hostA.SessionID, "two"), 401)
 }
 
 func TestTunnelIsolation(t *testing.T) {
 	t.Parallel()
 	f := relay(t, online())
-	ticket := f.issue(hostA)
-	f.dial(ticket, "/v1/tunnel?target=example.org", "", nil).status(400)
-	f.dial(ticket, "/v1/tunnel", "Origin: https://example.org\r\n", nil).status(400)
-	f.dial(ticket, "/v1/tunnel", "X-Lexora-Request: malformed\r\n", nil).status(400)
-	f.open(lease{Role: "unavailable"}, "", nil).status(503)
-	f.open(clientA, "", nil).status(503)
-	other := f.control(hostB)
-	control := f.dial(ticket, "/v1/tunnel", "", nil)
-	control.status(101)
-	f.dial(ticket, "/v1/tunnel", "", nil).status(401)
-	f.open(hostA, "", nil).status(409)
-	f.open(grant("client", "a", "other", "two"), "", nil).status(503)
+	host := f.connect(hostA)
+	otherHost := f.connect(hostB)
+	otherClient := f.connect(clientB)
+	req := request(f.issue(clientA))
+	client := f.mux(f.dial(req, 101), "client")
+	f.dial(req, 401)
+	phone1, desktop1 := client.pair(host)
+	phone2, desktop2 := client.pair(host)
 	first := []byte{22, 3, 1, 0, 3, 1, 2, 3}
 	second := []byte{22, 3, 1, 0, 1, 42}
-	phone1 := f.open(clientA, "", first)
-	id1 := control.request()
-	phone2 := f.open(clientA, "", second)
-	id2 := control.request()
-	if id1 == id2 {
-		t.Fatal("repeated work request ID")
-	}
-	for _, wrong := range []lease{clientA, hostB, grant("host", "a", "other", "one"), grant("host", "a", "desktop-a", "two"), grant("host", "b", "desktop-a", "one")} {
-		f.open(wrong, id1, nil).status(401)
-	}
-	work2 := f.open(hostA, id2, nil)
-	work2.status(101)
-	phone2.status(101)
-	work2.receive(second)
-	work1 := f.open(hostA, id1, second)
-	work1.status(101)
-	phone1.status(101)
-	work1.receive(first)
-	phone1.receive(second)
-	f.open(hostA, id1, nil).status(401)
+	phone1.send(first)
+	phone2.send(second)
+	desktop2.receive(second)
+	desktop1.receive(first)
 	data := bytes.Repeat([]byte{0, 1, 0xff, 30}, 16384)
-	work1.send(data)
+	desktop1.send(data)
+	desktop2.send(first)
+	phone2.receive(first)
 	phone1.receive(data)
-	pending := f.open(clientA, "", nil)
-	control.request()
-	control.Close()
-	pending.status(503)
-	for _, p := range []peer{phone1, work1, phone2, work2} {
-		p.closed()
+	phone1.Close()
+	desktop1.eof()
+	desktop1.end()
+	phone2.send(second)
+	desktop2.receive(second)
+
+	sibling := f.connect(clientA)
+	phone3, desktop3 := sibling.pair(host)
+	desktop3.end()
+	phone3.eof()
+	sibling.Close()
+	desktop3.resetWithin(ioTimeout)
+	desktop2.send(first)
+	phone2.receive(first)
+	phone4, desktop4 := client.pair(host)
+	idle := f.connect(clientA)
+	host.Close()
+	client.closed()
+	idle.closed()
+	for _, s := range []stream{phone2, desktop2, phone4, desktop4} {
+		s.closed()
 	}
-	phone, work := f.pair(other, hostB, clientB)
+	phone, desktop := otherClient.pair(otherHost)
 	phone.send(first)
-	work.receive(first)
+	desktop.receive(first)
 }
 
-func TestPendingDoesNotReserveDataCapacity(t *testing.T) {
+func TestBackpressureAndResetStayOnOneStream(t *testing.T) {
 	t.Parallel()
 	config := online()
-	config.MaxTunnels = 1
+	config.MaxTunnels = 2
 	f := relay(t, config)
-	c := f.control(hostA)
-	var waiting []peer
-	var id string
-	for range 8 {
-		waiting = append(waiting, f.open(clientA, "", nil))
-		id = c.request()
+	host, client := f.connect(hostA), f.connect(clientA)
+	writer, stalled := client.pair(host)
+	phone, desktop := client.pair(host)
+	writer.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+	block := make([]byte, 64<<10)
+	var sent int
+	for {
+		n, err := writer.Write(block)
+		sent += n
+		if err != nil {
+			if !errors.Is(err, yamux.ErrTimeout) || sent == 0 {
+				t.Fatalf("expected backpressure, wrote %d bytes: %v", sent, err)
+			}
+			break
+		}
 	}
-	f.open(clientA, "", nil).status(429)
-	b := f.control(hostB)
-	phone, work := f.pair(b, hostB, clientB)
-	f.open(clientB, "", nil).status(503)
-	f.open(hostA, id, nil).status(503)
-	waiting[7].status(503)
-	f.control(grant("host", "c", "desktop-c", "three"))
-	phone.Close()
-	work.closed()
-	c.Close()
-	for _, p := range waiting[:7] {
-		p.status(503)
+	phone.send([]byte("live"))
+	desktop.receive([]byte("live"))
+	stalled.Reset()
+	writer.SetReadDeadline(time.Now().Add(ioTimeout))
+	if _, err := writer.Read(make([]byte, 1)); !errors.Is(err, yamux.ErrStreamReset) {
+		t.Fatalf("cancellation must reset the other end, got %v", err)
 	}
-	f.pair(b, hostB, clientB)
+	desktop.send([]byte("still live"))
+	phone.receive([]byte("still live"))
+	next, peer := client.pair(host)
+	next.send([]byte("reused"))
+	peer.receive([]byte("reused"))
 }
 
-func TestPendingClientDisconnectReleasesAdmission(t *testing.T) {
+func TestSeparateHostAndClientLinkLimits(t *testing.T) {
 	t.Parallel()
 	f := relay(t, online())
-	control := f.control(hostA)
-	for range 8 {
-		p := f.open(clientA, "", nil)
-		control.request()
-		p.Close()
+	var firstHost, firstClient link
+	for i := range 32 {
+		h := grant("host", "a", fmt.Sprintf("desktop-%d", i/8), "one")
+		h.Route = fmt.Sprintf("%064x", i)
+		c := grant("client", "a", fmt.Sprintf("phone-%d", i/8), "one")
+		c.Route = h.Route
+		host, client := f.connect(h), f.connect(c)
+		if i == 0 {
+			firstHost, firstClient = host, client
+		}
+		if i == 7 {
+			h.Route = hostA.Route
+			f.reject(h, 429)
+			f.reject(c, 429)
+		}
 	}
-	control.SetReadDeadline(time.Now().Add(2 * time.Second))
-	f.pair(control, hostA, clientA)
+	f.reject(hostA, 429)
+	f.reject(grant("client", "0", "another-phone", "one"), 429)
+	phone, desktop := firstClient.pair(firstHost)
+	firstClient.Close()
+	phone.closed()
+	desktop.closed()
+	f.connect(grant("client", "0", "phone-0", "one")).pair(firstHost)
+	f.connect(hostB)
+	f.connect(clientB)
 }
 
-func TestAccountAndSessionCapacity(t *testing.T) {
+func TestStreamCapacity(t *testing.T) {
 	t.Parallel()
+	t.Run("node excludes idle links", func(t *testing.T) {
+		config := online()
+		config.MaxTunnels = 1
+		f := relay(t, config)
+		a, idle := f.connect(hostA), f.connect(clientA)
+		b, client := f.connect(hostB), f.connect(clientB)
+		phone, desktop := client.pair(b)
+		f.reject(clientB, 503)
+		idle.refused(503)
+		client.refused(503)
+		phone.send([]byte("ok"))
+		desktop.receive([]byte("ok"))
+		phone.end()
+		desktop.eof()
+		idle.refused(503)
+		desktop.end()
+		phone.eof()
+		phone, desktop = idle.pair(a)
+		phone.send([]byte("next"))
+		desktop.receive([]byte("next"))
+	})
 	t.Run("account across desktops", func(t *testing.T) {
 		config := online()
 		config.MaxAccountTunnels = 1
 		f := relay(t, config)
-		f.pair(f.control(hostA), hostA, clientA)
-		f.control(grant("host", "c", "desktop-c", "one"))
-		f.open(grant("client", "c", "phone-c", "one"), "", nil).status(429)
-		f.pair(f.control(hostB), hostB, clientB)
+		a := f.connect(hostA)
+		f.connect(grant("host", "c", "desktop-c", "one"))
+		other := grant("client", "c", "phone-c", "one")
+		idle := f.connect(other)
+		f.connect(clientA).pair(a)
+		f.reject(other, 429)
+		idle.refused(429)
+		b := f.connect(hostB)
+		f.connect(clientB).pair(b)
 	})
-	t.Run("session across routes", func(t *testing.T) {
+	t.Run("both sessions across links and routes", func(t *testing.T) {
 		f := relay(t, online())
-		a := f.control(hostA)
-		for range 24 {
-			f.pair(a, hostA, clientA)
+		a := f.connect(hostA)
+		c := f.connect(grant("host", "c", "desktop-c", "one"))
+		sameHost := f.connect(grant("client", "a", "phone-c", "one"))
+		sameClient := f.connect(grant("client", "c", clientA.SessionID, "one"))
+		clients := []link{f.connect(clientA), f.connect(clientA)}
+		for i := range 24 {
+			clients[i%2].pair(a)
 		}
-		f.open(grant("client", "a", "phone-c", "one"), "", nil).status(429)
-		hostC := grant("host", "c", "desktop-c", "one")
-		c := f.control(hostC)
-		f.open(grant("client", "c", "phone-a", "one"), "", nil).status(429)
-		f.pair(c, hostC, grant("client", "c", "phone-c", "one"))
+		f.reject(clientA, 429)
+		sameHost.refused(429)
+		sameClient.refused(429)
+		f.connect(grant("client", "c", "phone-c", "one")).pair(c)
 	})
 }

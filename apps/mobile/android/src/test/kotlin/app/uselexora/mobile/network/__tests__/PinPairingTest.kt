@@ -109,24 +109,27 @@ class PinPairingTest {
         val innerTls = HandshakeCertificates.Builder().heldCertificate(core).build().sslSocketFactory()
         outerTls.createServerSocket(0, 1, InetAddress.getByName(ip)).use { listener ->
             listener.soTimeout = 5000
-            val session = RelaySession(session(), client.routeCloud(cloud).routeRelay(listener.localPort) { node.toHttpUrl() })
-            val target = PinTarget.fromLookup(lookup, session)
+            val routes = RelayTransports()
+            val http = client.routeCloud(cloud).routeRelay(listener.localPort) { node.toHttpUrl() }
             val ticket = "a".repeat(43)
-            fun exchange(reply: JSONObject, expectedFailure: String? = null) {
-                cloud.enqueue(MockResponse().setBody(JSONObject().put("origin", node).put("ticket", ticket)
-                    .put("expiresAt", Instant.now().plusSeconds(30).toString()).toString()))
-                val tunnel = CompletableFuture.runAsync {
-                    (listener.accept() as SSLSocket).use { outer ->
-                        outer.soTimeout = 5000
-                        val headers = outer.inputStream.bufferedReader(Charsets.US_ASCII)
-                        val request = generateSequence { headers.readLine() }.takeWhile { it.isNotEmpty() }.toList()
-                        assertEquals("GET /v1/tunnel HTTP/1.1", request.first())
-                        assertTrue(request.contains("Host: ${node.removePrefix("https://")}"))
-                        assertTrue(request.contains("Authorization: Bearer $ticket"))
-                        assertFalse(request.any { it.contains(token) || it.contains("01234567") })
-                        outer.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())
-                        (innerTls.createSocket(outer, ip, 443, true) as SSLSocket).use { inner ->
-                            inner.useClientMode = false
+            val qr = JSONObject(lookup.toString()).put("version", 3).put("relayOrigin", CLOUD_ORIGIN)
+            val replies = listOf(qr, JSONObject(qr.toString()).put("serviceId", "different"),
+                JSONObject(qr.toString()).put("relayOrigin", "$CLOUD_ORIGIN/other"))
+            cloud.enqueue(MockResponse().setBody(JSONObject().put("origin", node).put("ticket", ticket)
+                .put("expiresAt", Instant.now().plusSeconds(30).toString()).toString()))
+            val tunnel = CompletableFuture.runAsync {
+                (listener.accept() as SSLSocket).use { outer ->
+                    outer.soTimeout = 5000
+                    val headers = outer.inputStream.bufferedReader(Charsets.US_ASCII)
+                    val request = generateSequence { headers.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    assertEquals("GET /v2/tunnel HTTP/1.1", request.first())
+                    assertTrue(request.contains("Host: ${node.removePrefix("https://")}"))
+                    assertTrue(request.contains("Upgrade: lexora-relay-v2"))
+                    assertTrue(request.contains("Authorization: Bearer $ticket"))
+                    assertFalse(request.any { it.contains(token) || it.contains("01234567") })
+                    val peer = RelayPeer(outer)
+                    replies.forEachIndexed { index, reply ->
+                        peer.core(innerTls, 2 * index + 1) { inner ->
                             val reader = inner.inputStream.bufferedReader(Charsets.US_ASCII)
                             val fields = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
                             assertEquals("POST /v1/pairing/pin HTTP/1.1", fields.first())
@@ -139,17 +142,19 @@ class PinPairingTest {
                         }
                     }
                 }
-                if (expectedFailure == null) assertEquals("service", target.exchange(target.fingerprint, "01234567").getString("serviceId"))
-                else assertCode(expectedFailure) { target.exchange(target.fingerprint, "01234567") }
-                tunnel.get(6, TimeUnit.SECONDS)
-                val grant = cloud.takeRequest(2, TimeUnit.SECONDS)!!
-                assertEquals("/v1/relay/tickets", grant.path)
-                assertEquals(setOf("role", "serviceId", "profileId"), JSONObject(grant.body.readUtf8()).keys().asSequence().toSet())
             }
-            val qr = JSONObject(lookup.toString()).put("version", 3).put("relayOrigin", CLOUD_ORIGIN)
-            exchange(qr)
-            exchange(JSONObject(qr.toString()).put("serviceId", "different"), "TLS_IDENTITY_MISMATCH")
-            exchange(JSONObject(qr.toString()).put("relayOrigin", "$CLOUD_ORIGIN/other"), "TLS_IDENTITY_MISMATCH")
+            val record = session()
+            replies.indices.forEach { index ->
+                val restored = RelaySession(record, http, routes.Owner(null) { true })
+                val target = PinTarget.fromLookup(lookup, restored)
+                if (index == 0) assertEquals("service", target.exchange(target.fingerprint, "01234567").getString("serviceId"))
+                else assertCode("TLS_IDENTITY_MISMATCH") { target.exchange(target.fingerprint, "01234567") }
+            }
+            tunnel.get(6, TimeUnit.SECONDS)
+            assertEquals(1, cloud.requestCount)
+            val grant = cloud.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("/v1/relay/tickets", grant.path)
+            assertEquals(setOf("role", "serviceId", "profileId"), JSONObject(grant.body.readUtf8()).keys().asSequence().toSet())
         }
     }
 
