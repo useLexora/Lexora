@@ -19,9 +19,11 @@ import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.net.ssl.SSLSocket
 
+internal class RelayTicket(val origin: String, val value: String)
+
 internal class RelaySocketFactory(
     private val client: OkHttpClient,
-    private val issue: ((Call) -> Unit) -> String,
+    private val issue: ((Call) -> Unit) -> RelayTicket,
 ) : SocketFactory(), Closeable {
     private val sockets = mutableSetOf<RelaySocket>()
     private var closed = false
@@ -94,8 +96,8 @@ internal class RelaySocketFactory(
             pump(remote, bridge)
         }
 
-        private fun openTunnel(ticket: String): SSLSocket {
-            val endpoint = RELAY_ORIGIN.toHttpUrl()
+        private fun openTunnel(grant: RelayTicket): SSLSocket {
+            val endpoint = grant.origin.toHttpUrl()
             val raw = own(client.socketFactory.createSocket())
             raw.connect(InetSocketAddress(client.dns.lookup(endpoint.host).first(), endpoint.port), 8000)
             raw.tcpNoDelay = true
@@ -103,8 +105,8 @@ internal class RelaySocketFactory(
             socket.soTimeout = 8000
             socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             socket.startHandshake()
-            val request = "GET /v1/tunnel HTTP/1.1\r\nHost: ${RELAY_ORIGIN.removePrefix("https://")}\r\n" +
-                "Connection: Upgrade\r\nUpgrade: lexora-relay-v1\r\nAuthorization: Bearer $ticket\r\n\r\n"
+            val request = "GET /v1/tunnel HTTP/1.1\r\nHost: ${grant.origin.removePrefix("https://")}\r\n" +
+                "Connection: Upgrade\r\nUpgrade: lexora-relay-v1\r\nAuthorization: Bearer ${grant.value}\r\n\r\n"
             socket.outputStream.apply { write(request.toByteArray(Charsets.US_ASCII)); flush() }
             socket.soTimeout = 12000
             val input = socket.inputStream

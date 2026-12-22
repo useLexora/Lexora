@@ -3,6 +3,7 @@ package app.uselexora.mobile.network
 import app.uselexora.mobile.protocol.ProtocolFailure
 import app.uselexora.mobile.session.MobileOperationFailure
 import okhttp3.CertificatePinner
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -20,7 +21,8 @@ import javax.net.ssl.SSLSocket
 
 class PinPairingTest {
     private val ip = "127.0.0.1"
-    private val cert = edgeCertificate()
+    private val node = if (RELAY_ORIGIN == "https://relay.uselexora.app") "https://west-2.relay.uselexora.app" else RELAY_ORIGIN
+    private val cert = edgeCertificate(node)
     private val pin = CertificatePinner.pin(cert.certificate)
     private val token = "t".repeat(43)
     private val expiry = Instant.now().plusSeconds(120).toString()
@@ -107,17 +109,19 @@ class PinPairingTest {
         val innerTls = HandshakeCertificates.Builder().heldCertificate(core).build().sslSocketFactory()
         outerTls.createServerSocket(0, 1, InetAddress.getByName(ip)).use { listener ->
             listener.soTimeout = 5000
-            val session = RelaySession(session(), client.routeCloud(cloud).routeRelay(listener.localPort))
+            val session = RelaySession(session(), client.routeCloud(cloud).routeRelay(listener.localPort) { node.toHttpUrl() })
             val target = PinTarget.fromLookup(lookup, session)
             val ticket = "a".repeat(43)
             fun exchange(reply: JSONObject, expectedFailure: String? = null) {
-                cloud.enqueue(MockResponse().setBody(JSONObject().put("origin", RELAY_ORIGIN).put("ticket", ticket).toString()))
+                cloud.enqueue(MockResponse().setBody(JSONObject().put("origin", node).put("ticket", ticket)
+                    .put("expiresAt", Instant.now().plusSeconds(30).toString()).toString()))
                 val tunnel = CompletableFuture.runAsync {
                     (listener.accept() as SSLSocket).use { outer ->
                         outer.soTimeout = 5000
                         val headers = outer.inputStream.bufferedReader(Charsets.US_ASCII)
                         val request = generateSequence { headers.readLine() }.takeWhile { it.isNotEmpty() }.toList()
                         assertEquals("GET /v1/tunnel HTTP/1.1", request.first())
+                        assertTrue(request.contains("Host: ${node.removePrefix("https://")}"))
                         assertTrue(request.contains("Authorization: Bearer $ticket"))
                         assertFalse(request.any { it.contains(token) || it.contains("01234567") })
                         outer.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())

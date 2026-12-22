@@ -126,8 +126,11 @@ class RelayAuthorizationTest {
 
     @Test fun ticketOriginCannotRedirectTheOuterTlsSocket() {
         val pin = CertificatePinner.pin(HeldCertificate.Builder().build().certificate)
-        for (untrusted in listOf("https://relay.uselexora.app", "https://127.0.0.1:8443", "https://127.0.0.1:8444",
-            "$RELAY_ORIGIN.evil.invalid", "$RELAY_ORIGIN/path", CLOUD_ORIGIN, "https://127.0.0.1").filterNot { it == RELAY_ORIGIN }) {
+        val official = "https://relay.uselexora.app"
+        for (untrusted in listOfNotNull(official, "https://west-2.relay.uselexora.app".takeIf { RELAY_ORIGIN != official },
+            "https://127.0.0.1:8443", "https://127.0.0.1:8444", "$RELAY_ORIGIN.evil.invalid", "$RELAY_ORIGIN/path",
+            "$RELAY_ORIGIN/", "$RELAY_ORIGIN\n", RELAY_ORIGIN.uppercase(), CLOUD_ORIGIN, "https://127.0.0.1", JSONObject.NULL, 42,
+        ).filterNot { it == RELAY_ORIGIN }) {
             val client = OkHttpClient.Builder().dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> = error("Unexpected tunnel")
             }).addInterceptor { chain ->

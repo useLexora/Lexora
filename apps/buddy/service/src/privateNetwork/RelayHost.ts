@@ -7,12 +7,18 @@ import { upgrade } from 'undici'
 import { z } from 'zod'
 import { privateNetworkSecretSchema } from '../../../shared/privateNetwork/pairing'
 import { cloudPost, cloudSessionSchema } from './cloudSession'
-import { relayOrigins } from './relayOrigins'
+import { isTrustedRelayOrigin } from './relayOrigins'
 
 // Reserve transit time within the relay's six-second matching window.
 const workBudgetMs = 5500
-const ticket = z.strictObject({ origin: z.literal(relayOrigins.relay), ticket: privateNetworkSecretSchema, expiresAt: z.iso.datetime() })
+const ticket = z.strictObject({ origin: z.string(), ticket: privateNetworkSecretSchema, expiresAt: z.iso.datetime() })
 const protocol = 'lexora-relay-v1'
+
+interface WorkRequest {
+  id: string
+  control: Duplex
+  origin: string
+}
 
 function monitor(socket: Duplex, open: (id: string) => void): Promise<void> {
   return new Promise((resolve) => {
@@ -110,12 +116,18 @@ export class RelayHost {
     this.#onExpired?.()
   }
 
-  async #connect(signal: AbortSignal, id?: string) {
+  async #connect(signal: AbortSignal, work?: WorkRequest) {
     const issued = ticket.parse(await cloudPost('/v1/relay/tickets', { role: 'host', ...this.#identity }, this.#session.token, signal))
-    const { socket, headers } = await upgrade(`${relayOrigins.relay}/v1/tunnel`, {
+    if (signal.aborted || work?.control.destroyed)
+      throw new Error('RELAY_DISCONNECTED')
+    if (!isTrustedRelayOrigin(issued.origin) || (work && issued.origin !== work.origin)) {
+      work?.control.destroy()
+      throw new Error('RELAY_ORIGIN')
+    }
+    const { socket, headers } = await upgrade(`${issued.origin}/v1/tunnel`, {
       protocol,
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-      headers: { authorization: `Bearer ${issued.ticket}`, ...(id ? { 'x-lexora-request': id } : {}) },
+      headers: { authorization: `Bearer ${issued.ticket}`, ...(work ? { 'x-lexora-request': work.id } : {}) },
     })
     socket.on('error', () => socket.destroy())
     socket.once('end', () => socket.destroy())
@@ -126,11 +138,11 @@ export class RelayHost {
     return { socket, origin: issued.origin }
   }
 
-  async #open(signal: AbortSignal, id: string) {
+  async #open(signal: AbortSignal, request: WorkRequest) {
     let tunnel: Duplex | undefined
     try {
-      const { socket, origin } = await this.#connect(signal, id)
-      if (signal.aborted || !this.#control || this.#control.destroyed || this.#tunnels.size >= 24) {
+      const { socket, origin } = await this.#connect(signal, request)
+      if (signal.aborted || request.control !== this.#control || request.control.destroyed || this.#tunnels.size >= 24) {
         socket.destroy()
         return
       }
@@ -155,7 +167,7 @@ export class RelayHost {
       const active = AbortSignal.any([signal, generation.signal])
       let paused = false
       try {
-        const { socket: control } = await this.#connect(active)
+        const { socket: control, origin } = await this.#connect(active)
         if (active.aborted || control.destroyed) {
           control.destroy()
           throw new Error('RELAY_DISCONNECTED')
@@ -169,7 +181,7 @@ export class RelayHost {
             return
           pending++
           const work = AbortSignal.any([active, AbortSignal.timeout(workBudgetMs)])
-          void this.#open(work, id).finally(() => pending--)
+          void this.#open(work, { id, control, origin }).finally(() => pending--)
         })
         if (Date.now() - started >= 10_000)
           backoff = 1000

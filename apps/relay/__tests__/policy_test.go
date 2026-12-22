@@ -62,7 +62,7 @@ func TestResumedGenerationClosesPreviousStreamsAndAcknowledges(t *testing.T) {
 	work.closed()
 	control.controlClosed()
 	after := f.report()
-	if after.AppliedGeneration != 1 || after.PolicyAgeMs < 0 || after.Controls != 0 || after.Tunnels != 0 || len(after.Sessions) != 0 || len(after.PendingSessions) != 0 {
+	if after.AppliedGeneration != 1 || after.PolicyAgeMs < 0 || len(after.Routes) != 0 || after.Tunnels != 0 || len(after.Sessions) != 0 || len(after.PendingSessions) != 0 {
 		t.Fatal("disconnect was not acknowledged with a clean snapshot")
 	}
 	phone, work = f.pair(f.control(hostA), hostA, clientA)

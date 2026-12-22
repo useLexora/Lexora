@@ -14,12 +14,12 @@ go build -o ./dist/ .
 
 ## 运行
 
-单节点中继需要控制服务核销票据并通过心跳下发策略。启动或停用后重新上线时，需等节点确认策略才可签票。接口见[控制服务客户端](internal/tunnel/cloud.go)、[心跳策略](internal/tunnel/policy.go)和[模拟服务](__tests__/tunnel_test.go)。
+每个中继进程对应一个独立节点，由控制服务分配目标、核销节点专属票据并通过心跳下发策略。每个节点使用独立的 HTTPS 域名与凭据。不要共用密钥或将同一节点地址随机转发给多个进程。控制服务和所有节点须同步支持控制路由的心跳与撤销。启动或停用后重新上线时，需等节点确认策略才可签票。接口见[控制服务客户端](internal/tunnel/cloud.go)、[心跳策略](internal/tunnel/policy.go)和[模拟服务](__tests__/tunnel_test.go)。
 
 设置以下环境变量后运行 `./dist/relay`（Windows：`.\dist\relay.exe`），默认监听 `127.0.0.1:8080`，可通过 `RELAY_LISTEN` 修改。
 
-- `CLOUD_ORIGIN`：控制服务的 HTTPS 地址，回环 IP 可使用 HTTP。
-- `RELAY_NODE_KEY`：与控制服务共享的 32 字节随机密钥，使用无填充 Base64URL 编码。
+- `CLOUD_ORIGIN`：仅节点可访问的控制服务源地址，不是用户登录站点或本节点的公网地址。跨主机使用受信的私网 HTTPS；私有 CA 可用 `SSL_CERT_FILE` 指向只读 CA 公共证书。回环 IP 可使用 HTTP。
+- `RELAY_NODE_KEY`：本节点与控制服务共享的 32 字节随机密钥，使用无填充 Base64URL 编码。控制服务根据密钥识别节点，无需额外的账号或注册请求。只给本进程提供对应的密钥，轮换后重新启动。
 
 使用 Docker 时，在本目录执行 `docker build -t lexora-relay .`。仅在隔离的容器网络中设置 `RELAY_DOCKER=1` 和 `RELAY_LISTEN=0.0.0.0:8080`。同机可通过容器服务名访问私网控制服务，如 `http://cloud-internal:3000`。
 
