@@ -1,111 +1,103 @@
 package tunnel
 
 import (
+	"net"
 	"net/http"
-	"time"
+
+	yamux "github.com/libp2p/go-yamux/v5"
 )
 
-const pingInterval = 10 * time.Second
+// A physical link is authenticated once. A client belongs to one specific
+// live host, never to a route that could be rebound beneath an open stream.
+type link struct {
+	lease
+	conn             net.Conn
+	mux              *yamux.Session
+	account, session *quota
 
-type desktop struct {
-	*peer
-	account  *quota
-	session  *quota
-	requests chan [16]byte
-	streams  map[*stream]struct{}
+	clients map[*link]struct{} // host only
+	host    *link
+	streams map[*stream]struct{}
+	// Client SYNs awaiting admission, or host resets racing OpenStream.
+	// A true entry means the peer reset the stream before registration.
+	pending map[uint32]bool
+	opening int
 }
 
-func (h *Hub) register(p *peer) (*desktop, int) {
+func (h *Hub) register(l lease, conn net.Conn) (*link, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if status := h.admitLocked(p.lease); status != 0 {
+	if status := h.admitLocked(l); status != 0 {
 		return nil, status
 	}
-	if h.routes[p.Route] != nil {
-		return nil, http.StatusConflict
+	parent := h.routes[l.Route]
+	account, session := h.trackLocked(l)
+	defer h.pruneLocked(l)
+	c := &link{lease: l, conn: conn, account: account, session: session,
+		streams: make(map[*stream]struct{}), pending: make(map[uint32]bool)}
+	if l.Role == "host" {
+		if parent != nil {
+			return nil, http.StatusConflict
+		}
+		if len(h.routes) >= maxControls {
+			return nil, http.StatusServiceUnavailable
+		}
+		if account.controls >= accountControls || session.controls >= sessionControls {
+			return nil, http.StatusTooManyRequests
+		}
+		c.clients = make(map[*link]struct{})
+		h.routes[l.Route] = c
+		account.controls++
+		session.controls++
+	} else {
+		if parent == nil || parent.AccountID != l.AccountID || parent.mux == nil || parent.mux.IsClosed() ||
+			h.admitLocked(parent.lease) != 0 || h.node.clients >= maxClients {
+			return nil, http.StatusServiceUnavailable
+		}
+		if account.clients >= accountClients || session.clients >= sessionClients {
+			return nil, http.StatusTooManyRequests
+		}
+		c.host = parent
+		if status := h.capacityLocked(h.quotas(c)); status != 0 {
+			return nil, status
+		}
+		parent.clients[c] = struct{}{}
+		h.node.clients++
+		account.clients++
+		session.clients++
 	}
-	if len(h.routes) >= maxControls {
-		return nil, http.StatusServiceUnavailable
-	}
-	account, session := h.trackLocked(p.lease)
-	if account.controls >= accountControls || session.controls >= sessionControls {
-		h.pruneLocked(p.lease)
-		return nil, http.StatusTooManyRequests
-	}
-	c := &desktop{peer: p, account: account, session: session, requests: make(chan [16]byte, sessionPending), streams: make(map[*stream]struct{})}
-	h.routes[p.Route] = c
-	account.controls++
-	session.controls++
 	return c, 0
 }
 
-func (h *Hub) dropLocked(c *desktop, reason endReason) {
-	if h.routes[c.Route] != c {
-		return
-	}
-	delete(h.routes, c.Route)
-	h.closing = append(h.closing, c.Conn)
-	for s := range c.streams {
-		h.releaseLocked(s, http.StatusServiceUnavailable, reason)
-	}
-	c.account.controls--
-	c.session.controls--
-	h.pruneLocked(c.lease)
+func (h *Hub) drop(c *link, reason endReason) {
+	h.mu.Lock()
+	defer h.unlockAndClose()
+	h.dropLocked(c, reason)
 }
 
-func (h *Hub) serveControl(p *peer) int {
-	c, status := h.register(p)
-	if status != 0 {
-		return status
-	}
-	disconnect := func() {
-		h.mu.Lock()
-		defer h.unlockAndClose()
-		h.dropLocked(c, hostClosed)
-	}
-	defer disconnect()
-	expiry := time.AfterFunc(time.Until(c.ExpiresAt), disconnect)
-	defer expiry.Stop()
-	if !c.accept() {
-		return 0
-	}
-	pong := make(chan struct{}, 1)
-	go func() {
-		defer close(pong)
-		for {
-			b, err := c.reader.ReadByte()
-			if err != nil || b != 0 {
-				return
-			}
-			select {
-			case pong <- struct{}{}:
-			default:
-				return
-			}
+func (h *Hub) dropLocked(c *link, reason endReason) {
+	if c.host == nil {
+		if h.routes[c.Route] != c {
+			return
 		}
-	}()
-	tick := time.NewTicker(pingInterval)
-	defer tick.Stop()
-	awaiting := true
-	if !c.send([]byte{0}) {
-		return 0
-	}
-	for {
-		select {
-		case _, ok := <-pong:
-			if !ok || !awaiting {
-				return 0
-			}
-			awaiting = false
-		case <-tick.C:
-			if awaiting || !c.send([]byte{0}) {
-				return 0
-			}
-			awaiting = true
-		case id := <-c.requests:
-			if !c.send(append([]byte{1}, id[:]...)) {
-				return 0
-			}
+		delete(h.routes, c.Route)
+		for child := range c.clients {
+			h.dropLocked(child, reason)
 		}
+		c.account.controls--
+		c.session.controls--
+	} else {
+		if _, ok := c.host.clients[c]; !ok {
+			return
+		}
+		delete(c.host.clients, c)
+		for s := range c.streams {
+			h.releaseLocked(s, reason)
+		}
+		h.node.clients--
+		c.account.clients--
+		c.session.clients--
 	}
+	h.closing = append(h.closing, c.conn)
+	h.pruneLocked(c.lease)
 }

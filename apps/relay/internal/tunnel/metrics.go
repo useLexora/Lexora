@@ -11,36 +11,47 @@ type endReason int
 
 const (
 	peerClosed endReason = iota
-	hostClosed
 	leaseExpired
-	matchTimeout
-	capacityRejected
 	sessionRevoked
 	nodeStopped
+	openFailed
+	streamReset
+	linkClosed
 )
 
-var reasons = [...]string{"peer_closed", "host_closed", "lease_expired", "match_timeout", "capacity", "revoked", "stopped"}
+var reasons = [...]string{"peer_closed", "lease_expired", "revoked", "stopped", "open_failed", "stream_reset", "link_closed"}
+
+var bounds = [...]int64{5, 10, 25, 50, 100, 250, 500, 1000, 2000, 4000, 5500, 8000, 11000}
 
 type timing struct {
-	count  atomic.Uint64
-	micros atomic.Uint64
+	count   atomic.Uint64
+	micros  atomic.Uint64
+	buckets [len(bounds) + 1]atomic.Uint64
 }
 
 func (t *timing) observe(d time.Duration) {
-	t.micros.Add(uint64(d.Microseconds()))
+	i := 0
+	for i < len(bounds) && d > time.Duration(bounds[i])*time.Millisecond {
+		i++
+	}
+	t.buckets[i].Add(1)
+	t.micros.Add(uint64(max(0, d.Microseconds())))
 	t.count.Add(1)
 }
 
 func (t *timing) summary() slog.Value {
-	return slog.GroupValue(slog.Uint64("count", t.count.Load()), slog.Uint64("total_us", t.micros.Load()))
+	var values [len(bounds) + 1]uint64
+	for i := range t.buckets {
+		values[i] = t.buckets[i].Load()
+	}
+	return slog.GroupValue(slog.Uint64("count", t.count.Load()), slog.Uint64("total_us", t.micros.Load()), slog.Any("buckets", values))
 }
 
 type metrics struct {
-	bytesIn, bytesOut, rejected                     atomic.Uint64
-	heartbeatFailures                               atomic.Uint64
+	bytesIn, bytesOut, rejected, heartbeatFailures  atomic.Uint64
 	badRequest, denied, conflict, full, unavailable atomic.Uint64
 	ended                                           [len(reasons)]atomic.Uint64
-	consume, match, throttle                        timing
+	consume, streamOpen, throttle                   timing
 }
 
 func (m *metrics) reject(status int) {
@@ -61,7 +72,16 @@ func (m *metrics) reject(status int) {
 
 func (h *Hub) logMetrics() {
 	h.mu.Lock()
-	controls, pending, active := len(h.routes), h.node.pending, h.node.tunnels
+	controls, clients, active := len(h.routes), h.node.clients, h.node.tunnels
+	q := &h.bandwidth
+	queue := slog.Group("bandwidth_queue", "directions", q.deadlines.Len(), "accounts", q.accounts.Len(),
+		"peak", q.peak, "expired", q.expired, "short_grants", q.bypassed)
+	var rtt timing
+	for _, c := range h.routes {
+		if c.mux != nil && c.mux.RTT() > 0 {
+			rtt.observe(c.mux.RTT())
+		}
+	}
 	state, age := h.policy.State, h.policyAgeLocked()
 	h.mu.Unlock()
 	m := &h.metrics
@@ -70,9 +90,10 @@ func (h *Hub) logMetrics() {
 		ended = append(ended, slog.Uint64(key, m.ended[i].Load()))
 	}
 	slog.Info("relay totals", "state", state, "policy_age_ms", age, "heartbeat_failures", m.heartbeatFailures.Load(),
-		"controls", controls, "pending", pending, "tunnels", active,
+		"controls", controls, "clients", clients, "tunnels", active, "window_bytes", h.windows.Load(),
 		"bytes_in", m.bytesIn.Load(), "bytes_out", m.bytesOut.Load(),
-		"consume", m.consume.summary(), "match", m.match.summary(), "throttle_wait", m.throttle.summary(),
+		"bounds_ms", bounds, "consume", m.consume.summary(), "stream_open", m.streamOpen.summary(),
+		"throttle_wait", m.throttle.summary(), "host_rtt_snapshot", rtt.summary(), queue,
 		"ended", slog.GroupValue(ended...),
 		slog.Group("rejected", "bad_request", m.badRequest.Load(), "denied", m.denied.Load(), "conflict", m.conflict.Load(), "capacity", m.full.Load(), "unavailable", m.unavailable.Load()))
 }

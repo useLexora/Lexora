@@ -76,12 +76,14 @@ class MobileConnectionSession(
             if (observer !== this) return
             val changed = observedNetwork != network
             observedNetwork = network
+            if (changed) connection.networkChanged(network)
             if (changed && (client != null || attempt != null)) reset(preserveCheckpoint = true)
             requestReconnect()
         }
         override fun onLost(network: Network) {
             if (observer !== this || observedNetwork != network) return
             observedNetwork = null
+            connection.networkChanged(null)
             if (foreground && reconnectAllowed && enabled()) {
                 reset(preserveCheckpoint = true)
                 if (connection.hasSavedIdentity()) status(MobileConnectionPhase.Retrying, null)

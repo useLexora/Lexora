@@ -1,215 +1,233 @@
 package tunnel
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"context"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	yamux "github.com/libp2p/go-yamux/v5"
 )
 
 const (
-	workTimeout  = 6 * time.Second
-	idleTimeout  = 2 * time.Minute
-	writeTimeout = 30 * time.Second
+	idleTimeout      = 2 * time.Minute
+	writeTimeout     = 30 * time.Second
+	halfCloseTimeout = 30 * time.Second
 )
 
 type stream struct {
-	id                  string
-	host                *desktop
-	client              *peer
-	work                *peer
-	quotas              streamQuotas
-	requested, deadline time.Time
-	ready               chan int
-	done                chan struct{}
+	client      *link
+	front, back *yamux.Stream
+	quotas      streamQuotas
+	up, down    allowance
+	cancelOpen  context.CancelFunc
+	done        chan struct{}
+	reason      endReason
 }
 
-func (h *Hub) request(p *peer) (*stream, int) {
+func (h *Hub) quotas(c *link) streamQuotas {
+	q := streamQuotas{node: &h.node, account: c.account, sessions: []*quota{c.host.session}}
+	if c.host.session != c.session {
+		q.sessions = append(q.sessions, c.session)
+	}
+	return q
+}
+
+func (h *Hub) allowStreamLocked(c *link) int {
+	if _, live := c.host.clients[c]; !live || c.host.mux.IsClosed() {
+		return http.StatusServiceUnavailable
+	}
+	if status := h.admitLocked(c.lease); status != 0 {
+		return status
+	}
+	return h.admitLocked(c.host.lease)
+}
+
+func (h *Hub) reserve(c *link, front *yamux.Stream, cancel context.CancelFunc) (*stream, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if status := h.admitLocked(p.lease); status != 0 {
+	reset := c.pending[front.StreamID()]
+	delete(c.pending, front.StreamID())
+	if reset {
+		h.metrics.ended[streamReset].Add(1)
+		return nil, 0
+	}
+	if status := h.allowStreamLocked(c); status != 0 {
 		return nil, status
 	}
-	c := h.routes[p.Route]
-	if c == nil || c.AccountID != p.AccountID || !time.Now().Before(c.ExpiresAt) || h.node.pending >= maxPending {
+	scopes := h.quotas(c)
+	if status := h.capacityLocked(scopes); status != 0 {
+		return nil, status
+	}
+	if h.node.opening >= 128 {
 		return nil, http.StatusServiceUnavailable
 	}
-	account, session := h.trackLocked(p.lease)
-	defer h.pruneLocked(p.lease)
-	if account.pending >= accountPending || c.session.pending >= sessionPending || session.pending >= sessionPending {
-		return nil, http.StatusTooManyRequests
-	}
-	var id [16]byte
-	rand.Read(id[:])
-	now := time.Now()
-	deadline := now.Add(workTimeout)
-	if p.ExpiresAt.Before(deadline) {
-		deadline = p.ExpiresAt
-	}
-	s := &stream{requested: now, deadline: deadline,
-		id: hex.EncodeToString(id[:]), host: c, client: p, ready: make(chan int, 1), done: make(chan struct{}),
-		quotas: streamQuotas{node: &h.node, account: account, sessions: []*quota{c.session}},
-	}
-	if session != c.session {
-		s.quotas.sessions = append(s.quotas.sessions, session)
-	}
-	if status := h.capacityLocked(s); status != 0 {
-		return nil, status
-	}
-	select {
-	case c.requests <- id:
-	default:
-		return nil, http.StatusTooManyRequests
-	}
-	for q := range s.quotas.all {
-		q.pending++
-	}
+	s := &stream{client: c, front: front, quotas: scopes, cancelOpen: cancel, done: make(chan struct{})}
 	c.streams[s] = struct{}{}
-	h.pending[s.id] = s
+	c.host.opening++
+	for q := range scopes.all {
+		q.opening++
+	}
 	return s, 0
 }
 
-func (h *Hub) pair(id string, p *peer) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	s := h.pending[id]
-	if s == nil || p.Route != s.host.Route || p.SessionID != s.host.SessionID || p.AccountID != s.host.AccountID {
-		return http.StatusUnauthorized
-	}
-	if status := h.admitLocked(p.lease); status != 0 {
-		return status
-	}
-	now := time.Now()
-	if !now.Before(s.deadline) {
-		h.releaseLocked(s, http.StatusServiceUnavailable, matchTimeout)
-		return http.StatusServiceUnavailable
-	}
-	if !now.Before(s.host.ExpiresAt) {
-		h.releaseLocked(s, http.StatusServiceUnavailable, leaseExpired)
-		return http.StatusServiceUnavailable
-	}
-	if status := h.capacityLocked(s); status != 0 {
-		h.releaseLocked(s, status, capacityRejected)
-		return status
-	}
-	delete(h.pending, id)
-	for q := range s.quotas.all {
-		q.pending--
-		q.tunnels++
-	}
-	h.metrics.match.observe(time.Since(s.requested))
-	s.work = p
-	s.ready <- 0
-	return 0
-}
-
-func (h *Hub) releaseLocked(s *stream, status int, reason endReason) {
-	if _, ok := s.host.streams[s]; !ok {
+// OpenStream queues the SYN locally. No Cloud call, extra TCP dial or remote
+// acknowledgement is on the hot path. Check policy again after backpressure.
+func (h *Hub) openStream(c *link, front *yamux.Stream) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	s, status := h.reserve(c, front, cancel)
+	if s == nil {
+		cancel()
+		if status != 0 {
+			h.metrics.reject(status)
+			front.ResetWithError(uint32(status))
+		}
 		return
 	}
-	delete(s.host.streams, s)
-	h.metrics.ended[reason].Add(1)
-	close(s.done)
-	if s.work == nil {
-		delete(h.pending, s.id)
-		for q := range s.quotas.all {
-			q.pending--
+	back, err := c.host.mux.OpenStream(ctx)
+	cancel()
+	h.mu.Lock()
+	s.cancelOpen = nil
+	if back != nil && c.host.pending[back.StreamID()] {
+		delete(c.host.pending, back.StreamID())
+		h.releaseLocked(s, streamReset)
+	}
+	c.host.opening--
+	if c.host.opening == 0 {
+		clear(c.host.pending)
+	}
+	if _, live := c.streams[s]; !live {
+		h.mu.Unlock()
+		front.Reset()
+		if back != nil {
+			back.Reset()
 		}
-		s.ready <- status
-	} else {
-		for q := range s.quotas.all {
+		return
+	}
+	status = h.allowStreamLocked(c)
+	if err != nil || h.node.tunnels >= h.policy.MaxTunnels {
+		status = http.StatusServiceUnavailable
+	} else if c.account.tunnels >= h.policy.MaxAccountTunnels {
+		status = http.StatusTooManyRequests
+	}
+	if status != 0 {
+		h.releaseLocked(s, openFailed)
+		h.mu.Unlock()
+		h.metrics.reject(status)
+		front.ResetWithError(uint32(status))
+		if back != nil {
+			back.Reset()
+		}
+		return
+	}
+	s.back = back
+	c.host.streams[s] = struct{}{}
+	for q := range s.quotas.all {
+		q.opening--
+		q.tunnels++
+	}
+	h.mu.Unlock()
+	h.metrics.streamOpen.observe(time.Since(start))
+	go h.forward(s)
+}
+
+func (h *Hub) resetStream(c *link, id uint32) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range c.streams {
+		end := s.front
+		if c == s.client.host {
+			end = s.back
+		}
+		if end.StreamID() == id {
+			h.releaseLocked(s, streamReset)
+			return
+		}
+	}
+	// A host can reply between sending SYN and publishing the returned ID.
+	// Never retain arbitrary resets outside that bounded opening window.
+	if _, pending := c.pending[id]; pending || c.opening > 0 && len(c.pending) < sessionTunnels {
+		c.pending[id] = true
+	}
+}
+
+func (h *Hub) releaseLocked(s *stream, reason endReason) {
+	if _, live := s.client.streams[s]; !live {
+		return
+	}
+	if s.cancelOpen != nil {
+		s.cancelOpen()
+	}
+	h.bandwidth.remove(&s.up)
+	h.bandwidth.remove(&s.down)
+	delete(s.client.streams, s)
+	delete(s.client.host.streams, s)
+	for q := range s.quotas.all {
+		if s.back == nil {
+			q.opening--
+		} else {
 			q.tunnels--
 		}
-		h.closing = append(h.closing, s.client.Conn, s.work.Conn)
-		if h.stopping && h.node.tunnels == 0 {
-			close(h.drained)
-		}
 	}
-	h.pruneLocked(s.client.lease)
+	if s.back != nil && h.stopping && h.node.tunnels == 0 {
+		close(h.drained)
+	}
+	h.metrics.ended[reason].Add(1)
+	s.reason = reason
+	close(s.done)
 }
 
-func (h *Hub) serveClient(p *peer) int {
-	s, status := h.request(p)
-	if status != 0 {
-		return status
-	}
-	finish := func(reason endReason) {
-		h.mu.Lock()
-		defer h.unlockAndClose()
-		h.releaseLocked(s, http.StatusServiceUnavailable, reason)
-	}
-	disconnect := func() { finish(peerClosed) }
-	incoming := make(chan struct{})
-	p.SetReadDeadline(time.Now().Add(idleTimeout))
-	go func() {
-		defer close(incoming)
-		if _, err := p.reader.Peek(1); err != nil {
-			disconnect()
+func (h *Hub) forward(s *stream) {
+	finished := make(chan bool, 2)
+	go func() { finished <- h.pipe(s, &s.down, s.front, s.back, &h.metrics.bytesOut) }()
+	go func() { finished <- h.pipe(s, &s.up, s.back, s.front, &h.metrics.bytesIn) }()
+	waitForFIN := func(timeout <-chan time.Time) bool {
+		select {
+		case clean := <-finished:
+			return clean
+		case <-s.done:
+		case <-timeout:
 		}
-	}()
-	wait := time.AfterFunc(time.Until(s.deadline), func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.pending[s.id] == s {
-			h.releaseLocked(s, http.StatusServiceUnavailable, matchTimeout)
-		}
-	})
-	status = <-s.ready
-	wait.Stop()
-	if status != 0 {
-		return status
+		return false
 	}
-	defer disconnect()
-	expiry := time.AfterFunc(min(time.Until(p.ExpiresAt), time.Until(s.work.ExpiresAt)), func() { finish(leaseExpired) })
-	defer expiry.Stop()
-	if !s.work.accept() || !p.accept() {
-		return 0
+
+	// A FIN only closes one direction. Keep the stream charged while the reply drains.
+	reason := streamReset
+	if waitForFIN(nil) && waitForFIN(time.After(halfCloseTimeout)) {
+		reason = peerClosed
 	}
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		h.pipe(s, p, s.work, &h.metrics.bytesOut)
-		disconnect()
-	}()
-	<-incoming
-	h.pipe(s, s.work, p, &h.metrics.bytesIn)
-	disconnect()
-	<-finished
-	return 0
+	h.mu.Lock()
+	h.releaseLocked(s, reason)
+	h.mu.Unlock()
+	if s.reason != peerClosed {
+		s.front.Reset()
+		s.back.Reset()
+	}
 }
 
-func (h *Hub) pipe(s *stream, dst, src *peer, counter *atomic.Uint64) {
+func (h *Hub) pipe(s *stream, w *allowance, dst, src *yamux.Stream, counter *atomic.Uint64) bool {
 	buf := make([]byte, 32*1024)
 	for {
 		src.SetReadDeadline(time.Now().Add(idleTimeout))
-		n, err := src.reader.Read(buf)
+		n, err := src.Read(buf)
 		for data := buf[:n]; len(data) > 0; {
-			size, delay := h.permit(s, len(data))
+			size := h.permit(s, w, len(data), len(data) == n)
 			if size == 0 {
-				return
-			}
-			if delay > 0 {
-				started := time.Now()
-				select {
-				case <-s.done:
-					return
-				case <-time.After(delay):
-					h.metrics.throttle.observe(time.Since(started))
-					continue
-				}
+				return false
 			}
 			dst.SetReadDeadline(time.Now().Add(idleTimeout))
 			dst.SetWriteDeadline(time.Now().Add(writeTimeout))
 			written, writeErr := dst.Write(data[:size])
 			counter.Add(uint64(written))
-			if writeErr != nil {
-				return
+			if writeErr != nil || written == 0 {
+				return false
 			}
 			data = data[written:]
 		}
 		if err != nil {
-			return
+			return err == io.EOF && dst.CloseWrite() == nil
 		}
 	}
 }
