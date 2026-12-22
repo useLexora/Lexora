@@ -1,15 +1,52 @@
-import { Buffer } from 'node:buffer'
-import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import path from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { certificateFixture, withBrowserAgent } from '../fixtures/browser-agent.mjs'
 import { popupDocument } from '../fixtures/context-content-windows.mjs'
-import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
+import { expect, test } from '../fixtures/electron.mjs'
 import { selectComposerPermission } from '../fixtures/model-controls.mjs'
+
+async function verifyAgentCertificate({ page, call }, testInfo) {
+  const site = await certificateFixture()
+  try {
+    const [opened] = await Promise.all([
+      call('open', { kind: 'url', url: site.url, background: true }),
+      (async () => {
+        const card = page.locator('.desktop-approval-card').filter({ hasText: site.fingerprint })
+        await expect(card).toContainText(new URL(site.url).origin)
+        await expect(card).toContainText('ERR_CERT_AUTHORITY_INVALID')
+        await expect(card.locator('.desktop-approval-card__scope-button')).toHaveCount(0)
+        await card.screenshot({ path: testInfo.outputPath('browser-certificate-approval.png') })
+        await card.getByRole('button', { name: '信任并继续' }).click()
+      })(),
+    ])
+    expect(opened).toMatchObject({ title: 'Certificate fixture', url: site.url })
+    const { tabId } = opened
+    expect(await call('act', { tabId, action: { kind: 'reload' } })).toMatchObject({ actionKind: 'reload' })
+    expect(await call('task_tabs', { action: 'close', tabId })).toMatchObject({ action: 'close' })
+  }
+  finally { site.close() }
+}
 
 async function verifyLoginAndDraft({ app, page, call, current }, testInfo) {
   const url = 'http://browser.example.test/login'
+  const background = await call('open', { kind: 'url', url, background: true })
+  const backgroundPassword = background.elements.find(element => element.name === 'Account entry')
+  const hiddenSecret = 'fixture-only-background'
+  const [backgroundFill] = await Promise.all([
+    call('act', { tabId: background.tabId, action: { kind: 'fillPassword', ref: backgroundPassword.ref } }),
+    (async () => {
+      const card = page.locator('.desktop-approval-card').filter({ has: page.getByTestId('browser-password-request') })
+      await expect(card).toContainText(new URL(url).origin)
+      await expect(card.getByTestId('browser-password-input')).toHaveAttribute('type', 'password')
+      await card.screenshot({ path: testInfo.outputPath('browser-background-password.png') })
+      await card.getByTestId('browser-password-input').fill(hiddenSecret)
+      await card.getByTestId('browser-password-submit').click()
+      await expect(card).toBeHidden()
+    })(),
+  ])
+  expect(backgroundFill.actionKind).toBe('fillPassword')
+  expect(JSON.stringify(await current())).not.toContain(hiddenSecret)
+  expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(expect.objectContaining({ tabId: background.tabId, visible: false }))
+  expect((await call('task_tabs', { action: 'close', tabId: background.tabId })).action).toBe('close')
   const { tabId } = await call('open', { kind: 'url', url, background: false })
   const snapshot = () => call('snapshot', { tabId })
   const act = action => call('act', { tabId, action })
@@ -102,128 +139,122 @@ async function verifyLoginAndDraft({ app, page, call, current }, testInfo) {
   expect((await call('task_tabs', { action: 'close', tabId })).action).toBe('close')
 }
 
+test('browser confirms a certificate per tab, including pooled connections, and supports revocation', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('browser-certificate')
+  const { page } = await instance.launch({ storageAuthority: 'sqlite' })
+  const site = await certificateFixture()
+  const address = page.getByTestId('browser-address').filter({ visible: true })
+  const trust = page.getByTestId('browser-certificate-trust')
+  const security = page.getByTestId('browser-security').filter({ visible: true })
+  async function visit() {
+    await page.keyboard.press('Control+Shift+P')
+    const command = page.getByPlaceholder('输入命令名称')
+    await command.fill('浏览器')
+    await command.press('Enter')
+    await address.fill(site.url)
+    await address.press('Enter')
+    await expect(trust).toBeVisible()
+    await expect(page.getByTestId('browser-load-error')).toContainText(site.fingerprint)
+  }
+  try {
+    await expect(page.locator('.desktop-chat-composer__prosemirror:visible')).toBeVisible()
+    await visit()
+    await page.getByTestId('browser-load-error').screenshot({ path: testInfo.outputPath('browser-certificate-warning.png') })
+    await trust.click()
+    await expect(security).toHaveAttribute('aria-description', /临时信任/)
+    expect(site.requests).toBe(1)
+    await visit()
+    expect(site.requests).toBe(1)
+    await trust.click()
+    await expect(security).toHaveAttribute('aria-description', /临时信任/)
+    expect(site.requests).toBe(2)
+    await site.rotate()
+    await page.getByTestId('browser-reload-stop').filter({ visible: true }).click()
+    await expect(trust).toBeVisible()
+    await expect(page.getByTestId('browser-load-error')).toContainText(site.fingerprint)
+    expect(site.requests).toBe(2)
+    await trust.click()
+    await expect(security).toHaveAttribute('aria-description', /临时信任/)
+    expect(site.requests).toBe(3)
+    await security.click()
+    const info = await popupDocument(page, '[data-testid="browser-site-info"]')
+    await info.getByTestId('browser-certificate-revoke').click()
+    await expect(security).toHaveAttribute('aria-description', /信任已失效/)
+    await page.keyboard.press('Escape')
+    await page.getByTestId('browser-reload-stop').filter({ visible: true }).click()
+    await expect(trust).toBeVisible()
+    await page.getByTestId('browser-certificate-reject').click()
+    expect(site.requests).toBe(3)
+    await expect(trust).toBeHidden()
+    await expect(page.getByTestId('browser-load-error')).toContainText('ERR_CERT_AUTHORITY_INVALID')
+  }
+  finally { site.close() }
+})
+
+test('desktop can privately answer a background request on the same SQLite approval path as paired devices', async ({ buddy }) => {
+  const instance = await buddy.createInstance('browser-sqlite-approval')
+  await withBrowserAgent(instance, { launch: { storageAuthority: 'sqlite' } }, async ({ page, call, current, send, finish }) => {
+    const site = await certificateFixture()
+    try {
+      await send('在后台打开测试网站，等我确认网站证书并填写密码。')
+      const certificate = page.locator('.desktop-approval-card').filter({ hasText: site.fingerprint })
+      const open = () => call('open', { kind: 'url', url: site.url, background: true })
+      const [opened] = await Promise.all([open(), certificate.getByRole('button', { name: '信任并继续' }).click()])
+      const { ref } = opened.elements.find(element => element.name === 'Login password')
+      const secret = 'desktop-synthetic-only'
+      const [filled] = await Promise.all([
+        call('act', { tabId: opened.tabId, action: { kind: 'fillPassword', ref } }),
+        (async () => {
+          const password = page.getByTestId('browser-password-request')
+          await expect(password).toContainText('临时信任的证书')
+          await password.getByTestId('browser-password-input').fill(secret)
+          await password.getByTestId('browser-password-submit').click()
+        })(),
+      ])
+      expect(filled.actionKind).toBe('fillPassword')
+      expect(JSON.stringify(await current()).includes(secret)).toBe(false)
+      const [denied] = await Promise.all([open(), certificate.getByRole('button', { name: '拒绝' }).click()])
+      expect(denied.code).toBe('BROWSER_CERTIFICATE_ERROR')
+      expect(site.requests).toBe(1)
+      await finish(1)
+    }
+    finally { site.close() }
+  })
+})
+
 test('browser follows explicit tabs across turns, fits the viewport below page controls and respects handoff', async ({ buddy }, testInfo) => {
-  let count = 0
   const hits = []
-  const calls = []
-  const server = createServer(async (request, response) => {
-    if (request.method === 'GET') {
-      const pathname = new URL(request.url, 'http://browser.example.test').pathname
-      hits.push(pathname)
-      if (pathname === '/login') {
-        response.writeHead(200, { 'content-type': 'text/html; charset=UTF-8' }).end(`<!doctype html><title>Login</title>
-          <style>body{padding:130px 10px;min-height:2000px}input,button{display:block;font:18px sans-serif;margin:8px}</style>
-          <section id="credentials"><input aria-label="User"><input id="login" aria-label="Account entry" type="password">
-          <button onclick="if (document.querySelector('#login').value && window.filled) { this.parentElement.remove(); document.querySelector('#add').hidden = false }">Sign in</button></section>
-          <div id="add" hidden><input type="password" autocomplete="new-password" aria-label="Other password">
-          <button onclick="document.querySelector('#draft').hidden = false; window.open('about:blank')">添加</button></div>
-          <div id="draft" hidden><input aria-label="Server"><button onclick="window.deployed = true">部署</button></div>
-          <script>window.deployed = false; document.querySelector('#login').oninput = () => { window.filled = true }</script>`)
-        return
-      }
-      if (pathname === '/report') {
-        response.writeHead(200, { 'content-disposition': 'attachment; filename="report.txt"' }).end('report')
-        return
-      }
-      if (pathname === '/diagnostic') {
-        response.writeHead(418, { 'x-private': 'hidden-header' }).end('hidden-body')
-        return
-      }
-      response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Draft ${pathname}</title><link rel="icon" href="data:,">
-        <script>console.warn("Fixture loaded", location.pathname)</script>
-        <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}a{display:block;width:140px;padding:4px}</style>
-        <div id="feedback" data-token="hidden-attribute" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484;--debug:hidden-css"></div>
-        <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>
-        <a href="/child" target="_blank">Open child</a><a href="/report">Download report</a>`)
+  function get(request, response) {
+    const pathname = new URL(request.url, 'http://browser.example.test').pathname
+    hits.push(pathname)
+    if (pathname === '/login') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=UTF-8' }).end(`<!doctype html><title>Login</title>
+        <style>body{padding:130px 10px;min-height:2000px}input,button{display:block;font:18px sans-serif;margin:8px}</style>
+        <section id="credentials"><input aria-label="User"><input id="login" aria-label="Account entry" type="password">
+        <button onclick="if (document.querySelector('#login').value && window.filled) { this.parentElement.remove(); document.querySelector('#add').hidden = false }">Sign in</button></section>
+        <div id="add" hidden><input type="password" autocomplete="new-password" aria-label="Other password">
+        <button onclick="document.querySelector('#draft').hidden = false; window.open('about:blank')">添加</button></div>
+        <div id="draft" hidden><input aria-label="Server"><button onclick="window.deployed = true">部署</button></div>
+        <script>window.deployed = false; document.querySelector('#login').oninput = () => { window.filled = true }</script>`)
       return
     }
-    const chunks = []
-    for await (const chunk of request)
-      chunks.push(chunk)
-    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    const entry = { payload, next: Promise.withResolvers() }
-    calls.push(entry)
-    const { tool, args } = await entry.next.promise
-    count++
-    const common = { id: `browser-${count}`, model: 'browser-fixture', object: 'chat.completion.chunk', created: 1 }
-    const delta = tool
-      ? { role: 'assistant', tool_calls: [{ index: 0, id: `browser-call-${count}`, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] }
-      : { role: 'assistant', content: 'Browser fixture completed.' }
-    response.writeHead(200, { 'content-type': 'text/event-stream' })
-    response.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
-    response.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 32, completion_tokens: 8, total_tokens: 40 } })}\n\n`)
-    response.end('data: [DONE]\n\n')
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
+    if (pathname === '/report') {
+      response.writeHead(200, { 'content-disposition': 'attachment; filename="report.txt"' }).end('report')
+      return
+    }
+    if (pathname === '/diagnostic') {
+      response.writeHead(418, { 'x-private': 'hidden-header' }).end('hidden-body')
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Draft ${pathname}</title><link rel="icon" href="data:,">
+      <script>console.warn("Fixture loaded", location.pathname)</script>
+      <style>body{margin:0;padding:100px 20px;min-height:2000px;background:#d1e9ff}input,button{font:20px sans-serif}a{display:block;width:140px;padding:4px}</style>
+      <div id="feedback" data-token="hidden-attribute" style="position:absolute;left:16px;top:284px;width:168px;height:72px;background:#286484;--debug:hidden-css"></div>
+      <input aria-label="Draft"><button onclick="this.textContent='Done'">Confirm</button><label ondblclick="this.textContent+='!'">Rename draft</label>
+      <a href="/child" target="_blank">Open child</a><a href="/report">Download report</a>`)
+  }
   const instance = await buddy.createInstance('browser-workspace')
-  try {
-    const desktop = await instance.launch()
-    await useSyntheticCredentialStorage(desktop)
-    await desktop.page.evaluate(async (baseUrl) => {
-      const providers = window.lexoraDesktop.localChat.providers
-      await providers.upsertCustom({ id: 'browser-fixture', displayName: 'Browser fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'browser-fixture', name: 'Browser fixture', input: ['text', 'image'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
-      const stop = providers.onAuthChallenge((challenge) => {
-        if (challenge.providerId === 'browser-fixture' && challenge.type === 'secret')
-          void providers.respondToAuth(challenge.challengeId, 'offline-fixture-key')
-      })
-      try {
-        await providers.login('browser-fixture', 'api_key')
-      }
-      finally {
-        stop()
-      }
-      await providers.setDefaultModel({ providerId: 'browser-fixture', modelId: 'browser-fixture', reasoning: null })
-    }, `http://127.0.0.1:${server.address().port}/v1`)
-    await desktop.page.evaluate(server => window.lexoraDesktop.settings.update({ proxy: { mode: 'custom', server }, runtime: { codemode: 'off' } }), `http://127.0.0.1:${server.address().port}`)
-    await desktop.page.reload()
-    const send = async (text) => {
-      await desktop.page.locator('.desktop-chat-composer__prosemirror:visible').fill(text)
-      await desktop.page.getByRole('button', { name: '发送消息', exact: true }).click()
-    }
-    const completed = () => {
-      const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'), { readOnly: true })
-      try {
-        return db.prepare('SELECT COUNT(*) AS count FROM runs WHERE status=\'completed\'').get().count
-      }
-      finally {
-        db.close()
-      }
-    }
-    const { app, page } = desktop
-    await page.getByTestId('composer-permission-mode').click()
-    await page.getByRole('menuitemradio', { name: /完全访问/ }).click()
-    await page.getByRole('checkbox').check()
-    await page.getByRole('button', { name: '允许完全访问', exact: true }).click()
-    async function current() {
-      await expect.poll(() => calls.length).toBe(1)
-      return calls[0].payload
-    }
-    async function call(name, args) {
-      const tool = `lexora_browser_${name}`
-      const available = payload => payload.tools.some(item => item.function?.name === tool)
-      if (!available(await current())) {
-        calls.shift().next.resolve({ tool: 'lexora_tool_search', args: { query: tool } })
-        expect(available(await current())).toBe(true)
-      }
-      calls.shift().next.resolve({ tool, args })
-      const payload = await current()
-      if (name === 'snapshot' && args.mode === 'screenshot') {
-        const content = payload.messages.at(-1).content
-        const image = Array.isArray(content) && content.find(item => item.type === 'image_url')
-        if (image)
-          return image.image_url.url.split(',')[1]
-        const failure = typeof content === 'string' ? content : content[0].text
-        return JSON.parse(failure.split('\n')[0]).screenshotIssue
-      }
-      const last = payload.messages.at(-1)
-      const result = typeof last.content === 'string' ? last.content : last.content[0].text
-      return JSON.parse(result.split('\n')[0])
-    }
-    async function finish(turn) {
-      calls.shift().next.resolve({})
-      await expect.poll(completed).toBe(turn)
-    }
+  await withBrowserAgent(instance, { get }, async ({ app, page, diagnostics: desktopDiagnostics, send, current, call, finish }) => {
     const url = 'http://browser.example.test/first'
     const guest = (expression, targetUrl = url) => app.evaluate(({ webContents }, { url, expression }) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript(expression), { url: targetUrl, expression })
     const viewport = targetUrl => guest('[innerWidth,innerHeight]', targetUrl)
@@ -392,6 +423,7 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
     expect(await page.evaluate(id => window.lexoraDesktop.browser.listDownloads(id), first.sessionId)).toEqual([])
     expect(await guest('document.querySelector("input").value')).toBe('pending draft')
     await verifyLoginAndDraft({ app, page, call, current }, testInfo)
+    await verifyAgentCertificate({ page, call }, testInfo)
     expect((await call('task_tabs', { action: 'show', tabId: first.tabId })).tabId).toBe(first.tabId)
     await finish(1)
     await expect(bar).toBeHidden()
@@ -493,12 +525,6 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
       await finish(++turn)
     }
     expect(hits.filter(hit => hit === '/personal')).toHaveLength(1)
-    expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
-  }
-  finally {
-    for (const entry of calls)
-      entry.next.resolve({})
-    server.closeAllConnections()
-    await new Promise(resolve => server.close(resolve))
-  }
+    expect(desktopDiagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+  })
 })

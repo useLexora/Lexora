@@ -26,6 +26,7 @@ import DesktopBrowserToolbar from './DesktopBrowserToolbar.vue'
 import { useBrowserAddress } from './useBrowserAddress'
 import { useBrowserContextSurface } from './useBrowserContextSurface'
 import { browserElementPickMenuPosition, useBrowserElementReference } from './useBrowserElementReference'
+import { useBrowserPasswordPanels } from './useBrowserPasswordPanels'
 
 const props = defineProps<{
   tab: TaskBrowserContextTab | null
@@ -86,7 +87,15 @@ const downloadSession = computed(() => interactive.value && browserState.value
       sourceViewId: browserViewId.value,
     }
   : undefined)
-const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error')
+const browserFailed = computed(() => browserView.failed.value || browserState.value?.status === 'error' || browserState.value?.certificate?.status === 'pending')
+async function decideCertificate(action: 'trust' | 'reject') {
+  const state = browserState.value
+  if (!interactive.value || state?.certificate?.status !== 'pending')
+    return
+  const { sessionId, pageId, certificate } = state
+  if (!await props.api.respondToCertificate({ sessionId, pageId, id: certificate.id, action }).catch(() => false))
+    message.warning(t('desktop.context.browserCertificateChanged'))
+}
 const canDetach = computed(() => Boolean(props.canMoveTab && interactive.value && browserView.presented.value))
 const displayReady = computed(() => location.value === 'window' || location.value === 'error' || browserView.presented.value || browserFailed.value)
 watch(() => displayReady.value ? browserTab.value?.id ?? null : null, id => emit('presented', id), { immediate: true, flush: 'sync' })
@@ -174,6 +183,13 @@ watch([interactive, controlState, () => browserState.value?.sessionId, () => bro
 const passwordRequest = computed(() => interactive.value && controlState.value === 'working' && !browserView.isTakingControl.value
   ? browserState.value?.passwordRequest
   : undefined)
+const passwordPanels = useBrowserPasswordPanels()
+watch(() => passwordRequest.value?.id, (id, _, onCleanup) => {
+  if (id) {
+    passwordPanels.add(id)
+    onCleanup(() => passwordPanels.delete(id))
+  }
+}, { immediate: true })
 const controlMode = computed(() => {
   if (passwordRequest.value)
     return 'password'
@@ -372,6 +388,7 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
           v-if="browserState && passwordRequest"
           :key="JSON.stringify([browserState.sessionId, passwordRequest.id, passwordRequest.origin])"
           :api="api" :session-id="browserState.sessionId" :private-mode="browserState.profileMode === 'incognito'" :request="passwordRequest" :language="language"
+          :certificate="browserState.certificate?.info"
         />
       </DesktopBrowserControlBar>
       <div v-if="tabLimitVisible" role="status" class="flex flex-wrap items-center gap-2 bg-subtle px-3 py-2 text-[13px] text-fg">
@@ -399,7 +416,7 @@ function browserMenu(action: BrowserToolbarMenuActionKey) {
         :aria-label="t('desktop.context.browserViewport')"
         :aria-busy="!displayReady || browserView.isLoading.value"
       >
-        <DesktopBrowserErrorPage v-if="browserFailed" :state="browserState" :initialization-failed="browserView.failed.value" :tab-limit-reached="browserView.tabLimitReached.value" :language="language" @retry="browserView.retry" @manage-tabs="emit('manageTabs')" />
+        <DesktopBrowserErrorPage v-if="browserFailed" :state="browserState" :initialization-failed="browserView.failed.value" :tab-limit-reached="browserView.tabLimitReached.value" :language="language" @retry="browserView.retry" @manage-tabs="emit('manageTabs')" @certificate="decideCertificate" />
         <div v-else ref="surfaceElement" class="absolute inset-0" />
         <div v-if="browserBlank && !browserFailed" class="desktop-browser-context-surface__empty absolute z-2 inset-0 grid place-items-center bg-surface text-muted p-[24px] pointer-events-none text-[13px] text-center">
           <button v-if="browserState && browserTab.restore?.kind === 'selection'" type="button" class="pointer-events-auto cursor-pointer border-0 bg-transparent text-accent-text ui-focus-ring" @click="openHtml(browserState.sessionId, browserTab.restore.path)">

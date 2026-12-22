@@ -68,6 +68,40 @@ class ApprovalUiInstrumentedTest {
             assertFalse(text("仅本次允许")); click("拒绝"); assertEquals("denied", decision.get())
         }
     }
+    @Test fun browserReviewKeepsCertificateTrustSeparateFromPrivateInputAndDismissal() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = Instant.parse("2035-01-01T00:00:00Z")
+        val id = "ce8af0b8-f641-42ba-9ef8-ed4a1912edc4"
+        val decisions = mutableListOf<String>()
+        val certificate = JSONObject().put("kind", "certificate").put("origin", "https://example.test")
+            .put("error", "ERR_CERT_DATE_INVALID").put("fingerprint", "a".repeat(64))
+        val password = JSONObject().put("kind", "password").put("origin", "http://example.test").put("requestId", id).put("privateMode", false)
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("fixture", true)).use { scenario ->
+            var session: ApprovalDialog.Session? = null
+            fun open(interaction: JSONObject) = scenario.onActivity { activity ->
+                session?.close()
+                val body = JSONObject().put("kind", "browser").put("toolName", "lexora_browser_act").put("arguments", JSONObject()).put("browserInteraction", interaction)
+                val allowed = if (interaction === certificate) listOf("approved", "denied", "approved_for_turn") else listOf("denied")
+                val review = JSONObject().put("contentVersion", 1).put("complete", true).put("persistentEffect", false).put("localManagementRequired", false)
+                    .put("expiresAt", now.plusSeconds(60).toString()).put("reviewVersion", "b".repeat(64)).put("allowedDecisions", JSONArray(allowed))
+                    .put("document", JSONObject().put("format", "json").put("text", body.toString()))
+                val approval = JSONObject().put("summary", "浏览器交互").put("kind", "browser").put("id", id).put("runId", "run").put("status", "pending").put("review", review)
+                session = ApprovalDialog.show(activity, approval, { now }, { decisions.add(it) })
+            }
+            open(certificate)
+            waitFor { text("同一标签页") && text("临时信任此证书") }
+            assertFalse(text("仅本次允许")); assertFalse(text("本轮允许"))
+            click("临时信任此证书（最长 1 小时）")
+            open(password)
+            waitFor { text("未加密的 HTTP") && text("取消请求") }
+            assertFalse(text("仅本次允许")); assertFalse(text("提交密码"))
+            click("关闭")
+            open(password.put("origin", "https://example.test").put("certificate", certificate))
+            waitFor { text("证书例外") && text("取消请求") }
+            click("取消请求")
+            scenario.onActivity { assertEquals(listOf("approved", "denied"), decisions) }
+        }
+    }
     private fun text(value: String) = MobileUiTestDriver.contains(value)
     private fun click(value: String) = MobileUiTestDriver.click(value)
     private fun capture(name: String) {

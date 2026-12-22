@@ -49,18 +49,32 @@ export class BrowserPasswords {
       const { sessionId, requestId } = input.reply
       const state = host.getState(sessionId)
       const request = state.passwordRequest
-      if (!request || request.id !== requestId || state.profileMode !== 'default' || !state.visible)
+      if (!request || request.id !== requestId || state.profileMode !== 'default' || (state.security.kind !== 'secure' && state.security.kind !== 'local'))
         return 'expired'
       return this.respond({ origin: request.origin }, input.reply, (password) => {
         const current = host.getState(sessionId)
         return current.pageId === state.pageId && current.documentVersion === state.documentVersion
-          && current.controlEpoch === state.controlEpoch && current.visible && current.profileMode === 'default'
+          && current.controlEpoch === state.controlEpoch && current.profileMode === 'default' && current.security.kind === state.security.kind
           && current.passwordRequest?.origin === request.origin
           && host.respondToPassword(sessionId, requestId, password)
       })
     })
     this.#queue = next.then(() => {}, () => {})
     return next
+  }
+
+  async privateAccounts(origin: string) {
+    if (!passwordOriginSchema.safeParse(origin).success)
+      return []
+    const data = await this.#read()
+    return data.accounts.filter(account => matches(account, { origin })).slice(0, 100).map(({ id, username }) => ({ id, username }))
+  }
+
+  async passwordForAccount(origin: string, id: string) {
+    if (!passwordOriginSchema.safeParse(origin).success)
+      return null
+    const data = await this.#read()
+    return data.accounts.find(account => account.id === id && matches(account, { origin }))?.password ?? null
   }
 
   authorizeSsh(passphrase: string, create: boolean) {
@@ -165,20 +179,20 @@ export class BrowserPasswords {
     return this.#write(data)
   }
 
-  async respond(target: Target, input: PasswordReply, accept: (password: string) => boolean): Promise<PasswordChangeResult> {
+  async respond(target: Target, input: PasswordReply, accept: (password: string) => boolean | Promise<boolean>): Promise<PasswordChangeResult> {
     if (!passwordOriginSchema.safeParse(target.origin).success)
       return 'expired'
     const data = await this.#read()
     if (input.choice === 'use') {
       const account = data.accounts.find(item => item.id === input.id && matches(item, target))
-      return account && accept(account.password) ? 'ok' : 'expired'
+      return account && await accept(account.password) ? 'ok' : 'expired'
     }
     if (!data.enabled)
       return 'expired'
     const result = await this.#save(data, { ...input, ...target, action: 'save' })
     if (result !== 'ok')
       return result
-    if (!accept(input.password))
+    if (!await accept(input.password))
       return 'expired'
     return this.#write(data).catch(() => 'not-saved' as const)
   }

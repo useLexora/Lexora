@@ -21,6 +21,7 @@ export function createApprovalReview(input: ApprovalRequest, approvalId: string,
     cwd: input.cwd,
     paths: input.paths,
     browser: input.browser,
+    browserInteraction: input.browserInteraction,
     automation: input.automation,
     shell: input.shell,
     systemAction: input.systemAction,
@@ -37,7 +38,7 @@ export function createApprovalReview(input: ApprovalRequest, approvalId: string,
     : { reason: 'review_exceeds_inline_limit', bytes: operationBytes }
   const persistentEffect = Boolean(input.persist || input.persistentDirectory || input.paths?.grant)
   const allowedDecisions: ApprovalResolutionDecision[] = ['denied']
-  if (complete) {
+  if (complete && input.browserInteraction?.kind !== 'password') {
     allowedDecisions.push('approved', ...scopes.map(scope => `approved_for_${scope}` as ApprovalResolutionDecision))
     if (input.persist)
       allowedDecisions.push('approved_persistently')

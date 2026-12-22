@@ -93,6 +93,7 @@ import { AutomationService } from './automations/AutomationService'
 import { AutomationTurnService } from './automations/AutomationTurnService'
 import { registerAutomationRpc } from './automations/registerAutomationRpc'
 import { resolveAutomationModelSelection } from './automations/resolveAutomationModelSelection'
+import { BrowserInteractionService } from './browser/BrowserInteractionService'
 import { BuddiesService } from './buddies/BuddiesService'
 import { BuddyDefinitionResolver } from './buddies/BuddyDefinitionResolver'
 import { readBuddyToolOptions } from './buddies/readBuddyToolOptions'
@@ -505,6 +506,7 @@ export async function startBuddyService(
       })
       return service
     })
+    const browserInteractions = new BrowserInteractionService(approvalService, commandContext?.principal.actorId)
     const usageService = await host.start('runtime.usage', ({ defer }) => {
       const service = new UsageService({
         eventLog: options.eventLog,
@@ -1178,6 +1180,7 @@ export async function startBuddyService(
         attachmentService,
         automationService,
         browserHost,
+        browserInteractions,
         terminalAgent: options.platform.terminalAgent,
         presentBrowser: async (source) => {
           try {
@@ -2101,6 +2104,14 @@ export async function startBuddyService(
         actorProductScopes.set(principal.actorId, scope)
       }
       const actorScope = scope
+      const privateBrowser = (client: { supportedReviewKinds: readonly string[] }) => {
+        assertOwner()
+        principal.assertAuthenticated()
+        commandContext.repository.assertAccepting()
+        if (!client.supportedReviewKinds.includes('browser'))
+          throw new ProductProtocolError('NOT_AUTHORIZED')
+        return browserInteractions
+      }
       const getFollowUpBehavior = options.platform.getFollowUpBehavior
       const connection = new ProductConnection({
         ...connectionOptions,
@@ -2113,6 +2124,8 @@ export async function startBuddyService(
         },
         phase: () => productStopping ? 'stopping' : 'ready',
         handlers: {
+          'browser.privateAccounts': { handle: (input, _, client) => privateBrowser(client).accounts(PRODUCT_METHODS['browser.privateAccounts'].input.parse(input)) },
+          'browser.respondPrivate': { handle: (input, _, client) => privateBrowser(client).respond(PRODUCT_METHODS['browser.respondPrivate'].input.parse(input), principal.actorId) },
           'resources.prepare': { handle: input => remoteResources!.prepare(resourcePrepareSchema.parse(input), principal) },
           ...actorScope.queries.handlers(),
           ...(getFollowUpBehavior && { 'chat.getInputDelivery': { handle: input => readProductInputDelivery(options.database, PRODUCT_METHODS['chat.getInputDelivery'].input.parse(input), getFollowUpBehavior) } }),

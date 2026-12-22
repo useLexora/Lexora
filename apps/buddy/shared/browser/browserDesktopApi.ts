@@ -1,6 +1,7 @@
 import type { TaskFileTarget } from '../files/taskFileApi'
 import type { BrowserClearDataInput, BrowserClearDataResult, BrowserClearSiteDataInput, BrowserDataSummary, BrowserSiteData, BrowserSiteDataQuery } from './browserData'
 import type { BrowserDownload, BrowserDownloadAction, BrowserDownloadAttachment, BrowserDownloadDirectoryAction } from './browserDownloads'
+import type { BrowserCertificateInteraction } from './browserInteraction'
 import type { BrowserPasswordsApi } from './browserPasswords'
 import type { ScreenshotDestination } from './browserPreferences'
 import type { BrowserLocateElementInput, BrowserPickResult } from './browserSelection'
@@ -61,7 +62,12 @@ export type DesktopBrowserSecurityState = {
 
 export type BrowserNoticeKind = typeof BROWSER_NOTICE_KINDS[number]
 
+export type DesktopBrowserCertificate = {
+  info: BrowserCertificateInteraction
+} & ({ status: 'pending' | 'trusted', id: string } | { status: 'blocked' | 'expired' })
+
 export interface DesktopBrowserState {
+  certificate?: DesktopBrowserCertificate
   passwordRequest?: { id: string, origin: string }
   favicon?: string
   notice?: { id: string, kind: BrowserNoticeKind }
@@ -108,6 +114,11 @@ export interface DesktopBrowserGuestDescriptor {
 export interface DesktopBrowserPageIdentity {
   sessionId: string
   pageId: string
+}
+
+export interface DesktopBrowserCertificateResponse extends DesktopBrowserPageIdentity {
+  action: 'trust' | 'reject' | 'revoke'
+  id: string
 }
 
 export interface DesktopBrowserChildTab {
@@ -196,6 +207,7 @@ export interface DesktopBrowserApi {
   getDataSummary: () => Promise<BrowserDataSummary>
   listSiteData: (input: BrowserSiteDataQuery) => Promise<BrowserSiteData[]>
   clearSiteData: (input: BrowserClearSiteDataInput) => Promise<BrowserClearDataResult>
+  respondToCertificate: (input: DesktopBrowserCertificateResponse) => Promise<boolean>
   setDevToolsOpen: (page: DesktopBrowserPageIdentity, open: boolean) => Promise<void>
   findInPage: (input: import('./browserPageTools').BrowserFindInput) => Promise<import('./browserPageTools').BrowserFindResult | null>
   onPageShortcut: (listener: (input: import('./browserPageTools').BrowserPageShortcut) => void) => () => void

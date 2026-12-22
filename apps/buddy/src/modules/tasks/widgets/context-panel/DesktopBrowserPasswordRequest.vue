@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
+import type { BrowserCertificateInteraction } from '@buddy-shared/browser/browserInteraction'
 import type { BrowserPasswordSettings, PasswordReply, SavedAccount } from '@buddy-shared/browser/browserPasswords'
 import type { InputInst } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NCheckbox, NInput, NScrollbar, useMessage } from 'naive-ui'
 import { computed, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useTaskEnvironment } from '@/modules/tasks/taskContext'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import { passwordError, passwordInputProps } from '@/shared/ui/browser/passwordActions'
 
 const props = defineProps<{
-  api: Pick<DesktopBrowserApi, 'respondToPassword' | 'passwords'>
+  api?: Pick<DesktopBrowserApi, 'respondToPassword' | 'passwords'>
+  certificate?: BrowserCertificateInteraction
   privateMode?: boolean
   sessionId: string
   request: NonNullable<DesktopBrowserState['passwordRequest']>
   language: BuddyLocale
 }>()
+const api = props.api ?? useTaskEnvironment().browser
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const input = useTemplateRef<InputInst>('input')
@@ -43,12 +47,12 @@ const canSave = computed(() => settings.value?.enabled)
 const ready = computed(() => hasPassword.value && (!save.value
   || (!!username.value.trim() && passphrase.value.length >= 8 && (settings.value?.configured || passphrase.value === confirm.value))))
 onMounted(async () => {
-  if (props.privateMode || !props.request.origin.startsWith('https:') || !props.api.passwords)
+  if (props.privateMode || props.certificate || !props.request.origin.startsWith('https:') || !api.passwords)
     return
   try {
     const [preferences, entries] = await Promise.all([
-      props.api.passwords.settings(),
-      props.api.passwords.list(props.request.origin),
+      api.passwords.settings(),
+      api.passwords.list(props.request.origin),
     ])
     settings.value = preferences
     accounts.value = entries
@@ -63,7 +67,7 @@ async function submitSaved(reply: PasswordReply) {
     return
   action.value = 'submit'
   try {
-    const result = await props.api.passwords.respond(reply)
+    const result = await api.passwords.respond(reply)
     if (result !== 'ok')
       message.warning(t(passwordError(result)))
     if (result === 'ok' || result === 'expired' || result === 'not-saved') {
@@ -100,7 +104,7 @@ async function respond(choice: 'submit' | 'cancel') {
   const password = choice === 'submit' ? field.value : null
   clearInput()
   try {
-    const accepted = await props.api.respondToPassword(props.sessionId, props.request.id, password)
+    const accepted = await api.respondToPassword(props.sessionId, props.request.id, password)
     if (!input.value)
       return
     action.value = 'closed'
@@ -141,7 +145,8 @@ function handleKeydown(event: KeyboardEvent) {
     </label>
     <span :id="`${inputId}-hint`" class="text-muted">
       {{ t('desktop.context.browserPasswordHint') }}
-      <span v-if="request.origin.startsWith('http:')" class="font-600 text-warning">{{ t('desktop.context.browserPasswordHttp') }}</span>
+      <span v-if="certificate" class="font-600 text-warning">{{ t('desktop.context.browserPasswordCertificate') }} <bdi dir="ltr" class="font-mono [overflow-wrap:anywhere]">{{ certificate.error }} · SHA-256 {{ certificate.fingerprint }}</bdi></span>
+      <span v-else-if="request.origin.startsWith('http:')" class="font-600 text-warning">{{ t('desktop.context.browserPasswordHttp') }}</span>
     </span>
     <NScrollbar v-if="accounts.length" style="max-height: 8rem" content-class="grid gap-1">
       <span>{{ t('desktop.browser.pwSelect') }} · {{ t('desktop.browser.pwFillOnly') }}</span>

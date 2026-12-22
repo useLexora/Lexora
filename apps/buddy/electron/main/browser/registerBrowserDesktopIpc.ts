@@ -12,6 +12,7 @@ import { browserClearDataInputSchema, browserClearDataResultSchema, browserClear
 import {
   browserAttachGuestInputSchema,
   browserCaptureScreenshotInputSchema,
+  browserCertificateResponseSchema,
   browserChooseHtmlInputSchema,
   browserEnsureSessionInputSchema,
   browserFindInputSchema,
@@ -181,6 +182,13 @@ export function registerBrowserDesktopIpc(
     const request = browserFindInputSchema.parse(input)
     requireWorkbenchSurface(request.sessionId)
     return host.findInPage(request)
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserRespondToCertificate, (host, input, event) => {
+    if (event.senderFrame !== event.sender.mainFrame)
+      throw new Error('DESKTOP_REQUIRED')
+    const request = browserCertificateResponseSchema.parse(input)
+    requireWorkbenchSurface(request.sessionId)
+    return host.respondToCertificate(request)
   })
   handle(DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen, (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
@@ -397,8 +405,6 @@ export function registerBrowserDesktopIpc(
     const result = passwordCommandSchema.safeParse(input)
     if (!passwords || event.senderFrame !== event.sender.mainFrame || !result.success)
       throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
-    if (result.data.action === 'respond')
-      requireWorkbenchSurface(result.data.reply.sessionId)
     try {
       return await passwords.execute(host, result.data)
     }
@@ -413,7 +419,6 @@ export function registerBrowserDesktopIpc(
     if (!response.success)
       return false
     const { sessionId, requestId, password } = response.data
-    requireWorkbenchSurface(sessionId)
     return host.respondToPassword(sessionId, requestId, password)
   })
   handle(DESKTOP_IPC_CHANNELS.browserReturnControl, (host, input) => {

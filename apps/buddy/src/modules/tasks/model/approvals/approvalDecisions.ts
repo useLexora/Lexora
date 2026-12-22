@@ -9,7 +9,8 @@ export function projectApprovalDecisions(approval: LocalApproval, now: number) {
   const authority = approval.review
   const expired = Boolean(authority && now >= Date.parse(authority.expiresAt))
   const canDecide = approval.status === 'pending' && authority !== null && !expired
-  const canApprove = canDecide && !!review && (!authority || (authority.complete && authority.allowedDecisions.includes('approved')))
+  const privateInput = review?.card === 'browser-interaction' && review.interaction.kind === 'password'
+  const canApprove = canDecide && !privateInput && !!review && (!authority || (authority.complete && authority.allowedDecisions.includes('approved')))
   const canDeny = canDecide && (!authority || authority.allowedDecisions.includes('denied'))
   const canPersist = (!authority || authority.allowedDecisions.includes('approved_persistently')) && (review?.card === 'network-permission'
     ? review.canPersist

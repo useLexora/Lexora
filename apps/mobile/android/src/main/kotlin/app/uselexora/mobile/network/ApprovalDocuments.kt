@@ -39,6 +39,9 @@ class ApprovalDocuments(private val connection: MobileConnection) {
             val current = latest.optJSONObject("review") ?: throw ProtocolFailure("REVIEW_CHANGED")
             val previous = reviewed.optJSONObject("review") ?: throw ProtocolFailure("REVIEW_CHANGED")
             if (listOf("id", "runId", "kind").any { latest.optString(it) != reviewed.optString(it) } || current.optString("reviewVersion") != previous.optString("reviewVersion")) throw ProtocolFailure("REVIEW_CHANGED")
+            if (reviewed.opt("kind") == "browser" && !current.isNull("document") && !previous.isNull("document") &&
+                current.getJSONObject("document").opt("text") != previous.getJSONObject("document").opt("text")
+            ) throw ProtocolFailure("REVIEW_CHANGED")
             val result = JSONObject(latest.toString())
             if (current.isNull("document") && !previous.isNull("document")) {
                 if (current.optString("resourceId") != previous.optString("resourceId")) throw ProtocolFailure("REVIEW_CHANGED")

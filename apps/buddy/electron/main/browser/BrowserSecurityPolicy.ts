@@ -1,7 +1,8 @@
-import type { DownloadItem, HandlerDetails, WebContents, WebPreferences, WebRequest, WindowOpenHandlerResponse } from 'electron'
+import type { Certificate, DownloadItem, HandlerDetails, WebContents, WebPreferences, WebRequest, WindowOpenHandlerResponse } from 'electron'
 import type { BrowserFailureReason } from '../../../shared/browser'
 import type { DesktopBrowserErrorCode } from '../../../shared/browser/browserDesktopApi'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
+import type { BrowserCertificates } from './BrowserCertificates'
 import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import { isIP } from 'node:net'
 import { extname } from 'node:path'
@@ -73,7 +74,7 @@ interface BrowserSecurityPolicyOptions {
   authorizeNetwork?: NetworkAuthorizer
   connection?: BrowserDebugger
   diagnostics?: BrowserPageDiagnostics
-  onCertificateError?: (details: BrowserCertificateErrorDetails) => void
+  certificates?: BrowserCertificates
   adopted?: boolean
   onWindowOpen?: BrowserWindowRequest
   onDownload?: (item: DownloadItem) => boolean
@@ -90,11 +91,6 @@ interface BrowserRequestDetails {
   uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>
 }
 
-interface BrowserCertificateErrorDetails {
-  error: string
-  url: string
-}
-
 interface DownloadEvent {
   preventDefault: () => void
 }
@@ -106,10 +102,10 @@ type DownloadListener = (
 ) => void
 
 type CertificateErrorListener = (
-  event: unknown,
+  event: { preventDefault: () => void },
   url: string,
   error: string,
-  certificate: unknown,
+  certificate: Certificate,
   callback: (isTrusted: boolean) => void,
   isMainFrame: boolean,
 ) => void
@@ -125,6 +121,7 @@ type HeadersReceivedListener = (
 ) => void
 
 interface BrowserSecurityRoute {
+  certificates?: BrowserCertificates
   diagnostics?: BrowserPageDiagnostics
   isActive: () => boolean
   authorizeDownload: (url: string) => Promise<void>
@@ -158,6 +155,10 @@ class BrowserSecuritySessionCoordinator {
         const cancel = !allowed || !route.isActive()
         if (cancel)
           route.onRequestBlocked(details)
+        if (!cancel && route.certificates) {
+          route.certificates.beforeRequest(details.url, details.resourceType === 'mainFrame', trusted => callback({ cancel: !trusted || !route.isActive() }))
+          return
+        }
         callback({ cancel })
       }).catch(() => {
         route.onRequestBlocked(details)
@@ -284,7 +285,6 @@ export class BrowserSecurityPolicyError extends Error {
 export class BrowserSecurityPolicy {
   readonly #authorizeNetwork: NetworkAuthorizer | undefined
   readonly #certificateErrorListener: CertificateErrorListener
-  readonly #onCertificateError: (details: BrowserCertificateErrorDetails) => void
   readonly #onPermissionDenied: () => void
   readonly #onRequestBlocked: (details: BrowserRequestDetails) => void
   readonly #page: BrowserSecurityPage
@@ -300,7 +300,6 @@ export class BrowserSecurityPolicy {
 
   constructor(options: BrowserSecurityPolicyOptions) {
     this.#authorizeNetwork = options.authorizeNetwork
-    this.#onCertificateError = options.onCertificateError ?? (() => {})
     this.#onPermissionDenied = options.onPermissionDenied ?? (() => {})
     this.#onRequestBlocked = options.onRequestBlocked ?? (() => {})
     this.#page = options.page
@@ -312,6 +311,7 @@ export class BrowserSecurityPolicy {
       this.#session,
       this.#page.id,
       {
+        certificates: options.certificates,
         diagnostics: options.diagnostics,
         isActive: () => !this.#disposed && !this.#quarantined,
         isRequestAllowed: details => this.#isRequestAllowed(details),
@@ -321,10 +321,10 @@ export class BrowserSecurityPolicy {
         onRequestBlocked: details => this.#onRequestBlocked(details),
       },
     )
-    this.#certificateErrorListener = (_event, url, error, _certificate, callback, isMainFrame) => {
-      callback(false)
-      if (isMainFrame)
-        this.#onCertificateError({ error: error.slice(0, 1_024), url })
+    this.#certificateErrorListener = (event, url, error, certificate, callback, isMainFrame) => {
+      if (this.#disposed || this.#quarantined || !options.certificates)
+        return callback(false)
+      options.certificates.onError(event, url, error, certificate, callback, isMainFrame)
     }
     this.#page.on('certificate-error', this.#certificateErrorListener)
     this.#page.setWindowOpenHandler((details) => {

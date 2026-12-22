@@ -141,9 +141,16 @@ export class BrowserNavigation {
       })
       page.on('did-navigate', onDocumentCommitted)
       page.on('dom-ready', onDocumentReady)
-      const timer = setTimeout(() => {
+      const deadline = session.certificates.navigationTime + BROWSER_NAVIGATION_WAIT_TIMEOUT_MS
+      let timer: ReturnType<typeof setTimeout>
+      const checkDeadline = () => {
         if (checkInterrupted())
           return
+        const remaining = deadline - session.certificates.navigationTime
+        if (remaining > 0) {
+          timer = setTimeout(checkDeadline, remaining)
+          return
+        }
         const failure = session.state.error
         if (failure) {
           rejectWait(new BrowserHostError(failure.code, failure.message, failure.reason))
@@ -155,6 +162,7 @@ export class BrowserNavigation {
         }
         const message = 'Browser navigation did not commit before its deadline'
         rejectWait(new BrowserHostError('BROWSER_PAGE_FAILED', message))
+        session.certificates.cancel()
         session.navigationSequence += 1
         this.#finishPageAction(session, navigationSequence)
         this.#failedNavigationTargets.set(session, url)
@@ -165,7 +173,8 @@ export class BrowserNavigation {
         }
         catch {}
         session.publish()
-      }, BROWSER_NAVIGATION_WAIT_TIMEOUT_MS)
+      }
+      timer = setTimeout(checkDeadline, BROWSER_NAVIGATION_WAIT_TIMEOUT_MS)
       try {
         return await Promise.race([
           waiting,
@@ -243,7 +252,7 @@ export class BrowserNavigation {
     navigationSequence: number,
     loadError: unknown,
   ): Promise<DesktopBrowserState> {
-    const startedAt = Date.now()
+    const startedAt = session.certificates.navigationTime
     const deadline = startedAt + BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS
     const isAbortedLoad = isNavigationAborted(loadError)
     const loadFailureDeadline = isAbortedLoad
@@ -266,7 +275,7 @@ export class BrowserNavigation {
       }
       const hasReplacementCommit = session.mainFrameCommitSequence === navigationSequence
       const pageFailure = session.state.error
-      const now = Date.now()
+      const now = session.certificates.navigationTime
       if (pageFailure) {
         pageFailureDeadline ??= Math.min(
           deadline,
@@ -359,6 +368,7 @@ export class BrowserNavigation {
     const session = this.#options.requireSession(sessionId)
     if (session.state.status !== 'loading')
       return
+    session.certificates.cancel()
     session.stoppedNavigationSequence = session.navigationSequence
     this.#finishPageAction(session, session.navigationSequence)
     if (session.page && !session.page.isDestroyed())
@@ -417,6 +427,7 @@ export class BrowserNavigation {
   }
 
   #beginPageAction(session: BrowserPageSession, pendingUrl?: string): number {
+    session.certificates.start()
     this.#failedNavigationTargets.delete(session)
     this.#options.sessions.touch(session.state.sessionId)
     session.navigationSequence += 1

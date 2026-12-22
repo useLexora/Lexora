@@ -7,7 +7,7 @@ import DesktopBrowserErrorPage from '../DesktopBrowserErrorPage.vue'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
-it('explains network and security failures without exposing raw URLs or offering a certificate bypass', async () => {
+it('offers a certificate choice only for a pending challenge and hides URL credentials', async () => {
   const state = shallowRef<DesktopBrowserState>({
     zoomFactor: 1,
     canGoBack: false,
@@ -36,7 +36,17 @@ it('explains network and security failures without exposing raw URLs or offering
   state.value = { ...state.value, error: { code: 'BROWSER_CERTIFICATE_ERROR', message: 'certificate failed' } }
   await nextTick()
   expect(root.textContent).toContain('安全证书验证失败')
-  expect(root.textContent).not.toContain('继续访问')
+  expect(root.querySelector('[data-testid="browser-certificate-trust"]')).toBeNull()
+  const info = { kind: 'certificate', origin: 'https://example.com', fingerprint: 'ED'.repeat(32), error: 'ERR_CERT_DATE_INVALID' } as const
+  state.value = { ...state.value, certificate: { info, id: 'challenge', status: 'pending' }, status: 'loading', error: null }
+  await nextTick()
+  expect(root.textContent).toContain(info.fingerprint)
+  expect(root.textContent).not.toContain('secret')
+  expect(root.querySelector('[data-testid="browser-certificate-trust"]')).not.toBeNull()
+  state.value = { ...state.value, certificate: { info, status: 'blocked' }, status: 'error', error: { code: 'BROWSER_CERTIFICATE_ERROR', message: 'net::ERR_CERT_DATE_INVALID' } }
+  await nextTick()
+  expect(root.querySelector('[data-testid="browser-certificate-trust"]')).toBeNull()
+  expect(root.textContent).toContain(info.error)
   initializationFailed.value = true
   await nextTick()
   expect(root.textContent).toContain('无法打开浏览器')

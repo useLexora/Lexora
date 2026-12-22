@@ -1,4 +1,6 @@
+import type { BrowserInteraction } from '../browser/browserInteraction'
 import { z } from 'zod'
+import { browserInteractionSchema } from '../browser/browserInteraction'
 import { BROWSER_ACTION_KINDS, BROWSER_PRESS_KEYS } from '../browser/primitives'
 import {
   BUDDY_DEFAULT_EXECUTION_PROFILE,
@@ -214,6 +216,13 @@ export const approvalReviewPayloadSchema = z.discriminatedUnion('card', [
     toolName: toolNameSchema,
   }).strict(),
   z.object({
+    card: z.literal('browser-interaction'),
+    interaction: browserInteractionSchema,
+    allowForTurn: z.literal(false),
+    reuseScopes: z.tuple([]).optional(),
+    toolName: toolNameSchema,
+  }).strict(),
+  z.object({
     action: z.enum([...BROWSER_ACTION_KINDS, 'claim']),
     actionDigest: z.string().regex(/^[a-f0-9]{64}$/),
     allowForTurn: z.boolean().default(false),
@@ -288,6 +297,7 @@ export interface CreateApprovalReviewPayloadInput {
   arguments: unknown
   automation?: AutomationApprovalReviewInput
   browser?: BrowserApprovalReviewInput
+  browserInteraction?: BrowserInteraction
   kind: ApprovalReviewKind
   canPersist?: boolean
   persistentDirectory?: z.infer<typeof persistentDirectorySchema>
@@ -384,6 +394,14 @@ export function createApprovalReviewPayload(
     })
   }
   if (input.kind === 'browser') {
+    if (input.browserInteraction) {
+      return approvalReviewPayloadSchema.parse({
+        card: 'browser-interaction',
+        interaction: input.browserInteraction,
+        allowForTurn: false,
+        toolName: input.toolName,
+      })
+    }
     return approvalReviewPayloadSchema.parse({
       ...withoutReuseScopes(input.browser),
       allowForTurn: input.allowForTurn,
@@ -439,7 +457,7 @@ export function approvalReviewPayloadMatchesKind(
   if (kind === 'automation')
     return payload.card === 'automation'
   if (kind === 'browser')
-    return payload.card === 'browser-action'
+    return payload.card === 'browser-action' || payload.card === 'browser-interaction'
   return kind === 'network'
     ? payload.card === 'arguments' || payload.card === 'network-target' || payload.card === 'web' || payload.card === 'sandbox-network' || payload.card === 'network-permission'
     : payload.card === 'arguments'

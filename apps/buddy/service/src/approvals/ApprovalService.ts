@@ -1,3 +1,4 @@
+import type { BrowserInteraction, BrowserPrivateTarget } from '../../../shared/browser/browserInteraction'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type {
   ApprovalReuseScope,
@@ -20,14 +21,22 @@ import type {
 import type { ApprovalAuthorizationKeys, ApprovalAuthorizationOverride } from './approvalAuthorization'
 import type { ApprovalCommandAdmission, ApprovalCommandDecision } from './ApprovalCommandService'
 import { randomUUID } from 'node:crypto'
+import { BROWSER_INTERACTION_TIMEOUT_MS } from '../../../shared/browser/browserInteraction'
 import { readDiagnosticErrorCode } from '../../../shared/diagnostics/applicationDiagnostic'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
-import { createApprovalReviewPayload } from '../../../shared/permissions/approvalReviewPayload'
+import { approvalReviewPayloadSchema, createApprovalReviewPayload } from '../../../shared/permissions/approvalReviewPayload'
 import { RunEventCorruptionError } from '../events/RunEventFailure'
 import { approvalReuseScopes, createApprovalAuthorizationKeys } from './approvalAuthorization'
 import { ApprovalCommandService } from './ApprovalCommandService'
 import { createApprovalReview } from './approvalReview'
+
+function browserInteraction(approval: ApprovalRecord) {
+  if (approval.kind !== 'browser')
+    return
+  const payload = approvalReviewPayloadSchema.safeParse(approval.payload).data
+  return payload?.card === 'browser-interaction' ? payload.interaction : undefined
+}
 
 export const APPROVAL_WAIT_TIMEOUT_MS = 30 * 60 * 1_000
 
@@ -46,6 +55,7 @@ export interface ApprovalRequest {
   arguments: unknown
   automation?: AutomationApprovalReviewInput
   browser?: BrowserApprovalReviewInput
+  browserInteraction?: BrowserInteraction
   cwd?: string
   kind: ApprovalReviewKind
   network?: SandboxNetworkTarget
@@ -141,7 +151,8 @@ export class ApprovalService {
             expire: (approval) => {
               this.#waiters.get(approval.id)?.reject(new ApprovalExpiredError())
               this.#releaseWaiter(approval, 'expired', 'committed')
-              return this.#onExpired(approval.runId)
+              if (!browserInteraction(approval))
+                return this.#onExpired(approval.runId)
             },
           },
         })
@@ -192,7 +203,8 @@ export class ApprovalService {
     if (this.#stopping || input.signal.aborted)
       throw new ApprovalCancelledError()
     const authorizationKeys = createApprovalAuthorizationKeys(input, input.reuse)
-    const reuseScopes = approvalReuseScopes(authorizationKeys, input.reuseScopes)
+    const reuseScopes = input.browserInteraction ? [] : approvalReuseScopes(authorizationKeys, input.reuseScopes)
+    const timeout = input.browserInteraction ? Math.min(BROWSER_INTERACTION_TIMEOUT_MS, this.#approvalTimeoutMs) : this.#approvalTimeoutMs
     const reused = this.#findAuthorization(input.runId, reuseScopes, authorizationKeys)
     if (reused) {
       await this.#eventLog.append({
@@ -213,13 +225,14 @@ export class ApprovalService {
 
     const approval: ApprovalRecord = {
       createdAt: new Date().toISOString(),
-      id: randomUUID(),
+      id: input.browserInteraction?.kind === 'password' ? input.browserInteraction.requestId : randomUUID(),
       kind: input.kind,
       payload: createApprovalReviewPayload({
         allowForTurn: reuseScopes.includes('turn'),
         arguments: input.arguments,
         automation: input.automation,
         browser: input.browser,
+        browserInteraction: input.browserInteraction,
         kind: input.kind,
         network: input.network,
         networkPermission: input.networkPermission,
@@ -239,7 +252,7 @@ export class ApprovalService {
       toolCallId: input.toolCallId,
     }
     if (this.#commands)
-      approval.review = createApprovalReview(input, approval.id, approval.createdAt, this.#approvalTimeoutMs, reuseScopes)
+      approval.review = createApprovalReview(input, approval.id, approval.createdAt, timeout, reuseScopes)
     const abort = () => this.#scheduleCancellation(approval, 'cancelled')
     const expire = () => this.#scheduleCancellation(approval, 'expired')
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -272,7 +285,7 @@ export class ApprovalService {
       if (waiter)
         waiter.active = true
       if (!this.#stopping && !input.signal.aborted && this.#waiters.has(approval.id)) {
-        timer = setTimeout(expire, approval.review ? Math.max(0, Date.parse(approval.review.expiresAt) - Date.now()) : this.#approvalTimeoutMs)
+        timer = setTimeout(expire, approval.review ? Math.max(0, Date.parse(approval.review.expiresAt) - Date.now()) : timeout)
         timer.unref?.()
       }
     }
@@ -307,11 +320,22 @@ export class ApprovalService {
       this.#lifecycle.fire(copyEventSnapshot({ kind: 'authorization.cleared', runId, reason, count }))
   }
 
-  async #resolvePending(input: ApprovalResolution): Promise<ApprovalRecord> {
+  async resolveLocalBrowserInput(id: string, accept: boolean): Promise<boolean> {
+    const waiter = this.#waiters.get(id)
+    if (this.#commands || this.#stopping || this.#resolving.has(id) || !waiter?.active || waiter.signal.aborted || waiter.authorizationSignal.aborted)
+      return false
+    await this.#trackResolution(id, this.#resolvePending({ id, decision: accept ? 'approved' : 'denied' }, true))
+    return true
+  }
+
+  async #resolvePending(input: ApprovalResolution, privateInput = false): Promise<ApprovalRecord> {
     const pending = this.#requireApproval(input.id)
     if (pending.status !== 'pending')
       throw new ApprovalResolutionError()
     const waiter = this.#waiters.get(input.id)
+    const password = browserInteraction(pending)?.kind === 'password'
+    if (privateInput ? !password : password && input.decision !== 'denied')
+      throw new ApprovalResolutionError()
     const approvedScope = readApprovedScope(input.decision)
     if (approvedScope && !waiter?.reuseScopes.has(approvedScope))
       throw new ApprovalResolutionError()
@@ -370,6 +394,10 @@ export class ApprovalService {
 
   getReview(approvalId: string): ApprovalRecord | null {
     return this.#repository.findById(approvalId)
+  }
+
+  resolveBrowserInput(target: BrowserPrivateTarget, actorId: string, accept: boolean): boolean {
+    return this.#commands?.resolveBrowserInput(target, actorId, accept) ?? false
   }
 
   async resolveCommand(input: unknown, trustedAdmission?: CommandAdmissionService) {
@@ -453,7 +481,7 @@ export class ApprovalService {
       return
     }
     await this.#trackResolution(approval.id, this.#cancelPending(pending, reason))
-    if (reason === 'expired')
+    if (reason === 'expired' && !browserInteraction(approval))
       await this.#onExpired(approval.runId)
   }
 

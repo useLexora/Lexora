@@ -199,6 +199,19 @@ const browserAction = computed(() => {
       </NDescriptionsItem>
     </NDescriptions>
   </section>
+  <section v-else-if="review.card === 'browser-interaction' && review.interaction.kind === 'certificate'" class="desktop-approval-card__details">
+    <NDescriptions v-bind="detailsProps">
+      <NDescriptionsItem :label="t('desktop.approval.browser.origin')">
+        <bdi dir="ltr" class="font-mono">{{ review.interaction.origin }}</bdi>
+      </NDescriptionsItem>
+      <NDescriptionsItem :label="t('desktop.approval.reason')">
+        <code>{{ review.interaction.error }}</code>
+      </NDescriptionsItem>
+      <NDescriptionsItem :label="t('desktop.approval.browser.fingerprint')">
+        <bdi dir="ltr" class="font-mono">{{ review.interaction.fingerprint }}</bdi>
+      </NDescriptionsItem>
+    </NDescriptions>
+  </section>
   <section
     v-else-if="review.card === 'browser-action'"
     class="desktop-approval-card__details"

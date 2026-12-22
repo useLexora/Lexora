@@ -14,6 +14,8 @@ import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { projectApprovalDecisions } from '../../model/approvals/approvalDecisions'
 import { translateSystemAction } from '../../model/approvals/systemActionPresentation'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
+import DesktopBrowserPasswordRequest from '../context-panel/DesktopBrowserPasswordRequest.vue'
+import { useBrowserPasswordPanels } from '../context-panel/useBrowserPasswordPanels'
 import BuddyExecutionIdentity from '../executions/BuddyExecutionIdentity.vue'
 import { executionLabels } from '../executions/executionLabels'
 import DesktopApprovalDetails from './DesktopApprovalDetails.vue'
@@ -40,6 +42,10 @@ const browserEffectKeys = {
 const now = useNow({ scheduler: update => useIntervalFn(update, 1000) })
 const decisionState = computed(() => projectApprovalDecisions(props.approval, now.value.getTime()))
 const review = computed(() => decisionState.value.review)
+const passwordPanels = useBrowserPasswordPanels()
+const interaction = computed(() => review.value?.card === 'browser-interaction' ? review.value.interaction : null)
+const password = computed(() => interaction.value?.kind === 'password' ? interaction.value : null)
+const canFill = computed(() => password.value && decisionState.value.canDeny && props.approval.review?.complete !== false)
 const systemEffect = computed(() => {
   if (review.value?.card !== 'system-action')
     return ''
@@ -61,9 +67,15 @@ const approvalOperation = computed(() => (
   || (props.approval.kind === 'mcp' && props.approval.summary.trim())
   || t(`desktop.approval.kind.${props.approval.kind}`)
 ))
-const approvalTitle = computed(() => review.value?.card === 'sandbox-network'
-  ? t('desktop.approval.sandbox.networkTitle')
-  : t('desktop.approval.title', { operation: approvalOperation.value }))
+const approvalTitle = computed(() => {
+  if (password.value)
+    return t('desktop.context.browserPasswordRequired')
+  if (interaction.value?.kind === 'certificate')
+    return t('desktop.approval.browser.certificateTitle')
+  return review.value?.card === 'sandbox-network'
+    ? t('desktop.approval.sandbox.networkTitle')
+    : t('desktop.approval.title', { operation: approvalOperation.value })
+})
 const approvalDescription = computed(() => (
   review.value?.card === 'sandbox-directory'
     ? t('desktop.approval.sandbox.directoryScope')
@@ -83,9 +95,11 @@ const approvalDescription = computed(() => (
               ? t('desktop.approval.paths.grantDescription')
               : t('desktop.approval.scopeReview')
 ))
-const approveActionLabel = computed(() => review.value?.card === 'sandbox-directory'
-  ? t('desktop.approval.sandbox.approveDirectory')
-  : t('approvalAction.approve'))
+const approveActionLabel = computed(() => {
+  if (interaction.value?.kind === 'certificate')
+    return t('desktop.approval.browser.trustCertificate')
+  return review.value?.card === 'sandbox-directory' ? t('desktop.approval.sandbox.approveDirectory') : t('approvalAction.approve')
+})
 const reviewExpired = computed(() => decisionState.value.expired)
 const canApprove = computed(() => decisionState.value.canApprove)
 const canDeny = computed(() => decisionState.value.canDeny)
@@ -170,6 +184,7 @@ function renderScopeLabel(option: DropdownOption) {
 
 <template>
   <article
+    v-if="!password || !passwordPanels.has(password.requestId)"
     class="desktop-approval-card grid gap-[0.7rem] border-1 border-solid border-border rounded-[0.65rem] bg-raised py-[0.8rem] px-[0.85rem]"
     :aria-busy="isResolving"
     :aria-labelledby="headingId"
@@ -182,8 +197,8 @@ function renderScopeLabel(option: DropdownOption) {
         </strong>
         <BuddyExecutionIdentity v-if="execution" :execution="execution" :language="language" />
         <span v-else class="text-muted text-[12px] break-all">{{ labels.executionRecord }}{{ approval.runId }}</span>
-        <span class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
-          {{ approvalDescription }}
+        <span v-if="!password" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
+          {{ interaction?.kind === 'certificate' ? t('desktop.approval.browser.certificateRisk') : approvalDescription }}
         </span>
         <span v-if="reuseScopes.length" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
           {{ t('approvalAction.reuse.lifetime') }}
@@ -193,7 +208,12 @@ function renderScopeLabel(option: DropdownOption) {
     <p v-if="persistentNotice" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
       {{ persistentNotice }}
     </p>
-    <DesktopApprovalDetails v-if="review" :review="review" :language="language" :browser-effect="browserEffect" :system-effect="systemEffect" />
+    <DesktopBrowserPasswordRequest
+      v-if="password && canFill"
+      :key="password.requestId" :session-id="password.sessionId" :private-mode="password.privateMode"
+      :request="{ id: password.requestId, origin: password.origin }" :certificate="password.certificate" :language="language"
+    />
+    <DesktopApprovalDetails v-else-if="review && !password" :review="review" :language="language" :browser-effect="browserEffect" :system-effect="systemEffect" />
     <p v-if="!review || approval.review === null" class="text-muted text-[length:var(--buddy-chat-caption-font-size)]">
       {{ t('desktop.approval.unsupported') }}
     </p>
@@ -203,13 +223,13 @@ function renderScopeLabel(option: DropdownOption) {
     <p v-if="approval.review && !approval.review.complete" class="text-muted text-[length:var(--buddy-chat-caption-font-size)]">
       {{ t('desktop.approval.incomplete') }}
     </p>
-    <section v-else-if="approval.review" class="grid gap-2">
+    <section v-else-if="approval.review && !password" class="grid gap-2">
       <NButton size="small" secondary :aria-expanded="showFullOperation" @click="showFullOperation = !showFullOperation">
         {{ t('desktop.approval.fullOperation') }}
       </NButton>
       <pre v-if="showFullOperation" class="m-0 max-h-80 overflow-auto rounded-2 bg-subtle p-3 text-[length:var(--buddy-chat-caption-font-size)] whitespace-pre-wrap [overflow-wrap:anywhere]">{{ fullOperation }}</pre>
     </section>
-    <footer class="flex items-center justify-end gap-[0.6rem]">
+    <footer v-if="!canFill" class="flex items-center justify-end gap-[0.6rem]">
       <div class="flex items-center justify-end gap-2">
         <NButton
           size="small"
@@ -220,7 +240,7 @@ function renderScopeLabel(option: DropdownOption) {
         >
           {{ t('approvalAction.deny') }}
         </NButton>
-        <div class="flex items-stretch">
+        <div v-if="!password" class="flex items-stretch">
           <NButton
             class="desktop-approval-card__approve-button"
             size="small"

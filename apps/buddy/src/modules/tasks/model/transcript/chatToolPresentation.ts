@@ -81,7 +81,7 @@ export function approvalPresentation(review: ApprovalReviewPayload): BuddyToolPr
       status: 'awaiting-approval',
     }
   }
-  if (review.card === 'browser-action') {
+  if (review.card === 'browser-action' || review.card === 'browser-interaction') {
     return {
       argumentNames: [],
       card: 'generic',
