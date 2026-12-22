@@ -84,6 +84,33 @@ describe('轻量任务轮次', () => {
     expect(reader.interruptedGroups(run)).toMatchObject([{ toolCount: 4, interruptedCount: 1, runningCount: 0 }])
   })
 
+  it('按历史回复定位时复用轮次的活动组、步骤和上一页游标，不混入最新回复', () => {
+    fixture()
+    const queries = new ProductQueries(db, 'reader', 'instance')
+    const call = { toolCallId: 'check', toolName: 'bash', isError: false }
+    event(1, 'tool.completed', call)
+    message('log', 'tool', call, 2)
+    message('answer', 'assistant', { text: '检查完成' }, 3)
+    db.exec(`UPDATE runs SET status='completed' WHERE id='public'`)
+    db.prepare(`UPDATE messages SET created_at=? WHERE id='input-public'`).run(at(0))
+    const page = (cursor: string | null) => productTurnWindowSchema.parse(queries.read('conversations.getTurnWindow', { ...scope, cursor }))
+    const latest = page(null)
+    for (let n = 0; n < 30; n++) {
+      message(`older-${n}`, 'user', { text: 'X'.repeat(4096) }, n - 100, null)
+      message(`newer-${n}`, 'user', { text: 'Y'.repeat(4096) }, n + 100, null)
+    }
+    expect(page(null).items.some(m => m.id === 'answer')).toBe(false)
+    const located = productTurnWindowSchema.parse(queries.read('conversations.getTurnWindowAt', { ...scope, messageId: 'answer' }))
+    expect(located.items.at(-1)?.id).toBe('answer')
+    expect(located.groups).toEqual(latest.groups)
+    expect(located.runs).toEqual(latest.runs)
+    expect(queries.read('conversations.listOrderedActivitySteps', { ...run, groupId: located.groups[0]!.id })).toMatchObject({ items: [{ toolName: 'bash', messageId: 'log' }] })
+    expect(located.nextCursor).not.toBeNull()
+    const ids = [...page(located.nextCursor).items, ...located.items].map(m => m.id)
+    expect(ids).toEqual([...Array.from({ length: 30 }, (_, i) => `older-${i}`), 'input-public', 'answer'])
+    expect(() => queries.read('conversations.getTurnWindowAt', { ...scope, messageId: 'log' })).toThrow('OBJECT_DELETED')
+  })
+
   it('只包含祖先分叉点之前的调用及回复，步骤游标不能跨组/分支使用', () => {
     const reader = fixture()
     for (const n of [1, 2, 5]) {
@@ -97,6 +124,8 @@ describe('轻量任务轮次', () => {
     message('child-input', 'user', { text: '分支' }, 8, null, 'child')
     const view = reader.page({ ...scope, branchId: 'child' })
     expect(view.items.map(x => x.id)).toEqual(['input-public', 'fork', 'child-input'])
+    expect(reader.page({ ...scope, branchId: 'child', messageId: 'fork' }).items.map(x => x.id)).toEqual(['input-public', 'fork'])
+    expect(() => reader.page({ ...scope, branchId: 'child', messageId: 'later' })).toThrow('OBJECT_DELETED')
     expect(view.groups).toMatchObject([{ toolCount: 2, afterMessageId: 'input-public' }])
     const child = { ...run, branchId: 'child', groupId: view.groups[0]!.id, limit: 1 }
     const page = reader.steps(child)

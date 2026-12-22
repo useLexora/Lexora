@@ -30,6 +30,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.ui.ReaderTurnContext
 import app.uselexora.mobile.ui.ReaderView
 import app.uselexora.mobile.ui.ResultReadObservation
+import app.uselexora.mobile.notifications.locateResultNotification
 import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.ReaderArtifactContext
@@ -649,6 +650,58 @@ class SharedReaderInstrumentedTest {
         }
     }
 
+    @Test fun notificationOpensOrderedStepsAndReadsOnlyTheSelectedDetail() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
+        val target = ConversationTarget("conversation", "branch")
+        val run = completeRun(JSONObject().put("status", "completed").put("completedAt", "2026-11-11T05:00:04Z"))
+        fun reply(id: String, text: String, second: Int) = message(id, text).put("conversationId", target.conversationId).put("branchId", target.branchId)
+            .put("createdAt", "2026-11-11T05:00:0${second}Z").put("resources", JSONArray()).apply {
+                getJSONObject("body").put("interrupted", false).put("truncated", false)
+            }
+        val items = JSONArray().put(reply("note", "先检查当前环境，再整理结果。", 1)).put(reply("answer", "已完成环境检查。", 3))
+        val group = JSONObject("""{"id":"checks","runId":"stream-run","afterMessageId":"note","createdAt":"2026-11-11T05:00:02Z","toolCount":2,"runningCount":0,"failedCount":0,"interruptedCount":0,"activeToolName":null,"reasoningCount":0,"runningReasoningCount":0,"interruptedReasoningCount":0,"counts":[{"category":"command","count":1},{"category":"read","count":1}]}""")
+        val methods = listOf("runs.getResultAnchor", "conversations.getTurnWindowAt", "conversations.getTurnWindow", "conversations.listOrderedActivitySteps", "resources.get")
+        val resources = java.util.concurrent.CopyOnWriteArrayList<String>()
+        SyntheticProductService(schemas, methods) { call ->
+            when (call.method) {
+                "runs.getResultAnchor" -> call.reply(JSONObject().put("kind", "final").put("messageId", "answer"))
+                "conversations.getTurnWindowAt" -> call.reply(JSONObject().put("items", items).put("groups", JSONArray().put(group)).put("runs", JSONArray().put(run)).put("nextCursor", JSONObject.NULL))
+                "conversations.listOrderedActivitySteps" -> call.reply(JSONObject("""{"items":[{"id":"shell","toolName":"bash","summary":"uname -s","messageId":"result","status":"completed"},{"id":"file","toolName":"read","summary":"README.md","messageId":"other","status":"completed"}],"nextCursor":null}"""))
+                "resources.get" -> {
+                    resources.add(call.params.getString("resourceId"))
+                    call.reply(JSONObject("""{"resourceId":"message:result","kind":"message","name":"工具输出","mimeType":"text/plain","sizeBytes":"5","revision":"1","availability":"ready"}"""))
+                }
+                else -> error(call.method)
+            }
+        }.use { service ->
+            val client = service.connect()
+            val file = File.createTempFile("step-detail", ".txt", context.cacheDir)
+            try {
+                val location = requireNotNull(locateResultNotification(target, run, client::supports, client::call))
+                val page = ConversationPage.from(location.window, resultRun = run)
+                messages = page.messages; runs = page.runs
+                anchorMessageId = location.anchor.getString("id"); anchorRequestId = "notification"; hasLaterMessages = true
+                turn = ReaderTurnContext(target, client, page.turnWindow, page.groups)
+                artifactContext = ReaderArtifactContext(client.identity!!.partition, target.branchId, client, schemas) { _, _ -> file.apply { writeText("Linux") } }
+                show()
+                val header = "[data-activity-id=checks] .buddy-chat-activity-group__header"
+                until("document.querySelector('main').dataset.anchorMessageId === 'answer' && document.querySelector('$header')?.getAttribute('aria-expanded') === 'false'")
+                snapshot("notification-tools-folded")
+                tap(header)
+                until("document.querySelectorAll('.activity-step-heading').length === 2 && document.querySelector('[data-step-id=shell] .activity-step-target').innerText === 'uname -s'")
+                assertTrue(resources.isEmpty())
+                tap("[data-step-id=shell] button")
+                until("document.querySelector('[data-step-id=shell] pre')?.textContent === 'Linux'")
+                snapshot("notification-tools-expanded")
+                assertEquals(listOf("message:result"), resources.toList())
+                assertTrue(transcriptRequests.isEmpty())
+                tap(".latest-button")
+                compose.waitUntil(5_000) { actions.contains("latest:$topic") }
+            } finally { client.close(); file.delete() }
+        }
+    }
+
     @Test fun legacyActivityCapabilityPagesToolOnlyRowsWithoutInventingReasoningOrCommands() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val schemas = ProtocolSchemas(JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }))
@@ -1182,7 +1235,7 @@ class SharedReaderInstrumentedTest {
         until("document.querySelector('main').dataset.anchorMessageId === 'history-20'")
         val before = js("document.querySelector('.reader-viewport').scrollTop").toDouble()
         anchorMessageId = "missing"; anchorRequestId = "search-2"; update()
-        until("document.querySelector('main').dataset.anchorStatus === 'missing' && document.querySelector('[role=status]').textContent.includes('无法在当前对话中定位')")
+        until("document.querySelector('main').dataset.anchorStatus === 'missing' && document.querySelector('[role=status]').textContent.includes('无法在当前任务中定位')")
         assertEquals(before, js("document.querySelector('.reader-viewport').scrollTop").toDouble(), 3.0)
         assertEquals("true", js("document.querySelector('.latest-button') !== null && !document.querySelector('main').dataset.anchorMessageId"))
         topic = "other-topic"

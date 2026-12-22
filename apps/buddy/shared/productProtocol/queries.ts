@@ -84,6 +84,7 @@ export const PRODUCT_QUERY_METHODS = {
   'conversations.readActivityImage': query(productActivityStepTargetSchema, productActivityImageSchema.nullable()),
   'conversations.readActivityStepDetail': query(productReadActivityStepDetailInputSchema, productReadActivityStepDetailResultSchema),
   'conversations.getTurnWindow': query(productTurnWindowInputSchema, productTurnWindowSchema),
+  'conversations.getTurnWindowAt': query(z.object({ conversationId: id, branchId: id, messageId: id }).strict(), productTurnWindowSchema),
   'conversations.listActivitySteps': query(productActivityStepsInputSchema, productActivityStepsPageSchema),
   'conversations.listOrderedActivitySteps': query(productActivityStepsInputSchema, productOrderedActivityStepsPageSchema),
   'conversations.getModelControls': query(productModelControlsInputSchema, productModelControlsSchema),
