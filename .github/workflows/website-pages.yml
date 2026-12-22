@@ -6,6 +6,12 @@ on:
     paths:
       - 'apps/website/**'
       - .github/workflows/website-pages.yml
+  release:
+    types: [published]
+  workflow_run:
+    workflows: [Publish Lexora Release]
+    branches: [master]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -16,8 +22,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  refresh:
+    name: Request Website deployment from master
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch Pages on the allowed deployment branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run website-pages.yml --repo "$GITHUB_REPOSITORY" --ref master
+
   build:
     name: Build Website
+    if: github.ref == 'refs/heads/master' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -46,9 +66,15 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm --filter @uselexora/lexora --filter @uselexora/lexora-website install --frozen-lockfile
 
+      - name: Read latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/website-release.json"
+
       - name: Build Website
         env:
           WEBSITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          WEBSITE_RELEASE_FILE: ${{ runner.temp }}/website-release.json
         run: pnpm --filter @uselexora/lexora-website build
 
       - name: Upload Pages artifact

@@ -29,6 +29,9 @@ export default defineConfig({
     cwd: ROOT,
     url: baseURL,
     timeout: 30000,
-    env: { WEBSITE_BASE_PATH: '' },
+    env: {
+      WEBSITE_BASE_PATH: '',
+      WEBSITE_RELEASE_FILE: path.join(ROOT, '.playwright/scripts/website/fixtures/release.json'),
+    },
   },
 })
